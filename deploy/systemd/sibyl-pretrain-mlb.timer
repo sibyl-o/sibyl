@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl MLB pretrain — weekly Sun 01:05 UTC
+
+[Timer]
+# Weekly Sunday at 01:05 UTC — Stage P1-3. Staggered 5 min after
+# nfl to spread I/O. Stub-only (see pretrain_runner.py).
+OnCalendar=Sun *-*-* 01:05:00 UTC
+Timezone=UTC
+Persistent=true
+RandomizedDelaySec=120
+Unit=sibyl-pretrain-mlb.service
+
+[Install]
+WantedBy=timers.target

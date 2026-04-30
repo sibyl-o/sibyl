@@ -1,0 +1,17 @@
+[Unit]
+Description=Sibyl alpha-decay watcher — daily 06:15 UTC
+
+[Timer]
+# Daily at 06:15 UTC — chained After=sibyl-active-learner.service so
+# the IC computation reads the freshest validator_outcomes batch.
+# Together with the AnomalyToTicketSubscriber's 24h dedup window, this
+# enqueues at most one alpha_decay ticket per (domain, model) per UTC
+# day even when the watcher fires repeatedly.
+OnCalendar=*-*-* 06:15:00 UTC
+Timezone=UTC
+Persistent=true
+RandomizedDelaySec=180
+Unit=sibyl-alpha-decay-watcher.service
+
+[Install]
+WantedBy=timers.target

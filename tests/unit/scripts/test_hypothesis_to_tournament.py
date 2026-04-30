@@ -1,0 +1,448 @@
+"""Unit tests for scripts/hypothesis_to_tournament.py."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SCRIPT_PATH = REPO_ROOT / "scripts" / "hypothesis_to_tournament.py"
+
+spec = importlib.util.spec_from_file_location("hypothesis_to_tournament", SCRIPT_PATH)
+assert spec is not None and spec.loader is not None
+mod = importlib.util.module_from_spec(spec)
+# dataclasses(frozen=True) needs the module in sys.modules at decoration time
+sys.modules["hypothesis_to_tournament"] = mod
+spec.loader.exec_module(mod)
+
+
+# ---------------------------------------------------------------------------
+# Fixture helpers
+# ---------------------------------------------------------------------------
+
+
+def _ticket(
+    *,
+    ticket_id: int = 1,
+    title: str = "test challenger",
+    domain: str = "equities",
+    origin: str = "weekly_synthesis",
+    feature_additions: list[str] | None = None,
+    rationale: str = "because reasons",
+):
+    """Build a fake Ticket-shaped object."""
+    payload = {
+        "origin": origin,
+        "title": title,
+        "rationale": rationale,
+        "domain": domain,
+        "feature_additions": feature_additions or [],
+        "feature_subset": None,
+    }
+    t = MagicMock()
+    t.ticket_id = ticket_id
+    t.payload = payload
+    return t
+
+
+def _fake_tournament():
+    """In-memory tournament that records register_challenger calls."""
+    t = MagicMock()
+    t.registered = []
+
+    def _register(spec):
+        t.registered.append(spec)
+
+    t.register_challenger.side_effect = _register
+    return t
+
+
+def _fake_queue():
+    q = MagicMock()
+    q.enqueued = []  # (kind, payload) tuples
+    q.completed = []  # (ticket_id, outcome) tuples
+    q.failed = []  # (ticket_id, msg, retry) tuples
+
+    def _enqueue(kind, payload, **kwargs):
+        ticket_id = 1000 + len(q.enqueued)
+        q.enqueued.append((kind, payload))
+        return ticket_id
+
+    def _complete(ticket_id, outcome=None, **kwargs):
+        q.completed.append((ticket_id, outcome))
+
+    def _fail(ticket_id, error_message, retry=False):
+        q.failed.append((ticket_id, error_message, retry))
+
+    q.enqueue.side_effect = _enqueue
+    q.complete.side_effect = _complete
+    q.fail.side_effect = _fail
+    return q
+
+
+# ===========================================================================
+# Slug
+# ===========================================================================
+
+
+class TestSlugify:
+    def test_basic_slug(self):
+        assert mod.slugify_challenger_name("Momentum overlay", ticket_id=42) == (
+            "hyp-42-momentum-overlay"
+        )
+
+    def test_strips_special_chars(self):
+        assert (
+            mod.slugify_challenger_name("ROIC w/ FF5 + momentum!", ticket_id=7)
+            == "hyp-7-roic-w-ff5-momentum"
+        )
+
+    def test_collapses_multiple_dashes(self):
+        assert mod.slugify_challenger_name("a -- b -- c", ticket_id=3) == "hyp-3-a-b-c"
+
+    def test_empty_title_falls_back_to_ticket_id(self):
+        assert mod.slugify_challenger_name("", ticket_id=99) == "hyp-99"
+
+    def test_only_special_chars_falls_back_to_ticket_id(self):
+        assert mod.slugify_challenger_name("!!! ???", ticket_id=12) == "hyp-12"
+
+    def test_truncates_long_titles(self):
+        long_title = "x" * 200
+        slug = mod.slugify_challenger_name(long_title, ticket_id=1)
+        # Format: hyp-{ticket_id}-{<=50 chars}
+        assert slug.startswith("hyp-1-")
+        assert len(slug) <= len("hyp-1-") + 50
+
+    def test_preserves_underscores_in_input(self):
+        # Input underscores are converted to dashes since slug regex
+        # only allows alphanumerics and `-`.
+        slug = mod.slugify_challenger_name("snake_case_title", ticket_id=5)
+        assert slug == "hyp-5-snake-case-title"
+
+    def test_ticket_id_unique_even_with_same_title(self):
+        a = mod.slugify_challenger_name("same title", ticket_id=1)
+        b = mod.slugify_challenger_name("same title", ticket_id=2)
+        assert a != b
+
+
+# ===========================================================================
+# Spec construction
+# ===========================================================================
+
+
+class TestSpecKwargs:
+    def test_basic_payload(self):
+        kw = mod._spec_kwargs_from_payload(
+            {
+                "rationale": "buy low",
+                "feature_additions": ["a", "b"],
+                "feature_subset": None,
+            },
+            challenger_name="hyp-1-test",
+            source_ticket_id=1,
+        )
+        assert kw["name"] == "hyp-1-test"
+        assert kw["feature_additions"] == ["a", "b"]
+        assert kw["feature_subset"] is None
+        assert kw["source_ticket_id"] == 1
+        assert kw["notes"] == "buy low"
+
+    def test_malformed_feature_additions_falls_back_to_empty(self):
+        kw = mod._spec_kwargs_from_payload(
+            {"feature_additions": "not-a-list"},
+            challenger_name="x",
+            source_ticket_id=1,
+        )
+        assert kw["feature_additions"] == []
+
+    def test_malformed_feature_subset_falls_back_to_none(self):
+        kw = mod._spec_kwargs_from_payload(
+            {"feature_subset": "not-a-list"},
+            challenger_name="x",
+            source_ticket_id=1,
+        )
+        assert kw["feature_subset"] is None
+
+
+# ===========================================================================
+# materialize_one
+# ===========================================================================
+
+
+class TestMaterializeOne:
+    def test_happy_path_registers_and_enqueues(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        outcome = mod.materialize_one(
+            _ticket(ticket_id=42, title="momentum overlay"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert outcome.skipped is False
+        assert outcome.challenger_name == "hyp-42-momentum-overlay"
+        assert outcome.tournament_run_ticket_id is not None
+        assert len(t.registered) == 1
+        spec = t.registered[0]
+        assert spec.name == "hyp-42-momentum-overlay"
+        assert spec.source_ticket_id == 42
+        # TOURNAMENT_RUN was enqueued with linkage
+        assert len(q.enqueued) == 1
+        kind, payload = q.enqueued[0]
+        assert kind == "TOURNAMENT_RUN"
+        assert payload["challenger_name"] == "hyp-42-momentum-overlay"
+        assert payload["source_hypothesis_ticket_id"] == 42
+        assert payload["domain"] == "equities"
+        assert payload["rounds"] == 8
+        # HYPOTHESIS marked complete with linkage
+        assert len(q.completed) == 1
+        cid, out_dict = q.completed[0]
+        assert cid == 42
+        assert out_dict["materialized_as_challenger"] == "hyp-42-momentum-overlay"
+
+    def test_unsupported_origin_skips(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        outcome = mod.materialize_one(
+            _ticket(origin="feature_drift"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert outcome.skipped is True
+        assert outcome.skip_reason and outcome.skip_reason.startswith("unsupported_origin:")
+        assert t.register_challenger.called is False
+        assert q.enqueue.called is False
+
+    def test_crypto_domain_materializes_with_v16b_parent(self):
+        """Stage 3b: crypto HYPOTHESIS tickets register against
+        CryptoTournament with parent_model_id=crypto_v16b."""
+        t = _fake_tournament()
+        q = _fake_queue()
+        outcome = mod.materialize_one(
+            _ticket(ticket_id=99, title="momentum overlay", domain="crypto"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert outcome.skipped is False
+        assert outcome.challenger_name == "hyp-99-momentum-overlay"
+        assert len(t.registered) == 1
+        spec = t.registered[0]
+        assert spec.parent_model_id == "crypto_v16b"
+        # Domain leaks into the TOURNAMENT_RUN payload too
+        kind, payload = q.enqueued[0]
+        assert kind == "TOURNAMENT_RUN"
+        assert payload["domain"] == "crypto"
+
+    @pytest.mark.parametrize(
+        "domain,expected_parent_model",
+        [
+            ("equities", "equities_v7"),
+            ("crypto", "crypto_v16b"),
+            ("nfl", "nfl_v3"),
+            ("mlb", "mlb_v1"),
+            ("nhl", "nhl_v1"),
+            ("weather", "weather_v2"),
+            ("economics", "economics_v3"),
+        ],
+    )
+    def test_per_domain_parent_model_default(self, domain, expected_parent_model):
+        """Stage 3d: every supported domain maps to its production
+        model_id from the materializer's _DEFAULT_PARENT_MODEL_BY_DOMAIN."""
+        t = _fake_tournament()
+        q = _fake_queue()
+        outcome = mod.materialize_one(
+            _ticket(ticket_id=10, title="x", domain=domain),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert outcome.skipped is False, f"unexpected skip: {outcome.skip_reason}"
+        spec = t.registered[0]
+        assert spec.parent_model_id == expected_parent_model
+
+    def test_registry_dispatch_when_no_explicit_tournament(self, monkeypatch):
+        """When tournament=None, materialize_one must look up via the
+        registry. We inject a fake instance via set_tournament so the
+        test doesn't touch the real data/research/ JSON files."""
+        from sibyl.research.tournament_registry import (
+            reset_registry,
+            set_tournament,
+        )
+
+        reset_registry()
+        try:
+            fake = _fake_tournament()
+            set_tournament("equities", fake)
+            q = _fake_queue()
+            outcome = mod.materialize_one(
+                _ticket(ticket_id=7, title="x"),
+                tournament=None,  # force registry lookup
+                queue=q,
+                rounds=8,
+                dry_run=False,
+            )
+            assert outcome.skipped is False
+            assert len(fake.registered) == 1
+        finally:
+            reset_registry()
+
+    def test_unsupported_domain_skips(self):
+        # Stage 3d supports all 7 production domains; "politics" is a
+        # plausible future addition and stays unsupported here.
+        t = _fake_tournament()
+        q = _fake_queue()
+        outcome = mod.materialize_one(
+            _ticket(domain="politics"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert outcome.skipped is True
+        assert outcome.skip_reason and outcome.skip_reason.startswith("unsupported_domain:")
+        assert t.register_challenger.called is False
+
+    def test_dry_run_does_not_call_tournament_or_queue(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        outcome = mod.materialize_one(
+            _ticket(ticket_id=7, title="test"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=True,
+        )
+        assert outcome.skipped is False
+        assert outcome.challenger_name == "hyp-7-test"
+        assert outcome.tournament_run_ticket_id is None
+        assert t.register_challenger.called is False
+        assert q.enqueue.called is False
+        assert q.complete.called is False
+
+    def test_register_failure_skips_with_reason(self):
+        t = _fake_tournament()
+        t.register_challenger.side_effect = ValueError("max_active=10 reached")
+        q = _fake_queue()
+        outcome = mod.materialize_one(
+            _ticket(ticket_id=42, title="x"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert outcome.skipped is True
+        assert outcome.skip_reason and outcome.skip_reason.startswith("register_failed:")
+        # Tournament was attempted but enqueue/complete never reached
+        assert q.enqueue.called is False
+        assert q.complete.called is False
+
+    def test_enqueue_failure_skips_with_reason(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        q.enqueue.side_effect = RuntimeError("PG down")
+        outcome = mod.materialize_one(
+            _ticket(ticket_id=42, title="x"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert outcome.skipped is True
+        assert outcome.skip_reason and outcome.skip_reason.startswith("enqueue_failed:")
+        assert q.complete.called is False
+
+    def test_complete_failure_logged_but_does_not_unwind(self):
+        """If complete() fails after register+enqueue, the outcome flags
+        skipped (so caller knows) but we do NOT unwind the tournament
+        registration or the new TOURNAMENT_RUN ticket."""
+        t = _fake_tournament()
+        q = _fake_queue()
+        q.complete.side_effect = RuntimeError("transient PG error")
+        outcome = mod.materialize_one(
+            _ticket(ticket_id=42, title="x"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert outcome.skipped is True
+        assert outcome.skip_reason and outcome.skip_reason.startswith("complete_failed:")
+        # Still registered + enqueued — just the marker write failed
+        assert len(t.registered) == 1
+        assert len(q.enqueued) == 1
+        assert outcome.tournament_run_ticket_id is not None
+
+
+# ===========================================================================
+# run() drains
+# ===========================================================================
+
+
+class TestRun:
+    def test_drains_until_queue_empty(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        # Three claimable, then None
+        q.claim_next.side_effect = [
+            _ticket(ticket_id=1, title="a"),
+            _ticket(ticket_id=2, title="b"),
+            None,
+        ]
+        outcomes = mod.run(
+            tournament=t,
+            queue=q,
+            max_spawn=10,
+            rounds=8,
+            dry_run=False,
+        )
+        assert len(outcomes) == 2
+        assert all(not o.skipped for o in outcomes)
+        assert q.claim_next.call_count == 3  # two claims + one empty
+
+    def test_respects_max_spawn(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        q.claim_next.side_effect = [
+            _ticket(ticket_id=1, title="a"),
+            _ticket(ticket_id=2, title="b"),
+            _ticket(ticket_id=3, title="c"),
+        ]
+        outcomes = mod.run(
+            tournament=t,
+            queue=q,
+            max_spawn=2,
+            rounds=8,
+            dry_run=False,
+        )
+        assert len(outcomes) == 2
+
+    def test_unsupported_origin_releases_claim_for_future_run(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        q.claim_next.side_effect = [
+            _ticket(ticket_id=42, origin="feature_drift"),
+            None,
+        ]
+        outcomes = mod.run(
+            tournament=t,
+            queue=q,
+            max_spawn=5,
+            rounds=8,
+            dry_run=False,
+        )
+        assert len(outcomes) == 1
+        assert outcomes[0].skipped is True
+        # Released back via fail(retry=True) so a future run sees it
+        assert len(q.failed) == 1
+        assert q.failed[0][0] == 42
+        assert q.failed[0][2] is True  # retry=True

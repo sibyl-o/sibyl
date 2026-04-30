@@ -151,6 +151,73 @@ class TestRequest:
         assert args[4] == "run-123"
 
 
+# ---- record_auto_executed (P0-6/P0-7) ------------------------------
+
+
+class TestRecordAutoExecuted:
+    def test_inserts_with_status_consumed(self, fake_db) -> None:
+        """Auto-executed actions skip pending/confirmed and land directly
+        as 'consumed' so the Telegram poller (which filters
+        status='pending') never tries to deliver them."""
+        db, cur = fake_db
+        cur.fetchone.return_value = (42,)
+        with patch("sibyl.chat_ops.actions.get_db", return_value=db):
+            ca = ChatActions()
+            action_id = ca.record_auto_executed(
+                kind="PROMOTE",
+                payload={"model_id": "crypto_v17", "target_status": "shadow_production"},
+                actor="auto:tournament",
+                outcome={"promoted_to": "shadow_production"},
+            )
+        assert action_id == 42
+        # The INSERT statement should hard-code status='consumed'
+        sql = cur.execute.call_args[0][0]
+        assert "'consumed'" in sql
+        # outcome merged with auto_executed=True
+        args = cur.execute.call_args[0][1]
+        outcome_json = args[-1]
+        outcome = json.loads(outcome_json)
+        assert outcome["auto_executed"] is True
+        assert outcome["promoted_to"] == "shadow_production"
+
+    def test_default_outcome_includes_auto_executed_marker(self, fake_db) -> None:
+        db, cur = fake_db
+        cur.fetchone.return_value = (1,)
+        with patch("sibyl.chat_ops.actions.get_db", return_value=db):
+            ca = ChatActions()
+            ca.record_auto_executed(kind="DEPRECATE", payload={"x": 1})
+        args = cur.execute.call_args[0][1]
+        outcome = json.loads(args[-1])
+        assert outcome == {"auto_executed": True}
+
+    def test_invalid_kind_raises(self, fake_db) -> None:
+        db, _cur = fake_db
+        with patch("sibyl.chat_ops.actions.get_db", return_value=db):
+            ca = ChatActions()
+            with pytest.raises(ValueError, match="invalid kind"):
+                ca.record_auto_executed(kind="BOGUS", payload={})
+
+    def test_non_dict_payload_raises(self, fake_db) -> None:
+        db, _cur = fake_db
+        with patch("sibyl.chat_ops.actions.get_db", return_value=db):
+            ca = ChatActions()
+            with pytest.raises(TypeError, match="payload must be dict"):
+                ca.record_auto_executed(kind="PROMOTE", payload="not a dict")  # type: ignore[arg-type]
+
+    def test_event_hook_fires_with_auto_executed_marker(self, fake_db) -> None:
+        db, cur = fake_db
+        cur.fetchone.return_value = (7,)
+        events: list[dict] = []
+        with patch("sibyl.chat_ops.actions.get_db", return_value=db):
+            ca = ChatActions(event_hook=lambda evt: events.append(evt))
+            ca.record_auto_executed(kind="PROMOTE", payload={"model_id": "x"})
+        assert len(events) == 1
+        evt = events[0]
+        assert evt["status"] == "consumed"
+        assert evt["auto_executed"] is True
+        assert evt["kind"] == "PROMOTE"
+
+
 # ---- resolve (confirm / deny) --------------------------------------
 
 

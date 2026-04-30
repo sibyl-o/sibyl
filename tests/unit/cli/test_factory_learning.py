@@ -92,6 +92,51 @@ class TestCreateSettlementSubscribers:
         trackers = [s for s in subs if isinstance(s, PerModelTracker)]
         assert trackers[0]._alert_manager is alert_mgr
 
+    def test_anomaly_to_ticket_subscriber_wired_when_preregistered(self):
+        """If a subscriber is pre-registered via set_subscriber, factory reuses it.
+
+        Avoids needing a live ResearchQueue (PG) in unit tests — the factory's
+        try/except still runs; we verify the wire by pre-registering.
+        """
+        from sibyl.learning.anomaly_to_ticket import (
+            AnomalyToTicketSubscriber,
+            reset_subscriber,
+            set_subscriber,
+        )
+
+        reset_subscriber()
+        try:
+            mock_queue = MagicMock()
+            pre_sub = AnomalyToTicketSubscriber(queue=mock_queue)
+            set_subscriber(pre_sub)
+
+            bus, subs = create_settlement_subscribers(["nfl"])
+
+            # The pre-registered subscriber should be in the bus's subscriber list
+            assert pre_sub in subs
+        finally:
+            reset_subscriber()
+
+    def test_anomaly_subscriber_absent_silently_when_queue_unavailable(self):
+        """When no subscriber is pre-registered AND ResearchQueue() fails (no DB),
+        the wire is skipped without raising — the rest of the bus still works."""
+        from sibyl.learning.anomaly_to_ticket import (
+            AnomalyToTicketSubscriber,
+            reset_subscriber,
+        )
+
+        reset_subscriber()
+        try:
+            # In CI without PG, ResearchQueue() raises and the try/except swallows.
+            # If PG IS available, an AnomalyToTicketSubscriber gets created; either
+            # way, factory must not raise.
+            bus, subs = create_settlement_subscribers(["nfl"])
+            anomaly_subs = [s for s in subs if isinstance(s, AnomalyToTicketSubscriber)]
+            # Zero or one — both are valid depending on PG availability
+            assert len(anomaly_subs) <= 1
+        finally:
+            reset_subscriber()
+
 
 class TestRiskManagerDriftGateWiring:
     """Test that create_risk_manager accepts drift_gate param."""

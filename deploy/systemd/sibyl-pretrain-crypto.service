@@ -1,0 +1,31 @@
+[Unit]
+Description=Sibyl crypto MAE pretrain runner
+After=network-online.target
+Wants=network-online.target
+# Soft Before=sibyl-autopilot-retrain so a fresh encoder is available
+# when the Sunday 02:00 UTC retrain assembles the experts.
+Before=sibyl-autopilot-retrain.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Stage 3f: focused MAE pretrain via `sibyl train crypto
+# --pretrain-only`. Short-circuits before XGBoost/stacker/DL experts
+# so the daily encoder refresh is fast (~5-15min on a single GPU,
+# 30-60min CPU-only). The 1-hour TimeoutStartSec is a safety cap;
+# typical runs finish well under it. The encoder gets consumed by
+# the next labeled retrain (Sun autopilot 02:00 UTC).
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/pretrain_runner.py --domain crypto --window-days 30
+TimeoutStartSec=3600
+MemoryMax=4G
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs /home/sibyl/sibyl/models
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-pretrain-crypto
+
+[Install]
+WantedBy=default.target

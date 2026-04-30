@@ -329,6 +329,62 @@ class TestLeaderboard:
         assert len(rows) == 1
         assert rows[0]["challenger_name"] == "ch1"
 
+    def test_source_ticket_id_surfaced_when_present(self, tmp_path: Path) -> None:
+        """P2-3: leaderboard exposes spec.source_ticket_id so operators
+        can trace winning challengers back to their HYPOTHESIS ticket."""
+        t = EquityTournament(state_path=tmp_path / "s.json")
+        t.register_challenger(ChallengerSpec(name="hyp-42-x", source_ticket_id=42))
+        t.record_round(
+            RoundResult(
+                challenger_name="hyp-42-x",
+                round_at="2026-01-01",
+                ic=0.18,
+                n_observations=400,
+                n_tickers=400,
+            )
+        )
+        t.record_round(
+            RoundResult(
+                challenger_name="hyp-42-x",
+                round_at="2026-01-02",
+                ic=0.20,
+                n_observations=400,
+                n_tickers=400,
+            )
+        )
+        board = t.compute_leaderboard()
+        assert len(board) == 1
+        assert board[0].source_ticket_id == 42
+
+    def test_source_ticket_id_none_for_legacy_challenger(self, tourney: EquityTournament) -> None:
+        """ChallengerSpec without source_ticket_id (legacy / hand-registered)
+        carries None in the leaderboard, never raises."""
+        self._setup_3_rounds(tourney, "legacy", [0.10, 0.12, 0.14])
+        board = tourney.compute_leaderboard()
+        assert board[0].source_ticket_id is None
+
+    def test_source_ticket_id_round_trips_through_write(
+        self, tourney: EquityTournament, tmp_path: Path
+    ) -> None:
+        """asdict() of a LeaderboardEntry with source_ticket_id round-
+        trips through the JSON-write path so the dashboard can read it."""
+        tourney.register_challenger(ChallengerSpec(name="hyp-7-x", source_ticket_id=7))
+        for i in range(3):
+            tourney.record_round(
+                RoundResult(
+                    challenger_name="hyp-7-x",
+                    round_at=f"2026-01-{i + 1:02d}",
+                    ic=0.15,
+                    n_observations=400,
+                    n_tickers=400,
+                )
+            )
+        board = tourney.compute_leaderboard()
+        out = tmp_path / "leaderboard.json"
+        tourney.write_leaderboard(board, out)
+        rows = json.loads(out.read_text())
+        assert rows[0]["source_ticket_id"] == 7
+
 
 # ---- score_round_for_challenger (real backtest integration) ----------
 

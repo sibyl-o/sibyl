@@ -1,0 +1,18 @@
+[Unit]
+Description=Sibyl NFL tournament round runner — daily 05:05 UTC
+
+[Timer]
+# Daily at 05:05 UTC — Stage 3d. Drains TOURNAMENT_RUN tickets for
+# the nfl domain, scores via Brier-skill on validator_outcomes.jsonl.
+# Runs after sibyl-hypothesis-to-tournament (04:30) so newly
+# materialized challengers score the same morning. Before
+# sibyl-tournament-rank (05:30) so any auto-promoted shadow_production
+# lands in the same morning's leaderboard.
+OnCalendar=*-*-* 05:05:00 UTC
+Timezone=UTC
+Persistent=true
+RandomizedDelaySec=120
+Unit=sibyl-tournament-nfl.service
+
+[Install]
+WantedBy=timers.target

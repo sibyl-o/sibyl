@@ -379,6 +379,88 @@ class TestRetirement:
         assert "feat" in sel.retired_features
 
 
+class TestAnomalyPublishOnRetirement:
+    """When a feature retires, publish a drift_detected event via the
+    AnomalyToTicketSubscriber singleton."""
+
+    def _setup_capture_subscriber(self):
+        from sibyl.learning.anomaly_to_ticket import (
+            reset_subscriber,
+            set_subscriber,
+        )
+
+        reset_subscriber()
+        captured: list[tuple[str, dict]] = []
+
+        class FakeSub:
+            def handle(self, event_type, payload):
+                captured.append((event_type, dict(payload)))
+                return 1
+
+        set_subscriber(FakeSub())  # type: ignore[arg-type]
+        return captured, reset_subscriber
+
+    def _force_retirement(self) -> OnlineFeatureSelector:
+        cfg = OnlineFeatureSelectorConfig(
+            delta=0.5,
+            shap_window=10,
+            min_importance_threshold=0.05,
+            retirement_cooldown_settlements=0,  # retire on next settlement
+        )
+        sel = OnlineFeatureSelector(config=cfg)
+        names = ["good_feat", "dying_feat"]
+        for _ in range(30):
+            sel.update_shap_values(np.array([0.5, 0.5]), names)
+        for _ in range(300):
+            sel.update_shap_values(np.array([0.5, 0.0001]), names)
+        return sel
+
+    def test_publishes_drift_event_on_retirement(self):
+        captured, teardown = self._setup_capture_subscriber()
+        try:
+            sel = self._force_retirement()
+            sel.on_settlement(_event())  # _event() has domain="crypto"
+            assert "dying_feat" in sel.retired_features
+            drift_publishes = [c for c in captured if c[0] == "drift_detected"]
+            assert len(drift_publishes) == 1
+            payload = drift_publishes[0][1]
+            assert payload["domain"] == "crypto"
+            assert payload["feature"] == "dying_feat"
+            assert payload["origin"] == "online_feature_retirement"
+            assert payload["psi"] >= 0.31
+        finally:
+            teardown()
+
+    def test_no_publish_without_subscriber(self):
+        from sibyl.learning.anomaly_to_ticket import reset_subscriber
+
+        reset_subscriber()
+        sel = self._force_retirement()
+        # No exception, no crash even though there's no subscriber
+        sel.on_settlement(_event())
+        assert "dying_feat" in sel.retired_features
+
+    def test_no_publish_without_domain(self):
+        captured, teardown = self._setup_capture_subscriber()
+        try:
+            sel = self._force_retirement()
+            # SettlementEvent with empty domain — router would drop, so we skip
+            evt = SettlementEvent(
+                contract_id="TEST-01",
+                predicted_prob=0.65,
+                outcome=True,
+                realized_pnl_cents=500,
+                side="YES",
+                domain="",  # forces no-publish path
+                settled_at=datetime.now(UTC),
+            )
+            sel.on_settlement(evt)
+            drift_publishes = [c for c in captured if c[0] == "drift_detected"]
+            assert drift_publishes == []
+        finally:
+            teardown()
+
+
 # ===========================================================================
 # Feature mask
 # ===========================================================================

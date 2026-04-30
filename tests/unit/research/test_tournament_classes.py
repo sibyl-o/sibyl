@@ -1,0 +1,90 @@
+"""Stage 3d: per-domain Tournament subclass smoke tests.
+
+For each new Tournament subclass, verify:
+1. Default constructor produces the expected ``domain`` field.
+2. Default ``baseline_ic`` matches the documented value.
+3. State path defaults to ``data/research/tournament_state_{domain}.json``.
+4. Subclass IS a ``Tournament`` (so the registry can hold it as type[Tournament]).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from sibyl.research.tournament import (
+    CryptoTournament,
+    EconomicsTournament,
+    EquityTournament,
+    MLBTournament,
+    NFLTournament,
+    NHLTournament,
+    Tournament,
+    WeatherTournament,
+)
+
+
+# (subclass, expected_domain, expected_baseline_ic, expected_state_path_suffix)
+DOMAIN_CASES = [
+    (EquityTournament, "equities", 0.139, "tournament_state.json"),
+    (CryptoTournament, "crypto", 0.75, "tournament_state_crypto.json"),
+    (NFLTournament, "nfl", 0.62, "tournament_state_nfl.json"),
+    (MLBTournament, "mlb", 0.55, "tournament_state_mlb.json"),
+    (NHLTournament, "nhl", 0.55, "tournament_state_nhl.json"),
+    (WeatherTournament, "weather", 0.80, "tournament_state_weather.json"),
+    (EconomicsTournament, "economics", 0.65, "tournament_state_economics.json"),
+]
+
+
+@pytest.mark.parametrize("cls,domain,baseline,suffix", DOMAIN_CASES)
+class TestSubclassDefaults:
+    def test_default_domain(self, cls, domain, baseline, suffix):
+        t = cls()
+        assert t.domain == domain
+
+    def test_default_baseline_ic(self, cls, domain, baseline, suffix):
+        t = cls()
+        assert t.baseline_ic == pytest.approx(baseline)
+
+    def test_default_state_path(self, cls, domain, baseline, suffix):
+        t = cls()
+        assert str(t.state_path).endswith(suffix)
+
+    def test_inherits_from_tournament_base(self, cls, domain, baseline, suffix):
+        t = cls()
+        assert isinstance(t, Tournament)
+
+
+class TestPromotionDeltas:
+    """Spot-check the promotion deltas — Brier domains should mostly use
+    0.005 (tighter than equities' 0.01 because Brier is more stable)."""
+
+    def test_equities_uses_wider_delta(self):
+        assert EquityTournament().promotion_ic_delta == pytest.approx(0.01)
+
+    def test_brier_domains_tighter_than_equities(self):
+        for cls in (
+            CryptoTournament,
+            NFLTournament,
+            MLBTournament,
+            NHLTournament,
+            EconomicsTournament,
+        ):
+            t = cls()
+            assert t.promotion_ic_delta < 0.01, f"{cls.__name__} delta too wide"
+
+    def test_weather_tightest_delta(self):
+        # Weather expects calibration tweaks rather than structural leaps
+        assert WeatherTournament().promotion_ic_delta == pytest.approx(0.003)
+
+
+class TestStatePathOverride:
+    """Constructor still honors explicit state_path — needed for tests
+    that sandbox per-test JSON state files."""
+
+    @pytest.mark.parametrize("cls", [c for c, _, _, _ in DOMAIN_CASES])
+    def test_explicit_state_path_overrides_default(self, cls, tmp_path: Path):
+        custom = tmp_path / "custom.json"
+        t = cls(state_path=str(custom))
+        assert str(t.state_path) == str(custom)

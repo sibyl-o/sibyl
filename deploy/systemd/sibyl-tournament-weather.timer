@@ -1,0 +1,16 @@
+[Unit]
+Description=Sibyl weather tournament round runner — daily 05:20 UTC
+
+[Timer]
+# Daily at 05:20 UTC — Stage 3d. Drains TOURNAMENT_RUN tickets for
+# the weather domain, scores via Brier-skill on
+# validator_outcomes.jsonl. Highest baseline_ic (0.80) of any binary
+# domain because weather_v2 (bias-corrected GFS) calibrates well.
+OnCalendar=*-*-* 05:20:00 UTC
+Timezone=UTC
+Persistent=true
+RandomizedDelaySec=120
+Unit=sibyl-tournament-weather.service
+
+[Install]
+WantedBy=timers.target

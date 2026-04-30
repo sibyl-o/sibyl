@@ -51,6 +51,64 @@ class TestBuildStateSummary:
         summary = _build_state_summary(state, tmp_path)
         assert len(summary) <= 1500
 
+    def test_includes_lessons_when_available(self, tmp_path):
+        """P2-1: synthesizer + anomaly + auto-promotion lessons surface
+        in the diagnostic prompt context (caps balance prompt budget)."""
+        from datetime import UTC, datetime
+        from unittest.mock import MagicMock
+
+        state = SupervisorState()
+
+        # Build fake lessons mirroring the real Lesson dataclass shape
+        def _lesson(kind, summary, domain="equities"):
+            lesson = MagicMock()
+            lesson.kind = kind
+            lesson.summary = summary
+            lesson.domain = domain
+            lesson.created_at = datetime.now(UTC)
+            return lesson
+
+        synth_lessons = [_lesson("synthesis", "weekly: top theme = vol regime shift")]
+        anomaly_lessons = [
+            _lesson("anomaly", "settlement_loss: AAPL -$50 prediction off"),
+            _lesson("anomaly", "drift: feature x PSI=0.4", domain="crypto"),
+        ]
+        promote_lessons = [_lesson("auto_promotion", "promoted equities_v8 to shadow_production")]
+
+        fake_store = MagicMock()
+
+        def _list_recent(*, days, kinds, limit, **kwargs):
+            kind = kinds[0]
+            if kind == "synthesis":
+                return synth_lessons
+            if kind == "anomaly":
+                return anomaly_lessons
+            if kind == "auto_promotion":
+                return promote_lessons
+            return []
+
+        fake_store.list_recent.side_effect = _list_recent
+
+        with patch("sibyl.learning.lessons.LessonsStore", return_value=fake_store):
+            summary = _build_state_summary(state, tmp_path)
+
+        assert "Recent lessons" in summary
+        assert "synthesis: weekly: top theme" in summary
+        assert "anomaly[equities]: settlement_loss" in summary
+        assert "anomaly[crypto]: drift" in summary
+        assert "auto-promote[equities]: promoted equities_v8" in summary
+
+    def test_lessons_failure_does_not_crash_summary(self, tmp_path):
+        """LessonsStore outage must not break the digest."""
+        state = SupervisorState()
+        with patch(
+            "sibyl.learning.lessons.LessonsStore",
+            side_effect=RuntimeError("PG down"),
+        ):
+            # Should not raise
+            summary = _build_state_summary(state, tmp_path)
+        assert isinstance(summary, str)
+
 
 class TestSupervisorAnalyst:
     def test_heuristic_fallback(self, tmp_path):
