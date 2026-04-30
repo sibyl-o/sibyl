@@ -73,12 +73,50 @@ def _parse_passed_to_seconds(passed: str) -> int | None:
     return total or None
 
 
+def _timer_interval_seconds(unit: str) -> int | None:
+    """Read systemctl show ``OnCalendar`` for a timer; return the typical
+    interval in seconds.
+
+    Heuristic-only — doesn't simulate the calendar grammar. Recognises:
+      - ``daily``, ``hourly``, ``weekly``, ``monthly`` keywords
+      - ``Mon``, ``Tue``, ... weekday → weekly
+      - ``*-*-* HH:MM`` → daily
+      - ``*:0/N`` → N-minute interval
+    Returns None if it can't tell, in which case the caller should fall
+    back to the blanket 2-day rule.
+    """
+    try:
+        result = subprocess.run(
+            ["systemctl", "--user", "show", "-p", "TimersCalendar", unit],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except Exception:
+        return None
+    out = result.stdout
+    lower = out.lower()
+    if "weekly" in lower or any(d in lower for d in ("mon ", "tue ", "wed ", "thu ", "fri ", "sat ", "sun ")):
+        return 7 * 86400
+    if "monthly" in lower:
+        return 30 * 86400
+    if "daily" in lower or re.search(r"\*-\*-\*\s+\d", out):
+        return 86400
+    if "hourly" in lower or re.search(r"\*-\*-\*\s+\*:\d", out):
+        return 3600
+    m = re.search(r"\*:\s*0?/(\d+)", out)
+    if m:
+        return int(m.group(1)) * 60
+    return None
+
+
 @register_check(
     surface="systemd/timer_drift",
     check_id="sibyl_timers_recent",
     description=(
-        "every sibyl-* systemd user timer has fired within 2× its interval — "
-        "catches silently-stopped timers (host suspend, gateway death, etc.)"
+        "every sibyl-* systemd user timer has fired within 2× its OnCalendar "
+        "interval — catches silently-stopped timers without false-positiving "
+        "on weekly/monthly cadence."
     ),
 )
 def check_systemd_timer_drift() -> Finding:
@@ -92,19 +130,31 @@ def check_systemd_timer_drift() -> Finding:
             summary="systemctl --user list-timers unavailable (off-host or no systemd)",
         )
 
-    # We don't parse the full multi-column format precisely; instead use
-    # the passed timeshift extracted from the raw line.
     suspicious: list[str] = []
     for row in rows:
         raw = row["raw"]
         unit = row["unit"]
         if not unit.startswith("sibyl-"):
             continue
-        # Look for "X day(s) ago" with X >= 2 — anything 2+ days quiet is
-        # almost always a real problem for sibyl timers (most fire daily).
-        m = re.search(r"(\d+)\s*day", raw)
-        if m and int(m.group(1)) >= 2:
-            suspicious.append(f"{unit}: {raw}")
+
+        # Extract age in days from the raw line if present.
+        m_days = re.search(r"(\d+)\s*day", raw)
+        age_days = int(m_days.group(1)) if m_days else 0
+
+        if age_days < 2:
+            continue  # Even a daily timer 1 day quiet is fine.
+
+        # Get the timer's interval; if weekly/monthly, age_days within
+        # 2x interval is normal. Threshold = 2 * interval_days.
+        interval_s = _timer_interval_seconds(unit)
+        if interval_s is None:
+            # Can't tell the cadence — fall back to 2-day rule.
+            threshold_days = 2
+        else:
+            threshold_days = max(2, int(2 * interval_s / 86400))
+
+        if age_days >= threshold_days:
+            suspicious.append(f"{unit} (quiet {age_days}d, threshold {threshold_days}d)")
 
     if suspicious:
         return Finding(

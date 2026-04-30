@@ -74,6 +74,7 @@ class AnomalyToTicketSubscriber:
 
     _DEDUP_WINDOW_S = 24 * 3600  # 24 hours
     _RATE_WINDOW_S = 24 * 3600
+    _DEFAULT_STATE_PATH = "data/anomaly_subscriber_state.json"
 
     def __init__(
         self,
@@ -81,6 +82,7 @@ class AnomalyToTicketSubscriber:
         queue: Any | None = None,
         audit: Any | None = None,
         daily_cap: int = DEFAULT_DAILY_CAP,
+        state_path: str | None = None,
     ) -> None:
         self._queue = queue
         self._audit = audit
@@ -95,6 +97,12 @@ class AnomalyToTicketSubscriber:
         self.dispatched_count = 0
         self.deduped_count = 0
         self.rate_limited_count = 0
+
+        # Persist dedup + rate state across dashboard restarts. Pre-fix
+        # a restart cleared the 50/day cap → operator could see a burst
+        # of 50 tickets after recovery (audit white-space, 2026-04-30).
+        self._state_path = state_path or self._DEFAULT_STATE_PATH
+        self._load_state()
 
     # ── SettlementSubscriber Protocol implementation ────────────────
 
@@ -138,6 +146,7 @@ class AnomalyToTicketSubscriber:
             self._dedup[decision.dedup_key] = now
             self._rate_window.append(now)
             self.dispatched_count += 1
+            self._save_state()  # persist rate-window across restarts
             logger.info(
                 "anomaly→ticket: kind=%s dedup_key=%s ticket_id=%d",
                 decision.kind,
@@ -145,6 +154,67 @@ class AnomalyToTicketSubscriber:
                 ticket_id,
             )
         return ticket_id
+
+    # ── Persistence ─────────────────────────────────────────────────
+
+    def _load_state(self) -> None:
+        """Best-effort load of dedup + rate-window state.
+
+        Schema is forward-compatible: missing keys are silently ignored.
+        Bad JSON or missing file → fresh state (no exception bubbles).
+        """
+        from pathlib import Path
+        import json
+
+        p = Path(self._state_path)
+        if not p.is_file():
+            return
+        try:
+            data = json.loads(p.read_text())
+        except Exception:
+            logger.warning("anomaly state load failed (corrupt JSON?); starting fresh")
+            return
+        try:
+            self._dedup = {
+                k: datetime.fromisoformat(v)
+                for k, v in (data.get("dedup") or {}).items()
+            }
+            self._rate_window = deque(
+                datetime.fromisoformat(v) for v in (data.get("rate_window") or [])
+            )
+            self.dispatched_count = int(data.get("dispatched_count", 0))
+            self.deduped_count = int(data.get("deduped_count", 0))
+            self.rate_limited_count = int(data.get("rate_limited_count", 0))
+        except Exception:
+            logger.warning("anomaly state parse failed; starting fresh", exc_info=True)
+            self._dedup = {}
+            self._rate_window = deque()
+
+    def _save_state(self) -> None:
+        """Best-effort write — never raises into the caller's path."""
+        from pathlib import Path
+        import json
+        import tempfile
+
+        p = Path(self._state_path)
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "dedup": {k: v.isoformat() for k, v in self._dedup.items()},
+                "rate_window": [v.isoformat() for v in self._rate_window],
+                "dispatched_count": self.dispatched_count,
+                "deduped_count": self.deduped_count,
+                "rate_limited_count": self.rate_limited_count,
+            }
+            # Atomic rename so a half-written file never corrupts state.
+            with tempfile.NamedTemporaryFile(
+                mode="w", dir=str(p.parent), prefix=".tmp.", suffix=".json", delete=False
+            ) as tmp:
+                json.dump(payload, tmp)
+                tmp_path = tmp.name
+            Path(tmp_path).replace(p)
+        except Exception:
+            logger.debug("anomaly state save failed", exc_info=True)
 
     # ── Internal ────────────────────────────────────────────────────
 

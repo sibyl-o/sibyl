@@ -55,6 +55,13 @@ def check_registry_consistency() -> Finding:
         )
 
     missing: list[str] = []
+    # Accept any of these as proof the artifact exists. Different
+    # trainers across the 7 domains use different conventions:
+    #   - LightGBM/XGBoost (NFL, equities, MLB, NHL, weather): metadata.json
+    #   - Older crypto trainers (v16b): metrics.json + model.json
+    #   - Bayesian (Stan): posterior_summary.json
+    artifact_signals = ("metadata.json", "metrics.json", "posterior_summary.json")
+
     for model_id, entry in registry.items():
         if not isinstance(entry, dict):
             continue
@@ -66,8 +73,8 @@ def check_registry_consistency() -> Finding:
         if not path.is_dir():
             missing.append(f"{model_id} (path={path_str} missing)")
             continue
-        if not (path / "metadata.json").is_file():
-            missing.append(f"{model_id} (metadata.json missing in {path_str})")
+        if not any((path / s).is_file() for s in artifact_signals):
+            missing.append(f"{model_id} (no {' / '.join(artifact_signals)} in {path_str})")
 
     if missing:
         return Finding(

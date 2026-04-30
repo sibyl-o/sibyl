@@ -383,8 +383,14 @@ def check_pg_listen_notify() -> Finding:
             actual=str(exc)[:200],
         )
 
-    expected_channels = ["chat_actions", "sibyl_events"]
-    found = []
+    # Real channel names per source-of-truth:
+    #   - "chat_actions" — ChatActionsListener (notify_listener.py)
+    #   - "sibyl_settlement" + "sibyl_cross_domain" — PgEventBus listener
+    # The audit pre-fix expected "sibyl_events" which never existed as
+    # a channel name; the actual NOTIFY-on-INSERT trigger may write to
+    # a column-named channel but the listener subscribes to the two above.
+    expected_channels = ["chat_actions", "sibyl_settlement", "sibyl_cross_domain"]
+    found: list[str] = []
     for _, query in listeners:
         for ch in expected_channels:
             if ch in (query or ""):
