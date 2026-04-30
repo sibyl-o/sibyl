@@ -44,6 +44,21 @@ fetch_gates() {
 if ! RESP=$(fetch_gates); then
     sleep 5
     if ! RESP=$(fetch_gates); then
+        # Apply cooldown to UNREACHABLE alerts too — pre-fix this path
+        # didn't write to STATE so every minute the dashboard was down
+        # would fire a fresh Telegram alert. Now uses the same 30-min
+        # cooldown the gate-trip path uses, keyed under "UNREACHABLE"
+        # so a real gate-trip after recovery still alerts (different key).
+        UNREACHABLE_KEY="UNREACHABLE"
+        if [ -f "$STATE" ]; then
+            LAST_TS=$(awk 'NR==1 {print $1}' "$STATE" 2>/dev/null || echo 0)
+            LAST_STATE=$(awk 'NR>1' "$STATE" 2>/dev/null || echo "")
+            AGE=$((NOW - LAST_TS))
+            if [ "$AGE" -lt "$COOLDOWN_S" ] && [ "$LAST_STATE" = "$UNREACHABLE_KEY" ]; then
+                exit 2
+            fi
+        fi
+        { echo "$NOW"; echo "$UNREACHABLE_KEY"; } > "$STATE"
         emit_alert "🚨 dashboard /api/portal/risk-gates UNREACHABLE (2 attempts)"
         exit 1
     fi
