@@ -490,3 +490,144 @@ class TestCleanup:
         assert len(all_features) == 4
         domains = {m.domain for m in all_features}
         assert domains == {"crypto", "nfl", "economics", "weather"}
+
+
+# ---------------------------------------------------------------------------
+# auto_promote (Wedge 3A — feature-genesis pillar)
+# ---------------------------------------------------------------------------
+
+
+class TestAutoPromote:
+    """End-to-end FeatureStore.auto_promote behavior.
+
+    The decision rule is exhaustively unit-tested in
+    test_feature_promotion.py. These tests focus on the catalog
+    mutation path: tags get appended (not replaced), file_lock is
+    honored, decisions for unknown candidates raise KeyError.
+    """
+
+    def _register_candidate(
+        self,
+        store: FeatureStore,
+        name: str = "cand_x",
+        domain: str = "crypto",
+    ) -> None:
+        df = _sample_df(n_rows=20, n_cols=1)
+        store.register(
+            name,
+            df,
+            domain=domain,
+            description="autopilot candidate",
+            tags=["candidate", "llm", domain],
+        )
+
+    def test_promote_adds_adopted_tag_preserves_existing(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        from sibyl.learning.feature_promotion import PromotionEvidence
+
+        store = _make_store(tmp_path)
+        self._register_candidate(store, name="cand_x", domain="crypto")
+
+        history = [
+            PromotionEvidence(
+                retrain_id=f"r{i}",
+                shap_importance=0.10,
+                shap_p50_of_active=0.05,
+                shap_p10_of_active=0.01,
+                psi_drift_30d=0.05,
+                backtest_ic_delta=0.01,
+            )
+            for i in range(2)
+        ]
+        decision = store.auto_promote("cand_x", history)
+        assert decision.action == "promote"
+
+        meta = store.get_metadata("cand_x")
+        # Adopted is appended; original tags stay (audit trail intact)
+        assert "adopted" in meta.tags
+        assert "candidate" in meta.tags
+        assert "llm" in meta.tags
+        assert "crypto" in meta.tags
+
+    def test_deprecate_adds_deprecated_tag(self, tmp_path: Path) -> None:
+        from sibyl.learning.feature_promotion import PromotionEvidence
+
+        store = _make_store(tmp_path)
+        self._register_candidate(store, name="cand_y")
+        history = [
+            PromotionEvidence(
+                retrain_id=f"r{i}",
+                shap_importance=0.005,
+                shap_p50_of_active=0.05,
+                shap_p10_of_active=0.01,
+                psi_drift_30d=0.05,
+                backtest_ic_delta=0.001,
+            )
+            for i in range(2)
+        ]
+        decision = store.auto_promote("cand_y", history)
+        assert decision.action == "deprecate"
+
+        meta = store.get_metadata("cand_y")
+        assert "deprecated" in meta.tags
+
+    def test_hold_does_not_mutate_tags(self, tmp_path: Path) -> None:
+        from sibyl.learning.feature_promotion import PromotionEvidence
+
+        store = _make_store(tmp_path)
+        self._register_candidate(store, name="cand_z")
+        # Single pass — insufficient streak.
+        history = [
+            PromotionEvidence(
+                retrain_id="r1",
+                shap_importance=0.10,
+                shap_p50_of_active=0.05,
+                shap_p10_of_active=0.01,
+                psi_drift_30d=0.05,
+                backtest_ic_delta=0.01,
+            )
+        ]
+        decision = store.auto_promote("cand_z", history)
+        assert decision.action == "hold"
+
+        meta = store.get_metadata("cand_z")
+        assert "adopted" not in meta.tags
+        assert "deprecated" not in meta.tags
+        # Original tags untouched
+        assert set(meta.tags) == {"candidate", "llm", "crypto"}
+
+    def test_unknown_candidate_raises(self, tmp_path: Path) -> None:
+        store = _make_store(tmp_path)
+        with pytest.raises(KeyError):
+            store.auto_promote("nonexistent", [])
+
+    def test_idempotent_re_promote(self, tmp_path: Path) -> None:
+        """Re-running on already-adopted candidate is hold + no-op."""
+        from sibyl.learning.feature_promotion import PromotionEvidence
+
+        store = _make_store(tmp_path)
+        self._register_candidate(store, name="cand_a")
+        history = [
+            PromotionEvidence(
+                retrain_id=f"r{i}",
+                shap_importance=0.10,
+                shap_p50_of_active=0.05,
+                shap_p10_of_active=0.01,
+                psi_drift_30d=0.05,
+                backtest_ic_delta=0.01,
+            )
+            for i in range(2)
+        ]
+        first = store.auto_promote("cand_a", history)
+        assert first.action == "promote"
+
+        # Same history, second call — already terminal, holds.
+        second = store.auto_promote("cand_a", history)
+        assert second.action == "hold"
+        assert second.reason == "terminal_state"
+
+        # Tags should still be exactly one "adopted"
+        meta = store.get_metadata("cand_a")
+        assert meta.tags.count("adopted") == 1

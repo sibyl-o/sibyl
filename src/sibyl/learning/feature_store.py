@@ -377,6 +377,76 @@ class FeatureStore:
         logger.info("Deleted %d old version(s) of '%s' (kept %d)", deleted, name, keep)
         return deleted
 
+    def auto_promote(
+        self,
+        candidate_name: str,
+        evidence_history: list[Any],
+        *,
+        config: Any | None = None,
+    ) -> Any:
+        """Apply the auto-promotion rule for a candidate feature.
+
+        Closes the candidate→production gap from the 2026-04-30 alpha
+        audit. Decision is delegated to :func:`evaluate_promotion` (pure
+        planner) so the rule itself is exhaustively unit-tested without
+        touching disk; this method only handles tag-mutation when the
+        decision is ``promote`` or ``deprecate``.
+
+        Tags are *additive*: a promoted candidate keeps its
+        ``["candidate", "llm", domain]`` tags and gains ``"adopted"``.
+        Same for ``"deprecated"``. This preserves the audit trail of
+        where the feature came from while making its current lifecycle
+        state queryable via :meth:`list_features` filters.
+
+        Args:
+            candidate_name: Catalog name of the candidate feature set.
+            evidence_history: Newest-LAST list of
+                :class:`PromotionEvidence` rows accumulated across
+                retrains.
+            config: Optional :class:`PromotionConfig` override for
+                thresholds.
+
+        Returns:
+            :class:`PromotionDecision` (action ``"promote"``,
+            ``"deprecate"``, or ``"hold"``).
+        """
+        from sibyl.learning.feature_promotion import (
+            PromotionConfig,
+            evaluate_promotion,
+        )
+
+        meta = self.get_metadata(candidate_name)
+        decision = evaluate_promotion(
+            candidate_name,
+            evidence_history,
+            current_tags=meta.tags,
+            config=config or PromotionConfig(),
+        )
+
+        if decision.action in ("promote", "deprecate") and decision.tag_changes:
+            self._add_tags(candidate_name, meta.version, decision.tag_changes)
+            logger.info(
+                "auto_promote: %s %s (tags=%s, evidence=%d, streak=%d)",
+                candidate_name,
+                decision.action,
+                decision.tag_changes,
+                decision.evidence_count,
+                decision.consecutive_passes,
+            )
+        return decision
+
+    def _add_tags(self, name: str, version: int, new_tags: list[str]) -> None:
+        """Append new tags to a catalog entry, dedup against existing."""
+        with _file_lock(self._catalog_path):
+            for entry in self._catalog:
+                if entry["name"] == name and entry["version"] == version:
+                    existing = list(entry.get("tags") or [])
+                    merged = list(dict.fromkeys([*existing, *new_tags]))
+                    entry["tags"] = merged
+                    self._save_json(self._catalog_path, self._catalog)
+                    return
+            raise KeyError(f"Cannot tag {name} v{version}: not in catalog")
+
     def cross_domain_lookup(
         self,
         source_domain: str,
