@@ -5,6 +5,13 @@ in each submodule, populating the framework's registry. ``AuditRunner.run()``
 then iterates over what's registered.
 """
 
-from sibyl.auditing.checks import config, runtime, scripts  # noqa: F401
+from sibyl.auditing.checks import (  # noqa: F401
+    config,
+    data,
+    models,
+    runtime,
+    scripts,
+    systemd,
+)
 
-__all__ = ["config", "runtime", "scripts"]
+__all__ = ["config", "data", "models", "runtime", "scripts", "systemd"]
