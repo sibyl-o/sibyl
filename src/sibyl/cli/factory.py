@@ -144,6 +144,31 @@ def create_settlement_subscribers(
     bus.subscribe(cal_detector)
     subscribers.append(cal_detector)
 
+    # AnomalyToTicketSubscriber — settlement losses + drift/alpha-decay/regime
+    # events route through anomaly_router into research_queue tickets.
+    # Closes the trader-side anomaly loop (the dashboard wires its own
+    # subscriber for dashboard-side bus traffic; this one catches trader
+    # settlements). Sharing the singleton via set_subscriber() lets
+    # detector publishers (drift_detector, online_feature_selection)
+    # dispatch via get_subscriber().handle(...) without coupling.
+    try:
+        from sibyl.learning.anomaly_to_ticket import (
+            AnomalyToTicketSubscriber,
+            get_subscriber,
+            set_subscriber,
+        )
+        from sibyl.research.queue import ResearchQueue
+
+        if get_subscriber() is None:
+            anomaly_sub = AnomalyToTicketSubscriber(queue=ResearchQueue())
+            set_subscriber(anomaly_sub)
+        else:
+            anomaly_sub = get_subscriber()
+        bus.subscribe(anomaly_sub)
+        subscribers.append(anomaly_sub)
+    except Exception:
+        logger.debug("AnomalyToTicketSubscriber not wired", exc_info=True)
+
     # Persistent per-domain BayesianCalibrationTracker subscriber.
     # Closes the online-recalibration loop: previously adjusted_prob()
     # was called from predict() but on_settlement() was never invoked,

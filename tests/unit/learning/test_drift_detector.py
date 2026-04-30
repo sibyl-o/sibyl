@@ -103,3 +103,76 @@ class TestPersistence:
         assert "scale_factor" in data
         assert "n_updates" in data
         assert "drift_count" in data
+
+
+class TestAnomalyPublish:
+    """Rising-edge of is_drifting publishes a drift_detected event via the
+    AnomalyToTicketSubscriber singleton (when registered)."""
+
+    def _setup_capture_subscriber(self):
+        """Register a capturing fake AnomalyToTicketSubscriber. Returns the
+        capture list and a teardown callable."""
+        from sibyl.learning.anomaly_to_ticket import (
+            get_subscriber,
+            reset_subscriber,
+            set_subscriber,
+        )
+
+        reset_subscriber()
+        captured: list[tuple[str, dict]] = []
+
+        class FakeSub:
+            def handle(self, event_type, payload):
+                captured.append((event_type, dict(payload)))
+                return 1
+
+        set_subscriber(FakeSub())  # type: ignore[arg-type]
+        return captured, reset_subscriber
+
+    def test_no_publish_when_no_subscriber_registered(self):
+        from sibyl.learning.anomaly_to_ticket import reset_subscriber
+
+        reset_subscriber()  # ensure no subscriber
+        detector = CalibrationDriftDetector(delta=0.01)
+        # 100 stable + 100 wildly off → drift fires
+        for _ in range(100):
+            detector.on_settlement(_event(predicted_prob=0.65, outcome=True))
+        for _ in range(100):
+            detector.on_settlement(_event(predicted_prob=0.95, outcome=False))
+        # No exception, no crash; just nothing to assert about a missing sub.
+
+    def test_publishes_once_on_rising_edge(self):
+        captured, teardown = self._setup_capture_subscriber()
+        try:
+            detector = CalibrationDriftDetector(delta=0.01)
+            for _ in range(100):
+                detector.on_settlement(_event(predicted_prob=0.65, outcome=True))
+            for _ in range(100):
+                detector.on_settlement(_event(predicted_prob=0.95, outcome=False))
+            # Exactly one rising edge expected from this stable→broken pattern
+            drift_publishes = [c for c in captured if c[0] == "drift_detected"]
+            assert len(drift_publishes) == 1
+            event_type, payload = drift_publishes[0]
+            assert payload["domain"] == "crypto"  # from SettlementEvent
+            assert payload["feature"] == "calibration_error"
+            assert payload["psi"] >= 0.31  # router threshold guard
+        finally:
+            teardown()
+
+    def test_publish_payload_has_all_router_required_fields(self):
+        captured, teardown = self._setup_capture_subscriber()
+        try:
+            detector = CalibrationDriftDetector(delta=0.01)
+            for _ in range(100):
+                detector.on_settlement(_event(predicted_prob=0.65, outcome=True))
+            for _ in range(100):
+                detector.on_settlement(_event(predicted_prob=0.95, outcome=False))
+            drift_publishes = [c for c in captured if c[0] == "drift_detected"]
+            assert drift_publishes, "expected at least one drift publish"
+            payload = drift_publishes[0][1]
+            # anomaly_router.drift_route requires domain + feature non-empty
+            assert payload["domain"]
+            assert payload["feature"]
+            assert isinstance(payload["psi"], float)
+        finally:
+            teardown()

@@ -3,6 +3,12 @@
 Feeds absolute prediction error ``|predicted_prob - outcome|`` into River's
 ADWIN algorithm.  When the error stream's mean shifts upward, ``is_drifting``
 becomes True and ``scale_factor`` drops to the configured value (default 0.5).
+
+On the rising edge of ``is_drifting`` the detector publishes a
+``drift_detected`` event through the module-level
+``AnomalyToTicketSubscriber`` (when one is registered via
+``learning.anomaly_to_ticket.set_subscriber``). Subscriber dedup + rate
+cap protect downstream from ticket floods.
 """
 
 from __future__ import annotations
@@ -21,9 +27,18 @@ logger = logging.getLogger(__name__)
 class CalibrationDriftDetector:
     """ADWIN-based drift detector for calibration error streams."""
 
-    def __init__(self, delta: float = 0.002, scale_factor: float = 0.5) -> None:
+    def __init__(
+        self,
+        delta: float = 0.002,
+        scale_factor: float = 0.5,
+        *,
+        domain: str | None = None,
+        model: str | None = None,
+    ) -> None:
         self._delta = delta
         self._scale_factor = scale_factor
+        self._domain = domain
+        self._model = model
         self._adwin = ADWIN(delta=delta)
         self._is_drifting = False
         self._drift_count = 0
@@ -43,6 +58,11 @@ class CalibrationDriftDetector:
                     self._n_updates + 1,
                     self._drift_count,
                 )
+                # Rising-edge: publish a drift_detected anomaly. Settlement
+                # event carries the live domain — prefer it over the
+                # constructor default so a single shared detector still
+                # produces accurate per-domain payloads.
+                self._publish_drift(event)
             self._is_drifting = True
             self._non_drift_streak = 0
         else:
@@ -55,6 +75,42 @@ class CalibrationDriftDetector:
                     self._non_drift_streak,
                 )
         self._n_updates += 1
+
+    # -- Anomaly publisher ------------------------------------------------
+
+    def _publish_drift(self, event: SettlementEvent) -> None:
+        """Forward a rising-edge drift to the AnomalyToTicketSubscriber.
+
+        Best-effort. Subscriber may be None (tests, dashboard-only
+        deployments) — silently skip. Payload uses ``psi`` as the
+        anomaly_router's expected key; we feed ADWIN's running estimation
+        as a proxy magnitude (router only checks ``psi > 0.3``).
+        """
+        try:
+            from sibyl.learning.anomaly_to_ticket import get_subscriber
+        except Exception:
+            return
+        subscriber = get_subscriber()
+        if subscriber is None:
+            return
+        try:
+            psi_proxy = max(float(self._adwin.estimation), 0.31)
+        except Exception:
+            psi_proxy = 0.31  # router threshold is 0.3; force above it
+        domain = getattr(event, "domain", None) or self._domain or "unknown"
+        feature = "calibration_error"
+        payload = {
+            "domain": domain,
+            "feature": feature,
+            "psi": psi_proxy,
+            "model": self._model,
+            "n_updates": self._n_updates,
+            "drift_count": self._drift_count,
+        }
+        try:
+            subscriber.handle("drift_detected", payload)
+        except Exception:
+            logger.debug("anomaly publish failed", exc_info=True)
 
     # -- Properties -------------------------------------------------------
 

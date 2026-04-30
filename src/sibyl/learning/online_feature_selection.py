@@ -5,7 +5,11 @@ When a feature's importance drifts downward AND stays below a minimum threshold
 for a configurable number of settlements, it is "retired" (informational only).
 
 This is a SettlementBus subscriber: ``on_settlement()`` increments the internal
-settlement counter and evaluates retirement candidates.
+settlement counter and evaluates retirement candidates. On retirement, the
+selector publishes a ``drift_detected`` anomaly event through the module-level
+``AnomalyToTicketSubscriber`` (when registered via
+``learning.anomaly_to_ticket.set_subscriber``) so the research_queue picks up a
+HYPOTHESIS ticket per retired feature.
 
 **v1 is informational only** -- the ``feature_mask`` and ``retired_features``
 properties are exposed for monitoring but do NOT auto-remove features from the
@@ -167,7 +171,7 @@ class OnlineFeatureSelector:
     def on_settlement(self, event: SettlementEvent) -> None:
         """Process a settlement event -- increment counter and evaluate retirements."""
         self._settlement_count += 1
-        self._evaluate_retirements()
+        self._evaluate_retirements(domain=getattr(event, "domain", None))
 
     # -- Properties ----------------------------------------------------------
 
@@ -267,10 +271,14 @@ class OnlineFeatureSelector:
 
     # -- Internal ------------------------------------------------------------
 
-    def _evaluate_retirements(self) -> None:
-        """Check all drift candidates and retire features that meet criteria."""
+    def _evaluate_retirements(self, *, domain: str | None = None) -> None:
+        """Check all drift candidates and retire features that meet criteria.
+
+        ``domain`` (when provided by the settlement event) is forwarded
+        to the anomaly publish payload so HYPOTHESIS tickets carry it.
+        """
         cfg = self._config
-        newly_retired: list[str] = []
+        newly_retired: list[tuple[str, float]] = []  # (fname, mean_imp)
 
         for fname, drift_at in list(self._drift_detected_at.items()):
             if fname in self._retired:
@@ -302,7 +310,7 @@ class OnlineFeatureSelector:
 
             # All criteria met -- retire
             self._retired.add(fname)
-            newly_retired.append(fname)
+            newly_retired.append((fname, mean_imp))
             logger.warning(
                 "RETIRED feature '%s': mean_importance=%.6f < threshold=%.6f, "
                 "drift persisted for %d settlements (cooldown=%d)",
@@ -318,7 +326,44 @@ class OnlineFeatureSelector:
                 "Online feature selection: %d feature(s) retired this cycle: %s "
                 "(total retired: %d/%d)",
                 len(newly_retired),
-                newly_retired,
+                [fn for fn, _ in newly_retired],
                 len(self._retired),
                 len(self._all_features),
             )
+            self._publish_retirements(newly_retired, domain=domain)
+
+    def _publish_retirements(
+        self,
+        retired: list[tuple[str, float]],
+        *,
+        domain: str | None,
+    ) -> None:
+        """Publish one ``drift_detected`` anomaly per newly retired feature.
+
+        Best-effort. If no AnomalyToTicketSubscriber is registered, or
+        domain is unavailable, the publish is silently skipped — the
+        router requires both ``domain`` and ``feature`` to be non-empty.
+        Subscriber dedup window keeps repeated retirement signals from
+        flooding the queue.
+        """
+        if not domain:
+            return  # router would drop these; don't waste a turn
+        try:
+            from sibyl.learning.anomaly_to_ticket import get_subscriber
+        except Exception:
+            return
+        subscriber = get_subscriber()
+        if subscriber is None:
+            return
+        for fname, mean_imp in retired:
+            payload = {
+                "domain": domain,
+                "feature": fname,
+                "psi": 0.31,  # router checks > 0.3; we've already retired
+                "mean_importance": mean_imp,
+                "origin": "online_feature_retirement",
+            }
+            try:
+                subscriber.handle("drift_detected", payload)
+            except Exception:
+                logger.debug("anomaly publish failed for feature %s", fname, exc_info=True)
