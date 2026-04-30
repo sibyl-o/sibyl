@@ -1,0 +1,28 @@
+[Unit]
+Description=Sibyl equities MAE pretrain runner
+After=network-online.target
+Wants=network-online.target
+# Soft Before=sibyl-retrain-equities so a fresh encoder is available
+# when the Saturday 11:00 CT retrain assembles the LightGBM ranker.
+Before=sibyl-retrain-equities.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Stage P1-3 stub. Stage 3e will replace this with a direct call to
+# the equities pretrainer (MaskedAutoencoderNetwork or
+# ConditionalAutoencoder).
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/pretrain_runner.py --domain equities --window-days 30
+TimeoutStartSec=3600
+MemoryMax=4G
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs /home/sibyl/sibyl/models
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-pretrain-equities
+
+[Install]
+WantedBy=default.target

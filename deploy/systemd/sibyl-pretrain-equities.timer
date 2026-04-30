@@ -1,0 +1,20 @@
+[Unit]
+Description=Sibyl equities MAE pretrain — daily Mon-Sat 03:30 UTC
+
+[Timer]
+# Daily Mon-Sat at 03:30 UTC — Stage P1-3. Equities production thrust
+# (per ADR-002) gets the same daily-pretrain cadence as crypto. Fresh
+# encoder feeds the Saturday 11:00 CT (16:00 UTC) sibyl-retrain-
+# equities run.
+#
+# Stage P1-3 ships this as a stub-only schedule — pretrain_runner.py
+# logs "TODO stage 3e" and exits 0. Stage 3e will wire the actual
+# MaskedAutoencoderNetwork or ConditionalAutoencoder pretrainer call.
+OnCalendar=Mon..Sat *-*-* 03:30:00 UTC
+Timezone=UTC
+Persistent=true
+RandomizedDelaySec=180
+Unit=sibyl-pretrain-equities.service
+
+[Install]
+WantedBy=timers.target

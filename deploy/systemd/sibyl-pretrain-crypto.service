@@ -1,0 +1,27 @@
+[Unit]
+Description=Sibyl crypto MAE pretrain runner
+After=network-online.target
+Wants=network-online.target
+# Soft Before=sibyl-autopilot-retrain so a fresh encoder is available
+# when the Sunday 02:00 UTC retrain assembles the experts.
+Before=sibyl-autopilot-retrain.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Stage P1-3 stub. Stage 3e will replace this with a direct call to
+# MaskedAutoencoderPretrainer on recent unlabeled OHLCV data.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/pretrain_runner.py --domain crypto --window-days 30
+TimeoutStartSec=3600
+MemoryMax=4G
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs /home/sibyl/sibyl/models
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-pretrain-crypto
+
+[Install]
+WantedBy=default.target

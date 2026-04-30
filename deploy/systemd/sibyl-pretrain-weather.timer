@@ -1,0 +1,12 @@
+[Unit]
+Description=Sibyl weather pretrain — weekly Sun 01:15 UTC
+
+[Timer]
+OnCalendar=Sun *-*-* 01:15:00 UTC
+Timezone=UTC
+Persistent=true
+RandomizedDelaySec=120
+Unit=sibyl-pretrain-weather.service
+
+[Install]
+WantedBy=timers.target

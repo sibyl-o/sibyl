@@ -1,0 +1,21 @@
+[Unit]
+Description=Sibyl crypto MAE pretrain — daily Mon-Sat 03:30 UTC
+
+[Timer]
+# Daily Mon-Sat at 03:30 UTC — Stage P1-3. Crypto has the deepest
+# sequence data (dollar bars + 209-feature extractor); a fresh
+# encoder each weekday lets the Sunday autopilot retrain consume
+# 6 days of refined representations. Sunday is reserved for the
+# full retrain itself (sibyl-autopilot-retrain at 02:00 UTC).
+#
+# Stage P1-3 ships this as a stub-only schedule — pretrain_runner.py
+# logs "TODO stage 3e" and exits 0 for all domains. Stage 3e will
+# wire the actual MaskedAutoencoderPretrainer subprocess call here.
+OnCalendar=Mon..Sat *-*-* 03:30:00 UTC
+Timezone=UTC
+Persistent=true
+RandomizedDelaySec=180
+Unit=sibyl-pretrain-crypto.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,24 @@
+[Unit]
+Description=Sibyl weather pretrain runner
+After=network-online.target
+Wants=network-online.target
+Before=sibyl-autopilot-retrain.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Stage P1-3 stub. Stage 3e: build weather pretrainer module first.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/pretrain_runner.py --domain weather --window-days 7
+TimeoutStartSec=1800
+MemoryMax=2G
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs /home/sibyl/sibyl/models
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-pretrain-weather
+
+[Install]
+WantedBy=default.target

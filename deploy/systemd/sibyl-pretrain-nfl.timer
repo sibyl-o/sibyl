@@ -1,0 +1,21 @@
+[Unit]
+Description=Sibyl NFL pretrain — weekly Sun 01:00 UTC
+
+[Timer]
+# Weekly Sunday at 01:00 UTC — Stage P1-3. Sports / weather /
+# economics get a weekly cadence (vs daily for crypto+equities)
+# because their feature pipelines are shallower and a daily encoder
+# refresh would be wasted compute. Sunday timing chains Before=
+# sibyl-autopilot-retrain (02:00 UTC).
+#
+# Stage P1-3 ships this as a stub-only schedule — pretrain_runner.py
+# logs "TODO stage 3e" and exits 0. Stage 3e will build the NFL
+# pretrainer module before wiring real subprocess calls.
+OnCalendar=Sun *-*-* 01:00:00 UTC
+Timezone=UTC
+Persistent=true
+RandomizedDelaySec=120
+Unit=sibyl-pretrain-nfl.service
+
+[Install]
+WantedBy=timers.target
