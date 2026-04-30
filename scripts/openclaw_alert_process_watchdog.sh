@@ -39,9 +39,12 @@ if [ -z "$RESTARTS" ]; then
     exit 0
 fi
 
-# Hash the offending services to dedup across firings — if the same set is
-# flapping, only alert once per cooldown.
-KEY=$(echo "$RESTARTS" | md5sum | awk '{print $1}')
+# Hash the SET OF SERVICE NAMES (not their counts) to dedup across
+# firings. Pre-fix the key included counts like 'svc (3×)\nsvc (4×)'
+# which changed every minute as restarts accumulated, defeating the
+# 1h cooldown — caused 11 alerts to fire over an hour today as the
+# count drifted 3→4→5→6→5→4→3.
+KEY=$(echo "$RESTARTS" | sed 's/ ([0-9]*×)//g' | sort -u | md5sum | awk '{print $1}')
 
 if [ -f "$STATE" ]; then
     LAST_TS=$(awk 'NR==1 {print $1}' "$STATE" 2>/dev/null || echo 0)
