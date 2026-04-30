@@ -893,3 +893,33 @@ After the OpenClaw + deploy.conf work landed, same session closed the planned 5-
 **Tests added**: 23 lessons CRUD + 16 synthesizer + 16 mac_session_debrief + 11 portal lessons GET/POST + 14 anomaly router + 14 anomaly subscriber + 14 auto-promote + 8 routine-log endpoint = ~115 new unit tests across the session.
 
 **Stats** (post-session): 837 src files, ~264K LOC src, ~264K LOC tests, 17,740 unit + 377 integration tests (18,117 total), 11 migrations, 150 deploy units (92 services + 58 timers), 80 registered models (unchanged composition). CI green.
+
+---
+
+## Session 2026-04-29 / 2026-04-30 — Crisis recovery + dashboard rebuild + Phase 5
+
+Two-day session: PgEventBus / retrain unblock, OpenClaw cron substrate moved to systemd after Anthropic billing rejection, full dashboard pane-by-pane audit + 7 fixes shipped, Phase 5 TaskFlow retrain orchestrator, disk-full crisis on root → Docker data-root migration.
+
+**Crisis recovery (04-30 morning)**: root `/` partition hit 100% — ollama container had filled its writable layer with 40.8G of model data (no volume mount). PG (Docker container `sibyl-db-1`) PANIC'd on disk-full at 04:53 UTC, stuck in unclean-recovery loop. Removed ollama → 40.8G freed → PG recovered. Migrated Docker data-root `/opt/docker` → `/home/docker` (790G partition).
+
+**PgEventBus + retrain (04-29)**: `9be338d6` PgEventBus no-arg constructor was passing `password=""` to psycopg2 (silent in-memory fallback every Festina run). Now reads `DB_PASSWORD` via `SibylDatabaseConfig.from_env`. retrain_equities_weekly.sh: replaced `uv run sibyl` with absolute `.venv/bin/sibyl`. `7f4177a6` config alignment: `--ranker lambdarank --horizon 252 --boruta`; promotion check reads nested `metadata.metrics.rank_ic`. 04-30 cron PROMOTED v9 with ratio=1.085 (+8.5% IC vs v7).
+
+**OpenClaw → systemd substrate**: 8 OpenClaw cron jobs all hit Anthropic API billing rejection (third-party app exhausted top-up). Disabling the anthropic plugin didn't reroute — embedded-run code path still requested it explicitly. Replaced with **8 systemd user timers** + scripts that self-notify Telegram via `scripts/lib/telegram_notify.sh`. Zero LLM in path. State files in `/tmp/sibyl-alert-*.state` for cooldown.
+
+**MLB / NHL freshness (04-29)**: `retrain_mlb_on_completion.sh` + `retrain_nhl_on_completion.sh` — DB-backed sentinels (count of newly-settled games). Hourly timers. Fires `sibyl train <domain>` at ≥10 (MLB) / ≥8 (NHL) settled-game threshold.
+
+**Dashboard audit + 7 fixes (04-29 / 04-30)**:
+- `#1` Live Halted stat reads `/api/risk.kill_switches.filter(active)` (was `/api/strategies` — only 1 row).
+- `#2` `/api/portal/risk-gates` returns `currently_tripped: bool` (was historical count).
+- `#3` New `pages/festina.html` + `/api/portal/festina/details` — first-class production-strategy view.
+- `#4` `/api/strategies` replaced; aggregates filled / paper-book / festina / halted-only sources.
+- `#5` Operator worklist widget + `/api/portal/worklist` — severity-sorted single list of "what needs you".
+- `#6` Models table metric-aware (rank_ic for rankers; accuracy/AUC/Brier for classifiers).
+- `#7` Architect page repurposed to **Synthesis** (architect daemon never produced data).
+- Audit polish: `/api/trades` filters `equity_snapshot` by default; markets-page panes render structured summaries.
+
+**Phase 5 TaskFlow retrain (04-30)**: `195ae4dd` `scripts/retrain_equities_taskflow.sh`. Stage-checkpointed: train → validate → decide → register → commit → push. State in `data/retrain/equities_<date>/state.json` for resume. 3-way gate: ≥1.05 auto_promote / <0.95 auto_reject / else ASK via `chat_actions.request(kind=PROMOTE)`. Push retries 3× exp backoff (30s/60s/120s) before Telegram surface. Systemd unit switched.
+
+**Other**: 2 new systemd timers `sibyl-lessons-daily-synth` (10:30 EDT) + `sibyl-lessons-weekly-synth` (Sun 12:00 EDT) — backfilled the orphaned 13-weekly unit (was only in `crontab.txt` documentation). 9 gmk-side commits cherry-pushed to origin.
+
+**Stats** (post-session): 839 src files, ~266K LOC src, ~266K LOC tests, 84 registered models (v9_20260428 + v9_20260430 candidates added — v9_20260430 auto-promoted ratio=1.085 vs v7). 150+ deploy units. CI green.

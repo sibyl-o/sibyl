@@ -210,7 +210,7 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 837 Python source files + 39 R + 6 SQL + 5 Stan + 199 OCaml (lib+test) + 150 deploy units (92 services + 58 timers), ~264K LOC src, ~264K LOC tests, 11 migrations
+- 839 Python source files + 39 R + 6 SQL + 5 Stan + 199 OCaml (lib+test) + 150+ deploy units (8 new sibyl-* alert/freshness timers added 2026-04-29 replacing OpenClaw cron after the anthropic billing-rejection forced systemd-only orchestration), ~266K LOC src, ~266K LOC tests, 11 migrations
 - 17,740 unit tests + 377 integration tests collected (18,117 total), CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (primary brokerage, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
