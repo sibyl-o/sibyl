@@ -22,6 +22,25 @@ def _clear_singleton():
     reset_subscriber()
 
 
+@pytest.fixture(autouse=True)
+def _isolated_state(tmp_path, monkeypatch):
+    """Each test gets a unique state-file path under tmp_path.
+
+    The subscriber's default state path is the relative ``data/anomaly_subscriber_state.json``,
+    which — when tests run from the project root — points at the live
+    file used by the running dashboard. Without this fixture the FIRST
+    test's successful enqueue persists ``dispatched_count`` to disk,
+    and every subsequent test loads it back via ``_load_state()`` →
+    ``dispatched_count`` starts at 5+, ``rate_window`` is full, dedup
+    keys leak across tests. CI flakes accordingly.
+    """
+    monkeypatch.setattr(
+        AnomalyToTicketSubscriber,
+        "_DEFAULT_STATE_PATH",
+        str(tmp_path / "anomaly_subscriber_state.json"),
+    )
+
+
 def _make_subscriber(daily_cap: int = 50):
     """Subscriber with mocked queue + audit."""
     queue = MagicMock()
