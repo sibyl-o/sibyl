@@ -5,13 +5,13 @@ from __future__ import annotations
 import pytest
 
 from sibyl.auditing.framework import (
+    _REGISTRY,
+    SEVERITY_RANK,
     AuditRunner,
     Check,
     Finding,
-    SEVERITY_RANK,
     register_check,
     registered_checks,
-    _REGISTRY,
 )
 
 
@@ -60,9 +60,13 @@ class TestRegisterCheck:
         @register_check("config/foo", "test_check_1", description="desc")
         def fn() -> Finding:
             return Finding(
-                surface="config/foo", check_id="test_check_1",
-                severity="info", ok=True, summary="ok",
+                surface="config/foo",
+                check_id="test_check_1",
+                severity="info",
+                ok=True,
+                summary="ok",
             )
+
         names = [c.check_id for c in registered_checks()]
         assert "test_check_1" in names
 
@@ -70,15 +74,21 @@ class TestRegisterCheck:
         @register_check("alpha/x", "alpha_check", description="")
         def a() -> Finding:
             return Finding(
-                surface="alpha/x", check_id="alpha_check",
-                severity="info", ok=True, summary="ok",
+                surface="alpha/x",
+                check_id="alpha_check",
+                severity="info",
+                ok=True,
+                summary="ok",
             )
 
         @register_check("beta/x", "beta_check", description="")
         def b() -> Finding:
             return Finding(
-                surface="beta/x", check_id="beta_check",
-                severity="info", ok=True, summary="ok",
+                surface="beta/x",
+                check_id="beta_check",
+                severity="info",
+                ok=True,
+                summary="ok",
             )
 
         alphas = registered_checks("alpha/")
@@ -91,15 +101,21 @@ class TestAuditRunner:
         @register_check("test/run", "ok_check")
         def ok() -> Finding:
             return Finding(
-                surface="test/run", check_id="ok_check",
-                severity="info", ok=True, summary="all good",
+                surface="test/run",
+                check_id="ok_check",
+                severity="info",
+                ok=True,
+                summary="all good",
             )
 
         @register_check("test/run", "bad_check")
         def bad() -> Finding:
             return Finding(
-                surface="test/run", check_id="bad_check",
-                severity="warn", ok=False, summary="something off",
+                surface="test/run",
+                check_id="bad_check",
+                severity="warn",
+                ok=False,
+                summary="something off",
             )
 
         runner = AuditRunner(surface_filter="test/")
@@ -128,12 +144,18 @@ class TestAuditRunner:
         def multi() -> list[Finding]:
             return [
                 Finding(
-                    surface="test/multi", check_id="multi.a",
-                    severity="info", ok=True, summary="a",
+                    surface="test/multi",
+                    check_id="multi.a",
+                    severity="info",
+                    ok=True,
+                    summary="a",
                 ),
                 Finding(
-                    surface="test/multi", check_id="multi.b",
-                    severity="block_deploy", ok=False, summary="b",
+                    surface="test/multi",
+                    check_id="multi.b",
+                    severity="block_deploy",
+                    ok=False,
+                    summary="b",
                 ),
             ]
 
@@ -144,11 +166,15 @@ class TestAuditRunner:
     def test_totals_counts_by_severity(self):
         @register_check("test/totals", "ok")
         def ok() -> Finding:
-            return Finding(surface="test/totals", check_id="ok", severity="info", ok=True, summary="")
+            return Finding(
+                surface="test/totals", check_id="ok", severity="info", ok=True, summary=""
+            )
 
         @register_check("test/totals", "bad")
         def bad() -> Finding:
-            return Finding(surface="test/totals", check_id="bad", severity="block_deploy", ok=False, summary="")
+            return Finding(
+                surface="test/totals", check_id="bad", severity="block_deploy", ok=False, summary=""
+            )
 
         runner = AuditRunner(surface_filter="test/totals")
         runner.run()
@@ -159,7 +185,9 @@ class TestAuditRunner:
     def test_block_deploy_count(self):
         @register_check("test/bd", "x")
         def x() -> Finding:
-            return Finding(surface="test/bd", check_id="x", severity="block_deploy", ok=False, summary="")
+            return Finding(
+                surface="test/bd", check_id="x", severity="block_deploy", ok=False, summary=""
+            )
 
         runner = AuditRunner(surface_filter="test/bd")
         runner.run()
@@ -168,7 +196,9 @@ class TestAuditRunner:
     def test_to_report_shape(self):
         @register_check("test/report", "x")
         def x() -> Finding:
-            return Finding(surface="test/report", check_id="x", severity="info", ok=True, summary="")
+            return Finding(
+                surface="test/report", check_id="x", severity="info", ok=True, summary=""
+            )
 
         runner = AuditRunner(surface_filter="test/report")
         runner.run()

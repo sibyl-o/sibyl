@@ -76,9 +76,7 @@ class Check:
 
     def __post_init__(self) -> None:
         if "/" not in self.surface:
-            raise ValueError(
-                f"surface should be 'category/specific' format, got {self.surface!r}"
-            )
+            raise ValueError(f"surface should be 'category/specific' format, got {self.surface!r}")
 
 
 _REGISTRY: list[Check] = []
@@ -141,7 +139,9 @@ class AuditRunner:
                         ok=False,
                         summary=f"check raised {type(exc).__name__}: {exc}",
                         actual=tb[:1000],
-                        remediation="fix the check itself; this is an auditor bug, not a system bug",
+                        remediation=(
+                            "fix the check itself; this is an auditor bug, not a system bug"
+                        ),
                         detail={"check_error": True},
                     )
                 )

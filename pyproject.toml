@@ -152,6 +152,9 @@ select = ["E", "F", "I", "W", "UP", "BLE"]
 "src/sibyl/tracking/**/*.py" = ["BLE001"]
 "src/sibyl/supervisor/**/*.py" = ["BLE001"]
 "src/sibyl/domains/**/*.py" = ["BLE001"]
+# Audit code is defensive by design: a single broken check must never abort
+# the audit run. Each catch is followed by a recorded Finding or skip.
+"src/sibyl/auditing/**/*.py" = ["BLE001"]
 "src/sibyl/backtesting/**/*.py" = ["BLE001"]
 "src/sibyl/db.py" = ["BLE001"]
 "src/sibyl/cache.py" = ["BLE001"]

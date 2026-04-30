@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import re
 import subprocess
-from datetime import UTC, datetime
 from typing import Any
 
 from sibyl.auditing.framework import Finding, register_check
@@ -96,7 +95,9 @@ def _timer_interval_seconds(unit: str) -> int | None:
         return None
     out = result.stdout
     lower = out.lower()
-    if "weekly" in lower or any(d in lower for d in ("mon ", "tue ", "wed ", "thu ", "fri ", "sat ", "sun ")):
+    if "weekly" in lower or any(
+        d in lower for d in ("mon ", "tue ", "wed ", "thu ", "fri ", "sat ", "sun ")
+    ):
         return 7 * 86400
     if "monthly" in lower:
         return 30 * 86400
@@ -178,6 +179,6 @@ def check_systemd_timer_drift() -> Finding:
         check_id="sibyl_timers_recent",
         severity="info",
         ok=True,
-        summary=f"all sibyl-* timers fired recently (within 2 days)",
+        summary="all sibyl-* timers fired recently (within 2 days)",
         detail={"n_timers": sum(1 for r in rows if r["unit"].startswith("sibyl-"))},
     )

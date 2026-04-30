@@ -36,3 +36,14 @@ chat_actions:
     - denied
     - expired
     - consumed
+
+dashboard:
+  # Hard-fail threshold for pane endpoint response time. Above this the
+  # operator perceives the dashboard as broken even on 200 OK.
+  response_max_ms: 2000
+  # Soft threshold reported in the OK finding's detail — used by future
+  # latency-trend dashboards, no action taken at audit time.
+  response_warn_ms: 500
+  # Schema-drift snapshot location. Operator deletes this file to
+  # re-baseline after intentional API changes.
+  schema_snapshot_path: 'data/dashboard_pane_schemas.json'

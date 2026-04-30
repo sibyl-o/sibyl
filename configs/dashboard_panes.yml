@@ -18,6 +18,13 @@
 #   "0.model_id"     → response[0]["model_id"]
 #   "layers.0.name"  → response["layers"][0]["name"]
 #
+# Optional per-pane keys:
+#   min_count        — for list/dict/string field_paths, warn if length
+#                      is below this. Default 0 (no check). Set to 1+
+#                      for panes that legitimately should never be empty
+#                      (catches the silent-empty-data class — worklist
+#                      returning {items: []} despite populated DB).
+#
 # feeds_from_surfaces matches against pipeline-audit Finding.surface
 # strings (e.g. "config/openclaw.json", "lessons/store").
 
@@ -36,6 +43,7 @@ panes:
     page: live
     endpoint: /api/portal/risk-gates
     field_path: layers
+    min_count: 1                # 6 risk layers always configured
     feeds_from_surfaces:
       - chat_actions/queue
 
@@ -70,6 +78,7 @@ panes:
     page: strategies
     endpoint: /api/strategies
     field_path: strategies
+    min_count: 1                # registry should always have entries
     feeds_from_surfaces: []
 
   # ─── Models page ───────────────────────────────────────────────────
@@ -85,6 +94,7 @@ panes:
     page: markets
     endpoint: /api/data-freshness
     field_path: sources
+    min_count: 1                # we always track freshness for ≥1 source
     feeds_from_surfaces:
       - db/duckdb_staleness
 
@@ -129,6 +139,7 @@ panes:
     page: chatops
     endpoint: /api/portal/lessons
     field_path: lessons
+    min_count: 1                # lessons store always has historical content
     feeds_from_surfaces:
       - lessons/store
 

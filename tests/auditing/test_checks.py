@@ -7,10 +7,7 @@ depend on production state. Real PG/IPC are mocked at the boundary.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from unittest.mock import MagicMock, patch
-
-import pytest
 
 from sibyl.auditing.checks.config import (
     check_openclaw_auth_state,
@@ -20,7 +17,6 @@ from sibyl.auditing.checks.scripts import (
     _grep_pipeline_without_guard,
     _has_strict_directive,
 )
-
 
 # ─── config/openclaw.json ────────────────────────────────────────────────
 
@@ -43,9 +39,11 @@ class TestOpenclawModelPrimary:
 
     def test_anthropic_drift_is_block_deploy(self, tmp_path, monkeypatch):
         p = tmp_path / "openclaw.json"
-        p.write_text(json.dumps({
-            "agents": {"defaults": {"model": {"primary": "anthropic/claude-opus-4-7"}}}
-        }))
+        p.write_text(
+            json.dumps(
+                {"agents": {"defaults": {"model": {"primary": "anthropic/claude-opus-4-7"}}}}
+            )
+        )
         monkeypatch.setenv("SIBYL_AUDIT_OPENCLAW_PATH", str(p))
         f = check_openclaw_model_primary()
         assert f.ok is False
@@ -55,9 +53,11 @@ class TestOpenclawModelPrimary:
 
     def test_claude_cli_passes(self, tmp_path, monkeypatch):
         p = tmp_path / "openclaw.json"
-        p.write_text(json.dumps({
-            "agents": {"defaults": {"model": {"primary": "claude-cli/claude-opus-4-7"}}}
-        }))
+        p.write_text(
+            json.dumps(
+                {"agents": {"defaults": {"model": {"primary": "claude-cli/claude-opus-4-7"}}}}
+            )
+        )
         monkeypatch.setenv("SIBYL_AUDIT_OPENCLAW_PATH", str(p))
         f = check_openclaw_model_primary()
         assert f.ok is True
@@ -80,15 +80,19 @@ class TestOpenclawAuthState:
 
     def test_disabled_profile_is_block_deploy(self, tmp_path, monkeypatch):
         p = tmp_path / "auth-state.json"
-        p.write_text(json.dumps({
-            "usageStats": {
-                "anthropic:claude-cli": {
-                    "errorCount": 1,
-                    "disabledUntil": 9999999999000,
-                    "disabledReason": "billing",
+        p.write_text(
+            json.dumps(
+                {
+                    "usageStats": {
+                        "anthropic:claude-cli": {
+                            "errorCount": 1,
+                            "disabledUntil": 9999999999000,
+                            "disabledReason": "billing",
+                        }
+                    }
                 }
-            }
-        }))
+            )
+        )
         monkeypatch.setenv("SIBYL_AUDIT_AUTH_STATE_PATH", str(p))
         f = check_openclaw_auth_state()
         assert f.ok is False
@@ -97,11 +101,11 @@ class TestOpenclawAuthState:
 
     def test_no_disabled_profiles_is_ok(self, tmp_path, monkeypatch):
         p = tmp_path / "auth-state.json"
-        p.write_text(json.dumps({
-            "usageStats": {
-                "anthropic:claude-cli": {"errorCount": 0, "failureCounts": {}}
-            }
-        }))
+        p.write_text(
+            json.dumps(
+                {"usageStats": {"anthropic:claude-cli": {"errorCount": 0, "failureCounts": {}}}}
+            )
+        )
         monkeypatch.setenv("SIBYL_AUDIT_AUTH_STATE_PATH", str(p))
         f = check_openclaw_auth_state()
         assert f.ok is True
@@ -166,8 +170,10 @@ class TestChatActionsCheck:
 
         fake_db = MagicMock()
         fake_db.get_connection.side_effect = ConnectionError("PG down")
-        with patch.object(runtime, "get_db", create=True), \
-             patch("sibyl.db.get_db", return_value=fake_db):
+        with (
+            patch.object(runtime, "get_db", create=True),
+            patch("sibyl.db.get_db", return_value=fake_db),
+        ):
             f = runtime.check_chat_actions_pg()
         assert f.ok is False
         assert f.severity == "warn"
@@ -206,10 +212,14 @@ class TestIpcHeartbeatCheck:
         from sibyl.auditing.checks.runtime import check_ipc_heartbeat
 
         p = tmp_path / "heartbeat.json"
-        p.write_text(json.dumps({
-            "sibyl_last_seen": datetime.now(UTC).isoformat(),
-            "dx_last_seen": datetime.now(UTC).isoformat(),
-        }))
+        p.write_text(
+            json.dumps(
+                {
+                    "sibyl_last_seen": datetime.now(UTC).isoformat(),
+                    "dx_last_seen": datetime.now(UTC).isoformat(),
+                }
+            )
+        )
         monkeypatch.setenv("SIBYL_AUDIT_HEARTBEAT_PATH", str(p))
         f = check_ipc_heartbeat()
         assert f.ok is True
@@ -219,9 +229,13 @@ class TestIpcHeartbeatCheck:
 
         p = tmp_path / "heartbeat.json"
         # 1 hour old
-        p.write_text(json.dumps({
-            "sibyl_last_seen": "2026-01-01T00:00:00+00:00",
-        }))
+        p.write_text(
+            json.dumps(
+                {
+                    "sibyl_last_seen": "2026-01-01T00:00:00+00:00",
+                }
+            )
+        )
         monkeypatch.setenv("SIBYL_AUDIT_HEARTBEAT_PATH", str(p))
         f = check_ipc_heartbeat()
         assert f.ok is False

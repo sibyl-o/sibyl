@@ -21,6 +21,7 @@ logs/
 .flagged
 mlruns/
 reports/audit/
+data/dashboard_pane_schemas.json
 
 # Paper trading state (regenerated at runtime)
 data/paper_state*.json

@@ -93,7 +93,8 @@ def check_registry_consistency() -> Finding:
         )
 
     n_prod = sum(
-        1 for v in registry.values()
+        1
+        for v in registry.values()
         if isinstance(v, dict) and v.get("status") in ("production", "shadow_production")
     )
     return Finding(

@@ -41,7 +41,7 @@ def check_pg_database_size() -> Finding:
     max_gb = float(cfg.get("pg_disk_max_gb", 50.0))
 
     try:
-        from sibyl.db import get_db, SibylDatabaseConfig
+        from sibyl.db import SibylDatabaseConfig, get_db
     except Exception as exc:
         return Finding(
             surface="db/pg_disk",
@@ -80,7 +80,8 @@ def check_pg_database_size() -> Finding:
             remediation=(
                 "investigate which tables are largest: "
                 "`SELECT relname, pg_size_pretty(pg_total_relation_size(relid)) "
-                "FROM pg_catalog.pg_statio_user_tables ORDER BY pg_total_relation_size(relid) DESC LIMIT 10`"
+                "FROM pg_catalog.pg_statio_user_tables "
+                "ORDER BY pg_total_relation_size(relid) DESC LIMIT 10`"
             ),
         )
 
@@ -137,8 +138,7 @@ def check_duckdb_staleness() -> Finding | list[Finding]:
                 summary=f"{f.name} age={age_h:.1f}h (threshold {max_age_h}h)",
                 detail={"age_h": round(age_h, 2)},
                 remediation=(
-                    "run analytics ingestion or check the timer that updates it"
-                    if not ok else ""
+                    "run analytics ingestion or check the timer that updates it" if not ok else ""
                 ),
             )
         )
@@ -172,8 +172,7 @@ def check_research_queue_deadlock() -> Finding:
             # 'updated_at' or a status enum. Try a couple of shapes; the
             # quickest is: anything not 'pending' or 'done' with old timestamp.
             cur.execute(
-                "SELECT count(*) FROM information_schema.tables "
-                "WHERE table_name = 'research_queue'"
+                "SELECT count(*) FROM information_schema.tables WHERE table_name = 'research_queue'"
             )
             if cur.fetchone()[0] == 0:
                 return Finding(
@@ -188,8 +187,10 @@ def check_research_queue_deadlock() -> Finding:
                 "WHERE table_name = 'research_queue'"
             )
             cols = {row[0] for row in cur.fetchall()}
-            ts_col = "claimed_at" if "claimed_at" in cols else (
-                "updated_at" if "updated_at" in cols else "created_at"
+            ts_col = (
+                "claimed_at"
+                if "claimed_at" in cols
+                else ("updated_at" if "updated_at" in cols else "created_at")
             )
             status_col = "status" if "status" in cols else None
             if status_col is None:

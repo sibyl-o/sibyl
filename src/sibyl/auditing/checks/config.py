@@ -85,9 +85,7 @@ def check_openclaw_model_primary() -> Finding:
             ),
         )
 
-    primary = (
-        data.get("agents", {}).get("defaults", {}).get("model", {}).get("primary", "")
-    )
+    primary = data.get("agents", {}).get("defaults", {}).get("model", {}).get("primary", "")
     pattern = re.compile(expected_regex)
 
     if not primary:
@@ -146,9 +144,7 @@ def check_openclaw_model_primary() -> Finding:
 def check_openclaw_auth_state() -> Finding:
     """Read agents/main/agent/auth-state.json + check no profile is disabled."""
     cfg = _load_audit_config()
-    json_path_str = (cfg.get("config", {}) or {}).get(
-        "openclaw_json_path", _DEFAULT_OPENCLAW_PATH
-    )
+    json_path_str = (cfg.get("config", {}) or {}).get("openclaw_json_path", _DEFAULT_OPENCLAW_PATH)
     base = Path(json_path_str).parent
     auth_state = base / "agents" / "main" / "agent" / "auth-state.json"
     auth_state_str = os.environ.get("SIBYL_AUDIT_AUTH_STATE_PATH", str(auth_state))

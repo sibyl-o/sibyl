@@ -60,8 +60,7 @@ def check_chat_actions_pg() -> Finding:
     try:
         with get_db().get_connection() as c, c.cursor() as cur:
             cur.execute(
-                "SELECT count(*) FROM chat_actions WHERE status = 'pending' "
-                "AND expires_at < now()"
+                "SELECT count(*) FROM chat_actions WHERE status = 'pending' AND expires_at < now()"
             )
             stuck = cur.fetchone()[0]
             cur.execute("SELECT count(*) FROM chat_actions")
@@ -161,9 +160,7 @@ def check_lessons_round_trip() -> Finding:
         )
 
     try:
-        rows = store.list_recent(
-            sources=["auto:pipeline_audit_probe"], days=1, limit=5
-        )
+        rows = store.list_recent(sources=["auto:pipeline_audit_probe"], days=1, limit=5)
     except Exception as exc:
         return Finding(
             surface="lessons/store",
@@ -207,9 +204,7 @@ def check_ipc_heartbeat() -> Finding:
     cfg = _load_audit_config()
     ipc_section = cfg.get("ipc", {}) if isinstance(cfg, dict) else {}
     path_str = ipc_section.get("heartbeat_path") or _DEFAULT_HEARTBEAT_PATH
-    max_age_s = int(
-        ipc_section.get("sibyl_last_seen_max_age_s") or _DEFAULT_HEARTBEAT_MAX_AGE_S
-    )
+    max_age_s = int(ipc_section.get("sibyl_last_seen_max_age_s") or _DEFAULT_HEARTBEAT_MAX_AGE_S)
     path_str = os.environ.get("SIBYL_AUDIT_HEARTBEAT_PATH", path_str)
     path = Path(path_str)
 
@@ -461,9 +456,9 @@ def check_chatops_consumer_log() -> Finding:
             check_id="chatops_consumer_recent_log",
             severity="warn",
             ok=False,
-            summary=f"latest chatops-consumer log {age_s/60:.1f}min old",
+            summary=f"latest chatops-consumer log {age_s / 60:.1f}min old",
             expected="< 5 min",
-            actual=f"{age_s/60:.1f} min ({latest.name})",
+            actual=f"{age_s / 60:.1f} min ({latest.name})",
             remediation="cron/timer for 12-chatops-consumer.sh has stalled",
         )
 
@@ -512,7 +507,8 @@ def check_process_health_no_stale() -> Finding:
 
     services = health.get("services") or []
     stale = [
-        s.get("name", "?") for s in services
+        s.get("name", "?")
+        for s in services
         if s.get("active_state") == "failed" or s.get("sub_state") in ("failed", "dead")
     ]
     if stale:
@@ -525,7 +521,9 @@ def check_process_health_no_stale() -> Finding:
             expected="no failed services",
             actual=", ".join(stale[:5]),
             detail={"failed_services": stale},
-            remediation="investigate via `systemctl --user status <unit>` + `journalctl --user -u <unit>`",
+            remediation=(
+                "investigate via `systemctl --user status <unit>` + `journalctl --user -u <unit>`"
+            ),
         )
 
     return Finding(
@@ -581,7 +579,14 @@ def check_anomaly_ratelimit_persisted() -> Finding:
         )
 
     has_persistence = any(
-        kw in src for kw in ("ratelimit_path", "ratelimit_state", "ratelimit.json", "_load_state", "_save_state")
+        kw in src
+        for kw in (
+            "ratelimit_path",
+            "ratelimit_state",
+            "ratelimit.json",
+            "_load_state",
+            "_save_state",
+        )
     )
     if has_persistence:
         return Finding(
