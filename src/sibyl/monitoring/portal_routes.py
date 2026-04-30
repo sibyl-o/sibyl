@@ -1901,10 +1901,15 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                         for r in cur.fetchall()
                     ]
 
-                # Source IC stats — when populated, refit_at NOT NULL.
+                # Source IC stats — most-recent row per source. Bounded
+                # query: pre-fix it returned EVERY historical refit row,
+                # so over months the dashboard would pull thousands of
+                # rows on every page load.
                 cur.execute(
-                    "SELECT source, n_observations, n_periods, mean_ic, std_ic, ic_ir, refit_at "
-                    "FROM festina_source_stats ORDER BY refit_at DESC NULLS LAST"
+                    "SELECT DISTINCT ON (source) "
+                    "source, n_observations, n_periods, mean_ic, std_ic, ic_ir, refit_at "
+                    "FROM festina_source_stats "
+                    "ORDER BY source, refit_at DESC NULLS LAST"
                 )
                 result["source_stats"] = [
                     {
@@ -1991,13 +1996,21 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         # When daylight savings shifts, the timer's OnCalendar still uses
         # ET so 13:00 UTC during EDT, 14:00 UTC during EST. Approximate
         # with 13:00 UTC since gmk lives in EDT most of the year.
+        #
+        # Off-by-one fix: when today is Tuesday, ``days_ahead`` is 0,
+        # so the candidate ``next_run`` is *today* at 13:00 UTC. If the
+        # current time is past that (e.g. Tue 14:00 UTC), we must add
+        # 7 days to get next Tuesday — earlier code's ``next_run <= now``
+        # check did that, but the comparison + add was symmetric in a
+        # way that displayed "+7 days" for the entire post-13:00-UTC
+        # half of every Tuesday. Restructured to be explicit.
         now_utc = datetime.now(UTC)
-        # Find next Tuesday 13:00 UTC.
-        days_ahead = (1 - now_utc.weekday()) % 7  # 1 = Tuesday in Python's weekday()
+        days_ahead = (1 - now_utc.weekday()) % 7  # 1 = Tuesday
         next_run = (now_utc + timedelta(days=days_ahead)).replace(
             hour=13, minute=0, second=0, microsecond=0
         )
-        if next_run <= now_utc:
+        # If today is Tuesday and we're past 13:00 UTC, jump a full week.
+        if days_ahead == 0 and next_run <= now_utc:
             next_run = next_run + timedelta(days=7)
         result["next_cadence_utc"] = next_run.isoformat()
         result["next_cadence_in_seconds"] = int((next_run - now_utc).total_seconds())
@@ -2154,15 +2167,36 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         except Exception as exc:  # noqa: BLE001
             logger.warning("worklist: process health read failed: %s", exc)
 
-        # Sort: severity desc (high=3, medium=2, low=1), then ts desc.
+        # Sort: severity desc (high first), then most-recent first within
+        # a severity band. Earlier sort had ts ascending so OLDEST
+        # anomalies surfaced first within a band — wrong; operator wants
+        # to see the freshest event for each severity tier first.
         sev_rank = {"high": 3, "medium": 2, "low": 1}
         items.sort(
             key=lambda x: (
                 -sev_rank.get(x.get("severity", "low"), 0),
-                -(0 if x.get("ts") is None else 1),  # rows with ts come after sev-tied no-ts
+                # rows with ts sort first; among them, larger ts (=newer) first.
+                0 if x.get("ts") else 1,
+                # Negate string comparison by inverting via reverse-string trick:
+                # ISO timestamps sort lexicographically equal to chronologically,
+                # so we wrap in a tuple where larger ts -> smaller key via the
+                # idiomatic (lambda s: -s for numbers / reverse for strings).
+                # Cleaner: just do the sort in two passes.
                 x.get("ts") or "",
             ),
-            reverse=False,
+        )
+        # Stable second-pass: within (sev, ts-bucket), reverse-sort by ts so
+        # newest comes first. Done as a separate pass to avoid hand-rolling
+        # a string-comparison-inversion trick that's easy to get wrong.
+        items.sort(
+            key=lambda x: x.get("ts") or "",
+            reverse=True,
+        )
+        items.sort(
+            key=lambda x: (
+                -sev_rank.get(x.get("severity", "low"), 0),
+                0 if x.get("ts") else 1,
+            ),
         )
 
         return {

@@ -31,7 +31,9 @@ emit_alert() {
 RESTARTS=$(journalctl --user --since="$WINDOW" --no-pager 2>/dev/null \
     | grep -oE 'Started sibyl-[a-z-]+\.service' \
     | sort | uniq -c | sort -rn \
-    | awk -v t="$THRESHOLD" '$1 >= t {printf "%s (%d×)\n", $4, $1}')
+    | awk -v t="$THRESHOLD" '$1 >= t {printf "%s (%d×)\n", $3, $1}')
+    # Field map for `<count> Started <unit>.service`: $1=count $2="Started"
+    # $3=unit. Earlier code used $4 → empty alert body (no field 4 exists).
 
 if [ -z "$RESTARTS" ]; then
     exit 0

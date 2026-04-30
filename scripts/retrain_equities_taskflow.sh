@@ -42,31 +42,59 @@ notify() { command -v telegram_notify >/dev/null && telegram_notify "$1" "$2" ||
 # ─── State helpers ─────────────────────────────────────────────────────
 
 if [ ! -f "$STATE_FILE" ]; then
-    "$PY_BIN" -c "import json; json.dump({'stages_complete': [], 'date_tag': '$DATE_TAG', 'created_at': '$(date -u +%FT%TZ)'}, open('$STATE_FILE','w'), indent=2)"
+    STATE_FILE_INIT="$STATE_FILE" DATE_TAG_INIT="$DATE_TAG" "$PY_BIN" - <<'PYEOF'
+import json, os
+from datetime import datetime, UTC
+json.dump({
+    "stages_complete": [],
+    "date_tag": os.environ["DATE_TAG_INIT"],
+    "created_at": datetime.now(UTC).isoformat(),
+}, open(os.environ["STATE_FILE_INIT"], "w"), indent=2)
+PYEOF
 fi
 
+# All state helpers pass values via argv to avoid shell-injection from
+# floats/ratios/IDs that might contain quote characters or look like
+# Python expressions. Earlier versions interpolated $1/$2 directly into
+# the python -c string — code-review flagged this as a real injection
+# surface, plus the auto-float-coercion ('47'.isdigit() == True) broke
+# the chat_action_id resume path because int('47.0') raises.
 stage_done() {
-    "$PY_BIN" -c "import json,sys; d=json.load(open('$STATE_FILE')); sys.exit(0 if '$1' in d.get('stages_complete',[]) else 1)" 2>/dev/null
+    STATE_FILE="$STATE_FILE" STAGE="$1" "$PY_BIN" - <<'PYEOF' 2>/dev/null
+import json, os, sys
+d = json.load(open(os.environ["STATE_FILE"]))
+sys.exit(0 if os.environ["STAGE"] in d.get("stages_complete", []) else 1)
+PYEOF
 }
 mark_stage() {
-    "$PY_BIN" -c "
-import json
-d = json.load(open('$STATE_FILE'))
-if '$1' not in d.setdefault('stages_complete', []):
-    d['stages_complete'].append('$1')
-json.dump(d, open('$STATE_FILE','w'), indent=2)
-"
+    STATE_FILE="$STATE_FILE" STAGE="$1" "$PY_BIN" - <<'PYEOF'
+import json, os
+p = os.environ["STATE_FILE"]
+d = json.load(open(p))
+stage = os.environ["STAGE"]
+if stage not in d.setdefault("stages_complete", []):
+    d["stages_complete"].append(stage)
+json.dump(d, open(p, "w"), indent=2)
+PYEOF
 }
 state_set() {
-    "$PY_BIN" -c "
-import json
-d = json.load(open('$STATE_FILE'))
-d['$1'] = '$2' if not '$2'.replace('.','',1).replace('-','',1).isdigit() else float('$2')
-json.dump(d, open('$STATE_FILE','w'), indent=2)
-"
+    # All values stored as strings — caller casts at read time. The
+    # earlier "auto-detect floats" hack treated chat_action_id="47" as
+    # 47.0 which then broke int("47.0") on the resume path.
+    STATE_FILE="$STATE_FILE" KEY="$1" VAL="$2" "$PY_BIN" - <<'PYEOF'
+import json, os
+p = os.environ["STATE_FILE"]
+d = json.load(open(p))
+d[os.environ["KEY"]] = os.environ["VAL"]
+json.dump(d, open(p, "w"), indent=2)
+PYEOF
 }
 state_get() {
-    "$PY_BIN" -c "import json; d=json.load(open('$STATE_FILE')); print(d.get('$1',''))" 2>/dev/null || echo ""
+    STATE_FILE="$STATE_FILE" KEY="$1" "$PY_BIN" - <<'PYEOF' 2>/dev/null || echo ""
+import json, os
+d = json.load(open(os.environ["STATE_FILE"]))
+print(d.get(os.environ["KEY"], ""))
+PYEOF
 }
 
 # ─── Stage 1: train ────────────────────────────────────────────────────
