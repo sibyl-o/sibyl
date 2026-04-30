@@ -31,13 +31,23 @@ emit_alert() {
 }
 
 # Read kill switch via dashboard API (avoids importing python).
-RESP=$(curl -fsS \
-    -H "Authorization: Bearer ${SIBYL_DASHBOARD_TOKEN}" \
-    -H "X-API-Key: ${SIBYL_DASHBOARD_ADMIN_KEY}" \
-    "http://127.0.0.1:8271/api/portal/risk-gates" 2>/dev/null) || {
-    emit_alert "🚨 dashboard /api/portal/risk-gates UNREACHABLE"
-    exit 1
+# Bounded curl + 1 retry: dashboard restarts take ~5s and during that
+# window the old uvicorn is shutting down + new isn't bound yet. A bare
+# unbounded curl during this window emitted UNREACHABLE alerts twice
+# during the 04-30 dashboard restart — false-positive noise.
+fetch_gates() {
+    curl -fsS --max-time 5 \
+        -H "Authorization: Bearer ${SIBYL_DASHBOARD_TOKEN}" \
+        -H "X-API-Key: ${SIBYL_DASHBOARD_ADMIN_KEY}" \
+        "http://127.0.0.1:8271/api/portal/risk-gates" 2>/dev/null
 }
+if ! RESP=$(fetch_gates); then
+    sleep 5
+    if ! RESP=$(fetch_gates); then
+        emit_alert "🚨 dashboard /api/portal/risk-gates UNREACHABLE (2 attempts)"
+        exit 1
+    fi
+fi
 
 # Schema: {"layers": [{"name": "KillSwitch"|..., "last_trip_ts": iso|null, "trips_recent": int}]}
 # Alert if any layer tripped in the last 5 min — ts comparison handles wallclock drift.

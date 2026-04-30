@@ -14,7 +14,10 @@ export PATH="$HOME/.local/bin:$PATH"
 HEARTBEAT=/tmp/sibyl-dx/heartbeat.json
 STATE=/tmp/sibyl-alert-ipc-stale.state
 COOLDOWN_S=1800
-STALE_S=180  # 3 min — well past DX-paper's 60s threshold so we don't echo benign races
+STALE_S=240  # 4 min — bumped 2026-04-30 from 180s after spurious 182s alerts;
+             # Python writes heartbeat ~every 60s, OCaml threshold is 60s, so
+             # 240s gives 4× cushion vs 3× — eliminates margin-of-error noise
+             # without masking real outages (which look like minutes/hours).
 NOW=$(date +%s)
 
 # shellcheck source=/home/sibyl/sibyl/scripts/lib/telegram_notify.sh
