@@ -1,0 +1,38 @@
+# Sibyl × OpenClaw pipeline audit thresholds.
+#
+# Read by the auditing checks. Operator can tune per environment without
+# editing Python. Missing keys fall back to the defaults in code.
+
+config:
+  # ``model.primary`` in ~/.openclaw/openclaw.json. Anchored regex; failure
+  # is block_deploy because it caused the 2026-04-29 billing-spam incident.
+  openclaw_model_primary_regex: '^claude-cli/'
+  openclaw_json_path: '/home/sibyl/.openclaw/openclaw.json'
+
+scripts:
+  # Directory of alert scripts to audit for shell-script bug patterns.
+  alert_glob: 'scripts/openclaw_alert_*.sh'
+  required_strict_directives:
+    - 'set -euo pipefail'
+  # Pipelines ending in `grep` need `|| true` (or `set +e` block) since
+  # grep returns 1 on no-match and pipefail aborts the whole pipeline.
+  pipeline_tail_pattern: 'grep'
+
+ipc:
+  heartbeat_path: '/tmp/sibyl-dx/heartbeat.json'
+  sibyl_last_seen_max_age_s: 240   # 4 min — matches the threshold in
+                                   # openclaw_alert_ipc_stale.sh after
+                                   # the 2026-04-30 bump from 180s.
+
+chat_actions:
+  # No pending chat_action should sit past its expires_at — that means
+  # the consumer cron stopped sweeping or the operator's responsiveness
+  # window blew through (and a pending HALT etc. would be silently expired).
+  max_pending_age_relative_s: 0    # i.e. now() > expires_at = stuck.
+  # Status enum that should match VALID_STATUSES in chat_ops/actions.py.
+  expected_statuses:
+    - pending
+    - confirmed
+    - denied
+    - expired
+    - consumed

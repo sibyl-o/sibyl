@@ -282,6 +282,11 @@ from sibyl.cli.mcp_cli import mcp_app  # noqa: E402
 
 app.add_typer(mcp_app, name="mcp")
 
+# Audit sub-app — pipeline + dashboard audits backed by sibyl/auditing/.
+from sibyl.cli.audit_cli import audit_app  # noqa: E402
+
+app.add_typer(audit_app, name="audit")
+
 
 @app.command("funding-harvest")
 def funding_harvest_run_once(
