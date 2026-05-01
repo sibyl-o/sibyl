@@ -28,6 +28,28 @@
   <div data-stat="recs"></div>
 </div>
 
+<!-- Active traders + DX/Alpaca IPC liveness — composed client-side from
+     /api/trading (paper book pnl_history age) + /api/ipc (DX feeds).
+     Gives the operator a "what's actually running" view independent of
+     systemd unit state, which often disagrees with reality (audit
+     2026-05-01 found sibyl-paper-* services 'disabled' yet running). -->
+<div class="grid cols-12" style="margin-top: 8px; gap: 8px">
+  <div class="span-7 widget" data-widget-id="live-traders">
+    <div class="widget-header">
+      <span class="title">Active traders</span>
+      <span class="muted" id="live-traders-summary"></span>
+    </div>
+    <div class="widget-body" id="live-traders-mount"></div>
+  </div>
+  <div class="span-5 widget" data-widget-id="live-ipc-feeds">
+    <div class="widget-header">
+      <span class="title">DX / Alpaca feeds</span>
+      <span class="muted" id="live-ipc-summary"></span>
+    </div>
+    <div class="widget-body" id="live-ipc-mount"></div>
+  </div>
+</div>
+
 <!-- Trade tape (NYSE-style) -->
 <div id="live-tape"></div>
 
@@ -69,6 +91,8 @@
     bootWorklist();
     bootHalts();
     bootStats();
+    bootTraders();
+    bootIPCFeeds();
     bootTape();
     bootGates();
     bootHeartbeats();
@@ -273,6 +297,120 @@
 
   function bootTape() {
     W.LiveFeed.mount(document.getElementById("live-tape"), { maxItems: 30 });
+  }
+
+  // ─── Active traders + IPC feeds (audit 2026-05-01 — closes the gap
+  // where the dashboard rendered stale state as if current and didn't
+  // surface OCaml DX / Alpaca activity at all) ──────────────────────
+  async function bootTraders() {
+    const mount = document.getElementById("live-traders-mount");
+    const summary = document.getElementById("live-traders-summary");
+    if (!mount) return;
+    try {
+      const data = await App.fetchJSON("/api/trading");
+      const rows = Array.isArray(data) ? data : (data.strategies || []);
+      const now = Date.now();
+      const sampleTs = (s) => s && (s.ts || s.timestamp);
+      const fmtAge = (s) => {
+        if (s == null) return "?";
+        if (s < 60) return s + "s";
+        if (s < 3600) return Math.floor(s / 60) + "m";
+        if (s < 86400) return Math.floor(s / 3600) + "h";
+        return Math.floor(s / 86400) + "d";
+      };
+      // Per strategy: last_pnl_age + ks state. Color by data freshness.
+      const enriched = rows.map(r => {
+        const label = r.label || r.domain || "?";
+        const hist = Array.isArray(r.pnl_history) ? r.pnl_history : [];
+        let age_s = null;
+        if (hist.length) {
+          const last = hist[hist.length - 1];
+          const ts = sampleTs(last);
+          if (ts) {
+            const t = new Date(ts).getTime();
+            if (!isNaN(t)) age_s = Math.max(0, Math.floor((now - t) / 1000));
+          }
+        }
+        const ks = !!(r.kill_switch_active || (r.kill_switch && r.kill_switch.triggered));
+        return { label, age_s, ks, equity_cents: r.equity_cents,
+                 pos: r.open_positions, trades: r.trade_count };
+      });
+      // Sort by freshness ascending (freshest first).
+      enriched.sort((a, b) => (a.age_s ?? 1e12) - (b.age_s ?? 1e12));
+      const live = enriched.filter(e => e.age_s != null && e.age_s < 3600).length;
+      const stale = enriched.filter(e => e.age_s == null || e.age_s >= 86400).length;
+      summary.textContent = `${live} live (<1h) · ${stale} stale (>24h or unknown) · ${enriched.length} total`;
+      mount.innerHTML = `
+        <div style="display:grid;grid-template-columns:140px 70px 90px 70px 70px 1fr;gap:6px;font-size:11px;padding:4px 8px;color:#888;border-bottom:1px solid #333">
+          <div>strategy</div><div>age</div><div>equity</div><div>pos</div><div>trades</div><div></div>
+        </div>
+        ${enriched.map(e => {
+          const ageBg = e.age_s == null ? "#444"
+            : e.age_s < 3600 ? "#1a4d1a"
+            : e.age_s < 86400 ? "#665522"
+            : "#7a1a1a";
+          const ageColor = e.age_s == null ? "#bbb"
+            : e.age_s < 3600 ? "#cfc"
+            : e.age_s < 86400 ? "#fec"
+            : "#fcc";
+          const haltBadge = e.ks
+            ? '<span style="background:#7a1a1a;color:#fcc;padding:1px 4px;border-radius:2px;font-size:10px;font-weight:bold">HALT</span>'
+            : '';
+          return `<div style="display:grid;grid-template-columns:140px 70px 90px 70px 70px 1fr;gap:6px;font-size:12px;padding:4px 8px;border-bottom:1px solid #222">
+            <div><strong>${App.escapeHtml(e.label)}</strong></div>
+            <div><span style="background:${ageBg};color:${ageColor};padding:1px 6px;border-radius:2px;font-size:11px">${e.age_s == null ? "—" : fmtAge(e.age_s)}</span></div>
+            <div>${e.equity_cents != null ? App.fmtUSD(e.equity_cents / 100) : "—"}</div>
+            <div>${e.pos != null ? e.pos : "—"}</div>
+            <div>${e.trades != null ? e.trades : "—"}</div>
+            <div>${haltBadge}</div>
+          </div>`;
+        }).join("")}`;
+    } catch (err) {
+      mount.innerHTML = `<div class="page-error">${err}</div>`;
+    }
+  }
+
+  async function bootIPCFeeds() {
+    const mount = document.getElementById("live-ipc-mount");
+    const summary = document.getElementById("live-ipc-summary");
+    if (!mount) return;
+    try {
+      const data = await App.fetchJSON("/api/ipc");
+      const files = data.files || [];
+      const active = data.active_files != null ? data.active_files : files.filter(f => f.exists && !f.stale).length;
+      const stale = data.stale_files != null ? data.stale_files : files.filter(f => f.exists && f.stale).length;
+      summary.textContent = `${active} active · ${stale} stale · ${files.length} total`;
+      // Surface OCaml DX + Alpaca + Festina IPC files. Each row colored
+      // by freshness — operator instantly sees if delta-hedge / options-
+      // chain / portfolio-greeks feeds are still flowing.
+      const fmtAge = (s) => {
+        if (s == null) return "?";
+        if (s < 60) return s.toFixed(0) + "s";
+        if (s < 3600) return (s / 60).toFixed(0) + "m";
+        if (s < 86400) return (s / 3600).toFixed(0) + "h";
+        return (s / 86400).toFixed(0) + "d";
+      };
+      mount.innerHTML = files.length === 0
+        ? `<div class="muted" style="padding:8px;font-size:11px">no IPC files (DX engine + Alpaca paper-trader inactive)</div>`
+        : files.map(f => {
+            const age = f.age_seconds;
+            const stale = f.stale;
+            const bg = !f.exists ? "#444"
+              : stale ? "#7a1a1a"
+              : age != null && age < 60 ? "#1a4d1a"
+              : "#665522";
+            const fg = !f.exists ? "#bbb"
+              : stale ? "#fcc"
+              : age != null && age < 60 ? "#cfc"
+              : "#fec";
+            return `<div style="display:grid;grid-template-columns:1fr 60px;gap:6px;font-size:11px;padding:3px 8px;border-bottom:1px solid #222">
+              <div><code>${App.escapeHtml(f.file)}</code></div>
+              <div style="text-align:right"><span style="background:${bg};color:${fg};padding:1px 6px;border-radius:2px">${f.exists ? fmtAge(age) : "missing"}</span></div>
+            </div>`;
+          }).join("");
+    } catch (err) {
+      mount.innerHTML = `<div class="page-error">${err}</div>`;
+    }
   }
 
   async function bootGates() {
