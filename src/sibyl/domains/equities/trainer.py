@@ -81,6 +81,14 @@ class EquitiesTrainerConfig:
     use_autoencoder: bool = False  # Conditional autoencoder (Gu-Kelly-Xiu 2021)
     use_factor_timing: bool = False  # Factor timing macro overlay
 
+    # Pillar 4 altdata toggle: when True, trainer hydrates BLS / AIS /
+    # USPTO signals from their parquet stores (written by the
+    # corresponding fetcher timers) and passes them into
+    # EquitiesFeatureExtractor.extract(). When False (default), the
+    # three signal dicts default to None and the new feature columns
+    # are all NaN — production v7 retrains stay byte-identical.
+    use_altdata_features: bool = False
+
     n_estimators: int = 500
     early_stopping_rounds: int = 50
     xgb_params: dict[str, Any] = field(

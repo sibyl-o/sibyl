@@ -387,8 +387,17 @@ def _ingest_equities(
     console: Console,
     lookback_days: int = 1100,
 ) -> None:
-    """Ingest equities data."""
+    """Ingest equities data.
+
+    The ``altdata`` source routes to the Pillar 4 fetchers (BLS / AIS /
+    USPTO). All three are best-effort — a failure in one doesn't block
+    the others. Counts of 0 are normal on quota-exhaustion days.
+    """
     import asyncio
+
+    if source == "altdata":
+        _ingest_equities_altdata(console)
+        return
 
     from sibyl.domains.equities.ingestion import EquityIngestion
 
@@ -399,11 +408,68 @@ def _ingest_equities(
 
     ingestion = EquityIngestion()
     try:
-        counts = asyncio.run(
-            ingestion.ingest(source, tickers=ticker_list, lookback_days=lookback_days)
-        )
+        asyncio.run(ingestion.ingest(source, tickers=ticker_list, lookback_days=lookback_days))
     finally:
         asyncio.run(ingestion.close())
+
+
+def _ingest_equities_altdata(console: Console) -> None:
+    """Run the BLS / AIS / USPTO altdata fetchers + persist parquet.
+
+    Each fetcher is independent and soft-failing: an outage in one
+    source doesn't prevent the others from running. Output goes to
+    ``data/equities/altdata/{bls,ais,uspto}.parquet`` via the existing
+    ``EquityDataStore._save_df`` helper.
+    """
+    import asyncio
+    from pathlib import Path
+
+    from sibyl.domains.equities.data.ais_shipping_fetcher import AISShippingFetcher
+    from sibyl.domains.equities.data.bls_employment_fetcher import (
+        BLSEmploymentFetcher,
+    )
+    from sibyl.domains.equities.data.uspto_patents_fetcher import USPTOPatentsFetcher
+
+    out_dir = Path("data/equities/altdata")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    async def _run() -> dict[str, int]:
+        counts: dict[str, int] = {}
+
+        bls = BLSEmploymentFetcher()
+        try:
+            df = await bls.fetch()
+            counts["bls_employment"] = len(df)
+            if not df.empty:
+                df.to_parquet(out_dir / "bls_employment.parquet", index=False)
+        finally:
+            await bls.close()
+
+        ais = AISShippingFetcher()
+        try:
+            df = await ais.fetch()
+            counts["ais_shipping"] = len(df)
+            if not df.empty:
+                df.to_parquet(out_dir / "ais_shipping.parquet", index=False)
+        finally:
+            await ais.close()
+
+        uspto = USPTOPatentsFetcher()
+        try:
+            df = await uspto.fetch()
+            counts["uspto_patents"] = len(df)
+            if not df.empty:
+                df.to_parquet(out_dir / "uspto_patents.parquet", index=False)
+        finally:
+            await uspto.close()
+
+        return counts
+
+    console.print("[bold green]Ingesting equities altdata[/] — BLS + AIS + USPTO")
+    counts = asyncio.run(_run())
+    for source, n in counts.items():
+        console.print(f"  {source}: [cyan]{n}[/] rows")
+    console.print("[green]Equities altdata ingestion complete[/]")
 
     for src_name, count in counts.items():
         console.print(f"  {src_name}: [cyan]{count}[/] rows")

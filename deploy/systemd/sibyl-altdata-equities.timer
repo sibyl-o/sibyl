@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl equities altdata daily ingestion timer (06:30 UTC)
+
+[Timer]
+# Daily at 06:30 UTC. After FRED's pre-open refresh and before the
+# main equities ingest at 07:00, so the v9 retrain candidate (when
+# use_altdata_features=True) sees fresh BLS/AIS/USPTO signals.
+OnCalendar=*-*-* 06:30:00
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

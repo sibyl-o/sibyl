@@ -8,7 +8,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+from sibyl.domains.equities.extractor import (
+    EquitiesFeatureExtractor,
+    _ais_shipping_keys,
+    _bls_employment_keys,
+    _uspto_patents_keys,
+)
 
 
 @pytest.fixture
@@ -82,7 +87,8 @@ class TestEmptyFeatures:
 class TestExtractNoData:
     def test_no_args_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor.extract()
-        assert len(features) == 434
+        # 434 base + 11 Pillar 4 altdata (5 BLS + 3 AIS + 3 USPTO) = 445.
+        assert len(features) == 445
         assert all(np.isnan(v) for v in features.values())
 
     def test_none_prices_all_nan_technical(self, extractor: EquitiesFeatureExtractor) -> None:
@@ -1185,3 +1191,106 @@ class TestValuationHistoryFeatures:
         # Only 4 non-zero: [10, 20, 30, 40], mean=25, current=40
         expected = 40.0 / 25.0
         assert abs(result["pe_vs_5y_avg"] - expected) < 1e-10
+
+
+# ============================================================================
+# Pillar 4 altdata signal injection
+# ============================================================================
+
+
+class TestAltdataKeyHelpers:
+    def test_bls_keys_count(self) -> None:
+        assert len(_bls_employment_keys()) == 5
+
+    def test_ais_keys_count(self) -> None:
+        assert len(_ais_shipping_keys()) == 3
+
+    def test_uspto_keys_count(self) -> None:
+        assert len(_uspto_patents_keys()) == 3
+
+    def test_no_collisions_across_groups(self) -> None:
+        all_keys = (
+            set(_bls_employment_keys()) | set(_ais_shipping_keys()) | set(_uspto_patents_keys())
+        )
+        # All names distinct (no repeats across the 3 groups).
+        assert len(all_keys) == 5 + 3 + 3
+
+    def test_all_prefixed_with_source(self) -> None:
+        for k in _bls_employment_keys():
+            assert k.startswith("bls_")
+        for k in _ais_shipping_keys():
+            assert k.startswith("ais_")
+        for k in _uspto_patents_keys():
+            assert k.startswith("uspto_")
+
+
+class TestAltdataSignalInjection:
+    def test_no_signals_yields_nan(self, extractor: EquitiesFeatureExtractor) -> None:
+        features = extractor.extract()
+        for k in _bls_employment_keys():
+            assert np.isnan(features[k])
+        for k in _ais_shipping_keys():
+            assert np.isnan(features[k])
+        for k in _uspto_patents_keys():
+            assert np.isnan(features[k])
+
+    def test_bls_signals_populate_features(self, extractor: EquitiesFeatureExtractor) -> None:
+        signals = {
+            "bls_jolts_quits_rate": 3.4,
+            "bls_jolts_openings_yoy_pct": -0.05,
+            "bls_ces_manufacturing_yoy_pct": 0.012,
+            "bls_ces_total_nonfarm_mom_pct": 0.002,
+            "bls_unrate_prime_age_delta": 0.001,
+        }
+        features = extractor.extract(bls_employment_signals=signals)
+        assert features["bls_jolts_quits_rate"] == pytest.approx(3.4)
+        assert features["bls_unrate_prime_age_delta"] == pytest.approx(0.001)
+        # AIS / USPTO untouched
+        assert np.isnan(features["ais_total_vessel_count"])
+        assert np.isnan(features["uspto_total_grants_90d"])
+
+    def test_ais_signals_populate_features(self, extractor: EquitiesFeatureExtractor) -> None:
+        signals = {
+            "ais_total_vessel_count": 480,
+            "ais_median_dwell_hours": 28.5,
+            "ais_avg_container_backlog_pct": 0.12,
+        }
+        features = extractor.extract(ais_shipping_signals=signals)
+        assert features["ais_total_vessel_count"] == 480
+        assert features["ais_avg_container_backlog_pct"] == pytest.approx(0.12)
+
+    def test_uspto_signals_populate_features(self, extractor: EquitiesFeatureExtractor) -> None:
+        signals = {
+            "uspto_total_grants_90d": 250.0,
+            "uspto_mean_citations": 4.2,
+            "uspto_median_grant_age_days": 45.0,
+        }
+        features = extractor.extract(uspto_patents_signals=signals)
+        assert features["uspto_total_grants_90d"] == 250.0
+        assert features["uspto_mean_citations"] == pytest.approx(4.2)
+
+    def test_all_three_signals_populate_features(self, extractor: EquitiesFeatureExtractor) -> None:
+        bls = {"bls_jolts_quits_rate": 3.4}
+        ais = {"ais_total_vessel_count": 480}
+        uspto = {"uspto_total_grants_90d": 250.0}
+        features = extractor.extract(
+            bls_employment_signals=bls,
+            ais_shipping_signals=ais,
+            uspto_patents_signals=uspto,
+        )
+        # All three populated
+        assert features["bls_jolts_quits_rate"] == pytest.approx(3.4)
+        assert features["ais_total_vessel_count"] == 480
+        assert features["uspto_total_grants_90d"] == 250.0
+        # Other altdata keys still NaN (only one key per group provided)
+        assert np.isnan(features["bls_unrate_prime_age_delta"])
+
+    def test_unknown_signal_key_ignored(self, extractor: EquitiesFeatureExtractor) -> None:
+        # Caller sends a key that's not in our catalog; extractor
+        # silently uses NaN for the canonical keys, never adds garbage.
+        features = extractor.extract(bls_employment_signals={"bls_garbage_field": 99.0})
+        # Garbage key is not surfaced
+        assert "bls_garbage_field" not in features
+        # All canonical keys still NaN
+        for k in _bls_employment_keys():
+            assert np.isnan(features[k])

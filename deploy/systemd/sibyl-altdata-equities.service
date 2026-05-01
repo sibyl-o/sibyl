@@ -1,0 +1,30 @@
+[Unit]
+Description=Sibyl equities altdata ingestion (BLS / AIS / USPTO — Pillar 4)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Three free-source equity altdata fetchers (Pillar 4 of the
+# 2026-04-30 alpha-discovery push):
+#   - BLS employment: JOLTS, CES, demographic unemployment.
+#   - AIS shipping: port-aggregate vessel/dwell/backlog.
+#   - USPTO patents: per-ticker quarterly grant aggregates.
+# All three are best-effort and soft-fail; one source going down
+# never blocks the others.
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl ingest equities altdata
+TimeoutStartSec=1800
+MemoryMax=1G
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-altdata-equities
+
+[Install]
+WantedBy=default.target

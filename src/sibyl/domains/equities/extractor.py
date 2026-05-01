@@ -128,6 +128,9 @@ class EquitiesFeatureExtractor:
         uw_market_wide_signals: dict[str, float] | None = None,
         uw_earnings_signals: dict[str, float] | None = None,
         fmp_extended_signals: dict[str, float] | None = None,
+        bls_employment_signals: dict[str, float] | None = None,
+        ais_shipping_signals: dict[str, float] | None = None,
+        uspto_patents_signals: dict[str, float] | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -316,6 +319,34 @@ class EquitiesFeatureExtractor:
                 features[key] = kol_signals.get(key, float("nan"))
         else:
             for key in _KOL_KEYS:
+                features[key] = float("nan")
+
+        # Pillar 4 altdata: BLS employment (5), AIS shipping (3),
+        # USPTO patents (3). All three follow the kol_signals pattern —
+        # NaN when the signal dict is None (default for v7 production
+        # retrains; trainer.use_altdata_features=True hydrates them).
+        _BLS_EMPLOYMENT_KEYS = _bls_employment_keys()
+        if bls_employment_signals is not None:
+            for key in _BLS_EMPLOYMENT_KEYS:
+                features[key] = bls_employment_signals.get(key, float("nan"))
+        else:
+            for key in _BLS_EMPLOYMENT_KEYS:
+                features[key] = float("nan")
+
+        _AIS_SHIPPING_KEYS = _ais_shipping_keys()
+        if ais_shipping_signals is not None:
+            for key in _AIS_SHIPPING_KEYS:
+                features[key] = ais_shipping_signals.get(key, float("nan"))
+        else:
+            for key in _AIS_SHIPPING_KEYS:
+                features[key] = float("nan")
+
+        _USPTO_PATENTS_KEYS = _uspto_patents_keys()
+        if uspto_patents_signals is not None:
+            for key in _USPTO_PATENTS_KEYS:
+                features[key] = uspto_patents_signals.get(key, float("nan"))
+        else:
+            for key in _USPTO_PATENTS_KEYS:
                 features[key] = float("nan")
 
         # Ownership composite signals (8)
@@ -3687,3 +3718,46 @@ class EquitiesFeatureExtractor:
         }
 
         return out
+
+
+# ============================================================================
+# Pillar 4 altdata feature catalogs
+# ============================================================================
+#
+# Each helper returns the canonical feature-name tuple for one altdata
+# source. Kept module-level so:
+#   * The signal-injection block in extract() can call them.
+#   * Tests can pin the canonical surface without instantiating the
+#     extractor.
+#   * Trainer/integration code can iterate them when hydrating
+#     signals from the parquet stores written by the Wedge 4A-4C
+#     fetchers.
+
+
+def _bls_employment_keys() -> tuple[str, ...]:
+    """5 BLS-employment features: JOLTS quit rate, manufacturing health."""
+    return (
+        "bls_jolts_quits_rate",
+        "bls_jolts_openings_yoy_pct",
+        "bls_ces_manufacturing_yoy_pct",
+        "bls_ces_total_nonfarm_mom_pct",
+        "bls_unrate_prime_age_delta",
+    )
+
+
+def _ais_shipping_keys() -> tuple[str, ...]:
+    """3 AIS-shipping features: total US container chokepoint pressure."""
+    return (
+        "ais_total_vessel_count",
+        "ais_median_dwell_hours",
+        "ais_avg_container_backlog_pct",
+    )
+
+
+def _uspto_patents_keys() -> tuple[str, ...]:
+    """3 USPTO patent-grant features: top-10 innovator aggregates."""
+    return (
+        "uspto_total_grants_90d",
+        "uspto_mean_citations",
+        "uspto_median_grant_age_days",
+    )
