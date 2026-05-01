@@ -1992,6 +1992,45 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                         for r in cur.fetchall()
                     ]
 
+                    # Top movers since last run — biggest composite deltas
+                    # vs the previous run. Empty list when no prior run exists.
+                    # Sorted by absolute delta descending so the operator sees
+                    # both convictions strengthening AND weakening.
+                    cur.execute(
+                        "SELECT run_id FROM festina_runs "
+                        "WHERE run_id < %s ORDER BY run_at DESC LIMIT 1",
+                        (latest_run_id,),
+                    )
+                    prev_row = cur.fetchone()
+                    if prev_row:
+                        prev_run_id = prev_row[0]
+                        cur.execute(
+                            "SELECT l.ticker, l.composite, p.composite, "
+                            "       l.composite - p.composite AS delta, "
+                            "       l.verdict, p.verdict "
+                            "FROM festina_shadow_positions l "
+                            "JOIN festina_shadow_positions p ON l.ticker = p.ticker "
+                            "WHERE l.run_id = %s AND p.run_id = %s "
+                            "ORDER BY abs(l.composite - p.composite) DESC LIMIT 10",
+                            (latest_run_id, prev_run_id),
+                        )
+                        result["top_movers"] = [
+                            {
+                                "ticker": r[0],
+                                "composite_now": float(r[1]),
+                                "composite_prev": float(r[2]),
+                                "delta": float(r[3]),
+                                "verdict_now": r[4],
+                                "verdict_prev": r[5],
+                                "verdict_changed": r[4] != r[5],
+                            }
+                            for r in cur.fetchall()
+                        ]
+                        result["prev_run_id"] = prev_run_id
+                    else:
+                        result["top_movers"] = []
+                        result["prev_run_id"] = None
+
                 # Source IC stats — most-recent row per source. Bounded
                 # query: pre-fix it returned EVERY historical refit row,
                 # so over months the dashboard would pull thousands of

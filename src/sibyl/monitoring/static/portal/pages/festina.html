@@ -52,6 +52,20 @@
   </div>
 </div>
 
+<!-- Row 3.5: Top Movers Since Last Run — directional change detection.
+     Widget hidden when no prior run exists (first-ever Festina run). -->
+<div class="grid cols-12">
+  <div class="span-12">
+    <div class="widget" data-widget-id="festina-movers" id="festina-movers-widget" style="display:none">
+      <div class="widget-header">
+        <span class="title">Top Movers Since Last Run</span>
+        <span class="muted" id="festina-movers-summary">delta from previous run</span>
+      </div>
+      <div class="widget-body" id="festina-movers-mount"></div>
+    </div>
+  </div>
+</div>
+
 <!-- Row 4: source IC table (autofit empirical) + configured priors -->
 <div class="grid cols-12">
   <div class="span-12">
@@ -101,6 +115,7 @@
     bootTrend(data);
     bootHolds(data);
     bootExits(data);
+    bootMovers(data);
     bootSources(data);
   };
 
@@ -273,6 +288,51 @@
           render: r => fmtComposite(r.composite) },
         { key: "acceleration", label: "Accel", num: true,
           render: r => fmtComposite(r.acceleration) },
+      ],
+    });
+  }
+
+  function bootMovers(data) {
+    const widget = document.getElementById("festina-movers-widget");
+    const root = document.getElementById("festina-movers-mount");
+    const summary = document.getElementById("festina-movers-summary");
+    if (!widget || !root) return;
+    const movers = data.top_movers || [];
+    const prevId = data.prev_run_id;
+    if (!prevId || movers.length === 0) {
+      widget.style.display = "none";
+      return;
+    }
+    widget.style.display = "";
+    const verdictChanges = movers.filter(m => m.verdict_changed).length;
+    summary.textContent =
+      `vs run #${prevId} · ${movers.length} biggest moves · `
+      + `${verdictChanges} verdict change${verdictChanges === 1 ? "" : "s"}`;
+    const verdictColor = {
+      HOLD: "#3aa86b", WATCH: "#d4a843", TRIM: "#e07a3a", EXIT: "#d04848",
+    };
+    W.DenseTable.render(root, {
+      rows: movers,
+      pageSize: 10,
+      columns: [
+        { key: "ticker", label: "Ticker",
+          render: r => `<strong>${App.escapeHtml(r.ticker)}</strong>` },
+        { key: "verdict_prev", label: "Prev",
+          render: r => `<span style="color:${verdictColor[r.verdict_prev] || '#888'};font-size:11px">${App.escapeHtml(r.verdict_prev)}</span>` },
+        { key: "verdict_now", label: "Now",
+          render: r => {
+            const arrow = r.verdict_changed ? " →" : "";
+            return `<span style="color:${verdictColor[r.verdict_now] || '#888'};font-size:11px;${r.verdict_changed ? 'font-weight:bold' : ''}">${App.escapeHtml(r.verdict_now)}${arrow}</span>`;
+          } },
+        { key: "composite_prev", label: "Prev composite", num: true,
+          render: r => fmtComposite(r.composite_prev) },
+        { key: "composite_now", label: "Now composite", num: true,
+          render: r => fmtComposite(r.composite_now) },
+        { key: "delta", label: "Δ", num: true,
+          render: r => {
+            const cls = r.delta >= 0 ? "pos" : "neg";
+            return `<span class="${cls}" style="font-weight:bold">${r.delta >= 0 ? "+" : ""}${r.delta.toFixed(3)}</span>`;
+          } },
       ],
     });
   }
