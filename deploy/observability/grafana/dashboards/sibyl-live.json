@@ -254,12 +254,9 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "description": "Current regime per domain. Empty until sibyl_regime_state is recorded by the regime detector. Switched from state-timeline 2026-05-01 because state-timeline throws 'Data does not have a time field' on empty Prometheus results.",
       "fieldConfig": {
         "defaults": {
-          "custom": {
-            "fillOpacity": 70,
-            "lineWidth": 0
-          },
           "color": {
             "mode": "thresholds"
           },
@@ -269,6 +266,7 @@
             { "type": "value", "options": { "2": { "text": "high_vol", "color": "yellow" } } },
             { "type": "value", "options": { "3": { "text": "crisis", "color": "red" } } }
           ],
+          "noValue": "—",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -281,30 +279,29 @@
       "gridPos": { "h": 4, "w": 24, "x": 0, "y": 4 },
       "id": 5,
       "options": {
-        "alignValue": "left",
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
         },
-        "mergeValues": true,
-        "rowHeight": 0.9,
-        "showValue": "auto",
-        "tooltip": {
-          "mode": "single",
-          "sort": "none"
-        }
+        "text": { "valueSize": 18, "titleSize": 11 },
+        "textMode": "value_and_name"
       },
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "expr": "sibyl_regime_state{domain=~\".+\"}",
+          "instant": true,
           "legendFormat": "{{domain}}",
           "refId": "A"
         }
       ],
       "title": "Regime by domain",
-      "type": "state-timeline"
+      "type": "stat"
     },
     {
       "datasource": {
@@ -657,7 +654,7 @@
   "timezone": "browser",
   "title": "Sibyl Live Trading Ops",
   "uid": "sibyl-live",
-  "version": 1,
+  "version": 2,
   "weekStart": "",
   "style": "dark"
 }

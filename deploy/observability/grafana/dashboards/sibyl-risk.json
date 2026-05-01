@@ -185,39 +185,39 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "description": "PSI is scalar per model (one line per model_id). Switched from heatmap 2026-05-01 because the heatmap plugin requires pre-bucketed data with bucket_le config — calculate:false on a scalar gauge raises 'Cannot read properties of undefined (reading config)'.",
       "fieldConfig": {
         "defaults": {
           "custom": {
-            "scaleDistribution": { "type": "linear" },
-            "hideFrom": { "tooltip": false, "viz": false, "legend": false }
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true
           },
-          "unit": "short"
+          "unit": "short",
+          "color": { "mode": "palette-classic" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 0.10 },
+              { "color": "red", "value": 0.25 }
+            ]
+          }
         },
         "overrides": []
       },
       "gridPos": { "h": 8, "w": 24, "x": 0, "y": 16 },
       "id": 4,
       "options": {
-        "calculate": false,
-        "cellGap": 1,
-        "color": {
-          "exponent": 0.5,
-          "fill": "dark-orange",
-          "mode": "scheme",
-          "reverse": false,
-          "scale": "exponential",
-          "scheme": "RdYlGn",
-          "steps": 64
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": ["lastNotNull", "max"]
         },
-        "exemplars": { "color": "rgba(255,0,255,0.7)" },
-        "filterValues": { "le": 1e-9 },
-        "legend": { "show": true },
-        "rowsFrame": { "layout": "auto" },
-        "tooltip": { "show": true, "yHistogram": false },
-        "yAxis": {
-          "axisPlacement": "left",
-          "reverse": false
-        }
+        "tooltip": { "mode": "multi", "sort": "desc" }
       },
       "targets": [
         {
@@ -228,7 +228,7 @@
         }
       ],
       "title": "Model calibration PSI over time",
-      "type": "heatmap"
+      "type": "timeseries"
     },
     {
       "datasource": {
@@ -253,6 +253,7 @@
       },
       "gridPos": { "h": 8, "w": 24, "x": 0, "y": 24 },
       "id": 5,
+      "description": "Empty until sibyl_slippage_bps is recorded by the TCA engine. Metric is declared in monitoring/metrics.py but no live recorder exists yet — 'No data' is expected.",
       "options": {
         "legend": {
           "displayMode": "table",
@@ -481,6 +482,7 @@
       },
       "gridPos": { "h": 6, "w": 12, "x": 12, "y": 40 },
       "id": 10,
+      "description": "sibyl_brier_score_30d is not yet declared in monitoring/metrics.py — 'No data' is expected until the model performance recorder is wired. Tracking gap: ModelPerformanceMonitor computes Brier in-process but does not export to Prometheus.",
       "options": {
         "legend": {
           "displayMode": "list",
@@ -515,7 +517,7 @@
   "timezone": "browser",
   "title": "Sibyl Risk",
   "uid": "sibyl-risk",
-  "version": 1,
+  "version": 2,
   "weekStart": "",
   "style": "dark"
 }
