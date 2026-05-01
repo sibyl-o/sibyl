@@ -316,6 +316,14 @@ class CryptoPredictionModel(PredictionModel):
         self._neural_regime: Any = None
         for spec in _EXPERT_SPECS:
             setattr(self, spec.attr, None)
+        # Set of expert subdir names whose artifacts were absent at load time.
+        # Populated by ``load()`` after iterating ``_EXPERT_SPECS``; used by
+        # ``predict_full()`` to suppress the noisy "13/14 DL experts failed"
+        # WARNING that fired every cycle in production (audit 2026-05-01).
+        # Nearly all failures are expected: per the L877 comment, the prod
+        # crypto model intentionally ships only XGBoost + calibrators —
+        # 0/15 DL experts are trained.
+        self._unavailable_experts: set[str] = set()
         self._dx_bridge: Any = None  # Optional DXBridge for regime export to OCaml
         self._target_mode: str = "outcome"  # "outcome", "edge_residual", "edge_class"
         self._feature_mismatch_fatal: bool = False  # Set True in load() if unresolvable
@@ -568,6 +576,20 @@ class CryptoPredictionModel(PredictionModel):
                 # Load all optional experts via registry-driven loop
                 for spec in _EXPERT_SPECS:
                     self._load_expert(spec)
+
+                # Record which experts had no on-disk artifacts so predict
+                # time can suppress the per-cycle "expert failed" warning
+                # for these (audit 2026-05-01: was emitting WARNING every
+                # cycle for 13/14 expected-empty experts → log noise).
+                self._unavailable_experts = {
+                    spec.subdir for spec in _EXPERT_SPECS if getattr(self, spec.attr, None) is None
+                }
+                if self._unavailable_experts:
+                    logger.info(
+                        "Crypto experts not loaded (no artifacts in %s): %s",
+                        self._model_dir,
+                        sorted(self._unavailable_experts),
+                    )
 
                 logger.info(
                     "Crypto ML model loaded from %s (%d features)",
@@ -855,15 +877,23 @@ class CryptoPredictionModel(PredictionModel):
 
                 _active = [k for k, v in _expert_results.items() if v is not None]
                 _failed = [k for k, v in _expert_results.items() if v is None]
-                if _failed:
+                # Partition into "expected" (artifact missing at load time —
+                # known-empty in this model dir) vs "unexpected" (loaded
+                # but predict_single returned None — actionable). Only WARN
+                # on the unexpected set so the log isn't flooded by the
+                # known 13/14 prod state ("0/15 DL experts trained" — see
+                # comment at L885 below).
+                _unexpected_failed = [k for k in _failed if k not in self._unavailable_experts]
+                if _unexpected_failed:
                     logger.warning(
-                        "%d/%d DL experts failed for %s: %s",
-                        len(_failed),
+                        "%d/%d crypto experts unexpectedly failed for %s: %s",
+                        len(_unexpected_failed),
                         len(_expert_results),
                         contract_id,
-                        ", ".join(_failed),
+                        ", ".join(_unexpected_failed),
                     )
                 result["expert_failures"] = len(_failed)
+                result["expert_failures_unexpected"] = len(_unexpected_failed)
                 result["active_experts"] = _active
 
                 # ── Stacker disabled (expert panel consensus 2026-04-05) ──
