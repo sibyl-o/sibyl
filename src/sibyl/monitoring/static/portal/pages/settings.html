@@ -1,5 +1,14 @@
 <div class="page-title">Settings · ADMIN-only configuration</div>
 
+<!-- Aggregate strip (audit 2026-05-01): three at-a-glance answers
+     for the operator visiting Settings — am I authenticated?
+     is anything halted? when did I last intervene? -->
+<div class="grid cols-12" id="settings-strip" style="margin-bottom: 8px; gap: 8px">
+  <div class="span-3" data-stat="settings-api-key"></div>
+  <div class="span-4" data-stat="settings-halts"></div>
+  <div class="span-5" data-stat="settings-last-action"></div>
+</div>
+
 <div class="grid cols-12">
   <div class="span-6">
     <div class="widget" data-widget-id="settings-api-key">
@@ -69,9 +78,12 @@
       document.getElementById("api-key-msg").textContent = "cleared";
     });
 
+    renderStrip();
     try {
       const data = await App.fetchJSON("/api/strategies");
       const rows = data.strategies || [];
+      // Update halt count card now that we have strategy data.
+      renderHaltCard(rows);
       W.DenseTable.render(document.getElementById("settings-strategies-table"), {
         rows,
         pageSize: 50,
@@ -89,6 +101,87 @@
       document.getElementById("settings-strategies-table").innerHTML = `<div class="page-error">${err}</div>`;
     }
   };
+
+  function renderHaltCard(strategies) {
+    const halted = strategies.filter(s => s.halted).length;
+    const total = strategies.length;
+    const strip = document.getElementById("settings-strip");
+    if (!strip) return;
+    W.StatCard.render(strip.querySelector("[data-stat=settings-halts]"), {
+      title: "HALTED / TOTAL",
+      value: `${halted} / ${total}`,
+      delta: halted === 0
+        ? "all strategies armed"
+        : `${halted} need attention`,
+      valueClass: halted > 0 ? "warn" : "pos",
+    });
+  }
+
+  async function renderStrip() {
+    const strip = document.getElementById("settings-strip");
+    if (!strip) return;
+
+    // API key status — check localStorage directly (no API needed).
+    const apiKey = localStorage.getItem("sibyl-api-key") || "";
+    W.StatCard.render(strip.querySelector("[data-stat=settings-api-key]"), {
+      title: "API KEY",
+      value: apiKey ? "✓ set" : "✗ missing",
+      delta: apiKey
+        ? `${apiKey.length} chars · localStorage`
+        : "paste below to authenticate",
+      valueClass: apiKey ? "pos" : "neg",
+    });
+
+    // Halt card placeholder until /api/strategies returns
+    W.StatCard.render(strip.querySelector("[data-stat=settings-halts]"), {
+      title: "HALTED / TOTAL",
+      value: "—",
+      delta: "loading...",
+    });
+
+    // Last manual override — pulled from audit-trail filtered to overrides_only.
+    try {
+      const audit = await App.fetchJSON(
+        "/api/audit-trail?overrides_only=true&limit=1"
+      );
+      const evt = (audit.events || [])[0];
+      if (evt) {
+        const ts = evt.timestamp || "";
+        const ago = ts ? fmtAgo(ts) : "—";
+        const reason = evt.reason || evt.override_type || "";
+        W.StatCard.render(strip.querySelector("[data-stat=settings-last-action]"), {
+          title: "LAST OPERATOR ACTION",
+          value: ago,
+          delta: reason
+            ? `${reason}` + (evt.contract_id ? ` · ${evt.contract_id}` : "")
+            : ts.slice(0, 19),
+        });
+      } else {
+        W.StatCard.render(strip.querySelector("[data-stat=settings-last-action]"), {
+          title: "LAST OPERATOR ACTION",
+          value: "—",
+          delta: "no overrides recorded",
+          valueClass: "muted",
+        });
+      }
+    } catch (err) {
+      W.StatCard.render(strip.querySelector("[data-stat=settings-last-action]"), {
+        title: "LAST OPERATOR ACTION",
+        value: "?",
+        delta: "audit-trail unreachable",
+      });
+    }
+  }
+
+  function fmtAgo(ts) {
+    const t = new Date(ts).getTime();
+    if (isNaN(t)) return "—";
+    const s = Math.floor((Date.now() - t) / 1000);
+    if (s < 60) return s + "s ago";
+    if (s < 3600) return Math.floor(s / 60) + "m ago";
+    if (s < 86400) return Math.floor(s / 3600) + "h ago";
+    return Math.floor(s / 86400) + "d ago";
+  }
 
   // Reuse handlers from strategies page if present
   window.__sibylHalt = window.__sibylHalt || (async function (strategy) {

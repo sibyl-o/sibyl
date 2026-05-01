@@ -4,6 +4,19 @@
   <span class="muted">live + 30s fallback</span>
 </div>
 
+<!-- Aggregate strip (audit 2026-05-01): the pending/recent badges in
+     the title give totals but the operator can't see breakdown by
+     kind or whether anything has been stuck pending too long.
+     Strip surfaces: pending count + kind, auto-resolution rate,
+     stuck-pending count, halt rate, intake volume. -->
+<div class="grid cols-12" id="chatops-strip" style="margin-bottom: 8px; gap: 8px">
+  <div class="span-2" data-stat="chatops-pending"></div>
+  <div class="span-3" data-stat="chatops-stuck"></div>
+  <div class="span-2" data-stat="chatops-auto-rate"></div>
+  <div class="span-3" data-stat="chatops-halts"></div>
+  <div class="span-2" data-stat="chatops-intake"></div>
+</div>
+
 <div class="grid cols-12">
   <!-- Row 1: Pending approvals + action stats -->
   <div class="span-7">
@@ -155,6 +168,84 @@
   }
 
   // ── Pane loaders ───────────────────────────────────────────────────
+
+  async function loadStrip() {
+    // Aggregate strip — pull pending + recent in parallel and compute
+    // operational counters: stuck pending (>5 min), auto-resolution
+    // rate (consumed / total), halt count (last 24h), intake volume.
+    const strip = document.getElementById("chatops-strip");
+    if (!strip) return;
+    try {
+      const [pendingResp, recentResp, voiceResp, photoResp] = await Promise.all([
+        App.fetchJSON("/api/portal/chatops/actions?status=pending&limit=200"),
+        App.fetchJSON("/api/portal/chatops/actions?status=recent&limit=500"),
+        App.fetchJSON("/api/portal/chatops/intake/voice?days=7&limit=200").catch(() => ({items: []})),
+        App.fetchJSON("/api/portal/chatops/intake/photo?days=7&limit=200").catch(() => ({items: []})),
+      ]);
+      const pending = pendingResp.actions || [];
+      const recent = recentResp.actions || [];
+      const now = Date.now();
+      const stuckMinutes = 5;
+      const stuck = pending.filter(a => {
+        const t = a.requested_at ? new Date(a.requested_at).getTime() : 0;
+        return t > 0 && (now - t) > stuckMinutes * 60 * 1000;
+      }).length;
+
+      // Pending breakdown by kind
+      const pendingByKind = {};
+      pending.forEach(a => { pendingByKind[a.kind] = (pendingByKind[a.kind] || 0) + 1; });
+      const pendingBreakdown = Object.entries(pendingByKind)
+        .sort((a,b) => b[1] - a[1])
+        .map(([k,n]) => `${k} ${n}`)
+        .join(" · ") || "no pending";
+
+      // Auto-resolution rate: consumed (auto) / total resolved
+      const resolved = recent.filter(a => a.status !== "pending");
+      const consumed = resolved.filter(a => a.status === "consumed").length;
+      const autoPct = resolved.length > 0 ? (consumed / resolved.length * 100).toFixed(0) : "—";
+
+      // Halts in last 24h
+      const halts = recent.filter(a => a.kind === "HALT").length;
+
+      // Intake volume (voice + photo, last 7d)
+      const voice = (voiceResp.items || []).length;
+      const photo = (photoResp.items || []).length;
+      const intakeTotal = voice + photo;
+
+      W.StatCard.render(strip.querySelector("[data-stat=chatops-pending]"), {
+        title: "PENDING",
+        value: String(pending.length),
+        delta: pending.length > 0 ? "awaiting verdict" : "queue clear",
+        valueClass: pending.length > 0 ? "warn" : "pos",
+      });
+      W.StatCard.render(strip.querySelector("[data-stat=chatops-stuck]"), {
+        title: `STUCK >${stuckMinutes}m`,
+        value: String(stuck),
+        delta: pendingBreakdown,
+        valueClass: stuck > 0 ? "neg" : "muted",
+      });
+      W.StatCard.render(strip.querySelector("[data-stat=chatops-auto-rate]"), {
+        title: "AUTO-RESOLVED",
+        value: autoPct === "—" ? "—" : `${autoPct}%`,
+        delta: `${consumed}/${resolved.length} of 24h`,
+        valueClass: "info",
+      });
+      W.StatCard.render(strip.querySelector("[data-stat=chatops-halts]"), {
+        title: "HALTS 24h",
+        value: String(halts),
+        delta: halts > 0 ? "review HALT reasons" : "no halts fired",
+        valueClass: halts > 0 ? "warn" : "muted",
+      });
+      W.StatCard.render(strip.querySelector("[data-stat=chatops-intake]"), {
+        title: "INTAKE 7d",
+        value: String(intakeTotal),
+        delta: `${voice}v · ${photo}p`,
+      });
+    } catch (err) {
+      // Soft-fail: leave the strip empty rather than crashing the page.
+      console.warn("chatops strip:", err);
+    }
+  }
 
   async function loadPending() {
     const root = document.getElementById("chatops-pending-mount");
@@ -581,6 +672,7 @@
 
   function onChatActionEvent(_evt) {
     // Re-fetch the panes that may have changed.
+    loadStrip();
     loadPending();
     loadRecent();
     loadStats();
@@ -607,6 +699,7 @@
         state.pollTimer = null;
         return;
       }
+      loadStrip();
       loadPending();
       loadRecent();
       loadScrapers();
@@ -616,6 +709,7 @@
   // ── Entry point ───────────────────────────────────────────────────
 
   App.pages.chatops = function () {
+    loadStrip();
     loadPending();
     loadRecent();
     loadStats();
