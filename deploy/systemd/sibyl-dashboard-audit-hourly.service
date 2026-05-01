@@ -1,0 +1,17 @@
+[Unit]
+Description=Sibyl dashboard visual-audit (hourly regression check)
+After=network-online.target sibyl-dashboard.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStart=/home/sibyl/sibyl/scripts/dashboard_audit_runner.sh
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-dashboard-audit
+# Audit run is ~30s for 10 pages + Playwright browser startup. 5min cap
+# is very generous; if we ever hit it something's stuck and the kill
+# is appropriate.
+TimeoutStartSec=300
+Nice=10

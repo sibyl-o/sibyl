@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# Dashboard visual-audit runner — fires hourly via sibyl-dashboard-audit-hourly.timer.
+#
+# Runs scripts/dashboard_visual_audit.py against the local dashboard
+# (127.0.0.1:8271 on gmk; no SSH tunnel needed). Compares against the
+# baseline at data/dashboard-audit/baseline/. On regression vs baseline,
+# emits a Telegram alert via scripts/lib/telegram_notify.sh.
+#
+# First run: no baseline → write it + skip alert.
+# Subsequent runs: diff. Alert ONLY when severity worsens or load-time
+# outliers exceed thresholds, never on improvements / clean runs.
+#
+# Exit codes (the systemd unit cares about):
+#   0  audit ran successfully (with or without regressions; alert sent if needed)
+#   1  audit script crashed / dashboard unreachable / unexpected error
+#
+# State files (per-deploy /home, not /tmp — survives reboot):
+#   data/dashboard-audit/<ts>/             current run artifacts
+#   data/dashboard-audit/baseline           symlink to most recent baseline run
+#   data/dashboard-audit/last_alert.state   epoch of last regression alert sent
+
+set -euo pipefail
+export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:$PATH"
+
+REPO=${SIBYL_REPO:-/home/sibyl/sibyl}
+cd "$REPO"
+
+AUDIT_ROOT="$REPO/data/dashboard-audit"
+BASELINE_DIR="$AUDIT_ROOT/baseline"
+LAST_ALERT_STATE="$AUDIT_ROOT/last_alert.state"
+ALERT_COOLDOWN_S=${SIBYL_AUDIT_ALERT_COOLDOWN_S:-3600}  # 1h between identical alerts
+
+# Pull the dashboard auth token + Telegram bot token from /etc/sibyl/env.
+# (Same pattern as scripts/openclaw_alert_killswitch.sh.)
+# shellcheck disable=SC1091
+set -a
+[ -r /etc/sibyl/env ] && source /etc/sibyl/env
+set +a
+
+# Skip if dashboard isn't running — this is operational hygiene, not a failure.
+if ! curl -s --max-time 5 -o /dev/null http://127.0.0.1:8271/health; then
+    echo "[$(date -u +%FT%TZ)] dashboard unreachable, skipping audit"
+    exit 0
+fi
+
+# Suppress audit during dashboard warmup window (matches the killswitch
+# script's pattern). Dashboard restart (deploy-local.sh, daemon-reload,
+# OOM, etc.) takes up to 30s stop + 15s start = ~45s; widen to 60s.
+RESTART_WARMUP_S=60
+NOW=$(date +%s)
+if SINCE=$(systemctl --user show sibyl-dashboard.service -p ActiveEnterTimestamp --value 2>/dev/null); then
+    if [ -n "${SINCE:-}" ]; then
+        ENTER_TS=$(date -d "$SINCE" +%s 2>/dev/null || echo 0)
+        AGE=$((NOW - ENTER_TS))
+        if [ "$AGE" -ge 0 ] && [ "$AGE" -lt "$RESTART_WARMUP_S" ]; then
+            echo "[$(date -u +%FT%TZ)] dashboard within ${RESTART_WARMUP_S}s warmup, skipping"
+            exit 0
+        fi
+    fi
+fi
+
+# First run? No baseline → write one and skip alerting.
+if [ ! -d "$BASELINE_DIR" ] && [ ! -L "$BASELINE_DIR" ]; then
+    echo "[$(date -u +%FT%TZ)] first run, writing baseline"
+    SIBYL_DASHBOARD_KEY="${SIBYL_DASHBOARD_TOKEN:-${SIBYL_DASHBOARD_ADMIN_KEY:-}}" \
+        uv run --extra visual-audit python scripts/dashboard_visual_audit.py \
+        --base-url http://127.0.0.1:8271 \
+        --settle-ms 6000 \
+        --write-baseline 2>&1
+    exit 0
+fi
+
+# Normal run: audit + auto-diff against baseline. Capture stderr so we
+# can extract the regression count.
+TMP_OUT=$(mktemp)
+trap 'rm -f "$TMP_OUT"' EXIT
+
+set +e
+SIBYL_DASHBOARD_KEY="${SIBYL_DASHBOARD_TOKEN:-${SIBYL_DASHBOARD_ADMIN_KEY:-}}" \
+    uv run --extra visual-audit python scripts/dashboard_visual_audit.py \
+    --base-url http://127.0.0.1:8271 \
+    --settle-ms 6000 2>&1 | tee "$TMP_OUT"
+AUDIT_RC=${PIPESTATUS[0]}
+set -e
+
+if [ "$AUDIT_RC" -ne 0 ]; then
+    echo "[$(date -u +%FT%TZ)] audit script failed with rc=$AUDIT_RC"
+    # Audit script crashed — alert separately so we don't go silent.
+    if command -v telegram_notify >/dev/null 2>&1 \
+        || source "$REPO/scripts/lib/telegram_notify.sh" 2>/dev/null; then
+        SIBYL_TELEGRAM_FAST=1 telegram_notify "sibyl-dashboard-audit-hourly" \
+            "🚨 audit script crashed (rc=$AUDIT_RC). Check journalctl --user -u sibyl-dashboard-audit-hourly.service" \
+            || true
+    fi
+    exit 1
+fi
+
+# Extract regressions from script output. The line format is
+# "[audit] REGRESSIONS vs baseline (<ts>): <N>"
+REG_COUNT=$(grep -E "^\[audit\] REGRESSIONS vs baseline" "$TMP_OUT" \
+    | sed -E 's/.*: ([0-9]+)$/\1/' | head -1 || echo 0)
+REG_COUNT=${REG_COUNT:-0}
+OUTLIER_LINE=$(grep -E "^\[audit\] LOAD-TIME OUTLIERS:" "$TMP_OUT" || true)
+OUTLIER_COUNT=$(echo "$OUTLIER_LINE" | sed -E 's/.*: ([0-9]+)$/\1/' | head -1 || echo 0)
+OUTLIER_COUNT=${OUTLIER_COUNT:-0}
+
+# No findings → done.
+if [ "$REG_COUNT" -eq 0 ] && [ "$OUTLIER_COUNT" -eq 0 ]; then
+    echo "[$(date -u +%FT%TZ)] clean: 0 regressions, 0 outliers"
+    exit 0
+fi
+
+# Cooldown check: don't spam if the same regression set has already fired
+# in the last ALERT_COOLDOWN_S seconds.
+LAST_ALERT_TS=0
+[ -r "$LAST_ALERT_STATE" ] && LAST_ALERT_TS=$(cat "$LAST_ALERT_STATE" 2>/dev/null || echo 0)
+if [ $((NOW - LAST_ALERT_TS)) -lt "$ALERT_COOLDOWN_S" ]; then
+    echo "[$(date -u +%FT%TZ)] regression alert suppressed (cooldown)"
+    exit 0
+fi
+
+# Build alert body — include regression list + outlier list (capped).
+BODY=$({
+    echo "Detected $REG_COUNT regressions, $OUTLIER_COUNT load-time outliers."
+    echo ""
+    grep -A "$REG_COUNT" "REGRESSIONS vs baseline" "$TMP_OUT" \
+        | head -$((REG_COUNT + 1)) || true
+    if [ "$OUTLIER_COUNT" -gt 0 ]; then
+        echo ""
+        grep -A "$OUTLIER_COUNT" "LOAD-TIME OUTLIERS" "$TMP_OUT" \
+            | head -$((OUTLIER_COUNT + 1)) || true
+    fi
+})
+
+# Source telegram_notify if not already in scope.
+if ! command -v telegram_notify >/dev/null 2>&1; then
+    # shellcheck disable=SC1091
+    source "$REPO/scripts/lib/telegram_notify.sh"
+fi
+
+SIBYL_TELEGRAM_FAST=1 telegram_notify "sibyl-dashboard-audit-hourly" "$BODY" || {
+    echo "[$(date -u +%FT%TZ)] telegram_notify failed"
+    exit 1
+}
+
+mkdir -p "$AUDIT_ROOT"
+echo "$NOW" > "$LAST_ALERT_STATE"
+echo "[$(date -u +%FT%TZ)] alert sent: $REG_COUNT regressions / $OUTLIER_COUNT outliers"
+exit 0

@@ -1,0 +1,15 @@
+[Unit]
+Description=Hourly trigger for sibyl-dashboard-audit-hourly.service
+
+[Timer]
+OnCalendar=hourly
+# Persist=true would cause an immediate fire after a long downtime; we
+# don't want that — running 24 backed-up audits in a row is noise.
+Persistent=false
+# Stagger by ~3 minutes so we don't collide with cron-on-the-hour
+# alert scripts (killswitch, ipc-staleness, process-watchdog).
+RandomizedDelaySec=180
+Unit=sibyl-dashboard-audit-hourly.service
+
+[Install]
+WantedBy=timers.target
