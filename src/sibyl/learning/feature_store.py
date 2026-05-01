@@ -92,6 +92,11 @@ class FeatureMetadata:
     tags: list[str] = field(default_factory=list)
     parent_version: int | None = None
     source_domains: list[str] | None = None
+    # Original DSL formula for autopilot/hypothesis-materialized candidates.
+    # When present, the feature can be re-evaluated against fresh training
+    # data at retrain time (avoids the cached-parquet row-alignment problem).
+    # None for non-formula features (e.g. extractor-emitted base features).
+    formula: str | None = None
 
 
 @dataclass
@@ -146,6 +151,7 @@ class FeatureStore:
         extractor_class: str = "",
         tags: list[str] | None = None,
         source_domains: list[str] | None = None,
+        formula: str | None = None,
     ) -> FeatureMetadata:
         """Save a DataFrame as a versioned parquet file and catalog it.
 
@@ -195,6 +201,7 @@ class FeatureStore:
             tags=tags or [],
             parent_version=version - 1 if version > 1 else None,
             source_domains=source_domains,
+            formula=formula,
         )
 
         with _file_lock(self._catalog_path):
@@ -516,6 +523,7 @@ class FeatureStore:
             tags=d.get("tags", []),
             parent_version=d.get("parent_version"),
             source_domains=d.get("source_domains"),
+            formula=d.get("formula"),
         )
 
     @staticmethod

@@ -246,6 +246,7 @@ def _register_formula_candidate(
             description=f"HYPOTHESIS-materialized formula: {item.formula!r}",
             extractor_class="sibyl.autopilot.hypothesis_materializer",
             tags=tags,
+            formula=item.formula,
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning(

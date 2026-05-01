@@ -261,7 +261,10 @@ def _process_candidate(
         )
         return report
 
-    # 4. Register.
+    # 4. Register. The DSL formula is persisted on FeatureMetadata so
+    # downstream trainers can re-evaluate it against current data via
+    # sibyl.learning.feature_injection (avoids the cached-parquet
+    # row-alignment problem on every retrain).
     feature_df = pd.DataFrame({cand.name: enriched[cand.name].astype(float)})
     tags = list(dict.fromkeys([*cfg.feature_tags, domain]))
     store.register(
@@ -271,6 +274,7 @@ def _process_candidate(
         description=f"LLM autopilot candidate: {cand.rationale}".strip(),
         extractor_class="sibyl.autopilot.feature_autopilot",
         tags=tags,
+        formula=cand.formula,
     )
     existing_names.add(cand.name)
     _append_log(
