@@ -31,13 +31,17 @@ MemoryMax=1G
 CPUWeight=30
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
+# DELIBERATELY no ProtectHome=yes — gmk's working paper services
+# (econ-mm, the v2 weather, etc.) all run without it. With
+# ProtectHome=yes the venv symlink at /home/sibyl/sibyl/.venv/bin/python
+# resolves to a sandboxed namespace where /usr/bin/python3 (the symlink
+# target) isn't reachable, and the unit dies with status=203/EXEC.
 PrivateTmp=yes
 ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data /home/sibyl/sibyl/models
 ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=sibyl-paper-weather
+SyslogIdentifier=sibyl-paper-weather-fx
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target
