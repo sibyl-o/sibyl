@@ -33,10 +33,24 @@
     const stream = root.querySelector(".tape-stream");
     const items = [];
 
+    // A trade row is "renderable" iff it has BOTH a recognizable
+    // identifier AND a price. Without this filter the bootstrap from
+    // /api/trades?limit=30 happily renders rows like {event:"order_sent"}
+    // (no fill_price yet) or settlement audit rows missing ticker —
+    // each becomes a meaningless `? @ —` placeholder tick. Multiplied
+    // by 30 rows that's the "FILLS parade" the audit caught 2026-05-01.
+    function isRenderable(t) {
+      if (t == null || typeof t !== "object") return false;
+      const hasId = !!(t.ticker || t.contract_id || t.symbol);
+      const hasPrice =
+        t.fill_price != null || t.price != null || t.price_cents != null;
+      return hasId && hasPrice;
+    }
+
     function fmtTick(t) {
       const side = (t.side || t.action || "").toUpperCase();
       const sideCls = side.startsWith("BUY") ? "pos" : (side.startsWith("SELL") ? "neg" : "muted");
-      const ticker = t.ticker || t.contract_id || t.symbol || "?";
+      const ticker = t.ticker || t.contract_id || t.symbol;
       const price = t.fill_price != null ? t.fill_price : (t.price != null ? t.price : t.price_cents);
       const qty = t.fill_qty != null ? t.fill_qty : t.qty || t.quantity || "";
       const priceStr = (typeof price === "number" && price > 1)
@@ -54,6 +68,7 @@
     }
 
     function addItem(t, prepend) {
+      if (!isRenderable(t)) return;  // drop placeholder-only rows
       if (prepend) items.unshift(t);
       else items.push(t);
       if (items.length > maxItems) items.length = maxItems;
