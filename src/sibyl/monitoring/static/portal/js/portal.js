@@ -355,16 +355,14 @@
       const t0 = (typeof performance !== "undefined" && performance.now)
         ? performance.now() : Date.now();
       try {
-        // /api/risk is the ground truth for kill-switch state. /api/strategies
-        // only returns strategies that have FILLED at least once, so it
-        // misses every halted-before-first-fill case (the cause of the
-        // 2026-04-29 "topbar HALTS=0 / body 3 ACTIVE" drift). Use the
-        // same source as bootStats() at live.html:236 — server-side
-        // read_status was already fixed; this aligns the client.
-        const [trading, risk, recs] = await Promise.all([
+        // ALERT + NEXT replace HALTS + RECS counters as of WS-3a. The
+        // worklist endpoint already aggregates the five operator-relevant
+        // surfaces (halts, recommendations, anomalies, cohorts, service
+        // failures) and sorts severity-desc + ts-desc — items[0] is the
+        // top-of-mind finding. NAV + Day P&L unchanged.
+        const [trading, worklist] = await Promise.all([
           this.fetchJSON("/api/trading").catch(() => []),
-          this.fetchJSON("/api/risk").catch(() => ({ kill_switches: [] })),
-          this.fetchJSON("/api/portal/recommendations?status=pending").catch(() => ({ count: 0 })),
+          this.fetchJSON("/api/portal/worklist").catch(() => ({ items: [] })),
         ]);
         let nav = 0;
         if (Array.isArray(trading)) {
@@ -373,8 +371,7 @@
           }
         }
         const dayPnl = this.computeDayPnlCents(Array.isArray(trading) ? trading : []);
-        const halted = (risk.kill_switches || []).filter(k => k.active).length;
-        const recsCount = recs.count || 0;
+        const items = Array.isArray(worklist.items) ? worklist.items : [];
 
         // NAV — flash on change, format, write text.
         const navEl = document.getElementById("topbar-nav");
@@ -391,16 +388,19 @@
           this.applyPnLClass(pnlEl, dayPnl / 100);
         }
 
-        // Halts — flash on change + warn-tint when nonzero.
-        const haltsEl = document.getElementById("topbar-halts");
-        if (this.flashIfChanged) this.flashIfChanged(haltsEl, halted);
-        haltsEl.textContent = halted;
-        haltsEl.classList.toggle("warn", halted > 0);
+        // ALERT — top item by severity (any kind). Informational; surfaces
+        // anomalies/cohorts that ALERT-only is sufficient to flag.
+        const alertItem = items[0] || null;
+        this.renderTopbarItem("alert", alertItem);
 
-        // Recs pending — flash on change.
-        const recsEl = document.getElementById("topbar-recs");
-        if (this.flashIfChanged) this.flashIfChanged(recsEl, recsCount);
-        recsEl.textContent = recsCount;
+        // NEXT — top actionable item (verb in approve/clear/restart/backfill).
+        // Falls back to the next-highest severity item if no actionable one
+        // is found, so the cell is rarely empty when work exists.
+        const ACTIONABLE = new Set(["approve", "clear", "restart", "backfill"]);
+        const nextItem = items.find(i => ACTIONABLE.has(i.action))
+          || items[1]
+          || alertItem;
+        this.renderTopbarItem("next", nextItem);
       } catch (err) {
         // Fail soft — topbar shouldn't error-page the whole shell
         console.debug("topbar refresh failed:", err);
@@ -411,6 +411,47 @@
           this.markLatency("topbar", t1 - t0);
         } catch (_) {}
       }
+    },
+
+    /* ─────── Topbar ALERT/NEXT cell renderer ───────
+     * Renders a worklist item into the alert or next cell.
+     * cellId: "alert" | "next"
+     * item:   worklist item (severity, kind, summary, action, link, ts) | null
+     */
+    renderTopbarItem(cellId, item) {
+      const cell = document.getElementById(`topbar-${cellId}-cell`);
+      const link = document.getElementById(`topbar-${cellId}`);
+      if (!cell || !link) return;
+      cell.classList.remove("sev-high", "sev-medium", "sev-low", "sev-none");
+      if (!item) {
+        link.textContent = "—";
+        link.removeAttribute("href");
+        cell.classList.add("sev-none");
+        cell.title = cellId === "alert"
+          ? "No unresolved findings"
+          : "No pending decisions";
+        return;
+      }
+      const severity = item.severity || "low";
+      const summary = (item.summary || "").trim() || "(no summary)";
+      // NEXT prefixes the verb so the cell reads as "approve VRTX (conf 78%)".
+      // ALERT shows the bare summary so anomaly/cohort items read naturally.
+      const text = (cellId === "next" && item.action)
+        ? `${item.action} ${summary}`
+        : summary;
+      if (this.flashIfChanged) this.flashIfChanged(link, text);
+      link.textContent = text;
+      link.title = `${(item.kind || "").toUpperCase()}: ${summary}`;
+      cell.title = link.title;
+      // Link target — worklist items use either a page name ("strategies")
+      // or "page#fragment" for drill-through. Prepend # for hash routing.
+      const target = item.link || "";
+      if (target) {
+        link.setAttribute("href", target.startsWith("#") ? target : `#${target}`);
+      } else {
+        link.removeAttribute("href");
+      }
+      cell.classList.add(`sev-${severity}`);
     },
 
     /* ─────── Latency annotation badges (dev-mode `?`) ─────── */

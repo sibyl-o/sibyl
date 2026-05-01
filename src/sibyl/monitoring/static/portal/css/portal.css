@@ -141,6 +141,21 @@ code, pre {
 }
 .topbar .stat-label { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; }
 .topbar .stat-value { font-family: var(--font-mono); font-weight: 600; }
+.topbar .topbar-link {
+  color: inherit;
+  text-decoration: none;
+  max-width: 30ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
+  vertical-align: bottom;
+}
+.topbar .topbar-link:hover { text-decoration: underline; }
+.topbar .topbar-cell.sev-high .stat-value { color: var(--red, #ef4444); }
+.topbar .topbar-cell.sev-medium .stat-value { color: var(--amber, #f59e0b); }
+.topbar .topbar-cell.sev-low .stat-value { color: var(--muted); }
+.topbar .topbar-cell.sev-none .stat-value { color: var(--muted); opacity: 0.6; }
 .topbar .spacer { flex: 1; }
 .topbar .clock { color: var(--muted); font-family: var(--font-mono); }
 
