@@ -78,14 +78,11 @@ class TestFamiliesDeclared:
             "sibyl_open_positions_count",
             "sibyl_gross_exposure_usd",
             "sibyl_fill_latency_seconds",
-            "sibyl_slippage_bps",
             "sibyl_model_calibration_ece",
             "sibyl_regime_state",
             "sibyl_timer_last_run_status",
             "sibyl_recommendation_queue_depth",
             "sibyl_audit_trail_event_total",
-            "sibyl_llm_tool_calls_total",
-            "sibyl_llm_response_seconds",
         ]
         for name in expected:
             assert f"# HELP {name}" in body or f"# HELP {name}_total" in body, (
@@ -213,32 +210,6 @@ class TestAccountNav:
 # ---------------------------------------------------------------------------
 # Slippage decomposition
 # ---------------------------------------------------------------------------
-
-
-class TestSlippage:
-    def test_three_decomp_buckets_emitted(self, stub_reader, project_root: Path):
-        payload = {
-            "strategies": {
-                "momo_v3": {
-                    "adverse_selection": 1.2,
-                    "impact": 0.8,
-                    "opportunity": 0.4,
-                }
-            }
-        }
-        (project_root / "data" / "transaction_cost_2026-04-24.json").write_text(json.dumps(payload))
-        body = _render(stub_reader, project_root)
-        assert (
-            'sibyl_slippage_bps{decomp="adverse_selection",strategy="momo_v3"}' in body
-            or 'sibyl_slippage_bps{strategy="momo_v3",decomp="adverse_selection"}' in body
-        )
-        # All three buckets should be present.
-        for bucket in ("adverse_selection", "impact", "opportunity"):
-            assert bucket in body
-
-    def test_no_file_no_metric(self, stub_reader, project_root: Path):
-        body = _render(stub_reader, project_root)
-        assert "sibyl_slippage_bps{" not in body
 
 
 # ---------------------------------------------------------------------------

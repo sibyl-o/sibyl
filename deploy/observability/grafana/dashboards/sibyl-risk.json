@@ -191,49 +191,6 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "fillOpacity": 30,
-            "stacking": { "mode": "normal", "group": "A" },
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "unit": "short",
-          "color": { "mode": "palette-classic" }
-        },
-        "overrides": []
-      },
-      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 24 },
-      "id": 5,
-      "description": "Empty until sibyl_slippage_bps is recorded by the TCA engine. Metric is declared in monitoring/metrics.py but no live recorder exists yet — 'No data' is expected.",
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": ["lastNotNull", "mean"]
-        },
-        "tooltip": { "mode": "multi", "sort": "desc" }
-      },
-      "targets": [
-        {
-          "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sibyl_slippage_bps{decomp=~\"adverse_selection|impact|opportunity\"}",
-          "legendFormat": "{{decomp}}",
-          "refId": "A"
-        }
-      ],
-      "title": "Slippage decomposition (bps)",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
         "type": "yesoreyeram-infinity-datasource",
         "uid": "infinity"
       },
@@ -434,7 +391,7 @@
   "timezone": "browser",
   "title": "Sibyl Risk",
   "uid": "sibyl-risk",
-  "version": 4,
+  "version": 5,
   "weekStart": "",
   "style": "dark"
 }

@@ -56,10 +56,6 @@ _PAPER_STATE_FILES: dict[str, str] = {
 # Histogram buckets for fill latency (seconds). Matches plan spec.
 _FILL_LATENCY_BUCKETS = (0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0)
 
-# Histogram buckets for LLM end-to-end response time (seconds). Wider tail
-# than fill latency — `/sibyl ask` routinely takes seconds.
-_LLM_RESPONSE_BUCKETS = (0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0)
-
 
 def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
     """Create a fresh CollectorRegistry + all Sibyl metric families.
@@ -164,12 +160,6 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
             buckets=_FILL_LATENCY_BUCKETS,
             registry=registry,
         ),
-        "slippage_bps": Gauge(
-            "sibyl_slippage_bps",
-            "Slippage in basis points per strategy decomposed by source.",
-            labelnames=("strategy", "decomp"),
-            registry=registry,
-        ),
         # -- Model health -----------------------------------------------------
         # ECE (Expected Calibration Error) — read from each model's
         # calibration_audit.json. Lower is better; >0.10 = drift,
@@ -215,19 +205,6 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
             "sibyl_audit_trail_event_total",
             "Audit-trail event count by event_type (rolling window).",
             labelnames=("event_type",),
-            registry=registry,
-        ),
-        # -- LLM tooling (wired in Phase D) -----------------------------------
-        "llm_tool_calls_total": Counter(
-            "sibyl_llm_tool_calls_total",
-            "Tool-call counter per tool name (used by /sibyl ask).",
-            labelnames=("tool",),
-            registry=registry,
-        ),
-        "llm_response_seconds": Histogram(
-            "sibyl_llm_response_seconds",
-            "End-to-end /sibyl ask response time in seconds.",
-            buckets=_LLM_RESPONSE_BUCKETS,
             registry=registry,
         ),
     }
@@ -596,46 +573,6 @@ def _collect_fill_latency(metrics: dict[str, Any], project_root: Path) -> None:
             pass
 
 
-def _collect_slippage(metrics: dict[str, Any], project_root: Path) -> None:
-    """Slippage decomposition (bps) per strategy, three buckets.
-
-    Reads any ``data/transaction_cost_*.json`` file and, for each top-level
-    strategy entry, exposes ``adverse_selection`` / ``impact`` /
-    ``opportunity`` keyed slippage values. Missing buckets default to 0.
-    """
-    data_dir = project_root / "data"
-    try:
-        if not data_dir.is_dir():
-            return
-        files = list(data_dir.glob("transaction_cost_*.json"))
-    except OSError:
-        return
-    if not files:
-        return
-
-    for path in files:
-        raw = _safe_load_json(path)
-        if not isinstance(raw, dict):
-            continue
-        # Schema option A: {"strategies": {"<name>": {"adverse_selection": x, ...}}}
-        strategies = raw.get("strategies") if isinstance(raw.get("strategies"), dict) else raw
-        if not isinstance(strategies, dict):
-            continue
-        for name, decomp in strategies.items():
-            if not isinstance(decomp, dict):
-                continue
-            for bucket in ("adverse_selection", "impact", "opportunity"):
-                val = decomp.get(bucket)
-                if val is None:
-                    continue
-                try:
-                    metrics["slippage_bps"].labels(strategy=str(name), decomp=bucket).set(
-                        float(val)
-                    )
-                except (TypeError, ValueError):
-                    continue
-
-
 def _collect_calibration_ece(metrics: dict[str, Any], project_root: Path) -> None:
     """Per-model Expected Calibration Error from each model's audit JSON.
 
@@ -912,7 +849,6 @@ def render_metrics(reader: Any, project_root: Path) -> tuple[bytes, str]:
     _collect_sortino(metrics, project_root)
     _collect_open_positions_per_domain(metrics, project_root)
     _collect_fill_latency(metrics, project_root)
-    _collect_slippage(metrics, project_root)
     _collect_calibration_ece(metrics, project_root)
     _collect_regime_state(metrics, project_root)
     _collect_account_nav(metrics, project_root)
