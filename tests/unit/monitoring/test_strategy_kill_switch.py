@@ -63,6 +63,107 @@ class TestHaltFile:
         assert not clear_halt("put_write")
 
 
+class TestClearHaltAutoHaltPath:
+    """clear_halt() must also flip paper_state kill_switch.triggered.
+
+    Audit 2026-05-01: dashboard's "clear" button on auto-halts (kill_switch
+    tripped in paper_state without a halt file) returned 200 + cleared=false.
+    The halt file path was empty so clear_halt short-circuited. This suite
+    pins the new dual-source behavior.
+    """
+
+    def _patch_paths(self, tmp_path: Path, monkeypatch):
+        monkeypatch.setattr(
+            "sibyl.monitoring.strategy_kill_switch._halt_dir",
+            lambda: tmp_path / "ks",
+        )
+        monkeypatch.setattr(
+            "sibyl.monitoring.strategy_kill_switch._data_dir",
+            lambda: tmp_path,
+        )
+
+    def _write_paper_state(self, tmp_path: Path, name: str, *, triggered: bool) -> Path:
+        import json
+
+        p = tmp_path / f"paper_{name}_state.json"
+        p.write_text(
+            json.dumps(
+                {
+                    "label": name.capitalize(),
+                    "kill_switch": {
+                        "triggered": triggered,
+                        "peak_equity_cents": 1000000,
+                        "current_equity_cents": 900000,
+                    },
+                    "kill_switch_active": triggered,
+                }
+            )
+        )
+        return p
+
+    def test_clears_paper_state_when_no_halt_file(self, tmp_path, monkeypatch):
+        self._patch_paths(tmp_path, monkeypatch)
+        ps_path = self._write_paper_state(tmp_path, "economics", triggered=True)
+
+        # Strategy named like the dashboard surface ("Economics", capitalized).
+        assert clear_halt("Economics", reason="manual_test") is True
+
+        import json
+
+        state = json.loads(ps_path.read_text())
+        assert state["kill_switch"]["triggered"] is False
+        assert state["kill_switch_active"] is False
+        assert state["kill_switch"]["cleared_reason"] == "manual_test"
+        assert "cleared_at" in state["kill_switch"]
+
+    def test_clears_both_halt_file_and_paper_state(self, tmp_path, monkeypatch):
+        self._patch_paths(tmp_path, monkeypatch)
+        # Halt file present.
+        halt_file("paper_economics", "manual halt")
+        # Paper state also tripped.
+        ps_path = self._write_paper_state(tmp_path, "economics", triggered=True)
+
+        assert clear_halt("paper_economics") is True
+        # Halt file gone.
+        assert not is_halted("paper_economics")
+        # Paper state flipped.
+        import json
+
+        state = json.loads(ps_path.read_text())
+        assert state["kill_switch"]["triggered"] is False
+
+    def test_returns_false_when_neither_source_active(self, tmp_path, monkeypatch):
+        self._patch_paths(tmp_path, monkeypatch)
+        # Paper state present but not triggered.
+        self._write_paper_state(tmp_path, "economics", triggered=False)
+        assert clear_halt("Economics") is False
+
+    def test_resolves_three_naming_forms(self, tmp_path, monkeypatch):
+        """Dashboard surfaces strategy names as 'Economics' / 'paper_economics' / 'economics'.
+
+        All three should resolve to data/paper_economics_state.json.
+        """
+        self._patch_paths(tmp_path, monkeypatch)
+        for name in ("Economics", "paper_economics", "economics"):
+            ps_path = self._write_paper_state(tmp_path, "economics", triggered=True)
+            assert clear_halt(name) is True, f"name={name!r} failed to clear"
+            import json
+
+            assert json.loads(ps_path.read_text())["kill_switch"]["triggered"] is False
+
+    def test_paper_state_write_is_atomic(self, tmp_path, monkeypatch):
+        """Atomic rename ensures a concurrent reader never sees half-written state."""
+        self._patch_paths(tmp_path, monkeypatch)
+        ps_path = self._write_paper_state(tmp_path, "economics", triggered=True)
+        assert clear_halt("Economics") is True
+        # Tmp file should not linger.
+        assert not (ps_path.with_suffix(".json.tmp")).exists()
+        # Final file is well-formed JSON.
+        import json
+
+        json.loads(ps_path.read_text())
+
+
 class TestWindowDD:
     def test_returns_zero_with_no_fills(self, tmp_path: Path):
         q = RecommendationQueue(queue_dir=tmp_path)

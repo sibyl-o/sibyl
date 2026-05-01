@@ -81,6 +81,55 @@ def _halt_path(strategy: str) -> Path:
     return d / f"{strategy}.halted"
 
 
+def _data_dir() -> Path:
+    """Project ``data/`` dir, mirrors `_halt_dir()` resolution."""
+    env = os.environ.get("SIBYL_DATA_DIR", "").strip()
+    if env:
+        return Path(env)
+    cur = Path(__file__).resolve()
+    for _ in range(6):
+        if (cur.parent / "pyproject.toml").exists():
+            return cur.parent / "data"
+        cur = cur.parent
+    return Path.cwd() / "data"
+
+
+def _resolve_paper_state_path(strategy: str) -> Path | None:
+    """Map a strategy identifier to its ``data/paper_<domain>_state.json``.
+
+    The dashboard surfaces the same underlying paper-book in three forms:
+      - ``"Economics"`` / ``"Crypto"`` / ``"NHL"`` (label, capitalized;
+        from ``decision_support.list_active_halts`` reading ps.label)
+      - ``"paper_economics"`` / ``"paper_crypto"`` (key form used by
+        ``/api/strategies`` row keys)
+      - ``"economics"`` / ``"crypto"`` (raw domain form)
+
+    All three resolve to ``data/paper_<domain>_state.json``. Returns the
+    first existing match, or ``None`` if no paper-state file is found
+    (in which case there's nothing to clear and the auto-halt clear path
+    is a no-op).
+    """
+    base = _data_dir()
+    s = strategy.strip()
+    candidates: list[Path] = []
+    # Direct: <strategy>_state.json
+    candidates.append(base / f"{s}_state.json")
+    # paper_<lower>_state.json — covers "Economics" → paper_economics_state.json
+    candidates.append(base / f"paper_{s.lower()}_state.json")
+    # If already 'paper_<x>': <strategy>_state.json (already covered above
+    # but reinforces for normalized lowercase forms like 'paper_crypto').
+    if not s.lower().startswith("paper_"):
+        candidates.append(base / f"paper_{s}_state.json")
+    seen: set[Path] = set()
+    for p in candidates:
+        if p in seen:
+            continue
+        seen.add(p)
+        if p.is_file():
+            return p
+    return None
+
+
 def is_halted(strategy: str) -> bool:
     return _halt_path(strategy).exists()
 
@@ -97,14 +146,66 @@ def halt_file(strategy: str, reason: str) -> None:
 
 
 def clear_halt(strategy: str, reason: str = "operator_cleared") -> bool:
+    """Clear an active halt — handles both halt-file and auto-halt sources.
+
+    Sibyl has two halt sources, only one of which used to be cleared here:
+
+      1. **Halt file** at ``data/kill_switches/<strategy>.halted`` —
+         written by manual halts (chat-ops ``/halt``, this module's
+         ``halt_file()``). Cleared by archive-rename.
+      2. **paper_state** ``kill_switch.triggered=True`` — auto-halts
+         that tripped the in-memory ``KillSwitch`` (DD/loss/error count)
+         and wrote back to ``data/paper_<domain>_state.json``. These
+         have NO halt file. Audit 2026-05-01 caught the dashboard's
+         "clear" button returning 200/cleared=false on these — the
+         button looked functional but didn't reset state.
+
+    This function now clears BOTH. Returns True if anything was cleared.
+    """
+    cleared_anything = False
+
+    # 1. Halt file (manual halts).
     path = _halt_path(strategy)
-    if not path.exists():
-        return False
-    # Rename (rather than delete) so history is auditable.
-    archived = path.parent / f"{strategy}.cleared.{int(datetime.now(UTC).timestamp())}"
-    path.rename(archived)
-    logger.info("kill-switch cleared: %s — %s", strategy, reason)
-    return True
+    if path.exists():
+        archived = path.parent / f"{strategy}.cleared.{int(datetime.now(UTC).timestamp())}"
+        path.rename(archived)
+        cleared_anything = True
+        logger.info("kill-switch halt-file cleared: %s — %s", strategy, reason)
+
+    # 2. paper_state.kill_switch.triggered (auto-halts).
+    paper_state_path = _resolve_paper_state_path(strategy)
+    if paper_state_path is not None:
+        try:
+            state = json.loads(paper_state_path.read_text())
+            ks = state.get("kill_switch") or {}
+            if bool(ks.get("triggered")):
+                ks["triggered"] = False
+                ks["cleared_at"] = datetime.now(UTC).isoformat()
+                ks["cleared_reason"] = reason
+                state["kill_switch"] = ks
+                # kill_switch_active is the derived field the dashboard
+                # surfaces; keep it consistent.
+                state["kill_switch_active"] = False
+                # Atomic write — never leave a half-written paper_state
+                # that a running trader process might re-read.
+                tmp = paper_state_path.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(state, indent=2))
+                tmp.replace(paper_state_path)
+                cleared_anything = True
+                logger.info(
+                    "paper_state kill_switch cleared: %s (%s) — %s",
+                    strategy,
+                    paper_state_path.name,
+                    reason,
+                )
+        except Exception:
+            logger.warning(
+                "failed to clear paper_state kill_switch for %s",
+                strategy,
+                exc_info=True,
+            )
+
+    return cleared_anything
 
 
 def compute_window_dd(
