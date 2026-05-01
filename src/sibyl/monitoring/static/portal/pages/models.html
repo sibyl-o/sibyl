@@ -1,4 +1,16 @@
-<div class="page-title">Models · 80 registered · production / shadow / experimental / deprecated</div>
+<div class="page-title" id="models-page-title">Models · loading…</div>
+
+<!-- Portfolio-level aggregate strip (audit 2026-05-01): 80+ rows is
+     a lot to scan. The strip surfaces the questions an operator
+     actually has — 'how many in production?', 'how stale is the
+     oldest production model?', 'is the deprecated pile growing?' -->
+<div class="grid cols-12" id="models-strip" style="margin-bottom: 8px; gap: 8px">
+  <div class="span-2" data-stat="models-total"></div>
+  <div class="span-2" data-stat="models-production"></div>
+  <div class="span-2" data-stat="models-shadow"></div>
+  <div class="span-3" data-stat="models-oldest-prod"></div>
+  <div class="span-3" data-stat="models-freshest-retrain"></div>
+</div>
 
 <div class="chips" id="model-chips">
   <span class="chip active" data-filter="all">all</span>
@@ -20,6 +32,108 @@
   let allModels = [];
   let filter = "all";
 
+  function ageDays(trainedAt) {
+    if (!trainedAt) return null;
+    const t = new Date(trainedAt).getTime();
+    if (isNaN(t)) return null;
+    return Math.floor((Date.now() - t) / 86400_000);
+  }
+
+  function renderStrip() {
+    const total = allModels.length;
+    const byStatus = allModels.reduce((acc, m) => {
+      acc[m.status || "?"] = (acc[m.status || "?"] || 0) + 1;
+      return acc;
+    }, {});
+    const prodModels = allModels.filter(m => m.status === "production");
+    const shadowModels = allModels.filter(m => m.status === "shadow_production");
+    const deprecated = byStatus.deprecated || 0;
+    const deprecatedPct = total > 0 ? (deprecated / total * 100).toFixed(0) : "0";
+
+    // Oldest production: highlights stale-model risk. A 6-month-old
+    // production model is a real concern — surfacing the worst case
+    // saves the operator from filtering + sorting every visit.
+    let oldestProd = null;
+    let oldestProdAge = -1;
+    for (const m of prodModels) {
+      const age = ageDays(m.trained_at);
+      if (age != null && age > oldestProdAge) {
+        oldestProdAge = age;
+        oldestProd = m;
+      }
+    }
+
+    // Freshest retrain across ALL statuses — newest model overall.
+    // Useful as 'is the autopilot still firing'?
+    let freshest = null;
+    let freshestAge = Infinity;
+    for (const m of allModels) {
+      const age = ageDays(m.trained_at);
+      if (age != null && age < freshestAge) {
+        freshestAge = age;
+        freshest = m;
+      }
+    }
+
+    const strip = document.getElementById("models-strip");
+    if (!strip) return;
+    W.StatCard.render(strip.querySelector("[data-stat=models-total]"), {
+      title: "TOTAL MODELS",
+      value: String(total),
+      delta: `${deprecated} deprecated (${deprecatedPct}%)`,
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=models-production]"), {
+      title: "PRODUCTION",
+      value: String(prodModels.length),
+      delta: prodModels.length === 0 ? "no production models" : "live in trader",
+      valueClass: prodModels.length === 0 ? "warn" : "pos",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=models-shadow]"), {
+      title: "SHADOW",
+      value: String(shadowModels.length),
+      delta: "soaking vs production",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=models-oldest-prod]"), {
+      title: "OLDEST PRODUCTION",
+      value: oldestProd
+        ? `${oldestProdAge}d`
+        : "—",
+      delta: oldestProd
+        ? oldestProd.model_id
+        : "no production models",
+      // 90d threshold for warn; 180d for explicit concern.
+      valueClass: oldestProdAge > 180
+        ? "neg"
+        : (oldestProdAge > 90 ? "warn" : "muted"),
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=models-freshest-retrain]"), {
+      title: "FRESHEST RETRAIN",
+      value: freshest && freshestAge !== Infinity
+        ? `${freshestAge}d`
+        : "—",
+      delta: freshest
+        ? `${freshest.model_id} · ${freshest.status}`
+        : "no models",
+      valueClass: "info",
+    });
+
+    // Update the page title with the live total.
+    const titleEl = document.getElementById("models-page-title");
+    if (titleEl) {
+      titleEl.textContent = `Models · ${total} registered · production / shadow / experimental / deprecated`;
+    }
+
+    // Per-chip counts so 'production (4)' / 'deprecated (62)' is
+    // visible without filtering.
+    document.querySelectorAll("#model-chips .chip").forEach(c => {
+      const f = c.dataset.filter;
+      const count = f === "all" ? total : (byStatus[f] || 0);
+      // Strip any prior count suffix before re-applying.
+      const name = c.textContent.replace(/\s+\(\d+\)$/, "");
+      c.textContent = `${name} (${count})`;
+    });
+  }
+
   App.pages.models = async function () {
     document.querySelectorAll("#model-chips .chip").forEach(c => {
       c.addEventListener("click", () => {
@@ -32,6 +146,7 @@
     try {
       allModels = await App.fetchJSON("/api/models");
       if (!Array.isArray(allModels)) allModels = [];
+      renderStrip();
       renderTable();
     } catch (err) {
       document.getElementById("models-table").innerHTML = `<div class="page-error">${err}</div>`;
