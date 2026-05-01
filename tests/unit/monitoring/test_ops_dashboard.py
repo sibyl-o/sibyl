@@ -258,6 +258,27 @@ class TestReadIpcStatus:
         metrics = next(f for f in result["files"] if f["file"] == "metrics.json")
         assert metrics["stale"] is True
 
+    def test_ipc_files_carry_category(self, reader: DashboardDataReader):
+        """Audit 2026-05-01: required vs conditional categorization
+        keeps the live page from rendering operationally-expected
+        absence as a red 'missing' badge."""
+        result = reader.read_ipc_status()
+
+        # These are the runtime-required IPC files: missing = real outage.
+        required = {"contract_edges.json", "heartbeat.json", "portfolio_greeks.json",
+                    "options_chain.json", "options_market_data.json"}
+        # These are conditional: only written when the corresponding
+        # subsystem is active. Missing = "subsystem not engaged" = normal.
+        conditional = {"halt.json", "vol_regime.json", "vol_arb_status.json",
+                       "hedge_weights.json", "metrics.json"}
+
+        for entry in result["files"]:
+            assert "category" in entry, f"{entry['file']} missing category"
+            if entry["file"] in required:
+                assert entry["category"] == "required", entry
+            elif entry["file"] in conditional:
+                assert entry["category"] == "conditional", entry
+
 
 # ============================================================
 # DashboardDataReader — experiments

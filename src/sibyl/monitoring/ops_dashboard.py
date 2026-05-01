@@ -495,25 +495,51 @@ class DashboardDataReader:
     # -- IPC status ----------------------------------------------------------
 
     def read_ipc_status(self) -> dict[str, Any]:
-        """Check all /tmp/sibyl-dx/*.json files for health."""
-        known_files = [
-            "contract_edges.json",
-            "heartbeat.json",
-            "halt.json",
-            "vol_regime.json",
-            "vol_arb_status.json",
-            "hedge_weights.json",
-            "metrics.json",
-            "portfolio_greeks.json",
-            "options_chain.json",
-            "options_market_data.json",
+        """Check all /tmp/sibyl-dx/*.json files for health.
+
+        Each file is classified by ``category``:
+
+        * ``required`` — must exist when DX engine is running. Missing
+          here is an actual outage.
+        * ``conditional`` — only written when a specific subsystem is
+          active (vol_regime/vol_arb only when those strategies run;
+          halt only when kill switch trips; hedge_weights only when
+          deep hedger is deployed). Missing here is *operationally
+          normal* and should NOT render as red on the dashboard.
+
+        Audit 2026-05-01 caught the dashboard rendering 5 missing
+        files as red "missing" badges when 4 of them are
+        expected-absent given the current strategy mix.
+        """
+        # (filename, category) — categories drive dashboard color.
+        known_files: list[tuple[str, str]] = [
+            ("contract_edges.json", "required"),
+            ("heartbeat.json", "required"),
+            ("portfolio_greeks.json", "required"),
+            ("options_chain.json", "required"),
+            ("options_market_data.json", "required"),
+            # halt.json only exists when kill switch trips → missing = healthy
+            ("halt.json", "conditional"),
+            # vol_regime.json written iff active strategy implements get_vol_regime
+            ("vol_regime.json", "conditional"),
+            # vol_arb_status.json written iff strategy is vol_arb
+            ("vol_arb_status.json", "conditional"),
+            # hedge_weights.json is a model checkpoint, not a runtime
+            # signal — written only by the deep hedger trainer
+            ("hedge_weights.json", "conditional"),
+            # metrics.json written every 50 cycles when metrics config = Some
+            ("metrics.json", "conditional"),
         ]
         now_utc = datetime.now(UTC)
         entries: list[dict[str, Any]] = []
 
-        for name in known_files:
+        for name, category in known_files:
             path = self.ipc_dir / name
-            info: dict[str, Any] = {"file": name, "exists": False}
+            info: dict[str, Any] = {
+                "file": name,
+                "exists": False,
+                "category": category,
+            }
             if path.is_file():
                 info["exists"] = True
                 try:

@@ -395,19 +395,41 @@
         : files.map(f => {
             const age = f.age_seconds;
             const stale = f.stale;
-            const bg = !f.exists ? "#444"
+            // category=conditional files (halt/vol_regime/vol_arb/hedge_weights/
+            // metrics) are only written when their subsystem is active. Missing
+            // is operationally normal — render in muted grey "n/a" not red
+            // "missing" so the operator's eye doesn't keep snagging on healthy
+            // state. Audit 2026-05-01.
+            const isConditional = f.category === "conditional";
+            const bg = !f.exists
+              ? (isConditional ? "#2a2a2a" : "#444")
               : stale ? "#7a1a1a"
               : age != null && age < 60 ? "#1a4d1a"
               : "#665522";
-            const fg = !f.exists ? "#bbb"
+            const fg = !f.exists
+              ? (isConditional ? "#888" : "#bbb")
               : stale ? "#fcc"
               : age != null && age < 60 ? "#cfc"
               : "#fec";
+            const label = f.exists ? fmtAge(age) : (isConditional ? "n/a" : "missing");
             return `<div style="display:grid;grid-template-columns:1fr 60px;gap:6px;font-size:11px;padding:3px 8px;border-bottom:1px solid #222">
               <div><code>${App.escapeHtml(f.file)}</code></div>
-              <div style="text-align:right"><span style="background:${bg};color:${fg};padding:1px 6px;border-radius:2px">${f.exists ? fmtAge(age) : "missing"}</span></div>
+              <div style="text-align:right"><span style="background:${bg};color:${fg};padding:1px 6px;border-radius:2px">${label}</span></div>
             </div>`;
           }).join("");
+      // Recompute the header summary using categories: only count
+      // required-missing as "stale" so the header reflects real outages.
+      if (summary) {
+        const required = files.filter(f => f.category !== "conditional");
+        const reqActive = required.filter(f => f.exists && !f.stale).length;
+        const reqStale = required.filter(f => !f.exists || f.stale).length;
+        const condActive = files.filter(
+          f => f.category === "conditional" && f.exists && !f.stale,
+        ).length;
+        summary.textContent =
+          `${reqActive}/${required.length} required active · ` +
+          `${condActive} conditional active · ${reqStale} required stale`;
+      }
     } catch (err) {
       mount.innerHTML = `<div class="page-error">${err}</div>`;
     }

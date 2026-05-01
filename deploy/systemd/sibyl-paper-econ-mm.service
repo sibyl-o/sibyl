@@ -1,0 +1,40 @@
+[Unit]
+Description=Sibyl Econ MM paper trader (Kalshi market maker)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Closes the gap audit 2026-05-01 caught: the live page showed
+# Econ MM 55d stale, with /api/trading sourcing
+# data/paper_mm_economics_state.json. The script existed
+# (scripts/paper_mm_kalshi.py) but no systemd unit launched it, so
+# the state file was last touched ~55 days ago by a manual run.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/paper_mm_kalshi.py \
+    --domain economics \
+    --spread 2 \
+    --quote-size 10 \
+    --max-inventory 50 \
+    --poll-interval 60
+WatchdogSec=7200
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=30
+RestartMaxDelaySec=300
+RestartSteps=5
+MemoryMax=1G
+CPUWeight=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data /home/sibyl/sibyl/models
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-paper-econ-mm
+
+[Install]
+WantedBy=default.target
