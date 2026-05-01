@@ -41,7 +41,6 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/service_w
 TimeoutStartSec=600
 MemoryMax=1G
 NoNewPrivileges=yes
-ProtectHome=yes
 ProtectSystem=strict
 ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs
 ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl/configs /home/sibyl/sibyl/scripts /home/sibyl/sibyl/src

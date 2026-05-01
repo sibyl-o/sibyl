@@ -27,7 +27,6 @@ MemoryMax=1G
 CPUWeight=80
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
 PrivateTmp=no
 ReadWritePaths=/tmp/sibyl-dx /home/sibyl/sibyl/ocaml/data /home/sibyl/sibyl/ocaml/models
 ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl

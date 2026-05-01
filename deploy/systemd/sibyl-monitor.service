@@ -12,7 +12,6 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl monitor check \
 TimeoutStartSec=120
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data
 ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl

@@ -21,7 +21,6 @@ MemoryMax=512M
 CPUWeight=50
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
 PrivateTmp=no
 ReadWritePaths=/tmp/sibyl-dx /home/sibyl/sibyl/data
 ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl

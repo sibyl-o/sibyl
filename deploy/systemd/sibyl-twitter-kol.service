@@ -25,7 +25,6 @@ MemoryMax=1G
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
-ProtectHome=yes
 ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data /tmp/sibyl-dx
 ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
 StandardOutput=journal

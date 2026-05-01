@@ -24,7 +24,6 @@ MemoryMax=2G
 CPUWeight=50
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data /home/sibyl/sibyl/models
 ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl

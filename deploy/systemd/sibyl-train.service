@@ -15,7 +15,6 @@ TimeoutStartSec=1800
 MemoryMax=4G
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=/home/sibyl/sibyl/models /home/sibyl/sibyl/logs
 ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
