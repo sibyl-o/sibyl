@@ -1,0 +1,104 @@
+# Per-page DOM assertions for scripts/dashboard_visual_audit.py (WS-1a).
+#
+# Each entry under `pages.<name>` is a check run via Playwright `page.locator()`
+# AFTER the page-fragment has settled and the audit's RAF pause has elapsed.
+#
+# Supported assertion fields:
+#   selector  — CSS selector (Playwright syntax, supports >>, :has-text(), etc.)
+#   min_count — at least N elements match the selector
+#   min_chars — the FIRST matching element's inner_text has at least N chars
+#   label     — optional human-readable name (defaults to selector)
+#
+# Severity rollup in PageResult.severity():
+#   1 failure   → warn
+#   ≥3 failures → warn (won't escalate to error unless other signals also red)
+#
+# Add assertions for shipped pages only — declaring a check on an unshipped
+# page guarantees a failure on every audit run, which is noise.
+
+pages:
+  live:
+    - selector: "[data-widget-id=live-worklist] .widget-body"
+      min_chars: 20
+      label: "worklist body has content"
+
+    - selector: "[id=live-stat-strip] [data-stat]"
+      min_count: 5
+      label: "stat strip has 5 cards (NAV / Day P&L / Positions / Halts / Recs)"
+
+    - selector: ".trade-tape"
+      min_count: 1
+      label: "FILLS tape mounted"
+
+    - selector: "[id=live-risk-gates]"
+      min_count: 1
+      label: "risk-gates container present"
+
+    - selector: "[id=live-heartbeats]"
+      min_count: 1
+      label: "heartbeats container present"
+
+  strategies:
+    - selector: "[id=strategies-table] table tbody tr"
+      min_count: 5
+      label: "strategies table has rows (paper books + festina + put_write)"
+
+    # The "halted state" pill should appear on at least one strategy row
+    # because /api/risk currently shows 3 strategies halted. If this fails
+    # with a real /api/risk count > 0, it's the same drift we caught at
+    # 2026-04-30 — server-side state ≠ rendered state.
+    - selector: ".pill.halted, .pill.armed"
+      min_count: 5
+      label: "every strategy row has an ARMED/HALTED pill"
+
+  risk:
+    - selector: "[id=risk-strip] [data-stat]"
+      min_count: 5
+      label: "risk strip has 5 stat cards"
+
+    - selector: "[data-widget-id=risk-scenarios] [id=risk-scenarios-mount] > div > div"
+      min_count: 4
+      label: "stress scenarios show ≥4 rows (Regime Change / COVID / Flash / FTX)"
+
+    - selector: "[data-widget-id=risk-domain-exposure] [id=risk-exposure-mount] > div > div"
+      min_count: 1
+      label: "domain exposure has at least one domain bar"
+
+  # Pages without rich assertions yet (festina, models, markets, audit,
+  # chatops, architect, settings) only get smoke checks — fail loudly only
+  # if the page-root is empty / unmounted.
+
+  festina:
+    - selector: "[id=page-root] .page-title, [id=page-root] [class*=festina]"
+      min_count: 1
+      label: "festina page mounted (title or festina-* container present)"
+
+  models:
+    - selector: "[id=page-root] table tbody tr, [id=page-root] [class*=model]"
+      min_count: 1
+      label: "models page has at least one model row or model card"
+
+  markets:
+    - selector: "[id=page-root] *"
+      min_chars: 100
+      label: "markets page rendered (≥100 chars visible)"
+
+  audit:
+    - selector: "[id=page-root] *"
+      min_chars: 100
+      label: "audit page rendered (≥100 chars visible)"
+
+  chatops:
+    - selector: "[id=page-root] *"
+      min_chars: 200
+      label: "chatops page rendered (≥200 chars; Bloomberg-density layout)"
+
+  architect:
+    - selector: "[id=page-root] *"
+      min_chars: 100
+      label: "synthesis page rendered (≥100 chars visible)"
+
+  settings:
+    - selector: "[id=page-root] *"
+      min_chars: 100
+      label: "settings page rendered (≥100 chars visible)"

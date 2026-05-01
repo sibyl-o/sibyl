@@ -111,6 +111,11 @@ class PageResult:
     xhr_calls: int = 0
     xhr_4xx_5xx: int = 0
     visible_chars: int = 0
+    # Per-element DOM assertions (WS-1a) — declared in
+    # configs/dashboard_visual_assertions.yml. Each failure is a string
+    # describing what was expected vs what was found. Feeds severity().
+    assertion_failures: list[str] = field(default_factory=list)
+    assertions_run: int = 0
     skipped: bool = False
     skip_reason: str | None = None
 
@@ -124,6 +129,8 @@ class PageResult:
         if n_errors > 0 or self.xhr_4xx_5xx > 2:
             return "warn"
         if self.network_failures:
+            return "warn"
+        if self.assertion_failures:
             return "warn"
         if self.visible_chars < 200:
             return "warn"  # blank-ish render
@@ -142,10 +149,94 @@ class PageResult:
             "page_errors": len(self.page_errors),
             "network_failures": len(self.network_failures),
             "visible_chars": self.visible_chars,
+            "assertions_run": self.assertions_run,
+            "assertions_failed": len(self.assertion_failures),
             "screenshot": self.screenshot_path,
             "skipped": self.skipped,
             "skip_reason": self.skip_reason,
         }
+
+
+# ─── Per-element assertions (WS-1a) ────────────────────────────────────
+
+
+def _load_assertions(path: Path | None) -> dict[str, list[dict[str, Any]]]:
+    """Load per-page DOM assertions from YAML.
+
+    Schema (configs/dashboard_visual_assertions.yml)::
+
+        pages:
+          live:
+            - selector: "[data-widget-id=live-worklist] .widget-body"
+              min_chars: 20
+              label: "worklist body has content"
+            - selector: "[id=live-stat-strip] [data-stat]"
+              min_count: 5
+              label: "5 stat cards"
+
+    Each assertion is one of:
+      - ``min_count``: at least N elements match the selector.
+      - ``min_chars``: the FIRST matching element's inner_text has at least N chars.
+      - both: counted AND first-element text length checked.
+
+    Returns ``{page_name: [assertion, ...]}``. Empty dict if no path given
+    or file missing — assertions are opt-in, not required.
+    """
+    if path is None or not path.is_file():
+        return {}
+    try:
+        import yaml  # PyYAML is a transitive dep (configs/*.yaml elsewhere).
+
+        data = yaml.safe_load(path.read_text()) or {}
+    except Exception as exc:  # noqa: BLE001
+        print(f"[audit] WARNING: failed to load assertions from {path}: {exc}", file=sys.stderr)
+        return {}
+    pages = data.get("pages") or {}
+    if not isinstance(pages, dict):
+        return {}
+    return {p: (a or []) for p, a in pages.items() if isinstance(a, list)}
+
+
+def _run_assertions(
+    page: Page,
+    assertions: list[dict[str, Any]],
+    result: PageResult,
+) -> None:
+    """Run per-element DOM checks against the live Playwright page.
+
+    Each failure is appended to ``result.assertion_failures`` as a short
+    human-readable string. Severity is rolled up by ``PageResult.severity()``.
+
+    Defensive: any exception in a single assertion is caught and recorded;
+    one broken selector never aborts the run.
+    """
+    for spec in assertions:
+        selector = spec.get("selector")
+        if not isinstance(selector, str):
+            continue
+        label = spec.get("label") or selector
+        min_count = spec.get("min_count")
+        min_chars = spec.get("min_chars")
+        result.assertions_run += 1
+        try:
+            loc = page.locator(selector)
+            count = loc.count()
+            if min_count is not None and count < int(min_count):
+                result.assertion_failures.append(
+                    f"{label}: count={count} < min_count={min_count} (selector={selector})"
+                )
+                continue
+            if min_chars is not None:
+                if count == 0:
+                    result.assertion_failures.append(f"{label}: not present (selector={selector})")
+                    continue
+                txt = loc.first.inner_text(timeout=1500) or ""
+                if len(txt.strip()) < int(min_chars):
+                    result.assertion_failures.append(
+                        f"{label}: text length {len(txt.strip())} < min_chars={min_chars}"
+                    )
+        except Exception as exc:  # noqa: BLE001
+            result.assertion_failures.append(f"{label}: assertion error: {exc!s:.140}")
 
 
 # ─── Capture loop ──────────────────────────────────────────────────────
@@ -185,6 +276,7 @@ def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one plac
     page_name: str,
     out_dir: Path,
     settle_ms: int,
+    assertions: list[dict[str, Any]] | None = None,
 ) -> PageResult:
     tunnel = _is_tunnel(base_url)
     # We *don't* navigate by hash (`/#festina`) because:
@@ -338,6 +430,10 @@ def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one plac
         except PlaywrightError:
             pass
         page.wait_for_timeout(250)  # RAF-driven chart paints
+        # WS-1a: per-element DOM assertions, run AFTER content settles +
+        # RAF paint pause to avoid false negatives from in-flight widgets.
+        if assertions:
+            _run_assertions(page, assertions, result)
     except Exception as exc:  # noqa: BLE001
         result.page_errors.append(f"navigation failed: {exc}")
     finally:
@@ -387,6 +483,8 @@ def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one plac
                 "load_time_ms": result.load_time_ms,
                 "xhr_calls": result.xhr_calls,
                 "visible_chars": result.visible_chars,
+                "assertions_run": result.assertions_run,
+                "assertion_failures": result.assertion_failures,
             },
             indent=2,
         ),
@@ -509,6 +607,11 @@ def main() -> int:
     ap.add_argument(
         "--headed", action="store_true", help="run in headed mode for debugging (default headless)"
     )
+    ap.add_argument(
+        "--assertions",
+        default="configs/dashboard_visual_assertions.yml",
+        help="YAML manifest of per-page DOM assertions (set to empty string to disable)",
+    )
     args = ap.parse_args()
 
     pages = (
@@ -520,8 +623,16 @@ def main() -> int:
     ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     out_dir = Path(args.out) / ts
     out_dir.mkdir(parents=True, exist_ok=True)
+    assertions_by_page = _load_assertions(Path(args.assertions)) if args.assertions else {}
+    n_assert = sum(len(v) for v in assertions_by_page.values())
 
     print(f"[audit] base={args.base_url} pages={','.join(pages)} out={out_dir}", file=sys.stderr)
+    if n_assert:
+        print(
+            f"[audit] {n_assert} DOM assertions loaded from {args.assertions} "
+            f"({len(assertions_by_page)} pages covered)",
+            file=sys.stderr,
+        )
     if not api_key:
         print(
             "[audit] NO API KEY — XHR endpoints will return 401. Pass --api-key or set "
@@ -554,15 +665,28 @@ def main() -> int:
                 page_name=name,
                 out_dir=out_dir,
                 settle_ms=args.settle_ms,
+                assertions=assertions_by_page.get(name),
             )
             results.append(r)
             d = r.to_dict()
+            assert_str = (
+                f" assert={d['assertions_run'] - d['assertions_failed']}/{d['assertions_run']}"
+                if d["assertions_run"]
+                else ""
+            )
             print(
                 f"[audit]   {name:12s} {d['severity']:5s} {d['load_time_ms']:>5d}ms "
                 f"xhr={d['xhr_calls']:>3d} 4xx/5xx={d['xhr_4xx_5xx']:>2d} "
-                f"console-err={d['console_errors']} text={d['visible_chars']}",
+                f"console-err={d['console_errors']} text={d['visible_chars']}{assert_str}",
                 file=sys.stderr,
             )
+            for fail in r.assertion_failures[:3]:
+                print(f"[audit]     FAIL: {fail}", file=sys.stderr)
+            if len(r.assertion_failures) > 3:
+                print(
+                    f"[audit]     ... +{len(r.assertion_failures) - 3} more failures",
+                    file=sys.stderr,
+                )
 
         browser.close()
 
