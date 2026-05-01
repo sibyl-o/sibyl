@@ -281,6 +281,66 @@ class TestReadIpcStatus:
 
 
 # ============================================================
+# DashboardDataReader — data freshness
+# ============================================================
+
+
+class TestReadDataFreshness:
+    """Audit 2026-05-01: each source carries warn_threshold_s +
+    cadence_label, and the result is severity-sorted (stale → fresh)
+    so the live page operator scans top→bottom for problems."""
+
+    def test_source_carries_warn_threshold_and_cadence(
+        self, reader: DashboardDataReader
+    ) -> None:
+        result = reader.read_data_freshness()
+        assert "sources" in result
+        for s in result["sources"]:
+            assert "threshold_s" in s
+            assert "warn_threshold_s" in s
+            # warn is 75% of stale threshold
+            assert s["warn_threshold_s"] == int(s["threshold_s"] * 0.75)
+            assert "cadence_label" in s
+            assert s["cadence_label"] in ("minute", "hourly", "daily", "weekly")
+
+    def test_aggregate_counters(self, reader: DashboardDataReader) -> None:
+        result = reader.read_data_freshness()
+        assert "stale_count" in result
+        assert "warn_count" in result
+        assert "total" in result
+        assert result["total"] == len(result["sources"])
+
+    def test_severity_sorted(self, reader: DashboardDataReader) -> None:
+        """Stale sources must appear before non-stale, then by warn band."""
+        result = reader.read_data_freshness()
+        sources = result["sources"]
+        # Walk the list and verify severity is monotone non-decreasing.
+        prev_severity = -1
+        for s in sources:
+            if s.get("stale"):
+                sev = 0
+            elif (s.get("age_s") or 0) > s["warn_threshold_s"]:
+                sev = 1
+            else:
+                sev = 2
+            assert sev >= prev_severity, (
+                f"out-of-order severity: {s['name']} sev={sev} after sev={prev_severity}"
+            )
+            prev_severity = sev
+
+
+def test_cadence_label_buckets() -> None:
+    from sibyl.monitoring.ops_dashboard import _cadence_label
+
+    assert _cadence_label(60) == "minute"
+    assert _cadence_label(600) == "minute"
+    assert _cadence_label(3600) == "hourly"
+    assert _cadence_label(7200) == "hourly"
+    assert _cadence_label(86400) == "daily"
+    assert _cadence_label(604800) == "weekly"
+
+
+# ============================================================
 # DashboardDataReader — experiments
 # ============================================================
 

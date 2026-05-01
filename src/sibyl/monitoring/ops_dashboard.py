@@ -84,6 +84,24 @@ _DATA_SOURCES: list[tuple[str, str, int]] = [
 ]
 
 
+def _cadence_label(threshold_s: int) -> str:
+    """Bucket a stale-threshold into a human cadence label.
+
+    Used by ``read_data_freshness`` so the operator can see at a
+    glance whether a source is meant to refresh hourly / daily /
+    weekly. Without the label, the live page can't distinguish
+    'this should be daily and is 8h fresh' (fine) from 'this
+    should be 5min and is 8h stale' (broken).
+    """
+    if threshold_s <= 600:
+        return "minute"
+    if threshold_s <= 7200:
+        return "hourly"
+    if threshold_s <= 86400 * 1.5:
+        return "daily"
+    return "weekly"
+
+
 class DashboardDataReader:
     """Reads Sibyl JSON/JSONL data sources with mtime + TTL caching."""
 
@@ -1213,11 +1231,28 @@ class DashboardDataReader:
         return result
 
     def read_data_freshness(self) -> dict[str, Any]:
-        """Check mtime of key data files for staleness."""
+        """Check mtime of key data files for staleness.
+
+        Each source carries:
+          * ``threshold_s`` — full stale cutoff (per _DATA_SOURCES tuple).
+          * ``warn_threshold_s`` — 75% of threshold; the amber-warning
+            band. Was previously hardcoded 1800s in the live-page JS,
+            which falsely flagged weekly-cadence sources (UW Seasonality,
+            FMP Extended) as warn after 30 minutes. Audit 2026-05-01.
+          * ``cadence_label`` — "minute" / "hourly" / "daily" / "weekly"
+            derived from threshold_s, so the operator sees "this is
+            weekly cadence" inline rather than guessing.
+        """
         sources: list[dict[str, Any]] = []
         for name, rel_path, threshold_s in _DATA_SOURCES:
             p = self.project_root / rel_path
-            entry: dict[str, Any] = {"name": name, "path": rel_path, "threshold_s": threshold_s}
+            entry: dict[str, Any] = {
+                "name": name,
+                "path": rel_path,
+                "threshold_s": threshold_s,
+                "warn_threshold_s": int(threshold_s * 0.75),
+                "cadence_label": _cadence_label(threshold_s),
+            }
             if p.is_file():
                 age_s = time.time() - p.stat().st_mtime
                 entry["exists"] = True
@@ -1228,10 +1263,32 @@ class DashboardDataReader:
                 ).isoformat()
             else:
                 entry["exists"] = False
+                entry["age_s"] = None
                 entry["stale"] = True
             sources.append(entry)
+        # Sort by severity so the operator scans top→bottom and sees
+        # stale rows before fresh ones. Stable on cadence within a
+        # severity bucket — preserves the curated ordering.
+        def _severity(s: dict[str, Any]) -> int:
+            if s.get("stale"):
+                return 0  # stale first
+            if (s.get("age_s") or 0) > s["warn_threshold_s"]:
+                return 1  # warn second
+            return 2  # fresh last
+        sources.sort(key=_severity)
         stale_count = sum(1 for s in sources if s.get("stale"))
-        return {"sources": sources, "stale_count": stale_count}
+        warn_count = sum(
+            1
+            for s in sources
+            if not s.get("stale")
+            and (s.get("age_s") or 0) > s["warn_threshold_s"]
+        )
+        return {
+            "sources": sources,
+            "stale_count": stale_count,
+            "warn_count": warn_count,
+            "total": len(sources),
+        }
 
 
 # ---------------------------------------------------------------------------

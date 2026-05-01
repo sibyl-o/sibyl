@@ -471,16 +471,32 @@
     if (!root) return;
     try {
       const data = await App.fetchJSON("/api/data-freshness");
-      const sources = data.sources || data || [];
-      root.innerHTML = (Array.isArray(sources) ? sources : []).slice(0, 24).map(s => {
+      const sources = Array.isArray(data.sources) ? data.sources
+        : (Array.isArray(data) ? data : []);
+      // No more slice(0, 24) — _DATA_SOURCES has 28 entries and
+      // truncation silently hid 4 of them. Audit 2026-05-01.
+      // Server already sorts by severity (stale → warn → fresh)
+      // so the operator scans top-left → bottom-right and the
+      // problems jump out first.
+      root.innerHTML = sources.map(s => {
         const name = s.label || s.name || s.source || s.path || "?";
         const age = s.age_s || s.age_seconds || 0;
-        const stale = s.stale ?? (age > (s.threshold_s || 86400));
-        const cls = stale ? "stale" : (age > 1800 ? "warn" : "fresh");
+        // Use server's stale flag (computed against per-source
+        // threshold_s) and warn_threshold_s (75% of threshold)
+        // for the amber band, NOT a hardcoded 1800s. Without this
+        // a weekly-cadence source (UW Seasonality, FMP Extended)
+        // flips amber after 30min when it's totally fine.
+        const stale = !!s.stale;
+        const warn_t = s.warn_threshold_s ?? 1800;
+        const cls = stale ? "stale" : (age > warn_t ? "warn" : "fresh");
+        const cadence = s.cadence_label
+          ? `<span class="muted" style="font-size:9px;letter-spacing:0.5px">${s.cadence_label}</span>`
+          : "";
+        const ageLabel = s.exists === false ? "missing" : App.fmtAge(age);
         return `
           <div class="heartbeat-cell ${cls}">
-            <span class="name">${App.escapeHtml(name)}</span>
-            <span class="age">${App.fmtAge(age)}</span>
+            <span class="name">${App.escapeHtml(name)} ${cadence}</span>
+            <span class="age">${ageLabel}</span>
           </div>
         `;
       }).join("");
