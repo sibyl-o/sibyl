@@ -2099,6 +2099,9 @@ def create_live_trader(
         contract_refresh_interval_seconds=tc.contract_refresh_interval_seconds,
         checkpoint_path=tc.checkpoint_path,
         empty_cycle_warn_threshold=tc.empty_cycle_warn_threshold,
+        ipc_heartbeat_interval_seconds=getattr(
+            tc, "ipc_heartbeat_interval_seconds", 30.0
+        ),
     )
 
     # Seed paper contracts with BS-derived prices where possible

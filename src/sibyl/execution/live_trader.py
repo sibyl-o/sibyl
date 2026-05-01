@@ -106,6 +106,11 @@ class LiveTraderConfig:
     max_transient_errors: int = 50
     # H12: Max consecutive price feed failures before warning
     max_price_feed_failures: int = 5
+    # IPC liveness heartbeat: writes /tmp/sibyl-dx/heartbeat.json
+    # sibyl_last_seen on this cadence. 0 = disable. Defaults to 30s
+    # because dx engine writes dx_last_seen ~every second; 30s gives 8x
+    # cushion vs the 240s alert threshold.
+    ipc_heartbeat_interval_seconds: float = 30.0
 
 
 class LiveTrader:
