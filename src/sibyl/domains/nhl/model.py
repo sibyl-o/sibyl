@@ -157,7 +157,18 @@ class NHLPredictionModel(PredictionModel):
                 self._beta_cal = BetaCalibrator.load(beta_path)
                 logger.info("Beta calibrator loaded from %s", beta_path)
 
-            # Load Bayesian expert if available
+            # Load Bayesian expert if available.
+            # NOTE: The Bayesian artifact at models/nhl_bayesian_v1/bayesian/
+            # was trained with a stale feature schema (`home_goals_per_game`,
+            # `is_home_b2b`, `home_save_pct`, etc.) that does not match the
+            # current extractor's output names (`rest_days_home`,
+            # `home_back_to_back`, etc.). Auto-loading from a sibling
+            # directory would feed mostly-NaN features into the linear
+            # combination and produce unreliable blended predictions.
+            # Activation requires either a Bayesian retrain with the current
+            # extractor's names or a feature-name adapter — tracked as Tier 2
+            # follow-up. Until then, only load if a co-located artifact
+            # exists (i.e., a fresh artifact deliberately deployed alongside).
             bayesian_dir = model_path / "bayesian"
             if (bayesian_dir / "posterior.json").exists():
                 try:

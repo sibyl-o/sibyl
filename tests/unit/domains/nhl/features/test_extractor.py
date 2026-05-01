@@ -172,6 +172,10 @@ class TestNHLFeatureExtractorExtract:
             "is_playoff_hunt",
             "same_division",
             "same_conference",
+            # is_playoff_game is always emitted (0.0 for regular season,
+            # 1.0 for playoffs) — never NaN. Series-specific features stay
+            # NaN unless playoff state is detected.
+            "is_playoff_game",
         }
         ext = NHLFeatureExtractor()
         features = ext.extract(sample_game)

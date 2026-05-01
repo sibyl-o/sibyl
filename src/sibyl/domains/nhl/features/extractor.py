@@ -36,6 +36,7 @@ from sibyl.domains.nhl.features.market import MarketFeatureExtractor
 from sibyl.domains.nhl.features.matchup import MatchupFeatureExtractor
 from sibyl.domains.nhl.features.momentum import MomentumFeatureExtractor
 from sibyl.domains.nhl.features.offense import OffenseFeatureExtractor
+from sibyl.domains.nhl.features.series_state import SeriesStateFeatureExtractor
 from sibyl.domains.nhl.features.situational import SituationalFeatureExtractor
 
 logger = logging.getLogger(__name__)
@@ -65,6 +66,7 @@ class NHLFeatureExtractor:
         self._matchup = MatchupFeatureExtractor()
         self._market = MarketFeatureExtractor()
         self._edge = EdgeFeatureExtractor()
+        self._series_state = SeriesStateFeatureExtractor()
 
     def extract(
         self,
@@ -174,6 +176,14 @@ class NHLFeatureExtractor:
                 edge_skater_season_df=edge_skater_season_df,
             )
         )
+        features.update(
+            self._safe_merge(
+                "series_state",
+                self._series_state.extract,
+                game,
+                games_df,
+            )
+        )
 
         return features
 
@@ -205,6 +215,20 @@ class NHLFeatureExtractor:
         # backfills lag the schedule, so they're treated as supplementary
         # rather than core. Trainers can opt in to require them.
         supplementary.update(self._edge.feature_names())
+        # Series-state features are NaN for regular-season games by design,
+        # so they're supplementary. is_playoff_game itself is always defined
+        # (0.0 outside playoffs) and stays in core.
+        supplementary.update(
+            {
+                "game_in_series",
+                "series_wins_home",
+                "series_wins_away",
+                "series_lead_home",
+                "home_facing_elimination",
+                "away_facing_elimination",
+                "prior_game_margin_home",
+            }
+        )
         return [n for n in self.feature_names() if n not in supplementary]
 
     def _safe_merge(
@@ -237,4 +261,5 @@ class NHLFeatureExtractor:
         all_names.extend(self._matchup._feature_names())
         all_names.extend(self._market._feature_names())
         all_names.extend(self._edge.feature_names())
+        all_names.extend(self._series_state._feature_names())
         return {n: None for n in all_names}
