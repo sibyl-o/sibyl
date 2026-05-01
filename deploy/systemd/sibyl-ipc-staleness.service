@@ -1,0 +1,16 @@
+[Unit]
+Description=Sibyl IPC heartbeat staleness detection
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Environment=SIBYL_TELEGRAM_FAST=1
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/scripts/openclaw_alert_ipc_stale.sh
+# Script exits 1 on alert sent, 2 on within-cooldown suppression — both
+# represent normal operation (the script is doing its job), not a process
+# failure. Without this, every non-zero exit registered as a systemd
+# 'failed' state and tripped sibyl-process-watchdog flapping detection.
+SuccessExitStatus=1 2

@@ -710,6 +710,13 @@ class TraderConfig:
     allocation_path: str = ""  # Path to allocation.json for per-domain bankroll caps
     paper_spread_cents: int = 6  # Realistic spread for paper mode (0 = zero spread)
     paper_slippage_cents: int = 1  # Slippage cost model for paper mode
+    ipc_heartbeat_interval_seconds: float = 30.0
+    """Cadence for writing /tmp/sibyl-dx/heartbeat.json sibyl_last_seen.
+
+    Anchor for the cross-runtime liveness signal: OCaml DX writes
+    dx_last_seen on its event loop; Python paper traders write
+    sibyl_last_seen here. Set to 0 to disable (e.g., in tests).
+    """
 
 
 @dataclass

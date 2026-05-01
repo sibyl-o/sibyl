@@ -451,6 +451,8 @@ class LiveTrader:
             and self._config.contract_refresh_interval_seconds > 0
         ):
             self._tasks.append(asyncio.create_task(self._contract_refresh_loop()))
+        if getattr(self._config, "ipc_heartbeat_interval_seconds", 0) > 0:
+            self._tasks.append(asyncio.create_task(self._ipc_heartbeat_loop()))
 
         while self._running:
             try:
@@ -1306,6 +1308,34 @@ class LiveTrader:
                 break
             except Exception:
                 logger.debug("Reconciliation error", exc_info=True)
+
+    async def _ipc_heartbeat_loop(self) -> None:
+        """Periodically write /tmp/sibyl-dx/heartbeat.json sibyl_last_seen.
+
+        Pairs with the OCaml DX engine's dx_last_seen tick: the IPC
+        staleness alert reads both fields and pages the operator when
+        either ages past threshold. Using a dedicated DXBridge instance
+        here so the heartbeat fires regardless of whether the trader
+        also has DX wired (every paper trader is a valid liveness
+        proxy).
+
+        Atomic write + last-writer-wins is fine across multiple traders
+        — the file just needs a recent timestamp from any sibyl process.
+        """
+        from sibyl.constants import IPC_BASE_DIR
+        from sibyl.ipc.bridge import DXBridge
+
+        bridge = DXBridge(IPC_BASE_DIR)
+        interval = self._config.ipc_heartbeat_interval_seconds
+        while self._running:
+            try:
+                bridge.write_heartbeat()
+                await asyncio.sleep(interval)
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                logger.debug("IPC heartbeat write failed", exc_info=True)
+                await asyncio.sleep(interval)
 
     async def _contract_refresh_loop(self) -> None:
         """Periodically regenerate contract IDs from a refresher callback."""
