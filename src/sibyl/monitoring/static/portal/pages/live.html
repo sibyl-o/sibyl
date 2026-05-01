@@ -497,7 +497,11 @@
         if (!targetId) continue;
         const el = document.getElementById(targetId);
         if (!el) continue;
-        W.GrafanaEmbed.render(el, { url: item.url, title: item.title, height: 220 });
+        // Height bumped 220 → 360 (audit 2026-05-01): the legend + last
+        // row of the per-strategy PnL table was being cut off and required
+        // scroll. 360 fits the chart (≈260px) plus a 4-row legend table
+        // without scroll for the typical strategy count.
+        W.GrafanaEmbed.render(el, { url: item.url, title: item.title, height: 360 });
       }
     } catch (err) {
       console.warn("embeds err:", err);

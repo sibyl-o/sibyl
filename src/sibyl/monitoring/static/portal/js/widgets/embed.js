@@ -25,7 +25,12 @@
     if (!root) return;
     opts = opts || {};
     const title = opts.title || "Grafana panel";
-    const height = opts.height || 240;
+    // Default 320 (was 240) — Grafana panels with a legend table need
+    // ~80-120px below the chart for the legend rows, which 240 didn't
+    // give. Audit 2026-05-01: 'PER-STRATEGY STACKED PNL' was rendering
+    // with the legend cut off (chart filled iframe; second legend row
+    // hidden under the iframe edge).
+    const height = opts.height || 320;
     root.classList.add("widget");
     if (opts.url) {
       const authedUrl = withAuth(opts.url);

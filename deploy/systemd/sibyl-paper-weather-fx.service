@@ -1,5 +1,12 @@
 [Unit]
-Description=Sibyl weather paper trader (ForecastEx GFS)
+Description=Sibyl Weather FX paper trader (ForecastEx GFS)
+# NOTE: separate from sibyl-paper-weather.service which runs the
+# regular weather domain XGBoost trader (paper_state_weather_v2.json).
+# This service drives the Weather FX strategy via paper_weather_fx.py
+# and writes paper_weather_fx_state.json — surfaced as 'Weather FX'
+# on the live dashboard. Renamed 2026-05-01 to avoid colliding with
+# gmk's pre-existing sibyl-paper-weather.service which writes the
+# v2 state file.
 After=network-online.target
 Wants=network-online.target
 Before=sibyl-dx-live.service sibyl-dx-paper.service
