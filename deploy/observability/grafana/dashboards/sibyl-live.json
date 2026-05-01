@@ -279,7 +279,7 @@
       "gridPos": { "h": 4, "w": 24, "x": 0, "y": 4 },
       "id": 5,
       "options": {
-        "colorMode": "background",
+        "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "center",
         "orientation": "horizontal",
@@ -654,7 +654,7 @@
   "timezone": "browser",
   "title": "Sibyl Live Trading Ops",
   "uid": "sibyl-live",
-  "version": 2,
+  "version": 3,
   "weekStart": "",
   "style": "dark"
 }
