@@ -79,26 +79,26 @@ pages:
       label: "models page has at least one model row or model card"
 
   markets:
-    - selector: "[id=page-root] *"
+    - selector: "[id=page-root]"
       min_chars: 100
       label: "markets page rendered (≥100 chars visible)"
 
   audit:
-    - selector: "[id=page-root] *"
+    - selector: "[id=page-root]"
       min_chars: 100
       label: "audit page rendered (≥100 chars visible)"
 
   chatops:
-    - selector: "[id=page-root] *"
+    - selector: "[id=page-root]"
       min_chars: 200
       label: "chatops page rendered (≥200 chars; Bloomberg-density layout)"
 
   architect:
-    - selector: "[id=page-root] *"
+    - selector: "[id=page-root]"
       min_chars: 100
       label: "synthesis page rendered (≥100 chars visible)"
 
   settings:
-    - selector: "[id=page-root] *"
+    - selector: "[id=page-root]"
       min_chars: 100
       label: "settings page rendered (≥100 chars visible)"

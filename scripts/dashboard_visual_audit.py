@@ -84,6 +84,7 @@ DEFAULT_PAGES: list[str] = [
     "markets",
     "audit",
     "chatops",
+    "alpha-health",  # Wedge 2C: stagnation scorecard + alpha funnel
     "architect",  # repurposed Synthesis page
     "settings",
 ]
