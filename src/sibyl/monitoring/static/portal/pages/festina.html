@@ -110,11 +110,18 @@
     const stale = data.staleness || {};
     const lastRunAt = latest.run_at;
     const runAge = lastRunAt ? (Date.now() - new Date(lastRunAt).getTime()) / 1000 : null;
+    // probe_error=True must render distinctly from "fresh". Without
+    // this, a DB outage on the staleness probe rendered as muted
+    // "—" looking healthy when actually we couldn't verify anything.
+    // Audit 2026-05-01.
+    const stalenessClass = stale.probe_error
+      ? "warn"
+      : (stale.is_stale ? "warn" : "info");
     W.StatCard.render(strip.querySelector("[data-stat=last-run]"), {
       title: "Last run",
       value: latest.run_id != null ? `#${latest.run_id}` : "—",
       delta: lastRunAt ? `${fmtAge(runAge)} ago` : "never",
-      valueClass: stale.is_stale ? "warn" : "info",
+      valueClass: stalenessClass,
     });
     W.StatCard.render(strip.querySelector("[data-stat=tickers]"), {
       title: "Tickers scored",
@@ -128,11 +135,23 @@
       delta: "Tue 09:00 ET",
       valueClass: nextSec != null && nextSec < 86400 ? "info" : "muted",
     });
+    // Staleness card: surface the threshold inline so the operator
+    // sees '0.5d / threshold 10d' not just '0.5d' (had to read source
+    // to know what 'stale' means). probe_error renders warn (= 'we
+    // can't tell') so DB outages don't masquerade as 'data is fine'.
+    const thresholdLabel = stale.threshold_days != null
+      ? `stale at >${stale.threshold_days}d`
+      : "";
+    const stalenessDelta = stale.probe_error
+      ? `probe failed — ${stale.message || "DB outage"}`
+      : (stale.message || thresholdLabel || "");
     W.StatCard.render(strip.querySelector("[data-stat=staleness]"), {
       title: "Staleness",
-      value: stale.age_days != null ? `${stale.age_days.toFixed(1)}d` : "—",
-      delta: stale.message || "",
-      valueClass: stale.is_stale ? "warn" : "muted",
+      value: stale.age_days != null ? `${stale.age_days.toFixed(1)}d` : "?",
+      delta: stalenessDelta,
+      valueClass: stale.probe_error
+        ? "warn"
+        : (stale.is_stale ? "warn" : "muted"),
     });
 
     // Cadence badge in title

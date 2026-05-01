@@ -1196,13 +1196,21 @@ class DashboardDataReader:
                 "age_days": round(report.age.total_seconds() / 86400, 2)
                 if report.age is not None
                 else None,
+                "threshold_days": round(
+                    report.threshold.total_seconds() / 86400, 1
+                ),
             }
         except Exception as exc:  # noqa: BLE001
+            # probe_error=True must render distinctly from "fresh" — if
+            # the probe itself failed, we don't know if the data is
+            # stale, and silently muting that masks DB outages from the
+            # operator. Audit 2026-05-01.
             result["staleness"] = {
                 "is_stale": False,
                 "probe_error": True,
                 "message": f"probe failed: {exc}",
                 "age_days": None,
+                "threshold_days": 10.0,
             }
 
         # Override rate across last 30 runs (proxy for "30 days" given weekly
