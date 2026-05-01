@@ -1,0 +1,12 @@
+[Unit]
+Description=Sibyl crypto MEV/DEX daily ingestion timer (05:30 UTC)
+
+[Timer]
+# Daily at 05:30 UTC — before the main crypto fetchers (06:00) so
+# adopted-feature retrains see fresh MEV/DEX signals on next walk.
+OnCalendar=*-*-* 05:30:00
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

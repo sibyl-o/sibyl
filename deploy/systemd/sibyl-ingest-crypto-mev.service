@@ -1,0 +1,28 @@
+[Unit]
+Description=Sibyl crypto MEV / DEX flow ingestion (Pillar 5)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Pillar 5 of the 2026-04-30 alpha-discovery push: pulls Flashbots
+# MEV-Inspect daily aggregates + Uniswap v3 top-pool flow stats.
+# MEV sandwich/arb/liquidation totals lead crypto liquidation
+# cascades; large DEX-side volume + TVL stats lead CEX-side
+# order-book depth shifts. Free-tier sources, no auth.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/ingest_crypto_mev.py
+TimeoutStartSec=1800
+MemoryMax=512M
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-ingest-crypto-mev
+
+[Install]
+WantedBy=default.target
