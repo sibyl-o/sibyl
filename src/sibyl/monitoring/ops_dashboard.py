@@ -2319,7 +2319,14 @@ def create_app(project_root: Path | None = None) -> Any:
                 result["total_orders"] = 0
                 result["pending_orders"] = 0
             # Check IPC options market data
+            # options_market_data.json is written by options_data_service.py
+            # every 900s (15min). Stale threshold matches the IPC widget's
+            # 1500s; warn band at 75% = 1125s. Returning thresholds with
+            # the response keeps markets.html from hardcoding (was
+            # ``age > 600`` which flipped warn during normal cycles).
             omd_path = Path(IPC_BASE_DIR) / "options_market_data.json"
+            result["options_data_stale_threshold_s"] = 1500
+            result["options_data_warn_threshold_s"] = 1125
             if omd_path.exists():
                 age = time.time() - omd_path.stat().st_mtime
                 result["options_data_age_s"] = round(age, 1)

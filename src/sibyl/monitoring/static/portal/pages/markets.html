@@ -95,8 +95,13 @@
       const modeColor = opt.proxy_mode === "live" ? "warn" : "info";
       const svc = opt.service_active === "active" ? `<span class="pos">active</span>`
                 : `<span class="neg">${App.escapeHtml(opt.service_active || "?")}</span>`;
+      // Use server's per-source warn threshold (was ``> 600`` = 10min;
+      // options_data writer runs every 900s so it flickered warn
+      // during normal cycles). Server now returns
+      // options_data_warn_threshold_s = 1125s (75% of 1500s stale).
+      const optWarn = opt.options_data_warn_threshold_s ?? 1125;
       const dataAge = opt.options_data_age_s != null
-        ? (opt.options_data_age_s > 600 ? `<span class="warn">${App.fmtAge(opt.options_data_age_s)}</span>`
+        ? (opt.options_data_age_s > optWarn ? `<span class="warn">${App.fmtAge(opt.options_data_age_s)}</span>`
                                         : `<span class="pos">${App.fmtAge(opt.options_data_age_s)}</span>`)
         : `<span class="muted">no data</span>`;
       document.getElementById("options-status").innerHTML = `
@@ -117,14 +122,23 @@
       const name = (s.label || s.name || s.path || "").toLowerCase();
       return name.includes(domain);
     });
-    root.innerHTML = filtered.slice(0, 60).map(s => {
+    // Use server's per-source warn_threshold_s (75% of stale threshold)
+    // not a hardcoded age > 1800. Without this, weekly-cadence sources
+    // (UW Seasonality, FMP Extended, threshold 7d) flipped amber after
+    // 30min — operationally fine but visually alarming. Audit 2026-05-01.
+    root.innerHTML = filtered.map(s => {
       const name = s.label || s.name || s.path || "?";
       const age = s.age_s || 0;
       const stale = s.stale ?? false;
-      const cls = stale ? "stale" : (age > 1800 ? "warn" : "fresh");
+      const warn_t = s.warn_threshold_s ?? 1800;
+      const cls = stale ? "stale" : (age > warn_t ? "warn" : "fresh");
+      const cadence = s.cadence_label
+        ? `<span class="muted" style="font-size:9px;letter-spacing:0.5px"> ${s.cadence_label}</span>`
+        : "";
+      const ageLabel = s.exists === false ? "missing" : App.fmtAge(age);
       return `<div class="heartbeat-cell ${cls}">
-        <span class="name">${App.escapeHtml(name)}</span>
-        <span class="age">${App.fmtAge(age)}</span>
+        <span class="name">${App.escapeHtml(name)}${cadence}</span>
+        <span class="age">${ageLabel}</span>
       </div>`;
     }).join("") || `<div class="muted">no data</div>`;
   }
