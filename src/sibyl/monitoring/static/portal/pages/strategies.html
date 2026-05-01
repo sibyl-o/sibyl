@@ -1,4 +1,19 @@
 <div class="page-title">Strategies · Per-strategy attribution &amp; halts</div>
+
+<!-- Portfolio-level aggregate strip (audit 2026-05-01): operators
+     were mentally summing per-strategy P&L every visit. The strip
+     surfaces total fills, PnL 7d/30d/90d, and halted count up-front
+     so the question 'is the whole portfolio working?' has a glance
+     answer. -->
+<div class="grid cols-12" id="strategies-strip" style="margin-bottom: 8px; gap: 8px">
+  <div class="span-2" data-stat="strategies-total"></div>
+  <div class="span-2" data-stat="strategies-armed"></div>
+  <div class="span-2" data-stat="strategies-fills"></div>
+  <div class="span-2" data-stat="strategies-pnl-7d"></div>
+  <div class="span-2" data-stat="strategies-pnl-30d"></div>
+  <div class="span-2" data-stat="strategies-pnl-90d"></div>
+</div>
+
 <div class="widget" data-widget-id="strategies-table">
   <div class="widget-header"><span class="title">All strategies</span></div>
   <div class="widget-body">
@@ -11,11 +26,63 @@
   const App = window.SibylPortal;
   const W = window.SibylWidgets;
 
+  function renderStrip(strategies) {
+    const sumOptional = (key) => strategies.reduce((acc, s) => {
+      const v = s[key];
+      return v == null ? acc : acc + v;
+    }, 0);
+    const total = strategies.length;
+    const halted = strategies.filter(s => s.halted).length;
+    const armed = total - halted;
+    const totalFills = strategies.reduce((acc, s) => acc + (s.n_filled || 0), 0);
+    const pnl7d = sumOptional("realized_7d_cents") / 100;
+    const pnl30d = sumOptional("realized_30d_cents") / 100;
+    const pnl90d = sumOptional("realized_90d_cents") / 100;
+
+    const strip = document.getElementById("strategies-strip");
+    if (!strip) return;
+    const pnlClass = (v) => v > 0 ? "pos" : (v < 0 ? "neg" : "muted");
+
+    W.StatCard.render(strip.querySelector("[data-stat=strategies-total]"), {
+      title: "STRATEGIES",
+      value: String(total),
+      delta: total === 0 ? "no data" : "tracked",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=strategies-armed]"), {
+      title: "ARMED / HALTED",
+      value: `${armed} / ${halted}`,
+      delta: halted > 0 ? `${halted} halted — review` : "all armed",
+      valueClass: halted > 0 ? "warn" : "pos",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=strategies-fills]"), {
+      title: "TOTAL FILLS",
+      value: totalFills.toLocaleString(),
+      delta: totalFills === 0 ? "none" : "across all strategies",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=strategies-pnl-7d]"), {
+      title: "PNL 7d",
+      value: App.fmtUSDDelta(pnl7d),
+      valueClass: pnlClass(pnl7d),
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=strategies-pnl-30d]"), {
+      title: "PNL 30d",
+      value: App.fmtUSDDelta(pnl30d),
+      valueClass: pnlClass(pnl30d),
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=strategies-pnl-90d]"), {
+      title: "PNL 90d",
+      value: App.fmtUSDDelta(pnl90d),
+      valueClass: pnlClass(pnl90d),
+    });
+  }
+
   App.pages.strategies = async function (root) {
     const tbl = document.getElementById("strategies-table");
     try {
       const data = await App.fetchJSON("/api/strategies");
-      const rows = (data.strategies || []).map(s => ({
+      const strategies = data.strategies || [];
+      renderStrip(strategies);
+      const rows = strategies.map(s => ({
         ...s,
         halted_str: s.halted ? "HALTED" : "ARMED",
       }));
