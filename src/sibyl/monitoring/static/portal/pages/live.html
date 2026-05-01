@@ -412,8 +412,15 @@
               : age != null && age < 60 ? "#cfc"
               : "#fec";
             const label = f.exists ? fmtAge(age) : (isConditional ? "n/a" : "missing");
+            // Inline reason for conditional-missing files so 'n/a' isn't
+            // a mystery: the operator sees WHY the file is absent without
+            // needing to read the source. Audit 2026-05-01.
+            const reasonLine =
+              !f.exists && isConditional && f.missing_reason
+                ? `<div class="muted" style="font-size:10px;padding-left:6px;color:#666">${App.escapeHtml(f.missing_reason)}</div>`
+                : "";
             return `<div style="display:grid;grid-template-columns:1fr 60px;gap:6px;font-size:11px;padding:3px 8px;border-bottom:1px solid #222">
-              <div><code>${App.escapeHtml(f.file)}</code></div>
+              <div><code>${App.escapeHtml(f.file)}</code>${reasonLine}</div>
               <div style="text-align:right"><span style="background:${bg};color:${fg};padding:1px 6px;border-radius:2px">${label}</span></div>
             </div>`;
           }).join("");

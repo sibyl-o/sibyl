@@ -511,59 +511,84 @@ class DashboardDataReader:
         files as red "missing" badges when 4 of them are
         expected-absent given the current strategy mix.
         """
-        # (filename, category, stale_threshold_seconds).
+        # (filename, category, stale_threshold_seconds, missing_reason).
         #
         # Stale thresholds match each writer's actual cadence + ~50%
         # buffer so a normal mid-cycle poll doesn't flicker as
         # "stale". The 2026-05-01 audit caught a hardcoded 300s
-        # threshold on every file regardless of writer cadence —
-        # options_chain (5-min interval) flickered between fresh and
-        # stale on every poll, and options_market_data (15-min
-        # interval) was permanently flagged stale by design.
-        known_files: list[tuple[str, str, int]] = [
+        # threshold on every file regardless of writer cadence.
+        #
+        # missing_reason explains WHY a conditional file is absent
+        # so the dashboard can surface it inline instead of just
+        # showing a mute "n/a" with no context. Empty string for
+        # required files (their absence IS a problem and the
+        # 'missing' badge says enough).
+        known_files: list[tuple[str, str, int, str]] = [
             # heartbeat.json: DX engine emits every cycle (~1s) —
             # 60s gives generous slack.
-            ("heartbeat.json", "required", 60),
+            ("heartbeat.json", "required", 60, ""),
             # contract_edges.json: edge_scanner_service.py interval —
             # research mode, off in live ADR-002 setup so threshold
             # is generous.
-            ("contract_edges.json", "required", 600),
+            ("contract_edges.json", "required", 600, ""),
             # portfolio_greeks.json: DX engine writes every cycle.
-            ("portfolio_greeks.json", "required", 60),
+            ("portfolio_greeks.json", "required", 60, ""),
             # options_chain.json: options_chain_service.py runs every
-            # 300s (--interval 300). Threshold 480s = 5min + 60% buffer
-            # so the file isn't flagged stale during the normal
-            # fetch+write window.
-            ("options_chain.json", "required", 480),
+            # 300s (--interval 300). Threshold 480s = 5min + 60% buffer.
+            ("options_chain.json", "required", 480, ""),
             # options_market_data.json: options_data_service.py runs
             # every 900s (--interval 900). Threshold 1500s.
-            ("options_market_data.json", "required", 1500),
-            # halt.json only exists when kill switch trips → missing
-            # = healthy. No threshold needed (halt doesn't age out
-            # — see special-case below).
-            ("halt.json", "conditional", 86400),
+            ("options_market_data.json", "required", 1500, ""),
+            # halt.json only exists when kill switch trips.
+            (
+                "halt.json",
+                "conditional",
+                86400,
+                "no halt active (healthy)",
+            ),
             # vol_regime.json written iff active strategy implements
-            # get_vol_regime
-            ("vol_regime.json", "conditional", 600),
-            # vol_arb_status.json written iff strategy is vol_arb
-            ("vol_arb_status.json", "conditional", 600),
-            # hedge_weights.json is a model checkpoint, not a runtime
-            # signal — written only by the deep hedger trainer
-            ("hedge_weights.json", "conditional", 86400),
+            # get_vol_regime (e.g. vol arb / market making strategies).
+            (
+                "vol_regime.json",
+                "conditional",
+                600,
+                "delta-hedge strategy doesn't classify vol regime",
+            ),
+            # vol_arb_status.json written iff strategy is vol_arb.
+            (
+                "vol_arb_status.json",
+                "conditional",
+                600,
+                "no vol_arb strategy active",
+            ),
+            # hedge_weights.json: deep-hedger NN policy IPC.
+            # Delta-hedge uses analytical Greeks, not the NN.
+            (
+                "hedge_weights.json",
+                "conditional",
+                86400,
+                "deep-hedger NN not active (using analytical Greeks)",
+            ),
             # metrics.json written every 50 cycles when metrics
-            # config = Some
-            ("metrics.json", "conditional", 600),
+            # config = Some in the OCaml engine TOML.
+            (
+                "metrics.json",
+                "conditional",
+                600,
+                "OCaml metrics module not configured",
+            ),
         ]
         now_utc = datetime.now(UTC)
         entries: list[dict[str, Any]] = []
 
-        for name, category, stale_threshold in known_files:
+        for name, category, stale_threshold, missing_reason in known_files:
             path = self.ipc_dir / name
             info: dict[str, Any] = {
                 "file": name,
                 "exists": False,
                 "category": category,
                 "stale_threshold_seconds": stale_threshold,
+                "missing_reason": missing_reason,
             }
             if path.is_file():
                 info["exists"] = True
