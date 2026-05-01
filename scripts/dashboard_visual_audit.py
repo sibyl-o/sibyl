@@ -575,6 +575,121 @@ def _render_index_html(out_dir: Path, results: list[PageResult], meta: dict[str,
 # ─── Main ──────────────────────────────────────────────────────────────
 
 
+# ─── Baseline diffing (WS-1b) ──────────────────────────────────────────
+
+
+SEVERITY_RANK = {"ok": 0, "warn": 1, "error": 2, "skip": -1}
+
+
+def _read_baseline_summary(baseline_dir: Path | None) -> dict[str, Any] | None:
+    """Read summary.json from a prior audit run. None if missing/unparseable."""
+    if baseline_dir is None or not baseline_dir.is_dir():
+        return None
+    p = baseline_dir / "summary.json"
+    if not p.is_file():
+        return None
+    try:
+        return json.loads(p.read_text())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _diff_run_vs_baseline(current: dict[str, Any], baseline: dict[str, Any]) -> dict[str, Any]:
+    """Compute per-page severity delta + supporting metrics.
+
+    Returns a dict with:
+      - regressions: pages whose severity worsened (ok→warn, warn→error, etc.)
+      - improvements: pages whose severity improved
+      - new_pages: pages in current but not baseline
+      - dropped_pages: pages in baseline but not current
+      - load_time_outliers: pages where load_time_ms grew >50% AND >1000ms
+        (catches a "still ok but suddenly slow" class of regression)
+    """
+    cur_pages = {p["page"]: p for p in current.get("pages") or []}
+    base_pages = {p["page"]: p for p in baseline.get("pages") or []}
+    regressions: list[dict[str, Any]] = []
+    improvements: list[dict[str, Any]] = []
+    new_pages: list[str] = []
+    dropped_pages: list[str] = []
+    load_outliers: list[dict[str, Any]] = []
+
+    for name, cur in cur_pages.items():
+        base = base_pages.get(name)
+        if base is None:
+            new_pages.append(name)
+            continue
+        cs = SEVERITY_RANK.get(cur.get("severity", "ok"), 0)
+        bs = SEVERITY_RANK.get(base.get("severity", "ok"), 0)
+        if cs > bs:
+            regressions.append(
+                {
+                    "page": name,
+                    "from": base.get("severity"),
+                    "to": cur.get("severity"),
+                    "load_time_delta_ms": cur.get("load_time_ms", 0) - base.get("load_time_ms", 0),
+                    "assertions_failed_delta": cur.get("assertions_failed", 0)
+                    - base.get("assertions_failed", 0),
+                    "console_errors_delta": cur.get("console_errors", 0)
+                    - base.get("console_errors", 0),
+                }
+            )
+        elif cs < bs:
+            improvements.append(
+                {
+                    "page": name,
+                    "from": base.get("severity"),
+                    "to": cur.get("severity"),
+                }
+            )
+
+        # Load-time outlier check (independent of severity ladder).
+        cur_lt = cur.get("load_time_ms", 0)
+        base_lt = base.get("load_time_ms", 0)
+        if base_lt > 0 and cur_lt > 1000 and cur_lt > base_lt * 1.5:
+            load_outliers.append(
+                {
+                    "page": name,
+                    "baseline_ms": base_lt,
+                    "current_ms": cur_lt,
+                    "delta_pct": int((cur_lt - base_lt) * 100 / base_lt),
+                }
+            )
+
+    for name in base_pages:
+        if name not in cur_pages:
+            dropped_pages.append(name)
+
+    return {
+        "baseline_timestamp": baseline.get("timestamp"),
+        "current_timestamp": current.get("timestamp"),
+        "regressions": regressions,
+        "improvements": improvements,
+        "new_pages": new_pages,
+        "dropped_pages": dropped_pages,
+        "load_time_outliers": load_outliers,
+    }
+
+
+def _write_baseline_symlink(out_dir: Path, audit_root: Path) -> None:
+    """Point ``<audit_root>/baseline`` at the just-completed run.
+
+    Implemented as a symlink so old runs remain on disk and are still
+    diffable via ``--baseline <ts>`` if needed. Replaces any existing
+    symlink/dir at the same path.
+    """
+    baseline_link = audit_root / "baseline"
+    try:
+        if baseline_link.is_symlink():
+            baseline_link.unlink()
+        elif baseline_link.is_dir():
+            import shutil
+
+            shutil.rmtree(baseline_link)
+        baseline_link.symlink_to(out_dir.resolve(), target_is_directory=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[audit] WARNING: failed to update baseline symlink: {exc}", file=sys.stderr)
+
+
 def _resolve_api_key(args_key: str | None) -> str | None:
     if args_key:
         return args_key
@@ -611,6 +726,21 @@ def main() -> int:
         "--assertions",
         default="configs/dashboard_visual_assertions.yml",
         help="YAML manifest of per-page DOM assertions (set to empty string to disable)",
+    )
+    ap.add_argument(
+        "--baseline",
+        default=None,
+        help="path to a prior audit dir for severity-diff (default: <out>/baseline if present)",
+    )
+    ap.add_argument(
+        "--no-baseline-diff",
+        action="store_true",
+        help="skip baseline diff even if <out>/baseline exists",
+    )
+    ap.add_argument(
+        "--write-baseline",
+        action="store_true",
+        help="after audit, point <out>/baseline at this run (used by hourly audit timer)",
     )
     args = ap.parse_args()
 
@@ -701,11 +831,61 @@ def main() -> int:
         "totals": totals,
         "pages": [r.to_dict() for r in results],
     }
+
+    # WS-1b: baseline diff. Auto-detect <out>/baseline if --baseline not
+    # passed and --no-baseline-diff not set.
+    audit_root = Path(args.out)
+    baseline_dir: Path | None = None
+    if args.baseline:
+        baseline_dir = Path(args.baseline)
+    elif not args.no_baseline_diff:
+        candidate = audit_root / "baseline"
+        if candidate.is_dir():
+            baseline_dir = candidate
+    baseline_summary = _read_baseline_summary(baseline_dir)
+    diff: dict[str, Any] | None = None
+    if baseline_summary is not None:
+        diff = _diff_run_vs_baseline(summary, baseline_summary)
+        summary["diff_vs_baseline"] = diff
+
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     _render_index_html(out_dir, results, summary)
 
+    if args.write_baseline:
+        _write_baseline_symlink(out_dir, audit_root)
+        print(f"[audit] baseline → {out_dir.name}", file=sys.stderr)
+
     print(file=sys.stderr)
     print(f"[audit] DONE. {totals}", file=sys.stderr)
+    if diff is not None:
+        regs = diff["regressions"]
+        imps = diff["improvements"]
+        outliers = diff["load_time_outliers"]
+        if regs:
+            print(
+                f"[audit] REGRESSIONS vs baseline ({diff['baseline_timestamp']}): {len(regs)}",
+                file=sys.stderr,
+            )
+            for r in regs:
+                print(
+                    f"  • {r['page']:12} {r['from']} → {r['to']}  "
+                    f"(load Δ{r['load_time_delta_ms']:+d}ms, "
+                    f"assert-fail Δ{r['assertions_failed_delta']:+d}, "
+                    f"console-err Δ{r['console_errors_delta']:+d})",
+                    file=sys.stderr,
+                )
+        if outliers:
+            print(f"[audit] LOAD-TIME OUTLIERS: {len(outliers)}", file=sys.stderr)
+            for o in outliers:
+                print(
+                    f"  • {o['page']:12} {o['baseline_ms']}ms → {o['current_ms']}ms "
+                    f"(+{o['delta_pct']}%)",
+                    file=sys.stderr,
+                )
+        if imps:
+            print(f"[audit] improvements vs baseline: {len(imps)}", file=sys.stderr)
+        if not (regs or outliers or imps):
+            print("[audit] no severity changes vs baseline", file=sys.stderr)
     print(f"[audit] open {out_dir / 'index.html'}", file=sys.stderr)
     return 0
 
