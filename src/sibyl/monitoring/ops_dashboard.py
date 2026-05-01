@@ -511,34 +511,59 @@ class DashboardDataReader:
         files as red "missing" badges when 4 of them are
         expected-absent given the current strategy mix.
         """
-        # (filename, category) — categories drive dashboard color.
-        known_files: list[tuple[str, str]] = [
-            ("contract_edges.json", "required"),
-            ("heartbeat.json", "required"),
-            ("portfolio_greeks.json", "required"),
-            ("options_chain.json", "required"),
-            ("options_market_data.json", "required"),
-            # halt.json only exists when kill switch trips → missing = healthy
-            ("halt.json", "conditional"),
-            # vol_regime.json written iff active strategy implements get_vol_regime
-            ("vol_regime.json", "conditional"),
+        # (filename, category, stale_threshold_seconds).
+        #
+        # Stale thresholds match each writer's actual cadence + ~50%
+        # buffer so a normal mid-cycle poll doesn't flicker as
+        # "stale". The 2026-05-01 audit caught a hardcoded 300s
+        # threshold on every file regardless of writer cadence —
+        # options_chain (5-min interval) flickered between fresh and
+        # stale on every poll, and options_market_data (15-min
+        # interval) was permanently flagged stale by design.
+        known_files: list[tuple[str, str, int]] = [
+            # heartbeat.json: DX engine emits every cycle (~1s) —
+            # 60s gives generous slack.
+            ("heartbeat.json", "required", 60),
+            # contract_edges.json: edge_scanner_service.py interval —
+            # research mode, off in live ADR-002 setup so threshold
+            # is generous.
+            ("contract_edges.json", "required", 600),
+            # portfolio_greeks.json: DX engine writes every cycle.
+            ("portfolio_greeks.json", "required", 60),
+            # options_chain.json: options_chain_service.py runs every
+            # 300s (--interval 300). Threshold 480s = 5min + 60% buffer
+            # so the file isn't flagged stale during the normal
+            # fetch+write window.
+            ("options_chain.json", "required", 480),
+            # options_market_data.json: options_data_service.py runs
+            # every 900s (--interval 900). Threshold 1500s.
+            ("options_market_data.json", "required", 1500),
+            # halt.json only exists when kill switch trips → missing
+            # = healthy. No threshold needed (halt doesn't age out
+            # — see special-case below).
+            ("halt.json", "conditional", 86400),
+            # vol_regime.json written iff active strategy implements
+            # get_vol_regime
+            ("vol_regime.json", "conditional", 600),
             # vol_arb_status.json written iff strategy is vol_arb
-            ("vol_arb_status.json", "conditional"),
+            ("vol_arb_status.json", "conditional", 600),
             # hedge_weights.json is a model checkpoint, not a runtime
             # signal — written only by the deep hedger trainer
-            ("hedge_weights.json", "conditional"),
-            # metrics.json written every 50 cycles when metrics config = Some
-            ("metrics.json", "conditional"),
+            ("hedge_weights.json", "conditional", 86400),
+            # metrics.json written every 50 cycles when metrics
+            # config = Some
+            ("metrics.json", "conditional", 600),
         ]
         now_utc = datetime.now(UTC)
         entries: list[dict[str, Any]] = []
 
-        for name, category in known_files:
+        for name, category, stale_threshold in known_files:
             path = self.ipc_dir / name
             info: dict[str, Any] = {
                 "file": name,
                 "exists": False,
                 "category": category,
+                "stale_threshold_seconds": stale_threshold,
             }
             if path.is_file():
                 info["exists"] = True
@@ -547,7 +572,7 @@ class DashboardDataReader:
                     mtime = datetime.fromtimestamp(stat.st_mtime, tz=UTC)
                     age_s = (now_utc - mtime).total_seconds()
                     info["age_seconds"] = round(age_s, 1)
-                    info["stale"] = age_s > 300  # >5min = stale
+                    info["stale"] = age_s > stale_threshold
                     info["last_updated"] = mtime.isoformat()
                     # Try to read content for key fields
                     try:
