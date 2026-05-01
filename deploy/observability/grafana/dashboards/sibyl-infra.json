@@ -244,48 +244,7 @@
         },
         "overrides": []
       },
-      "gridPos": { "h": 6, "w": 12, "x": 0, "y": 14 },
-      "id": 5,
-      "description": "Placeholder — real ollama-metrics exporter is future work. Currently shown: rate of sibyl_llm_tool_calls_total as a proxy.",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "calcs": ["lastNotNull"]
-        },
-        "tooltip": { "mode": "multi", "sort": "desc" }
-      },
-      "targets": [
-        {
-          "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "rate(sibyl_llm_tool_calls_total[5m])",
-          "legendFormat": "{{tool}}",
-          "refId": "A"
-        }
-      ],
-      "title": "Ollama tokens/s (placeholder: tool-call rate)",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "color": { "mode": "thresholds" },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              { "color": "red", "value": null },
-              { "color": "green", "value": 1 }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "gridPos": { "h": 6, "w": 6, "x": 12, "y": 14 },
+      "gridPos": { "h": 6, "w": 18, "x": 0, "y": 14 },
       "id": 6,
       "description": "Placeholder — checks the audit trail counter for the last successful borg_backup_complete event.",
       "options": {
@@ -310,56 +269,6 @@
         }
       ],
       "title": "Borg backup status",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "color": { "mode": "thresholds" },
-          "mappings": [
-            { "type": "value", "options": { "0": { "text": "DOWN", "color": "red" } } },
-            { "type": "value", "options": { "1": { "text": "UP", "color": "green" } } }
-          ],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              { "color": "red", "value": null },
-              { "color": "green", "value": 1 }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "gridPos": { "h": 6, "w": 6, "x": 18, "y": 14 },
-      "id": 7,
-      "description": "Placeholder — no Tailscale metric yet. To populate, expose `sibyl_tailscale_up` (0/1) from a small probe script. Until then this panel shows N/A.",
-      "options": {
-        "colorMode": "background",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "targets": [
-        {
-          "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sibyl_tailscale_up",
-          "legendFormat": "tailscale",
-          "instant": true,
-          "refId": "A"
-        }
-      ],
-      "title": "Tailscale state",
       "type": "stat"
     },
     {
@@ -418,7 +327,7 @@
   "timezone": "browser",
   "title": "Sibyl Infrastructure",
   "uid": "sibyl-infra",
-  "version": 1,
+  "version": 2,
   "weekStart": "",
   "style": "dark"
 }

@@ -233,56 +233,6 @@
       "fieldConfig": {
         "defaults": {
           "custom": {
-            "fillOpacity": 70,
-            "lineWidth": 0
-          },
-          "color": { "mode": "thresholds" },
-          "mappings": [
-            { "type": "value", "options": { "0": { "text": "unknown", "color": "grey" } } },
-            { "type": "value", "options": { "1": { "text": "low_vol", "color": "green" } } },
-            { "type": "value", "options": { "2": { "text": "high_vol", "color": "yellow" } } },
-            { "type": "value", "options": { "3": { "text": "crisis", "color": "red" } } }
-          ],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [{ "color": "grey", "value": null }]
-          }
-        },
-        "overrides": []
-      },
-      "gridPos": { "h": 6, "w": 24, "x": 0, "y": 14 },
-      "id": 5,
-      "options": {
-        "alignValue": "left",
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "mergeValues": true,
-        "rowHeight": 0.9,
-        "showValue": "auto",
-        "tooltip": { "mode": "single", "sort": "none" }
-      },
-      "targets": [
-        {
-          "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sibyl_regime_state{domain=~\"$domain\"}",
-          "legendFormat": "{{domain}}",
-          "refId": "A"
-        }
-      ],
-      "title": "Regime — $domain",
-      "type": "state-timeline"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
             "drawStyle": "line",
             "lineInterpolation": "linear",
             "lineWidth": 2,
@@ -539,7 +489,7 @@
   "timezone": "browser",
   "title": "Sibyl Per-Domain",
   "uid": "sibyl-domain",
-  "version": 1,
+  "version": 2,
   "weekStart": "",
   "style": "dark"
 }

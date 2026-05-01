@@ -179,6 +179,37 @@ class TestOpenPositions:
         assert 'sibyl_open_positions_count{domain="crypto"}' not in body
 
 
+class TestAccountNav:
+    def test_nav_summed_per_domain(self, stub_reader, project_root: Path):
+        # NAV = (cash + unrealized + realized) / 100 in USD.
+        # 50000 + 1500 - 200 = 51300 cents → $513.00
+        state = {
+            "cash_cents": 50000,
+            "unrealized_pnl_cents": 1500,
+            "realized_pnl_cents": -200,
+            "positions": {},
+        }
+        (project_root / "data" / "paper_crypto_state.json").write_text(json.dumps(state))
+        body = _render(stub_reader, project_root)
+        line = _line_for(body, 'sibyl_account_nav_usd{domain="crypto"}')
+        assert line is not None
+        assert line.endswith(" 513.0") or line.endswith(" 513")
+
+    def test_missing_state_omits(self, stub_reader, project_root: Path):
+        body = _render(stub_reader, project_root)
+        assert 'sibyl_account_nav_usd{domain="crypto"}' not in body
+
+    def test_missing_fields_default_zero(self, stub_reader, project_root: Path):
+        # cash_cents only, other fields absent → NAV = $200.
+        (project_root / "data" / "paper_nfl_state.json").write_text(
+            json.dumps({"cash_cents": 20000})
+        )
+        body = _render(stub_reader, project_root)
+        line = _line_for(body, 'sibyl_account_nav_usd{domain="nfl"}')
+        assert line is not None
+        assert line.endswith(" 200.0") or line.endswith(" 200")
+
+
 # ---------------------------------------------------------------------------
 # Slippage decomposition
 # ---------------------------------------------------------------------------
@@ -240,24 +271,38 @@ class TestCalibrationPSI:
 
 
 class TestRegimeState:
-    def test_state_encoded(self, stub_reader, project_root: Path):
-        payload = {"crypto": "high_vol", "equities": "low_vol", "nfl": "crisis"}
+    def test_dimensions_emitted(self, stub_reader, project_root: Path):
+        # Producer schema: flat global dict where keys are regime dimensions.
+        # Recorder emits one series per int-valued dimension; nulls and
+        # non-int probability fields are skipped.
+        payload = {
+            "hmm_regime": 1,
+            "vol_regime": 2,
+            "hurst_regime": 1,
+            "macro_regime": None,
+            "hmm_bull_prob": 0.42,  # float prob — should be skipped
+            "_updated_at": "2026-05-01T00:30:02Z",  # non-numeric — skipped
+        }
         (project_root / "data" / "regime" / "state.json").write_text(json.dumps(payload))
         body = _render(stub_reader, project_root)
-        assert 'sibyl_regime_state{domain="crypto"} 2' in body
-        assert 'sibyl_regime_state{domain="equities"} 1' in body
-        assert 'sibyl_regime_state{domain="nfl"} 3' in body
+        assert 'sibyl_regime_state{dimension="hmm_regime"} 1' in body
+        assert 'sibyl_regime_state{dimension="vol_regime"} 2' in body
+        assert 'sibyl_regime_state{dimension="hurst_regime"} 1' in body
+        # null + float prob + non-listed dimension are silently skipped.
+        assert 'dimension="macro_regime"' not in body
+        assert 'dimension="hmm_bull_prob"' not in body
+        assert 'dimension="_updated_at"' not in body
 
-    def test_unknown_label_skipped(self, stub_reader, project_root: Path):
-        payload = {"crypto": "weirdo_state"}
+    def test_unknown_dimension_skipped(self, stub_reader, project_root: Path):
+        payload = {"some_made_up_axis": 1}
         (project_root / "data" / "regime" / "state.json").write_text(json.dumps(payload))
         body = _render(stub_reader, project_root)
-        # No mapping exists → no sample.
-        assert 'sibyl_regime_state{domain="crypto"}' not in body
+        # Not in _REGIME_INT_DIMENSIONS allow-list.
+        assert 'sibyl_regime_state{dimension="some_made_up_axis"}' not in body
 
     def test_missing_file_no_crash(self, stub_reader, project_root: Path):
         body = _render(stub_reader, project_root)
-        assert "sibyl_regime_state{domain=" not in body
+        assert "sibyl_regime_state{dimension=" not in body
 
 
 # ---------------------------------------------------------------------------

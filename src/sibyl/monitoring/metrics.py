@@ -178,9 +178,20 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
             registry=registry,
         ),
         # -- Regime -----------------------------------------------------------
+        # data/regime/state.json is a single global flat dict with per-axis
+        # regime ints. Labels by dimension (vol_regime, hmm_regime, ...) so
+        # each axis is a distinct series. Encoding is dimension-specific —
+        # see _REGIME_DIMENSIONS for the int domain per dimension.
         "regime_state": Gauge(
             "sibyl_regime_state",
-            "Regime label per domain encoded as int (0=unknown, 1=low_vol, 2=high_vol, 3=crisis).",
+            "Regime state int by dimension (vol_regime, hmm_regime, correlation_regime, ...).",
+            labelnames=("dimension",),
+            registry=registry,
+        ),
+        # -- NAV --------------------------------------------------------------
+        "account_nav_usd": Gauge(
+            "sibyl_account_nav_usd",
+            "Account NAV USD per domain (cash + unrealized + realized) from paper state.",
             labelnames=("domain",),
             registry=registry,
         ),
@@ -656,37 +667,66 @@ def _collect_calibration_psi(metrics: dict[str, Any], project_root: Path) -> Non
                 continue
 
 
-_REGIME_STATE_MAP = {
-    "unknown": 0,
-    "low_vol": 1,
-    "high_vol": 2,
-    "crisis": 3,
+# Regime dimensions known to be int-coded in data/regime/state.json. Non-int
+# fields (e.g. probability floats, hy_oas_bps) are skipped.
+_REGIME_INT_DIMENSIONS = {
+    "hmm_regime",
+    "vol_regime",
+    "hurst_regime",
+    "correlation_regime",
+    "macro_regime",
+    "rv_regime",
+    "credit_regime",
+    "inflation_regime",
+    "crypto_hmm_regime",
 }
 
 
 def _collect_regime_state(metrics: dict[str, Any], project_root: Path) -> None:
-    """Per-domain regime state (categorical → int)."""
+    """Multi-axis regime state from ``data/regime/state.json``.
+
+    The producer (scripts/regime_refresh.py) writes a single global flat
+    dict where keys are regime *dimensions* (vol_regime, hmm_regime, ...)
+    and values are ints, probabilities, or null. We expose one Prometheus
+    series per int-valued dimension; nulls and float probabilities are
+    skipped.
+    """
     raw = _safe_load_json(project_root / "data" / "regime" / "state.json")
     if not isinstance(raw, dict):
         return
-    # Two acceptable schemas:
-    #   { "<domain>": "low_vol", ... }
-    #   { "domains": { "<domain>": {"state": "low_vol"} } }
-    body = raw.get("domains") if isinstance(raw.get("domains"), dict) else raw
-    if not isinstance(body, dict):
-        return
-    for domain, val in body.items():
-        if isinstance(val, dict):
-            label = val.get("state") or val.get("regime")
-        else:
-            label = val
-        if label is None:
-            continue
-        encoded = _REGIME_STATE_MAP.get(str(label).lower())
-        if encoded is None:
+    for dim, val in raw.items():
+        if dim not in _REGIME_INT_DIMENSIONS or val is None:
             continue
         try:
-            metrics["regime_state"].labels(domain=str(domain)).set(encoded)
+            encoded = int(val)
+        except (TypeError, ValueError):
+            continue
+        try:
+            metrics["regime_state"].labels(dimension=dim).set(encoded)
+        except Exception:
+            continue
+
+
+def _collect_account_nav(metrics: dict[str, Any], project_root: Path) -> None:
+    """Per-domain account NAV in USD from paper_<domain>_state.json.
+
+    NAV = (cash_cents + unrealized_pnl_cents + realized_pnl_cents) / 100.
+    Missing fields default to 0. Skips domains whose state file is absent
+    or unreadable.
+    """
+    for domain in _PAPER_STATE_FILES:
+        state = _read_paper_state(project_root, domain)
+        if state is None:
+            continue
+        try:
+            cash = int(state.get("cash_cents") or 0)
+            unreal = int(state.get("unrealized_pnl_cents") or 0)
+            real = int(state.get("realized_pnl_cents") or 0)
+        except (TypeError, ValueError):
+            continue
+        nav_usd = (cash + unreal + real) / 100.0
+        try:
+            metrics["account_nav_usd"].labels(domain=domain).set(nav_usd)
         except Exception:
             continue
 
@@ -848,6 +888,7 @@ def render_metrics(reader: Any, project_root: Path) -> tuple[bytes, str]:
     _collect_slippage(metrics, project_root)
     _collect_calibration_psi(metrics, project_root)
     _collect_regime_state(metrics, project_root)
+    _collect_account_nav(metrics, project_root)
     _collect_timer_status(metrics, project_root)
     _collect_recommendation_queue(metrics, project_root)
     _collect_audit_events(metrics, project_root)

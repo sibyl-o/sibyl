@@ -144,47 +144,6 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "unit": "short",
-          "color": { "mode": "palette-classic" }
-        },
-        "overrides": []
-      },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
-      "id": 3,
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "calcs": ["lastNotNull"]
-        },
-        "tooltip": { "mode": "multi", "sort": "desc" }
-      },
-      "targets": [
-        {
-          "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sibyl_sortino_30d",
-          "legendFormat": "{{strategy}}",
-          "refId": "A"
-        }
-      ],
-      "title": "Rolling 30d Sortino",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
       "description": "PSI is scalar per model (one line per model_id). Switched from heatmap 2026-05-01 because the heatmap plugin requires pre-bucketed data with bucket_le config — calculate:false on a scalar gauge raises 'Cannot read properties of undefined (reading config)'.",
       "fieldConfig": {
         "defaults": {
@@ -459,48 +418,6 @@
       ],
       "title": "ES-95",
       "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "unit": "short",
-          "color": { "mode": "palette-classic" }
-        },
-        "overrides": []
-      },
-      "gridPos": { "h": 6, "w": 12, "x": 12, "y": 40 },
-      "id": 10,
-      "description": "sibyl_brier_score_30d is not yet declared in monitoring/metrics.py — 'No data' is expected until the model performance recorder is wired. Tracking gap: ModelPerformanceMonitor computes Brier in-process but does not export to Prometheus.",
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "calcs": ["lastNotNull"]
-        },
-        "tooltip": { "mode": "multi", "sort": "desc" }
-      },
-      "targets": [
-        {
-          "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sibyl_brier_score_30d",
-          "legendFormat": "{{model}}",
-          "refId": "A"
-        }
-      ],
-      "title": "Model Brier score (30d rolling)",
-      "type": "timeseries"
     }
   ],
   "refresh": "1m",
@@ -517,7 +434,7 @@
   "timezone": "browser",
   "title": "Sibyl Risk",
   "uid": "sibyl-risk",
-  "version": 2,
+  "version": 3,
   "weekStart": "",
   "style": "dark"
 }
