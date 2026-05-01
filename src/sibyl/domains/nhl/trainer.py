@@ -201,6 +201,14 @@ class NHLModelTrainer:
             return pd.DataFrame()
 
         result_df = pd.DataFrame(all_features).set_index("game_id")
+
+        # Path 1D: inject FeatureStore-adopted candidates (loop closure).
+        from sibyl.learning.feature_injection import inject_adopted_features
+
+        result_df, _injected = inject_adopted_features(result_df, domain="nhl")
+        if _injected.injected:
+            logger.info("FS-injected adopted features: %s", _injected.injected)
+
         logger.info(
             "Extracted features for %d/%d games (%d features per game)",
             len(result_df),

@@ -186,6 +186,16 @@ class NFLModelTrainer:
             return pd.DataFrame()
 
         result = pd.DataFrame(all_features).set_index("game_id")
+
+        # Path 1D: inject FeatureStore-adopted candidates so retrains
+        # can pick up auto-promoted DSL features (Wedge 3A loop closure).
+        # Soft-fails per feature; FS outage is a no-op.
+        from sibyl.learning.feature_injection import inject_adopted_features
+
+        result, _injected = inject_adopted_features(result, domain="nfl")
+        if _injected.injected:
+            logger.info("FS-injected adopted features: %s", _injected.injected)
+
         logger.info(
             "Extracted features for %d/%d games (%d features per game)",
             len(result),

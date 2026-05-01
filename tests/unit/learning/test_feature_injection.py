@@ -289,3 +289,37 @@ class TestTrainerWiringContract:
             "consume FS-adopted candidates; without this hop, retrains "
             "produce byte-identical accuracy (the 2026-05-01 asymptote)"
         )
+
+    def test_equities_trainer_calls_inject_adopted_features(self) -> None:
+        src = self._read_trainer_source("domains/equities/trainer.py")
+        assert "inject_adopted_features" in src, (
+            "equities trainer must call inject_adopted_features to "
+            "consume FS-adopted candidates"
+        )
+
+    @pytest.mark.parametrize(
+        "trainer_path",
+        [
+            "domains/nfl/trainer.py",
+            "domains/mlb/trainer.py",
+            "domains/nhl/trainer.py",
+            "domains/weather/trainer.py",
+            # Note: economics uses a Bayesian/Stan trainer (no XGBoost
+            # feature_cols surface to inject into); the DSL formula
+            # pattern doesn't apply. Excluded by design.
+        ],
+    )
+    def test_each_domain_trainer_calls_inject_adopted_features(
+        self,
+        trainer_path: str,
+    ) -> None:
+        """Path 1D guardrail: every XGBoost-based plugin domain trainer
+        must call the helper. Future refactors that drop the call will
+        fail this test instead of silently sending a domain back to the
+        byte-identical-retrain asymptote."""
+        src = self._read_trainer_source(trainer_path)
+        assert "inject_adopted_features" in src, (
+            f"{trainer_path} must call inject_adopted_features. "
+            "All 7 plugin domains must consume the FS adopted pool "
+            "or their retrains will hit the asymptote."
+        )

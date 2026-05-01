@@ -400,6 +400,15 @@ class WeatherModelTrainer:
         dates = pd.Series(dates_list)
         groups = pd.Series(groups_list)
 
+        # Path 1D: inject FeatureStore-adopted candidates (loop closure).
+        from sibyl.learning.feature_injection import inject_adopted_features
+
+        features_df, _injected = inject_adopted_features(
+            features_df, domain="weather"
+        )
+        if _injected.injected:
+            logger.info("FS-injected adopted features: %s", _injected.injected)
+
         logger.info(
             "Generated %d samples from %d observations (%d valid)",
             len(features_df),

@@ -1396,6 +1396,22 @@ class EquitiesModelTrainer:
         # Sector-relative fundamental features (Step 2)
         df = self._add_sector_relative_features(df, universe.sector_map)
 
+        # Inject FeatureStore-adopted candidates (Path 1C, 2026-05-01).
+        # Closes the alpha-discovery loop's last hop: features promoted
+        # to "adopted" by Wedge 3A's auto_promote rule are re-evaluated
+        # against current training data here and join the feature pool.
+        # Soft-fails per feature; FS outage / missing formulas drop a
+        # column but never block the retrain. Same wiring as the crypto
+        # trainer (path 1B) and all other domain trainers (path 1D).
+        from sibyl.learning.feature_injection import inject_adopted_features
+
+        df, _injected = inject_adopted_features(df, domain="equities")
+        if _injected.injected:
+            logger.info(
+                "FS-injected adopted features: %s",
+                _injected.injected,
+            )
+
         # Drop internal columns
         internal_cols = ["_ticker", "_date", "_fwd_return", "ticker", "date", "fwd_return"]
         feature_cols = [c for c in df.columns if c not in internal_cols]
