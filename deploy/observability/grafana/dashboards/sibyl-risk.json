@@ -144,7 +144,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "PSI is scalar per model (one line per model_id). Switched from heatmap 2026-05-01 because the heatmap plugin requires pre-bucketed data with bucket_le config — calculate:false on a scalar gauge raises 'Cannot read properties of undefined (reading config)'.",
+      "description": "Expected Calibration Error (ECE) per model — read from each model's calibration_audit.json. Lower is better. >0.10 yellow (drift), >0.25 red (severe miscalibration). Renamed from PSI 2026-05-01 because the underlying audit file emits ECE/Brier, not Population Stability Index.",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -181,12 +181,12 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sibyl_model_calibration_psi",
+          "expr": "sibyl_model_calibration_ece",
           "legendFormat": "{{model}}",
           "refId": "A"
         }
       ],
-      "title": "Model calibration PSI over time",
+      "title": "Model calibration ECE over time",
       "type": "timeseries"
     },
     {
@@ -434,7 +434,7 @@
   "timezone": "browser",
   "title": "Sibyl Risk",
   "uid": "sibyl-risk",
-  "version": 3,
+  "version": 4,
   "weekStart": "",
   "style": "dark"
 }

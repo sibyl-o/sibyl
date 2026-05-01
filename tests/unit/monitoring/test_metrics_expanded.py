@@ -79,7 +79,7 @@ class TestFamiliesDeclared:
             "sibyl_gross_exposure_usd",
             "sibyl_fill_latency_seconds",
             "sibyl_slippage_bps",
-            "sibyl_model_calibration_psi",
+            "sibyl_model_calibration_ece",
             "sibyl_regime_state",
             "sibyl_timer_last_run_status",
             "sibyl_recommendation_queue_depth",
@@ -242,27 +242,39 @@ class TestSlippage:
 
 
 # ---------------------------------------------------------------------------
-# Model calibration PSI
+# Model calibration ECE (renamed from PSI 2026-05-01 — underlying audit
+# files emit ECE/Brier, not PSI)
 # ---------------------------------------------------------------------------
 
 
-class TestCalibrationPSI:
-    def test_psi_per_model(self, stub_reader, project_root: Path):
-        payload = {"models": {"crypto_v16b": {"psi": 0.07}, "equities_v7": {"psi": 0.21}}}
-        (project_root / "data" / "model_calibration_2026-04-24.json").write_text(
-            json.dumps(payload)
-        )
+class TestCalibrationECE:
+    def test_ece_per_model(self, stub_reader, project_root: Path):
+        # Mirrors the on-disk shape produced by CalibrationAuditResult.save():
+        # models/<model_id>/calibration_audit.json with top-level `ece`.
+        for mid, ece in [("crypto_v16b", 0.07), ("equities_v7", 0.21)]:
+            audit_dir = project_root / "models" / mid
+            audit_dir.mkdir(parents=True, exist_ok=True)
+            (audit_dir / "calibration_audit.json").write_text(
+                json.dumps({"domain": mid, "n_total": 100, "ece": ece, "brier": {}})
+            )
         body = _render(stub_reader, project_root)
-        line_crypto = _line_for(body, 'sibyl_model_calibration_psi{model="crypto_v16b"}')
+        line_crypto = _line_for(body, 'sibyl_model_calibration_ece{model="crypto_v16b"}')
         assert line_crypto is not None
         assert "0.07" in line_crypto
-        line_eq = _line_for(body, 'sibyl_model_calibration_psi{model="equities_v7"}')
+        line_eq = _line_for(body, 'sibyl_model_calibration_ece{model="equities_v7"}')
         assert line_eq is not None
         assert "0.21" in line_eq
 
+    def test_missing_ece_field_skipped(self, stub_reader, project_root: Path):
+        audit_dir = project_root / "models" / "weird_model"
+        audit_dir.mkdir(parents=True, exist_ok=True)
+        (audit_dir / "calibration_audit.json").write_text(json.dumps({"domain": "weird_model"}))
+        body = _render(stub_reader, project_root)
+        assert 'sibyl_model_calibration_ece{model="weird_model"}' not in body
+
     def test_no_files_no_samples(self, stub_reader, project_root: Path):
         body = _render(stub_reader, project_root)
-        assert "sibyl_model_calibration_psi{model=" not in body
+        assert "sibyl_model_calibration_ece{model=" not in body
 
 
 # ---------------------------------------------------------------------------
@@ -311,26 +323,34 @@ class TestRegimeState:
 
 
 class TestRecommendationQueue:
-    def test_per_strategy_count(self, stub_reader, project_root: Path):
-        path = project_root / "data" / "recommendations" / "pending.jsonl"
+    def test_pending_per_strategy(self, stub_reader, project_root: Path):
+        # Recorder reads recommendations.jsonl (the actual queue file
+        # produced by RecommendationQueue.append) and reduces to current
+        # state per request_id. Latest snapshot wins.
+        path = project_root / "data" / "recommendations" / "recommendations.jsonl"
         path.write_text(
             "\n".join(
                 [
-                    json.dumps({"strategy": "momo_v3", "rec_id": "A"}),
-                    json.dumps({"strategy": "momo_v3", "rec_id": "B"}),
-                    json.dumps({"strategy": "value_v1", "rec_id": "C"}),
+                    json.dumps({"request_id": "A", "strategy": "momo_v3", "status": "pending"}),
+                    json.dumps({"request_id": "B", "strategy": "momo_v3", "status": "pending"}),
+                    json.dumps({"request_id": "C", "strategy": "value_v1", "status": "pending"}),
+                    # Status transition: A → filled. Latest snapshot wins,
+                    # so A no longer counts as pending.
+                    json.dumps({"request_id": "A", "strategy": "momo_v3", "status": "filled"}),
                 ]
             )
         )
         body = _render(stub_reader, project_root)
-        assert 'sibyl_recommendation_queue_depth{strategy="momo_v3"} 2' in body
+        # momo_v3: A filled, B pending → 1
+        assert 'sibyl_recommendation_queue_depth{strategy="momo_v3"} 1' in body
+        # value_v1: C pending → 1
         assert 'sibyl_recommendation_queue_depth{strategy="value_v1"} 1' in body
 
-    def test_unknown_strategy_falls_back(self, stub_reader, project_root: Path):
-        path = project_root / "data" / "recommendations" / "pending.jsonl"
-        path.write_text(json.dumps({"rec_id": "Z"}))
+    def test_no_pending_no_samples(self, stub_reader, project_root: Path):
+        path = project_root / "data" / "recommendations" / "recommendations.jsonl"
+        path.write_text(json.dumps({"request_id": "Z", "strategy": "x", "status": "filled"}))
         body = _render(stub_reader, project_root)
-        assert 'sibyl_recommendation_queue_depth{strategy="unknown"} 1' in body
+        assert "sibyl_recommendation_queue_depth{strategy=" not in body
 
     def test_no_file_no_samples(self, stub_reader, project_root: Path):
         body = _render(stub_reader, project_root)
@@ -440,9 +460,28 @@ class TestSortino:
 
 
 class TestTimerStatus:
-    def test_no_config_no_metric(self, stub_reader, project_root: Path):
+    def test_no_config_and_no_systemd_dir_no_metric(self, stub_reader, project_root: Path):
+        # No config file AND no deploy/systemd glob → no series.
         body = _render(stub_reader, project_root)
         assert "sibyl_timer_last_run_status{unit=" not in body
+
+    def test_systemd_glob_fallback(self, stub_reader, project_root: Path, monkeypatch):
+        # No explicit config — populate deploy/systemd/sibyl-*.timer and
+        # verify the recorder discovers them and emits one series each.
+        sysd = project_root / "deploy" / "systemd"
+        sysd.mkdir(parents=True, exist_ok=True)
+        for name in ("sibyl-foo.timer", "sibyl-bar.timer"):
+            (sysd / name).write_text("[Unit]\nDescription=test\n")
+
+        class _Proc:
+            stdout = "ExecMainStatus=0\n"
+            stderr = ""
+
+        monkeypatch.setattr(metrics_mod.subprocess, "run", lambda *_a, **_kw: _Proc())
+        body = _render(stub_reader, project_root)
+        # The recorder converts X.timer → X.service for systemctl show.
+        assert 'sibyl_timer_last_run_status{unit="sibyl-foo.service"} 0' in body
+        assert 'sibyl_timer_last_run_status{unit="sibyl-bar.service"} 0' in body
 
     def test_systemctl_failure_silent(self, stub_reader, project_root: Path, monkeypatch):
         # Configure a unit; force the systemctl call to raise.

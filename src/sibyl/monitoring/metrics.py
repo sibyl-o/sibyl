@@ -171,9 +171,12 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
             registry=registry,
         ),
         # -- Model health -----------------------------------------------------
-        "model_calibration_psi": Gauge(
-            "sibyl_model_calibration_psi",
-            "Population stability index per model (calibration drift signal).",
+        # ECE (Expected Calibration Error) — read from each model's
+        # calibration_audit.json. Lower is better; >0.10 = drift,
+        # >0.25 = significant miscalibration.
+        "model_calibration_ece": Gauge(
+            "sibyl_model_calibration_ece",
+            "Expected Calibration Error per model (lower=better; >0.10 drift, >0.25 severe).",
             labelnames=("model",),
             registry=registry,
         ),
@@ -633,38 +636,35 @@ def _collect_slippage(metrics: dict[str, Any], project_root: Path) -> None:
                     continue
 
 
-def _collect_calibration_psi(metrics: dict[str, Any], project_root: Path) -> None:
-    """Per-model calibration PSI from data/model_calibration_*.json."""
-    data_dir = project_root / "data"
+def _collect_calibration_ece(metrics: dict[str, Any], project_root: Path) -> None:
+    """Per-model Expected Calibration Error from each model's audit JSON.
+
+    Reads ``models/<model_id>/calibration_audit.json`` (CalibrationAuditResult
+    serialization) and exposes the top-level ``ece`` field as a gauge labeled
+    by model_id.
+    """
+    models_root = project_root / "models"
     try:
-        if not data_dir.is_dir():
+        if not models_root.is_dir():
             return
-        files = list(data_dir.glob("model_calibration_*.json"))
+        audit_files = list(models_root.glob("*/calibration_audit.json"))
     except OSError:
         return
-    if not files:
+    if not audit_files:
         return
 
-    for path in files:
+    for path in audit_files:
+        model_id = path.parent.name
         raw = _safe_load_json(path)
         if not isinstance(raw, dict):
             continue
-        # Schema: {"models": {"<id>": {"psi": x}}} or flat {"<id>": {"psi": x}}.
-        models = raw.get("models") if isinstance(raw.get("models"), dict) else raw
-        if not isinstance(models, dict):
+        ece = raw.get("ece")
+        if ece is None:
             continue
-        for model_id, body in models.items():
-            psi: Any = None
-            if isinstance(body, dict):
-                psi = body.get("psi")
-            elif isinstance(body, (int, float)):
-                psi = body
-            if psi is None:
-                continue
-            try:
-                metrics["model_calibration_psi"].labels(model=str(model_id)).set(float(psi))
-            except (TypeError, ValueError):
-                continue
+        try:
+            metrics["model_calibration_ece"].labels(model=str(model_id)).set(float(ece))
+        except (TypeError, ValueError):
+            continue
 
 
 # Regime dimensions known to be int-coded in data/regime/state.json. Non-int
@@ -732,14 +732,17 @@ def _collect_account_nav(metrics: dict[str, Any], project_root: Path) -> None:
 
 
 def _collect_timer_status(metrics: dict[str, Any], project_root: Path) -> None:
-    """Last-run exit status of the configured systemd timers.
+    """Last-run exit status of monitored systemd timers.
+
+    Resolution order:
+      1. ``data/monitored_units.json`` (explicit config) — list of unit names
+      2. Fallback: glob ``deploy/systemd/sibyl-*.timer`` and derive matching
+         service unit names. This matches the production deployment layout
+         and means new timers light up automatically without config edits.
 
     Uses ``systemctl show <unit> --property=ExecMainStatus``. Catches the
     common failure modes (binary missing, unit unknown, permission denied)
     and silently omits the corresponding gauge sample.
-
-    The list of units is read from ``data/monitored_units.json`` if
-    present; otherwise we use a small built-in default.
     """
     config = _safe_load_json(project_root / "data" / "monitored_units.json")
     units: list[str]
@@ -748,7 +751,14 @@ def _collect_timer_status(metrics: dict[str, Any], project_root: Path) -> None:
     elif isinstance(config, list):
         units = [str(u) for u in config]
     else:
-        units = []
+        # Auto-discover from deploy/systemd/. Each .timer maps to a service
+        # of the same stem — that's what carries ExecMainStatus from the
+        # last run.
+        try:
+            timers = sorted((project_root / "deploy" / "systemd").glob("sibyl-*.timer"))
+        except OSError:
+            timers = []
+        units = [t.stem + ".service" for t in timers]
     if not units:
         return
 
@@ -785,8 +795,14 @@ def _collect_timer_status(metrics: dict[str, Any], project_root: Path) -> None:
 
 
 def _collect_recommendation_queue(metrics: dict[str, Any], project_root: Path) -> None:
-    """Pending recommendation depth per strategy."""
-    path = project_root / "data" / "recommendations" / "pending.jsonl"
+    """Pending recommendation depth per strategy.
+
+    Reads ``data/recommendations/recommendations.jsonl`` (the append-only
+    queue produced by RecommendationQueue.append) and reduces to current
+    state per ``request_id`` — the latest snapshot wins. Pending recs
+    are counted per strategy.
+    """
+    path = project_root / "data" / "recommendations" / "recommendations.jsonl"
     try:
         if not path.is_file():
             return
@@ -795,7 +811,9 @@ def _collect_recommendation_queue(metrics: dict[str, Any], project_root: Path) -
     except OSError:
         return
 
-    counts: dict[str, int] = {}
+    # Latest snapshot per request_id wins (the queue is append-only and
+    # status transitions emit fresh rows).
+    latest: dict[str, dict[str, Any]] = {}
     for line in lines:
         line = line.strip()
         if not line:
@@ -805,6 +823,15 @@ def _collect_recommendation_queue(metrics: dict[str, Any], project_root: Path) -
         except json.JSONDecodeError:
             continue
         if not isinstance(row, dict):
+            continue
+        rid = str(row.get("request_id") or "")
+        if not rid:
+            continue
+        latest[rid] = row
+
+    counts: dict[str, int] = {}
+    for row in latest.values():
+        if str(row.get("status") or "").lower() != "pending":
             continue
         strategy = str(row.get("strategy") or row.get("strategy_id") or "unknown")
         counts[strategy] = counts.get(strategy, 0) + 1
@@ -886,7 +913,7 @@ def render_metrics(reader: Any, project_root: Path) -> tuple[bytes, str]:
     _collect_open_positions_per_domain(metrics, project_root)
     _collect_fill_latency(metrics, project_root)
     _collect_slippage(metrics, project_root)
-    _collect_calibration_psi(metrics, project_root)
+    _collect_calibration_ece(metrics, project_root)
     _collect_regime_state(metrics, project_root)
     _collect_account_nav(metrics, project_root)
     _collect_timer_status(metrics, project_root)

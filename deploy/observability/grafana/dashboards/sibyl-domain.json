@@ -266,12 +266,12 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sibyl_model_calibration_psi{model=~\"$domain.*\"}",
+          "expr": "sibyl_model_calibration_ece{model=~\"$domain.*\"}",
           "legendFormat": "{{model}}",
           "refId": "A"
         }
       ],
-      "title": "Calibration PSI — $domain models",
+      "title": "Calibration ECE — $domain models",
       "type": "timeseries"
     },
     {
@@ -489,7 +489,7 @@
   "timezone": "browser",
   "title": "Sibyl Per-Domain",
   "uid": "sibyl-domain",
-  "version": 2,
+  "version": 3,
   "weekStart": "",
   "style": "dark"
 }
