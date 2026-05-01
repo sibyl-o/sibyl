@@ -46,6 +46,7 @@ async def generate_nhl_contracts(
         List of contract ID strings the parser can handle.
     """
     from sibyl.domains.nhl.market_scanner import NHLMarketScanner
+    from sibyl.domains.shared.binary_event_dedup import dedupe_binary_pairs
 
     scanner = NHLMarketScanner(client)
 
@@ -55,8 +56,13 @@ async def generate_nhl_contracts(
         logger.warning("NHL contract scan failed, returning empty list", exc_info=True)
         return []
 
+    # Dedup binary-pair contracts (both teams per game) so the paper/live
+    # trader cannot accidentally take correlated bets on the same event.
+    deduped = dedupe_binary_pairs(summary.markets)
+    pre_count = len(summary.markets)
+
     contract_ids: list[str] = []
-    for result in summary.markets:
+    for result in deduped:
         if result.parsed is None:
             continue
 
@@ -71,9 +77,11 @@ async def generate_nhl_contracts(
             contract_ids.append(result.ticker)
 
     logger.info(
-        "NHL scanner found %d game contracts (%d total parsed)",
+        "NHL scanner found %d game contracts (%d total parsed, %d->%d after binary-pair dedup)",
         len(contract_ids),
         summary.markets_parsed,
+        pre_count,
+        len(deduped),
     )
     return contract_ids
 

@@ -45,6 +45,7 @@ async def generate_mlb_contracts(
         List of contract ID strings the parser can handle.
     """
     from sibyl.domains.mlb.market_scanner import MLBMarketScanner
+    from sibyl.domains.shared.binary_event_dedup import dedupe_binary_pairs
 
     scanner = MLBMarketScanner(client)
 
@@ -54,8 +55,13 @@ async def generate_mlb_contracts(
         logger.warning("MLB contract scan failed, returning empty list", exc_info=True)
         return []
 
+    # Dedup binary-pair contracts (both teams per game) so the paper/live
+    # trader cannot accidentally take correlated bets on the same event.
+    deduped = dedupe_binary_pairs(summary.markets)
+    pre_count = len(summary.markets)
+
     contract_ids: list[str] = []
-    for result in summary.markets:
+    for result in deduped:
         if result.parsed is None:
             continue
 
@@ -70,18 +76,18 @@ async def generate_mlb_contracts(
             contract_ids.append(result.ticker)
 
     logger.info(
-        "MLB scanner found %d game contracts, %d futures (%d total parsed)",
+        "MLB scanner: %d game contracts, %d futures (%d parsed, %d->%d after dedup)",
         sum(
-            1
-            for r in summary.markets
-            if r.parsed and r.parsed.contract_type in ("win", "spread", "total")
+            1 for r in deduped if r.parsed and r.parsed.contract_type in ("win", "spread", "total")
         ),
         sum(
             1
-            for r in summary.markets
+            for r in deduped
             if r.parsed and r.parsed.contract_type in ("world_series", "pennant", "division")
         ),
         summary.markets_parsed,
+        pre_count,
+        len(deduped),
     )
     return contract_ids
 

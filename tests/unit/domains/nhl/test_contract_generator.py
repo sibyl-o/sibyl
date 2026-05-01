@@ -54,7 +54,14 @@ def mock_client() -> MagicMock:
 
 class TestGenerateNHLContracts:
     @pytest.mark.asyncio
-    async def test_finds_moneyline_contracts(self, mock_client: MagicMock) -> None:
+    async def test_dedupes_binary_pair_to_one_side(self, mock_client: MagicMock) -> None:
+        """Both sides of a binary game collapse to one canonical contract.
+
+        Both KXNHLGAME-...-VGK and -PIT settle on the same outcome; trading
+        both doubles exposure. The generator keeps the alphabetically-first
+        ticker so the dedup is deterministic. The strategy can still bet
+        either direction via Side.YES or Side.NO on the kept contract.
+        """
         mock_client.get_events = AsyncMock(
             side_effect=[
                 [_make_event("KXNHLGAME-26MAR01VGKPIT")],  # game series
@@ -70,9 +77,8 @@ class TestGenerateNHLContracts:
 
         contracts = await generate_nhl_contracts(mock_client)
 
-        assert len(contracts) == 2
-        assert "KXNHLGAME-26MAR01VGKPIT-VGK" in contracts
-        assert "KXNHLGAME-26MAR01VGKPIT-PIT" in contracts
+        assert len(contracts) == 1
+        assert contracts[0] == "KXNHLGAME-26MAR01VGKPIT-PIT"
 
     @pytest.mark.asyncio
     async def test_excludes_futures_by_default(self, mock_client: MagicMock) -> None:

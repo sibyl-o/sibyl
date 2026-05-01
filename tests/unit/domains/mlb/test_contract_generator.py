@@ -54,20 +54,53 @@ def mock_client() -> MagicMock:
 
 class TestGenerateMLBContracts:
     @pytest.mark.asyncio
-    async def test_finds_win_contracts(self, mock_client: MagicMock) -> None:
-        mock_client.get_events = AsyncMock(return_value=[_make_event()])
-        mock_client.get_markets = AsyncMock(
+    async def test_finds_win_contracts_across_separate_games(self, mock_client: MagicMock) -> None:
+        """WIN contracts on different events both survive dedup."""
+
+        async def _get_markets(event_ticker: str) -> list[dict]:
+            if event_ticker == "KXMLB-26APR15NYYBOS":
+                m = _make_market("KXMLB-26-WIN-NYY")
+                m["event_ticker"] = "KXMLB-26APR15NYYBOS"
+                return [m]
+            if event_ticker == "KXMLB-26APR15LADSF":
+                m = _make_market("KXMLB-26-WIN-LAD")
+                m["event_ticker"] = "KXMLB-26APR15LADSF"
+                return [m]
+            return []
+
+        mock_client.get_events = AsyncMock(
             return_value=[
-                _make_market("KXMLB-26-WIN-NYY"),
-                _make_market("KXMLB-26-WIN-BOS"),
+                _make_event("KXMLB-26APR15NYYBOS"),
+                _make_event("KXMLB-26APR15LADSF"),
             ]
         )
+        mock_client.get_markets = AsyncMock(side_effect=_get_markets)
 
         contracts = await generate_mlb_contracts(mock_client)
 
         assert len(contracts) == 2
         assert "KXMLB-26-WIN-NYY" in contracts
-        assert "KXMLB-26-WIN-BOS" in contracts
+        assert "KXMLB-26-WIN-LAD" in contracts
+
+    @pytest.mark.asyncio
+    async def test_dedupes_both_sides_of_same_game(self, mock_client: MagicMock) -> None:
+        """Both WIN contracts on the same game collapse to one canonical side.
+
+        NYY-WIN and BOS-WIN under the same event_ticker settle on the same
+        outcome — trading both doubles exposure.
+        """
+        mock_client.get_events = AsyncMock(return_value=[_make_event("KXMLB-26APR15NYYBOS")])
+        m_nyy = _make_market("KXMLB-26-WIN-NYY")
+        m_nyy["event_ticker"] = "KXMLB-26APR15NYYBOS"
+        m_bos = _make_market("KXMLB-26-WIN-BOS")
+        m_bos["event_ticker"] = "KXMLB-26APR15NYYBOS"
+        mock_client.get_markets = AsyncMock(return_value=[m_nyy, m_bos])
+
+        contracts = await generate_mlb_contracts(mock_client)
+
+        assert len(contracts) == 1
+        # Alphabetically first survives — BOS sorts before NYY
+        assert contracts[0] == "KXMLB-26-WIN-BOS"
 
     @pytest.mark.asyncio
     async def test_finds_spread_and_total(self, mock_client: MagicMock) -> None:
