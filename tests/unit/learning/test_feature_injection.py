@@ -256,3 +256,36 @@ class TestAllDomainsSupported:
         out, result = inject_adopted_features(base_df, domain=domain, store=store)
         assert f"{domain}_test_feat" in out.columns
         assert result.injected == [f"{domain}_test_feat"]
+
+
+# ---------------------------------------------------------------------------
+# Trainer wiring contract — each domain trainer must call the helper
+# ---------------------------------------------------------------------------
+
+
+class TestTrainerWiringContract:
+    """Each trainer must reference inject_adopted_features.
+
+    This is a guardrail against regressions: future refactors that
+    accidentally remove the FS hop will fail this test rather than
+    silently send the trainer back to the byte-identical-retrain
+    asymptote.
+    """
+
+    def _read_trainer_source(self, rel_path: str) -> str:
+        from pathlib import Path
+
+        path = (
+            Path(__file__).resolve().parents[3] / "src" / "sibyl" / rel_path
+        )
+        if not path.exists():
+            pytest.skip(f"trainer not found: {path}")
+        return path.read_text()
+
+    def test_crypto_trainer_calls_inject_adopted_features(self) -> None:
+        src = self._read_trainer_source("domains/crypto/trainer.py")
+        assert "inject_adopted_features" in src, (
+            "crypto trainer must call inject_adopted_features to "
+            "consume FS-adopted candidates; without this hop, retrains "
+            "produce byte-identical accuracy (the 2026-05-01 asymptote)"
+        )

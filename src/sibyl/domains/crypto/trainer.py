@@ -306,6 +306,34 @@ class CryptoModelTrainer:
 
         feature_cols = self._extractor.feature_names()
 
+        # Inject FeatureStore-adopted candidates (Path 1B, 2026-05-01).
+        # Closes the alpha-discovery loop's last hop: features promoted
+        # to "adopted" by Wedge 3A's auto_promote rule are re-evaluated
+        # against current training data here and join the feature pool.
+        # Soft-fails per feature; FS outage / missing formulas drop a
+        # column but never block the retrain.
+        from sibyl.learning.feature_injection import inject_adopted_features
+
+        train_df, _injected_train = inject_adopted_features(
+            train_df, domain="crypto"
+        )
+        val_es_df, _ = inject_adopted_features(val_es_df, domain="crypto")
+        val_cal_prune_df, _ = inject_adopted_features(
+            val_cal_prune_df, domain="crypto"
+        )
+        val_cal_calibrate_df, _ = inject_adopted_features(
+            val_cal_calibrate_df, domain="crypto"
+        )
+        if _injected_train.injected:
+            feature_cols = [
+                *feature_cols,
+                *[c for c in _injected_train.injected if c not in feature_cols],
+            ]
+            logger.info(
+                "FS-injected adopted features: %s",
+                _injected_train.injected,
+            )
+
         # Optionally exclude CUSUM features (always extracted, toggled here)
         if not use_cusum_features:
             _CUSUM_FEATURES = {
