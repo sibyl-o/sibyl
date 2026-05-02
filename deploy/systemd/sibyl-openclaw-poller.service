@@ -1,0 +1,40 @@
+[Unit]
+Description=Sibyl chat-ops Telegram poller (delivers pending HALT/PROMOTE/etc actions + drains callback presses)
+After=network-online.target
+Wants=network-online.target
+# Self-disabled until operator provides TELEGRAM_BOT_TOKEN + TELEGRAM_USER_ID
+# in /etc/sibyl/env. Without those env vars the poller exits with a
+# warning every restart, looking like a flap. Enable explicitly:
+#   ssh gmk "systemctl --user enable --now sibyl-openclaw-poller.service"
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# `sibyl chatops poll --forever` is a long-poll loop:
+#   - deliver pending chat_actions as Telegram messages with inline buttons
+#   - read callback_query updates (button presses) → confirm/deny actions
+#   - 25s long-poll timeout per Telegram round-trip
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl chatops poll --forever --idle-sleep-s 5
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=15
+KillSignal=SIGINT
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-openclaw-poller
+MemoryMax=512M
+
+# NOT enabled by default — operator activation required.
+# To activate after providing TELEGRAM_BOT_TOKEN + TELEGRAM_USER_ID:
+#   ssh gmk
+#   sudo nano /etc/sibyl/env  # add the two env vars
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now sibyl-openclaw-poller.service
+[Install]
+WantedBy=default.target
