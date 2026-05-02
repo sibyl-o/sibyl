@@ -759,6 +759,21 @@ class EquitiesModelTrainer:
         except Exception:
             uw_market_tide_df = pd.DataFrame()
 
+        # Pillar-4 altdata (BLS / AIS / USPTO). When the trainer config
+        # enables it, hydrate signals from data/equities/altdata/ —
+        # otherwise the bundle is empty and the extractor's NaN defaults
+        # take over (preserves byte-identical v7 retrains).
+        altdata_bundle = None
+        if self.config.use_altdata_features:
+            from sibyl.domains.equities.altdata_loader import AltdataBundle
+
+            altdata_bundle = AltdataBundle.from_root(Path("data/equities/altdata"))
+            if altdata_bundle.is_empty():
+                logger.warning(
+                    "use_altdata_features=True but data/equities/altdata/ "
+                    "yielded no signals; check ingest_equities_altdata timer"
+                )
+
         # Load FRED macro DataFrames once (shared across all tickers).
         # The extractor's _latest_value() handles point-in-time filtering.
         fred_macro: dict[str, pd.DataFrame] | None = None
@@ -1193,6 +1208,17 @@ class EquitiesModelTrainer:
                     except Exception:
                         pass
 
+                # Pillar-4 altdata PIT lookup (None when use_altdata_features=False).
+                bls_employment_signals = None
+                ais_shipping_signals = None
+                uspto_patents_signals = None
+                if altdata_bundle is not None:
+                    (
+                        bls_employment_signals,
+                        ais_shipping_signals,
+                        uspto_patents_signals,
+                    ) = altdata_bundle.signals_for(dt)
+
                 try:
                     features = extractor.extract(
                         prices=prices_pit,
@@ -1227,6 +1253,10 @@ class EquitiesModelTrainer:
                         uw_greeks_signals=uw_greeks_signals,
                         uw_volatility_signals=uw_volatility_signals,
                         uw_shorts_signals=uw_shorts_signals,
+                        # Pillar-4 altdata (None when not enabled).
+                        bls_employment_signals=bls_employment_signals,
+                        ais_shipping_signals=ais_shipping_signals,
+                        uspto_patents_signals=uspto_patents_signals,
                     )
                 except Exception:
                     logger.debug(
