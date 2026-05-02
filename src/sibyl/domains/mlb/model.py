@@ -164,16 +164,30 @@ class MLBPredictionModel(PredictionModel):
                 self._beta_cal = BetaCalibrator.load(beta_path)
                 logger.info("Beta calibrator loaded from %s", beta_path)
 
-            # Load Bayesian expert if available
-            bayesian_dir = model_path / "bayesian"
-            if (bayesian_dir / "posterior.json").exists():
-                try:
-                    from sibyl.domains.mlb.bayesian_expert import MLBBayesianExpert
+            # Load Bayesian expert if available. The artifact may live
+            # alongside the XGBoost model (<model_dir>/bayesian/) or in a
+            # sibling models/mlb_bayesian_v* directory — the latter is how
+            # the current production setup is organized (separate train
+            # cycle from XGBoost). The artifact's feature schema is bridged
+            # at predict time via mlb.bayesian_expert.adapt_extractor_features.
+            bayesian_candidates = [
+                model_path / "bayesian",
+                model_path.parent / "mlb_bayesian_v1" / "bayesian",
+            ]
+            for bayesian_dir in bayesian_candidates:
+                if (bayesian_dir / "posterior.json").exists():
+                    try:
+                        from sibyl.domains.mlb.bayesian_expert import MLBBayesianExpert
 
-                    self._bayesian_expert = MLBBayesianExpert.load(bayesian_dir)
-                    logger.info("MLB Bayesian expert loaded from %s", bayesian_dir)
-                except Exception:
-                    logger.warning("Failed to load MLB Bayesian expert", exc_info=True)
+                        self._bayesian_expert = MLBBayesianExpert.load(bayesian_dir)
+                        logger.info("MLB Bayesian expert loaded from %s", bayesian_dir)
+                        break
+                    except Exception:
+                        logger.warning(
+                            "Failed to load MLB Bayesian expert from %s",
+                            bayesian_dir,
+                            exc_info=True,
+                        )
 
             # Validate feature schema against loaded model
             if self._feature_names:
@@ -266,15 +280,21 @@ class MLBPredictionModel(PredictionModel):
         if self._beta_cal is not None:
             home_win_prob = self._beta_cal.transform(home_win_prob)
 
-        # Blend with Bayesian expert if available (configurable ratio)
+        # Blend with Bayesian expert if available (configurable ratio).
+        # The artifact's feature schema differs from the current extractor —
+        # adapt_extractor_features handles renames + diff derivations so the
+        # linear combination sees real values instead of zeros.
         bayesian_prob = None
         if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
             try:
-                bay_features = dict(features) if extracted else {}
-                bay_features["_home_team"] = game["home_team"]
-                bay_features["_away_team"] = game["away_team"]
-                bay_features["_starter_home"] = game.get("home_starter_id", "")
-                bay_features["_starter_away"] = game.get("away_starter_id", "")
+                from sibyl.domains.mlb.bayesian_expert import adapt_extractor_features
+
+                base_features = dict(features) if extracted else {}
+                base_features["_home_team"] = game["home_team"]
+                base_features["_away_team"] = game["away_team"]
+                base_features["_starter_home"] = game.get("home_starter_id", "")
+                base_features["_starter_away"] = game.get("away_starter_id", "")
+                bay_features = adapt_extractor_features(base_features)
                 bayesian_prob = self._bayesian_expert.predict_single(
                     bay_features,
                     self._bayesian_expert.feature_names,

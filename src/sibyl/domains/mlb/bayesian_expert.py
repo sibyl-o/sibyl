@@ -259,3 +259,84 @@ class MLBBayesianExpert(BayesianExpert):
         strengths = [(pid, float(np.mean(draws))) for pid, draws in group_data.items()]
         strengths.sort(key=lambda x: x[1], reverse=True)
         return strengths[:n]
+
+
+# ----------------------------------------------------------------------------
+# Feature-name adapter (extractor schema -> Bayesian artifact schema)
+# ----------------------------------------------------------------------------
+#
+# The MLB Bayesian artifact at models/mlb_bayesian_v1/bayesian/posterior.json
+# was trained with diff-style feature names (home_minus_away). The current
+# extractor produces home/away-paired raw features plus a few diffs. Without
+# this adapter, every Bayesian feature that doesn't exactly match the
+# extractor's name defaults to 0.0 in _build_feature_vector and the Bayesian
+# blend collapses to intercept + random effects only.
+#
+# This mirrors the NHL adapter (sibyl/domains/nhl/bayesian_expert.py).
+
+
+# Bayesian-expected name -> derivation rule.
+#   ("direct", extractor_name)             -> features[extractor_name]
+#   ("diff",   home_name, away_name)       -> features[home] - features[away]
+_MLB_NAME_RULES: dict[str, tuple] = {
+    "starter_era_diff": ("direct", "starter_era_diff"),
+    "bullpen_era_diff": ("direct", "bullpen_era_diff"),
+    "team_ops_diff": ("direct", "ops_diff"),
+    "starter_whip_diff": ("diff", "home_starter_whip", "away_starter_whip"),
+    "starter_kbb_diff": ("diff", "home_starter_kbb_30g", "away_starter_kbb_30g"),
+    "win_pct_diff": ("diff", "home_win_pct_season", "away_win_pct_season"),
+    "rest_days_diff": ("diff", "home_days_rest", "away_days_rest"),
+    "scoring_trend_diff": ("diff", "home_scoring_trend_7g", "away_scoring_trend_7g"),
+}
+
+
+def adapt_extractor_features(features: dict[str, Any]) -> dict[str, float]:
+    """Translate MLBFeatureExtractor output to Bayesian-expert feature names.
+
+    The Bayesian artifact expects diff-style names (e.g. ``starter_era_diff``,
+    ``win_pct_diff``). The extractor produces a mix of raw home/away pairs and
+    a few pre-computed diffs. This function:
+
+      1. Renames or copies extractor outputs that have a direct equivalent.
+      2. Computes ``home - away`` diffs where the artifact wants a diff but
+         the extractor only emits the two sides.
+      3. Passes through random-effect identifier keys (``_home_team``,
+         ``_away_team``, ``_starter_home``, ``_starter_away``) unchanged.
+
+    Missing source values are dropped from the output dict; the base
+    BayesianExpert._build_feature_vector then substitutes 0.0 for missing
+    keys, which is the conservative neutral imputation.
+
+    Args:
+        features: Output of ``MLBFeatureExtractor.extract``.
+
+    Returns:
+        New dict with Bayesian-artifact-compatible feature names plus
+        the random-effect identifier keys.
+    """
+    adapted: dict[str, float] = {}
+
+    for bay_name, rule in _MLB_NAME_RULES.items():
+        if rule[0] == "direct":
+            ext_name = rule[1]
+            v = features.get(ext_name)
+            if v is not None:
+                try:
+                    adapted[bay_name] = float(v)
+                except (TypeError, ValueError):
+                    pass
+        elif rule[0] == "diff":
+            home_name, away_name = rule[1], rule[2]
+            h = features.get(home_name)
+            a = features.get(away_name)
+            if h is not None and a is not None:
+                try:
+                    adapted[bay_name] = float(h) - float(a)
+                except (TypeError, ValueError):
+                    pass
+
+    for re_key in ("_home_team", "_away_team", "_starter_home", "_starter_away"):
+        if re_key in features:
+            adapted[re_key] = features[re_key]  # type: ignore[assignment]
+
+    return adapted
