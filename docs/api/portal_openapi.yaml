@@ -1,0 +1,2782 @@
+openapi: 3.1.0
+info:
+  title: Sibyl Ops Dashboard
+  description: |
+    Read-only-plus-mutations operator portal for the Sibyl trading system.
+    Composed of two FastAPI surfaces:
+      - ``ops_dashboard.py`` — JSON readers backed by JSONL/JSON files,
+        IPC checkpoints, model registry, etc.
+      - ``portal_routes.py`` — Bloomberg-density Bloomberg-terminal portal
+        page fragments + chat-ops + Festina + websocket fan-out.
+
+    Auth model:
+      - HTTP routes: ``X-API-Key`` header (preferred) or ``?api_key=`` query
+        param. ``Authorization: Bearer <token>`` is also accepted by the
+        legacy bearer middleware (a single ``SIBYL_DASHBOARD_TOKEN``).
+      - WebSocket: hand-checked ``X-API-Key`` header or ``?api_key=`` query.
+      - Roles form a hierarchy: ``ADMIN > ANALYST > PUBLIC``. ADMIN is
+        required for mutating endpoints (halt, clear-killswitch, approve,
+        promote, deprecate, workspace PUT/DELETE, scraper run, chatops
+        action resolve).
+      - Auth-exempt: ``/``, ``/index.html``, ``/health``, ``/metrics``,
+        ``/static/*``, ``/grafana/*``, ``/ws/*``.
+  version: "0.3.0"
+  contact:
+    name: Sibyl Operator
+  x-sibyl-extracted-from:
+    - src/sibyl/monitoring/ops_dashboard.py
+    - src/sibyl/monitoring/portal_routes.py
+  x-sibyl-extraction-date: "2026-05-02"
+
+servers:
+  - url: http://127.0.0.1:8271
+    description: Local dev (sibyl-dashboard.service)
+  - url: https://sibyl.oldham.io
+    description: Production (Cloudflare Tunnel → gmk)
+
+tags:
+  - name: trading
+    description: Trade log, paper states, settlements, allocation
+  - name: models
+    description: Model registry, performance, autopilot
+  - name: risk
+    description: Risk gates, kill switches, VaR, halts, portfolio greeks
+  - name: festina
+    description: Festina weekly run state (ADR-002)
+  - name: chatops
+    description: OpenClaw chat-actions, scrapers, intake, digests
+  - name: audit
+    description: Append-only audit trail readers
+  - name: architect
+    description: Knowledge graph, decisions, cross-correlations
+  - name: observability
+    description: Health, status, IPC, freshness, processes, db-health
+  - name: admin-mutations
+    description: Operator-control endpoints (ADMIN only)
+  - name: workspaces
+    description: Saved portal layouts (Launchpad)
+  - name: pages
+    description: HTML page fragments
+  - name: websockets
+    description: Live event fan-out
+
+security:
+  - APIKeyHeader: []
+  - APIKeyQuery: []
+  - BearerAuth: []
+
+components:
+  securitySchemes:
+    APIKeyHeader:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Per-role API key (PUBLIC/ANALYST/ADMIN)
+    APIKeyQuery:
+      type: apiKey
+      in: query
+      name: api_key
+      description: Query-param fallback for iframes/WebSockets
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Legacy single-token bearer (SIBYL_DASHBOARD_TOKEN)
+
+  responses:
+    Unauthorized:
+      description: Missing or invalid API key / bearer token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Authenticated but role insufficient (e.g. ANALYST hitting ADMIN endpoint)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ValidationError:
+      description: Request body or query parameters failed validation
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    BadRequest:
+      description: Malformed request (e.g. missing required body field)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: State conflict (e.g. action already resolved)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    RateLimited:
+      description: Rate limit hit (e.g. scraper cooldown)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    AuthNotConfigured:
+      description: Dashboard auth env not configured (fail-closed) — 503
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        detail:
+          type: string
+      required: [detail]
+
+    OkResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        error:
+          type: string
+      required: [ok]
+
+    HealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok]
+      required: [status]
+
+    StatusResponse:
+      type: object
+      description: Top-level system summary (excludes deprecated paper versions).
+      properties:
+        total_pnl_cents:
+          type: integer
+        total_pnl_dollars:
+          type: number
+        total_trades:
+          type: integer
+        active_positions:
+          type: integer
+        halts:
+          type: integer
+        paper_versions:
+          type: integer
+        models_total:
+          type: integer
+        models_production:
+          type: integer
+        ipc_active:
+          type: integer
+        ipc_stale:
+          type: integer
+        by_domain:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              pnl_cents:
+                type: integer
+              trades:
+                type: integer
+              positions:
+                type: integer
+        timestamp:
+          type: string
+          format: date-time
+
+    PaperState:
+      type: object
+      x-sibyl-undocumented-shape: false
+      properties:
+        version:
+          type: string
+        domain:
+          type: string
+        label:
+          type: string
+        file:
+          type: string
+        initial_equity_cents:
+          type: integer
+        equity_cents:
+          type: integer
+        cash_cents:
+          type: integer
+        realized_pnl_cents:
+          type: integer
+        unrealized_pnl_cents:
+          type: integer
+        total_pnl_cents:
+          type: integer
+        total_pnl_pct:
+          type: number
+        trade_count:
+          type: integer
+        winning_trades:
+          type: integer
+        win_rate:
+          type: number
+        open_positions:
+          type: integer
+        positions:
+          type: object
+          additionalProperties: true
+        pnl_history:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        start_time:
+          type: string
+          nullable: true
+        kill_switch:
+          type: object
+          additionalProperties: true
+        kill_switch_active:
+          type: boolean
+        sharpe:
+          type: number
+          nullable: true
+        sortino:
+          type: number
+          nullable: true
+        calmar:
+          type: number
+          nullable: true
+        max_drawdown_pct:
+          type: number
+          nullable: true
+        state_age_s:
+          type: number
+          nullable: true
+        model_status:
+          type: string
+          description: Cross-referenced from model registry.
+
+    ModelRegistryEntry:
+      type: object
+      properties:
+        model_id:
+          type: string
+        domain:
+          type: string
+        version:
+          type: string
+          nullable: true
+        status:
+          type: string
+        model_type:
+          type: string
+          nullable: true
+        n_features:
+          type: integer
+          nullable: true
+        n_features_original:
+          type: integer
+          nullable: true
+        accuracy:
+          type: number
+          nullable: true
+        auc:
+          type: number
+          nullable: true
+        brier:
+          type: number
+          nullable: true
+        rank_ic:
+          type: number
+          nullable: true
+        rank_ic_ir:
+          type: number
+          nullable: true
+        hit_rate:
+          type: number
+          nullable: true
+        ndcg:
+          type: number
+          nullable: true
+        trained_at:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+
+    IPCFile:
+      type: object
+      properties:
+        file:
+          type: string
+        exists:
+          type: boolean
+        category:
+          type: string
+          enum: [required, conditional]
+        stale_threshold_seconds:
+          type: integer
+        missing_reason:
+          type: string
+        age_seconds:
+          type: number
+        stale:
+          type: boolean
+        last_updated:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          nullable: true
+        edge_count:
+          type: integer
+        scan_cycle:
+          type: integer
+        domains:
+          type: object
+          additionalProperties:
+            type: integer
+        dx_last:
+          type: string
+        scanner_last:
+          type: string
+        halted:
+          type: boolean
+      required: [file, exists, category]
+
+    IPCStatusResponse:
+      type: object
+      properties:
+        ipc_dir:
+          type: string
+        active_files:
+          type: integer
+        stale_files:
+          type: integer
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/IPCFile'
+
+    RiskState:
+      type: object
+      properties:
+        kill_switch_active:
+          type: boolean
+        kill_switches:
+          type: array
+          items:
+            type: object
+            properties:
+              domain:
+                type: string
+              label:
+                type: string
+              active:
+                type: boolean
+              source:
+                type: string
+                enum: [paper_state, halt_file, halt_file+paper_state]
+              reason:
+                type: string
+              halted_at:
+                type: string
+              age_s:
+                type: number
+        total_open_positions:
+          type: integer
+        ipc_active:
+          type: integer
+        ipc_stale:
+          type: integer
+        active_versions:
+          type: array
+          items:
+            type: string
+
+    AuditEvent:
+      type: object
+      x-sibyl-undocumented-shape: true
+      additionalProperties: true
+      description: |
+        Free-form JSONL row read from data/audit/trading_audit.jsonl.
+        Common fields: event_type, timestamp, contract_id, strategy.
+        Other fields vary by event type.
+
+    AuditTrailResponse:
+      type: object
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditEvent'
+        count:
+          type: integer
+
+    LLMAskResponse:
+      type: object
+      properties:
+        text:
+          type: string
+        citations:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        grafana_link:
+          type: string
+          nullable: true
+        tool_call_count:
+          type: integer
+        error:
+          type: string
+          nullable: true
+        elapsed_ms:
+          type: integer
+
+    LLMAskRequest:
+      type: object
+      properties:
+        question:
+          type: string
+        model:
+          type: string
+          nullable: true
+        max_tool_calls:
+          type: integer
+          minimum: 1
+          maximum: 5
+          default: 3
+      required: [question]
+
+    ChatAction:
+      type: object
+      properties:
+        action_id:
+          type: integer
+        kind:
+          type: string
+        payload:
+          type: object
+          additionalProperties: true
+        requested_by:
+          type: string
+        requested_at:
+          type: string
+          nullable: true
+        expires_at:
+          type: string
+          nullable: true
+        status:
+          type: string
+        resolved_at:
+          type: string
+          nullable: true
+        resolved_by:
+          type: string
+          nullable: true
+        consumed_at:
+          type: string
+          nullable: true
+        consumed_outcome:
+          type: object
+          nullable: true
+          additionalProperties: true
+        session_id:
+          type: string
+          nullable: true
+
+    ChatActionsResponse:
+      type: object
+      properties:
+        actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChatAction'
+        count:
+          type: integer
+        status:
+          type: string
+          enum: [pending, consumable, recent]
+        error:
+          type: string
+
+    HaltContext:
+      type: object
+      x-sibyl-undocumented-shape: true
+      description: |
+        Shape mirrors :class:`sibyl.monitoring.decision_support.HaltContext`.
+        Top-level fields: strategy, halt_type (manual|auto|combined),
+        reason, layer, halted_at, age_s, recovery_checklist (list[str]).
+      additionalProperties: true
+
+    Workspace:
+      type: object
+      properties:
+        name:
+          type: string
+        state:
+          type: object
+          additionalProperties: true
+        created_at:
+          type: string
+          nullable: true
+        updated_at:
+          type: string
+          nullable: true
+
+    Recommendation:
+      type: object
+      properties:
+        request_id:
+          type: string
+        strategy:
+          type: string
+        ticker:
+          type: string
+        side:
+          type: string
+        qty:
+          type: number
+        est_price:
+          type: number
+        reason:
+          type: string
+        confidence:
+          type: number
+        status:
+          type: string
+        created_at:
+          type: string
+        expires_at:
+          type: string
+
+    HoverCardStrategy:
+      type: object
+      properties:
+        strategy:
+          type: string
+        halted:
+          type: boolean
+        day_pnl_usd:
+          type: number
+          nullable: true
+        last_fill_at:
+          type: string
+        sparkline:
+          type: array
+          items:
+            type: number
+        fills_30d:
+          type: integer
+        total_realized_usd:
+          type: number
+
+    HoverCardModel:
+      type: object
+      properties:
+        model_id:
+          type: string
+        status:
+          type: string
+        domain:
+          type: string
+        rank_ic:
+          type: number
+          nullable: true
+        ic_ir:
+          type: number
+          nullable: true
+        last_retrain:
+          type: string
+
+    HoverCardTicker:
+      type: object
+      properties:
+        ticker:
+          type: string
+        last_close:
+          type: number
+          nullable: true
+        day_change_pct:
+          type: number
+          nullable: true
+        sec_alerts_count:
+          type: integer
+
+    PortfolioGreeks:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [missing, fresh, stale, corrupt]
+        net_delta:
+          type: number
+        net_gamma:
+          type: number
+        net_vega:
+          type: number
+        net_theta:
+          type: number
+        n_options_positions:
+          type: integer
+        n_equity_positions:
+          type: integer
+        updated_at:
+          type: string
+          nullable: true
+        age_s:
+          type: number
+        error:
+          type: string
+
+    OptionsStatus:
+      type: object
+      x-sibyl-undocumented-shape: true
+      additionalProperties: true
+      description: Mixed-shape probe of systemd unit + IPC + ledger.
+      properties:
+        proxy_mode:
+          type: string
+          enum: [unknown, live, dry-run]
+        service_active:
+          type: string
+        total_orders:
+          type: integer
+        pending_orders:
+          type: integer
+        options_data_stale_threshold_s:
+          type: integer
+        options_data_warn_threshold_s:
+          type: integer
+        options_data_age_s:
+          type: number
+          nullable: true
+
+    FreshnessSource:
+      type: object
+      properties:
+        name:
+          type: string
+        path:
+          type: string
+        threshold_s:
+          type: integer
+        warn_threshold_s:
+          type: integer
+        cadence_label:
+          type: string
+          enum: [minute, hourly, daily, weekly]
+        exists:
+          type: boolean
+        age_s:
+          type: number
+          nullable: true
+        stale:
+          type: boolean
+        last_updated:
+          type: string
+          format: date-time
+
+    FreshnessResponse:
+      type: object
+      properties:
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/FreshnessSource'
+        stale_count:
+          type: integer
+        warn_count:
+          type: integer
+        total:
+          type: integer
+
+    FestinaState:
+      type: object
+      x-sibyl-undocumented-shape: true
+      description: Best-effort response from reader.read_festina(). Soft-fails to {enabled:false,message:str}.
+      properties:
+        enabled:
+          type: boolean
+        message:
+          type: string
+        latest:
+          type: object
+          nullable: true
+          additionalProperties: true
+        staleness:
+          type: object
+          additionalProperties: true
+        override_rate_30d:
+          type: number
+          nullable: true
+
+    FestinaDetailsResponse:
+      type: object
+      x-sibyl-undocumented-shape: true
+      additionalProperties: true
+      description: Aggregated Festina state for the portal page; many sub-sections degrade to empty on PG/CLI failure.
+
+    AlphaFunnelResponse:
+      type: object
+      x-sibyl-undocumented-shape: true
+      additionalProperties: true
+      properties:
+        window_days:
+          type: integer
+        stages:
+          type: array
+          items:
+            type: object
+        drop_offs:
+          type: object
+          additionalProperties: true
+        overall_conversion:
+          type: number
+          nullable: true
+        total_promotions:
+          type: integer
+        error:
+          type: string
+
+    DomainHealthResponse:
+      type: object
+      properties:
+        domains:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            x-sibyl-undocumented-shape: true
+        count:
+          type: integer
+        error:
+          type: string
+
+    RiskGatesResponse:
+      type: object
+      properties:
+        layers:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+                enum: [KillSwitch, PositionLimits, LiquidityGate, FeatureHealth, CVaRGate, DriftGate]
+              currently_tripped:
+                type: boolean
+              last_trip_ts:
+                type: string
+                nullable: true
+              trips_recent:
+                type: integer
+
+    HaltsActiveResponse:
+      type: object
+      properties:
+        halts:
+          type: array
+          items:
+            $ref: '#/components/schemas/HaltContext'
+        count:
+          type: integer
+
+    GrafanaEmbedsResponse:
+      type: object
+      properties:
+        base_url_set:
+          type: boolean
+        panels:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: object
+              properties:
+                id:
+                  type: string
+                title:
+                  type: string
+                uid:
+                  type: string
+                panel_id:
+                  type: integer
+                url:
+                  type: string
+
+    WorklistItem:
+      type: object
+      properties:
+        severity:
+          type: string
+          enum: [high, medium, low]
+        kind:
+          type: string
+          enum: [halt, recommendation, anomaly, cohort, service_failure]
+        summary:
+          type: string
+        action:
+          type: string
+        link:
+          type: string
+        ts:
+          type: string
+          nullable: true
+        request_id:
+          type: string
+        lesson_id:
+          type: integer
+
+    WorklistResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorklistItem'
+        n_items:
+          type: integer
+        n_high:
+          type: integer
+
+    Lesson:
+      type: object
+      x-sibyl-undocumented-shape: true
+      description: LessonsStore.list_recent(...).to_dict(); free-form rows.
+      additionalProperties: true
+
+    LessonsResponse:
+      type: object
+      properties:
+        lessons:
+          type: array
+          items:
+            $ref: '#/components/schemas/Lesson'
+        count:
+          type: integer
+        filters:
+          type: object
+          additionalProperties: true
+        error:
+          type: string
+
+    LessonsWriteRequest:
+      type: object
+      required: [source, kind, summary]
+      properties:
+        source:
+          type: string
+        kind:
+          type: string
+          enum: [anomaly, retro, hypothesis, principle, postmortem, synthesis, decision]
+        summary:
+          type: string
+        detail:
+          type: object
+          additionalProperties: true
+        domain:
+          type: string
+          nullable: true
+        links:
+          type: object
+          additionalProperties: true
+          nullable: true
+        confidence:
+          type: number
+          nullable: true
+
+    DataFreshnessProbe:
+      type: object
+      x-sibyl-undocumented-shape: true
+      additionalProperties: true
+      description: Free-form intake-record dict with _filename and _ts injected.
+
+    IntakeListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataFreshnessProbe'
+        count:
+          type: integer
+
+    ScraperRow:
+      type: object
+      properties:
+        name:
+          type: string
+        last_run_ts:
+          type: string
+          nullable: true
+        output_count:
+          type: integer
+        latest_file:
+          type: string
+          nullable: true
+
+    ScrapersResponse:
+      type: object
+      properties:
+        scrapers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScraperRow'
+        count:
+          type: integer
+        error:
+          type: string
+
+    ScrapeFile:
+      type: object
+      properties:
+        source:
+          type: string
+        filename:
+          type: string
+        ts:
+          type: string
+        size_bytes:
+          type: integer
+        content:
+          type: string
+          maxLength: 50000
+
+    DigestFile:
+      type: object
+      properties:
+        filename:
+          type: string
+        ts:
+          type: string
+        size_bytes:
+          type: integer
+        content:
+          type: string
+          maxLength: 50000
+
+    DigestsResponse:
+      type: object
+      properties:
+        digests:
+          type: array
+          items:
+            $ref: '#/components/schemas/DigestFile'
+        count:
+          type: integer
+        error:
+          type: string
+
+    RoutineLogEntry:
+      type: object
+      properties:
+        ts:
+          type: string
+          nullable: true
+        routine:
+          type: string
+        level:
+          type: string
+          enum: [info, warn, error]
+        msg:
+          type: string
+
+    RoutineLogResponse:
+      type: object
+      properties:
+        logs:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoutineLogEntry'
+        count:
+          type: integer
+        log_dir:
+          type: string
+        error:
+          type: string
+
+    StrategyRow:
+      type: object
+      x-sibyl-undocumented-shape: true
+      additionalProperties: true
+      description: |
+        Polymorphic by source field: 'attributed', 'paper_book', 'festina',
+        'halted_only'. Common keys: strategy, domain, halted, source.
+
+    StrategiesResponse:
+      type: object
+      properties:
+        strategies:
+          type: array
+          items:
+            $ref: '#/components/schemas/StrategyRow'
+        n_strategies:
+          type: integer
+        n_halted:
+          type: integer
+        error:
+          type: string
+
+    AllocationResponse:
+      type: object
+      x-sibyl-undocumented-shape: true
+      additionalProperties: true
+      description: Read of data/allocation.json plus 'configured' boolean.
+      properties:
+        configured:
+          type: boolean
+
+    EquitiesResponse:
+      type: object
+      properties:
+        holdings:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        total_value_cents:
+          type: integer
+        pnl_cents:
+          type: integer
+
+    SettlementsResponse:
+      type: object
+      properties:
+        settlements:
+          type: array
+          items:
+            type: object
+            properties:
+              trader:
+                type: string
+              domain:
+                type: string
+              contract:
+                type: string
+              side:
+                type: string
+              quantity:
+                type: number
+              settlement_date:
+                type: string
+              days_until:
+                type: number
+              overdue:
+                type: boolean
+        total:
+          type: integer
+        overdue:
+          type: integer
+        within_24h:
+          type: integer
+        within_7d:
+          type: integer
+        timestamp:
+          type: string
+
+    ProcessHealthResponse:
+      type: object
+      x-sibyl-undocumented-shape: true
+      properties:
+        processes:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        alive:
+          type: integer
+        total:
+          type: integer
+        stale_checkpoints:
+          type: integer
+        kill_switches_tripped:
+          type: integer
+        services:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            description: Optional systemd-derived rows; not always present.
+
+    SupervisorState:
+      type: object
+      x-sibyl-undocumented-shape: true
+      additionalProperties: true
+      properties:
+        available:
+          type: boolean
+        cycle_age_s:
+          type: number
+        stale:
+          type: boolean
+
+    ResearchRegistryResponse:
+      type: object
+      properties:
+        total:
+          type: integer
+        implemented:
+          type: integer
+        proposed:
+          type: integer
+        superseded:
+          type: integer
+        categories:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              implemented:
+                type: integer
+              proposed:
+                type: integer
+              superseded:
+                type: integer
+              total:
+                type: integer
+
+    ExecutionQualityResponse:
+      type: object
+      properties:
+        signals:
+          type: integer
+        orders:
+          type: integer
+        fills:
+          type: integer
+        blocked:
+          type: integer
+        fill_rate:
+          type: number
+        avg_edge_cents:
+          type: number
+        avg_filled_edge_cents:
+          type: number
+        zero_edge_pct:
+          type: number
+        breaches_by_layer:
+          type: object
+          additionalProperties:
+            type: integer
+        edge_distribution:
+          type: object
+          properties:
+            count:
+              type: integer
+            min:
+              type: number
+            max:
+              type: number
+            median:
+              type: number
+
+    AutopilotResponse:
+      type: object
+      x-sibyl-undocumented-shape: true
+      additionalProperties: true
+      properties:
+        domains:
+          type: object
+          additionalProperties: true
+        decisions:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        error:
+          type: string
+
+    RiskReportResponse:
+      type: object
+      x-sibyl-undocumented-shape: true
+      additionalProperties: true
+      description: PortfolioRiskAnalyzer.report_to_dict() output (VaR, ES, stress).
+
+    DBHealthResponse:
+      type: object
+      x-sibyl-undocumented-shape: true
+      additionalProperties: true
+      description: Per-pool {max_connections, used_connections, ...} plus a _total summary.
+
+    ArchitectStateResponse:
+      type: object
+      properties:
+        snapshots:
+          type: integer
+        decisions:
+          type: integer
+        track_record:
+          type: object
+          additionalProperties: true
+        error:
+          type: string
+
+    ArchitectGraphResponse:
+      type: object
+      properties:
+        correlations:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+
+    EquitiesPerfResponse:
+      type: object
+      x-sibyl-undocumented-shape: true
+      additionalProperties: true
+      properties:
+        model:
+          type: string
+        metrics:
+          type: object
+          additionalProperties: true
+        n_features:
+          type: integer
+        horizon:
+          type: integer
+        equity_cents:
+          type: integer
+        pnl_pct:
+          type: number
+        positions:
+          type: integer
+        equity_curve:
+          type: array
+          items:
+            type: object
+            properties:
+              time:
+                type: string
+              value:
+                type: number
+
+    CryptoPerfResponse:
+      type: object
+      x-sibyl-undocumented-shape: true
+      additionalProperties: true
+      properties:
+        model:
+          type: string
+        metrics:
+          type: object
+          additionalProperties: true
+        equity_cents:
+          type: integer
+        pnl_pct:
+          type: number
+        kill_switch:
+          type: boolean
+        trade_count:
+          type: integer
+
+    IngestionStatusResponse:
+      type: object
+      properties:
+        timer_active:
+          type: boolean
+          nullable: true
+        next_trigger:
+          type: string
+
+    TournamentResponse:
+      type: object
+      properties:
+        leaderboard:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        halted:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        promoted:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        last_updated:
+          type: string
+        stale_seconds:
+          type: integer
+        error:
+          type: string
+
+    LatencyObservation:
+      type: object
+      properties:
+        widget_id:
+          type: string
+        render_ms:
+          type: number
+        ts:
+          type: string
+          nullable: true
+        p50_render_ms:
+          type: number
+        samples:
+          type: integer
+        page:
+          type: string
+
+    LatencyStatsRequest:
+      type: object
+      description: Single observation OR batch via 'observations' list.
+      properties:
+        widget_id:
+          type: string
+        render_ms:
+          type: number
+        ts:
+          type: string
+        observations:
+          type: array
+          items:
+            $ref: '#/components/schemas/LatencyObservation'
+
+    LatencyStatsResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        accepted:
+          type: integer
+        received:
+          type: integer
+
+    HaltRequest:
+      type: object
+      required: [strategy]
+      properties:
+        strategy:
+          type: string
+        reason:
+          type: string
+
+    ApproveRecRequest:
+      type: object
+      required: [request_id, action]
+      properties:
+        request_id:
+          type: string
+        action:
+          type: string
+          enum: [approve, reject]
+        notes:
+          type: string
+
+    PromoteRequest:
+      type: object
+      required: [model_id, target_status]
+      properties:
+        model_id:
+          type: string
+        target_status:
+          type: string
+        current_status:
+          type: string
+        reason:
+          type: string
+        expires_in_seconds:
+          type: integer
+          minimum: 1
+          default: 900
+        mean_ic:
+          type: number
+        deflated_sharpe:
+          type: number
+        consecutive_lead_rounds:
+          type: integer
+
+    DeprecateRequest:
+      type: object
+      required: [model_id]
+      properties:
+        model_id:
+          type: string
+        reason:
+          type: string
+        expires_in_seconds:
+          type: integer
+          minimum: 1
+          default: 900
+
+    ChatActionResolveRequest:
+      type: object
+      required: [verdict]
+      properties:
+        verdict:
+          type: string
+          enum: [confirm, deny]
+        actor:
+          type: string
+        reason:
+          type: string
+
+paths:
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Page surfaces (HTML)
+  # ──────────────────────────────────────────────────────────────────────
+  /:
+    get:
+      tags: [pages]
+      summary: Portal shell HTML
+      description: Auth-exempt — Cloudflare Access guards production. Returns the SPA shell.
+      security: []
+      responses:
+        '200':
+          description: HTML
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /pages/{name}:
+    get:
+      tags: [pages]
+      summary: Portal page fragment
+      description: |
+        Server-rendered HTML fragment for a single page. Loaded by the
+        shell as innerHTML on nav. Valid names live in PAGES dict:
+        live, strategies, risk, models, markets, audit, chatops,
+        architect, festina, alpha-health, settings.
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema:
+            type: string
+            enum: [live, strategies, risk, models, markets, audit, chatops, architect, festina, alpha-health, settings]
+      responses:
+        '200':
+          description: Page fragment HTML
+          content:
+            text/html:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /portal/widget/{widget_id}:
+    get:
+      tags: [pages]
+      summary: Detached widget shell HTML
+      description: Minimal HTML shell for popping a widget into a separate window.
+      parameters:
+        - in: path
+          name: widget_id
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+      responses:
+        '200':
+          description: HTML shell
+          content:
+            text/html:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Observability — auth-exempt or PUBLIC role
+  # ──────────────────────────────────────────────────────────────────────
+  /health:
+    get:
+      tags: [observability]
+      summary: Liveness probe
+      security: []
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /metrics:
+    get:
+      tags: [observability]
+      summary: Prometheus metrics exposition
+      description: Plaintext Prometheus format. Auth-exempt; expected scrape from localhost.
+      security: []
+      responses:
+        '200':
+          description: Prometheus metrics
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /api/status:
+    get:
+      tags: [observability]
+      summary: Top-level system summary
+      description: PUBLIC role — minimal aggregate of pnl/trades/positions/halts.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/AuthNotConfigured'
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Trading / paper books / models
+  # ──────────────────────────────────────────────────────────────────────
+  /api/strategies:
+    get:
+      tags: [trading]
+      summary: Per-strategy view (4-source aggregation)
+      description: Paper books + Festina + attributed + halted-only files. Polymorphic rows tagged with source field.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StrategiesResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/trading:
+    get:
+      tags: [trading]
+      summary: Paper trading state across all domains
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PaperState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/trades:
+    get:
+      tags: [trading]
+      summary: Recent trade JSONL events
+      parameters:
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 200
+        - in: query
+          name: include_snapshots
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+                  x-sibyl-undocumented-shape: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/experiments:
+    get:
+      tags: [trading]
+      summary: Paper monitor experiment log tail
+      parameters:
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 50
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+                  x-sibyl-undocumented-shape: true
+
+  /api/equities:
+    get:
+      tags: [trading]
+      summary: Equity portfolio holdings
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EquitiesResponse'
+
+  /api/allocation:
+    get:
+      tags: [trading]
+      summary: Portfolio allocation state
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AllocationResponse'
+
+  /api/settlements:
+    get:
+      tags: [trading]
+      summary: Upcoming settlements across all open positions
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementsResponse'
+
+  /api/execution-quality:
+    get:
+      tags: [trading]
+      summary: Signal/order/fill counts + edge distribution
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionQualityResponse'
+
+  /api/models:
+    get:
+      tags: [models]
+      summary: Model registry rows
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ModelRegistryEntry'
+
+  /api/autopilot:
+    get:
+      tags: [models]
+      summary: Walk-forward retraining autopilot state
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutopilotResponse'
+
+  /api/equities/performance:
+    get:
+      tags: [models]
+      summary: Equities production model perf + curve
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EquitiesPerfResponse'
+
+  /api/crypto/performance:
+    get:
+      tags: [models]
+      summary: Crypto production model perf + kill switch
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CryptoPerfResponse'
+
+  /api/tournament:
+    get:
+      tags: [models]
+      summary: A/B tournament leaderboard snapshot
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TournamentResponse'
+
+  /api/research:
+    get:
+      tags: [models]
+      summary: Research registry summary (categories + status counts)
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResearchRegistryResponse'
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Risk
+  # ──────────────────────────────────────────────────────────────────────
+  /api/risk:
+    get:
+      tags: [risk]
+      summary: Risk state (kill switches, halts, IPC, positions)
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiskState'
+
+  /api/risk-report:
+    get:
+      tags: [risk]
+      summary: Daily risk analytics (VaR, ES, stress, concentration)
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiskReportResponse'
+
+  /api/portfolio-greeks:
+    get:
+      tags: [risk]
+      summary: Portfolio-level Greeks from OCaml DX IPC
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PortfolioGreeks'
+
+  /api/options/status:
+    get:
+      tags: [risk]
+      summary: Options proxy status, ledger, IPC age
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OptionsStatus'
+
+  /api/portal/risk-gates:
+    get:
+      tags: [risk]
+      summary: Six-layer risk-gate state strip (currently_tripped + last trips)
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiskGatesResponse'
+
+  /api/portal/halts/active:
+    get:
+      tags: [risk]
+      summary: Active halts with reason/layer/recovery checklist
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HaltsActiveResponse'
+
+  /api/portal/domain-health:
+    get:
+      tags: [risk]
+      summary: Per-domain stagnation scorecard
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DomainHealthResponse'
+
+  /api/portal/alpha-funnel:
+    get:
+      tags: [risk]
+      summary: Alpha-discovery funnel stage rollup
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlphaFunnelResponse'
+
+  /api/portal/worklist:
+    get:
+      tags: [risk]
+      summary: Operator worklist (ranked across kinds + severities)
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorklistResponse'
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Festina (ADR-002)
+  # ──────────────────────────────────────────────────────────────────────
+  /api/festina:
+    get:
+      tags: [festina]
+      summary: Festina latest run + staleness probe
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FestinaState'
+
+  /api/portal/festina/details:
+    get:
+      tags: [festina]
+      summary: Comprehensive Festina state for the portal page
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FestinaDetailsResponse'
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Observability surfaces continued
+  # ──────────────────────────────────────────────────────────────────────
+  /api/ipc:
+    get:
+      tags: [observability]
+      summary: IPC checkpoint files status (DX engine + scanners)
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IPCStatusResponse'
+
+  /api/processes:
+    get:
+      tags: [observability]
+      summary: Paper trading process liveness
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProcessHealthResponse'
+
+  /api/supervisor:
+    get:
+      tags: [observability]
+      summary: Supervisor daemon state
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupervisorState'
+
+  /api/data-freshness:
+    get:
+      tags: [observability]
+      summary: Data source mtime + cadence-aware staleness
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FreshnessResponse'
+
+  /api/db-health:
+    get:
+      tags: [observability]
+      summary: Per-pool DB connection stats (cached 30s)
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DBHealthResponse'
+
+  /api/ingestion/status:
+    get:
+      tags: [observability]
+      summary: Equities ingestion timer status (systemctl probe)
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestionStatusResponse'
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Audit
+  # ──────────────────────────────────────────────────────────────────────
+  /api/audit-trail:
+    get:
+      tags: [audit]
+      summary: Tail the append-only audit JSONL with column filters
+      parameters:
+        - in: query
+          name: event_type
+          schema:
+            type: string
+        - in: query
+          name: start
+          schema:
+            type: string
+        - in: query
+          name: end
+          schema:
+            type: string
+        - in: query
+          name: contract
+          schema:
+            type: string
+        - in: query
+          name: strategy
+          schema:
+            type: string
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 2000
+            default: 200
+        - in: query
+          name: overrides_only
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditTrailResponse'
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Architect
+  # ──────────────────────────────────────────────────────────────────────
+  /api/architect/state:
+    get:
+      tags: [architect]
+      summary: Architect daemon state from DuckDB knowledge graph
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArchitectStateResponse'
+
+  /api/architect/decisions:
+    get:
+      tags: [architect]
+      summary: Recent architect decisions
+      parameters:
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+                  x-sibyl-undocumented-shape: true
+
+  /api/architect/graph:
+    get:
+      tags: [architect]
+      summary: Cross-domain correlation graph
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArchitectGraphResponse'
+
+  # ──────────────────────────────────────────────────────────────────────
+  # ChatOps (OpenClaw integration)
+  # ──────────────────────────────────────────────────────────────────────
+  /api/portal/chatops/actions:
+    get:
+      tags: [chatops]
+      summary: Chat-action queue rows by status + kind
+      parameters:
+        - in: query
+          name: status
+          schema:
+            type: string
+            enum: [pending, consumable, recent]
+            default: pending
+        - in: query
+          name: kind
+          description: Comma-separated list of kinds (validated against VALID_KINDS).
+          schema:
+            type: string
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 50
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatActionsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/portal/chatops/actions/{action_id}/resolve:
+    post:
+      tags: [chatops, admin-mutations]
+      summary: Approve or deny a pending chat action
+      parameters:
+        - in: path
+          name: action_id
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatActionResolveRequest'
+      responses:
+        '200':
+          description: resolved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/portal/chatops/intake/voice:
+    get:
+      tags: [chatops]
+      summary: List recent voice-intake JSON records
+      parameters:
+        - in: query
+          name: days
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 90
+            default: 7
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 50
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntakeListResponse'
+
+  /api/portal/chatops/intake/photo:
+    get:
+      tags: [chatops]
+      summary: List recent photo-intake JSON records
+      parameters:
+        - in: query
+          name: days
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 90
+            default: 7
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 50
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntakeListResponse'
+
+  /api/portal/chatops/scrapers:
+    get:
+      tags: [chatops]
+      summary: List registered Playwright scrapers + last-run mtime
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScrapersResponse'
+
+  /api/portal/chatops/scrapes/{source}:
+    get:
+      tags: [chatops]
+      summary: Read latest scrape file for a source
+      parameters:
+        - in: path
+          name: source
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScrapeFile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/portal/chatops/scrapers/{source}/run:
+    post:
+      tags: [chatops, admin-mutations]
+      summary: Trigger a scrape inline (rate-limited 1/5min)
+      parameters:
+        - in: path
+          name: source
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  source:
+                    type: string
+                  status:
+                    type: string
+                  n_items:
+                    type: integer
+                  output_path:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/portal/chatops/routine-log:
+    get:
+      tags: [chatops]
+      summary: Tail recent claude-routines log entries
+      parameters:
+        - in: query
+          name: hours
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 168
+            default: 24
+        - in: query
+          name: routine
+          schema:
+            type: string
+            maxLength: 64
+        - in: query
+          name: level
+          schema:
+            type: string
+            enum: [info, warn, error]
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 2000
+            default: 500
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoutineLogResponse'
+
+  /api/portal/chatops/digests:
+    get:
+      tags: [chatops]
+      summary: List recent operator-brief digest markdowns
+      parameters:
+        - in: query
+          name: days
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 90
+            default: 7
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DigestsResponse'
+
+  # ──────────────────────────────────────────────────────────────────────
+  # LLM
+  # ──────────────────────────────────────────────────────────────────────
+  /api/llm/ask:
+    post:
+      tags: [chatops]
+      summary: NLQ → llm_nlq.answer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LLMAskRequest'
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LLMAskResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Recommendations + workspaces + hover-cards + lessons
+  # ──────────────────────────────────────────────────────────────────────
+  /api/portal/recommendations:
+    get:
+      tags: [trading]
+      summary: Trade recommendation queue snapshot
+      parameters:
+        - in: query
+          name: status
+          schema:
+            type: string
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 50
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count:
+                    type: integer
+                  recommendations:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Recommendation'
+                  error:
+                    type: string
+
+  /api/portal/grafana-embeds:
+    get:
+      tags: [observability]
+      summary: Grafana embed URLs by panel group
+      parameters:
+        - in: query
+          name: from
+          schema:
+            type: string
+            default: now-6h
+        - in: query
+          name: to
+          schema:
+            type: string
+            default: now
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GrafanaEmbedsResponse'
+
+  /api/portal/workspaces:
+    get:
+      tags: [workspaces]
+      summary: List saved workspaces
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  workspaces:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Workspace'
+                  count:
+                    type: integer
+                  error:
+                    type: string
+
+  /api/portal/workspaces/{name}:
+    get:
+      tags: [workspaces]
+      summary: Fetch workspace state
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema:
+            type: string
+            maxLength: 128
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [workspaces, admin-mutations]
+      summary: Save workspace state (insert or update)
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema:
+            type: string
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  workspace:
+                    $ref: '#/components/schemas/Workspace'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    delete:
+      tags: [workspaces, admin-mutations]
+      summary: Delete saved workspace
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema:
+            type: string
+            maxLength: 128
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  deleted:
+                    type: boolean
+                  name:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/portal/hover-card:
+    get:
+      tags: [trading, models]
+      summary: Hover-card popover (strategy / model / ticker)
+      parameters:
+        - in: query
+          name: type
+          required: true
+          schema:
+            type: string
+            enum: [strategy, model, ticker]
+        - in: query
+          name: id
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/HoverCardStrategy'
+                  - $ref: '#/components/schemas/HoverCardModel'
+                  - $ref: '#/components/schemas/HoverCardTicker'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/portal/lessons:
+    get:
+      tags: [chatops]
+      summary: Cross-side lessons store query
+      parameters:
+        - in: query
+          name: days
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 180
+            default: 7
+        - in: query
+          name: kind
+          schema:
+            type: string
+            maxLength: 64
+        - in: query
+          name: source
+          schema:
+            type: string
+            maxLength: 128
+        - in: query
+          name: domain
+          schema:
+            type: string
+            maxLength: 64
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 200
+        - in: query
+          name: include_superseded
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LessonsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    post:
+      tags: [chatops]
+      summary: Write one row to the lessons store
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LessonsWriteRequest'
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  lesson_id:
+                    type: integer
+                  error:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/portal/latency-stats:
+    post:
+      tags: [observability]
+      summary: Submit widget render-latency observations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LatencyStatsRequest'
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LatencyStatsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  # ──────────────────────────────────────────────────────────────────────
+  # ADMIN mutations
+  # ──────────────────────────────────────────────────────────────────────
+  /api/portal/halt-strategy:
+    post:
+      tags: [admin-mutations, risk]
+      summary: Halt a strategy via kill-switch file
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HaltRequest'
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/portal/clear-killswitch:
+    post:
+      tags: [admin-mutations, risk]
+      summary: Clear an active kill switch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HaltRequest'
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/portal/approve-rec:
+    post:
+      tags: [admin-mutations, trading]
+      summary: Approve or reject a pending TradeRecommendation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApproveRecRequest'
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/portal/promote:
+    post:
+      tags: [admin-mutations, models]
+      summary: Queue a PROMOTE chat-action awaiting Telegram confirmation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PromoteRequest'
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  action_id:
+                    type: integer
+                  model_id:
+                    type: string
+                  target_status:
+                    type: string
+                  expires_in_seconds:
+                    type: integer
+                  error:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/portal/deprecate:
+    post:
+      tags: [admin-mutations, models]
+      summary: Queue a DEPRECATE chat-action awaiting Telegram confirmation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeprecateRequest'
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  action_id:
+                    type: integer
+                  model_id:
+                    type: string
+                  expires_in_seconds:
+                    type: integer
+                  error:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  # ──────────────────────────────────────────────────────────────────────
+  # WebSockets (described but not callable via OpenAPI)
+  # ──────────────────────────────────────────────────────────────────────
+  /ws/live:
+    get:
+      tags: [websockets]
+      summary: WebSocket — live event fan-out
+      description: |
+        WebSocket upgrade. Auth: hand-checked X-API-Key header or
+        ``?api_key=`` query param against ANALYST role; refused with
+        close-code 4401 on failure. Events are JSON dicts; the bus emits
+        kill_switch_change, recommendation_decided, scrape_completed,
+        chat_action_state_change, plus a leading ``{"event":"hello"}``.
+      x-sibyl-protocol: websocket
+      security:
+        - APIKeyHeader: []
+        - APIKeyQuery: []
+      responses:
+        '101':
+          description: WebSocket upgrade accepted
+        '4401':
+          description: Auth failed (close code, not HTTP)
