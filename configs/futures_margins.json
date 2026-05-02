@@ -1,0 +1,37 @@
+{
+  "$schema": "./futures_margins.schema.json",
+  "version": 1,
+  "as_of": "2026-05-02",
+  "description": "Per-family CME initial / maintenance margin in USD, stored as cents. Values are approximate published figures — exchanges adjust margins quarterly or on volatility events. For production trading, override these with broker-specific values queried at startup. v1 numbers are sourced from CME daily margin reports and Interactive Brokers retail margin tables (Reg-T-equivalent, not SPAN). Overnight margin shown; intraday day-trade margins are typically 50% of these values, applied by MarginManager during RTH.",
+  "families": {
+    "ES":  {"initial_margin_cents": 1300000, "maintenance_margin_cents": 1180000, "overnight_buffer_pct": 0.0},
+    "MES": {"initial_margin_cents":  130000, "maintenance_margin_cents":  118000, "overnight_buffer_pct": 0.0},
+    "NQ":  {"initial_margin_cents": 1900000, "maintenance_margin_cents": 1727200, "overnight_buffer_pct": 0.0},
+    "MNQ": {"initial_margin_cents":  190000, "maintenance_margin_cents":  172700, "overnight_buffer_pct": 0.0},
+    "RTY": {"initial_margin_cents":  750000, "maintenance_margin_cents":  680000, "overnight_buffer_pct": 0.0},
+    "M2K": {"initial_margin_cents":   75000, "maintenance_margin_cents":   68000, "overnight_buffer_pct": 0.0},
+    "ZB":  {"initial_margin_cents":  450000, "maintenance_margin_cents":  409000, "overnight_buffer_pct": 0.0},
+    "ZN":  {"initial_margin_cents":  180000, "maintenance_margin_cents":  164000, "overnight_buffer_pct": 0.0},
+    "ZF":  {"initial_margin_cents":  120000, "maintenance_margin_cents":  109000, "overnight_buffer_pct": 0.0},
+    "ZT":  {"initial_margin_cents":   70000, "maintenance_margin_cents":   64000, "overnight_buffer_pct": 0.0},
+    "CL":  {"initial_margin_cents":  750000, "maintenance_margin_cents":  682000, "overnight_buffer_pct": 0.0},
+    "NG":  {"initial_margin_cents":  400000, "maintenance_margin_cents":  364000, "overnight_buffer_pct": 0.0},
+    "GC":  {"initial_margin_cents": 1100000, "maintenance_margin_cents": 1000000, "overnight_buffer_pct": 0.0},
+    "SI":  {"initial_margin_cents": 1300000, "maintenance_margin_cents": 1180000, "overnight_buffer_pct": 0.0},
+    "HG":  {"initial_margin_cents":  450000, "maintenance_margin_cents":  409000, "overnight_buffer_pct": 0.0},
+    "6E":  {"initial_margin_cents":  280000, "maintenance_margin_cents":  254500, "overnight_buffer_pct": 0.0},
+    "6J":  {"initial_margin_cents":  300000, "maintenance_margin_cents":  272700, "overnight_buffer_pct": 0.0},
+    "6B":  {"initial_margin_cents":  220000, "maintenance_margin_cents":  200000, "overnight_buffer_pct": 0.0},
+    "VX":  {"initial_margin_cents": 1100000, "maintenance_margin_cents": 1000000, "overnight_buffer_pct": 0.0},
+    "VXM": {"initial_margin_cents":  110000, "maintenance_margin_cents":  100000, "overnight_buffer_pct": 0.0}
+  },
+  "correlation_offsets": {
+    "comment": "Pairwise correlation matrix for cross-product margin offsets. Used by MarginManager.cross_product_offset_cents to estimate margin reduction when offsetting positions exist. Values are absolute Pearson correlation × 100 (so ES-NQ correlation ~0.95 stored as 95). v1 covers high-correlation pairs only; remaining pairs default to 0 (no offset). SPAN-style scenario margin replaces this in Phase 5.",
+    "ES_NQ": 95, "ES_RTY": 85, "ES_MES": 100, "NQ_MNQ": 100, "RTY_M2K": 100,
+    "ES_MNQ": 92, "NQ_MES": 92,
+    "ZB_ZN": 92, "ZN_ZF": 88, "ZF_ZT": 82, "ZB_ZF": 80,
+    "GC_SI": 75, "GC_HG": 35,
+    "VX_VXM": 100,
+    "6E_6B": 60, "6E_6J": 30, "6B_6J": 25
+  }
+}
