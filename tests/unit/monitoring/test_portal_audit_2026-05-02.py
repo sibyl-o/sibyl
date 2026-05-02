@@ -351,9 +351,19 @@ class TestHoverCard:
         r = client.get("/api/portal/hover-card?type=model&id=does_not_exist_v999")
         assert r.status_code == 404
 
-    def test_unknown_ticker_returns_404(self, client):
+    def test_unknown_ticker_returns_200_with_null_fields(self, client):
+        """Audit 2026-05-02 Phase K (runtime sweep): previously this returned
+        404 when no snapshot file existed, which collapsed to 'every ticker
+        404s' on gmk where data/equities/ticker_snapshots.json doesn't
+        exist. New contract: 200 with null fields so the front-end shows
+        'no price data' rather than failing the fetch."""
         r = client.get("/api/portal/hover-card?type=ticker&id=ZZZZZZZ")
-        assert r.status_code == 404
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ticker"] == "ZZZZZZZ"
+        assert body["last_close"] is None
+        assert body["day_change_pct"] is None
+        assert body["sec_alerts_count"] == 0
 
     def test_unknown_strategy_returns_404(self, client):
         r = client.get("/api/portal/hover-card?type=strategy&id=does_not_exist_strat")

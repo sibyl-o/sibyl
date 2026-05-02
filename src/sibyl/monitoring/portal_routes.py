@@ -1228,7 +1228,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     (4, "infra-services", "Service event rate"),
                     (5, "infra-llm", "LLM tool-call rate"),
                     (6, "infra-borg", "Borg backup status"),
-                    (7, "infra-tailscale", "Tailscale state"),
+                    # Audit 2026-05-02 Phase K: Tailscale panel removed —
+                    # no tailscale_* / node_tailscale_* exporter is
+                    # deployed on gmk so the iframe always rendered
+                    # "Panel not found". Re-add when an exporter ships.
+                    # (7, "infra-tailscale", "Tailscale state"),
                     (8, "infra-heartbeat", "Heartbeat (all)"),
                 ],
             ),
@@ -2760,10 +2764,14 @@ def _hover_ticker(ticker: str, project_root: Path) -> dict[str, Any] | None:
     except Exception:  # noqa: BLE001
         alerts = 0
 
-    if last_close is None and alerts == 0:
-        # Treat completely-unknown ticker as 404 so the UI says "no data".
-        return None
-
+    # Audit 2026-05-02 Phase K (runtime sweep finding): previously
+    # this returned None when no snapshot + no alerts existed, which
+    # collapsed to a 404 in the route — and on gmk
+    # data/equities/ticker_snapshots.json doesn't exist, so EVERY ticker
+    # hover 404'd. Better UX: return 200 with null fields and let the
+    # front-end render "no price data" rather than failing the fetch.
+    # The ticker name is still echoed so the hover card shows what was
+    # asked for.
     return {
         "ticker": ticker,
         "last_close": last_close,

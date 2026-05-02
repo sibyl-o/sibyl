@@ -208,9 +208,16 @@ class TestHoverCardEndpoint:
         assert d["sec_alerts_count"] == 2
         assert d["ticker"] == "MSFT"
 
-    def test_ticker_404s_on_unknown_with_no_alerts(self, client):
+    def test_ticker_returns_200_with_null_fields_when_unknown(self, client):
+        """Audit 2026-05-02 Phase K: changed contract from 404 to 200-with-null
+        because every ticker on gmk 404'd (snapshot file doesn't exist there).
+        Front-end renders 'no price data' rather than failing the fetch."""
         r = client.get("/api/portal/hover-card?type=ticker&id=ZZZZ")
-        assert r.status_code == 404
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ticker"] == "ZZZZ"
+        assert body["last_close"] is None
+        assert body["sec_alerts_count"] == 0
 
     def test_ticker_returns_data_when_only_alerts_exist(self, client, project_root):
         _seed_audit(
