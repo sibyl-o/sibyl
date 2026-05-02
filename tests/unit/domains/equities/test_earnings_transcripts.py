@@ -302,7 +302,14 @@ class TestFetchRecentFMP:
         assert "raised our outlook" in out[0].text
 
     @pytest.mark.asyncio
-    async def test_fmp_only_when_no_finnhub_key(self) -> None:
+    async def test_fmp_only_when_no_finnhub_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The fetcher falls back to FINNHUB_API_KEY env if no override is
+        # passed. Ensure the var is unset for this test — otherwise a dev
+        # box with FINNHUB_API_KEY in the shell env causes finnhub.io to
+        # be hit, breaking the assertion. Same hardening pattern as the
+        # other tests in this file.
+        monkeypatch.delenv("FINNHUB_API_KEY", raising=False)
+
         date = _yesterday()
         seen_hosts: set[str] = set()
 

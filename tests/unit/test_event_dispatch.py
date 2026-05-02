@@ -204,8 +204,16 @@ class TestSpawnWorkerDetached:
         assert pid is None
 
     def test_real_spawn_with_bash(self, tmp_path: Path) -> None:
-        # Use /bin/echo or /bin/true — they exist on every Linux/macOS box.
-        pid = spawn_worker_detached(cmd=["/bin/true"], log_path=tmp_path / "log")
+        # /bin/true is Linux convention; macOS keeps it at /usr/bin/true.
+        # shutil.which finds whichever ships on the host.
+        import shutil
+
+        true_path = shutil.which("true")
+        if true_path is None:
+            import pytest
+
+            pytest.skip("/usr/bin/true not on PATH")
+        pid = spawn_worker_detached(cmd=[true_path], log_path=tmp_path / "log")
         assert isinstance(pid, int) and pid > 0
 
 
