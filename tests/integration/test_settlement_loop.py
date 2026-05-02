@@ -268,10 +268,11 @@ class TestFullSubscriberWiring:
         # Expect: PerModelTracker + BayesianRefitTrigger(crypto)
         # + EloRefitTrigger(nfl) + CalibrationDriftDetector
         # + PersistentCalibrationSubscriber + SignalCorrelationMonitor
+        # + CalibrationDriftAutoRefitSubscriber
         # AnomalyToTicketSubscriber may also wire when ResearchQueue (PG)
-        # is available — count is 6 in unit-test env, 7 with PG.
-        assert bus.subscriber_count in (6, 7)
-        assert len(subscribers) in (6, 7)
+        # is available — count is 7 in unit-test env, 8 with PG.
+        assert bus.subscriber_count in (7, 8)
+        assert len(subscribers) in (7, 8)
 
         # Publish an event — should reach all without error
         event = make_settlement_event(domain="crypto")

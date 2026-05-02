@@ -165,11 +165,14 @@ def create_settlement_subscribers(
         )
         from sibyl.research.queue import ResearchQueue
 
-        if get_subscriber() is None:
-            anomaly_sub = AnomalyToTicketSubscriber(queue=ResearchQueue())
+        existing = get_subscriber()
+        if existing is None:
+            anomaly_sub: AnomalyToTicketSubscriber = AnomalyToTicketSubscriber(
+                queue=ResearchQueue()
+            )
             set_subscriber(anomaly_sub)
         else:
-            anomaly_sub = get_subscriber()
+            anomaly_sub = existing
         bus.subscribe(anomaly_sub)
         subscribers.append(anomaly_sub)
     except Exception:
@@ -203,6 +206,23 @@ def create_settlement_subscribers(
         subscribers.append(sig_corr)
     except Exception:
         logger.debug("SignalCorrelationMonitor not wired", exc_info=True)
+
+    # Calibration-drift auto-refit (May 2 audit P2A): when rolling
+    # calibration drifts past thresholds, spawn refit_beta_cal.py
+    # subprocess. The refit's built-in OOS gate decides whether to
+    # promote the new artifact. Rate-limited to one attempt per domain
+    # per 24h. Enabled domains default to {nhl, mlb, nfl} — research
+    # domains only (equities Festina has its own retrain orchestrator).
+    try:
+        from sibyl.monitoring.calibration_drift_alerting import (
+            CalibrationDriftAutoRefitSubscriber,
+        )
+
+        auto_refit = CalibrationDriftAutoRefitSubscriber()
+        bus.subscribe(auto_refit)
+        subscribers.append(auto_refit)
+    except Exception:
+        logger.debug("CalibrationDriftAutoRefitSubscriber not wired", exc_info=True)
 
     logger.info(
         "Settlement bus created with %d subscribers for domains: %s",
