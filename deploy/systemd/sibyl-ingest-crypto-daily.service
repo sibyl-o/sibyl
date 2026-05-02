@@ -1,0 +1,30 @@
+[Unit]
+Description=Sibyl crypto daily ingestion (OHLCV, derivatives, IV, macro/FRED, fear/greed, on-chain)
+After=network-online.target sibyl-ingest-equities.service
+Wants=network-online.target
+Conflicts=sibyl-ingest-bulk.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# `sibyl fetch-data --all` covers the daily sources flagged stale on
+# 2026-04-16:
+#   - Fear & Greed (alternative.me)
+#   - VIX/FRED macro (api.stlouisfed.org)
+#   - On-chain BTC (blockchain.info)
+# Plus OHLCV + derivatives + IV + DeFi + options + network/flows.
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl fetch-data --all
+TimeoutStartSec=10800
+MemoryMax=3G
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-ingest-crypto-daily
+
+[Install]
+WantedBy=default.target
