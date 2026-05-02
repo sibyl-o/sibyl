@@ -1,6 +1,6 @@
 # Tests
 
-Test suite for Sibyl. 908 test files, covering 17,740 unit tests + 377 integration tests (18,117 total) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
+Test suite for Sibyl. 931 test files, covering 17,952 unit tests + 385 integration tests (18,337 total) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
 
 ## Stats
 

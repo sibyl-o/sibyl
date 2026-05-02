@@ -946,3 +946,33 @@ Triggered by 10 dashboard screenshots: "the dashboard is functionally useless �
 **Other (`73a70927` + `593c7de3` + `c4046a9b` + `d11a2be7` + `06efccf1` + `7072faa8`)**: 6-bug code-review fix + 3 alert-noise causes + killswitch-cooldown fix + watchdog dedup + watchdog `set -e` + pg/listen_notify backend-vs-channel count fix.
 
 **Stats** (post-session): 852 src files, ~270K LOC src, ~267K LOC tests, 84 registered models (composition unchanged: 7 prod / 1 shadow / 27 exp / 47 dep / 2 candidate). 150 deploy units (92 svc + 58 timer). CI green.
+
+---
+
+## Session 2026-05-01/02 — Grafana metrics audit (4 commits, dashboard now honest)
+
+Triggered by user noticing many "No data" panels on https://sibyl.oldham.io. What started as fixing two embed errors (state-timeline `Data does not have a time field`, heatmap `TypeError: config undefined`) became a full audit of every `sibyl_*` metric on gmk's `/metrics` endpoint vs every dashboard panel query.
+
+**Diagnosis (28 metrics inventoried, ground-truthed against gmk):**
+- 14 WORKING (real series flowing)
+- 3 SCHEMA-MISMATCH (regime_state, fill_latency, sortino — recorder expected wrong file shape)
+- 4 NO-PRODUCER (slippage_bps, calibration_psi, recommendation_queue, timer_status — file never written)
+- 2 NO-RECORDER (llm_response_seconds, llm_tool_calls — declared but no .observe()/.inc())
+- 4 UNDECLARED (account_nav_usd, brier_score_30d, open_recommendations_count, tailscale_up — panels query metrics that never existed)
+
+The Explore agent's first pass labeled silently-empty metrics WORKING — it conflated "code path exists" with "data flows". Had to re-verify against live `/metrics` myself.
+
+**Commits:**
+- `6a5b628b` — fix regime_state schema (label `domain` → `dimension`), add `account_nav_usd` (NAV = cash + unrealized + realized per domain), drop 6 dead panels (fill_latency heatmap, sortino, brier, tailscale, ollama, per-domain regime).
+- `567189b8` — wire 3 metrics to existing producers: `recommendation_queue_depth` (read `recommendations.jsonl`, reduce to pending), `timer_last_run_status` (fall back to globbing `deploy/systemd/sibyl-*.timer` — auto-discovers all 77 timers), rename `model_calibration_psi` → `model_calibration_ece` (audit JSON emits ECE not PSI).
+- `97f66928` — drop dead `slippage_bps` declaration + `_collect_slippage` recorder (TCA library has no live producer), drop redundant `llm_response_seconds` / `llm_tool_calls_total` from metrics.py (llm_nlq.py already declares them on default registry).
+
+**Final state on gmk:** 21 metric families, all flowing. 77 timer status series via auto-discovery. ECE flowing for crypto_v7 (0.0404, well-calibrated). NAV flowing for 7 domains (equities $183k highest).
+
+**Tests:** `test_metrics_expanded.py` 41→46 tests. Full monitoring suite: 1486 passed, 21 skipped.
+
+**Soak check scheduled:** routine `trig_01PGMo6NcxWWo4d1u7BhKN4u` fires 2026-05-03T01:00Z to verify no regressions.
+
+**Audit artifact:** `data/grafana-audit/20260501T205025Z/inventory_corrected.md`
+
+**Stats** (post-session): 868 src files (+16), 931 test files (+23), ~275K LOC src, ~275K LOC tests, 84 registered models (composition unchanged). 191 deploy units (113 svc + 78 timer; +41 since last session — research/chatops/LLM autopilot timers). 17,952 unit + 385 integration = 18,337 tests collected. CI green.

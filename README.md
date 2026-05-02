@@ -548,17 +548,17 @@ See `deploy/README.md` for unit descriptions and bootstrap scripts.
 
 | Metric | Value |
 |--------|-------|
-| Python source | ~837 files, ~264K LOC |
+| Python source | 868 files, ~275K LOC |
 | R scripts | 39 files |
-| SQL/Stan | 6 SQL + 5 Stan |
+| SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 199 files lib+test |
-| Unit tests | 17,740 Python + ~1131 OCaml |
-| Integration tests | 377 |
+| Unit tests | 17,952 Python + ~1131 OCaml |
+| Integration tests | 385 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) |
-| Research items | 301 (300 implemented, 1 superseded) |
-| Trained models | NFL v3, Crypto v16b, Econ Bayesian v3, Equities v2, Weather v2 |
+| Research items | 408 (across 22 categories) |
+| Trained models | 84 registered (7 prod incl. Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v1 + NHL v1 + Weather v2; 1 shadow Equities v8c) |
 | Exchanges | Kalshi, Polymarket, Alpaca, Kraken, IBKR, Public.com |
-| Systemd units | 28 (21 services + 7 timers) + local dev dashboard |
+| Systemd units | 191 (113 services + 78 timers) + local dev dashboard |
 
 See [CLAUDE.md](CLAUDE.md) for the complete module map, key classes, and implementation details.
 
