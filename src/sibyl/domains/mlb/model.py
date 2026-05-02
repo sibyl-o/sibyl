@@ -96,6 +96,9 @@ class MLBPredictionModel(PredictionModel):
         self._loaded: bool = False
         self._beta_cal: Any = None
         self._venn_abers: Any = None
+        # Conformal prediction interval (May 2 audit P2F): activates when
+        # models/<dir>/{regime_,adaptive_,}conformal.json appears.
+        self._conformal: Any = None
         self._feature_extractor: MLBFeatureExtractor | None = None
         self._bayesian_expert: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
@@ -163,6 +166,19 @@ class MLBPredictionModel(PredictionModel):
 
                 self._beta_cal = BetaCalibrator.load(beta_path)
                 logger.info("Beta calibrator loaded from %s", beta_path)
+
+            # Load conformal predictor if available (any of regime/adaptive/
+            # split — picks the most-specific present).
+            from sibyl.learning.conformal_prediction import (
+                load_conformal_for_model_dir,
+            )
+
+            self._conformal = load_conformal_for_model_dir(model_path)
+            if self._conformal is not None:
+                logger.info(
+                    "Conformal predictor loaded for MLB: %s",
+                    type(self._conformal).__name__,
+                )
 
             # Load Bayesian expert if available. find_bayesian_artifact
             # checks both <model_dir>/bayesian/ and the sibling-dir layout

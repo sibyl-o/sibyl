@@ -870,3 +870,49 @@ class LoBoostConformalPredictor:
         pred._group_quantiles = data.get("group_quantiles", {})
         pred._fitted = True
         return pred
+
+
+# ---------------------------------------------------------------------------
+# Cross-domain loader (May 2 audit P2F)
+# ---------------------------------------------------------------------------
+
+
+def load_conformal_for_model_dir(model_dir: Path | str) -> Any | None:
+    """Load whichever conformal predictor variant the model_dir ships.
+
+    Tries in priority order:
+        <model_dir>/regime_conformal.json    -> RegimeConformalPredictor
+        <model_dir>/adaptive_conformal.json  -> AdaptiveConformalPredictor
+        <model_dir>/conformal.json           -> SplitConformalPredictor
+
+    Returns the loaded predictor or ``None`` if no artifact is present.
+    Errors loading a present artifact are logged and the function still
+    returns ``None`` so callers can fall back to point predictions
+    without crashing.
+
+    Per-domain ``model.py`` callers wire this into ``load()`` once and
+    don't have to know which conformal variant was used at training
+    time. The matching ``predict_interval(point_prob)`` API is
+    consistent across all three classes.
+    """
+    model_dir = Path(model_dir)
+    candidates = (
+        ("regime_conformal.json", RegimeConformalPredictor),
+        ("adaptive_conformal.json", AdaptiveConformalPredictor),
+        ("conformal.json", SplitConformalPredictor),
+    )
+    for filename, cls in candidates:
+        path = model_dir / filename
+        if not path.exists():
+            continue
+        try:
+            return cls.load(path)
+        except Exception:  # noqa: BLE001 — fall back to None on any load failure
+            logger.warning(
+                "Conformal load failed for %s (class %s); skipping",
+                path,
+                cls.__name__,
+                exc_info=True,
+            )
+            return None
+    return None
