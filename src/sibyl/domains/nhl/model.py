@@ -157,27 +157,32 @@ class NHLPredictionModel(PredictionModel):
                 self._beta_cal = BetaCalibrator.load(beta_path)
                 logger.info("Beta calibrator loaded from %s", beta_path)
 
-            # Load Bayesian expert if available.
-            # NOTE: The Bayesian artifact at models/nhl_bayesian_v1/bayesian/
-            # was trained with a stale feature schema (`home_goals_per_game`,
-            # `is_home_b2b`, `home_save_pct`, etc.) that does not match the
-            # current extractor's output names (`rest_days_home`,
-            # `home_back_to_back`, etc.). Auto-loading from a sibling
-            # directory would feed mostly-NaN features into the linear
-            # combination and produce unreliable blended predictions.
-            # Activation requires either a Bayesian retrain with the current
-            # extractor's names or a feature-name adapter — tracked as Tier 2
-            # follow-up. Until then, only load if a co-located artifact
-            # exists (i.e., a fresh artifact deliberately deployed alongside).
-            bayesian_dir = model_path / "bayesian"
-            if (bayesian_dir / "posterior.json").exists():
-                try:
-                    from sibyl.domains.nhl.bayesian_expert import NHLBayesianExpert
+            # Load Bayesian expert if available. The artifact may live
+            # alongside the XGBoost model (<model_dir>/bayesian/) or in a
+            # sibling models/nhl_bayesian_v* directory — the latter is how
+            # the current production setup is organized (separate train
+            # cycle from XGBoost). Names exposed by the Bayesian artifact
+            # use a different convention than the current extractor; the
+            # `adapt_extractor_features` helper bridges the two at predict
+            # time.
+            bayesian_candidates = [
+                model_path / "bayesian",
+                model_path.parent / "nhl_bayesian_v1" / "bayesian",
+            ]
+            for bayesian_dir in bayesian_candidates:
+                if (bayesian_dir / "posterior.json").exists():
+                    try:
+                        from sibyl.domains.nhl.bayesian_expert import NHLBayesianExpert
 
-                    self._bayesian_expert = NHLBayesianExpert.load(bayesian_dir)
-                    logger.info("NHL Bayesian expert loaded from %s", bayesian_dir)
-                except Exception:
-                    logger.warning("Failed to load NHL Bayesian expert", exc_info=True)
+                        self._bayesian_expert = NHLBayesianExpert.load(bayesian_dir)
+                        logger.info("NHL Bayesian expert loaded from %s", bayesian_dir)
+                        break
+                    except Exception:
+                        logger.warning(
+                            "Failed to load NHL Bayesian expert from %s",
+                            bayesian_dir,
+                            exc_info=True,
+                        )
 
             # Validate feature schema against loaded model
             if self._feature_names:
@@ -270,15 +275,21 @@ class NHLPredictionModel(PredictionModel):
         if self._beta_cal is not None:
             home_win_prob = self._beta_cal.transform(home_win_prob)
 
-        # Blend with Bayesian expert if available (60/40 XGBoost/Bayesian)
+        # Blend with Bayesian expert if available (60/40 XGBoost/Bayesian).
+        # The artifact's feature schema differs from the current extractor —
+        # adapt_extractor_features handles renames and derived features so
+        # the linear combination sees real values instead of zeros.
         bayesian_prob = None
         if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
             try:
-                bay_features = dict(features) if extracted else {}
-                bay_features["_home_team"] = game["home_team"]
-                bay_features["_away_team"] = game["away_team"]
-                bay_features["_goalie_home"] = game.get("home_starter_id", "")
-                bay_features["_goalie_away"] = game.get("away_starter_id", "")
+                from sibyl.domains.nhl.bayesian_expert import adapt_extractor_features
+
+                base_features = dict(features) if extracted else {}
+                base_features["_home_team"] = game["home_team"]
+                base_features["_away_team"] = game["away_team"]
+                base_features["_goalie_home"] = game.get("home_starter_id", "")
+                base_features["_goalie_away"] = game.get("away_starter_id", "")
+                bay_features = adapt_extractor_features(base_features)
                 bayesian_prob = self._bayesian_expert.predict_single(
                     bay_features,
                     self._bayesian_expert.feature_names,
