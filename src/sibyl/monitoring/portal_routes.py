@@ -291,8 +291,29 @@ def read_audit_trail(
     if not path.is_file():
         return []
     try:
-        with path.open("r", encoding="utf-8") as fh:
-            tail = fh.readlines()[-50_000:]
+        # Audit 2026-05-02 W3 H8: previous code did
+        # `fh.readlines()[-50_000:]` which loaded the entire file into
+        # memory before slicing. The audit JSONL is append-only and
+        # grows monotonically — after 6 months at production volume
+        # this is hundreds of MB read on every dashboard refresh.
+        # Replaced with seek-from-EOF (mirrors the _tail_jsonl pattern
+        # in ops_dashboard.py:437): for files >5 MB, seek to size-5 MB
+        # and only decode that chunk; for small files, full read is
+        # fine. 5 MB ≈ 25-30 k typical audit lines, generous for the
+        # 50 k cap below.
+        size = path.stat().st_size
+        if size > 5_000_000:
+            with path.open("rb") as bf:
+                seek_pos = max(0, size - 5_000_000)
+                bf.seek(seek_pos)
+                chunk = bf.read().decode("utf-8", errors="replace")
+                tail = chunk.splitlines()
+                if seek_pos > 0:
+                    tail = tail[1:]  # drop the partial first line
+            tail = tail[-50_000:]
+        else:
+            with path.open("r", encoding="utf-8") as fh:
+                tail = fh.readlines()[-50_000:]
     except OSError as exc:
         logger.warning("portal_routes: audit read failed: %s", exc)
         return []

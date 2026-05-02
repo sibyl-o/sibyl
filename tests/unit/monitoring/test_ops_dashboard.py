@@ -440,15 +440,32 @@ class TestMetrics:
         assert m["sharpe"] > 0
 
     def test_sortino_no_downside(self):
-        # All positive: sortino should be inf
+        # All positive returns: Sortino is mathematically +inf, but
+        # serializing float('inf') as JSON produces invalid output that
+        # breaks browser JSON.parse. Audit 2026-05-02 W3 H6: emit None
+        # instead so the dashboard renders an em-dash (its convention
+        # for "no signal").
         equity = [1000, 1010, 1020, 1030]
         m = _compute_metrics(equity, 1000)
-        assert m["sortino"] == float("inf")
+        assert m["sortino"] is None
 
     def test_sortino_with_downside(self):
         equity = [1000, 990, 1010, 995]
         m = _compute_metrics(equity, 1000)
         assert m["sortino"] is not None
+
+    def test_metrics_are_json_serializable_strict(self):
+        """Pin that no metric value ever reaches stdlib json with allow_nan
+        defaults producing the literal `Infinity` token (invalid per RFC 8259,
+        breaks browser JSON.parse). Audit 2026-05-02 W3 H6 regression guard."""
+        import json as _json
+
+        # All-positive series previously produced sortino=float('inf').
+        equity = [1000, 1010, 1020, 1030]
+        m = _compute_metrics(equity, 1000)
+        # allow_nan=False raises ValueError on inf/nan — this is the strict
+        # JSON RFC 8259 mode and the contract we want at every metrics edge.
+        _json.dumps(m, allow_nan=False)
 
     def test_calmar(self):
         equity = [1000, 1100, 900, 1050]

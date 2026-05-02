@@ -82,7 +82,13 @@ class SibylDatabaseConfig:
     user: str = "sibyl"
     password: str = ""
     min_connections: int = 1
-    max_connections: int = 5
+    # Audit 2026-05-02 W4 §3.4 / M11: dashboard alone needs ~9
+    # connections (5-pool + ChatActionsListener + PgEventBus +
+    # festina/scrapers). Default of 5 caused intermittent pool
+    # exhaustion under burst polling. 16 gives the dashboard
+    # comfortable headroom; per-process callers (CLI, paper traders,
+    # ingestion jobs) override via DB_MAX_CONNECTIONS env var.
+    max_connections: int = 16
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SibylDatabaseConfig:
@@ -101,6 +107,8 @@ class SibylDatabaseConfig:
             dbname=_get("DB_NAME", "sibyl"),
             user=_get("DB_USER", "sibyl"),
             password=_get("DB_PASSWORD", ""),
+            min_connections=int(_get("DB_MIN_CONNECTIONS", "1")),
+            max_connections=int(_get("DB_MAX_CONNECTIONS", "16")),
         )
 
     def to_url(self) -> str:

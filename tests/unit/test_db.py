@@ -28,7 +28,9 @@ class TestSibylDatabaseConfig:
         assert cfg.user == "sibyl"
         assert cfg.password == ""
         assert cfg.min_connections == 1
-        assert cfg.max_connections == 5
+        # Bumped from 5 → 16 in audit 2026-05-02 M11 — dashboard
+        # alone holds ~9 connections (5-pool + listeners + festina).
+        assert cfg.max_connections == 16
 
     def test_from_dict(self):
         cfg = SibylDatabaseConfig.from_dict(
@@ -72,7 +74,7 @@ class TestSibylDatabase:
         stats = db.pool_stats()
         assert stats["used_connections"] == 0
         assert stats["available_connections"] == 0
-        assert stats["max_connections"] == 5
+        assert stats["max_connections"] == 16
 
     @patch("sibyl.db.psycopg2.pool.ThreadedConnectionPool")
     def test_get_connection(self, mock_pool_cls):

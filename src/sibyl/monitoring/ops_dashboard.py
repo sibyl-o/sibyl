@@ -1359,7 +1359,14 @@ def _compute_metrics(
         downside_std = math.sqrt(statistics.mean([r * r for r in downside]))
         sortino = (mean_r / downside_std) if downside_std > 0 else None
     else:
-        sortino = float("inf") if mean_r > 0 else None
+        # No downside → Sortino is mathematically +inf (or undefined if
+        # mean is 0/negative). float('inf') serializes via stdlib json
+        # as the literal `Infinity`, which is invalid per RFC 8259 and
+        # breaks browsers' JSON.parse. Return None so the dashboard
+        # renders an em-dash (already its convention for "no signal").
+        # Audit 2026-05-02 W3 H6 — any paper book with no losing trades
+        # was emitting invalid JSON.
+        sortino = None
 
     # Max drawdown
     peak = equity_series[0] if equity_series[0] > 0 else initial_equity
@@ -1378,9 +1385,7 @@ def _compute_metrics(
 
     return {
         "sharpe": round(sharpe, 3) if sharpe is not None else None,
-        "sortino": (
-            round(sortino, 3) if sortino is not None and sortino != float("inf") else sortino
-        ),
+        "sortino": round(sortino, 3) if sortino is not None else None,
         "calmar": round(calmar, 3) if calmar is not None else None,
         "max_drawdown_pct": max_dd_pct,
     }
