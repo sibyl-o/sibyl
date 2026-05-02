@@ -64,16 +64,36 @@
   App.pages.settings = async function () {
     const cur = localStorage.getItem("sibyl-api-key") || "";
     const inp = document.getElementById("api-key-input");
-    if (cur) inp.value = "•".repeat(Math.min(cur.length, 16));
+    if (cur) {
+      inp.value = "•".repeat(Math.min(cur.length, 16));
+      // Heal: existing operators have an API key in localStorage but no
+      // cookie (cookie support added 2026-05-02 to fix Grafana WS auth).
+      // Mirror on visit to settings so they don't have to re-save.
+      if (!document.cookie.split(";").some(c => c.trim().startsWith("sibyl-api-key="))) {
+        document.cookie =
+          "sibyl-api-key=" + encodeURIComponent(cur) +
+          "; path=/; SameSite=Strict; Secure";
+      }
+    }
     document.getElementById("api-key-save").addEventListener("click", () => {
       const v = inp.value.trim();
       if (v && !v.startsWith("•")) {
         localStorage.setItem("sibyl-api-key", v);
+        // Mirror into a cookie so the Grafana iframe's WebSocket
+        // handshake (which can't set custom headers) authenticates.
+        // SameSite=Strict prevents CSRF; Secure required because the
+        // public portal is HTTPS-only behind Cloudflare Access.
+        document.cookie =
+          "sibyl-api-key=" + encodeURIComponent(v) +
+          "; path=/; SameSite=Strict; Secure";
         document.getElementById("api-key-msg").textContent = "saved · reload to apply";
       }
     });
     document.getElementById("api-key-clear").addEventListener("click", () => {
       localStorage.removeItem("sibyl-api-key");
+      // Drop the mirrored cookie too (Max-Age=0 is the standard delete).
+      document.cookie =
+        "sibyl-api-key=; path=/; SameSite=Strict; Secure; Max-Age=0";
       inp.value = "";
       document.getElementById("api-key-msg").textContent = "cleared";
     });

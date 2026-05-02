@@ -1196,9 +1196,7 @@ class DashboardDataReader:
                 "age_days": round(report.age.total_seconds() / 86400, 2)
                 if report.age is not None
                 else None,
-                "threshold_days": round(
-                    report.threshold.total_seconds() / 86400, 1
-                ),
+                "threshold_days": round(report.threshold.total_seconds() / 86400, 1),
             }
         except Exception as exc:  # noqa: BLE001
             # probe_error=True must render distinctly from "fresh" — if
@@ -1274,6 +1272,7 @@ class DashboardDataReader:
                 entry["age_s"] = None
                 entry["stale"] = True
             sources.append(entry)
+
         # Sort by severity so the operator scans top→bottom and sees
         # stale rows before fresh ones. Stable on cadence within a
         # severity bucket — preserves the curated ordering.
@@ -1283,13 +1282,13 @@ class DashboardDataReader:
             if (s.get("age_s") or 0) > s["warn_threshold_s"]:
                 return 1  # warn second
             return 2  # fresh last
+
         sources.sort(key=_severity)
         stale_count = sum(1 for s in sources if s.get("stale"))
         warn_count = sum(
             1
             for s in sources
-            if not s.get("stale")
-            and (s.get("age_s") or 0) > s["warn_threshold_s"]
+            if not s.get("stale") and (s.get("age_s") or 0) > s["warn_threshold_s"]
         )
         return {
             "sources": sources,
@@ -1581,10 +1580,16 @@ def create_app(project_root: Path | None = None) -> Any:
     class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request: Request, call_next):  # type: ignore[override]
             response = await call_next(request)
+            # Cloudflare automatically injects a Web Analytics beacon
+            # (static.cloudflareinsights.com) on every response when the
+            # tunnel is enabled. Without an allowlist, every page logs
+            # 5 console errors (CSP block + 4 retries). Whitelist the
+            # exact host — first-party scripts on portal origin still
+            # require self.
             response.headers.setdefault(
                 "Content-Security-Policy",
                 "default-src 'self'; "
-                "script-src 'self' 'unsafe-inline'; "
+                "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; "
                 "style-src 'self' 'unsafe-inline'; "
                 "img-src 'self' data:; "
                 "connect-src 'self' wss: https:; "

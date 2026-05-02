@@ -260,8 +260,16 @@ def GrafanaProxyRouter(  # noqa: N802 - factory returning APIRouter, capitalised
         from sibyl.monitoring.auth import auth_enabled, resolve_role
 
         if auth_enabled():
+            # Headers and query_params work for fetch() but the browser
+            # iframe can't set custom headers on WebSocket handshakes.
+            # Cookie travels automatically — settings.html mirrors the
+            # localStorage api-key into a cookie of the same name so
+            # Grafana Live (panel auto-refresh) actually authenticates.
             api_key = (
-                websocket.headers.get("x-api-key") or websocket.query_params.get("api_key") or ""
+                websocket.headers.get("x-api-key")
+                or websocket.query_params.get("api_key")
+                or websocket.cookies.get("sibyl-api-key")
+                or ""
             )
             role = resolve_role(api_key)
             if role is None or role < Role.ANALYST:

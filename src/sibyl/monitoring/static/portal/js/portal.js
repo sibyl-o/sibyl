@@ -125,8 +125,27 @@
      * (rejects everything without `Authorization: Bearer <token>`) AND
      * the new RBAC `X-API-Key` header. We send the same token in both
      * so a single operator-pasted key satisfies both layers. */
+    /* Mirror the localStorage api key into a cookie so the Grafana iframe's
+     * WebSocket handshake (which can't set custom headers) authenticates.
+     * Idempotent — set on every fetch is fine; cookies dedupe by name.
+     * SameSite=Strict + Secure: portal is HTTPS-only behind Cloudflare Access. */
+    _syncApiKeyCookie(key) {
+      if (!key) return;
+      // Only re-set if the cookie value differs from what we have, to
+      // avoid spamming Set-Cookie noise in dev tools.
+      const existing = (document.cookie.split(";")
+        .map(c => c.trim())
+        .find(c => c.startsWith("sibyl-api-key=")) || "")
+        .slice("sibyl-api-key=".length);
+      if (existing === encodeURIComponent(key)) return;
+      document.cookie =
+        "sibyl-api-key=" + encodeURIComponent(key) +
+        "; path=/; SameSite=Strict; Secure";
+    },
+
     authHeaders() {
       const key = localStorage.getItem("sibyl-api-key") || "";
+      this._syncApiKeyCookie(key);
       const h = { "Accept": "text/html, application/json" };
       if (key) {
         h["X-API-Key"] = key;
@@ -137,6 +156,7 @@
 
     apiHeaders(extra) {
       const key = localStorage.getItem("sibyl-api-key") || "";
+      this._syncApiKeyCookie(key);
       const h = Object.assign({ "Content-Type": "application/json" }, extra || {});
       if (key) {
         h["X-API-Key"] = key;
