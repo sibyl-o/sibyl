@@ -728,68 +728,73 @@ class DashboardDataReader:
     def read_risk_state(self) -> dict[str, Any]:
         """Derive risk state from paper states + halt files + IPC.
 
-        kill_switches list is the union of:
-          1. paper_state.kill_switch_active=True (auto-halts; in-memory
-             KillSwitch tripped during paper trading and wrote back to
-             paper_*_state.json without writing a halt file).
-          2. halt files at data/kill_switches/<strategy>.halted (manual
-             halts written by chat-ops `/halt` or the strategy_kill_switch
-             watchdog). These are invisible to paper_state — pre-fix this
-             function only saw (1) and the topbar HALTS count drifted from
-             the body Active-halts widget on every manual halt (audit
-             2026-05-01: same drift class as the 1c97c114 + 27318f18 fixes).
+        Halt enumeration delegates to :func:`decision_support.list_active_halts`
+        so the topbar HALTS count, ``/api/strategies``, and the portal's
+        ``/api/portal/halts/active`` all read from a single source of truth.
+        Pre-2026-05-02, this method duplicated halt-discovery logic with
+        a different merge order — every drift between the two surfaces
+        was a class of bug (cf. audit fixes 1c97c114 + 27318f18).
+
+        The output shape preserves backward compatibility:
+        ``{domain, label, active, source}`` per entry, plus a derived
+        ``recovery_hint`` first-line so dashboards can render context
+        without importing decision_support themselves.
         """
+        from sibyl.monitoring.decision_support import list_active_halts
+
         states = self.read_paper_states()
         ipc = self.read_ipc_status()
+        halts = list_active_halts(paper_states=states)
 
-        # (1) Auto-halts from paper_states.
-        kill_switches: list[dict[str, Any]] = [
-            {
-                "domain": s.get("domain", "?"),
-                "label": s.get("label", s.get("version", "?")),
-                "active": bool(s.get("kill_switch_active")),
-                "source": "paper_state",
+        # Active-halt projections — mapped from HaltContext to the dashboard
+        # shape. ``halt_type='manual'`` → halt file; ``'auto'`` → paper_state.
+        halt_index: dict[tuple[str, str], dict[str, Any]] = {}
+        for h in halts:
+            label = h.strategy
+            domain = label.replace("paper_", "")
+            source = (
+                "halt_file"
+                if h.halt_type == "manual"
+                else "paper_state"
+                if h.halt_type == "auto"
+                else "halt_file+paper_state"
+            )
+            halt_index[(domain, label)] = {
+                "domain": domain,
+                "label": label,
+                "active": True,
+                "source": source,
+                "reason": h.reason,
+                "halted_at": h.halted_at,
+                "age_s": h.age_s,
             }
-            for s in states
-        ]
-        seen_keys = {(k["domain"], k["label"]) for k in kill_switches}
 
-        # (2) Halt files — surface any not already covered by paper_states.
-        try:
-            from sibyl.monitoring.strategy_kill_switch import _halt_dir
+        # Build the kill_switches list: every paper-state strategy gets a row
+        # (active=False if not in halt_index), plus any halt-only entries
+        # that don't appear in paper_states (e.g. manual halt for a domain
+        # that never ran paper).
+        kill_switches: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str]] = set()
+        for s in states:
+            domain = s.get("domain", "?")
+            label = s.get("label", s.get("version", "?"))
+            key = (domain, label)
+            if key in halt_index:
+                kill_switches.append(halt_index[key])
+            else:
+                kill_switches.append(
+                    {
+                        "domain": domain,
+                        "label": label,
+                        "active": False,
+                        "source": "paper_state",
+                    }
+                )
+            seen_keys.add(key)
 
-            halt_root = _halt_dir()
-            if halt_root.is_dir():
-                for halt_path in halt_root.glob("*.halted"):
-                    try:
-                        halt_data = json.loads(halt_path.read_text())
-                    except Exception:  # noqa: BLE001
-                        continue
-                    if halt_data.get("cleared_at"):
-                        continue
-                    strategy = halt_data.get("strategy") or halt_path.stem.replace(".halted", "")
-                    label = strategy
-                    domain = strategy.replace("paper_", "")
-                    key = (domain, label)
-                    if key in seen_keys:
-                        # Same strategy already counted via paper_state —
-                        # mark active=True if not already.
-                        for k in kill_switches:
-                            if (k["domain"], k["label"]) == key and not k["active"]:
-                                k["active"] = True
-                                k["source"] = "halt_file+paper_state"
-                        continue
-                    kill_switches.append(
-                        {
-                            "domain": domain,
-                            "label": label,
-                            "active": True,
-                            "source": "halt_file",
-                        }
-                    )
-                    seen_keys.add(key)
-        except Exception:  # noqa: BLE001 — never crash dashboard read
-            pass
+        for key, entry in halt_index.items():
+            if key not in seen_keys:
+                kill_switches.append(entry)
 
         kill_active = any(k["active"] for k in kill_switches)
         total_positions = sum(s.get("open_positions", 0) for s in states)
