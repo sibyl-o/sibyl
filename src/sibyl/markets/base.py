@@ -166,6 +166,11 @@ class Position:
     """An open position in a contract.
 
     Tracks average entry price and unrealized P&L based on current market.
+
+    The ``multiplier`` field scales (price - entry) when computing P&L. Defaults
+    to 1, which is correct for prediction-market and equity positions where one
+    point of price movement equals one unit of quote currency. For futures, set
+    multiplier to the contract point value (e.g. ES = 50 because $50/index point).
     """
 
     contract_id: str
@@ -174,6 +179,7 @@ class Position:
     avg_entry_cents: int  # Volume-weighted average entry price
     market_id: str = ""
     domain: str = ""  # Domain that owns this position (e.g., "nfl", "crypto")
+    multiplier: int = 1  # Contract point-value multiplier (1 for spot/prediction; ES=50, ZN=10)
 
     @property
     def cost_basis_cents(self) -> int:
@@ -187,16 +193,22 @@ class Position:
         For NO positions: profit when price falls below entry (i.e., NO price rises).
         For BUY positions: profit when price rises above entry.
         For SELL (short) positions: profit when price falls below entry.
+
+        The price delta is scaled by ``self.multiplier`` so futures positions
+        with non-unit point values compute correct P&L. With the default
+        multiplier=1, behavior is bit-identical to the prior formula.
         """
         if self.side == Side.BUY:
-            return (current_price_cents - self.avg_entry_cents) * self.quantity
-        if self.side == Side.YES:
-            return (current_price_cents - self.avg_entry_cents) * self.quantity
-        if self.side == Side.SELL:
-            return (self.avg_entry_cents - current_price_cents) * self.quantity
-        # NO position: entry is NO price paid, current is YES market price
-        # P&L = (current_NO - entry_NO) * qty = ((100 - YES_current) - entry) * qty
-        return ((100 - current_price_cents) - self.avg_entry_cents) * self.quantity
+            delta = current_price_cents - self.avg_entry_cents
+        elif self.side == Side.YES:
+            delta = current_price_cents - self.avg_entry_cents
+        elif self.side == Side.SELL:
+            delta = self.avg_entry_cents - current_price_cents
+        else:
+            # NO position: entry is NO price paid, current is YES market price
+            # P&L = (current_NO - entry_NO) * qty = ((100 - YES_current) - entry) * qty
+            delta = (100 - current_price_cents) - self.avg_entry_cents
+        return delta * self.quantity * self.multiplier
 
     def update_from_fill(self, fill: Fill) -> None:
         """Update position from a new fill (same side adds, opposite closes)."""
