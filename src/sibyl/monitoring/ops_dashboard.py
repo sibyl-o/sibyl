@@ -1698,12 +1698,18 @@ def create_app(project_root: Path | None = None) -> Any:
     # Tests bypass both: SIBYL_DASHBOARD_AUTH=off + SIBYL_AUTH_DISABLED=1.
     # Production must opt out NEITHER.
 
-    _dashboard_token = os.environ.get("SIBYL_DASHBOARD_TOKEN", "")
+    # Strip whitespace at config-load (audit 2026-05-02 W2 M6 defense-in-depth).
+    # An operator-side typo putting leading/trailing whitespace into the env
+    # var would create a comparison gap (e.g. configured token = " TOKEN",
+    # `Bearer  TOKEN` with double space matches " TOKEN"). Strip on both
+    # sides closes this even if the operator misconfigures.
+    _dashboard_token = os.environ.get("SIBYL_DASHBOARD_TOKEN", "").strip()
     _auth_opt_out = os.environ.get("SIBYL_DASHBOARD_AUTH", "").lower() == "off"
     # Exempt: "/health" for Cloudflare/systemd probes, "/metrics" for the
-    # localhost Prometheus scrape. Everything else (including /api/status)
-    # requires auth. Dropped /docs, /redoc, /openapi.json from the exempt
-    # list — we don't want the API surface published unauthenticated.
+    # localhost Prometheus scrape, "/api/status" for liveness checks
+    # (route-level require_role(Role.PUBLIC) — was previously blocked by
+    # this middleware before the role check ever ran; audit 2026-05-02 M9
+    # caught the drift). Everything else still requires Bearer.
     #
     # Phase F (Apr 2026): the HTML surface comes back as the Bloomberg-
     # density Ops Portal at "/", with assets under "/static/". Cloudflare
@@ -1712,7 +1718,7 @@ def create_app(project_root: Path | None = None) -> Any:
     # asset prefix so a browser tab can render without baking an API key
     # into JS. The /api/* and /pages/* endpoints still pass through the
     # role-based dependency in require_role().
-    _AUTH_EXEMPT_PATHS = {"/health", "/metrics", "/", "/index.html"}
+    _AUTH_EXEMPT_PATHS = {"/health", "/metrics", "/api/status", "/", "/index.html"}
     # /grafana/* is gated by the proxy's own require_role(ANALYST) — exempt
     # from the legacy Bearer middleware so iframes (which can't set custom
     # headers) reach the proxy's `?api_key=` query-param fallback. /ws/live

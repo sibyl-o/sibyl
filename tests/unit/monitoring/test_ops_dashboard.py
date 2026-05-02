@@ -1250,23 +1250,33 @@ class TestBearerAuth:
 
     # -- Token-protected mode --
 
+    # /api/status is now exempt at the middleware (route-level
+    # require_role(Role.PUBLIC) — audit 2026-05-02 M9). Use a
+    # protected endpoint like /api/trading to exercise the bearer
+    # middleware paths.
     def test_api_rejected_without_header(self, authed_client):
-        r = authed_client.get("/api/status")
+        r = authed_client.get("/api/trading")
         assert r.status_code == 401
         assert "Authorization" in r.json()["detail"]
 
     def test_api_rejected_with_wrong_token(self, authed_client):
-        r = authed_client.get("/api/status", headers={"Authorization": "Bearer wrong-token"})
+        r = authed_client.get("/api/trading", headers={"Authorization": "Bearer wrong-token"})
         assert r.status_code == 401
         assert "Invalid" in r.json()["detail"]
 
     def test_api_rejected_with_malformed_header(self, authed_client):
-        r = authed_client.get("/api/status", headers={"Authorization": "Basic abc123"})
+        r = authed_client.get("/api/trading", headers={"Authorization": "Basic abc123"})
         assert r.status_code == 401
 
     def test_api_accepted_with_valid_token(self, authed_client):
-        r = authed_client.get("/api/status", headers={"Authorization": "Bearer test-secret-123"})
+        r = authed_client.get("/api/trading", headers={"Authorization": "Bearer test-secret-123"})
         assert r.status_code == 200
+
+    def test_api_status_is_exempt_from_bearer_middleware(self, authed_client):
+        """Audit 2026-05-02 M9: /api/status uses route-level require_role(Role.PUBLIC).
+        It must NOT be blocked by the bearer middleware before the role check runs."""
+        r = authed_client.get("/api/status")
+        assert r.status_code == 200, "PUBLIC route should not require Bearer token"
 
     def test_metrics_exempt_from_auth(self, authed_client):
         # /metrics is the only non-/health exempt path post-Phase-A;
@@ -1309,8 +1319,13 @@ class TestBearerAuth:
     # -- Fail-closed mode (no token, no opt-out) --
 
     def test_failclosed_api_returns_503(self, failclosed_client):
-        """Unconfigured auth must refuse API requests with 503."""
-        for path in ["/api/status", "/api/trading", "/api/models", "/api/festina"]:
+        """Unconfigured auth must refuse API requests with 503.
+
+        /api/status is now exempt at the middleware (audit M9) so it's
+        excluded from this list — its require_role(Role.PUBLIC)
+        decorator handles the auth contract directly.
+        """
+        for path in ["/api/trading", "/api/models", "/api/festina"]:
             r = failclosed_client.get(path)
             assert r.status_code == 503, f"{path} must 503 when auth unconfigured"
             assert "SIBYL_DASHBOARD_TOKEN" in r.json()["detail"]
