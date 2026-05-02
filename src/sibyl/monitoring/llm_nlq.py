@@ -177,7 +177,52 @@ def _log_session(
 
 
 def _ollama_url() -> str:
-    return os.environ.get("OLLAMA_URL", DEFAULT_OLLAMA_URL).rstrip("/")
+    """Resolve the Ollama URL with strict allowlist (audit 2026-05-02 W2 M3).
+
+    OLLAMA_URL is operator-controlled but flows into outbound httpx
+    calls — without an allowlist, an attacker who manipulates the env
+    (process-environ injection, .env tampering) could redirect LLM
+    traffic to a server they control and exfiltrate question text +
+    inject malicious responses into the dashboard.
+
+    Allowlist: localhost / 127.0.0.1 / private-network bindings only.
+    Public URLs require explicit operator opt-in via
+    ``OLLAMA_ALLOW_PUBLIC=1`` (documented escape hatch).
+    """
+    raw = os.environ.get("OLLAMA_URL", DEFAULT_OLLAMA_URL).rstrip("/")
+    if os.environ.get("OLLAMA_ALLOW_PUBLIC") == "1":
+        return raw
+    # Conservative allowlist: only loopback + RFC1918 prefixes.
+    # Anything else (e.g. https://attacker.example.com) falls back
+    # to the safe default with a warning.
+    safe_prefixes = (
+        "http://localhost",
+        "http://127.",
+        "http://[::1]",
+        "http://10.",
+        "http://192.168.",
+        "http://172.",  # 172.16-31.x.x — narrow check below
+    )
+    if raw.startswith(safe_prefixes):
+        # Tighten 172.* to actual RFC1918 range (172.16-172.31).
+        if raw.startswith("http://172."):
+            try:
+                octet = int(raw.split(".")[1])
+                if not (16 <= octet <= 31):
+                    logger.warning(
+                        "OLLAMA_URL %s outside RFC1918 — falling back to default",
+                        raw,
+                    )
+                    return DEFAULT_OLLAMA_URL
+            except (IndexError, ValueError):
+                return DEFAULT_OLLAMA_URL
+        return raw
+    logger.warning(
+        "OLLAMA_URL %s is not loopback/private; falling back to default. "
+        "Set OLLAMA_ALLOW_PUBLIC=1 to override (not recommended).",
+        raw,
+    )
+    return DEFAULT_OLLAMA_URL
 
 
 def _resolve_model(model: str) -> str:

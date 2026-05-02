@@ -92,12 +92,14 @@ def client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
 
     from sibyl.monitoring.ops_dashboard import create_app
     from sibyl.monitoring.portal_routes import (
+        _reset_halt_rate_limit,
         _reset_scraper_rate_limit,
         reset_event_bus,
     )
 
     reset_event_bus()
     _reset_scraper_rate_limit()
+    _reset_halt_rate_limit()
     app = create_app(project_root)
     return TestClient(app)
 
@@ -127,12 +129,14 @@ def analyst_client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
 
     from sibyl.monitoring.ops_dashboard import create_app
     from sibyl.monitoring.portal_routes import (
+        _reset_halt_rate_limit,
         _reset_scraper_rate_limit,
         reset_event_bus,
     )
 
     reset_event_bus()
     _reset_scraper_rate_limit()
+    _reset_halt_rate_limit()
     app = create_app(project_root)
     c = TestClient(app)
     c.headers["X-API-Key"] = "an-key"
@@ -159,12 +163,14 @@ def unauth_client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
 
     from sibyl.monitoring.ops_dashboard import create_app
     from sibyl.monitoring.portal_routes import (
+        _reset_halt_rate_limit,
         _reset_scraper_rate_limit,
         reset_event_bus,
     )
 
     reset_event_bus()
     _reset_scraper_rate_limit()
+    _reset_halt_rate_limit()
     app = create_app(project_root)
     return TestClient(app)
 

@@ -240,15 +240,31 @@ def GrafanaProxyRouter(  # noqa: N802 - factory returning APIRouter, capitalised
     async def proxy_endpoint(
         request: Request,
         path: str,
-    ) -> StreamingResponse:
-        # Auth note: NO require_role here. The browser fetches Grafana
-        # sub-resources (CSS, JS, fonts, /api/datasources, /api/live)
-        # without any custom header — same-origin iframes can only carry
-        # cookies + query params, and we can't append ?api_key= to every
-        # asset URL Grafana generates. The auth perimeter for the public
-        # surface is Cloudflare Access (operator email PIN); Grafana's
-        # own anonymous-Viewer config makes everything read-only at the
-        # origin. Adding require_role here broke iframe loading entirely.
+    ) -> Any:  # StreamingResponse | Response (401)
+        # Auth: cookie-based gate (audit 2026-05-02 W2 CRITICAL C2).
+        # Iframes can't set custom headers, so Bearer doesn't work; but
+        # the browser DOES carry the sibyl-api-key cookie that
+        # settings.html mirrors from localStorage (the same pattern
+        # WS proxy_websocket uses below). This adds a FastAPI-layer
+        # auth so we're not relying solely on Cloudflare Access at the
+        # edge — defense in depth. Headers and query params remain
+        # accepted for cli/curl callers.
+        from sibyl.monitoring.auth import Role, auth_enabled, resolve_role
+
+        if auth_enabled():
+            api_key = (
+                request.headers.get("x-api-key")
+                or request.query_params.get("api_key")
+                or request.cookies.get("sibyl-api-key")
+                or ""
+            )
+            role = resolve_role(api_key)
+            if role is None or role < Role.ANALYST:
+                from starlette.responses import Response
+
+                # 401 with empty body so the browser shows Grafana's
+                # native error rather than a JSON dump in the iframe.
+                return Response(status_code=401)
         return await _proxy(request, path)
 
     # ------------------------------------------------------------------

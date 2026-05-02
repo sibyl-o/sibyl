@@ -57,9 +57,13 @@ def client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
     reload_keys()
 
     from sibyl.monitoring.ops_dashboard import create_app
-    from sibyl.monitoring.portal_routes import reset_event_bus
+    from sibyl.monitoring.portal_routes import (
+        _reset_halt_rate_limit,
+        reset_event_bus,
+    )
 
     reset_event_bus()
+    _reset_halt_rate_limit()
     app = create_app(project_root)
     return TestClient(app)
 
@@ -388,6 +392,31 @@ class TestMutatingEndpoints:
             json={"strategy": "<script>alert(1)</script>"},
         )
         assert r.status_code == 400
+
+    def test_halt_rate_limited_per_strategy(self, client):
+        """Audit 2026-05-02 W2 M4: stolen ADMIN key shouldn't be able to
+        flap a strategy in a tight loop. Second halt of same strategy
+        within 30 s gets 429."""
+        r1 = client.post("/api/portal/halt-strategy", json={"strategy": "rl_test"})
+        assert r1.status_code == 200
+        r2 = client.post("/api/portal/halt-strategy", json={"strategy": "rl_test"})
+        assert r2.status_code == 429
+        assert "rate-limited" in r2.json()["detail"]
+
+    def test_halt_clear_pair_not_rate_limited(self, client):
+        """Halt → clear is a deliberate paired operation; the per-(strategy,
+        action) cooldown allows it. Only same-action repeats are blocked."""
+        r1 = client.post("/api/portal/halt-strategy", json={"strategy": "pair_test"})
+        assert r1.status_code == 200
+        r2 = client.post("/api/portal/clear-killswitch", json={"strategy": "pair_test"})
+        assert r2.status_code == 200
+
+    def test_halt_rate_limit_per_strategy_independent(self, client):
+        """Different strategies have independent cooldowns."""
+        r1 = client.post("/api/portal/halt-strategy", json={"strategy": "strat_a"})
+        r2 = client.post("/api/portal/halt-strategy", json={"strategy": "strat_b"})
+        assert r1.status_code == 200
+        assert r2.status_code == 200
 
     def test_approve_rec_missing(self, client):
         r = client.post(

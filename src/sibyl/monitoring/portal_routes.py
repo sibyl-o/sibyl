@@ -679,10 +679,39 @@ def _detached_widget_shell(widget_id: str) -> str:
 _LAST_SCRAPER_RUN: dict[str, float] = {}
 _SCRAPER_COOLDOWN_SEC = 300
 
+# Rate-limit halt/clear actions per (strategy, action) pair (audit
+# 2026-05-02 W2 M4). An ADMIN with a stolen API key shouldn't be able
+# to flap a strategy's halt state in a tight loop — audit-trail spam,
+# unnecessary kill-switch file IO, and noise that could mask a real
+# halt. 30 s cooldown per (strategy, action) means halt→clear pairs
+# work normally, but halt→halt or clear→clear within 30 s rate-limits.
+_LAST_HALT_ACTION: dict[tuple[str, str], float] = {}
+_HALT_COOLDOWN_SEC = 30
+
 
 def _reset_scraper_rate_limit() -> None:
     """Clear the per-source rate-limit dict (test-only)."""
     _LAST_SCRAPER_RUN.clear()
+
+
+def _reset_halt_rate_limit() -> None:
+    """Clear the per-(strategy, action) halt rate limit (test-only)."""
+    _LAST_HALT_ACTION.clear()
+
+
+def _check_halt_cooldown(strategy: str, action: str) -> int | None:
+    """Return None if (strategy, action) may proceed, else seconds remaining."""
+    import time as _time
+
+    key = (strategy, action)
+    last = _LAST_HALT_ACTION.get(key)
+    now = _time.monotonic()
+    if last is not None:
+        remaining = _HALT_COOLDOWN_SEC - (now - last)
+        if remaining > 0:
+            return int(remaining) + 1
+    _LAST_HALT_ACTION[key] = now
+    return None
 
 
 def _chat_action_to_dict(action: Any) -> dict[str, Any]:
@@ -890,6 +919,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 status_code=400,
                 detail="strategy must be alphanumeric + _-.; max 64 chars",
             )
+        cooldown = _check_halt_cooldown(strategy, "halt")
+        if cooldown is not None:
+            raise HTTPException(
+                status_code=429,
+                detail=f"halt rate-limited; retry in {cooldown}s",
+            )
         try:
             from sibyl.monitoring.audit_trail import AuditTrail
             from sibyl.monitoring.strategy_kill_switch import halt_file
@@ -925,6 +960,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             raise HTTPException(
                 status_code=400,
                 detail="strategy must be alphanumeric + _-.; max 64 chars",
+            )
+        cooldown = _check_halt_cooldown(strategy, "clear")
+        if cooldown is not None:
+            raise HTTPException(
+                status_code=429,
+                detail=f"clear rate-limited; retry in {cooldown}s",
             )
         try:
             from sibyl.monitoring.audit_trail import AuditTrail
