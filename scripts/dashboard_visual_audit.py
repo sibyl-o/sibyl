@@ -244,14 +244,21 @@ def _run_assertions(
 
 
 def _seed_storage(page: Page, api_key: str | None) -> None:
-    """Seed localStorage["sibyl-api-key"] before any page navigation.
+    """Seed localStorage["sibyl-api-key"] AND the matching cookie.
 
-    The portal JS reads this on every fetch — without it every XHR
-    returns 401 and we can't tell rendering bugs from auth failures.
+    The portal JS reads localStorage on every fetch (and now mirrors
+    into a cookie via portal.js _syncApiKeyCookie). The Grafana iframe's
+    WebSocket handshake reads the cookie. Without seeding both, the WS
+    auth fails with 4401 even when --api-key is passed.
     """
     if not api_key:
         return
     page.add_init_script(f"window.localStorage.setItem('sibyl-api-key', {json.dumps(api_key)});")
+    page.add_init_script(
+        "document.cookie = 'sibyl-api-key=' + encodeURIComponent("
+        f"{json.dumps(api_key)}"
+        ") + '; path=/; SameSite=Strict; Secure';"
+    )
 
 
 _TUNNEL_HOSTS = ("127.0.0.1", "localhost", "0.0.0.0", "::1")
