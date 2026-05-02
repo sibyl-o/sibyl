@@ -156,12 +156,31 @@ class OllamaClient:
 
     def __init__(
         self,
-        base_url: str = "http://localhost:11434",
-        connect_timeout: float = 10.0,
-        read_timeout: float = 120.0,
+        base_url: str | None = None,
+        connect_timeout: float | None = None,
+        read_timeout: float | None = None,
         api_key: str | None = None,  # Accepted for SDK signature compat; unused.
         **_kwargs: Any,
     ) -> None:
+        # Env overrides for production tuning (gmk runs CPU-only ollama
+        # which can take 3-5min on a 7B for long prompts):
+        #   SIBYL_OLLAMA_URL → base_url
+        #   SIBYL_OLLAMA_READ_TIMEOUT → read_timeout (seconds)
+        #   SIBYL_OLLAMA_CONNECT_TIMEOUT → connect_timeout
+        import os as _os
+
+        if base_url is None:
+            base_url = _os.environ.get("SIBYL_OLLAMA_URL", "http://localhost:11434")
+        if read_timeout is None:
+            try:
+                read_timeout = float(_os.environ.get("SIBYL_OLLAMA_READ_TIMEOUT", "300"))
+            except ValueError:
+                read_timeout = 300.0
+        if connect_timeout is None:
+            try:
+                connect_timeout = float(_os.environ.get("SIBYL_OLLAMA_CONNECT_TIMEOUT", "10"))
+            except ValueError:
+                connect_timeout = 10.0
         self._base_url = base_url.rstrip("/")
         self._timeout = httpx.Timeout(
             connect=connect_timeout, read=read_timeout, write=connect_timeout, pool=connect_timeout

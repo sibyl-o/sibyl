@@ -11,9 +11,19 @@ WorkingDirectory=/home/sibyl/sibyl
 # validate (variance/KS/look-ahead), register passers in the FeatureStore
 # tagged ["candidate", "llm", domain] so the next walk-forward retrain
 # can score them by SHAP delta. Best-effort — never crash scheduler.
+#
+# Phase 2 stabilization: pin the Ollama model (qwen2.5:7b is pulled on
+# gmk) and bump the LLM read-timeout because gmk runs CPU-only inference
+# which can take 3-5min per call on a 7B for long prompts.
+Environment=SIBYL_OLLAMA_MODEL=qwen2.5:7b
+Environment=SIBYL_OLLAMA_READ_TIMEOUT=600
 ExecStart=/home/sibyl/sibyl/.venv/bin/uv run python -m sibyl.autopilot.feature_autopilot --domain all
-TimeoutStartSec=1800
-MemoryMax=1G
+TimeoutStartSec=3600
+# Hard upper bound: SIGKILL after 1h regardless of activity. Defends
+# against the edge case where qwen2.5:7b enters a degenerate generation
+# loop and TimeoutStartSec keeps getting refreshed.
+RuntimeMaxSec=3600
+MemoryMax=2G
 NoNewPrivileges=yes
 StandardOutput=journal
 StandardError=journal

@@ -64,7 +64,13 @@ class FeatureAutopilotConfig:
     scout_digest_max_chars: int = 6_000
     log_path: str = "data/feature_autopilot/log.jsonl"
     feature_tags: list[str] = field(default_factory=lambda: ["candidate", "llm"])
-    llm_model: str = "llama3.1:8b"
+    # SIBYL_OLLAMA_MODEL env override lets ops swap the autopilot model
+    # without a code change. Default kept at llama3.1:8b for back-compat;
+    # qwen2.5:7b is the Phase 1 stabilization default if the env var is
+    # set to it (already pulled to gmk for the synthesizer fallback).
+    llm_model: str = field(
+        default_factory=lambda: os.environ.get("SIBYL_OLLAMA_MODEL", "llama3.1:8b")
+    )
     llm_max_tokens: int = 1024
     llm_temperature: float = 0.2
 
