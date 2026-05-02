@@ -134,12 +134,6 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
             labelnames=("strategy",),
             registry=registry,
         ),
-        "sortino_30d": Gauge(
-            "sibyl_sortino_30d",
-            "Trailing 30d Sortino ratio per strategy (computed nightly).",
-            labelnames=("strategy",),
-            registry=registry,
-        ),
         # -- Position + exposure ---------------------------------------------
         "open_positions_count": Gauge(
             "sibyl_open_positions_count",
@@ -422,52 +416,6 @@ def _collect_pnl_family(metrics: dict[str, Any], project_root: Path) -> None:
                 metrics["drawdown_usd"].labels(strategy=domain).set(usd_dd)
             except Exception as exc:
                 logger.debug("metrics: drawdown calc failed for %s: %s", domain, exc)
-
-
-def _collect_sortino(metrics: dict[str, Any], project_root: Path) -> None:
-    """30d Sortino ratios from the most recent ``data/risk/nightly_*.parquet``.
-
-    The nightly risk job writes one parquet per recompute. We pick the
-    newest file by name and read a `strategy` / `sortino_30d` schema if
-    pyarrow is available. Missing dir / no files / no pyarrow = silent skip.
-    """
-    risk_dir = project_root / "data" / "risk"
-    try:
-        if not risk_dir.is_dir():
-            return
-        files = sorted(risk_dir.glob("nightly_*.parquet"))
-        if not files:
-            return
-        latest = files[-1]
-    except OSError:
-        return
-
-    try:
-        import pyarrow.parquet as pq  # type: ignore[import-not-found]
-    except ImportError:
-        logger.debug("metrics: pyarrow unavailable; skipping sortino")
-        return
-
-    try:
-        table = pq.read_table(latest, columns=["strategy", "sortino_30d"])
-    except Exception as exc:
-        logger.debug("metrics: sortino parquet read failed (%s): %s", latest, exc)
-        return
-
-    try:
-        col_strategy = table.column("strategy").to_pylist()
-        col_sortino = table.column("sortino_30d").to_pylist()
-    except Exception as exc:
-        logger.debug("metrics: sortino column extract failed: %s", exc)
-        return
-
-    for strategy, val in zip(col_strategy, col_sortino, strict=False):
-        if strategy is None or val is None:
-            continue
-        try:
-            metrics["sortino_30d"].labels(strategy=str(strategy)).set(float(val))
-        except (TypeError, ValueError) as exc:
-            logger.debug("metrics: sortino set failed for %s: %s", strategy, exc)
 
 
 def _collect_open_positions_per_domain(metrics: dict[str, Any], project_root: Path) -> None:
@@ -846,7 +794,6 @@ def render_metrics(reader: Any, project_root: Path) -> tuple[bytes, str]:
 
     # -- Phase A expansion ----------------------------------------------------
     _collect_pnl_family(metrics, project_root)
-    _collect_sortino(metrics, project_root)
     _collect_open_positions_per_domain(metrics, project_root)
     _collect_fill_latency(metrics, project_root)
     _collect_calibration_ece(metrics, project_root)

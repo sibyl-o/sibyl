@@ -74,7 +74,6 @@ class TestFamiliesDeclared:
             "sibyl_realized_pnl_usd_total",
             "sibyl_drawdown_pct",
             "sibyl_drawdown_usd",
-            "sibyl_sortino_30d",
             "sibyl_open_positions_count",
             "sibyl_gross_exposure_usd",
             "sibyl_fill_latency_seconds",
@@ -410,19 +409,6 @@ class TestFillLatency:
         line = _line_for(body, 'sibyl_fill_latency_seconds_bucket{le="0.05"}')
         assert line is not None
         assert line.endswith(" 1.0") or line.endswith(" 1")
-
-
-# ---------------------------------------------------------------------------
-# Sortino — present-but-no-pyarrow path is the realistic dev box state.
-# ---------------------------------------------------------------------------
-
-
-class TestSortino:
-    def test_missing_dir_no_metric(self, stub_reader, tmp_path: Path):
-        # Use a fresh tmp_path without data/risk to stress the missing-dir branch.
-        (tmp_path / "data").mkdir()
-        body, _ = metrics_mod.render_metrics(stub_reader, tmp_path)
-        assert b"sibyl_sortino_30d{" not in body
 
 
 # ---------------------------------------------------------------------------

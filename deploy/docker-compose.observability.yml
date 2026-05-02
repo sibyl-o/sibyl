@@ -60,6 +60,11 @@ services:
       GF_AUTH_ANONYMOUS_ORG_NAME: "Main Org."
       GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
       GF_AUTH_ANONYMOUS_HIDE_VERSION: "true"
+      # Infinity datasource plugin — used by sibyl-risk and sibyl-festina
+      # panels to call /api/risk-report and /api/pnl-attribution from
+      # Grafana. Without this, those panels show "Unknown Plugin" /
+      # "Failed to fetch" in the browser console.
+      GF_INSTALL_PLUGINS: "yesoreyeram-infinity-datasource"
       # Operator can still log in for editing — leave the login form enabled.
       GF_AUTH_DISABLE_LOGIN_FORM: "false"
       # Restrict frame ancestors to the public portal hostname. Browsers will
