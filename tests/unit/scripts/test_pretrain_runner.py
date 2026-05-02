@@ -13,7 +13,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
-from io import StringIO
 from pathlib import Path
 
 import pytest

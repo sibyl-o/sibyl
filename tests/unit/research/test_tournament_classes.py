@@ -24,7 +24,6 @@ from sibyl.research.tournament import (
     WeatherTournament,
 )
 
-
 # (subclass, expected_domain, expected_baseline_ic, expected_state_path_suffix)
 DOMAIN_CASES = [
     (EquityTournament, "equities", 0.139, "tournament_state.json"),

@@ -17,7 +17,6 @@ from sibyl.domains.equities.data.ais_shipping_fetcher import (
     _retry_after_seconds,
 )
 
-
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------

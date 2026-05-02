@@ -113,7 +113,6 @@ class TestAnomalyPublish:
         """Register a capturing fake AnomalyToTicketSubscriber. Returns the
         capture list and a teardown callable."""
         from sibyl.learning.anomaly_to_ticket import (
-            get_subscriber,
             reset_subscriber,
             set_subscriber,
         )

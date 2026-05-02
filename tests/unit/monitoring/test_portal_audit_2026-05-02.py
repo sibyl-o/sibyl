@@ -41,7 +41,6 @@ from unittest.mock import patch
 
 import pytest
 
-
 # ─────────────────────────────────────────────────────────────────────
 # Shared fixtures — mirror test_portal_routes.py / test_portal_chatops.py
 # ─────────────────────────────────────────────────────────────────────

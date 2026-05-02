@@ -87,7 +87,7 @@ class TestHeartbeatWatcher:
         )
         assert n == 2  # mlb + weather
         lines = tmp_alert.read_text().strip().splitlines()
-        services = {json.loads(l)["details"]["service"] for l in lines}
+        services = {json.loads(line)["details"]["service"] for line in lines}
         assert services == {"mlb", "weather"}
 
     def test_glob_pattern_filters_unrelated_files(self, tmp_path: Path, tmp_alert: Path) -> None:

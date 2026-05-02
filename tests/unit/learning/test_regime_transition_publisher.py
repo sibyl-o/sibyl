@@ -9,7 +9,6 @@ from sibyl.learning.regime_transition_publisher import (
     RegimeTransitionPublisher,
 )
 
-
 # ---------------------------------------------------------------------------
 # Fixture helpers
 # ---------------------------------------------------------------------------
