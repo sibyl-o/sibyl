@@ -206,6 +206,26 @@ class TestDropOffs:
         assert report.drop_offs["hypothesis_to_tournament"] == pytest.approx(1 / 2)
         assert report.drop_offs["tournament_to_promotion"] == pytest.approx(1 / 1)
 
+    def test_ratio_clamped_to_one(self, tmp_path: Path) -> None:
+        # Window-mismatch artifact: 1 tournament run promoted 4 candidates
+        # that had been queued from prior runs. Pre-fix this rendered as
+        # 400% on the dashboard. Now clamps to 100%.
+        funnel = _make(
+            tickets=[
+                _FakeTicket("TOURNAMENT_RUN", NOW - timedelta(days=1)),
+            ],
+            lessons=[
+                _FakeLesson("auto_promotion"),
+                _FakeLesson("auto_promotion"),
+                _FakeLesson("auto_promotion"),
+                _FakeLesson("auto_promotion"),
+            ],
+            tmp_path=tmp_path,
+        )
+        report = funnel.report()
+        # 4 promotions / 1 tournament run = 4.0 raw, clamped to 1.0
+        assert report.drop_offs["tournament_to_promotion"] == pytest.approx(1.0)
+
     def test_overall_conversion(self, tmp_path: Path) -> None:
         funnel = _make(
             scout_text="- [a](https://x.com)\n" * 10,

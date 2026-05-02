@@ -52,7 +52,7 @@
       }
     ]
   },
-  "description": "Sibyl risk dashboard — equity, drawdown, Sortino, calibration PSI, slippage decomposition, attribution by regime, reconciliation drift, VaR/ES.",
+  "description": "Sibyl risk dashboard — equity curve, drawdown, calibration ECE, attribution by regime, reconciliation drift, VaR-95/ES-95.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -391,7 +391,7 @@
   "timezone": "browser",
   "title": "Sibyl Risk",
   "uid": "sibyl-risk",
-  "version": 5,
+  "version": 6,
   "weekStart": "",
   "style": "dark"
 }

@@ -211,7 +211,15 @@ class AlphaFunnel:
     @staticmethod
     def _compute_drop_offs(stages: list[FunnelStage]) -> dict[str, float | None]:
         """Conversion ratio for each adjacent stage pair, plus the
-        promotion/tournament ratio (the headline asymptote metric)."""
+        promotion/tournament ratio (the headline asymptote metric).
+
+        Ratios are clamped to [0, 1] so the dashboard can't display
+        absurdities like 400% conversion when the same window has
+        tournament_runs=1 but auto_promotions=4 (e.g. a single new run
+        promoted four pre-existing candidates that had been queued up
+        from prior runs). The semantically-honest interpretation in
+        that case is "100%-saturated", not >100%.
+        """
         by_name = {s.name: s.count for s in stages}
         out: dict[str, float | None] = {}
 
@@ -220,7 +228,9 @@ class AlphaFunnel:
             if den <= 0:
                 return None
             num = by_name.get(num_key, 0)
-            return num / den
+            # Clamp to [0, 1] — a >100% ratio is a window-mismatch
+            # artifact, not a real conversion lift. See docstring.
+            return min(num / den, 1.0)
 
         out["scout_to_hypothesis"] = _ratio("hypothesis_tickets", "scout_findings")
         out["hypothesis_to_tournament"] = _ratio("tournament_runs", "hypothesis_tickets")
