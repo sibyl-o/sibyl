@@ -62,7 +62,7 @@ if [ "${DRY_RUN:-0}" = "1" ]; then
     log "DRY_RUN=1: skipping retrain"
     OUTCOME=dry_run
     SUMMARY="DRY_RUN — would have invoked: sibyl train crypto"
-elif "$SIBYL_BIN" train crypto --output "$NEW_MODEL_DIR" 2>&1 | tee -a "$LOG"; then
+elif "$SIBYL_BIN" train crypto --output "$NEW_MODEL_DIR" --val-window-days 90 2>&1 | tee -a "$LOG"; then
     OUTCOME=ok
     SUMMARY=$(grep -E "AUC|Brier|accuracy|Saved" "$LOG" | tail -5)
 else

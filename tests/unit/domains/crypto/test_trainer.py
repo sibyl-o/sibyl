@@ -93,6 +93,53 @@ class TestTrainer:
         assert 0.0 < metrics["accuracy"] < 1.0
         assert 0.0 < metrics["auc"] < 1.0
 
+    def test_val_window_days_advances_cutoff(self, tmp_path, monkeypatch):
+        """Pin the rolling-window mode added 2026-05-02.
+
+        Pre-fix: val_year was the only knob and froze train data at
+        Jan 1 of current year. Hourly retrains produced bit-identical
+        models for 7+ days because new bars only entered val_df.
+        With val_window_days=N, the cutoff = today − N days, so each
+        retrain advances train as time passes.
+        """
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
+        )
+
+        # Pin "now" to a date inside the synthetic series (2023-01-01
+        # + 400d ≈ 2024-02-04) so val_window_days carves a real split.
+        from datetime import datetime as real_datetime
+
+        fake_now = real_datetime(2024, 2, 4, tzinfo=UTC)
+
+        class _FakeDatetime(real_datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return fake_now if tz is None else fake_now.astimezone(tz)
+
+        monkeypatch.setattr("sibyl.domains.crypto.trainer.datetime", _FakeDatetime)
+
+        metrics = trainer.train(
+            assets=["BTC"],
+            val_window_days=120,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[3, 7],
+        )
+        # val cutoff = 2024-02-04 - 120d = 2023-10-07
+        # train = days before 2023-10-07 (~280 days), val = days after (~120 days)
+        # both must be non-empty.
+        assert metrics["n_train"] > 0
+        assert metrics["n_val"] > 0
+        assert "accuracy" in metrics
+
     def test_four_way_split_sizes(self, tmp_path):
         """Verify val is split into 60% ES, 28% prune, 12% calibrate."""
         data_dir = tmp_path / "data"

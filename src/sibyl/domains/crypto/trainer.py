@@ -102,6 +102,7 @@ class CryptoModelTrainer:
         assets: list[str] | None = None,
         val_year: int | None = None,
         *,
+        val_window_days: int | None = None,
         strike_pcts: list[float] | None = None,
         expiry_days: list[int] | None = None,
         progress_cb: Any = None,
@@ -185,8 +186,19 @@ class CryptoModelTrainer:
         Returns:
             Dict of evaluation metrics.
         """
-        if val_year is None:
-            val_year = datetime.now(UTC).year
+        # Determine the train/val cutoff date.
+        # val_window_days takes precedence: cutoff = today - N days. This
+        # is the rolling-window mode that lets new data join train after
+        # N days, so daily/hourly retrains actually consume new data.
+        # Without it, val_year defaults to current calendar year, which
+        # only advances training once at the year boundary — that gap
+        # caused 7+ days of bit-identical retrains 2026-04-30 → 2026-05-02.
+        if val_window_days is not None:
+            val_start = pd.Timestamp(datetime.now(UTC)) - pd.Timedelta(days=val_window_days)
+        else:
+            if val_year is None:
+                val_year = datetime.now(UTC).year
+            val_start = pd.Timestamp(datetime(val_year, 1, 1, tzinfo=UTC))
 
         import xgboost as xgb
         from sklearn.metrics import (
@@ -220,8 +232,7 @@ class CryptoModelTrainer:
         with log_timing(logger, "dollar_bar_merge"):
             samples = self._merge_dollar_bar_features(samples, assets or ["BTC", "ETH"])
 
-        # Temporal split
-        val_start = pd.Timestamp(datetime(val_year, 1, 1, tzinfo=UTC))
+        # Temporal split — val_start computed above (rolling or year-based).
         train_df = samples[samples["as_of"] < val_start]
         val_df = samples[samples["as_of"] >= val_start]
 
@@ -456,8 +467,9 @@ class CryptoModelTrainer:
                     len(samples),
                 )
 
-                # Re-split after collapsing (temporal split on as_of)
-                val_start = pd.Timestamp(datetime(val_year, 1, 1, tzinfo=UTC))
+                # Re-split after collapsing (temporal split on as_of) —
+                # reuses the val_start computed at the top so the rolling
+                # cutoff is consistent across the two split paths.
                 train_df = samples[samples["as_of"] < val_start].copy()
                 val_df = samples[samples["as_of"] >= val_start].copy()
                 n_val = len(val_df)

@@ -375,7 +375,23 @@ def train(
         "nfl", help="Domain to train (nfl, crypto, mlb, nhl, weather, equities, economics)"
     ),
     seasons: str = typer.Option("2022,2023,2024", help="Comma-separated training seasons (NFL)"),
-    val_season: int = typer.Option(2025, help="Validation season/year (temporal holdout)"),
+    val_season: int = typer.Option(
+        2025,
+        help=(
+            "Validation season/year (temporal holdout). "
+            "Crypto: ignored if --val-window-days is set."
+        ),
+    ),
+    val_window_days: int | None = typer.Option(
+        None,
+        "--val-window-days",
+        help=(
+            "Crypto only: rolling validation window in days from now. "
+            "When set, train uses everything before (today − N days), val uses last N days. "
+            "Lets continuous retrains incorporate new data each run instead of "
+            "freezing at year boundaries."
+        ),
+    ),
     output: str | None = typer.Option(None, help="Output directory for model artifacts"),
     data_dir: str = typer.Option("data/crypto", help="Data directory (crypto)"),
     mlflow: bool = typer.Option(False, "--mlflow", help="Enable MLflow experiment tracking"),
@@ -652,6 +668,7 @@ def train(
         causal,
         multi_horizon,
         quality_gate,
+        val_window_days=val_window_days,
     )
 
 

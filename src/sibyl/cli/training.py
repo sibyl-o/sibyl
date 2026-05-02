@@ -241,7 +241,8 @@ def _generate_weather_test_csv(path: str) -> None:
 
 
 def _train_crypto(
-    val_year: int = 2025,
+    val_year: int | None = None,
+    val_window_days: int | None = None,
     output: str | None = None,
     data_dir: str = "data/crypto",
     mlflow: bool = False,
@@ -376,6 +377,7 @@ def _train_crypto(
         try:
             train_kwargs: dict = dict(
                 val_year=val_year,
+                val_window_days=val_window_days,
                 progress_cb=progress_cb,
                 tune=tune,
                 include_fear_greed=include_fg,
@@ -919,6 +921,7 @@ def train_impl(
     causal: bool,
     multi_horizon: bool,
     quality_gate: float = 0.0,
+    val_window_days: int | None = None,
 ) -> None:
     """Implementation of the 'train' command."""
     # --bayesian-test implies --bayesian
@@ -937,6 +940,7 @@ def train_impl(
     if domain == "crypto":
         _train_crypto(
             val_year=val_season,
+            val_window_days=val_window_days,
             output=output,
             data_dir=data_dir,
             mlflow=mlflow,
