@@ -347,3 +347,77 @@ class TestBuiltinScenarios:
     def test_ftx_has_reference_date(self):
         ftx = next(s for s in BUILTIN_SCENARIOS if "FTX" in s.name)
         assert ftx.reference_date == "2022-11-08"
+
+
+# ============================================================
+# Audit 2026-05-02 J — ES (CVaR) + USD-converted dict fields
+# ============================================================
+
+
+class TestComputeES:
+    """ES (Expected Shortfall / CVaR) is the average loss in the worst tail.
+    Always >= the corresponding VaR by construction."""
+
+    def test_returns_zero_for_empty_history(self, analyzer):
+        es_95, es_99 = analyzer.compute_es(10000, [])
+        assert es_95 == 0
+        assert es_99 == 0
+
+    def test_es_geq_var(self, analyzer):
+        """ES_95 >= VaR_95 (CVaR is expected loss conditional on loss > VaR)."""
+        returns = [-0.01, -0.03, -0.05, -0.10, 0.02, 0.04, -0.08, 0.01]
+        var_95, _ = analyzer.compute_var(10000, returns)
+        es_95, _ = analyzer.compute_es(10000, returns)
+        assert es_95 >= var_95
+
+    def test_known_tail_avg(self, analyzer):
+        """20 returns, worst 5% (= 1 obs) is -0.30 → ES_95 = 0.30 * 10000."""
+        returns = [-0.30] + [0.01] * 19
+        es_95, _ = analyzer.compute_es(10000, returns)
+        assert es_95 == 3000
+
+    def test_es_99_is_worst_only(self, analyzer):
+        """For 100 obs, worst 1% = 1 obs. ES_99 = single worst loss."""
+        returns = [-0.50] + [-0.01] * 99
+        _, es_99 = analyzer.compute_es(10000, returns)
+        assert es_99 == 5000
+
+    def test_all_positive_returns_es_zero(self, analyzer):
+        """No losses → ES is zero (max(0, -mean) clamps positive returns)."""
+        returns = [0.01, 0.02, 0.03, 0.04, 0.05]
+        es_95, es_99 = analyzer.compute_es(10000, returns)
+        assert es_95 == 0
+        assert es_99 == 0
+
+
+class TestReportToDictUSDFields:
+    """report_to_dict emits both `_cents` and `_usd` fields so Grafana
+    stat panels (Infinity datasource) can read USD directly without
+    client-side division."""
+
+    def test_emits_both_var_and_es_in_both_units(self, analyzer):
+        positions = [{"value_cents": 100_000, "domain": "x"}]
+        equity = [100_000, 99_000, 101_000, 98_000, 100_500]
+        report = analyzer.daily_report(positions, equity)
+        d = analyzer.report_to_dict(report)
+        for key in (
+            "var_95_cents",
+            "var_99_cents",
+            "var_95_usd",
+            "var_99_usd",
+            "es_95_cents",
+            "es_99_cents",
+            "es_95_usd",
+            "es_99_usd",
+        ):
+            assert key in d, f"missing {key}"
+
+    def test_usd_is_cents_divided_by_100(self, analyzer):
+        positions = [{"value_cents": 100_000, "domain": "x"}]
+        equity = [100_000, 90_000, 100_000, 80_000, 100_000]
+        report = analyzer.daily_report(positions, equity)
+        d = analyzer.report_to_dict(report)
+        if d["var_95_cents"] > 0:
+            assert abs(d["var_95_usd"] - d["var_95_cents"] / 100.0) < 0.01
+        if d["es_95_cents"] > 0:
+            assert abs(d["es_95_usd"] - d["es_95_cents"] / 100.0) < 0.01

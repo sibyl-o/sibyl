@@ -54,10 +54,12 @@ class RiskReport:
     portfolio_value_cents: int
     var_95_cents: int  # 95% 1-day VaR (historical simulation)
     var_99_cents: int  # 99% 1-day VaR
-    max_stress_loss_cents: int  # Worst historical scenario
-    worst_scenario: str  # Name of worst scenario
-    position_count: int
-    concentration_pct: float  # Largest position as % of portfolio
+    es_95_cents: int = 0  # 95% Expected Shortfall (CVaR)
+    es_99_cents: int = 0  # 99% Expected Shortfall
+    max_stress_loss_cents: int = 0  # Worst historical scenario
+    worst_scenario: str = ""  # Name of worst scenario
+    position_count: int = 0
+    concentration_pct: float = 0.0  # Largest position as % of portfolio
     scenarios: list[ScenarioResult] = field(default_factory=list)
     domain_exposure: dict[str, int] = field(default_factory=dict)
 
@@ -175,6 +177,39 @@ class PortfolioRiskAnalyzer:
         var_99_cents = max(0, int(-var_99_pct * portfolio_value_cents))
 
         return (var_95_cents, var_99_cents)
+
+    def compute_es(
+        self,
+        portfolio_value_cents: int,
+        historical_returns: list[float],
+    ) -> tuple[int, int]:
+        """Expected Shortfall (CVaR) at 95% and 99% confidence.
+
+        ES = expected loss conditional on the loss exceeding VaR. Computed
+        via historical simulation as the mean of returns in the worst
+        ``confidence``% tail. Always >= the corresponding VaR.
+
+        Returns ``(es_95_cents, es_99_cents)`` — both positive loss values.
+
+        Wired 2026-05-02 to feed the ES-95 panel in the risk dashboard
+        (previously rendered with no data because ``es_95`` wasn't a
+        field on the API response).
+        """
+        if not historical_returns:
+            return (0, 0)
+        sorted_returns = sorted(historical_returns)
+        n = len(sorted_returns)
+        # Cut points: include the worst N-th percentile + below.
+        # max(1, ...) so we always average over at least one observation.
+        cut_5 = max(1, int(n * 0.05))
+        cut_1 = max(1, int(n * 0.01))
+        tail_5 = sorted_returns[:cut_5]
+        tail_1 = sorted_returns[:cut_1]
+        mean_5 = sum(tail_5) / len(tail_5)
+        mean_1 = sum(tail_1) / len(tail_1)
+        es_95_cents = max(0, int(-mean_5 * portfolio_value_cents))
+        es_99_cents = max(0, int(-mean_1 * portfolio_value_cents))
+        return (es_95_cents, es_99_cents)
 
     # -- Stress testing -----------------------------------------------------
 
@@ -301,6 +336,7 @@ class PortfolioRiskAnalyzer:
                 returns = returns[-self.lookback_days :]
 
         var_95, var_99 = self.compute_var(total_value, returns)
+        es_95, es_99 = self.compute_es(total_value, returns)
 
         # Stress test
         scenario_results = self.stress_test(positions)
@@ -315,6 +351,8 @@ class PortfolioRiskAnalyzer:
             portfolio_value_cents=total_value,
             var_95_cents=var_95,
             var_99_cents=var_99,
+            es_95_cents=es_95,
+            es_99_cents=es_99,
             max_stress_loss_cents=max_stress_loss,
             worst_scenario=worst_name,
             position_count=len(positions),
@@ -326,12 +364,25 @@ class PortfolioRiskAnalyzer:
     # -- Serialization ------------------------------------------------------
 
     def report_to_dict(self, report: RiskReport) -> dict[str, Any]:
-        """Convert a RiskReport to a JSON-serializable dict."""
+        """Convert a RiskReport to a JSON-serializable dict.
+
+        USD-converted fields are emitted alongside cents so dashboards
+        (Grafana stat panels via the Infinity datasource) can read USD
+        directly. Audit 2026-05-02 J: VaR-95/ES-95 panels were querying
+        ``var_95`` / ``es_95`` which never existed; now they use
+        ``var_95_usd`` / ``es_95_usd``.
+        """
         return {
             "date": report.date,
             "portfolio_value_cents": report.portfolio_value_cents,
             "var_95_cents": report.var_95_cents,
             "var_99_cents": report.var_99_cents,
+            "var_95_usd": round(report.var_95_cents / 100.0, 2),
+            "var_99_usd": round(report.var_99_cents / 100.0, 2),
+            "es_95_cents": report.es_95_cents,
+            "es_99_cents": report.es_99_cents,
+            "es_95_usd": round(report.es_95_cents / 100.0, 2),
+            "es_99_usd": round(report.es_99_cents / 100.0, 2),
             "max_stress_loss_cents": report.max_stress_loss_cents,
             "worst_scenario": report.worst_scenario,
             "position_count": report.position_count,
