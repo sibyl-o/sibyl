@@ -739,3 +739,114 @@ class TestEdgeCases:
         shap = np.random.default_rng(123).uniform(0, 0.1, size=(50, n))
         sel.update_shap_values(shap, names)
         assert sel.n_features == n
+
+
+# ===========================================================================
+# Module singleton (P3E) — get/set/reset, end-to-end drift→ticket flow
+# ===========================================================================
+
+
+class TestModuleSingleton:
+    """Per-domain prediction paths reach the running selector via the
+    process-wide singleton (no DI through every model.predict call).
+
+    These tests verify the singleton lifecycle and that an importance
+    feed routed through ``get_online_selector()`` still triggers the
+    existing drift-publish path on retirement.
+    """
+
+    def setup_method(self) -> None:
+        from sibyl.learning.online_feature_selection import reset_online_selector
+
+        reset_online_selector()
+
+    def teardown_method(self) -> None:
+        from sibyl.learning.online_feature_selection import reset_online_selector
+
+        reset_online_selector()
+
+    def test_unset_returns_none(self):
+        from sibyl.learning.online_feature_selection import get_online_selector
+
+        assert get_online_selector() is None
+
+    def test_set_and_get_roundtrip(self):
+        from sibyl.learning.online_feature_selection import (
+            get_online_selector,
+            set_online_selector,
+        )
+
+        sel = OnlineFeatureSelector()
+        set_online_selector(sel)
+        assert get_online_selector() is sel
+
+    def test_reset_clears(self):
+        from sibyl.learning.online_feature_selection import (
+            get_online_selector,
+            reset_online_selector,
+            set_online_selector,
+        )
+
+        set_online_selector(OnlineFeatureSelector())
+        reset_online_selector()
+        assert get_online_selector() is None
+
+    def test_set_none_clears(self):
+        from sibyl.learning.online_feature_selection import (
+            get_online_selector,
+            set_online_selector,
+        )
+
+        set_online_selector(OnlineFeatureSelector())
+        set_online_selector(None)
+        assert get_online_selector() is None
+
+    def test_singleton_feed_publishes_drift_ticket(self):
+        """End-to-end: domain feeds importance via singleton → settlement →
+        retirement → drift_detected ticket published. Mirrors the wire a
+        real domain extractor would use."""
+        from sibyl.learning.anomaly_to_ticket import (
+            reset_subscriber,
+            set_subscriber,
+        )
+        from sibyl.learning.online_feature_selection import (
+            OnlineFeatureSelectorConfig,
+            get_online_selector,
+            set_online_selector,
+        )
+
+        reset_subscriber()
+        captured: list[tuple[str, dict]] = []
+
+        class FakeSub:
+            def handle(self, event_type, payload):
+                captured.append((event_type, dict(payload)))
+                return 1
+
+        set_subscriber(FakeSub())  # type: ignore[arg-type]
+
+        try:
+            cfg = OnlineFeatureSelectorConfig(
+                delta=0.5,
+                shap_window=10,
+                min_importance_threshold=0.05,
+                retirement_cooldown_settlements=0,
+            )
+            set_online_selector(OnlineFeatureSelector(config=cfg))
+
+            sel = get_online_selector()
+            assert sel is not None
+            names = ["ok_feat", "decay_feat"]
+            for _ in range(30):
+                sel.update_shap_values(np.array([0.5, 0.5]), names)
+            for _ in range(300):
+                sel.update_shap_values(np.array([0.5, 0.0001]), names)
+
+            sel.on_settlement(_event())  # _event() carries domain="crypto"
+            assert "decay_feat" in sel.retired_features
+            drift = [c for c in captured if c[0] == "drift_detected"]
+            assert len(drift) == 1
+            assert drift[0][1]["feature"] == "decay_feat"
+            assert drift[0][1]["domain"] == "crypto"
+        finally:
+            reset_subscriber()

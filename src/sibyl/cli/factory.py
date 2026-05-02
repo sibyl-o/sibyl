@@ -1971,10 +1971,16 @@ def create_live_trader(
             from sibyl.learning.online_feature_selection import (
                 OnlineFeatureSelector,
                 OnlineFeatureSelectorConfig,
+                set_online_selector,
             )
 
             online_selector = OnlineFeatureSelector(OnlineFeatureSelectorConfig())
             settlement_bus.subscribe(online_selector)
+            # Register as process-wide singleton so per-domain prediction
+            # paths can feed importance signals via get_online_selector()
+            # without injecting it through every predict() call. See
+            # online_feature_selection.py "Module singleton (P3E)".
+            set_online_selector(online_selector)
             logger.info("Online feature selector subscribed to settlement bus")
         except Exception:
             logger.warning("Failed to create online feature selector", exc_info=True)

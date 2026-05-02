@@ -5,7 +5,6 @@ All tests mock out the connection pool — no real DB connection is made.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -20,9 +19,17 @@ from sibyl.domains.mlb.db import MLBDatabase
 class TestConstruction:
     def test_default_config(self) -> None:
         db = MLBDatabase()
-        assert db._host == os.environ.get("DB_HOST", "localhost")
-        assert db._port == int(os.environ.get("DB_PORT", "5432"))
-        assert db._dbname == os.environ.get("DB_NAME", "sibyl")
+        # Module-level _DEFAULTS are baked at import time. Compare against
+        # those (the actual source of truth for the constructor) instead
+        # of re-reading os.environ at test time — re-read can disagree
+        # when an env var is set/unset between import and test (which is
+        # exactly what was happening on gmk where /etc/sibyl/env exports
+        # DB_PORT=5433 but tests assumed default 5432).
+        from sibyl.domains.mlb import db as mlb_db_mod
+
+        assert db._host == mlb_db_mod._DEFAULTS["host"]
+        assert db._port == int(mlb_db_mod._DEFAULTS["port"])
+        assert db._dbname == mlb_db_mod._DEFAULTS["dbname"]
         assert db._pool is None
 
     def test_custom_config(self) -> None:

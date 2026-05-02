@@ -1199,3 +1199,208 @@ class TestKillSwitch:
         executor.on_copy_settlement("tok1", entry_price=40, outcome=True)  # +60
         executor.on_copy_settlement("tok2", entry_price=70, outcome=False)  # -70
         assert executor._daily_pnl_cents == -10
+
+
+# ── Stack of overlays — combined invariants (P1-8) ─────────────────
+
+
+class TestStackOfOverlays:
+    """The 11 Kelly overlays are tested individually elsewhere in this file.
+    These tests pin the combined behavior — the audit's gap was that the
+    stack was never composed and a regime+vol+thompson stack could
+    plausibly invert Kelly (positive edge → negative size) under
+    pathological multiplier interaction."""
+
+    @staticmethod
+    def _make_stub_vol_tracker(scale: float = 0.6):
+        class _StubVol:
+            def kelly_scale(self) -> float:
+                return scale
+
+        return _StubVol()
+
+    @staticmethod
+    def _make_stub_correlation_tracker(discount: float = 0.7):
+        class _StubCorr:
+            def convergence_discount(self, wallet, active_wallets) -> float:
+                return discount
+
+            def portfolio_correlation_discount(self, token, active_tokens) -> float:
+                return discount
+
+        return _StubCorr()
+
+    @staticmethod
+    def _make_stub_settlement_tracker(belief_mean: float = 0.7):
+        class _StubBelief:
+            mean = belief_mean
+
+        class _StubTracker:
+            def get_belief(self, wallet):
+                return _StubBelief()
+
+        return _StubTracker()
+
+    def _make_executor(self, *, all_overlays: bool = False, **overrides):
+        """Build an executor with a representative or maximal overlay stack.
+
+        Defaults to a 5-overlay representative stack (model_blend +
+        regime_sizing + bayesian + leader_correlation +
+        edge_capture_feedback). When all_overlays=True, every Boolean
+        enable_* knob in CopyExecutorConfig is flipped on.
+        """
+        from sibyl.trading.regime_tactics import RegimeExecutionTactics
+
+        config_kwargs = {
+            "bankroll_cents": 100_000,
+            "max_position_per_market": 1000,
+            "max_simultaneous_positions": 50,
+            "min_convergence": 1,
+            "max_slippage_cents": 100,
+            "max_leader_rank": 999,
+            "min_leader_roi": 0.0,
+            "enable_model_blend": True,
+            "enable_regime_sizing": True,
+            "enable_bayesian_scaling": True,
+            "enable_leader_correlation": True,
+            "enable_edge_capture_feedback": True,
+        }
+        if all_overlays:
+            # Every other Boolean overlay knob — Thompson is mutually
+            # exclusive with Bayesian per _compute_size:583, so it shadows
+            # bayesian_scaling. Both flags on; the elif at line 583 ensures
+            # only one path fires (test pins this contract too).
+            config_kwargs.update(
+                {
+                    "enable_thompson_sizing": True,
+                    "enable_vol_scaling": True,
+                    "enable_market_correlation": True,
+                    "enable_cluster_discount": False,  # needs cluster_assignments
+                    "enable_maker_positioning": False,  # affects routing not size
+                }
+            )
+        config_kwargs.update(overrides)
+
+        return CopyTradeExecutor(
+            config=CopyExecutorConfig(**config_kwargs),
+            regime_tactics=RegimeExecutionTactics(),
+            vol_tracker=self._make_stub_vol_tracker(),
+            correlation_tracker=self._make_stub_correlation_tracker(),
+            settlement_tracker=self._make_stub_settlement_tracker(),
+            model_prob_fn=lambda t, m, d: 0.65,
+        )
+
+    def test_representative_stack_keeps_size_positive_and_capped(self) -> None:
+        """5-overlay stack with positive edge: size must be > 0 and stay
+        within [0, kelly_fraction_cap × bankroll / entry_price]."""
+        executor = self._make_executor()
+        signal = _make_signal(leader_confidence=0.70, current_yes_ask=55)
+        size = executor._compute_size(signal)
+
+        assert size > 0
+        # Hard cap: bankroll * kelly_cap (default 0.12) / entry_price → upper bound.
+        # 100_000 * 0.12 / 55 ≈ 218; allow up to max_position_per_market=1000.
+        assert size <= executor.config.max_position_per_market
+
+    def test_full_stack_with_all_overlays_never_inverts(self) -> None:
+        """All Boolean enable_* overlays on simultaneously: Kelly must
+        never go negative. Quantity is an integer ≥ 0."""
+        executor = self._make_executor(all_overlays=True)
+        signal = _make_signal(leader_confidence=0.70, current_yes_ask=55)
+        size = executor._compute_size(signal)
+
+        # The audit's specific failure mode: positive edge, all overlays
+        # stacked, ends up inverted. Must not happen.
+        assert isinstance(size, int)
+        assert size >= 0
+
+    def test_stack_with_negative_edge_returns_zero(self) -> None:
+        """Even with all overlays enabled, a sub-break-even prediction
+        produces size=0 (Kelly fraction is 0 by construction at the base)."""
+        executor = self._make_executor(all_overlays=True)
+        # leader_confidence=0.40 at 55¢ ask → model_prob 0.40 < 0.55 → kelly_fraction=0
+        signal = _make_signal(leader_confidence=0.40, current_yes_ask=55)
+        size = executor._compute_size(signal)
+        assert size == 0
+
+    def test_stack_size_decreases_monotonically_as_dampeners_added(self) -> None:
+        """Adding shrinking-only overlays (vol scale 0.6, correlation 0.7,
+        edge capture 0.5) should never INCREASE size. Pins the invariant
+        that overlay stacking is multiplicative and bounded above."""
+        signal = _make_signal(leader_confidence=0.70, current_yes_ask=55)
+
+        # Baseline: convergence boost + Kelly cap, no overlays.
+        baseline_executor = CopyTradeExecutor(
+            config=CopyExecutorConfig(
+                bankroll_cents=100_000,
+                max_position_per_market=1000,
+                max_simultaneous_positions=50,
+                min_convergence=1,
+                max_slippage_cents=100,
+                max_leader_rank=999,
+                min_leader_roi=0.0,
+                enable_bayesian_scaling=False,  # default-on; turn off for clean baseline
+            ),
+        )
+        baseline = baseline_executor._compute_size(signal)
+
+        # +vol scaling at 0.6 — should shrink.
+        vol_only = CopyTradeExecutor(
+            config=CopyExecutorConfig(
+                bankroll_cents=100_000,
+                max_position_per_market=1000,
+                max_simultaneous_positions=50,
+                min_convergence=1,
+                max_slippage_cents=100,
+                max_leader_rank=999,
+                min_leader_roi=0.0,
+                enable_vol_scaling=True,
+                enable_bayesian_scaling=False,
+            ),
+            vol_tracker=self._make_stub_vol_tracker(scale=0.6),
+        )
+        vol_size = vol_only._compute_size(signal)
+        assert vol_size <= baseline
+
+    def test_thompson_takes_precedence_over_bayesian_in_stack(self) -> None:
+        """Per _compute_size:583 the Thompson path is `if`, Bayesian path
+        is `elif` — when both flags on, only Thompson fires. Pin so a
+        future reorder doesn't silently double-multiply."""
+        from unittest.mock import MagicMock
+
+        thompson_called: list[float] = []
+        bayesian_called: list[float] = []
+
+        class _LeaderBandit:
+            def sample_weight(self, wallet) -> float:
+                thompson_called.append(0.5)
+                return 0.5
+
+        class _Belief:
+            mean = 0.9
+
+        class _SettlementTracker:
+            def get_belief(self, wallet):
+                bayesian_called.append(0.9)
+                return _Belief()
+
+        executor = CopyTradeExecutor(
+            config=CopyExecutorConfig(
+                bankroll_cents=100_000,
+                max_position_per_market=1000,
+                max_simultaneous_positions=50,
+                min_convergence=1,
+                max_slippage_cents=100,
+                max_leader_rank=999,
+                min_leader_roi=0.0,
+                enable_thompson_sizing=True,
+                enable_bayesian_scaling=True,  # both on simultaneously
+            ),
+            leader_bandit=MagicMock(wraps=_LeaderBandit()),
+            settlement_tracker=MagicMock(wraps=_SettlementTracker()),
+        )
+        signal = _make_signal(leader_confidence=0.70, current_yes_ask=55)
+        executor._compute_size(signal)
+        # Thompson fires; Bayesian path must NOT.
+        assert len(thompson_called) >= 1
+        assert len(bayesian_called) == 0

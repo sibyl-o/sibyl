@@ -367,3 +367,39 @@ class OnlineFeatureSelector:
                 subscriber.handle("drift_detected", payload)
             except Exception:
                 logger.debug("anomaly publish failed for feature %s", fname, exc_info=True)
+
+
+# ── Module singleton (P3E) ───────────────────────────────────────────
+#
+# Mirrors the AnomalyToTicketSubscriber.set_subscriber/get_subscriber
+# pattern (sibyl/learning/anomaly_to_ticket.py). Lets per-domain
+# prediction paths feed the running selector without dependency-injecting
+# it through every model.predict() call:
+#
+#   from sibyl.learning.online_feature_selection import get_online_selector
+#   selector = get_online_selector()
+#   if selector is not None:
+#       selector.update_shap_values(importances, feature_names)
+#
+# The factory wires this when --online-feature-selection is enabled in
+# config; tests can use set_online_selector(None) to clear, or
+# reset_online_selector() to drop entirely between runs.
+
+_SELECTOR: OnlineFeatureSelector | None = None
+
+
+def get_online_selector() -> OnlineFeatureSelector | None:
+    """Return the registered selector singleton, or None if unwired."""
+    return _SELECTOR
+
+
+def set_online_selector(s: OnlineFeatureSelector | None) -> None:
+    """Register (or clear) the process-wide selector singleton."""
+    global _SELECTOR  # noqa: PLW0603
+    _SELECTOR = s
+
+
+def reset_online_selector() -> None:
+    """Drop the singleton (test-only)."""
+    global _SELECTOR  # noqa: PLW0603
+    _SELECTOR = None
