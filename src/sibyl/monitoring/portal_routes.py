@@ -2764,7 +2764,23 @@ def register_ws_routes(app) -> None:  # type: ignore[no-untyped-def]
         kill-switch / fill / operator-action events. The bus broadcasts
         every operator override; without this gate a public Cloudflare
         Tunnel would leak real-time trading decisions.
+
+        Origin check: audit 2026-05-02 W2 H4 / H1 hardening — without
+        an Origin allowlist a malicious page on another origin can
+        connect from a victim's browser (cross-origin WS hijack) and
+        consume events. The allowlist is sourced from env var
+        SIBYL_DASHBOARD_ALLOWED_ORIGINS (comma-separated); empty/unset
+        falls back to the production default. Same-origin connections
+        (no Origin header — typical for non-browser tools) are allowed.
+
+        Slow-consumer safety: each send_json is wrapped in a 10 s
+        timeout. A wedged TLS connection (e.g. through Cloudflare
+        Tunnel with a stalled client) cannot hold the coroutine
+        indefinitely; on timeout we close cleanly so the bus
+        unsubscribes and the queue is reclaimed.
         """
+        import asyncio as _asyncio
+
         from sibyl.monitoring.auth import Role, auth_enabled, resolve_role
 
         if auth_enabled():
@@ -2775,6 +2791,26 @@ def register_ws_routes(app) -> None:  # type: ignore[no-untyped-def]
             if role is None or role < Role.ANALYST:
                 await websocket.close(code=4401)
                 return
+
+        # Origin allowlist (audit 2026-05-02 W2 H4). Default mirrors
+        # the CSP frame-ancestors. Browser clients always send Origin;
+        # non-browser tools (curl, wscat without --origin) send none.
+        # We only reject when Origin IS present and IS NOT in the list.
+        origin = websocket.headers.get("origin") or ""
+        if origin:
+            allowed_env = os.environ.get("SIBYL_DASHBOARD_ALLOWED_ORIGINS", "").strip()
+            if allowed_env:
+                allowed = {o.strip() for o in allowed_env.split(",") if o.strip()}
+            else:
+                allowed = {
+                    "https://sibyl.oldham.io",
+                    "http://127.0.0.1:8271",
+                    "http://localhost:8271",
+                }
+            if origin not in allowed:
+                await websocket.close(code=4403)
+                return
+
         await websocket.accept()
         bus = get_event_bus()
         sub = await bus.subscribe()
@@ -2785,7 +2821,15 @@ def register_ws_routes(app) -> None:  # type: ignore[no-untyped-def]
             )
             while True:
                 event = await sub.queue.get()
-                await websocket.send_json(event)
+                # Slow-consumer guard (audit 2026-05-02 W3 H1): wedged
+                # client cannot hold the coroutine forever. 10 s is
+                # generous for a healthy connection; well under the
+                # window where queue overflow + bus backpressure matter.
+                try:
+                    await _asyncio.wait_for(websocket.send_json(event), timeout=10.0)
+                except TimeoutError:
+                    logger.warning("ws/live: send_json timed out (slow client) — closing")
+                    return
         except WebSocketDisconnect:  # noqa: F821 — module-globals lookup
             pass
         except Exception as exc:  # noqa: BLE001

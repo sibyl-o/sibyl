@@ -1072,6 +1072,67 @@ class TestWebsocketAuthFail:
             assert evt.get("event") == "hello"
 
 
+class TestWebsocketOriginCheck:
+    """Audit 2026-05-02 W2 H4: cross-origin WS hijack defense.
+
+    Without an Origin allowlist, a malicious page on another origin
+    could connect from the victim's browser and consume kill-switch /
+    fill / operator-override events. We allowlist same-origin + the
+    production Cloudflare hostname; everything else closes 4403.
+
+    Same-origin requests typically carry no Origin (curl, wscat,
+    server-side TestClient calls) so the allowlist only enforces when
+    Origin IS present and IS NOT in the list.
+    """
+
+    def test_no_origin_header_allowed(self, client):
+        # Default TestClient call carries no Origin → permitted.
+        with client.websocket_connect("/ws/live") as ws:
+            assert ws.receive_json().get("event") == "hello"
+
+    def test_explicit_allowed_origin_accepted(self, client):
+        with client.websocket_connect(
+            "/ws/live",
+            headers={"Origin": "https://sibyl.oldham.io"},
+        ) as ws:
+            assert ws.receive_json().get("event") == "hello"
+
+    def test_disallowed_origin_closes_4403(self, client):
+        from starlette.websockets import WebSocketDisconnect
+
+        with pytest.raises(WebSocketDisconnect) as excinfo:
+            with client.websocket_connect(
+                "/ws/live",
+                headers={"Origin": "https://evil.example.com"},
+            ) as ws:
+                ws.receive_json()
+        assert excinfo.value.code == 4403
+
+    def test_env_overrides_default_allowlist(self, client, monkeypatch):
+        # Operator can extend the allowlist via env var.
+        monkeypatch.setenv(
+            "SIBYL_DASHBOARD_ALLOWED_ORIGINS",
+            "https://staging.example.com,https://other.example.com",
+        )
+        from starlette.websockets import WebSocketDisconnect
+
+        # Production default no longer in the override → reject.
+        with pytest.raises(WebSocketDisconnect) as excinfo:
+            with client.websocket_connect(
+                "/ws/live",
+                headers={"Origin": "https://sibyl.oldham.io"},
+            ) as ws:
+                ws.receive_json()
+        assert excinfo.value.code == 4403
+
+        # Newly-allowed origin accepted.
+        with client.websocket_connect(
+            "/ws/live",
+            headers={"Origin": "https://staging.example.com"},
+        ) as ws:
+            assert ws.receive_json().get("event") == "hello"
+
+
 class TestWebsocketBackpressure:
     """Pin LiveEventBus.publish backpressure behaviour.
 
