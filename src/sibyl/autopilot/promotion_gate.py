@@ -86,10 +86,27 @@ def decide(
 ) -> PromotionDecision:
     """Apply the promotion gate.
 
+    Two-stage check:
+
+      1. **Canary gate** (existing): candidate must beat production by
+         ``min_improvement_pct`` on >= 2 of {ic, sharpe, hit_rate} AND
+         not regress on any by more than 2× that threshold.
+      2. **Overfitting gate** (May 2 audit P1.13): if the candidate
+         supplies CPCV fold sharpes (``cpcv_fold_sharpes``) and/or DSR
+         inputs (``sharpe`` + ``n_observations`` + ``n_trials``), PBO
+         must be < 0.5 and DSR must be >= 0.5. Missing inputs skip the
+         relevant sub-gate (backwards compatible — pre-existing
+         candidates still flow through the canary gate alone).
+
+    Both gates must pass for promotion. The reason string composes the
+    outcome from both for audit-log readability.
+
     Args:
         prod_metrics: production model's metrics (ic/sharpe/hit_rate).
             May be None or missing keys — treated as no comparison.
-        cand_metrics: candidate model's metrics (same shape).
+        cand_metrics: candidate model's metrics (same shape, plus
+            optional ``cpcv_fold_sharpes`` / ``n_observations`` /
+            ``n_trials`` for the overfitting gate).
         config: autopilot config — reads ``min_improvement_pct``.
 
     Returns:
@@ -126,22 +143,33 @@ def decide(
         )
         return PromotionDecision(promote=False, reason=reason, per_metric_deltas=deltas)
 
-    # Need at least 2 wins on the canary metrics.
-    if len(wins) >= 2:
-        wins_str = ", ".join(wins)
-        reason = (
-            f"PROMOTE: candidate beats production by >={threshold * 100:.1f}% on "
-            f"{wins_str} ({len(wins)}/{len(_CANARY_METRICS)} canary metrics)"
-        )
-        return PromotionDecision(promote=True, reason=reason, per_metric_deltas=deltas)
-
-    # Neither improvement nor regression: not enough evidence.
-    if not deltas:
-        reason = "REJECT: no overlapping canary metrics between production and candidate"
+    # Canary gate: need at least 2 wins.
+    if len(wins) < 2:
+        if not deltas:
+            reason = "REJECT: no overlapping canary metrics between production and candidate"
+        else:
+            reason = (
+                f"REJECT: candidate only beats production by >={threshold * 100:.1f}% on "
+                f"{len(wins)} of 3 canary metrics (need >=2)"
+            )
         return PromotionDecision(promote=False, reason=reason, per_metric_deltas=deltas)
 
-    reason = (
-        f"REJECT: candidate only beats production by >={threshold * 100:.1f}% on "
-        f"{len(wins)} of 3 canary metrics (need >=2)"
+    # Overfitting gate (PBO + DSR). Skips silently when inputs are absent.
+    from sibyl.autopilot.overfitting_gate import check_overfitting
+
+    overfit_decision = check_overfitting(cand_metrics=cast("dict[str, object]", cand))
+    if not overfit_decision.pass_:
+        return PromotionDecision(
+            promote=False,
+            reason=f"REJECT (overfitting): {overfit_decision.reason}",
+            per_metric_deltas=deltas,
+        )
+
+    wins_str = ", ".join(wins)
+    canary_msg = (
+        f"PROMOTE: candidate beats production by >={threshold * 100:.1f}% on "
+        f"{wins_str} ({len(wins)}/{len(_CANARY_METRICS)} canary metrics)"
     )
-    return PromotionDecision(promote=False, reason=reason, per_metric_deltas=deltas)
+    if overfit_decision.pbo is not None or overfit_decision.dsr is not None:
+        canary_msg = f"{canary_msg}; overfit gate: {overfit_decision.reason}"
+    return PromotionDecision(promote=True, reason=canary_msg, per_metric_deltas=deltas)

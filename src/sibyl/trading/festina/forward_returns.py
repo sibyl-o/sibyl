@@ -130,49 +130,26 @@ def _require_tz_aware(dt: datetime) -> None:
 
 
 def _normalize(dt: datetime) -> datetime:
-    """Anchor to the most recent completed market close (16:00 ET).
+    """Anchor to the most recent completed market close.
 
     Historical runs can have hourly `recorded_at` (e.g. a backfill that
-    loaded settlement timestamps). The previous implementation snapped
+    loaded settlement timestamps). The original implementation snapped
     to UTC midnight of the same calendar day, which is a subtle
     forward-looking leak: a run at Tue 09:25 ET would match Tuesday's
     close bar (UTC midnight 2026-04-15) — a price that did not yet
     exist at observation time. Forward returns computed against a
     "T+0 = future close" baseline silently inflate IC IR estimates.
 
-    The fix anchors to the prior trading day's close when observed_at
-    is intra-day (before 16:00 ET) and to the same day's close when
-    after. Weekends snap back to Friday.
-
-    Limitations:
-    - Half-days (early closes at 13:00 ET) are not modeled — see
-      ``# TODO(holidays)`` below.
-    - Federal holidays (NYSE closed) are not modeled — runs at Tue
-      09:00 ET when Mon was a holiday will pick Friday's close as the
-      most-recent (correct), but a run at Tue 17:00 ET when Tue was
-      itself a holiday will pick Tue's nonexistent bar (then
-      snap-forward in `_snap_forward` will bridge to Wed). Both cases
-      are 9-days/year edge cases acknowledged in the design plan.
+    May 2 audit P1.10 follow-up: now uses
+    ``nyse_calendar.normalize_to_session_close_utc`` which models full
+    NYSE holidays and half-day closes (13:00 ET) for 2024-2027. This
+    closes the ~9 days/year edge cases the prior implementation
+    acknowledged. See ``nyse_calendar.py`` for the calendar table and
+    update protocol.
     """
-    # Idempotency: a UTC-midnight key is the canonical "close of date X"
-    # representation. The backfill writes such keys as observed_at; the
-    # forward-return lookup re-applies _normalize on those values, and
-    # without this guard the rollback would shift the anchor by one day
-    # on every pass (the 19:00 ET interpretation of UTC-midnight is
-    # pre-close on the *prior* day → infinite recursion of the rollback).
-    if dt.tzinfo == UTC and dt.hour == 0 and dt.minute == 0 and dt.second == 0:
-        return dt
+    from sibyl.trading.festina.nyse_calendar import normalize_to_session_close_utc
 
-    # TODO(holidays): integrate pandas_market_calendars for half-days +
-    # NYSE-closed days. ~9 days/year impact; not blocking for paper.
-    et_dt = dt.astimezone(_NY)
-    if et_dt.hour < _MARKET_CLOSE_HOUR_ET:
-        et_dt = et_dt - timedelta(days=1)
-    # Weekends: snap back to Friday.
-    while et_dt.weekday() >= 5:  # 5=Sat, 6=Sun
-        et_dt = et_dt - timedelta(days=1)
-    # Build a UTC-midnight key matching the price-store convention.
-    return datetime(et_dt.year, et_dt.month, et_dt.day, tzinfo=UTC)
+    return normalize_to_session_close_utc(dt)
 
 
 def _load_date_close(store: _PriceStore, ticker: str) -> dict[datetime, float] | None:
