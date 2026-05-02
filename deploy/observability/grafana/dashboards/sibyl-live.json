@@ -401,6 +401,43 @@
       "type": "bargauge"
     },
     {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Order-to-fill latency distribution. Source: sibyl_fill_latency_seconds histogram. Bucket bounds 0.01s..10s+. Sustained shift to slower buckets is the signal that exchange latency or local network is degrading.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "scaleDistribution": { "type": "linear" }, "hideFrom": { "tooltip": false, "viz": false, "legend": false } },
+          "color": { "mode": "scheme", "scheme": "Spectral", "steps": 16, "reverse": true }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "id": 8,
+      "options": {
+        "calculate": false,
+        "calculation": {},
+        "cellGap": 1,
+        "color": { "mode": "scheme", "scheme": "Spectral", "steps": 16, "reverse": true },
+        "exemplars": { "color": "rgba(255,0,255,0.7)" },
+        "filterValues": { "le": 1e-9 },
+        "legend": { "show": true },
+        "rowsFrame": { "layout": "auto" },
+        "tooltip": { "show": true, "yHistogram": false },
+        "yAxis": { "axisPlacement": "left", "reverse": false, "unit": "s" }
+      },
+      "pluginVersion": "10.4.0",
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum by (le) (rate(sibyl_fill_latency_seconds_bucket[5m]))",
+          "format": "heatmap",
+          "legendFormat": "{{le}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Fill latency heatmap",
+      "type": "heatmap"
+    },
+    {
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
         "uid": "infinity"
