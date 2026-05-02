@@ -18,10 +18,19 @@ from sibyl.domains.nhl.db import NHLDatabase
 class TestConstruction:
     def test_default_config(self) -> None:
         db = NHLDatabase()
-        assert db._host == "localhost"
         # Module-level _DEFAULTS are baked at import time from env vars.
-        # Don't hardcode expected values — just verify construction succeeds
-        # and the type is correct.
+        # Don't hardcode expected values — just verify construction
+        # succeeds, types are correct, and per-instance fields match
+        # the module defaults (which is what the constructor uses).
+        # Comparing against env at test time would diverge from
+        # _DEFAULTS if some other test mutated env between import
+        # and now.
+        from sibyl.domains.nhl import db as nhl_db_mod
+
+        assert db._host == nhl_db_mod._DEFAULTS["host"]
+        assert db._port == int(nhl_db_mod._DEFAULTS["port"])
+        assert db._dbname == nhl_db_mod._DEFAULTS["dbname"]
+        assert isinstance(db._host, str)
         assert isinstance(db._port, int)
         assert isinstance(db._dbname, str)
         assert db._pool is None
