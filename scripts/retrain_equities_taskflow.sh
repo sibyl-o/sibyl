@@ -123,29 +123,64 @@ if ! stage_done train; then
     fi
 fi
 
-# ─── Stage 2: validate (compute IC ratio vs v7) ────────────────────────
+# ─── Stage 2: validate (compute multi-metric gate vs v7) ───────────────
+#
+# Pre-2026-05-02 this stage classified on rank_ic ratio alone, which let
+# v9_20260428/30/02 promote despite IR (consistency) and hit_rate
+# (directional accuracy) materially regressing vs v7. Three metrics are
+# now read into state and the decision stage requires ALL THREE to pass:
+#
+#   * rank_ic ratio >= 1.05 (was the only check before)
+#   * ic_ir ratio  >= 0.95 (consistency must not regress >5%)
+#   * hit_rate ratio >= 0.95 (directional accuracy must not regress >5%)
+#
+# Any single regression downgrades to ASK so an operator can decide
+# whether the IC gain is worth the consistency/accuracy hit.
 
 if ! stage_done validate; then
-    log "[stage validate] computing IC ratio vs v7"
+    log "[stage validate] computing multi-metric ratios vs v7"
     OUT=$("$PY_BIN" - <<PYEOF
 import json
 new = json.load(open("$NEW_MODEL_DIR/metadata.json"))
 prod = json.load(open("$REPO/models/equities_v7/metadata.json"))
-def _rank_ic(meta):
+def _get(meta, *keys, default=0.0):
     m = meta.get("metrics") or {}
-    return m.get("rank_ic") or m.get("ic") or meta.get("rank_ic") or meta.get("ic") or 0.0
-new_ic = _rank_ic(new); prod_ic = _rank_ic(prod) or 0.139
-ratio = (new_ic / prod_ic) if prod_ic else 0
-print(f"{new_ic:.6f} {prod_ic:.6f} {ratio:.6f}")
+    for k in keys:
+        v = m.get(k)
+        if v is None:
+            v = meta.get(k)
+        if v is not None:
+            return v
+    return default
+new_ic = _get(new, "rank_ic", "ic")
+prod_ic = _get(prod, "rank_ic", "ic", default=0.139)
+new_ir = _get(new, "rank_ic_ir", "ic_ir")
+prod_ir = _get(prod, "rank_ic_ir", "ic_ir", default=1.05)
+new_hit = _get(new, "hit_rate")
+prod_hit = _get(prod, "hit_rate", default=0.89)
+ic_ratio = (new_ic / prod_ic) if prod_ic else 0
+ir_ratio = (new_ir / prod_ir) if prod_ir else 0
+hit_ratio = (new_hit / prod_hit) if prod_hit else 0
+print(f"{new_ic:.6f} {prod_ic:.6f} {ic_ratio:.6f} "
+      f"{new_ir:.6f} {prod_ir:.6f} {ir_ratio:.6f} "
+      f"{new_hit:.6f} {prod_hit:.6f} {hit_ratio:.6f}")
 PYEOF
 )
-    NEW_IC=$(echo "$OUT" | awk '{print $1}')
+    NEW_IC=$(echo "$OUT"  | awk '{print $1}')
     PROD_IC=$(echo "$OUT" | awk '{print $2}')
-    RATIO=$(echo "$OUT" | awk '{print $3}')
+    RATIO=$(echo "$OUT"   | awk '{print $3}')
+    NEW_IR=$(echo "$OUT"  | awk '{print $4}')
+    PROD_IR=$(echo "$OUT" | awk '{print $5}')
+    IR_RATIO=$(echo "$OUT" | awk '{print $6}')
+    NEW_HIT=$(echo "$OUT"  | awk '{print $7}')
+    PROD_HIT=$(echo "$OUT" | awk '{print $8}')
+    HIT_RATIO=$(echo "$OUT" | awk '{print $9}')
     state_set new_ic "$NEW_IC"
     state_set prod_ic "$PROD_IC"
     state_set ratio "$RATIO"
-    log "[stage validate] new_ic=$NEW_IC prod_ic=$PROD_IC ratio=$RATIO"
+    state_set ir_ratio "$IR_RATIO"
+    state_set hit_ratio "$HIT_RATIO"
+    log "[stage validate] ic_ratio=$RATIO ir_ratio=$IR_RATIO hit_ratio=$HIT_RATIO"
     mark_stage validate
 fi
 
@@ -184,15 +219,24 @@ PYEOF
                 ;;
         esac
     else
-        # First-time entry: classify ratio.
+        # First-time entry: multi-metric classification (IC, IR, hit_rate
+        # must all clear). A regression in any of the three downgrades to
+        # ASK so an operator decides explicitly.
         RATIO=$(state_get ratio)
+        IR_RATIO=$(state_get ir_ratio)
+        HIT_RATIO=$(state_get hit_ratio)
         DECISION=$("$PY_BIN" -c "
-r = float('$RATIO' or 0)
-if r >= 1.05: print('auto_promote')
-elif r < 0.95: print('auto_reject')
-else: print('ask')
+ic = float('$RATIO' or 0)
+ir = float('$IR_RATIO' or 0)
+hit = float('$HIT_RATIO' or 0)
+if ic < 0.95:
+    print('auto_reject')
+elif ic >= 1.05 and ir >= 0.95 and hit >= 0.95:
+    print('auto_promote')
+else:
+    print('ask')
 ")
-        log "[stage decide] ratio=$RATIO -> $DECISION"
+        log "[stage decide] ic=$RATIO ir=$IR_RATIO hit=$HIT_RATIO -> $DECISION"
         state_set decision "$DECISION"
 
         case "$DECISION" in
@@ -214,7 +258,10 @@ else: print('ask')
                 # Write a PROMOTE chat_action and pause. The chatops consumer
                 # will surface this in Telegram; operator's verdict lands in
                 # chat_actions.status. Next cron invocation polls + resumes.
-                log "[stage decide] ratio in ambiguous zone — opening chat_action for operator approval"
+                # ASK fires when IC ratio passes but IR or hit_rate regressed —
+                # operator decides whether the IC gain is worth the consistency
+                # / accuracy cost.
+                log "[stage decide] mixed signal — opening chat_action for operator approval"
                 CA_OUT=$("$PY_BIN" - <<PYEOF
 from sibyl.chat_ops.actions import ChatActions
 ca = ChatActions()
@@ -222,11 +269,13 @@ aid = ca.request(
     kind="PROMOTE",
     payload={
         "model_id": "equities_v9_$DATE_TAG",
-        "ratio": float("$RATIO"),
+        "ic_ratio": float("$RATIO"),
+        "ir_ratio": float("$(state_get ir_ratio)"),
+        "hit_ratio": float("$(state_get hit_ratio)"),
         "new_ic": float("$(state_get new_ic)"),
         "prod_ic": float("$(state_get prod_ic)"),
         "model_dir": "$NEW_MODEL_DIR",
-        "note": "retrain ASK gate: ratio in 0.95-1.05 ambiguous zone",
+        "note": "retrain ASK gate: IC ratio passed but IR or hit_rate regressed >=5%",
     },
     requested_by="auto:retrain-taskflow",
     expires_in_seconds=86400,
@@ -237,7 +286,7 @@ PYEOF
                 AID_NEW=$(echo "$CA_OUT" | grep -oE 'chat_action_id=[0-9]+' | tail -1 | cut -d= -f2)
                 state_set decision_chat_action_id "$AID_NEW"
                 notify "sibyl retrain $DATE_TAG: ASK gate" \
-                    "ratio=$RATIO is in the 0.95-1.05 ambiguous zone. Approve via Telegram chat_action $AID_NEW."
+                    "ic=$RATIO ir=$(state_get ir_ratio) hit=$(state_get hit_ratio). One or more secondary metrics regressed >=5%. Approve via Telegram chat_action $AID_NEW."
                 log "[pipeline] paused at ASK gate (chat_action_id=$AID_NEW)"
                 exit 0
                 ;;
