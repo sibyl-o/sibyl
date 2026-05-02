@@ -407,12 +407,18 @@ class BayesianExpert:
             [np.array(fixed[name], dtype=np.float64) for name in feature_names]
         )
 
-        # Load random effects
+        # Load random effects. Some artifacts (e.g. flat-logistic crypto)
+        # serialize an empty list `[]` for random_effects rather than the
+        # expected dict; treat that as "no random effects" rather than a
+        # crash.
         random_effects: dict[str, dict[str, np.ndarray]] = {}
-        for group_var, levels in artifact.get("random_effects", {}).items():
-            random_effects[group_var] = {
-                level: np.array(draws, dtype=np.float64) for level, draws in levels.items()
-            }
+        re_raw = artifact.get("random_effects", {})
+        if isinstance(re_raw, dict):
+            for group_var, levels in re_raw.items():
+                random_effects[group_var] = {
+                    level: np.array(draws, dtype=np.float64)
+                    for level, draws in levels.items()
+                }
 
         expert = cls(
             model_type=artifact.get("model_type", ""),
