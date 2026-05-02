@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl data-freshness alert (Telegram if stale_count > 0 for ≥2 cycles)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/scripts/data_freshness_alert.sh
+TimeoutStartSec=60
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-data-freshness-alert

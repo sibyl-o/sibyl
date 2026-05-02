@@ -14,7 +14,14 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run \
     --config /etc/sibyl/paper-equities-alpaca.toml \
     --domain equities \
     --yes
-WatchdogSec=60
+# Bumped 60→1800 (Phase 5 hardening). The trader's poll cycle iterates
+# the S&P 500 universe sequentially; off-hours / weekends every ticker
+# returns last_price_cents=0 and each fetch costs ~0.5s of API+log time,
+# pushing total cycle past 60s and tripping the watchdog → 4-5 restarts/h.
+# Real fix is to add sd_notify(WATCHDOG=1) inside the cycle loop in
+# live_trader.py — deferred to a separate refactor since it touches
+# the hot path. 1800s = 30min is generous headroom even for slow weekends.
+WatchdogSec=1800
 TimeoutStopSec=30
 KillSignal=SIGTERM
 Restart=on-failure

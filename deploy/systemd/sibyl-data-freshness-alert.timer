@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl data-freshness alert timer (every 30min)
+
+[Timer]
+# 30min cadence: each run compares against the previous, so two
+# consecutive stale polls = ~30min minimum lag before first alert.
+# That's much faster than the 15-day silent failures we hit with
+# Fear & Greed / VIX / On-chain (Apr 2026 incident).
+OnCalendar=*:0/30
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
