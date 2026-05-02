@@ -30,10 +30,14 @@ from sibyl.trading.festina.sources._file_backed import FileBackedSource
 class UWInsiderSource(FileBackedSource):
     """Officer/director net buying pressure from UW insider endpoint.
 
-    Scoring job (TODO) should emit per-ticker net-insider-dollar-flow
-    over a trailing window (90d is typical for value-investing use —
-    matches the panel consultation's recommendation). Positive values
-    indicate net buying.
+    Scoring job (``sibyl score-uw-insider``,
+    src/sibyl/cli/score_uw_cli.py:_insider_primary) emits per-ticker
+    net insider dollar flow = ``buy_value - sell_value`` over a
+    trailing window. Positive values indicate net buying.
+
+    Wired to ``sibyl-festina-uw-scoring.timer`` (21:00 ET daily). The
+    timer also writes ``dark_pool.json`` and ``options_flow.json``
+    sequentially to respect UW rate limits.
     """
 
     name = "insider"
@@ -43,10 +47,11 @@ class UWInsiderSource(FileBackedSource):
 class UWDarkPoolSource(FileBackedSource):
     """Dark-pool accumulation signal from UW dark pool endpoint.
 
-    Scoring job (TODO) should emit per-ticker dark-pool-print-imbalance
-    (bullish vs bearish prints) summed over a trailing window. Dark pool
-    flow is read as institutional positioning ahead of public-market
-    moves.
+    Scoring job (``sibyl score-uw-dark-pool``,
+    src/sibyl/cli/score_uw_cli.py:_dark_pool_primary) emits per-ticker
+    dark-pool buy pressure = ``dp_buy_volume_ratio - 0.5`` so the
+    output is centered on zero. Read as institutional positioning
+    ahead of public-market moves.
     """
 
     name = "dark_pool"
@@ -56,10 +61,11 @@ class UWDarkPoolSource(FileBackedSource):
 class UWOptionsFlowSource(FileBackedSource):
     """Unusual options activity signal from UW options flow endpoint.
 
-    Scoring job (TODO) should emit per-ticker net-gamma-weighted-flow or
-    similar, summed over a trailing 5-10 trading-day window. Options
-    flow decays fastest of the three because it's driven by catalysts
-    (earnings, macro events) on a days-to-weeks horizon.
+    Scoring job (``sibyl score-uw-options-flow``,
+    src/sibyl/cli/score_uw_cli.py:_options_flow_primary) emits per-ticker
+    call/put premium skew = ``uw_flow_call_put_premium_ratio - 1.0``,
+    centered so neutral = 0. Decays fastest of the three because it's
+    driven by catalysts (earnings, macro) on a days-to-weeks horizon.
     """
 
     name = "options_flow"
