@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl walk-forward snapshot timer (Sunday 00:00 UTC weekly)
+
+[Timer]
+# Sunday 00:00 UTC: end of the trading week, before Monday open. The
+# snapshot reads whatever PerModelTracker has accumulated through
+# Saturday's settlements.
+OnCalendar=Sun *-*-* 00:00:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

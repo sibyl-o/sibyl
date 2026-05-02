@@ -88,8 +88,12 @@ def create_settlement_subscribers(
         bus = SettlementBus(persistence_path=bus_persistence)
     subscribers: list[Any] = []
 
-    # Per-model tracker (always)
-    tracker = PerModelTracker(alert_manager=alert_manager)
+    # Per-model tracker (always). Rolling Brier / accuracy survives
+    # restart via per-domain-set persist file (May 2 audit P2B/P2E).
+    tracker = PerModelTracker(
+        alert_manager=alert_manager,
+        persist_path=Path("data") / "per_model_tracker" / f"{domain_key}.json",
+    )
     bus.subscribe(tracker)
     subscribers.append(tracker)
 

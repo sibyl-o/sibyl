@@ -1,0 +1,24 @@
+[Unit]
+Description=Sibyl walk-forward snapshot — weekly per-domain Brier/accuracy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Reads PerModelTracker persistence files (data/per_model_tracker/*.json)
+# and appends a weekly observation to data/walkforward/<domain>.json. The
+# dashboard "weekly Brier per domain" panel consumes those files. Cheap
+# and idempotent — re-runs in the same ISO week skip already-recorded
+# domains rather than appending duplicates.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/walkforward_snapshot.py
+TimeoutStartSec=120
+MemoryMax=256M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-walkforward-snapshot
+
+[Install]
+WantedBy=default.target
