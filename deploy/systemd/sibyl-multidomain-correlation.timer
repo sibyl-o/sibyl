@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl multi-domain correlation timer (Sunday 00:30 UTC weekly)
+
+[Timer]
+# Sunday 00:30 UTC: 30 min after sibyl-walkforward-snapshot.timer
+# fires at 00:00, so the per-domain history files are fresh when
+# this snapshot reads them.
+OnCalendar=Sun *-*-* 00:30:00
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,25 @@
+[Unit]
+Description=Sibyl multi-domain correlation snapshot (weekly portfolio diversification)
+After=network-online.target sibyl-walkforward-snapshot.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Reads data/walkforward/<domain>.json files (produced by
+# sibyl-walkforward-snapshot.timer 30 min earlier) and computes
+# pairwise PnL correlation + diversification ratio over the
+# trailing 12-week window. Writes
+# data/multidomain/correlation_<ISO-week>.json for the dashboard
+# "portfolio diversification + correlation drift" panel.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/multidomain_correlation_snapshot.py
+TimeoutStartSec=120
+MemoryMax=256M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-multidomain-correlation
+
+[Install]
+WantedBy=default.target
