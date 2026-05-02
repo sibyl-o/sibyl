@@ -226,7 +226,7 @@
     },
     {
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "description": "LLM tool-call rate per provider/model. Source: sibyl_llm_response_seconds_count histogram. Wired 2026-05-02 (Phase K) to fill the previously-missing panel id=5.",
+      "description": "LLM API spend over time. Source: sibyl_llm_budget_used_usd gauge — cumulative USD spent in the current accounting period. Wired 2026-05-02 (Phase K) using the metric that actually emits on gmk; the originally-planned response-rate histogram is not implemented.",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -237,7 +237,7 @@
             "showPoints": "never",
             "spanNulls": true
           },
-          "unit": "reqps",
+          "unit": "currencyUSD",
           "color": { "mode": "palette-classic" }
         },
         "overrides": []
@@ -251,12 +251,12 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum by (provider, model) (rate(sibyl_llm_response_seconds_count[5m]))",
-          "legendFormat": "{{provider}}/{{model}}",
+          "expr": "sibyl_llm_budget_used_usd",
+          "legendFormat": "budget_used",
           "refId": "A"
         }
       ],
-      "title": "LLM tool-call rate",
+      "title": "LLM spend (USD, period-cumulative)",
       "type": "timeseries"
     },
     {
