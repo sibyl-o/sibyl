@@ -1,0 +1,32 @@
+# Infinity datasource — used by sibyl-risk and sibyl-festina panels to
+# pull JSON from local FastAPI endpoints (/api/risk-report, /api/pnl-attribution).
+#
+# Without this provisioning, dashboards that reference {"uid": "infinity"}
+# raise "Unknown Plugin" / "Failed to fetch" in the browser console even
+# when the plugin itself is installed (per GF_INSTALL_PLUGINS in the
+# observability compose).
+
+apiVersion: 1
+
+datasources:
+  - name: Infinity
+    # UID pinned to "infinity" — every dashboard references this exact uid.
+    uid: infinity
+    type: yesoreyeram-infinity-datasource
+    access: proxy
+    isDefault: false
+    editable: false
+    # The FastAPI ops portal runs on the docker host. Use host.docker.internal
+    # (declared via extra_hosts in docker-compose.observability.yml) so the
+    # Grafana container can reach it.
+    url: http://host.docker.internal:8271
+    jsonData:
+      # Allow http (not just https) since the ops portal is HTTP behind
+      # the Cloudflare Tunnel.
+      allowedHosts:
+        - http://host.docker.internal:8271
+      timeoutInSeconds: 10
+
+deleteDatasources:
+  - name: Infinity
+    orgId: 1
