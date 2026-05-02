@@ -3,10 +3,9 @@
 Loads the production v7 ranker from the registry, draws teacher scores
 on a recent slice of equities training data, and trains a smaller
 LightGBM regressor against the temperature-scaled (Hinton 2015) teacher
-predictions plus a fraction of hard targets — the same blended-loss
-recipe used by ``sibyl.learning.EnsembleDistiller``, just with a
-LightGBM backend so the student inherits the teacher's framework and
-produces directly comparable rank scores.
+predictions plus a fraction of hard targets (Hinton et al. 2015 blended
+soft+hard recipe), with a LightGBM backend so the student inherits the
+teacher's framework and produces directly comparable rank scores.
 
 Why LightGBM (not XGBoost) student:
   * Teacher is LightGBM LambdaRank → identical inference path / dtype.
@@ -126,7 +125,7 @@ def _soften_scores(scores: Any, temperature: float) -> Any:
     The teacher LambdaRank model emits unbounded scores; we standardize
     and squash to (0, 1) via sigmoid, then apply the Hinton temperature
     on the underlying logits.  This is the LightGBM-friendly analogue of
-    ``EnsembleDistiller._soften``.
+    Hinton et al. 2015 temperature-scaled softening.
     """
     import numpy as np
 
@@ -257,7 +256,7 @@ def distill(
 
     soft_train = _soften_scores(teacher_train_scores, temperature)
 
-    # Blend soft + hard labels — same recipe as EnsembleDistiller.
+    # Blend soft + hard labels (Hinton et al. 2015).
     # Hard labels are normalized to [0, 1] for compatibility with the
     # softened-probability scale.
     hard = np.asarray(y_train, dtype=np.float64)

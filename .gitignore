@@ -23,6 +23,11 @@ mlruns/
 reports/audit/
 data/dashboard_pane_schemas.json
 data/dashboard-audit/
+data/dashboard-inspect/
+data/grafana-audit/
+data/anomaly_subscriber_state.json
+data/sibyl.db
+.claude/scheduled_tasks.lock
 
 # Paper trading state (regenerated at runtime)
 data/paper_state*.json
