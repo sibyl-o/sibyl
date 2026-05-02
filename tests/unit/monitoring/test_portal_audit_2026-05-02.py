@@ -1190,3 +1190,74 @@ class TestWebsocketReconnect:
                 "events from disconnect window leaked — bus is supposed to be "
                 "in-memory and per-subscriber, not buffered globally"
             )
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Audit 2026-05-02 CRITICAL C3 — settlement → /ws/live bridge
+# ═══════════════════════════════════════════════════════════════════════
+
+
+class TestSettlementToLiveBridge:
+    """Pin the bridge that closes the biggest doc-vs-code drift the audit
+    found: CLAUDE.md described a settlement → /ws/live pipeline that
+    wasn't actually wired in code. This test ensures /ws/live carries
+    real-time fill notifications instead of operators getting them only
+    via 30s REST polls."""
+
+    def test_forwards_settlement_event_to_live_bus(self):
+        from datetime import UTC
+        from datetime import datetime as _dt
+
+        from sibyl.learning.settlement_bus import SettlementEvent
+        from sibyl.monitoring.ops_dashboard import SettlementToLiveBridge
+
+        captured: list[dict] = []
+
+        class _FakeBus:
+            def publish_sync(self, event):
+                captured.append(event)
+
+        bridge = SettlementToLiveBridge(_FakeBus())
+        evt = SettlementEvent(
+            contract_id="NHL-CAR",
+            predicted_prob=0.66,
+            outcome=True,
+            realized_pnl_cents=1234,
+            side="YES",
+            domain="nhl",
+            settled_at=_dt(2026, 5, 2, 18, 0, 0, tzinfo=UTC),
+        )
+        bridge.on_settlement(evt)
+
+        assert len(captured) == 1
+        published = captured[0]
+        assert published["event"] == "settlement"
+        assert published["contract_id"] == "NHL-CAR"
+        assert published["realized_pnl_cents"] == 1234
+        assert published["domain"] == "nhl"
+        assert published["settled_at"] == "2026-05-02T18:00:00+00:00"
+
+    def test_swallows_publish_failure(self):
+        """Bridge MUST never raise into the publisher chain — fan-out
+        is best-effort by contract."""
+        from datetime import UTC
+        from datetime import datetime as _dt
+
+        from sibyl.learning.settlement_bus import SettlementEvent
+        from sibyl.monitoring.ops_dashboard import SettlementToLiveBridge
+
+        class _BoomBus:
+            def publish_sync(self, _event):
+                raise RuntimeError("loop closed")
+
+        bridge = SettlementToLiveBridge(_BoomBus())
+        evt = SettlementEvent(
+            contract_id="X-1",
+            predicted_prob=0.5,
+            outcome=True,
+            realized_pnl_cents=0,
+            side="NO",
+            domain="x",
+            settled_at=_dt(2026, 5, 2, tzinfo=UTC),
+        )
+        bridge.on_settlement(evt)  # must not raise

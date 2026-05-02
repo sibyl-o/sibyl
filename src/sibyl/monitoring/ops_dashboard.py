@@ -1490,6 +1490,52 @@ def _read_autopilot_state(reader: DashboardDataReader) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+class SettlementToLiveBridge:
+    """Adapter: SettlementBus → LiveEventBus.publish_sync.
+
+    Audit 2026-05-02 CRITICAL C3 fix. CLAUDE.md described a settlement
+    → /ws/live pipeline that didn't actually exist in code: LiveTrader
+    accepted a plain SettlementBus, the dashboard's PgEventBus only
+    fed AnomalyToTicketSubscriber (research tickets), nothing bridged
+    into LiveEventBus. Operators got zero real-time fill notifications
+    despite the Live page being built around that promise.
+
+    This adapter implements the SettlementSubscriber protocol
+    (`on_settlement(event)`) and forwards each event to LiveEventBus
+    as a JSON-safe dict. Settlement events arrive on the PG listener
+    thread (not in an asyncio context) so we use `publish_sync` which
+    schedules on the captured loop.
+
+    Best-effort: any failure (loop closed, queue full, serialization
+    error) is swallowed so the publisher chain never breaks. Operators
+    still have REST polling as fallback.
+    """
+
+    def __init__(self, live_bus: Any) -> None:
+        self._live_bus = live_bus
+
+    def on_settlement(self, event: Any) -> None:  # noqa: ANN401
+        try:
+            self._live_bus.publish_sync(
+                {
+                    "event": "settlement",
+                    "contract_id": getattr(event, "contract_id", None),
+                    "predicted_prob": getattr(event, "predicted_prob", None),
+                    "outcome": getattr(event, "outcome", None),
+                    "realized_pnl_cents": getattr(event, "realized_pnl_cents", None),
+                    "side": getattr(event, "side", None),
+                    "domain": getattr(event, "domain", None),
+                    "settled_at": (
+                        event.settled_at.isoformat()
+                        if hasattr(event, "settled_at") and event.settled_at is not None
+                        else None
+                    ),
+                }
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def create_app(project_root: Path | None = None) -> Any:
     """Factory — creates the dashboard FastAPI app.
 
@@ -1563,6 +1609,12 @@ def create_app(project_root: Path | None = None) -> Any:
         # an AnomalyToTicketSubscriber to the in-process PgEventBus so settlement
         # losses (and, when wired, drift / flash crash / alpha decay / regime
         # change events) auto-enqueue research_queue tickets.
+        #
+        # ALSO bridges settlement events into LiveEventBus so the dashboard's
+        # /ws/live stream receives real-time fill notifications (audit
+        # 2026-05-02 CRITICAL C3 — the most consequential doc-vs-code drift).
+        # Before this fix, the Live page polled REST endpoints every 30s and
+        # CLAUDE.md's "settlement → /ws/live" pipeline existed only in docs.
         try:
             import asyncio
 
@@ -1572,16 +1624,23 @@ def create_app(project_root: Path | None = None) -> Any:
                 set_subscriber,
             )
             from sibyl.learning.pg_event_bus import PgEventBus
+            from sibyl.monitoring.portal_routes import get_event_bus
 
             sub = AnomalyToTicketSubscriber()
             password = SibylDatabaseConfig.from_env().password
             bus = PgEventBus(password=password or "")
             bus.subscribe(sub)
+
+            # Forward settlement events into LiveEventBus so /ws/live
+            # subscribers see them. SettlementToLiveBridge is module-level
+            # (above create_app) so tests can exercise it directly.
+            bus.subscribe(SettlementToLiveBridge(get_event_bus()))
             bus.start(loop=asyncio.get_running_loop())
             set_subscriber(sub)
             _anomaly_bus_holder["bus"] = bus
             logging.getLogger("sibyl.dashboard").info(
-                "AnomalyToTicketSubscriber started (auto research-ticket producer)"
+                "PgEventBus started: AnomalyToTicketSubscriber + "
+                "SettlementToLiveBridge subscribed (real-time fills via /ws/live)"
             )
         except Exception:  # noqa: BLE001 — never block app startup on this
             logging.getLogger("sibyl.dashboard").warning(
