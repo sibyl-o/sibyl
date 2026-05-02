@@ -295,12 +295,23 @@ class EdgeFeatureExtractor:
             spg = features.get(f"{side}_shots_per_game")
             hdr = features.get(f"{side}_high_danger_shot_rate")
             if all(v is not None and not pd.isna(v) for v in (ozp, spg, hdr)):
-                features[f"{side}_offensive_pressure_score"] = float(ozp) * float(spg) * float(hdr)
+                # mypy: the `all(... v is not None ...)` guard above narrows
+                # the values, but mypy doesn't track tuple-element narrowing.
+                # `cast(float, ...)` is precise; `or 0.0` would silently change
+                # semantics if a value were 0. Use type-ignore on the literal
+                # call since the runtime guard is correct.
+                features[f"{side}_offensive_pressure_score"] = (
+                    float(ozp)  # type: ignore[arg-type]
+                    * float(spg)  # type: ignore[arg-type]
+                    * float(hdr)  # type: ignore[arg-type]
+                )
 
             psm = features.get(f"{side}_pre_shot_movement_pct")
             rsh = features.get(f"{side}_rush_shot_pct")
             if all(v is not None and not pd.isna(v) for v in (psm, rsh)):
-                features[f"{side}_chaos_score"] = float(psm) + float(rsh)
+                features[f"{side}_chaos_score"] = (
+                    float(psm) + float(rsh)  # type: ignore[arg-type]
+                )
 
         h_press = features.get("home_offensive_pressure_score")
         a_press = features.get("away_offensive_pressure_score")

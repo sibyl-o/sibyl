@@ -2218,9 +2218,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                         "summary": f"approve {strategy} {ticker} (conf {conf:.0%})",
                         "action": "approve",
                         "link": f"live#rec-{rid}",
-                        "ts": created.isoformat()
-                        if hasattr(created, "isoformat")
-                        else (str(created) if created else None),
+                        "ts": (
+                            created.isoformat()  # type: ignore[union-attr]
+                            if hasattr(created, "isoformat")
+                            else (str(created) if created else None)
+                        ),
                         "request_id": rid,
                     }
                 )

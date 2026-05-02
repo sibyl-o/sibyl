@@ -257,6 +257,7 @@ def _parse_game_date(game: dict) -> date | None:
     if isinstance(raw, date):
         return raw
     try:
-        return pd.Timestamp(raw).date()
+        result = pd.Timestamp(raw).date()
     except Exception:
         return None
+    return result if isinstance(result, date) else None

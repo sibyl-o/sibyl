@@ -577,7 +577,7 @@ def check_pane_dependencies() -> list[Finding]:
             Finding(
                 surface="dashboard/depends_on_broken_surface",
                 check_id=f"no_pane_depends_on_recent_warn.{pane_id}",
-                severity=worst_sev,
+                severity=worst_sev,  # type: ignore[arg-type]  # narrowed at runtime
                 ok=False,
                 summary=(
                     f"{pane_id}: depends on broken surface(s) {sorted(intersect)} "
@@ -635,9 +635,10 @@ def _load_schema_snapshot() -> dict[str, dict[str, str]]:
     if not p.is_file():
         return {}
     try:
-        return json.loads(p.read_text())
+        loaded = json.loads(p.read_text())
     except Exception:
         return {}
+    return loaded if isinstance(loaded, dict) else {}
 
 
 def _save_schema_snapshot(snapshot: dict[str, dict[str, str]]) -> None:

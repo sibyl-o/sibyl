@@ -31,7 +31,13 @@ class DomainMetrics:
 
 
 class PerModelTracker:
-    """Track prediction performance per domain. SettlementSubscriber."""
+    """Track prediction performance per domain. SettlementSubscriber.
+
+    Optional ``persist_path`` causes state to be loaded at construction
+    and saved after each ``on_settlement`` so the rolling Brier /
+    accuracy survives process restarts. Without ``persist_path`` the
+    tracker is in-memory only (legacy behavior preserved).
+    """
 
     def __init__(
         self,
@@ -39,12 +45,29 @@ class PerModelTracker:
         accuracy_alert_threshold: float = 0.40,
         min_predictions_for_alert: int = 20,
         prior_strength: float = 5.0,
+        *,
+        persist_path: Path | str | None = None,
     ) -> None:
         self._alert_manager = alert_manager
         self._accuracy_alert_threshold = accuracy_alert_threshold
         self._min_predictions_for_alert = min_predictions_for_alert
         self._prior_strength = prior_strength
         self._domains: dict[str, DomainMetrics] = {}
+        self._persist_path: Path | None = Path(persist_path) if persist_path else None
+        if self._persist_path is not None and self._persist_path.exists():
+            try:
+                hydrated = PerModelTracker.load(self._persist_path)
+                self._domains = hydrated._domains
+                logger.info(
+                    "PerModelTracker hydrated from %s (%d domains)",
+                    self._persist_path,
+                    len(self._domains),
+                )
+            except Exception:
+                logger.warning(
+                    "PerModelTracker hydrate failed, starting empty",
+                    exc_info=True,
+                )
 
     # -- SettlementSubscriber protocol ------------------------------------
 
@@ -86,6 +109,18 @@ class PerModelTracker:
                     )
                 except Exception:
                     logger.debug("Alert manager call failed for %s", domain)
+
+        # Persist after every settlement so restarts don't lose
+        # accumulated rolling state. Best-effort — never crash the bus.
+        if self._persist_path is not None:
+            try:
+                self._persist_path.parent.mkdir(parents=True, exist_ok=True)
+                self.save(self._persist_path)
+            except OSError:
+                logger.debug(
+                    "PerModelTracker persist failed",
+                    exc_info=True,
+                )
 
     # -- Query methods ----------------------------------------------------
 

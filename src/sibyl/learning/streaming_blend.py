@@ -272,7 +272,7 @@ class StreamingBlendGate:
 # ── module helpers ────────────────────────────────────────────────────
 
 
-_ROLLING_DELTA_HISTORY = deque(maxlen=1000)
+_ROLLING_DELTA_HISTORY: deque[tuple[str, float]] = deque(maxlen=1000)
 """Process-wide rolling delta history (cross-domain). Used by future
 dashboard surface; here only as a hook so callers can opt-in tracking."""
 

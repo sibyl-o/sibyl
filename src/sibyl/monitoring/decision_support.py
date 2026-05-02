@@ -167,10 +167,11 @@ def _halt_dir() -> Path:
 def _read_halt_file(path: Path) -> dict[str, Any] | None:
     """Read a single ``{strategy}.halted`` file. Returns None on parse failure."""
     try:
-        return json.loads(path.read_text())
+        loaded = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError) as exc:
         logger.warning("decision_support: failed to read halt file %s: %s", path, exc)
         return None
+    return loaded if isinstance(loaded, dict) else None
 
 
 def list_active_halts(

@@ -175,9 +175,9 @@ def check_overfitting(
     if sharpe_raw is not None and n_obs_raw is not None and n_trials_raw is not None:
         try:
             dsr = deflated_sharpe_ratio(
-                sample_sharpe=float(sharpe_raw),  # type: ignore[arg-type]
-                n_observations=int(n_obs_raw),  # type: ignore[arg-type]
-                n_trials=int(n_trials_raw),  # type: ignore[arg-type]
+                sample_sharpe=float(sharpe_raw),  # type: ignore[arg-type,call-overload]
+                n_observations=int(n_obs_raw),  # type: ignore[arg-type,call-overload]
+                n_trials=int(n_trials_raw),  # type: ignore[arg-type,call-overload]
             )
         except (TypeError, ValueError):
             reasons.append("DSR inputs not numeric; DSR skipped")

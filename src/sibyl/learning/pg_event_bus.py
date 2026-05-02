@@ -44,6 +44,7 @@ import socket
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent, SettlementSubscriber
@@ -67,11 +68,10 @@ class PgEventBus:
         enable_pg: bool = True,
         producer_id: str | None = None,
         replay_hours: int = 24,
-        persistence_path: object | None = None,
+        persistence_path: str | Path | None = None,
     ) -> None:
         # Path is forwarded to the wrapped SettlementBus so the retry
-        # queue survives restarts (May 2 audit P1.7). Untyped to avoid
-        # importing pathlib.Path here; SettlementBus accepts str | Path.
+        # queue survives restarts (May 2 audit P1.7).
         self._local_bus = SettlementBus(persistence_path=persistence_path)
         self._dsn = dsn
         self._password = password

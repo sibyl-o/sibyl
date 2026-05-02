@@ -21,6 +21,7 @@ one team per contract) are passed through unchanged — they are not paired.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, Protocol
 
 
@@ -65,11 +66,15 @@ def _dedup_key(r: _ScanResult) -> tuple | None:
     return None
 
 
-def dedupe_binary_pairs(results: list[_ScanResult]) -> list[_ScanResult]:
+def dedupe_binary_pairs(results: Sequence[_ScanResult]) -> list[_ScanResult]:
     """Return a new list with at most one canonical side per binary event.
 
     Order-preserving. Within each duplicate group, the alphabetically-first
     ticker is kept so the choice is deterministic across runs.
+
+    Accepts ``Sequence`` (covariant) so callers can pass e.g.
+    ``list[NHLScanResult]`` without a copy / cast — list invariance was
+    forcing every domain caller to type-ignore the call site.
     """
     canonical: dict[tuple, str] = {}
     for r in results:
