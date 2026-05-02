@@ -146,6 +146,7 @@ class CryptoFeatureExtractor:
         cross_domain_econ: dict[str, float] | None = None,
         kol_signals: dict[str, float] | None = None,
         kalshi_market: dict[str, int | float] | None = None,
+        mev_signals: dict[str, float] | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -435,6 +436,18 @@ class CryptoFeatureExtractor:
             for key in _KOL_KEYS:
                 features[key] = float("nan")
 
+        # --- MEV / DEX flow features (5) — Pillar 5 ---
+        # Hydrated when CryptoModelTrainer.config.use_mev_features=True.
+        # When None (default for v16b production retrains), all keys
+        # default NaN — preserves byte-identical retrains.
+        _MEV_KEYS = _mev_dex_keys()
+        if mev_signals is not None:
+            for key in _MEV_KEYS:
+                features[key] = mev_signals.get(key, float("nan"))
+        else:
+            for key in _MEV_KEYS:
+                features[key] = float("nan")
+
         # --- Kalshi prediction market microstructure features (6) ---
         if kalshi_market is not None:
             from sibyl.domains.crypto.features.kalshi_microstructure import (
@@ -646,6 +659,13 @@ class CryptoFeatureExtractor:
             "kalshi_volume_rank",
             "kalshi_oi_ratio",
             "kalshi_spread_tightness",
+            # MEV / DEX flow (Pillar 5) — supplementary, requires the
+            # sibyl-ingest-crypto-mev daily fetcher + use_mev_features flag
+            "mev_sandwich_share_7d",
+            "mev_liquidation_share_7d",
+            "mev_total_usd_zscore_30d",
+            "dex_aggregate_volume_zscore_30d",
+            "dex_aggregate_tvl_pct_change_7d",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -913,6 +933,12 @@ class CryptoFeatureExtractor:
             "kalshi_volume_rank",
             "kalshi_oi_ratio",
             "kalshi_spread_tightness",
+            # MEV / DEX flow (5) — Pillar 5
+            "mev_sandwich_share_7d",
+            "mev_liquidation_share_7d",
+            "mev_total_usd_zscore_30d",
+            "dex_aggregate_volume_zscore_30d",
+            "dex_aggregate_tvl_pct_change_7d",
         ]
         return {n: float("nan") for n in names}
 
@@ -2850,3 +2876,14 @@ class CryptoFeatureExtractor:
         features["momentum_speed_regime"] = float(regime)
 
         return features
+
+
+def _mev_dex_keys() -> tuple[str, ...]:
+    """5 MEV / DEX features — Pillar 5 (sibyl.domains.crypto.mev_loader)."""
+    return (
+        "mev_sandwich_share_7d",
+        "mev_liquidation_share_7d",
+        "mev_total_usd_zscore_30d",
+        "dex_aggregate_volume_zscore_30d",
+        "dex_aggregate_tvl_pct_change_7d",
+    )

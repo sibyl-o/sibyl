@@ -68,7 +68,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 209
+        assert len(extractor.feature_names()) == 214
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -1033,6 +1033,12 @@ class TestBackwardCompat:
             "kalshi_volume_rank",
             "kalshi_oi_ratio",
             "kalshi_spread_tightness",
+            # MEV / DEX flow (Pillar 5)
+            "mev_sandwich_share_7d",
+            "mev_liquidation_share_7d",
+            "mev_total_usd_zscore_30d",
+            "dex_aggregate_volume_zscore_30d",
+            "dex_aggregate_tvl_pct_change_7d",
         }
         assert supplementary == expected_supplementary
 

@@ -356,7 +356,7 @@ class TestMLModel:
 
         # Train a tiny model
         rng = np.random.default_rng(42)
-        X = rng.standard_normal((200, 209))
+        X = rng.standard_normal((200, 214))
         y = (X[:, 0] > 0).astype(int)
         clf = xgb.XGBClassifier(n_estimators=5, max_depth=2, random_state=42)
         clf.fit(X, y, verbose=False)
@@ -371,14 +371,14 @@ class TestMLModel:
         model.load()
         assert model.is_ml
         assert model._xgb_model is not None
-        assert len(model._feature_names) == 209
+        assert len(model._feature_names) == 214
 
     def test_ml_predict_with_prices(self, tmp_path):
         """ML model produces valid predictions when price data provided."""
         import xgboost as xgb
 
         rng = np.random.default_rng(42)
-        X = rng.standard_normal((200, 209))
+        X = rng.standard_normal((200, 214))
         y = (X[:, 0] > 0).astype(int)
         clf = xgb.XGBClassifier(n_estimators=5, max_depth=2, random_state=42)
         clf.fit(X, y, verbose=False)
@@ -404,14 +404,14 @@ class TestMLModel:
         assert result["model_type"] == "crypto_ml"
         assert 0.01 <= result["probability"] <= 0.99
         assert 0.2 <= result["confidence"] <= 0.9
-        assert result["n_features"] == 209
+        assert result["n_features"] == 214
 
     def test_ml_falls_back_without_prices(self, tmp_path):
         """ML model falls back to baseline when no price data provided."""
         import xgboost as xgb
 
         rng = np.random.default_rng(42)
-        X = rng.standard_normal((200, 209))
+        X = rng.standard_normal((200, 214))
         y = (X[:, 0] > 0).astype(int)
         clf = xgb.XGBClassifier(n_estimators=5, max_depth=2, random_state=42)
         clf.fit(X, y, verbose=False)
@@ -436,7 +436,7 @@ class TestMLModel:
         import xgboost as xgb
 
         rng = np.random.default_rng(42)
-        X = rng.standard_normal((200, 209))
+        X = rng.standard_normal((200, 214))
         y = (X[:, 0] > 0).astype(int)
         clf = xgb.XGBClassifier(n_estimators=5, max_depth=2, random_state=42)
         clf.fit(X, y, verbose=False)
@@ -493,7 +493,7 @@ class TestMLModel:
         import xgboost as xgb
 
         rng = np.random.default_rng(42)
-        X = rng.standard_normal((200, 209))
+        X = rng.standard_normal((200, 214))
         y = (X[:, 0] > 0).astype(int)
         clf = xgb.XGBClassifier(n_estimators=10, max_depth=3, random_state=42)
         clf.fit(X, y, verbose=False)
@@ -581,7 +581,7 @@ class TestPlattCalibration:
         import xgboost as xgb
 
         rng = np.random.default_rng(42)
-        X = rng.standard_normal((200, 209))
+        X = rng.standard_normal((200, 214))
         y = (X[:, 0] > 0).astype(int)
         clf = xgb.XGBClassifier(n_estimators=5, max_depth=2, random_state=42)
         clf.fit(X, y, verbose=False)
@@ -617,7 +617,7 @@ class TestPlattCalibration:
         import xgboost as xgb
 
         rng = np.random.default_rng(42)
-        X = rng.standard_normal((200, 209))
+        X = rng.standard_normal((200, 214))
         y = (X[:, 0] > 0).astype(int)
         clf = xgb.XGBClassifier(n_estimators=5, max_depth=2, random_state=42)
         clf.fit(X, y, verbose=False)
