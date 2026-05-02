@@ -504,6 +504,14 @@ def run_worker(
 
     review_dir.mkdir(parents=True, exist_ok=True)
     rp = Path(manifest.review_path)
+    # Strip ANTHROPIC_API_KEY from subprocess env so claude routes through
+    # the operator's Max plan subscription instead of the API tier.
+    # Phase 1 of stabilization: same fix as in weekly_lessons_synthesis.py.
+    sub_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_API_KEY")
+    }
     try:
         proc = subprocess.run(  # noqa: S603 — operator-controlled cmd
             cmd,
@@ -512,6 +520,7 @@ def run_worker(
             text=True,
             timeout=timeout_s,
             check=False,
+            env=sub_env,
         )
     except subprocess.TimeoutExpired:
         return {"ok": False, "reason": "timeout", "timeout_s": timeout_s}

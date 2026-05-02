@@ -175,8 +175,36 @@ def _resolve_claude_bin() -> str:
     return "claude"
 
 
+def _claude_subprocess_env() -> dict[str, str]:
+    """Build the env for the claude subprocess.
+
+    CRITICAL: strip ANTHROPIC_API_KEY (and friends) from the inherited env.
+    Claude Code's authentication priority is:
+      ANTHROPIC_API_KEY env > .credentials.json (subscription session)
+
+    If our /etc/sibyl/env exports ANTHROPIC_API_KEY (it does, for other
+    consumers like LLMSignalCache), Claude Code routes invocations through
+    the API instead of the operator's Max plan subscription. The result
+    is "Credit balance is too low" errors even though the subscription is
+    paid + active.
+
+    By stripping these vars from the subprocess env, claude falls back to
+    its on-disk session credentials (~/.claude/.credentials.json) and
+    bills against the subscription as intended.
+    """
+    env = dict(os.environ)
+    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_API_KEY"):
+        env.pop(key, None)
+    return env
+
+
 def _call_claude(prompt: str, *, timeout_s: int = 600) -> str | None:
-    """Invoke ``claude --print`` with the synthesis prompt. Returns stdout."""
+    """Invoke ``claude --print`` with the synthesis prompt. Returns stdout.
+
+    Returns None on any failure — the caller should fall back to Ollama
+    (see ``_call_ollama``) so the synthesizer never blocks the flywheel
+    on a single LLM-provider outage.
+    """
     bin_path = _resolve_claude_bin()
     try:
         result = subprocess.run(
@@ -186,6 +214,7 @@ def _call_claude(prompt: str, *, timeout_s: int = 600) -> str | None:
             text=True,
             timeout=timeout_s,
             check=False,
+            env=_claude_subprocess_env(),
         )
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
         logger.warning("claude --print unavailable (bin=%s): %s", bin_path, exc)
@@ -199,6 +228,117 @@ def _call_claude(prompt: str, *, timeout_s: int = 600) -> str | None:
         )
         return None
     return result.stdout
+
+
+def _call_ollama(
+    prompt: str,
+    *,
+    model: str | None = None,
+    timeout_s: int = 600,
+    base_url: str | None = None,
+) -> str | None:
+    """Free local fallback when claude is unavailable.
+
+    Hits Ollama's /api/generate over HTTP. Lookup order for model:
+      1. ``model`` arg (caller override)
+      2. SIBYL_OLLAMA_MODEL env var
+      3. ``qwen2.5:7b`` (default — pulled on gmk for synthesizer use)
+
+    Returns None on any failure (model not pulled, ollama down, timeout).
+    Tries to extract just the JSON payload if the model wraps it in
+    markdown fences — the parsing layer downstream is strict.
+    """
+    import urllib.error
+    import urllib.request
+
+    base = base_url or os.environ.get("SIBYL_OLLAMA_URL", "http://localhost:11434")
+    chosen_model = model or os.environ.get("SIBYL_OLLAMA_MODEL", "qwen2.5:7b")
+
+    body = json.dumps(
+        {
+            "model": chosen_model,
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": 0.2, "num_ctx": 16384},
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base}/api/generate",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+        logger.warning("ollama call failed (model=%s, base=%s): %s", chosen_model, base, exc)
+        return None
+    text = payload.get("response")
+    if not isinstance(text, str) or not text.strip():
+        logger.warning("ollama returned empty response (model=%s)", chosen_model)
+        return None
+    return text
+
+
+_PROVIDER_COUNTER_PATH = Path("data/llm_provider_stats.json")
+
+
+def _record_provider_use(provider: str, *, ok: bool) -> None:
+    """Append a single LLM-call outcome to the dashboard-visible counter.
+
+    ``data/llm_provider_stats.json`` keeps running totals so the dashboard
+    can surface 'preferred provider (claude) failed N times in last 24h,
+    falling back to ollama'. If claude starts silently failing again
+    (e.g. billing leak, expired session), the operator sees it on the
+    dashboard rather than discovering it 15 days later.
+
+    Best-effort: any IO failure is swallowed — the counter is observability,
+    not a correctness primitive.
+    """
+    try:
+        _PROVIDER_COUNTER_PATH.parent.mkdir(parents=True, exist_ok=True)
+        if _PROVIDER_COUNTER_PATH.is_file():
+            stats = json.loads(_PROVIDER_COUNTER_PATH.read_text())
+        else:
+            stats = {"by_provider": {}, "last_call": {}}
+        bp = stats.setdefault("by_provider", {})
+        bucket = bp.setdefault(provider, {"ok": 0, "fail": 0})
+        bucket["ok" if ok else "fail"] += 1
+        stats["last_call"] = {
+            "provider": provider,
+            "ok": ok,
+            "ts": datetime.now(UTC).isoformat(),
+        }
+        _PROVIDER_COUNTER_PATH.write_text(json.dumps(stats, indent=2))
+    except OSError:
+        logger.debug("synth: could not write provider counter", exc_info=True)
+
+
+def _call_llm(prompt: str, *, timeout_s: int = 600) -> tuple[str | None, str]:
+    """Try claude (Max plan subscription) first, fall back to local Ollama.
+
+    Order matters: claude has stronger structured-output discipline + the
+    operator already pays for it. Ollama is the resilience layer — when
+    claude is unreachable (network, billing, expired session), the
+    synthesizer keeps running rather than going dark for a week.
+
+    Returns (output, provider_used) so the caller can log/print which
+    backend actually answered. provider_used is one of 'claude', 'ollama',
+    or 'none' if both failed.
+    """
+    out = _call_claude(prompt, timeout_s=timeout_s)
+    if out:
+        _record_provider_use("claude", ok=True)
+        return out, "claude"
+    _record_provider_use("claude", ok=False)
+    logger.info("synth: claude unavailable, falling back to local ollama")
+    out = _call_ollama(prompt, timeout_s=timeout_s)
+    if out:
+        _record_provider_use("ollama", ok=True)
+        return out, "ollama"
+    _record_provider_use("ollama", ok=False)
+    return None, "none"
 
 
 def _parse_synthesis(raw: str) -> dict[str, Any] | None:
@@ -380,14 +520,18 @@ def main() -> int:
             tournament,
             max_hypotheses=args.max_hypotheses,
         )
-        print(f"[synthesis] calling claude --print ({len(prompt)} chars)...")
-        raw = _call_claude(prompt)
+        print(f"[synthesis] calling LLM (claude → ollama fallback) ({len(prompt)} chars)...")
+        raw, provider = _call_llm(prompt)
         if raw is None:
-            print("[synthesis] claude unavailable; aborting", file=sys.stderr)
+            print("[synthesis] both claude and ollama unavailable; aborting", file=sys.stderr)
             return 1
+        print(f"[synthesis] used: {provider}")
         parsed = _parse_synthesis(raw)
         if parsed is None:
-            print("[synthesis] claude output not valid JSON; aborting", file=sys.stderr)
+            print(
+                f"[synthesis] LLM output ({provider}) not valid JSON; aborting",
+                file=sys.stderr,
+            )
             return 1
 
     summary = parsed.get("summary", "(no summary)")

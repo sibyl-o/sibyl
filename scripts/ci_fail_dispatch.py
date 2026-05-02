@@ -303,6 +303,14 @@ def spawn_fixer(
         log_fh = log_path.open("ab")
     stdout_target = log_fh if log_fh is not None else subprocess.DEVNULL
     stderr_target = log_fh if log_fh is not None else subprocess.DEVNULL
+    # Strip ANTHROPIC_API_KEY from subprocess env so claude routes through
+    # the operator's Max plan subscription instead of the depleted API tier.
+    # Phase 1 of stabilization: same fix as weekly_lessons_synthesis.py.
+    sub_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_API_KEY")
+    }
     try:
         proc = subprocess.Popen(  # noqa: S603 — operator-controlled cmd
             cmd,
@@ -310,6 +318,7 @@ def spawn_fixer(
             stdout=stdout_target,
             stderr=stderr_target,
             start_new_session=True,
+            env=sub_env,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         logger.error("failed to spawn fixer: %s", exc)
