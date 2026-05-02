@@ -113,8 +113,7 @@ def test_revision_chain_is_linear() -> None:
         visited.add(cur)
         cur = revisions.get(cur)
     assert visited == set(revisions.keys()), (
-        f"Walk from head didn't cover all revisions; "
-        f"unreachable: {set(revisions.keys()) - visited}"
+        f"Walk from head didn't cover all revisions; unreachable: {set(revisions.keys()) - visited}"
     )
 
 
@@ -131,9 +130,7 @@ def test_revision_id_matches_file_prefix() -> None:
         prefix = m.group(1)
         meta = _parse_revision_metadata(path)
         if meta["revision"] != prefix:
-            mismatches.append(
-                f"{path.name}: file prefix={prefix} but revision={meta['revision']}"
-            )
+            mismatches.append(f"{path.name}: file prefix={prefix} but revision={meta['revision']}")
     assert not mismatches, "File-prefix / revision-id mismatches:\n" + "\n".join(mismatches)
 
 
