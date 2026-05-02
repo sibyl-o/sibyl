@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
 from sibyl.learning.pg_event_bus import (
@@ -257,6 +257,163 @@ class TestPgPersistence:
         result = bus._persist_event("settlement", "settlement", "crypto", {})
         assert result is None
         assert bus._pg_available is False
+
+
+# ── Reconnect + ordering — production stability surface ──────────────
+
+
+class TestReconnectAndOrdering:
+    """Locks the substrate the flywheel depends on:
+    - Mid-publish PG failure must not drop local delivery (in-memory
+      bus is the at-least-once safety net).
+    - After a failed persist, _schedule_reconnect must fire so PG comes
+      back when the outage ends.
+    - Within a single producer instance, subscribers receive events in
+      publish order (the local bus is sequential by design).
+    - replay_since orders by id ASC so cross-process replay preserves
+      origination order.
+    """
+
+    def _bus_with_mock_conn(self):
+        bus = PgEventBus(enable_pg=False)
+        mock_conn = MagicMock()
+        mock_cursor = MagicMock()
+        mock_cursor.fetchone.return_value = (42,)
+        mock_conn.cursor.return_value.__enter__ = lambda s: mock_cursor
+        mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        bus._publisher_conn = mock_conn
+        bus._reader_conn = mock_conn
+        bus._pg_available = True
+        return bus, mock_conn, mock_cursor
+
+    def _settlement(self, contract_id: str, pnl_cents: int = 100):
+        return SettlementEvent(
+            contract_id=contract_id,
+            predicted_prob=0.6,
+            outcome=True,
+            realized_pnl_cents=pnl_cents,
+            side="yes",
+            domain="crypto",
+            settled_at=datetime.now(UTC),
+        )
+
+    def test_publish_delivers_locally_when_persist_fails(self):
+        # Critical invariant: the in-memory bus must remain the safety
+        # net. If publish() swallowed events on PG failure, settlement
+        # subscribers would silently miss losses during an outage.
+        bus, _, cursor = self._bus_with_mock_conn()
+        import psycopg2
+
+        cursor.execute.side_effect = psycopg2.OperationalError("down")
+
+        sub = MagicMock()
+        sub.on_settlement = MagicMock()
+        bus.subscribe(sub)
+
+        bus.publish(self._settlement("C001"))
+
+        sub.on_settlement.assert_called_once()
+        assert bus._pg_available is False
+
+    def test_persist_failure_schedules_reconnect_thread(self):
+        bus, _, cursor = self._bus_with_mock_conn()
+        import psycopg2
+
+        cursor.execute.side_effect = psycopg2.OperationalError("down")
+        # Sanity: no reconnect thread before the failure.
+        assert bus._reconnect_thread is None
+
+        bus._persist_event("settlement", "settlement", "crypto", {"x": 1})
+
+        # _schedule_reconnect spawns a daemon thread; the bus stops it
+        # on stop(). Verify it was started.
+        assert bus._reconnect_thread is not None
+        assert bus._reconnect_thread.is_alive()
+        # Cleanup so the daemon doesn't outlive the test.
+        bus._stop_requested = True
+
+    def test_local_subscribers_receive_in_publish_order(self):
+        # The in-memory bus is sequential, so ordering within one
+        # producer is straightforward — but pin it so a future
+        # async-ification doesn't silently reorder.
+        bus, _, _ = self._bus_with_mock_conn()
+        received: list[str] = []
+
+        class _Recorder:
+            def on_settlement(self, event):
+                received.append(event.contract_id)
+
+        bus.subscribe(_Recorder())
+        for cid in ("C001", "C002", "C003", "C004", "C005"):
+            bus.publish(self._settlement(cid))
+
+        assert received == ["C001", "C002", "C003", "C004", "C005"]
+
+    def test_local_delivery_continues_after_persist_starts_failing(self):
+        # First two publishes succeed; persist starts failing on the
+        # third. All five must reach the subscriber regardless.
+        bus, _, cursor = self._bus_with_mock_conn()
+        import psycopg2
+
+        sentinel: list[str] = []
+
+        class _Recorder:
+            def on_settlement(self, event):
+                sentinel.append(event.contract_id)
+
+        bus.subscribe(_Recorder())
+
+        # First two: clean.
+        bus.publish(self._settlement("C001"))
+        bus.publish(self._settlement("C002"))
+
+        # PG goes down for the rest.
+        cursor.execute.side_effect = psycopg2.OperationalError("down")
+        bus.publish(self._settlement("C003"))
+        bus.publish(self._settlement("C004"))
+        bus.publish(self._settlement("C005"))
+
+        assert sentinel == ["C001", "C002", "C003", "C004", "C005"]
+        assert bus._pg_available is False
+        bus._stop_requested = True
+
+    def test_replay_orders_by_id_ascending(self):
+        # Cross-process ordering guarantee: PgEventBus.replay_since reads
+        # ORDER BY id ASC so subscribers replaying after a restart see
+        # the same origination order as the original producers.
+        bus, _, cursor = self._bus_with_mock_conn()
+        # Mock fetchall to return three settlement payloads in id order.
+        # The SQL is ORDER BY id ASC; the cursor mock just returns what
+        # we hand it, so the test verifies the function preserves that
+        # order through deserialization.
+        events_in = [
+            self._settlement("C001", 10),
+            self._settlement("C002", 20),
+            self._settlement("C003", 30),
+        ]
+        cursor.fetchall.return_value = [(_serialize_settlement(e), e.domain) for e in events_in]
+
+        out = bus.replay_since(datetime.now(UTC) - timedelta(hours=1), "settlement")
+
+        assert [e.contract_id for e in out] == ["C001", "C002", "C003"]
+        assert [e.realized_pnl_cents for e in out] == [10, 20, 30]
+        # Verify ORDER BY id ASC in SQL — locks the cross-process
+        # ordering contract at the query level.
+        sql = cursor.execute.call_args[0][0]
+        assert "ORDER BY id ASC" in sql
+
+    def test_stop_halts_reconnect_loop(self):
+        # _schedule_reconnect's worker spins on `not self._stop_requested`;
+        # stop() must flip that flag so the daemon thread exits cleanly.
+        bus, _, cursor = self._bus_with_mock_conn()
+        import psycopg2
+
+        cursor.execute.side_effect = psycopg2.OperationalError("down")
+        bus._persist_event("settlement", "settlement", "crypto", {"x": 1})
+        assert bus._reconnect_thread is not None
+
+        bus.stop()
+        assert bus._stop_requested is True
 
 
 # ── Notify handler ──────────────────────────────────────────────────

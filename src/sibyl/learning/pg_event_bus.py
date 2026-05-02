@@ -9,6 +9,29 @@ Wraps the existing ``SettlementBus`` (composition) to add:
 
 Graceful degradation: when PG is unavailable, behaves identically to
 the original in-memory ``SettlementBus``.
+
+Production guarantees (locked by tests in ``test_pg_event_bus.py``):
+
+* **Local delivery is at-least-once**: ``publish()`` always invokes
+  the in-memory bus before attempting PG persist, so subscribers
+  receive every event even when PG is down. The trade-off is that
+  local subscribers are *not* deduplicated against the eventual PG
+  replay — subscribers with idempotent settlement handlers (the
+  default for online learning) are unaffected; subscribers that
+  count events should dedupe by ``contract_id + settled_at``.
+* **Order preservation per producer**: ``publish()`` is sequential
+  inside one process, and ``replay_since()`` orders by ``id ASC``
+  so cross-process replay sees origination order. Strict ordering
+  across producers is NOT guaranteed (PG ``id`` is monotone within
+  a session but interleaving between concurrent inserters is
+  determined by transaction commit order, not application call order).
+* **Reconnect-on-failure**: a failed ``_persist_event`` flips
+  ``_pg_available`` to False and spawns a daemon reconnect thread
+  that retries every 30s until ``_try_connect()`` succeeds.
+  ``stop()`` flips ``_stop_requested`` so the daemon exits cleanly.
+* **Stale tolerance**: cross-domain cache entries default to a 300s
+  freshness window in ``get_cached_signal``; consumers that need a
+  tighter window pass ``max_age_seconds`` explicitly.
 """
 
 from __future__ import annotations
