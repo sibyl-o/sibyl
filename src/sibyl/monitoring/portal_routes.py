@@ -39,10 +39,22 @@ import asyncio
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+# Strict charset for operator-supplied strategy names. Audit 2026-05-02
+# C1 / W2 HIGH: the un-validated strategy field on /halt-strategy was
+# part of a stored-XSS chain — the value flowed into audit.html via the
+# DenseTable default-render path. Even with the table.js escapeHtml
+# fix in place (defense in depth), strategy names should never contain
+# characters that have no business in a strategy identifier (path
+# separators, HTML-significant, control chars). Allows alphanumeric +
+# underscore + hyphen + dot, length 1-64. Used by /halt-strategy and
+# /clear-killswitch.
+_STRATEGY_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 if TYPE_CHECKING:
     # Static-type-only imports. The actual symbols are hoisted into
@@ -873,6 +885,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         reason = (body.get("reason") or "manual_halt_via_portal").strip()
         if not strategy:
             raise HTTPException(status_code=400, detail="strategy is required")
+        if not _STRATEGY_NAME_RE.match(strategy):
+            raise HTTPException(
+                status_code=400,
+                detail="strategy must be alphanumeric + _-.; max 64 chars",
+            )
         try:
             from sibyl.monitoring.audit_trail import AuditTrail
             from sibyl.monitoring.strategy_kill_switch import halt_file
@@ -904,6 +921,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         reason = (body.get("reason") or "operator_cleared_via_portal").strip()
         if not strategy:
             raise HTTPException(status_code=400, detail="strategy is required")
+        if not _STRATEGY_NAME_RE.match(strategy):
+            raise HTTPException(
+                status_code=400,
+                detail="strategy must be alphanumeric + _-.; max 64 chars",
+            )
         try:
             from sibyl.monitoring.audit_trail import AuditTrail
             from sibyl.monitoring.strategy_kill_switch import clear_halt

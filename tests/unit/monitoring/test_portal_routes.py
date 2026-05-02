@@ -352,6 +352,43 @@ class TestMutatingEndpoints:
         r = client.post("/api/portal/halt-strategy", json={})
         assert r.status_code == 400
 
+    def test_halt_rejects_xss_payload_in_strategy(self, client):
+        """Audit 2026-05-02 C1: strategy field was part of an XSS chain
+        (DenseTable default-render path → audit.html). Strict regex
+        blocks anything that isn't [A-Za-z0-9_.-]{1,64}, including
+        every HTML-significant character.
+        """
+        for payload in (
+            "<script>alert(1)</script>",
+            "test'; DROP TABLE--",
+            "test\nstrategy",
+            "../../../etc/passwd",
+            "test\x00null",
+            "a" * 100,  # too long
+        ):
+            r = client.post("/api/portal/halt-strategy", json={"strategy": payload})
+            assert r.status_code == 400, f"payload {payload!r} should be rejected"
+
+    def test_halt_accepts_legitimate_strategy_names(self, client):
+        """Don't break real strategy names while tightening the regex."""
+        for name in (
+            "vrp",
+            "put_write",
+            "paper_economics",
+            "Economics",
+            "delta-hedge",
+            "v8c.trial",
+        ):
+            r = client.post("/api/portal/halt-strategy", json={"strategy": name})
+            assert r.status_code == 200, f"name {name!r} should be accepted"
+
+    def test_clear_killswitch_rejects_xss_payload(self, client):
+        r = client.post(
+            "/api/portal/clear-killswitch",
+            json={"strategy": "<script>alert(1)</script>"},
+        )
+        assert r.status_code == 400
+
     def test_approve_rec_missing(self, client):
         r = client.post(
             "/api/portal/approve-rec",

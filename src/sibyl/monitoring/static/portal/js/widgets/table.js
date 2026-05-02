@@ -8,6 +8,23 @@
   "use strict";
   window.SibylWidgets = window.SibylWidgets || {};
 
+  // HTML escape for the default-render path. Audit 2026-05-02 W2 CRITICAL:
+  // raw `r[c.key]` interpolation into innerHTML was the XSS sink that, in
+  // combination with CSP `unsafe-inline` and unsanitised stored fields
+  // (audit-trail strategy/contract_id, worklist summary, lessons summary),
+  // gave an attacker a stored-XSS chain that exfiltrates the operator's
+  // localStorage API key. Columns that need raw HTML must opt in via an
+  // explicit `render(row)` function.
+  function escapeHtml(v) {
+    if (v == null) return "";
+    return String(v)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   function render(root, opts) {
     if (!root) return;
     opts = opts || {};
@@ -94,7 +111,9 @@
         <tr class="${i % 2 ? 'alt' : ''}">
           ${columns.map(c => {
             const cls = c.num ? "num" : "";
-            const v = c.render ? c.render(r) : (r[c.key] == null ? "" : r[c.key]);
+            // Custom render functions are trusted (defined statically in
+            // page JS); the default branch escapes to block stored XSS.
+            const v = c.render ? c.render(r) : escapeHtml(r[c.key]);
             return `<td class="${cls}">${v}</td>`;
           }).join("")}
         </tr>
