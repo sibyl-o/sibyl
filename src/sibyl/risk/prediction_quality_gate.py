@@ -52,6 +52,18 @@ class PredictionQualityConfig:
     max_expert_failure_ratio: float = 0.50
     # Block if model returned should_trade=False
     enforce_should_trade: bool = True
+    # Maximum acceptable conformal/Venn-ABERS interval width before
+    # blocking the prediction. Wide intervals = high uncertainty about
+    # the probability itself — even if the point estimate looks edgy,
+    # the underlying distribution may straddle 0.5. Wasserstein-Kelly
+    # already shrinks position size as a function of interval radius,
+    # but a hard gate is appropriate when the interval becomes so wide
+    # that the predicted edge could plausibly be noise.
+    #
+    # Production default: 1.0 (disabled — preserves prior behavior).
+    # Recommended live value: 0.20–0.30 for crypto, 0.15 for equities.
+    # Compares against (prob_upper - prob_lower) from the prediction.
+    max_interval_width: float = 1.0
 
 
 @dataclass
@@ -176,6 +188,30 @@ class PredictionQualityGate:
                 details["expert_health"] = "BLOCKED"
             else:
                 details["expert_health"] = "OK"
+
+        # Check 5: Conformal / Venn-ABERS interval width
+        # Prefers the conformal interval over Venn-ABERS when both are
+        # present — conformal predictors typically produce tighter, more
+        # adaptive intervals (regime-aware variants are tighter still).
+        # Reads upper/lower from the prediction dict, not the trainer's
+        # interval objects, so it's domain-agnostic.
+        if self.config.max_interval_width < 1.0:
+            lo = prediction.get("conformal_lower")
+            hi = prediction.get("conformal_upper")
+            if lo is None or hi is None:
+                lo = prediction.get("prob_lower")
+                hi = prediction.get("prob_upper")
+            if isinstance(lo, (int, float)) and isinstance(hi, (int, float)):
+                checks_run += 1
+                width = float(hi) - float(lo)
+                if width > self.config.max_interval_width:
+                    checks_failed += 1
+                    reasons.append(
+                        f"interval_width: {width:.3f} > {self.config.max_interval_width:.3f}"
+                    )
+                    details["interval_width"] = "BLOCKED"
+                else:
+                    details["interval_width"] = "OK"
 
         # Compute quality score (0.0 = terrible, 1.0 = perfect)
         # H9: Return 0.0 when no checks ran (unknown quality != perfect quality)

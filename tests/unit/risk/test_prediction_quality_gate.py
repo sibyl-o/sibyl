@@ -160,3 +160,70 @@ class TestPredictionQualityGate:
         assert not result.passed
         assert result.checks_failed >= 3
         assert len(result.details) >= 3
+
+    # -- Interval width gate (Check 5) --
+
+    def test_interval_width_disabled_by_default_passes_wide(self):
+        # Default max_interval_width=1.0 means the check is opt-in.
+        # A pre-2026-05-02 caller passing wide intervals should still pass.
+        gate = self._gate()
+        result = gate.check(
+            {
+                "probability": 0.70,
+                "prob_lower": 0.10,
+                "prob_upper": 0.95,  # width=0.85, but check disabled
+            }
+        )
+        assert result.passed
+        assert "interval_width" not in result.details
+
+    def test_interval_width_blocks_when_too_wide(self):
+        gate = self._gate(max_interval_width=0.20)
+        result = gate.check(
+            {
+                "probability": 0.70,
+                "prob_lower": 0.55,
+                "prob_upper": 0.95,  # width=0.40 > 0.20
+            }
+        )
+        assert not result.passed
+        assert "interval_width" in result.reason
+        assert result.details["interval_width"] == "BLOCKED"
+
+    def test_interval_width_passes_when_tight(self):
+        gate = self._gate(max_interval_width=0.20)
+        result = gate.check(
+            {
+                "probability": 0.70,
+                "prob_lower": 0.65,
+                "prob_upper": 0.78,  # width=0.13 < 0.20
+            }
+        )
+        assert result.passed
+        assert result.details["interval_width"] == "OK"
+
+    def test_interval_width_prefers_conformal_over_venn_abers(self):
+        # Both conformal and venn-abers intervals are present; the gate
+        # must read the conformal pair (typically tighter and more
+        # adaptive). If the conformal interval is tight, the gate passes
+        # even when the Venn-ABERS interval is wider.
+        gate = self._gate(max_interval_width=0.20)
+        result = gate.check(
+            {
+                "probability": 0.70,
+                "prob_lower": 0.40,  # Venn-ABERS, width=0.50
+                "prob_upper": 0.90,
+                "conformal_lower": 0.65,  # tight conformal, width=0.10
+                "conformal_upper": 0.75,
+            }
+        )
+        assert result.passed
+        assert result.details["interval_width"] == "OK"
+
+    def test_interval_width_skipped_when_intervals_missing(self):
+        # No interval fields → check skipped (no false-block on prediction
+        # paths that don't compute intervals at all, e.g. baseline BS).
+        gate = self._gate(max_interval_width=0.20)
+        result = gate.check({"probability": 0.70})
+        assert result.passed
+        assert "interval_width" not in result.details
