@@ -45,7 +45,24 @@ logger = logging.getLogger("sibyl.festina_review_dispatch")
 
 DEFAULT_DISPATCH_DIR = Path("data/festina_dispatch")
 DEFAULT_REVIEW_DIR = Path("data/festina")
-DEFAULT_FIXER_CMD = "claude --print --dangerously-skip-permissions"
+
+
+# Pinned binary path: SIBYL_CLAUDE_CLI_BIN env > /home/sibyl/.local/bin/claude
+# > PATH lookup. Avoids systemd-context PATH issues that previously caused
+# `claude --print` invocations to exit 1 (Phase 1 of stabilization plan).
+def _resolve_claude_bin_default() -> str:
+    import shutil
+
+    override = os.environ.get("SIBYL_CLAUDE_CLI_BIN")
+    if override and Path(override).is_file():
+        return override
+    pinned = "/home/sibyl/.local/bin/claude"
+    if Path(pinned).is_file():
+        return pinned
+    return shutil.which("claude") or "claude"
+
+
+DEFAULT_FIXER_CMD = f"{_resolve_claude_bin_default()} --print --dangerously-skip-permissions"
 
 # Safe upper bound on context size we feed Claude. Lessons + leaderboard
 # diff can balloon past this if the operator went wild for a week — cap

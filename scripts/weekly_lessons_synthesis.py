@@ -26,9 +26,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import subprocess
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger("weekly_lessons_synthesis")
@@ -146,11 +148,39 @@ TOURNAMENT STATE:
 Return ONLY the JSON, no markdown fences, no commentary."""
 
 
+def _resolve_claude_bin() -> str:
+    """Locate the ``claude`` binary — defense-in-depth against systemd
+    PATH quirks.
+
+    Lookup order:
+    1. SIBYL_CLAUDE_CLI_BIN env override (matches sibyl-supervisor-digest
+       unit's existing convention)
+    2. /home/sibyl/.local/bin/claude (the pinned install location on gmk
+       per the operator's deploy)
+    3. shutil.which("claude") fallback for dev machines
+    4. bare "claude" as last-resort (will fail loudly via FileNotFoundError
+       which the caller handles)
+    """
+    import shutil
+
+    override = os.environ.get("SIBYL_CLAUDE_CLI_BIN")
+    if override and Path(override).is_file():
+        return override
+    pinned = "/home/sibyl/.local/bin/claude"
+    if Path(pinned).is_file():
+        return pinned
+    found = shutil.which("claude")
+    if found:
+        return found
+    return "claude"
+
+
 def _call_claude(prompt: str, *, timeout_s: int = 600) -> str | None:
     """Invoke ``claude --print`` with the synthesis prompt. Returns stdout."""
+    bin_path = _resolve_claude_bin()
     try:
         result = subprocess.run(
-            ["claude", "--print"],
+            [bin_path, "--print"],
             input=prompt,
             capture_output=True,
             text=True,
@@ -158,12 +188,13 @@ def _call_claude(prompt: str, *, timeout_s: int = 600) -> str | None:
             check=False,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
-        logger.warning("claude --print unavailable: %s", exc)
+        logger.warning("claude --print unavailable (bin=%s): %s", bin_path, exc)
         return None
     if result.returncode != 0:
         logger.warning(
-            "claude --print exited %d: %s",
+            "claude --print exited %d (bin=%s): %s",
             result.returncode,
+            bin_path,
             (result.stderr or "")[:200],
         )
         return None
