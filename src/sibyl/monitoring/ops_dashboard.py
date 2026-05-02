@@ -1493,10 +1493,117 @@ def create_app(project_root: Path | None = None) -> Any:
     reader = DashboardDataReader(project_root)
     risk_analyzer = PortfolioRiskAnalyzer()
 
+    # Lifespan replaces the deprecated @app.on_event handlers (audit
+    # 2026-05-02 W3 H5). on_event was deprecated in FastAPI 0.93 and
+    # will be removed; once that lands, ChatActionsListener and
+    # AnomalyToTicketSubscriber would silently stop starting and the
+    # only signal would be 'polling fallback with no warning'.
+    #
+    # The lifespan does both subscribers' setup (before yield) and
+    # teardown (after yield). Each is best-effort: PG missing → log,
+    # never block startup. Holder dict carries the PgEventBus across
+    # the yield so shutdown can stop it cleanly.
+    from contextlib import asynccontextmanager
+
+    _anomaly_bus_holder: dict[str, Any] = {}
+
+    @asynccontextmanager
+    async def _lifespan(_app: Any):  # noqa: ANN202
+        # ── Startup ───────────────────────────────────────────────
+        # Cross-process chat_actions fan-out (PG LISTEN). Migration 010
+        # adds a trigger that pg_notify('chat_actions_changed') on every
+        # chat_actions INSERT/UPDATE. Telegram-driven approvals (CLI
+        # `sibyl chatops resolve` running in a subprocess) reach the
+        # portal via this listener; without it, the only path is 30s
+        # polling.
+        try:
+            import asyncio
+
+            from sibyl.chat_ops.notify_listener import (
+                ChatActionsListener,
+                set_listener,
+            )
+            from sibyl.db import SibylDatabaseConfig
+            from sibyl.monitoring.portal_routes import get_event_bus
+
+            bus = get_event_bus()
+            loop = asyncio.get_running_loop()
+            password = SibylDatabaseConfig.from_env().password
+            listener = ChatActionsListener(
+                on_event=bus.publish_sync,
+                loop=loop,
+                password=password or None,
+            )
+            if listener.start():
+                set_listener(listener)
+                logging.getLogger("sibyl.dashboard").info(
+                    "ChatActionsListener started (cross-process fan-out enabled)"
+                )
+        except Exception:  # noqa: BLE001 — never block app startup on this
+            logging.getLogger("sibyl.dashboard").warning(
+                "ChatActionsListener startup failed", exc_info=True
+            )
+
+        # Anomaly → ticket auto-producer (self-improving flywheel). Subscribes
+        # an AnomalyToTicketSubscriber to the in-process PgEventBus so settlement
+        # losses (and, when wired, drift / flash crash / alpha decay / regime
+        # change events) auto-enqueue research_queue tickets.
+        try:
+            import asyncio
+
+            from sibyl.db import SibylDatabaseConfig
+            from sibyl.learning.anomaly_to_ticket import (
+                AnomalyToTicketSubscriber,
+                set_subscriber,
+            )
+            from sibyl.learning.pg_event_bus import PgEventBus
+
+            sub = AnomalyToTicketSubscriber()
+            password = SibylDatabaseConfig.from_env().password
+            bus = PgEventBus(password=password or "")
+            bus.subscribe(sub)
+            bus.start(loop=asyncio.get_running_loop())
+            set_subscriber(sub)
+            _anomaly_bus_holder["bus"] = bus
+            logging.getLogger("sibyl.dashboard").info(
+                "AnomalyToTicketSubscriber started (auto research-ticket producer)"
+            )
+        except Exception:  # noqa: BLE001 — never block app startup on this
+            logging.getLogger("sibyl.dashboard").warning(
+                "AnomalyToTicketSubscriber startup failed", exc_info=True
+            )
+
+        yield
+
+        # ── Shutdown ──────────────────────────────────────────────
+        try:
+            from sibyl.chat_ops.notify_listener import (
+                get_listener,
+                set_listener,
+            )
+
+            listener = get_listener()
+            if listener is not None:
+                listener.stop()
+                set_listener(None)
+        except Exception:  # noqa: BLE001
+            pass
+
+        try:
+            from sibyl.learning.anomaly_to_ticket import set_subscriber
+
+            bus = _anomaly_bus_holder.pop("bus", None)
+            if bus is not None and hasattr(bus, "stop"):
+                bus.stop()
+            set_subscriber(None)
+        except Exception:  # noqa: BLE001
+            pass
+
     app = FastAPI(
         title="Sibyl Ops Dashboard",
         description="Read-only view of Sibyl trading system state",
         version="0.3.0",
+        lifespan=_lifespan,
     )
 
     # -- Bearer token auth middleware (fail-closed) --------------------------
@@ -2437,117 +2544,9 @@ def create_app(project_root: Path | None = None) -> Any:
             "stale_seconds": stale_seconds,
         }
 
-    # -- Cross-process chat_actions fan-out (PG LISTEN) ---------------------
-    # Migration 010 adds a trigger that pg_notify('chat_actions_changed') on
-    # every chat_actions INSERT/UPDATE. We open a dedicated LISTEN connection
-    # at startup and forward notifications to the portal's LiveEventBus —
-    # closes the gap from Phase 2 where Telegram-driven approvals (CLI
-    # `sibyl chatops resolve` running in a subprocess) only reached the
-    # portal via 30s polling. Best-effort: if PG is unreachable the listener
-    # logs and silently disables; browser falls back to polling.
-
-    @app.on_event("startup")
-    async def _start_chatops_listener() -> None:
-        try:
-            import asyncio
-
-            from sibyl.chat_ops.notify_listener import (
-                ChatActionsListener,
-                set_listener,
-            )
-            from sibyl.db import SibylDatabaseConfig
-            from sibyl.monitoring.portal_routes import get_event_bus
-
-            bus = get_event_bus()
-            loop = asyncio.get_running_loop()
-            # _default_dsn() intentionally omits the password from the DSN
-            # string (avoids leaking it into logs / connection summaries),
-            # so we resolve it from env here and pass it as the explicit
-            # psycopg2 kwarg the listener forwards to connect().
-            password = SibylDatabaseConfig.from_env().password
-            listener = ChatActionsListener(
-                on_event=bus.publish_sync,
-                loop=loop,
-                password=password or None,
-            )
-            if listener.start():
-                set_listener(listener)
-                logging.getLogger("sibyl.dashboard").info(
-                    "ChatActionsListener started (cross-process fan-out enabled)"
-                )
-        except Exception:  # noqa: BLE001 — never block app startup on this
-            logging.getLogger("sibyl.dashboard").warning(
-                "ChatActionsListener startup failed", exc_info=True
-            )
-
-    @app.on_event("shutdown")
-    async def _stop_chatops_listener() -> None:
-        try:
-            from sibyl.chat_ops.notify_listener import get_listener, set_listener
-
-            listener = get_listener()
-            if listener is not None:
-                listener.stop()
-                set_listener(None)
-        except Exception:  # noqa: BLE001
-            pass
-
-    # -- Anomaly → ticket auto-producer (self-improving flywheel) -----------
-    # Phase 1 of the flywheel plan: subscribe an AnomalyToTicketSubscriber
-    # to the in-process PgEventBus so settlement losses (and, when wired,
-    # drift / flash crash / alpha decay / regime change events) auto-enqueue
-    # research_queue tickets. Best-effort: PG missing → subscriber ready but
-    # never fires; ResearchQueue missing → enqueue silently dropped.
-    #
-    # The bus instance is owned by this app (not a singleton) so a dashboard
-    # restart cleanly tears it down. The subscriber's dedup window is
-    # in-memory; restart re-evaluates the last 24h of replayed settlements
-    # — the per-day dedup_key prevents duplicate tickets for the same
-    # contract on the same UTC date.
-    _anomaly_bus_holder: dict[str, Any] = {}
-
-    @app.on_event("startup")
-    async def _start_anomaly_subscriber() -> None:
-        try:
-            import asyncio
-
-            from sibyl.db import SibylDatabaseConfig
-            from sibyl.learning.anomaly_to_ticket import (
-                AnomalyToTicketSubscriber,
-                set_subscriber,
-            )
-            from sibyl.learning.pg_event_bus import PgEventBus
-
-            sub = AnomalyToTicketSubscriber()
-            # _default_dsn() omits the password from the DSN string (log
-            # hygiene), so we resolve it explicitly here and forward to
-            # PgEventBus → psycopg2.connect() the same way commit
-            # 1ca25ab8 did for ChatActionsListener.
-            password = SibylDatabaseConfig.from_env().password
-            bus = PgEventBus(password=password or "")
-            bus.subscribe(sub)
-            bus.start(loop=asyncio.get_running_loop())
-            set_subscriber(sub)
-            _anomaly_bus_holder["bus"] = bus
-            logging.getLogger("sibyl.dashboard").info(
-                "AnomalyToTicketSubscriber started (auto research-ticket producer)"
-            )
-        except Exception:  # noqa: BLE001 — never block app startup on this
-            logging.getLogger("sibyl.dashboard").warning(
-                "AnomalyToTicketSubscriber startup failed", exc_info=True
-            )
-
-    @app.on_event("shutdown")
-    async def _stop_anomaly_subscriber() -> None:
-        try:
-            from sibyl.learning.anomaly_to_ticket import set_subscriber
-
-            bus = _anomaly_bus_holder.pop("bus", None)
-            if bus is not None and hasattr(bus, "stop"):
-                bus.stop()
-            set_subscriber(None)
-        except Exception:  # noqa: BLE001
-            pass
+    # Subscribers (ChatActionsListener + AnomalyToTicketSubscriber) are now
+    # started/stopped via the lifespan context manager defined above (audit
+    # 2026-05-02 W3 H5 — replaces deprecated @app.on_event decorators).
 
     return app
 
