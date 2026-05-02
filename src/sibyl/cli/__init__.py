@@ -563,6 +563,16 @@ def train(
         "--consensus",
         help="Consensus feature selector (N=10 models, rank-based voting) (crypto)",
     ),
+    use_mev_features: bool = typer.Option(
+        False,
+        "--use-mev-features",
+        help=(
+            "Crypto Pillar-5 lever — hydrate MEV/DEX features from "
+            "data/crypto/mev_dex.parquet (5 features: sandwich/liquidation "
+            "shares, MEV/DEX z-scores, TVL pct change). Off by default; "
+            "v16b production retrains stay byte-identical."
+        ),
+    ),
     v6: bool = typer.Option(
         False,
         "--v6",
@@ -708,6 +718,7 @@ def train(
         residualize_target=residualize_target,
         rank_normalize=rank_normalize,
         use_meta_features=use_meta_features,
+        use_mev_features=use_mev_features,
     )
 
 

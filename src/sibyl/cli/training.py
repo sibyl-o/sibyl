@@ -278,6 +278,7 @@ def _train_crypto(
     target_mode: str = "outcome",
     nan_filter: bool = False,
     use_consensus: bool = False,
+    use_mev_features: bool = False,
 ) -> None:
     """Train crypto XGBoost model."""
     from sibyl.domains.crypto.trainer import CryptoModelTrainer
@@ -410,6 +411,7 @@ def _train_crypto(
                 target_mode=target_mode,
                 nan_filter=nan_filter,
                 use_consensus=use_consensus,
+                use_mev_features=use_mev_features,
             )
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:
@@ -936,6 +938,7 @@ def train_impl(
     residualize_target: bool = False,
     rank_normalize: bool = False,
     use_meta_features: bool = False,
+    use_mev_features: bool = False,
 ) -> None:
     """Implementation of the 'train' command."""
     # --bayesian-test implies --bayesian
@@ -1004,6 +1007,7 @@ def train_impl(
             target_mode=target_mode,
             nan_filter=nan_filter,
             use_consensus=use_consensus,
+            use_mev_features=use_mev_features,
         )
         if bayesian:
             _train_bayesian("crypto", output_dir=output, test_mode=bayesian_test)

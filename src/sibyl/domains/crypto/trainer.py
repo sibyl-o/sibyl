@@ -142,6 +142,7 @@ class CryptoModelTrainer:
         target_mode: str = "outcome",
         use_consensus: bool = False,
         use_permutation: bool = False,
+        use_mev_features: bool = False,
     ) -> dict[str, Any]:
         """Train a model on historical crypto data.
 
@@ -212,6 +213,25 @@ class CryptoModelTrainer:
         strike_pcts = strike_pcts or _STRIKE_PCTS
         expiry_days = expiry_days or _EXPIRY_DAYS
 
+        # Pillar-5 MEV/DEX cache (loaded once before sample generation,
+        # PIT-sliced per as_of inside the sample loop). When the flag is
+        # off (default for v16b production retrains), the cache is None
+        # and the extractor's NaN defaults take over — preserves
+        # byte-identical retrains for any caller that doesn't explicitly
+        # opt in.
+        mev_cache = None
+        if use_mev_features:
+            from pathlib import Path as _Path
+
+            from sibyl.domains.crypto.mev_loader import load_mev_cache
+
+            mev_cache = load_mev_cache(_Path("data/crypto/mev_dex.parquet"))
+            if mev_cache.is_empty():
+                logger.warning(
+                    "use_mev_features=True but data/crypto/mev_dex.parquet "
+                    "yielded no signals; check sibyl-ingest-crypto-mev timer"
+                )
+
         # Generate training samples
         logger.info("Generating training samples...")
         with log_timing(logger, "sample_generation"):
@@ -221,6 +241,7 @@ class CryptoModelTrainer:
                 expiry_days,
                 progress_cb,
                 include_fear_greed=include_fear_greed,
+                mev_cache=mev_cache,
             )
 
         if samples.empty:
@@ -681,6 +702,12 @@ class CryptoModelTrainer:
         best_params: dict[str, Any] = {}
         if tune and not _TESTING:
             logger.info("Running hyperparameter grid search...")
+            # mypy: val_year is narrowed to int at line ~201 above
+            # (None case is replaced with datetime.now(UTC).year before
+            # we ever reach this branch — guaranteed by the val_start
+            # computation that follows). Mypy can't track that across
+            # the long function body, so explicit assert.
+            assert val_year is not None  # noqa: S101 — type narrowing
             with log_timing(logger, "hyperparameter_tuning"):
                 best_params = self._tune_hyperparams(
                     samples,
@@ -1404,6 +1431,7 @@ class CryptoModelTrainer:
         progress_cb: Any = None,
         *,
         include_fear_greed: bool = False,
+        mev_cache: Any = None,
     ) -> pd.DataFrame:
         """Generate labeled training samples from price data.
 
@@ -1418,6 +1446,7 @@ class CryptoModelTrainer:
             expiry_days,
             progress_cb,
             include_fear_greed=include_fear_greed,
+            mev_cache=mev_cache,
         )
 
     def _generate_samples_duckdb(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:

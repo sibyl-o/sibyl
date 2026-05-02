@@ -28,6 +28,7 @@ def generate_samples(
     progress_cb: Any = None,
     *,
     include_fear_greed: bool = False,
+    mev_cache: Any = None,
 ) -> pd.DataFrame:
     """Generate labeled training samples from price data.
 
@@ -121,6 +122,7 @@ def generate_samples(
                     interval=interval,
                     defi_data=defi_data,
                     onchain_data=onchain_data,
+                    mev_cache=mev_cache,
                 )
             )
         else:
@@ -144,6 +146,7 @@ def generate_samples(
                     include_fear_greed,
                     defi_data=defi_data,
                     onchain_data=onchain_data,
+                    mev_cache=mev_cache,
                 )
             )
 
@@ -182,6 +185,7 @@ def _generate_samples_duckdb(
     interval: str = "1d",
     defi_data: dict[str, pd.DataFrame] | None = None,
     onchain_data: dict[str, pd.DataFrame] | None = None,
+    mev_cache: Any = None,
 ) -> list[dict[str, Any]]:
     """Fast label generation via DuckDB LEAD(), then feature extraction."""
     from sibyl.domains.base import ContractMetadata
@@ -261,6 +265,7 @@ def _generate_samples_duckdb(
                 },
             )
 
+            mev_signals = mev_cache.latest_at(as_of) if mev_cache is not None else None
             features = extractor.extract(
                 prices.iloc[: idx_int + 1],
                 meta,
@@ -273,6 +278,7 @@ def _generate_samples_duckdb(
                 fear_greed=fear_greed_slice,
                 defi_data=defi_data,
                 onchain_data=onchain_data,
+                mev_signals=mev_signals or None,
             )
             # Compute BS baseline probability for edge residual target
             realized_vol = features.get("vol_30d", 0.65)
@@ -324,6 +330,7 @@ def _generate_samples_pandas(
     *,
     defi_data: dict[str, pd.DataFrame] | None = None,
     onchain_data: dict[str, pd.DataFrame] | None = None,
+    mev_cache: Any = None,
 ) -> list[dict[str, Any]]:
     """Original pandas-based label generation (fallback when no DuckDB)."""
     from sibyl.domains.base import ContractMetadata
@@ -401,6 +408,7 @@ def _generate_samples_pandas(
                 if cross_asset_df is not None and not cross_asset_df.empty:
                     cross_slice = cross_asset_df[cross_asset_df["timestamp"] <= as_of_ts]
 
+                mev_signals = mev_cache.latest_at(as_of) if mev_cache is not None else None
                 features = extractor.extract(
                     prices.iloc[: i + 1],
                     meta,
@@ -413,6 +421,7 @@ def _generate_samples_pandas(
                     fear_greed=fear_greed_slice,
                     defi_data=defi_data,
                     onchain_data=onchain_data,
+                    mev_signals=mev_signals or None,
                 )
                 # Compute BS baseline probability for edge residual target
                 realized_vol = features.get("vol_30d", 0.65)
