@@ -492,3 +492,127 @@ class CrossDomainSignalProvider:
             logger.debug("Housing/energy stress signal failed", exc_info=True)
 
         return result
+
+    # ------------------------------------------------------------------ #
+    #  Macro → Any Domain  (P3B)                                         #
+    #                                                                    #
+    #  Per ADR-002 / Phase 3B: equities-side macro signals (VIX, yield   #
+    #  curve, recession proxy, event proximity) feed sports/crypto       #
+    #  models so that macro panic → wider error bars on per-game         #
+    #  predictions → tighter Kelly. Pure read from MacroDataProvider     #
+    #  (parquet-cached FRED) + the shared FOMC/CPI calendar; no per-     #
+    #  domain plugin coupling.                                           #
+    # ------------------------------------------------------------------ #
+
+    def get_macro_stress(self) -> dict[str, float | None]:
+        """Composite macro-stress signal usable by any domain.
+
+        All four sub-signals normalise to a roughly comparable scale:
+
+        * ``vix_zscore`` — current VIX level z-scored against 63d mean/std.
+          z > +1.5 = unusual fear, z < -1 = complacency.
+        * ``yield_curve_slope`` — 10y minus 2y in basis points; <0 =
+          inversion (recession signal).
+        * ``recession_prob_proxy`` — logistic on inverted curve depth +
+          credit spread. Returns 0..1.
+        * ``regime_panic_flag`` — 1.0 when (vix_z > 1.5) AND
+          (curve_inverted), else 0.0. Coarse but lets sports models gate
+          conservatively without learning the relationship.
+
+        Returns ``None`` for individual sub-signals when the underlying
+        FRED series is missing/stale; never raises into the caller.
+        """
+        result: dict[str, float | None] = {
+            "vix_zscore": None,
+            "yield_curve_slope": None,
+            "recession_prob_proxy": None,
+            "regime_panic_flag": None,
+        }
+        try:
+            from datetime import UTC, datetime
+
+            from sibyl.domains.shared.macro_provider import MacroDataProvider
+
+            if self._macro_provider is None:
+                self._macro_provider = MacroDataProvider(data_dir="data/crypto")
+            macro = self._macro_provider.load()
+            as_of = datetime.now(UTC)
+
+            # VIX z-score over trailing 63d
+            vix = MacroDataProvider.latest_value(macro, "VIXCLS", as_of)
+            vix_arr = MacroDataProvider.series_array(macro, "VIXCLS", as_of, 63)
+            if vix is not None and vix_arr is not None and len(vix_arr) >= 20:
+                mean = float(np.nanmean(vix_arr))
+                std = float(np.nanstd(vix_arr))
+                if std > 1e-9:
+                    result["vix_zscore"] = (vix - mean) / std
+
+            # Yield curve slope (10y - 2y) in basis points
+            ten = MacroDataProvider.latest_value(macro, "DGS10", as_of)
+            two = MacroDataProvider.latest_value(macro, "DGS2", as_of)
+            curve_bps: float | None = None
+            if ten is not None and two is not None:
+                curve_bps = (ten - two) * 100.0
+                result["yield_curve_slope"] = curve_bps
+
+            # Recession probability proxy: logistic on
+            #   z = -0.5 * curve_bps_per_100 + 0.3 * credit_spread
+            # Calibrated by hand to give ~0.5 when curve is flat and
+            # credit spread is at its long-run median (~150 bps).
+            baa = MacroDataProvider.latest_value(macro, "DBAA", as_of)
+            aaa = MacroDataProvider.latest_value(macro, "DAAA", as_of)
+            credit_bps = (baa - aaa) * 100.0 if (baa is not None and aaa is not None) else None
+            if curve_bps is not None and credit_bps is not None:
+                z = -0.5 * (curve_bps / 100.0) + 0.3 * (credit_bps / 100.0 - 1.5)
+                # Clamp z to keep logistic in a numerically-safe range.
+                z = max(-10.0, min(10.0, z))
+                result["recession_prob_proxy"] = 1.0 / (1.0 + np.exp(-z))
+
+            # Coarse panic flag: VIX z > 1.5 AND curve inverted.
+            # A learning-free gate that lets non-equities domains widen
+            # error bars without knowing why.
+            vix_z = result["vix_zscore"]
+            if vix_z is not None and curve_bps is not None:
+                result["regime_panic_flag"] = 1.0 if (vix_z > 1.5 and curve_bps < 0) else 0.0
+        except Exception:
+            logger.debug("Macro-stress signal failed", exc_info=True)
+
+        return result
+
+    def get_event_proximity(self, dt: Any | None = None) -> dict[str, int | float]:
+        """Event-proximity signals for any domain (FOMC, CPI, jobs, GDP).
+
+        Returns capped "days until" integers + a coarse boolean for
+        "an event lands inside the next 24h" so risk gates can inflate
+        uncertainty around macro releases.
+
+        ``dt`` defaults to ``datetime.now(UTC)``; injectable for tests.
+
+        Keys: ``days_to_fomc``, ``days_to_cpi``, ``days_to_jobs``,
+        ``days_to_gdp``, ``event_within_24h`` (1.0 or 0.0),
+        ``is_fomc_week`` (1.0 or 0.0).
+        """
+        from datetime import UTC, datetime
+
+        from sibyl.domains.shared.calendar import (
+            days_until_next_cpi,
+            days_until_next_fomc,
+            days_until_next_gdp,
+            days_until_next_jobs,
+            is_fomc_week,
+        )
+
+        now = dt if dt is not None else datetime.now(UTC)
+        d_fomc = days_until_next_fomc(now)
+        d_cpi = days_until_next_cpi(now)
+        d_jobs = days_until_next_jobs(now)
+        d_gdp = days_until_next_gdp(now)
+
+        return {
+            "days_to_fomc": d_fomc,
+            "days_to_cpi": d_cpi,
+            "days_to_jobs": d_jobs,
+            "days_to_gdp": d_gdp,
+            "event_within_24h": (1.0 if min(d_fomc, d_cpi, d_jobs, d_gdp) <= 0 else 0.0),
+            "is_fomc_week": 1.0 if is_fomc_week(now) else 0.0,
+        }

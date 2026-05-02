@@ -378,3 +378,158 @@ class TestGetAggregateEarningsSurprise:
         result = provider.get_aggregate_earnings_surprise()
         assert result["earnings_beat_ratio"] == pytest.approx(14.0 / 20.0)
         assert result["earnings_avg_surprise_pct"] is not None
+
+
+# ------------------------------------------------------------------ #
+#  P3B: Macro → Any Domain                                            #
+# ------------------------------------------------------------------ #
+
+
+def _macro_df(values: list[float], end: str = "2026-05-01") -> pd.DataFrame:
+    """One-column macro DataFrame matching MacroDataProvider's expected shape."""
+    dates = pd.date_range(end=end, periods=len(values), freq="D")
+    return pd.DataFrame({"date": dates, "value": values})
+
+
+class TestGetMacroStress:
+    def test_no_macro_data_returns_all_none(self) -> None:
+        """Empty macro provider returns None for every sub-signal but
+        never raises into the caller."""
+        provider = CrossDomainSignalProvider(registry=None)
+        with patch("sibyl.domains.shared.macro_provider.MacroDataProvider") as mock_provider_cls:
+            instance = mock_provider_cls.return_value
+            instance.load.return_value = {}
+            mock_provider_cls.latest_value = MagicMock(return_value=None)
+            mock_provider_cls.series_array = MagicMock(return_value=None)
+            result = provider.get_macro_stress()
+        assert set(result.keys()) == {
+            "vix_zscore",
+            "yield_curve_slope",
+            "recession_prob_proxy",
+            "regime_panic_flag",
+        }
+        assert all(v is None for v in result.values())
+
+    def test_panic_flag_high_when_vix_spike_and_inverted_curve(self) -> None:
+        """VIX z > 1.5 + curve inverted → regime_panic_flag = 1.0.
+
+        Headline gate sports/crypto domains use to widen error bars."""
+        provider = CrossDomainSignalProvider(registry=None)
+        with patch("sibyl.domains.shared.macro_provider.MacroDataProvider") as mock_provider_cls:
+            instance = mock_provider_cls.return_value
+            instance.load.return_value = {"unused": _macro_df([0.0])}
+
+            import numpy as np
+
+            vix_window = np.array([15.0] * 60 + [13.0, 15.0, 17.0])
+
+            def fake_latest(macro: dict, key: str, _as_of: object) -> float | None:
+                return {
+                    "VIXCLS": 25.0,
+                    "DGS10": 3.5,
+                    "DGS2": 4.5,  # inverted: 10y < 2y
+                    "DBAA": 6.0,
+                    "DAAA": 4.5,
+                }.get(key)
+
+            def fake_series(macro: dict, key: str, _as_of: object, _n: int):
+                return vix_window if key == "VIXCLS" else None
+
+            mock_provider_cls.latest_value = MagicMock(side_effect=fake_latest)
+            mock_provider_cls.series_array = MagicMock(side_effect=fake_series)
+
+            result = provider.get_macro_stress()
+
+        assert result["vix_zscore"] is not None
+        assert result["vix_zscore"] > 1.5
+        assert result["yield_curve_slope"] == pytest.approx(-100.0)
+        assert result["regime_panic_flag"] == 1.0
+        assert result["recession_prob_proxy"] is not None
+        assert 0.0 < result["recession_prob_proxy"] < 1.0
+
+    def test_panic_flag_off_in_calm_regime(self) -> None:
+        """Normal VIX + positive curve → regime_panic_flag = 0.0."""
+        provider = CrossDomainSignalProvider(registry=None)
+        with patch("sibyl.domains.shared.macro_provider.MacroDataProvider") as mock_provider_cls:
+            instance = mock_provider_cls.return_value
+            instance.load.return_value = {"unused": _macro_df([0.0])}
+            import numpy as np
+
+            # Slightly varied so std > 0 and z-score is computable.
+            vix_window = np.array([14.0, 15.0, 16.0] * 21)
+
+            def fake_latest(macro: dict, key: str, _as_of: object) -> float | None:
+                return {
+                    "VIXCLS": 15.5,
+                    "DGS10": 4.5,
+                    "DGS2": 3.5,  # normal positive slope
+                    "DBAA": 5.5,
+                    "DAAA": 4.5,
+                }.get(key)
+
+            def fake_series(macro: dict, key: str, _as_of: object, _n: int):
+                return vix_window if key == "VIXCLS" else None
+
+            mock_provider_cls.latest_value = MagicMock(side_effect=fake_latest)
+            mock_provider_cls.series_array = MagicMock(side_effect=fake_series)
+
+            result = provider.get_macro_stress()
+
+        assert result["yield_curve_slope"] == pytest.approx(100.0)
+        assert result["regime_panic_flag"] == 0.0
+
+
+class TestGetEventProximity:
+    def test_returns_required_keys(self) -> None:
+        """Default call (now()) populates all six expected keys."""
+        provider = CrossDomainSignalProvider(registry=None)
+        out = provider.get_event_proximity()
+        assert set(out.keys()) == {
+            "days_to_fomc",
+            "days_to_cpi",
+            "days_to_jobs",
+            "days_to_gdp",
+            "event_within_24h",
+            "is_fomc_week",
+        }
+        for k in ("days_to_fomc", "days_to_cpi", "days_to_jobs", "days_to_gdp"):
+            assert 0 <= out[k] <= 30
+
+    def test_event_within_24h_when_event_today(self) -> None:
+        """When the next FOMC is "now", event_within_24h fires."""
+        from datetime import UTC, datetime
+
+        provider = CrossDomainSignalProvider(registry=None)
+        with patch(
+            "sibyl.domains.shared.calendar.days_until_next_fomc",
+            return_value=0,
+        ):
+            out = provider.get_event_proximity(dt=datetime(2026, 5, 1, tzinfo=UTC))
+        assert out["days_to_fomc"] == 0
+        assert out["event_within_24h"] == 1.0
+
+    def test_no_event_proximity_in_quiet_period(self) -> None:
+        """When all events are >0d away, event_within_24h is 0.0."""
+        from datetime import UTC, datetime
+
+        provider = CrossDomainSignalProvider(registry=None)
+        with (
+            patch(
+                "sibyl.domains.shared.calendar.days_until_next_fomc",
+                return_value=15,
+            ),
+            patch(
+                "sibyl.domains.shared.calendar.days_until_next_cpi",
+                return_value=10,
+            ),
+            patch(
+                "sibyl.domains.shared.calendar.days_until_next_jobs",
+                return_value=5,
+            ),
+            patch(
+                "sibyl.domains.shared.calendar.days_until_next_gdp",
+                return_value=20,
+            ),
+        ):
+            out = provider.get_event_proximity(dt=datetime(2026, 5, 1, tzinfo=UTC))
+        assert out["event_within_24h"] == 0.0
