@@ -105,11 +105,23 @@ class MacroDataProvider:
             return self._load_uncached()
 
     def _load_uncached(self) -> dict[str, pd.DataFrame]:
-        """Load all FRED parquets (called under lock)."""
+        """Load all FRED parquets (called under lock).
+
+        Supports two filesystem layouts:
+            <data_dir>/macro_<SERIES>.parquet   — flat with macro_ prefix
+                                                 (crypto convention)
+            <data_dir>/macro/<SERIES>.parquet   — macro/ subdir, no prefix
+                                                 (equities convention)
+        First match wins; if neither exists, the series is skipped.
+        """
         macro: dict[str, pd.DataFrame] = {}
         for series_id in ALL_FRED_SERIES:
-            path = self._data_dir / f"macro_{series_id}.parquet"
-            if not path.exists():
+            candidates = [
+                self._data_dir / f"macro_{series_id}.parquet",
+                self._data_dir / "macro" / f"{series_id}.parquet",
+            ]
+            path = next((p for p in candidates if p.exists()), None)
+            if path is None:
                 continue
             try:
                 df = pd.read_parquet(path)

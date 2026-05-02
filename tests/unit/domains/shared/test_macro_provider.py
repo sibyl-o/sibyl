@@ -70,6 +70,38 @@ class TestLoad:
         macro = p.load()
         assert len(macro) == 0
 
+    def test_loads_subdir_layout(self, tmp_path) -> None:
+        """Equities-style layout: <data_dir>/macro/<SERIES>.parquet."""
+        macro_subdir = tmp_path / "macro"
+        macro_subdir.mkdir()
+        dates = pd.date_range("2025-01-01", periods=50, freq="B", tz="UTC")
+        df = pd.DataFrame({"timestamp": dates, "value": np.linspace(15.0, 25.0, 50)})
+        df.to_parquet(macro_subdir / "VIXCLS.parquet", index=False)
+        p = MacroDataProvider(data_dir=str(tmp_path), ttl_seconds=3600)
+        macro = p.load()
+        assert "VIXCLS" in macro
+
+    def test_flat_layout_takes_precedence_over_subdir(self, tmp_path) -> None:
+        """If both layouts exist for a series, the flat macro_<id>.parquet wins.
+
+        First-match-wins is deterministic; flat is checked first because that
+        is the historical convention and we don't want to silently swap in a
+        different file when both happen to be present.
+        """
+        macro_subdir = tmp_path / "macro"
+        macro_subdir.mkdir()
+        dates = pd.date_range("2025-01-01", periods=10, freq="B", tz="UTC")
+
+        flat = pd.DataFrame({"timestamp": dates, "value": [10.0] * 10})
+        flat.to_parquet(tmp_path / "macro_VIXCLS.parquet", index=False)
+
+        sub = pd.DataFrame({"timestamp": dates, "value": [99.0] * 10})
+        sub.to_parquet(macro_subdir / "VIXCLS.parquet", index=False)
+
+        p = MacroDataProvider(data_dir=str(tmp_path), ttl_seconds=3600)
+        macro = p.load()
+        assert macro["VIXCLS"]["value"].iloc[0] == 10.0  # flat wins
+
     def test_has_timestamp_and_value_columns(self, provider: MacroDataProvider) -> None:
         macro = provider.load()
         for df in macro.values():

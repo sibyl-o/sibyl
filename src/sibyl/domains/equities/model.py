@@ -164,27 +164,39 @@ class EquitiesPredictionModel(PredictionModel):
                 self.calibration_tracker.n_updates = cal_state.get("n_updates", 0)
                 logger.info("Calibration tracker loaded from %s", cal_path)
 
-            # Load Bayesian expert (sector regime model) if available
-            bayesian_path = model_path / "bayesian"
-            if bayesian_path.exists() and (bayesian_path / "posterior.json").exists():
-                try:
-                    from sibyl.domains.equities.bayesian_expert import (
-                        EquitiesBayesianExpert,
-                    )
+            # Load Bayesian expert (macro-regime model) if available.
+            # Production v6/v7/v8c don't ship a co-located bayesian/ subdir;
+            # the artifact lives in a sibling models/equities_bayesian_v* dir
+            # (separate train cycle from XGBoost). Schema match is already
+            # exact — equities/plugin.py:_load_macro_features produces the
+            # same 12 names (vix, yield_*, credit_*, sector_*, *_momentum)
+            # that the artifact's feature_names expects, so no adapter
+            # needed here (unlike NHL/MLB).
+            bayesian_candidates = [
+                model_path / "bayesian",
+                model_path.parent / "equities_bayesian_v1" / "bayesian",
+            ]
+            for bayesian_path in bayesian_candidates:
+                if bayesian_path.exists() and (bayesian_path / "posterior.json").exists():
+                    try:
+                        from sibyl.domains.equities.bayesian_expert import (
+                            EquitiesBayesianExpert,
+                        )
 
-                    self._bayesian_expert = EquitiesBayesianExpert.load(
-                        bayesian_path,
-                    )
-                    logger.info(
-                        "Bayesian expert loaded from %s",
-                        bayesian_path,
-                    )
-                except Exception:
-                    logger.warning(
-                        "Failed to load Bayesian expert from %s",
-                        bayesian_path,
-                        exc_info=True,
-                    )
+                        self._bayesian_expert = EquitiesBayesianExpert.load(
+                            bayesian_path,
+                        )
+                        logger.info(
+                            "Bayesian expert loaded from %s",
+                            bayesian_path,
+                        )
+                        break
+                    except Exception:
+                        logger.warning(
+                            "Failed to load Bayesian expert from %s",
+                            bayesian_path,
+                            exc_info=True,
+                        )
 
             # Load DirichletStacker if available
             stacker_path = model_path / "stacker.json"
