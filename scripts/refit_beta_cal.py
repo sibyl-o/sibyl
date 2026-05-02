@@ -332,10 +332,106 @@ def _build_replay_result(
     )
 
 
+class _NFLReplay(_DomainReplay):
+    """NFL-specific replay.
+
+    NFL's extractor is self-contained: NFLFeatureExtractor takes a DB
+    handle and queries supporting tables internally — unlike NHL/MLB
+    which take supporting DataFrames as kwargs. The extract() signature
+    is also positional: (home_team, away_team, season, week) rather than
+    a game-row dict. The replay just iterates recent games and calls it.
+
+    NFL games table is named ``games`` (not ``nfl_games``) and uses
+    ``game_date`` + ``week`` instead of NHL's ``game_state``.
+    """
+
+    default_model_dir = Path("models/nfl_v4")
+
+    def replay(
+        self,
+        *,
+        model_dir: Path,
+        n_games: int,
+        seasons: list[int],
+    ) -> ReplayResult:
+        import xgboost as xgb
+
+        from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+        from sibyl.domains.nfl.features.extractor import NFLFeatureExtractor
+
+        # NFLDatabase defaults to port 5432; Sibyl PG runs on the env-configured
+        # port (5433 in this deploy). from_env() picks up DB_HOST/DB_PORT/etc.
+        db = NFLDatabase(config=NFLDatabaseConfig.from_env())
+
+        win_model = xgb.XGBClassifier()
+        win_model.load_model(str(model_dir / "win_prob_model.json"))
+        feature_names: list[str] = json.loads((model_dir / "feature_names.json").read_text())
+
+        # NFL `games` table uses kickoff (timestamptz) — not game_date — for
+        # the date column.
+        games_sql = """
+            SELECT game_id, season, week, kickoff, home_team, away_team,
+                   home_score, away_score
+            FROM games
+            WHERE season = ANY(%s)
+              AND home_score IS NOT NULL AND away_score IS NOT NULL
+            ORDER BY season DESC, week DESC, game_id
+            LIMIT %s
+        """
+        games_df = db.fetch_dataframe(games_sql, (seasons, n_games))
+        if games_df is None or games_df.empty:
+            raise RuntimeError(f"No NFL games found for seasons={seasons}")
+        # Replay chronologically (oldest -> newest)
+        games_df = games_df.sort_values(["season", "week", "game_id"]).reset_index(drop=True)
+
+        thread_local = threading.local()
+
+        def _extract(row: pd.Series) -> dict | None:
+            if not hasattr(thread_local, "extractor"):
+                # Each thread needs its own extractor (caches feature lookups)
+                thread_local.extractor = NFLFeatureExtractor(db)
+            try:
+                f = thread_local.extractor.extract(
+                    home_team=row["home_team"],
+                    away_team=row["away_team"],
+                    season=int(row["season"]),
+                    week=int(row["week"]),
+                )
+                return {
+                    "outcome": 1 if row["home_score"] > row["away_score"] else 0,
+                    "features": f,
+                }
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "extract failed for %s",
+                    row.get("game_id"),
+                    exc_info=True,
+                )
+                return None
+
+        rows = _parallel_extract(games_df, _extract)
+        return _build_replay_result(rows, win_model, feature_names)
+
+
 _DOMAIN_REPLAYS: dict[str, type[_DomainReplay]] = {
     "nhl": _NHLReplay,
     "mlb": _MLBReplay,
+    "nfl": _NFLReplay,
 }
+
+
+# Domains intentionally NOT supported here:
+#   equities — uses LightGBM LambdaRank for cross-sectional ranking, not a
+#              binary win-prob classifier. There's no analogous outcome to
+#              calibrate. Equities calibration goes through a different
+#              path (rank-IC walk-forward) — see scripts/equities_*.py.
+#   weather  — multi-class temperature/precip + per-city bias correction.
+#              Beta calibration on a binary outcome doesn't apply; the
+#              weather model uses GFS bias correction instead. Different
+#              calibration regime entirely.
+#   crypto   — already has its own training pipeline; the existing crypto
+#              trainer fits Beta + Venn-Abers in-loop. Refit-from-script
+#              would duplicate work. If needed: re-run trainer.
 
 
 # ---------------------------------------------------------------------------

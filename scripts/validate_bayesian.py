@@ -106,14 +106,14 @@ class ValidationData:
     feature_names: list[str]
 
 
-def load_crypto_validation_data() -> tuple[Any, ValidationData]:
+def load_crypto_validation_data(parquet_path: str | None = None) -> tuple[Any, ValidationData]:
     """Load crypto Bayesian artifact + chronological holdout data.
 
-    The training parquet at data/crypto/bayesian_training.parquet was
-    generated chronologically by scripts/export_crypto_bayesian_data.py,
-    so the last 20% of rows is the most-recent slice. We treat that as
-    the OOS test set; the prior 80% is the "training" partition only
-    used here as a reference.
+    Default uses the original training parquet at
+    ``data/crypto/bayesian_training.parquet`` for in-sample-distribution
+    holdout (Phase 1). Pass ``parquet_path`` to a regenerated post-cutoff
+    parquet (e.g. ``data/crypto/bayesian_validation_phase2.parquet``) to
+    run Phase 2 on data the artifact never saw.
     """
     from sibyl.domains.crypto.bayesian_expert import CryptoBayesianExpert
 
@@ -125,7 +125,7 @@ def load_crypto_validation_data() -> tuple[Any, ValidationData]:
         )
     expert = CryptoBayesianExpert.load(artifact_dir)
 
-    parquet = Path("data/crypto/bayesian_training.parquet")
+    parquet = Path(parquet_path) if parquet_path else Path("data/crypto/bayesian_training.parquet")
     if not parquet.exists():
         raise FileNotFoundError(
             f"No training data at {parquet}. Generate via scripts/export_crypto_bayesian_data.py."
@@ -219,6 +219,14 @@ def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--domain", required=True, choices=sorted(_DOMAIN_LOADERS))
     p.add_argument(
+        "--parquet",
+        type=str,
+        default=None,
+        help="Override parquet path. Phase 2 example: "
+        "data/crypto/bayesian_validation_phase2.parquet "
+        "(regenerated with current data, post-training-cutoff slice).",
+    )
+    p.add_argument(
         "--holdout-frac",
         type=float,
         default=0.20,
@@ -243,7 +251,15 @@ def main() -> int:
     )
 
     loader = _DOMAIN_LOADERS[args.domain]
-    expert, data = loader()
+    if args.parquet is not None:
+        # Loaders that accept a parquet override use that; others ignore it.
+        try:
+            expert, data = loader(args.parquet)
+        except TypeError:
+            logger.warning("Loader for %s does not accept --parquet; using default", args.domain)
+            expert, data = loader()
+    else:
+        expert, data = loader()
     if not expert.is_fitted:
         logger.error("Bayesian expert not fitted — refusing to validate")
         return 2

@@ -81,6 +81,30 @@ Random-effect groups make NFL Bayesian a true partial-pooling regime model
 (team strength shrinks low-sample teams toward the population mean) rather
 than a flat-fixed-effects logistic.
 
+## DATA PREREQUISITE (discovered 2026-05-02 during v4.1 attempt)
+
+The current NucBox Postgres has only the **2025 season** in the `games`
+table (285 completed games). v3 and v4 were trained against data that is
+no longer present here — this NucBox was bootstrapped with a partial
+ingest. Before any retrain can run:
+
+```bash
+# Backfill 2022-2024 schedules + scores via nflreadr.
+# Run on NucBox where the DB lives:
+ssh gmk
+cd /home/sibyl/sibyl
+Rscript src/sibyl/domains/nfl/ingestion/ingest_current_season.R --season 2022
+Rscript src/sibyl/domains/nfl/ingestion/ingest_current_season.R --season 2023
+Rscript src/sibyl/domains/nfl/ingestion/ingest_current_season.R --season 2024
+# Plus pbp / tracking / injuries / qbr for each — see deploy/ for systemd
+# timer wiring.
+```
+
+Until backfill lands, ``sibyl train nfl --seasons 2022,2023,2024`` will
+fail with "No completed games found". This is a one-time prep cost and
+should happen well before August so retrain timing isn't bottlenecked
+on it.
+
 ## Checklist for August 2026 retrain
 
 - [ ] Build `nfl/features/situational_v5.py` with the 7 Tier 1 features above. Tests in `tests/unit/domains/nfl/features/test_situational_v5.py`.
