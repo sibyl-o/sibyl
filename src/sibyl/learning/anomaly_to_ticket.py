@@ -21,10 +21,15 @@ clears it. That's a feature, not a bug — a fresh start re-evaluates
 recent anomalies against a clean budget. Production volume is low
 enough (<50/day cap) that lost dedup is cheap.
 
-Other anomaly publishers (drift detector, flash crash composite, alpha
-decay analyzer, regime detector) don't yet emit through any bus — when
-they're wired up they'll call :meth:`AnomalyToTicketSubscriber.handle`
-directly, sharing the same dedup/rate-limit budget.
+Other anomaly publishers wired via :meth:`AnomalyToTicketSubscriber.handle`,
+sharing the same dedup/rate-limit budget:
+
+* ``flash_crash`` — emitted by ``RiskManager._publish_flash_crash_anomaly``
+  on the first cooldown observation that trips the kill switch (see
+  ``risk/risk_manager.py``).
+
+Drift detector, alpha decay analyzer, and regime detector don't yet emit
+through any bus — when they're wired they'll follow the same pattern.
 """
 
 from __future__ import annotations
@@ -163,8 +168,8 @@ class AnomalyToTicketSubscriber:
         Schema is forward-compatible: missing keys are silently ignored.
         Bad JSON or missing file → fresh state (no exception bubbles).
         """
-        from pathlib import Path
         import json
+        from pathlib import Path
 
         p = Path(self._state_path)
         if not p.is_file():
@@ -176,8 +181,7 @@ class AnomalyToTicketSubscriber:
             return
         try:
             self._dedup = {
-                k: datetime.fromisoformat(v)
-                for k, v in (data.get("dedup") or {}).items()
+                k: datetime.fromisoformat(v) for k, v in (data.get("dedup") or {}).items()
             }
             self._rate_window = deque(
                 datetime.fromisoformat(v) for v in (data.get("rate_window") or [])
@@ -192,9 +196,9 @@ class AnomalyToTicketSubscriber:
 
     def _save_state(self) -> None:
         """Best-effort write — never raises into the caller's path."""
-        from pathlib import Path
         import json
         import tempfile
+        from pathlib import Path
 
         p = Path(self._state_path)
         try:

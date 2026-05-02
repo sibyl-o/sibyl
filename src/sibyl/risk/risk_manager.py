@@ -34,6 +34,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sibyl.log_config import log_timing
@@ -391,6 +392,7 @@ class RiskManager:
         ):
             self._kill_switch.manual_trigger("flash_crash")
             self._record_block("kill_switch")
+            self._publish_flash_crash_anomaly(working)
             result = RiskCheckResult(
                 approved=False,
                 signal=working,
@@ -886,3 +888,39 @@ class RiskManager:
             layer=layer,
             original_quantity=original_qty,
         )
+
+    def _publish_flash_crash_anomaly(self, signal: Signal) -> None:
+        # Best-effort publish to the AnomalyToTicket subscriber. The
+        # subscriber's per-day dedup_key swallows repeats inside a UTC day
+        # if the kill switch flips off and back on. Failures here must not
+        # break the risk path — risk_manager fail-closed semantics already
+        # blocked the trade.
+        try:
+            from sibyl.learning.anomaly_to_ticket import get_subscriber
+        except Exception:  # noqa: BLE001
+            return
+        subscriber = get_subscriber()
+        if subscriber is None:
+            return
+        domain = getattr(signal, "domain", None) or signal.metadata.get("domain") or "global"
+        layer_scores: dict[str, Any] = {}
+        if self._flash_crash_detector is not None:
+            try:
+                layer_scores = {
+                    "in_cooldown": True,
+                    "spread_baseline": float(self._flash_crash_detector.spread_baseline),
+                }
+            except Exception:  # noqa: BLE001
+                layer_scores = {"in_cooldown": True}
+        try:
+            subscriber.handle(
+                "flash_crash",
+                {
+                    "domain": str(domain),
+                    "tripped_at": datetime.now(UTC).isoformat(),
+                    "layer_scores": layer_scores,
+                    "contract_id": getattr(signal, "contract_id", None),
+                },
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("flash_crash anomaly publish failed", exc_info=True)
