@@ -265,12 +265,22 @@ class TestReadIpcStatus:
         result = reader.read_ipc_status()
 
         # These are the runtime-required IPC files: missing = real outage.
-        required = {"contract_edges.json", "heartbeat.json", "portfolio_greeks.json",
-                    "options_chain.json", "options_market_data.json"}
+        required = {
+            "contract_edges.json",
+            "heartbeat.json",
+            "portfolio_greeks.json",
+            "options_chain.json",
+            "options_market_data.json",
+        }
         # These are conditional: only written when the corresponding
         # subsystem is active. Missing = "subsystem not engaged" = normal.
-        conditional = {"halt.json", "vol_regime.json", "vol_arb_status.json",
-                       "hedge_weights.json", "metrics.json"}
+        conditional = {
+            "halt.json",
+            "vol_regime.json",
+            "vol_arb_status.json",
+            "hedge_weights.json",
+            "metrics.json",
+        }
 
         for entry in result["files"]:
             assert "category" in entry, f"{entry['file']} missing category"
@@ -290,9 +300,7 @@ class TestReadDataFreshness:
     cadence_label, and the result is severity-sorted (stale → fresh)
     so the live page operator scans top→bottom for problems."""
 
-    def test_source_carries_warn_threshold_and_cadence(
-        self, reader: DashboardDataReader
-    ) -> None:
+    def test_source_carries_warn_threshold_and_cadence(self, reader: DashboardDataReader) -> None:
         result = reader.read_data_freshness()
         assert "sources" in result
         for s in result["sources"]:

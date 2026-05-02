@@ -500,17 +500,17 @@ class TestRollingRealizedLoss:
     def test_net_loss_below_threshold_no_trigger(self):
         """3 days totalling -3% is below 5% threshold → no halt."""
         ks = KillSwitch(initial_equity_cents=100_000, config=self._config())
-        _roll_day(ks, 99_000)   # -1%
-        _roll_day(ks, 98_010)   # -1%
-        _roll_day(ks, 97_030)   # -1%
+        _roll_day(ks, 99_000)  # -1%
+        _roll_day(ks, 98_010)  # -1%
+        _roll_day(ks, 97_030)  # -1%
         assert not ks.is_triggered
 
     def test_net_loss_meets_threshold_triggers(self):
         """3 days summing to -6% trips the 5% threshold."""
         ks = KillSwitch(initial_equity_cents=100_000, config=self._config())
-        _roll_day(ks, 98_000)   # -2%
-        _roll_day(ks, 96_040)   # -2%
-        _roll_day(ks, 94_120)   # -2% → cumulative ≈ -6%
+        _roll_day(ks, 98_000)  # -2%
+        _roll_day(ks, 96_040)  # -2%
+        _roll_day(ks, 94_120)  # -2% → cumulative ≈ -6%
         assert ks.is_triggered
         assert ks.trigger_event is not None
         assert ks.trigger_event.reason == "rolling_realized_loss"
@@ -529,19 +529,19 @@ class TestRollingRealizedLoss:
         )
         ks = KillSwitch(initial_equity_cents=100_000, config=cfg)
         _roll_day(ks, 101_000)  # +1%
-        _roll_day(ks, 97_970)   # -3% (1-day streak)
+        _roll_day(ks, 97_970)  # -3% (1-day streak)
         assert not ks.is_triggered
-        _roll_day(ks, 95_032)   # -3% — sum of last 3 ≈ -5%, trips
+        _roll_day(ks, 95_032)  # -3% — sum of last 3 ≈ -5%, trips
         assert ks.is_triggered
         assert ks.trigger_event.reason == "rolling_realized_loss"
 
     def test_recovery_clears_window_loss(self):
         """A profitable day pushes the rolling sum back above threshold."""
         ks = KillSwitch(initial_equity_cents=100_000, config=self._config())
-        _roll_day(ks, 97_000)   # -3%
-        _roll_day(ks, 94_090)   # -3%
+        _roll_day(ks, 97_000)  # -3%
+        _roll_day(ks, 94_090)  # -3%
         # Sum so far ≈ -6%, but we only have 2 obs (window is 3).
-        _roll_day(ks, 99_000)   # +5.2% recovery — sum ≈ -0.8%, no trip
+        _roll_day(ks, 99_000)  # +5.2% recovery — sum ≈ -0.8%, no trip
         assert not ks.is_triggered
 
     def test_history_capped_at_window_or_seven(self):
@@ -550,7 +550,7 @@ class TestRollingRealizedLoss:
         ks = KillSwitch(initial_equity_cents=1_000_000, config=cfg)
         # Append 15 small days; cap should be 10.
         for i in range(15):
-            ks._current_day = f"1999-01-{i+1:02d}"
+            ks._current_day = f"1999-01-{i + 1:02d}"
             ks.update_equity(1_000_000)  # 0% PnL — won't trigger
         assert len(ks._daily_pnl_history) == 10
 
@@ -581,10 +581,10 @@ class TestRollingRealizedLoss:
             config=self._config(),
             on_trigger=_hook,
         )
-        _roll_day(ks, 98_000)   # -2%
-        _roll_day(ks, 96_040)   # -2%
+        _roll_day(ks, 98_000)  # -2%
+        _roll_day(ks, 96_040)  # -2%
         assert captured == []
-        _roll_day(ks, 94_120)   # -2%, cumulative -6% trips
+        _roll_day(ks, 94_120)  # -2%, cumulative -6% trips
         assert len(captured) == 1
         assert captured[0].reason == "rolling_realized_loss"
 

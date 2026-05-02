@@ -12,12 +12,9 @@ catches per-check exceptions (see :class:`AuditRunner`).
 from __future__ import annotations
 
 import json as json_mod
-import logging
-import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional
 
 import typer
 from rich.console import Console
@@ -56,7 +53,7 @@ def _project_root() -> Path:
 
 @audit_app.command("pipeline")
 def audit_pipeline(
-    surface: Optional[str] = typer.Option(
+    surface: str | None = typer.Option(
         None,
         "--surface",
         help="Run only checks under this surface prefix (e.g. 'cron/' or 'config/').",
@@ -120,7 +117,12 @@ def _render_table(runner: AuditRunner, json_path: Path, persistence_result) -> N
 
     for f in sorted(
         runner.findings,
-        key=lambda x: (x.ok, -__import__("sibyl.auditing.framework", fromlist=["SEVERITY_RANK"]).SEVERITY_RANK.get(x.severity, 0)),
+        key=lambda x: (
+            x.ok,
+            -__import__("sibyl.auditing.framework", fromlist=["SEVERITY_RANK"]).SEVERITY_RANK.get(
+                x.severity, 0
+            ),
+        ),
     ):
         status = "[green]✓[/green]" if f.ok else "[red]✗[/red]"
         sev = f"[{sev_color.get(f.severity, 'white')}]{f.severity}[/]"

@@ -416,8 +416,7 @@ class BayesianExpert:
         if isinstance(re_raw, dict):
             for group_var, levels in re_raw.items():
                 random_effects[group_var] = {
-                    level: np.array(draws, dtype=np.float64)
-                    for level, draws in levels.items()
+                    level: np.array(draws, dtype=np.float64) for level, draws in levels.items()
                 }
 
         expert = cls(

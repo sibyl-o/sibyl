@@ -275,9 +275,7 @@ class TestTrainerWiringContract:
     def _read_trainer_source(self, rel_path: str) -> str:
         from pathlib import Path
 
-        path = (
-            Path(__file__).resolve().parents[3] / "src" / "sibyl" / rel_path
-        )
+        path = Path(__file__).resolve().parents[3] / "src" / "sibyl" / rel_path
         if not path.exists():
             pytest.skip(f"trainer not found: {path}")
         return path.read_text()
@@ -293,8 +291,7 @@ class TestTrainerWiringContract:
     def test_equities_trainer_calls_inject_adopted_features(self) -> None:
         src = self._read_trainer_source("domains/equities/trainer.py")
         assert "inject_adopted_features" in src, (
-            "equities trainer must call inject_adopted_features to "
-            "consume FS-adopted candidates"
+            "equities trainer must call inject_adopted_features to consume FS-adopted candidates"
         )
 
     @pytest.mark.parametrize(

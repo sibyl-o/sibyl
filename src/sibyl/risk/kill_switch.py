@@ -262,7 +262,8 @@ class KillSwitch:
             # Record previous day's PnL for velocity / rolling-realized tracking
             if self.config.velocity_enabled or self.config.rolling_realized_loss_enabled:
                 self._daily_pnl_history.append(self.daily_pnl_pct)
-                # Keep enough history for both checks (velocity uses 7d, rolling uses configured window)
+                # Keep enough history for both checks (velocity 7d,
+                # rolling uses configured window).
                 cap = max(7, self.config.rolling_realized_loss_window_days)
                 if len(self._daily_pnl_history) > cap:
                     self._daily_pnl_history = self._daily_pnl_history[-cap:]

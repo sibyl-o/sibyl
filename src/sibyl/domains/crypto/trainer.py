@@ -325,16 +325,10 @@ class CryptoModelTrainer:
         # column but never block the retrain.
         from sibyl.learning.feature_injection import inject_adopted_features
 
-        train_df, _injected_train = inject_adopted_features(
-            train_df, domain="crypto"
-        )
+        train_df, _injected_train = inject_adopted_features(train_df, domain="crypto")
         val_es_df, _ = inject_adopted_features(val_es_df, domain="crypto")
-        val_cal_prune_df, _ = inject_adopted_features(
-            val_cal_prune_df, domain="crypto"
-        )
-        val_cal_calibrate_df, _ = inject_adopted_features(
-            val_cal_calibrate_df, domain="crypto"
-        )
+        val_cal_prune_df, _ = inject_adopted_features(val_cal_prune_df, domain="crypto")
+        val_cal_calibrate_df, _ = inject_adopted_features(val_cal_calibrate_df, domain="crypto")
         if _injected_train.injected:
             feature_cols = [
                 *feature_cols,
