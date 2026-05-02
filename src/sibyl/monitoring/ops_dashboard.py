@@ -1628,16 +1628,16 @@ def create_app(project_root: Path | None = None) -> Any:
 
             sub = AnomalyToTicketSubscriber()
             password = SibylDatabaseConfig.from_env().password
-            bus = PgEventBus(password=password or "")
-            bus.subscribe(sub)
+            pg_bus = PgEventBus(password=password or "")
+            pg_bus.subscribe(sub)
 
             # Forward settlement events into LiveEventBus so /ws/live
             # subscribers see them. SettlementToLiveBridge is module-level
             # (above create_app) so tests can exercise it directly.
-            bus.subscribe(SettlementToLiveBridge(get_event_bus()))
-            bus.start(loop=asyncio.get_running_loop())
+            pg_bus.subscribe(SettlementToLiveBridge(get_event_bus()))
+            pg_bus.start(loop=asyncio.get_running_loop())
             set_subscriber(sub)
-            _anomaly_bus_holder["bus"] = bus
+            _anomaly_bus_holder["bus"] = pg_bus
             logging.getLogger("sibyl.dashboard").info(
                 "PgEventBus started: AnomalyToTicketSubscriber + "
                 "SettlementToLiveBridge subscribed (real-time fills via /ws/live)"
