@@ -1,6 +1,6 @@
 # Deploy
 
-Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 191 systemd units (113 services + 78 timers, including the full Festina stack + Alpaca fill reconciler + NHL daily ingest + research factory + chatops + LLM autopilot), PostgreSQL tuning, and a git-based deploy pipeline with atomic symlink swaps and rollback. `deploy.conf` references only `--extra prod` (single source of truth in `pyproject.toml`); validate with `scripts/check-deploy-extras.sh`.
+Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 204 systemd units (120 services + 84 timers, including the full Festina stack + Alpaca fill reconciler + NHL daily ingest + research factory + chatops + LLM autopilot + freshness alerter + crypto daily ingest), PostgreSQL tuning, and a git-based deploy pipeline with atomic symlink swaps and rollback. `deploy.conf` references only `--extra prod` (single source of truth in `pyproject.toml`); validate with `scripts/check-deploy-extras.sh`.
 
 ## Deployment Architecture
 

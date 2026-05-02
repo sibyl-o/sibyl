@@ -976,3 +976,38 @@ The Explore agent's first pass labeled silently-empty metrics WORKING — it con
 **Audit artifact:** `data/grafana-audit/20260501T205025Z/inventory_corrected.md`
 
 **Stats** (post-session): 868 src files (+16), 931 test files (+23), ~275K LOC src, ~275K LOC tests, 84 registered models (composition unchanged). 191 deploy units (113 svc + 78 timer; +41 since last session — research/chatops/LLM autopilot timers). 17,952 unit + 385 integration = 18,337 tests collected. CI green.
+
+---
+
+## Session 2026-05-02 — 6-phase flywheel stabilization + CI green
+
+Operator complaint: "the flywheel doesn't seem to be spinning at all yet so it can't pick up momentum." Three Explore agents mapped the failure surface; expert panel (Gemini 2.5 Flash + OpenAI o3-mini) reviewed each phase. 13 commits across one day, all panel-reviewed.
+
+**Phase 0 (3 commits) — fix issues 1-6 from dashboard inspection:**
+- `d566ad0f` 0a OCaml DX: enabled sibyl-edge-scanner + IPC contract docs (`contract_edges.json` 21h → 3.8s fresh)
+- `d9bc4645` 0b Stale ingest: new `sibyl-ingest-crypto-daily.timer` (Fear&Greed/VIX/On-chain — 15.7d stale → 0.02h)
+- `4e8052bd` 0c Funnel + Grafana: clamped conversion ratios to [0,1], fixed risk dashboard description
+
+**Phase 1 v2 (`e248f852`) — flywheel keystone:**
+- Discovered ANTHROPIC_API_KEY in /etc/sibyl/env was forcing claude through depleted API tier instead of Max plan subscription.
+- `_claude_subprocess_env()` strips it; Ollama qwen2.5:7b fallback added; `data/llm_provider_stats.json` counter for visibility.
+- VERIFIED END-TO-END: synthesizer → 5 HYPOTHESIS tickets enqueued in research_queue. `crypto-strike-dedup-gate` independently rediscovered the documented Kalshi correlated-bet trap.
+
+**Phase 2 (`c0594f2d`):** Deployed `sibyl-feature-autopilot.timer` to gmk; env-driven Ollama config; pulled qwen2.5:7b on gmk.
+
+**Phase 3 (`2d755c6d`):** Shipped Telegram chat-ops poller unit (disabled by default until operator provides `TELEGRAM_BOT_TOKEN`).
+
+**Phase 4 (3 commits) — per-sample online learning:**
+- `ce0307ae` 4a: `online_learners.py` — `RiverPassiveAggressiveLearner` + mini-batch N=5 (12 tests)
+- `ac1fa273` 4b: `streaming_blend.py` — warmup + abs-delta kill switch + JSON state persistence (18 tests)
+- `4e1bf0cb` 4c: `equities/streaming_residual.py` — `EquitiesStreamingSubscriber` wires SettlementBus (14 tests; 47 Phase 4 total)
+
+**Phase 5 (`f4a73232`):** paper-equities watchdog 60s→1800s; `sibyl-data-freshness-alert.{service,timer}` (30min cadence, 2-cycle gate, 6h cooldown).
+
+**CI cleanup (4 commits):**
+- `c30a20cf` ruff: 6 errors fixed + 7 files reformatted
+- `8faced9e` mypy: 20 errors → 0 (yaml stubs, list invariance → Sequence, narrowing fixes, plain-dict state to avoid private VectorDict)
+- `780f100e` + `fbe61d61` env-agnostic NHL/MLB DB tests + added `pyyaml>=6.0` to core deps (was missing on gmk)
+- `97e2890a` pytest-randomly added to dev toolkit; 2 latent env-dep flakes fixed (FINNHUB_API_KEY leak, hardcoded /bin/true)
+
+**Stats** (post-session): 872 src files (+4), 949 test files (+18), ~278K LOC src, ~279K LOC tests, 93 registered models (was 84 — daily crypto retrains accumulated as experimental; one production model deprecated 7→6). 204 deploy units (120 svc + 84 timer; +13 since last session — feature-autopilot, ingest-crypto-daily, freshness-alert, openclaw-poller, plus user-side multidomain-correlation). 18,222 unit + 391 integration = 18,613 tests collected. mypy: 0 errors. CI green on default ordering. 1 ordering flake under random ordering (`nfl/test_trainer::test_train_returns_metrics`) — tracked carryover.
