@@ -258,3 +258,35 @@ class TestCheckAll:
         put_write = next(s for s in statuses if s.strategy == "put_write")
         assert put_write.halted is False
         assert not is_halted("put_write")
+
+
+class TestHaltFileAtomicity:
+    """Pin atomic-write behavior of halt_file (audit 2026-05-02 C4 / W2 HIGH).
+
+    Asymmetric atomicity (clear_halt atomic, halt_file bare write_text)
+    was the bug: a kill-switch toggle race or mid-write crash could leave
+    a torn JSON file that an orchestrator reads as 'halted=True but
+    unparseable' and silently fails halt enforcement.
+    """
+
+    def test_halt_file_uses_temp_then_rename(self, tmp_path: Path, monkeypatch):
+        """Halt write should NOT leave a .tmp turd behind on success."""
+        _patched_halt_dir(tmp_path, monkeypatch)
+        halt_file("perf_strat", "perf trip")
+        halt_dir = tmp_path / "ks"
+        # The .halted target exists.
+        assert (halt_dir / "perf_strat.halted").is_file()
+        # No leftover .tmp file (rename is atomic + cleans up).
+        leftovers = list(halt_dir.glob("*.tmp"))
+        assert leftovers == [], f"unexpected leftover temp files: {leftovers}"
+
+    def test_halt_file_payload_is_valid_json(self, tmp_path: Path, monkeypatch):
+        """Whichever file the reader sees must parse cleanly — no torn writes."""
+        import json as _json
+
+        _patched_halt_dir(tmp_path, monkeypatch)
+        halt_file("vrp", "test reason")
+        payload = _json.loads((tmp_path / "ks" / "vrp.halted").read_text())
+        assert payload["strategy"] == "vrp"
+        assert payload["reason"] == "test reason"
+        assert payload["cleared_at"] is None

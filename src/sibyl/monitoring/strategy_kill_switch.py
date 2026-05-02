@@ -141,7 +141,18 @@ def halt_file(strategy: str, reason: str) -> None:
         "reason": reason,
         "cleared_at": None,
     }
-    _halt_path(strategy).write_text(json.dumps(payload, indent=2))
+    # Atomic write via temp + rename. Audit 2026-05-02 (W2 HIGH + W3 HIGH +
+    # W4 §3.2) flagged that the previous bare write_text was non-atomic
+    # and asymmetric with clear_halt's archive-rename: a kill-switch
+    # toggle race or mid-write crash could leave a torn JSON file that
+    # an orchestrator reads as "halted=True but unparseable", silently
+    # failing the halt enforcement. POSIX rename(2) is atomic at the
+    # syscall level — the only way to guarantee a reader sees either
+    # the old file in full or the new file in full, never a partial.
+    target = _halt_path(strategy)
+    tmp = target.with_suffix(".halted.tmp")
+    tmp.write_text(json.dumps(payload, indent=2))
+    tmp.replace(target)
     logger.warning("kill-switch tripped: %s — %s", strategy, reason)
 
 

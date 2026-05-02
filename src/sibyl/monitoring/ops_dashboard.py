@@ -11,6 +11,7 @@ Usage:
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import math
@@ -119,7 +120,16 @@ class DashboardDataReader:
     # -- cache helpers -------------------------------------------------------
 
     def _cached_read(self, path: Path, parser: Any, cache_key: str | None = None) -> Any:
-        """Read *path* through *parser* with mtime + TTL cache."""
+        """Read *path* through *parser* with mtime + TTL cache.
+
+        Returns a deepcopy of the cached data so callers can freely mutate
+        the result without polluting the cache. Audit 2026-05-02 W3 H7
+        flagged that downstream callers (read_paper_states, _inject_state_extras,
+        read_trading) write back to the returned dict — without the deepcopy,
+        those mutations leak across requests within the cache TTL window
+        (e.g. an alien `model_status` field set in one request would
+        appear in the next request's `read_paper_states` output).
+        """
         key = cache_key or str(path)
         now = time.monotonic()
 
@@ -128,16 +138,16 @@ class DashboardDataReader:
         if entry is not None:
             cached_mtime, cached_ts, cached_data = entry
             if (now - cached_ts) < self._cache_ttl_s:
-                return cached_data
+                return copy.deepcopy(cached_data)
             # TTL expired — check mtime
             try:
                 current_mtime = path.stat().st_mtime
             except OSError:
-                return cached_data  # file gone — serve stale
+                return copy.deepcopy(cached_data)  # file gone — serve stale
             if current_mtime == cached_mtime:
-                # File unchanged — refresh timestamp, return cached
+                # File unchanged — refresh timestamp, return cached copy
                 self._cache[key] = (cached_mtime, now, cached_data)
-                return cached_data
+                return copy.deepcopy(cached_data)
 
         # Cache miss or stale — read
         try:
@@ -146,7 +156,7 @@ class DashboardDataReader:
         except OSError:
             return parser(None)  # file doesn't exist
         self._cache[key] = (mtime, now, data)
-        return data
+        return copy.deepcopy(data)
 
     # -- paper states --------------------------------------------------------
 
