@@ -872,8 +872,8 @@ def _train_equities(
 
 def train_impl(
     domain: str,
-    seasons: str,
-    val_season: int,
+    seasons: str | None,
+    val_season: int | None,
     output: str | None,
     data_dir: str,
     mlflow: bool,
@@ -927,6 +927,20 @@ def train_impl(
     # --bayesian-test implies --bayesian
     if bayesian_test:
         bayesian = True
+
+    # Default val_season + seasons to the current calendar year, so
+    # MLB/NHL/NFL retrains scheduled past Jan 1 don't freeze on the
+    # previous-season holdout (every retrain produced byte-identical
+    # output until val_season was bumped manually). Crypto path consumes
+    # val_season only when val_window_days is unset; equities/weather
+    # ignore both (their splits are anchored to data dates).
+    from datetime import UTC, datetime
+
+    _now_year = datetime.now(UTC).year
+    if val_season is None:
+        val_season = _now_year
+    if seasons is None:
+        seasons = ",".join(str(y) for y in range(_now_year - 4, _now_year + 1))
 
     # Economics is Bayesian-only (no XGBoost model)
     if domain == "economics":

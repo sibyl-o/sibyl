@@ -374,11 +374,21 @@ def train(
     domain: str = typer.Argument(
         "nfl", help="Domain to train (nfl, crypto, mlb, nhl, weather, equities, economics)"
     ),
-    seasons: str = typer.Option("2022,2023,2024", help="Comma-separated training seasons (NFL)"),
-    val_season: int = typer.Option(
-        2025,
+    seasons: str | None = typer.Option(
+        None,
+        help=(
+            "Comma-separated training/validation seasons (NFL/MLB/NHL). "
+            "Defaults to the last 5 calendar years through the current year so "
+            "retrains scheduled across season boundaries pick up the latest "
+            "data automatically."
+        ),
+    ),
+    val_season: int | None = typer.Option(
+        None,
         help=(
             "Validation season/year (temporal holdout). "
+            "Defaults to the current calendar year so retrains scheduled "
+            "across season boundaries advance their cutoff automatically. "
             "Crypto: ignored if --val-window-days is set."
         ),
     ),
