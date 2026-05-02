@@ -8,6 +8,15 @@ Persistence (audit H-I5 fix):
 Failed events are optionally persisted to a JSONL file. On startup, the file
 is replayed into the retry queue so no events are lost across restarts.
 Queue overflow (maxlen reached) logs CRITICAL — previously silent drop.
+
+Phase 1 of the futures expansion (ADR-003) adds a parallel ``MarkToMarketEvent``
+channel for daily mark-to-market settlement. Futures positions don't *resolve*
+daily — they *mark*. Variation margin debits/credits at session close, the
+position's cost basis updates to the settlement price, but the position
+remains open. Overloading ``SettlementEvent`` with an ``is_mtm`` discriminator
+would force every existing ``SettlementSubscriber`` to learn a new path; a
+parallel channel keeps the existing seven-domain consumers byte-identical.
+``MtmSubscriber`` and ``publish_mtm`` are pure additions to ``SettlementBus``.
 """
 
 from __future__ import annotations
@@ -17,7 +26,7 @@ import logging
 import threading
 from collections import deque
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -37,11 +46,51 @@ class SettlementEvent:
     settled_at: datetime
 
 
+@dataclass(frozen=True)
+class MarkToMarketEvent:
+    """Immutable record of a daily mark-to-market settlement.
+
+    Distinct from ``SettlementEvent`` — futures positions do not have a
+    binary outcome. ``settlement_price_cents`` is the official daily settle
+    published by the exchange; ``daily_pnl_cents`` is the variation
+    transferred between long and short for the session; ``cumulative_pnl_cents``
+    is running per-position P&L since open.
+
+    Subscribers (``PnLTracker``, ``MarginManager``, ``DrawdownMonitor``,
+    ``VolatilityTracker``) read this stream to keep equity, margin
+    utilization, and vol-targeting features fresh on a daily cadence —
+    independent of when individual positions are opened or closed.
+    """
+
+    instrument_id: str  # canonical id from sibyl.markets.instruments.instrument_id()
+    contract_id: str  # legacy lookup key (e.g. "ESM26")
+    settlement_date: date
+    settlement_price_cents: int
+    prior_settlement_cents: int
+    quantity: int  # signed: + long, - short
+    daily_pnl_cents: int  # = (settlement - prior) * qty * point_value, computed by publisher
+    cumulative_pnl_cents: int  # running total since position opened
+    margin_change_cents: int  # variation margin moved (= daily_pnl_cents in cash terms)
+    venue: str  # "ibkr", "bybit", etc.
+    settled_at: datetime  # wall-clock time the mark was published
+
+
 @runtime_checkable
 class SettlementSubscriber(Protocol):
     """Any object with an ``on_settlement`` method."""
 
     def on_settlement(self, event: SettlementEvent) -> None: ...
+
+
+@runtime_checkable
+class MtmSubscriber(Protocol):
+    """Any object with an ``on_mark_to_market`` method.
+
+    Distinct from ``SettlementSubscriber`` so a single class can implement
+    both protocols without ambiguity.
+    """
+
+    def on_mark_to_market(self, event: MarkToMarketEvent) -> None: ...
 
 
 class SettlementBus:
@@ -52,7 +101,9 @@ class SettlementBus:
 
     def __init__(self, *, persistence_path: Path | str | None = None) -> None:
         self._subscribers: list[SettlementSubscriber] = []
+        self._mtm_subscribers: list[MtmSubscriber] = []
         self._total_failures: int = 0
+        self._total_mtm_failures: int = 0
         self._total_overflow_drops: int = 0
         self._retry_queue: deque[tuple[SettlementEvent, SettlementSubscriber, int]] = deque(
             maxlen=self._MAX_RETRY_QUEUE,
@@ -67,6 +118,14 @@ class SettlementBus:
     def subscribe(self, subscriber: SettlementSubscriber) -> None:
         self._subscribers.append(subscriber)
         logger.info("settlement_subscribe %s", type(subscriber).__name__)
+
+    def subscribe_mtm(self, subscriber: MtmSubscriber) -> None:
+        """Register for daily mark-to-market events (Phase 1 of futures
+        expansion). Subscribers may implement both ``SettlementSubscriber``
+        and ``MtmSubscriber`` and call both ``subscribe`` and ``subscribe_mtm``;
+        the two channels are independent."""
+        self._mtm_subscribers.append(subscriber)
+        logger.info("mtm_subscribe %s", type(subscriber).__name__)
 
     def publish(self, event: SettlementEvent) -> None:
         # Snapshot subscriber list and drain retry queue under lock,
@@ -107,6 +166,49 @@ class SettlementBus:
             )
         # Persist after every publish so nothing is lost across restarts
         self._persist_queue()
+
+    def publish_mtm(self, event: MarkToMarketEvent) -> None:
+        """Publish a daily mark-to-market event to MTM subscribers.
+
+        Exception isolation matches ``publish``: a crashing subscriber does
+        not block siblings. Unlike ``publish``, no retry queue is used —
+        MTM events are idempotent at the (instrument, settlement_date) key,
+        so a re-publish at the next session close re-surfaces the same
+        information; the upstream ``MarkToMarketSettler`` (Phase 1 chunk D)
+        is responsible for at-least-once delivery semantics.
+        """
+        with self._lock:
+            subs = list(self._mtm_subscribers)
+
+        logger.debug(
+            "mtm_publish %s (%s) to %d subscribers",
+            event.instrument_id,
+            event.settlement_date.isoformat(),
+            len(subs),
+        )
+
+        failed: list[str] = []
+        for sub in subs:
+            try:
+                sub.on_mark_to_market(event)
+            except Exception:
+                failed.append(type(sub).__name__)
+                logger.exception(
+                    "MTM subscriber %s failed on %s/%s",
+                    type(sub).__name__,
+                    event.instrument_id,
+                    event.settlement_date.isoformat(),
+                )
+        if failed:
+            with self._lock:
+                self._total_mtm_failures += len(failed)
+            logger.warning(
+                "mtm_delivery_failures: %d/%d subscribers failed for %s: %s",
+                len(failed),
+                len(subs),
+                event.instrument_id,
+                ", ".join(failed),
+            )
 
     def _enqueue_retry(
         self,
@@ -165,9 +267,18 @@ class SettlementBus:
         return len(self._subscribers)
 
     @property
+    def mtm_subscriber_count(self) -> int:
+        return len(self._mtm_subscribers)
+
+    @property
     def total_failures(self) -> int:
         """Total number of failed subscriber deliveries since creation."""
         return self._total_failures
+
+    @property
+    def total_mtm_failures(self) -> int:
+        """Total number of failed MTM subscriber deliveries since creation."""
+        return self._total_mtm_failures
 
     @property
     def total_overflow_drops(self) -> int:
@@ -186,7 +297,9 @@ class SettlementBus:
         with self._lock:
             return {
                 "subscriber_count": len(self._subscribers),
+                "mtm_subscriber_count": len(self._mtm_subscribers),
                 "total_failures": self._total_failures,
+                "total_mtm_failures": self._total_mtm_failures,
                 "retry_queue_depth": len(self._retry_queue),
                 "retry_queue_capacity": self._MAX_RETRY_QUEUE,
                 "total_overflow_drops": self._total_overflow_drops,
