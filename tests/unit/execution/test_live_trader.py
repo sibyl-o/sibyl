@@ -415,14 +415,9 @@ class TestIpcHeartbeatLoop:
         # instead, manually replay the run() background-task block.
         trader._running = True
         if trader._config.ipc_heartbeat_interval_seconds > 0:
-            trader._tasks.append(
-                asyncio.create_task(trader._ipc_heartbeat_loop())
-            )
+            trader._tasks.append(asyncio.create_task(trader._ipc_heartbeat_loop()))
         # Heartbeat task is now the last entry
-        assert any(
-            "_ipc_heartbeat_loop" in repr(t.get_coro())
-            for t in trader._tasks
-        )
+        assert any("_ipc_heartbeat_loop" in repr(t.get_coro()) for t in trader._tasks)
         # Cleanup
         trader._running = False
         for t in trader._tasks:
@@ -434,9 +429,7 @@ class TestIpcHeartbeatLoop:
         trader, _ = _make_trader()
         trader._config.ipc_heartbeat_interval_seconds = 0
         # Replay scheduling guard
-        scheduled = (
-            getattr(trader._config, "ipc_heartbeat_interval_seconds", 0) > 0
-        )
+        scheduled = getattr(trader._config, "ipc_heartbeat_interval_seconds", 0) > 0
         assert scheduled is False
 
 
@@ -1302,3 +1295,66 @@ def _make_bare_trader_with_client(client, mode: str) -> LiveTrader:
         executor=executor,
         pnl_tracker=pnl_tracker,
     )
+
+
+# ============================================================
+# N+1 get_positions fix (May 2 audit P1.4)
+# ============================================================
+
+
+class TestPositionsRefreshGate:
+    """The mid-cycle position refresh is gated on _positions_dirty (set
+    only when a fill arrives), not on every signal-approved iteration."""
+
+    async def test_no_fill_means_one_get_positions_per_cycle(self):
+        """50 contracts processed without any fill = exactly 1 get_positions."""
+        contracts = [f"KXTEST-{i:02d}" for i in range(50)]
+        trader, mocks = _make_trader(contract_ids=contracts)
+        await trader.start()
+        # Default risk_approved=True will approve every signal but no fill
+        # is published (executor.submit_signal is a mock that does nothing).
+        # _positions_dirty stays False; refresh gate stays closed.
+        await trader._poll_cycle()
+        assert mocks["client"].get_positions.call_count == 1
+        await trader.stop()
+
+    async def test_dirty_flag_triggers_one_refresh(self):
+        """Setting _positions_dirty causes exactly one mid-cycle refresh."""
+        contracts = [f"KXTEST-{i:02d}" for i in range(10)]
+        trader, mocks = _make_trader(contract_ids=contracts)
+        # Pre-flag dirty before the cycle starts
+        trader._positions_dirty = True
+        await trader.start()
+        await trader._poll_cycle()
+        # 1 initial + 1 mid-cycle refresh on first iteration = 2 total.
+        # Flag is reset on first refresh, so subsequent iterations see
+        # positions_dirty=False and skip.
+        assert mocks["client"].get_positions.call_count == 2
+        assert trader._positions_dirty is False
+        await trader.stop()
+
+    async def test_signal_approval_alone_does_not_trigger_refresh(self):
+        """Pre-fix: signal approval set _cycle_signal_contracts → refresh.
+        Post-fix: only fills set _positions_dirty → refresh."""
+        signals = [_make_signal(contract_id="KXTEST-00")]
+        contracts = [f"KXTEST-{i:02d}" for i in range(10)]
+        trader, mocks = _make_trader(
+            contract_ids=contracts,
+            signals=signals,
+            risk_approved=True,
+        )
+        # First contract gets a signal; remaining 9 don't (strategy returns
+        # empty after first call). Even with 1 signal approved, no fill →
+        # no refresh.
+        call_count = [0]
+
+        async def _on_md(cid, *_a, **_k):
+            call_count[0] += 1
+            return signals if call_count[0] == 1 else []
+
+        mocks["strategy"].on_market_data = AsyncMock(side_effect=_on_md)
+        await trader.start()
+        await trader._poll_cycle()
+        # Exactly 1 — no fill = no refresh, even though a signal was approved.
+        assert mocks["client"].get_positions.call_count == 1
+        await trader.stop()

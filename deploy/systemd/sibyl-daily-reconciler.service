@@ -1,0 +1,28 @@
+[Unit]
+Description=Sibyl daily reconciler (paper checkpoint vs exchange state)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Per-domain reconciliation against the live exchange. Compares the
+# paper trader's checkpoint (positions + cash equivalents) to the
+# exchange-reported state. Mismatch writes a CRITICAL alert to
+# data/alerts.jsonl and exits non-zero (visible in `systemctl status`
+# and the dashboard alerts pane).
+#
+# This is distinct from sibyl-fill-reconciler (every 10 min, fills
+# only) — the daily check catches *position*/*balance* drift that
+# fill replay alone wouldn't surface.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/daily_reconcile.py
+TimeoutStartSec=600
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-daily-reconciler
+
+[Install]
+WantedBy=default.target

@@ -215,7 +215,14 @@ class LiveTrader:
 
         # Signal registry: maps contract_id → prediction data for settlement pairing
         self._signal_registry: dict[str, dict] = signal_registry or {}
-        self._cycle_signal_contracts: set[str] = set()  # Audit C14: track signals per cycle
+        # When True, the next loop iteration in _poll_cycle will re-fetch
+        # positions from the exchange. Set in the fill callback (so refreshes
+        # happen only after actual broker state changes), not on signal
+        # approval (which doesn't guarantee a fill landed). Eliminates the
+        # N+1 get_positions per cycle that the May 2 audit flagged. Replaces
+        # the older _cycle_signal_contracts gate (audit C14) which fired on
+        # every signal-approval, including approvals that never reached fill.
+        self._positions_dirty: bool = False
 
         # State
         self._running = False
@@ -567,9 +574,10 @@ class LiveTrader:
                         self._price_feed_failures,
                     )
 
-        # Track contracts with signals generated this cycle to avoid stale
-        # positions for subsequent contracts in the same group (audit C14).
-        self._cycle_signal_contracts = set()
+        # _positions_dirty (set in the fill callback) controls mid-cycle
+        # refresh. Nothing to reset here — the flag persists across cycles
+        # if a fill landed but no later iteration consumed it, which is
+        # the desired behavior.
 
         for contract_id in contracts:
             if not self._running:
@@ -578,12 +586,18 @@ class LiveTrader:
             if self._risk_manager.kill_switch.is_triggered:
                 break
 
-            # Re-fetch positions mid-cycle if we generated signals earlier
-            # in this cycle, to avoid stale position data (audit C14).
-            if self._cycle_signal_contracts:
+            # Re-fetch positions mid-cycle ONLY when an actual fill has
+            # landed (positions_dirty). Previously this fired on every
+            # iteration after any signal was approved, producing N+1
+            # get_positions() per 50-contract cycle (May 2 audit). Signal
+            # approval doesn't imply fill — orders can be partial,
+            # rejected, or queued — so the dirty flag is the correct
+            # gate, set in the fill callback below.
+            if self._positions_dirty:
                 try:
                     positions = await self._client.get_positions()
                     self._last_known_positions = positions
+                    self._positions_dirty = False
                 except Exception:
                     logger.debug("Position refresh failed, using stale", exc_info=True)
 
@@ -901,8 +915,6 @@ class LiveTrader:
 
             if result.approved:
                 self._signals_approved += 1
-                # Mark for position refresh (audit C14)
-                self._cycle_signal_contracts.add(contract_id)
                 # Persist trace_id in signal metadata for async fill callback
                 if not signal.metadata:
                     signal.metadata = {}
@@ -1086,6 +1098,10 @@ class LiveTrader:
             fill_price,
             order.filled_quantity,
         )
+        # Broker positions just changed — flag so the next _poll_cycle
+        # iteration re-fetches positions before evaluating the next
+        # contract.
+        self._positions_dirty = True
 
         # Feed VPIN estimator with fill data (map yes/no → buy/sell).
         # BVC classification needs price_change from PriceHistoryTracker.

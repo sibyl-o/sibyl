@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl daily reconciler timer (17:00 UTC daily)
+
+[Timer]
+# Fires at 17:00 UTC every day. Timing chosen so US equity markets
+# have closed (21:00 UTC = 16:00 ET close + 1h settle) for the
+# *previous* day's data and we have a stable post-close snapshot. For
+# Festina (weekly Tuesday rebalance), this gives 23+ hours from
+# placement to first reconciliation.
+OnCalendar=*-*-* 17:00:00
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
