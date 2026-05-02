@@ -779,6 +779,17 @@ def _train_equities(
             overrides["universe_file"] = universe_file
         if feature_allowlist_file:
             overrides["feature_allowlist_file"] = feature_allowlist_file
+        # Forward CLI overrides for the v8 alpha levers — pre-fix the v8
+        # preset ignored these params and always trained with the preset's
+        # defaults (residualize=True, rank_normalize=False, use_meta=False).
+        # That made `sibyl train equities --preset v8 --rank-normalize`
+        # silently no-op. P1-1 validation needs these to actually toggle.
+        if residualize_target:
+            overrides["residualize_target"] = True
+        if rank_normalize:
+            overrides["rank_normalize"] = True
+        if use_meta_features:
+            overrides["use_meta_features"] = True
         config = EquitiesTrainerConfig.v8_alpha_preset(**overrides)
     elif preset == "value":
         # Start from value preset, then overlay explicit CLI flags
@@ -922,6 +933,9 @@ def train_impl(
     multi_horizon: bool,
     quality_gate: float = 0.0,
     val_window_days: int | None = None,
+    residualize_target: bool = False,
+    rank_normalize: bool = False,
+    use_meta_features: bool = False,
 ) -> None:
     """Implementation of the 'train' command."""
     # --bayesian-test implies --bayesian
@@ -1043,6 +1057,9 @@ def train_impl(
             quality_gate_pct=quality_gate,
             compute_pbo=compute_pbo,
             pretrain_only=pretrain_only,
+            residualize_target=residualize_target,
+            rank_normalize=rank_normalize,
+            use_meta_features=use_meta_features,
         )
         if bayesian and not pretrain_only:
             _train_bayesian("equities", output_dir=output, test_mode=bayesian_test)

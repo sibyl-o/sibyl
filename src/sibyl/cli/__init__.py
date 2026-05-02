@@ -623,6 +623,32 @@ def train(
         "--quality-gate",
         help="Exclude bottom N%% on quality_composite before ranking (equities, AQR: 0.20)",
     ),
+    residualize_target: bool = typer.Option(
+        False,
+        "--residualize-target",
+        help=(
+            "Equities v8 lever — regress raw alpha on FF5+Mom factor returns "
+            "and train against the residual. Forwarded as v8_alpha_preset "
+            "override when --preset v8 is set."
+        ),
+    ),
+    rank_normalize: bool = typer.Option(
+        False,
+        "--rank-normalize",
+        help=(
+            "Equities v8 lever — replace each feature with its cross-sectional "
+            "rank percentile per date. Forwarded as v8_alpha_preset override."
+        ),
+    ),
+    use_meta_features: bool = typer.Option(
+        False,
+        "--use-meta-features",
+        help=(
+            "Equities v8 lever — augment top-N features with z-score / "
+            "trend / rolling-cov meta-features. Forwarded as v8_alpha_preset "
+            "override."
+        ),
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     from sibyl.cli.training import train_impl
@@ -679,6 +705,9 @@ def train(
         multi_horizon,
         quality_gate,
         val_window_days=val_window_days,
+        residualize_target=residualize_target,
+        rank_normalize=rank_normalize,
+        use_meta_features=use_meta_features,
     )
 
 
