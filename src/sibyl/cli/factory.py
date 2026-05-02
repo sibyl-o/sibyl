@@ -66,20 +66,26 @@ def create_settlement_subscribers(
     """
     from sibyl.learning.model_tracker import PerModelTracker
 
+    # Persistence path so the retry queue survives restarts (May 2 audit
+    # P1.7). Per-domain-set path keeps two trader processes from racing on
+    # the same file. Filename: data/settlement_bus_retry/<sorted-domains>.jsonl
+    domain_key = "_".join(sorted(domain_names)) if domain_names else "default"
+    bus_persistence = Path("data") / "settlement_bus_retry" / f"{domain_key}.jsonl"
+
     if enable_pg_bus:
         try:
             from sibyl.learning.pg_event_bus import PgEventBus
 
-            bus: Any = PgEventBus(enable_pg=True)
+            bus: Any = PgEventBus(enable_pg=True, persistence_path=bus_persistence)
         except Exception:
             logger.warning("PgEventBus init failed, falling back to SettlementBus")
             from sibyl.learning.settlement_bus import SettlementBus
 
-            bus = SettlementBus()
+            bus = SettlementBus(persistence_path=bus_persistence)
     else:
         from sibyl.learning.settlement_bus import SettlementBus
 
-        bus = SettlementBus()
+        bus = SettlementBus(persistence_path=bus_persistence)
     subscribers: list[Any] = []
 
     # Per-model tracker (always)

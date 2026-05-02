@@ -67,8 +67,12 @@ class PgEventBus:
         enable_pg: bool = True,
         producer_id: str | None = None,
         replay_hours: int = 24,
+        persistence_path: object | None = None,
     ) -> None:
-        self._local_bus = SettlementBus()
+        # Path is forwarded to the wrapped SettlementBus so the retry
+        # queue survives restarts (May 2 audit P1.7). Untyped to avoid
+        # importing pathlib.Path here; SettlementBus accepts str | Path.
+        self._local_bus = SettlementBus(persistence_path=persistence_path)
         self._dsn = dsn
         self._password = password
         self._producer_id = producer_id or f"{socket.gethostname()}:{os.getpid()}"

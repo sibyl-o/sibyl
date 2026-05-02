@@ -84,6 +84,28 @@ class TestCreateSettlementSubscribers:
         # nfl: tracker + elo_trigger + bayesian_trigger(crypto) + cal_detector = 4
         assert bus.subscriber_count == len(subs)
 
+    def test_persistence_path_set_on_bus(self):
+        """May 2 audit P1.7: settlement bus retry queue must persist across
+        restarts. Factory passes a per-domain-set path so the wrapped
+        SettlementBus writes pending events to disk after each publish."""
+        bus, _ = create_settlement_subscribers(["nfl"])
+        # Whether bus is a PgEventBus (wrapping a SettlementBus) or a plain
+        # SettlementBus, the persistence_path is set on the local bus.
+        local = getattr(bus, "_local_bus", bus)
+        assert local._persistence_path is not None
+        assert "settlement_bus_retry" in str(local._persistence_path)
+        # Domain key reflects the domain set
+        assert "nfl" in str(local._persistence_path)
+
+    def test_persistence_path_differs_per_domain_set(self):
+        """Different domain combinations get different persistence files
+        so multi-trader processes don't race on the same JSONL."""
+        bus_a, _ = create_settlement_subscribers(["nfl"])
+        bus_b, _ = create_settlement_subscribers(["mlb"])
+        a = getattr(bus_a, "_local_bus", bus_a)
+        b = getattr(bus_b, "_local_bus", bus_b)
+        assert a._persistence_path != b._persistence_path
+
     def test_alert_manager_passed_to_tracker(self):
         alert_mgr = MagicMock()
         bus, subs = create_settlement_subscribers(["nfl"], alert_manager=alert_mgr)

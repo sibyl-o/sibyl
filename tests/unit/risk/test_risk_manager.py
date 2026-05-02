@@ -795,3 +795,89 @@ class TestVPINGateLayer:
         rm = RiskManager(bankroll_cents=100_000, config=cfg, vpin_estimator=estimator)
         result = rm.check_signal(_signal())
         assert result.approved
+
+
+# ============================================================
+# Feature health TTL cache (May 2 audit P1.6)
+# ============================================================
+
+
+class TestFeatureHealthTTLCache:
+    """Cache must short-circuit the full PSI/PCA/AE pipeline within TTL.
+
+    Pre-fix, _check_feature_health ran the full health check on every
+    call where features were provided — i.e. on every signal in every
+    cycle (50x PSI per 50-contract cycle). Cache was dead code.
+    """
+
+    def test_full_check_runs_only_once_within_ttl(self):
+        """50 calls within TTL = exactly 1 call to check_features."""
+        config = RiskManagerConfig(health_check_cache_seconds=300)
+        rm = RiskManager(bankroll_cents=100_000, config=config, feature_groups=FEATURE_GROUPS)
+        features = _healthy_features()
+        # Wrap the inner FeatureHealthChecker.check_features so we can count
+        # calls without changing the result.
+        real_check = rm._health_checker.check_features
+        call_count = [0]
+
+        def _spy_check(feats):
+            call_count[0] += 1
+            return real_check(feats)
+
+        rm._health_checker.check_features = _spy_check  # type: ignore[method-assign]
+        for _ in range(50):
+            rm.check_signal(_signal(), features=features)
+        assert call_count[0] == 1
+
+    def test_check_runs_again_after_ttl_expires(self):
+        """Old cache → next call refreshes."""
+        config = RiskManagerConfig(health_check_cache_seconds=300)
+        rm = RiskManager(bankroll_cents=100_000, config=config, feature_groups=FEATURE_GROUPS)
+        features = _healthy_features()
+        real_check = rm._health_checker.check_features
+        call_count = [0]
+
+        def _spy_check(feats):
+            call_count[0] += 1
+            return real_check(feats)
+
+        rm._health_checker.check_features = _spy_check  # type: ignore[method-assign]
+        rm.check_signal(_signal(), features=features)
+        assert call_count[0] == 1
+
+        # Force cache expiry by rewinding the timestamp past TTL.
+        import time as _time
+
+        rm._last_health_check_time = _time.monotonic() - 600  # 600s > 300s TTL
+        rm.check_signal(_signal(), features=features)
+        assert call_count[0] == 2
+
+    def test_cached_unhealthy_blocks_without_re_running(self):
+        """Once a check fails, subsequent calls within TTL keep blocking
+        without re-running the full pipeline."""
+        config = RiskManagerConfig(health_check_cache_seconds=300)
+        rm = RiskManager(bankroll_cents=100_000, config=config, feature_groups=FEATURE_GROUPS)
+        # First call with degraded features fails the health check.
+        bad_features = {
+            k: v for k, v in _healthy_features().items() if not k.startswith("home_qbr_")
+        }
+        result = rm.check_signal(_signal(), features=bad_features)
+        assert not result.approved
+        assert result.layer == "feature_health"
+
+        # Spy AFTER the first call so we can verify the second call uses cache.
+        real_check = rm._health_checker.check_features
+        call_count = [0]
+
+        def _spy_check(feats):
+            call_count[0] += 1
+            return real_check(feats)
+
+        rm._health_checker.check_features = _spy_check  # type: ignore[method-assign]
+
+        # Subsequent call (still within TTL) — must block via cache, no
+        # additional check_features() execution.
+        result2 = rm.check_signal(_signal())
+        assert not result2.approved
+        assert result2.layer == "feature_health"
+        assert call_count[0] == 0  # No re-run within TTL

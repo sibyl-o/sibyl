@@ -777,20 +777,41 @@ class RiskManager:
     ) -> RiskCheckResult | None:
         """Layer 4: Verify feature pipeline is healthy.
 
-        Uses cached result if available and within TTL. Only blocks
-        on critical group failures (configurable).
+        Cache-first design (May 2 audit P1.6): TTL is checked BEFORE
+        running the full PSI/PCA/AE pipeline. Pre-fix, this method ran
+        the full health check on every call where features were
+        provided — i.e. on every signal in every cycle, ignoring the
+        cache entirely. With 50 contracts/cycle that meant 50 PSI
+        computations per cycle. Now: a fresh cached result short-
+        circuits the work and we only refresh when the cache has
+        expired (or no cache exists yet).
 
         Returns RiskCheckResult if blocked, None if passed.
         """
-        # Run health check if we have new features or cache expired
+        ttl_s = self.config.health_check_cache_seconds
+        now = time.monotonic()
+        cache_fresh = (
+            self._last_health_result is not None
+            and self._last_health_check_time is not None
+            and (now - self._last_health_check_time) <= ttl_s
+        )
+
+        if cache_fresh:
+            # Cache hit — skip the expensive PSI/PCA/AE pipeline. Return
+            # cached evaluation only.
+            return self._evaluate_cached_health(signal)
+
+        # Cache miss or stale → need to refresh.
         if features is not None:
             self._run_health_check(features)
-        elif self._last_health_result is None:
-            # No features AND no cached result
+            return self._evaluate_cached_health(signal)
+
+        # No features available to refresh with — handle stale + first-run
+        # cases as before (fail-safe / fail-closed behavior preserved).
+        if self._last_health_result is None:
             if not self._health_checker._feature_groups:
                 # No groups configured — explicit opt-out
                 return None
-            # Groups configured but no features available — fail-safe block
             logger.warning(
                 "Feature health: groups configured but no features available, "
                 "blocking signal (fail-safe)"
@@ -803,33 +824,27 @@ class RiskManager:
                 original_quantity=signal.quantity,
             )
 
-        # Check cache freshness (monotonic clock — immune to NTP jumps)
-        if self._last_health_check_time is not None:
-            age = time.monotonic() - self._last_health_check_time
-            if age > self.config.health_check_cache_seconds:
-                if features is not None:
-                    self._run_health_check(features)
-                else:
-                    # Fail-closed: stale cache with no features to refresh
-                    # must block trading — we cannot verify data pipeline health.
-                    logger.error(
-                        "Feature health cache stale (%.0fs > %ds) and no features "
-                        "available for refresh — blocking signal (fail-closed)",
-                        age,
-                        self.config.health_check_cache_seconds,
-                    )
-                    return RiskCheckResult(
-                        approved=False,
-                        signal=signal,
-                        reason=(
-                            f"Feature health: cache stale ({age:.0f}s) "
-                            f"and no features to refresh (fail-closed)"
-                        ),
-                        layer="feature_health",
-                        original_quantity=signal.quantity,
-                    )
+        # Stale cache + no features → fail-closed (we cannot verify data
+        # pipeline health; refusing to trade is the safe choice).
+        age = now - (self._last_health_check_time or 0.0)
+        logger.error(
+            "Feature health cache stale (%.0fs > %ds) and no features "
+            "available for refresh — blocking signal (fail-closed)",
+            age,
+            ttl_s,
+        )
+        return RiskCheckResult(
+            approved=False,
+            signal=signal,
+            reason=(
+                f"Feature health: cache stale ({age:.0f}s) and no features to refresh (fail-closed)"
+            ),
+            layer="feature_health",
+            original_quantity=signal.quantity,
+        )
 
-        # Evaluate result
+    def _evaluate_cached_health(self, signal: Signal) -> RiskCheckResult | None:
+        """Block if the cached health result is unhealthy; pass otherwise."""
         if self._last_health_result is not None and not self._last_health_result.healthy:
             critical = self._last_health_result.critical_issues
             return RiskCheckResult(
@@ -840,8 +855,7 @@ class RiskManager:
                 original_quantity=signal.quantity,
                 health_result=self._last_health_result,
             )
-
-        return None  # Passed
+        return None
 
     def _run_health_check(self, features: dict[str, float]) -> None:
         """Execute a feature health check and cache the result."""
