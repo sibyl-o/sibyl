@@ -381,9 +381,7 @@ class TestHoverCard:
 
     def test_ticker_with_snapshot_returns_payload(self, client, project_root):
         snap = project_root / "data" / "equities" / "ticker_snapshots.json"
-        snap.write_text(
-            json.dumps({"AAPL": {"last_close": 192.5, "day_change_pct": 1.34}})
-        )
+        snap.write_text(json.dumps({"AAPL": {"last_close": 192.5, "day_change_pct": 1.34}}))
         r = client.get("/api/portal/hover-card?type=ticker&id=AAPL")
         assert r.status_code == 200
         body = r.json()
@@ -481,9 +479,7 @@ class TestWorklist:
             assert k in body
         assert isinstance(body["items"], list)
         assert body["n_items"] == len(body["items"])
-        assert body["n_high"] == sum(
-            1 for x in body["items"] if x.get("severity") == "high"
-        )
+        assert body["n_high"] == sum(1 for x in body["items"] if x.get("severity") == "high")
 
     def test_active_halt_appears_with_high_severity(self, client, project_root):
         _write_halt_file(project_root, "festina_eq", "manual: maintenance")
@@ -560,9 +556,7 @@ class TestWorkspaces:
         def _boom(*args, **kwargs):
             raise OSError("disk failed")
 
-        monkeypatch.setattr(
-            "sibyl.monitoring.portal_routes.list_workspaces", _boom
-        )
+        monkeypatch.setattr("sibyl.monitoring.portal_routes.list_workspaces", _boom)
         r = client.get("/api/portal/workspaces")
         assert r.status_code == 200
         body = r.json()
@@ -670,25 +664,13 @@ class TestLatencyStats:
         )
         assert r.json()["accepted"] == 0
 
-    @pytest.mark.xfail(
-        strict=False,
-        reason=(
-            "FOUND BUG: latency-stats route does not catch exceptions raised "
-            "by append_latency_log when patched at the call-site. In production "
-            "the helper's own try/except is the only line of defence — if that "
-            "fails, the route 500s. Consider a route-level try/except to harden "
-            "against helper-swap bugs."
-        ),
-    )
     def test_io_failure_is_swallowed(self, client, monkeypatch):
         # Force the JSONL append to raise — endpoint must still return 200
         # because append_latency_log is documented as best-effort.
         def _boom(*args, **kwargs):
             raise OSError("disk full")
 
-        monkeypatch.setattr(
-            "sibyl.monitoring.portal_routes.append_latency_log", _boom
-        )
+        monkeypatch.setattr("sibyl.monitoring.portal_routes.append_latency_log", _boom)
         r = client.post(
             "/api/portal/latency-stats",
             json={"widget_id": "live-feed", "render_ms": 5.5},
@@ -721,9 +703,7 @@ class TestRoutineLogNegative:
         assert r.status_code == 200
         assert r.json()["count"] == 0
 
-    def test_iteration_over_multiple_files_does_not_crash(
-        self, client, monkeypatch, tmp_path
-    ):
+    def test_iteration_over_multiple_files_does_not_crash(self, client, monkeypatch, tmp_path):
         # Pin the no-crash invariant when multiple files are present —
         # OSError-injection on individual files is fragile under TestClient,
         # so we verify the iteration completes cleanly with realistic input.
@@ -784,9 +764,7 @@ class TestPortalWidget:
             # The literal substring 'alert(1)' includes parens which aren't in the
             # safe-char alphabet, so the sanitiser strips them. If the substring
             # appears at all the sanitiser is letting non-safe chars through.
-            assert "alert(1)" not in body, (
-                "Payload partially echoed — sanitizer let chars through"
-            )
+            assert "alert(1)" not in body, "Payload partially echoed — sanitizer let chars through"
         else:
             # 400 / 404 are also acceptable — strict rejection.
             assert r.status_code in (400, 404), r.status_code
@@ -917,9 +895,7 @@ class TestScraperRun:
         from sibyl.research.browser_scrapers.base import ScrapeResult
 
         with patch("sibyl.research.browser_scrapers.scrape_source") as mock_run:
-            mock_run.return_value = ScrapeResult(
-                source="anything", fetched_at="t", status="ok"
-            )
+            mock_run.return_value = ScrapeResult(source="anything", fetched_at="t", status="ok")
             r1 = client.post("/api/portal/chatops/scrapers/sourceA/run")
             r2 = client.post("/api/portal/chatops/scrapers/sourceB/run")
             assert r1.status_code == 200
@@ -953,9 +929,7 @@ class TestGrafanaEmbedsEnv:
                 assert panel["url"] == "", f"unset env should yield empty URL, got {panel}"
 
     def test_trailing_slash_stripped(self, client, monkeypatch):
-        monkeypatch.setenv(
-            "SIBYL_GRAFANA_PUBLIC_URL", "https://grafana.example.com/"
-        )
+        monkeypatch.setenv("SIBYL_GRAFANA_PUBLIC_URL", "https://grafana.example.com/")
         r = client.get("/api/portal/grafana-embeds")
         body = r.json()
         # No URL should contain a double-slash after the protocol.
@@ -1004,16 +978,6 @@ class TestAuditTrailMalformed:
         assert "SIGNAL" in types
         assert "FILL" in types
 
-    @pytest.mark.xfail(
-        strict=False,
-        reason=(
-            "FOUND BUG: read_audit_trail does not check isinstance(evt, dict) "
-            "before calling evt.get(...). A JSON-parsable non-dict line "
-            "(e.g. `[1,2,3]`) crashes the filter path with AttributeError. "
-            "Fix: insert `if not isinstance(evt, dict): continue` after "
-            "json.loads in src/sibyl/monitoring/portal_routes.py:read_audit_trail."
-        ),
-    )
     def test_list_shaped_json_line_does_not_crash_filter(self, client, project_root):
         # PIN A DEFECT: a JSON line that is a list — not a dict — passes
         # json.loads then hits evt.get("event_type"). [1,2,3].get raises
@@ -1077,9 +1041,7 @@ class TestWebsocketAuthFail:
             with unauth_client.websocket_connect("/ws/live") as ws:
                 ws.receive_json()
         # Starlette's WebSocketDisconnect carries .code from the close frame.
-        assert excinfo.value.code == 4401, (
-            f"expected 4401 close code, got {excinfo.value.code}"
-        )
+        assert excinfo.value.code == 4401, f"expected 4401 close code, got {excinfo.value.code}"
 
     def test_invalid_api_key_closes_with_4401(self, unauth_client):
         from starlette.websockets import WebSocketDisconnect

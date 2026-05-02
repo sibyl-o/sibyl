@@ -1508,6 +1508,14 @@ def create_app(project_root: Path | None = None) -> Any:
     # silently strip auth. Explicit opt-out via SIBYL_DASHBOARD_AUTH=off is
     # the only way to run without a token; absent both signals, we refuse
     # all non-health requests with 503.
+    #
+    # NOTE on the two auth layers (audit 2026-05-02 W7 F3):
+    #   1. THIS Bearer middleware (Authorization: Bearer <token>) — opted
+    #      out by SIBYL_DASHBOARD_AUTH=off
+    #   2. The role-based check in `auth.py:require_role` (X-API-Key
+    #      header or ?api_key=) — opted out by SIBYL_AUTH_DISABLED=1
+    # Tests bypass both: SIBYL_DASHBOARD_AUTH=off + SIBYL_AUTH_DISABLED=1.
+    # Production must opt out NEITHER.
 
     _dashboard_token = os.environ.get("SIBYL_DASHBOARD_TOKEN", "")
     _auth_opt_out = os.environ.get("SIBYL_DASHBOARD_AUTH", "").lower() == "off"

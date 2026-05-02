@@ -310,6 +310,11 @@ def read_audit_trail(
             evt = json.loads(line)
         except json.JSONDecodeError:
             continue
+        # JSON-shaped non-dict lines (lists, scalars) parse but lack
+        # .get — skip them so a single malformed line can't 500 the
+        # entire audit page (Bug 1 in audit 2026-05-02 W5).
+        if not isinstance(evt, dict):
+            continue
         if et and evt.get("event_type") != et:
             continue
         if start and evt.get("timestamp", "") < start:
@@ -1332,13 +1337,21 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     hist.labels(widget_id=wid).observe(ms / 1000.0)
                 except Exception:  # noqa: BLE001
                     pass
-            append_latency_log(
-                project_root,
-                widget_id=wid,
-                render_ms=ms,
-                ts=ts if isinstance(ts, str) else None,
-                extra={k: v for k, v in obs.items() if k in ("p50_render_ms", "samples", "page")},
-            )
+            # Defense in depth: append_latency_log already wraps OSError,
+            # but the route itself must not 500 if the helper's try/except
+            # is ever swapped or removed (Bug 2 in audit 2026-05-02 W5).
+            try:
+                append_latency_log(
+                    project_root,
+                    widget_id=wid,
+                    render_ms=ms,
+                    ts=ts if isinstance(ts, str) else None,
+                    extra={
+                        k: v for k, v in obs.items() if k in ("p50_render_ms", "samples", "page")
+                    },
+                )
+            except Exception:  # noqa: BLE001
+                logger.debug("latency-stats append failed", exc_info=True)
             accepted += 1
         return {"ok": True, "accepted": accepted, "received": len(observations)}
 
