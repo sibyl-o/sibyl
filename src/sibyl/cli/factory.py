@@ -18,8 +18,8 @@ Usage:
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from sibyl.config.schema import SibylConfig
@@ -2099,9 +2099,9 @@ def create_live_trader(
         contract_refresh_interval_seconds=tc.contract_refresh_interval_seconds,
         checkpoint_path=tc.checkpoint_path,
         empty_cycle_warn_threshold=tc.empty_cycle_warn_threshold,
-        ipc_heartbeat_interval_seconds=getattr(
-            tc, "ipc_heartbeat_interval_seconds", 30.0
-        ),
+        ipc_heartbeat_interval_seconds=getattr(tc, "ipc_heartbeat_interval_seconds", 30.0),
+        heartbeat_path=getattr(tc, "heartbeat_path", ""),
+        heartbeat_alert_path=getattr(tc, "heartbeat_alert_path", "data/alerts.jsonl"),
     )
 
     # Seed paper contracts with BS-derived prices where possible
@@ -2182,6 +2182,23 @@ def create_live_trader(
         crypto_price_service,
         paper,
     )
+
+    # Process-liveness heartbeat. If the trader config supplies a
+    # heartbeat_path the LiveTrader poll loop will pulse it every cycle
+    # (live_trader.py:660-662), and an external watcher service can detect
+    # a hung trader via mtime. Disabled by default (empty path).
+    if getattr(trader_config, "heartbeat_path", ""):
+        from sibyl.monitoring.heartbeat import HeartbeatMonitor
+
+        trader._heartbeat = HeartbeatMonitor(
+            heartbeat_path=trader_config.heartbeat_path,
+            alert_path=getattr(trader_config, "heartbeat_alert_path", "data/alerts.jsonl"),
+        )
+        logger.info(
+            "HeartbeatMonitor wired: pulses to %s, alerts to %s",
+            trader_config.heartbeat_path,
+            trader._heartbeat.alert_path,
+        )
 
     return trader
 

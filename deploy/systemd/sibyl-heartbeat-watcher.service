@@ -1,0 +1,23 @@
+[Unit]
+Description=Sibyl heartbeat watcher (alerts on stale paper trader heartbeats)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Scans /tmp/sibyl-heartbeat-* files. Any file whose mtime is older
+# than the staleness threshold triggers a CRITICAL alert appended to
+# data/alerts.jsonl. The dashboard alerts pane consumes that file.
+# Default staleness is 120s = 2x the trader's per-cycle pulse cadence.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/heartbeat_watcher.py
+TimeoutStartSec=60
+MemoryMax=64M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-heartbeat-watcher
+
+[Install]
+WantedBy=default.target

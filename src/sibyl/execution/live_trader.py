@@ -111,6 +111,13 @@ class LiveTraderConfig:
     # because dx engine writes dx_last_seen ~every second; 30s gives 8x
     # cushion vs the 240s alert threshold.
     ipc_heartbeat_interval_seconds: float = 30.0
+    # Process-liveness heartbeat (HeartbeatMonitor): writes a file whose
+    # mtime an external watcher (sibyl-heartbeat-watcher.timer) checks to
+    # detect a hung trader. Empty string disables. Each paper trader
+    # should set a unique path so the watcher can attribute staleness to
+    # a specific service. Example: "/tmp/sibyl-heartbeat-nhl".
+    heartbeat_path: str = ""
+    heartbeat_alert_path: str = "data/alerts.jsonl"
 
 
 class LiveTrader:

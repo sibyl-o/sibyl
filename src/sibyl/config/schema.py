@@ -718,6 +718,21 @@ class TraderConfig:
     sibyl_last_seen here. Set to 0 to disable (e.g., in tests).
     """
 
+    heartbeat_path: str = ""
+    """Process-liveness heartbeat file path (HeartbeatMonitor).
+
+    Set to a unique per-trader path so the
+    sibyl-heartbeat-watcher.timer can detect a hung trader by mtime.
+    Example: "/tmp/sibyl-heartbeat-nhl". Empty disables the
+    HeartbeatMonitor entirely (the IPC heartbeat above is a separate,
+    DX-engine-facing thing).
+    """
+
+    heartbeat_alert_path: str = "data/alerts.jsonl"
+    """JSONL file the HeartbeatMonitor appends alerts to (kill-switch
+    triggers, custom alerts). Read by the dashboard alerts pane.
+    """
+
 
 @dataclass
 class SibylConfig:

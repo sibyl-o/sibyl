@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl heartbeat watcher timer (every 60s)
+
+[Timer]
+# Fires every 60s. Trader pulse cadence is per-cycle (typically 60s
+# poll interval), so a 60s watcher with 120s staleness threshold gives
+# 2x cushion before alerting.
+OnBootSec=60
+OnUnitActiveSec=60
+RandomizedDelaySec=10
+
+[Install]
+WantedBy=timers.target
