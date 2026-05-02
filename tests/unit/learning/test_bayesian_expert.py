@@ -400,3 +400,102 @@ class TestBayesianExpertLoadValidation:
         assert expert.is_fitted
         assert expert.feature_names == ["x"]
         assert expert.n_draws == 2
+
+
+# ---------------------------------------------------------------------------
+# find_bayesian_artifact
+# ---------------------------------------------------------------------------
+
+
+class TestFindBayesianArtifact:
+    """Resolves Bayesian artifact dir from co-located or sibling-dir layouts.
+
+    Eliminates the silent loading bug where a domain's model.py only checked
+    <model_dir>/bayesian/ but the artifact lived in a sibling directory like
+    models/<domain>_bayesian_v1/.
+    """
+
+    def test_returns_none_when_no_artifact(self, tmp_path: Path) -> None:
+        from sibyl.learning.bayesian_expert import find_bayesian_artifact
+
+        result = find_bayesian_artifact(tmp_path / "model_v1")
+        assert result is None
+
+    def test_finds_colocated(self, tmp_path: Path) -> None:
+        """Co-located <model_dir>/bayesian/posterior.json wins."""
+        from sibyl.learning.bayesian_expert import find_bayesian_artifact
+
+        model_dir = tmp_path / "model_v1"
+        (model_dir / "bayesian").mkdir(parents=True)
+        (model_dir / "bayesian" / "posterior.json").write_text("{}")
+
+        result = find_bayesian_artifact(model_dir)
+        assert result == model_dir / "bayesian"
+
+    def test_finds_sibling(self, tmp_path: Path) -> None:
+        """Sibling-dir fallback when no co-located artifact exists."""
+        from sibyl.learning.bayesian_expert import find_bayesian_artifact
+
+        model_dir = tmp_path / "models" / "model_v1"
+        model_dir.mkdir(parents=True)
+        sibling = tmp_path / "models" / "model_bayesian_v1" / "bayesian"
+        sibling.mkdir(parents=True)
+        (sibling / "posterior.json").write_text("{}")
+
+        result = find_bayesian_artifact(model_dir, sibling_dirs=("model_bayesian_v1",))
+        assert result == sibling
+
+    def test_colocated_takes_precedence_over_sibling(self, tmp_path: Path) -> None:
+        """If both exist, co-located wins (preferred path documented first)."""
+        from sibyl.learning.bayesian_expert import find_bayesian_artifact
+
+        model_dir = tmp_path / "models" / "model_v1"
+        colocated = model_dir / "bayesian"
+        colocated.mkdir(parents=True)
+        (colocated / "posterior.json").write_text('{"colocated": true}')
+
+        sibling = tmp_path / "models" / "model_bayesian_v1" / "bayesian"
+        sibling.mkdir(parents=True)
+        (sibling / "posterior.json").write_text('{"sibling": true}')
+
+        result = find_bayesian_artifact(model_dir, sibling_dirs=("model_bayesian_v1",))
+        assert result == colocated
+
+    def test_first_matching_sibling_wins(self, tmp_path: Path) -> None:
+        """When multiple siblings provided, first existing wins."""
+        from sibyl.learning.bayesian_expert import find_bayesian_artifact
+
+        model_dir = tmp_path / "models" / "model_v1"
+        model_dir.mkdir(parents=True)
+
+        # Only the second sibling has the artifact
+        (tmp_path / "models" / "model_bayesian_v2" / "bayesian").mkdir(parents=True)
+        (tmp_path / "models" / "model_bayesian_v2" / "bayesian" / "posterior.json").write_text("{}")
+
+        result = find_bayesian_artifact(
+            model_dir,
+            sibling_dirs=("model_bayesian_v1", "model_bayesian_v2"),
+        )
+        assert result == tmp_path / "models" / "model_bayesian_v2" / "bayesian"
+
+    def test_accepts_string_path(self, tmp_path: Path) -> None:
+        """model_dir can be passed as str, not just Path."""
+        from sibyl.learning.bayesian_expert import find_bayesian_artifact
+
+        model_dir = tmp_path / "model_v1"
+        (model_dir / "bayesian").mkdir(parents=True)
+        (model_dir / "bayesian" / "posterior.json").write_text("{}")
+
+        result = find_bayesian_artifact(str(model_dir))
+        assert result == model_dir / "bayesian"
+
+    def test_dir_without_posterior_json_is_skipped(self, tmp_path: Path) -> None:
+        """A bayesian/ directory without posterior.json doesn't count."""
+        from sibyl.learning.bayesian_expert import find_bayesian_artifact
+
+        model_dir = tmp_path / "model_v1"
+        (model_dir / "bayesian").mkdir(parents=True)
+        # Note: no posterior.json written
+
+        result = find_bayesian_artifact(model_dir)
+        assert result is None

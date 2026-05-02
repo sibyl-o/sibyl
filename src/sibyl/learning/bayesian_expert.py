@@ -48,6 +48,57 @@ def _sigmoid(x: np.ndarray) -> np.ndarray:
     return result  # type: ignore[no-any-return]
 
 
+def find_bayesian_artifact(
+    model_dir: Path | str,
+    *,
+    sibling_dirs: tuple[str, ...] = (),
+) -> Path | None:
+    """Locate a Bayesian posterior.json artifact from the canonical paths.
+
+    Sibyl Bayesian artifacts ship in two layouts depending on the domain
+    (and whether the Bayesian was trained in the same cycle as the XGBoost
+    model or separately):
+
+        <model_dir>/bayesian/posterior.json           — co-located, preferred.
+        <model_dir>/../<sibling>/bayesian/posterior.json — sibling directory.
+
+    Several domains historically had a silent loading bug because their
+    model.py only checked the co-located path while the actual artifact
+    lived in a sibling directory (e.g. ``models/equities_v7/`` is the
+    XGBoost model dir, but the Bayesian lives in
+    ``models/equities_bayesian_v1/bayesian/``).  This helper centralizes
+    the resolution and eliminates that bug class.
+
+    Args:
+        model_dir: The XGBoost model directory (e.g. ``models/equities_v7``).
+            Accepts a ``Path`` or string.
+        sibling_dirs: Sibling-directory names to try as fallbacks.  These
+            are interpreted relative to ``model_dir.parent``.  Pass an empty
+            tuple to only check the co-located path.
+
+    Returns:
+        The first directory containing ``posterior.json``, or ``None`` if
+        no artifact is found.
+
+    Example::
+
+        bayesian_dir = find_bayesian_artifact(
+            "models/nhl_v2",
+            sibling_dirs=("nhl_bayesian_v1",),
+        )
+        if bayesian_dir is not None:
+            expert = NHLBayesianExpert.load(bayesian_dir)
+    """
+    model_dir = Path(model_dir)
+    candidates: list[Path] = [model_dir / "bayesian"]
+    for sibling in sibling_dirs:
+        candidates.append(model_dir.parent / sibling / "bayesian")
+    for candidate in candidates:
+        if (candidate / "posterior.json").exists():
+            return candidate
+    return None
+
+
 class BayesianExpert:
     """Loads posterior draws from R-trained brms/Stan model.
 

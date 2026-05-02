@@ -170,33 +170,32 @@ class EquitiesPredictionModel(PredictionModel):
             # (separate train cycle from XGBoost). Schema match is already
             # exact — equities/plugin.py:_load_macro_features produces the
             # same 12 names (vix, yield_*, credit_*, sector_*, *_momentum)
-            # that the artifact's feature_names expects, so no adapter
+            # that the artifact's feature_names expects, so no adapter is
             # needed here (unlike NHL/MLB).
-            bayesian_candidates = [
-                model_path / "bayesian",
-                model_path.parent / "equities_bayesian_v1" / "bayesian",
-            ]
-            for bayesian_path in bayesian_candidates:
-                if bayesian_path.exists() and (bayesian_path / "posterior.json").exists():
-                    try:
-                        from sibyl.domains.equities.bayesian_expert import (
-                            EquitiesBayesianExpert,
-                        )
+            from sibyl.learning.bayesian_expert import find_bayesian_artifact
 
-                        self._bayesian_expert = EquitiesBayesianExpert.load(
-                            bayesian_path,
-                        )
-                        logger.info(
-                            "Bayesian expert loaded from %s",
-                            bayesian_path,
-                        )
-                        break
-                    except Exception:
-                        logger.warning(
-                            "Failed to load Bayesian expert from %s",
-                            bayesian_path,
-                            exc_info=True,
-                        )
+            bayesian_path = find_bayesian_artifact(
+                model_path, sibling_dirs=("equities_bayesian_v1",)
+            )
+            if bayesian_path is not None:
+                try:
+                    from sibyl.domains.equities.bayesian_expert import (
+                        EquitiesBayesianExpert,
+                    )
+
+                    self._bayesian_expert = EquitiesBayesianExpert.load(
+                        bayesian_path,
+                    )
+                    logger.info(
+                        "Bayesian expert loaded from %s",
+                        bayesian_path,
+                    )
+                except Exception:
+                    logger.warning(
+                        "Failed to load Bayesian expert from %s",
+                        bayesian_path,
+                        exc_info=True,
+                    )
 
             # Load DirichletStacker if available
             stacker_path = model_path / "stacker.json"

@@ -159,30 +159,25 @@ class NHLPredictionModel(PredictionModel):
 
             # Load Bayesian expert if available. The artifact may live
             # alongside the XGBoost model (<model_dir>/bayesian/) or in a
-            # sibling models/nhl_bayesian_v* directory — the latter is how
-            # the current production setup is organized (separate train
-            # cycle from XGBoost). Names exposed by the Bayesian artifact
-            # use a different convention than the current extractor; the
-            # `adapt_extractor_features` helper bridges the two at predict
-            # time.
-            bayesian_candidates = [
-                model_path / "bayesian",
-                model_path.parent / "nhl_bayesian_v1" / "bayesian",
-            ]
-            for bayesian_dir in bayesian_candidates:
-                if (bayesian_dir / "posterior.json").exists():
-                    try:
-                        from sibyl.domains.nhl.bayesian_expert import NHLBayesianExpert
+            # sibling models/nhl_bayesian_v* directory — find_bayesian_artifact
+            # checks both. Names exposed by the Bayesian artifact use a
+            # different convention than the current extractor; the
+            # adapt_extractor_features helper bridges the two at predict time.
+            from sibyl.learning.bayesian_expert import find_bayesian_artifact
 
-                        self._bayesian_expert = NHLBayesianExpert.load(bayesian_dir)
-                        logger.info("NHL Bayesian expert loaded from %s", bayesian_dir)
-                        break
-                    except Exception:
-                        logger.warning(
-                            "Failed to load NHL Bayesian expert from %s",
-                            bayesian_dir,
-                            exc_info=True,
-                        )
+            bayesian_dir = find_bayesian_artifact(model_path, sibling_dirs=("nhl_bayesian_v1",))
+            if bayesian_dir is not None:
+                try:
+                    from sibyl.domains.nhl.bayesian_expert import NHLBayesianExpert
+
+                    self._bayesian_expert = NHLBayesianExpert.load(bayesian_dir)
+                    logger.info("NHL Bayesian expert loaded from %s", bayesian_dir)
+                except Exception:
+                    logger.warning(
+                        "Failed to load NHL Bayesian expert from %s",
+                        bayesian_dir,
+                        exc_info=True,
+                    )
 
             # Validate feature schema against loaded model
             if self._feature_names:

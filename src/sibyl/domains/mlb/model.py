@@ -164,30 +164,26 @@ class MLBPredictionModel(PredictionModel):
                 self._beta_cal = BetaCalibrator.load(beta_path)
                 logger.info("Beta calibrator loaded from %s", beta_path)
 
-            # Load Bayesian expert if available. The artifact may live
-            # alongside the XGBoost model (<model_dir>/bayesian/) or in a
-            # sibling models/mlb_bayesian_v* directory — the latter is how
-            # the current production setup is organized (separate train
-            # cycle from XGBoost). The artifact's feature schema is bridged
-            # at predict time via mlb.bayesian_expert.adapt_extractor_features.
-            bayesian_candidates = [
-                model_path / "bayesian",
-                model_path.parent / "mlb_bayesian_v1" / "bayesian",
-            ]
-            for bayesian_dir in bayesian_candidates:
-                if (bayesian_dir / "posterior.json").exists():
-                    try:
-                        from sibyl.domains.mlb.bayesian_expert import MLBBayesianExpert
+            # Load Bayesian expert if available. find_bayesian_artifact
+            # checks both <model_dir>/bayesian/ and the sibling-dir layout
+            # used by the current production setup (separate train cycle
+            # from XGBoost). The artifact's feature schema is bridged at
+            # predict time via mlb.bayesian_expert.adapt_extractor_features.
+            from sibyl.learning.bayesian_expert import find_bayesian_artifact
 
-                        self._bayesian_expert = MLBBayesianExpert.load(bayesian_dir)
-                        logger.info("MLB Bayesian expert loaded from %s", bayesian_dir)
-                        break
-                    except Exception:
-                        logger.warning(
-                            "Failed to load MLB Bayesian expert from %s",
-                            bayesian_dir,
-                            exc_info=True,
-                        )
+            bayesian_dir = find_bayesian_artifact(model_path, sibling_dirs=("mlb_bayesian_v1",))
+            if bayesian_dir is not None:
+                try:
+                    from sibyl.domains.mlb.bayesian_expert import MLBBayesianExpert
+
+                    self._bayesian_expert = MLBBayesianExpert.load(bayesian_dir)
+                    logger.info("MLB Bayesian expert loaded from %s", bayesian_dir)
+                except Exception:
+                    logger.warning(
+                        "Failed to load MLB Bayesian expert from %s",
+                        bayesian_dir,
+                        exc_info=True,
+                    )
 
             # Validate feature schema against loaded model
             if self._feature_names:
