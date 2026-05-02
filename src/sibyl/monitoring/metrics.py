@@ -164,6 +164,35 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
             labelnames=("model",),
             registry=registry,
         ),
+        # Brier score from the same calibration_audit.json files. Brier is
+        # mean squared error of probabilistic forecasts (0=perfect,
+        # 0.25=max-entropy reference for binary). Wired 2026-05-02 (Phase J)
+        # to feed the sibyl-risk dashboard's "Brier score (30d rolling)" panel.
+        "model_brier": Gauge(
+            "sibyl_model_brier",
+            "Brier score per model (lower=better; 0.25 = max-entropy reference).",
+            labelnames=("model",),
+            registry=registry,
+        ),
+        # Sortino ratio per strategy, computed from paper_*_state.json
+        # pnl_history. Same calculation as DashboardDataReader._compute_metrics.
+        # Audit 2026-05-02 H6: Sortino is None (not float('inf')) when downside
+        # is empty, so we skip the emission for those strategies.
+        "strategy_sortino": Gauge(
+            "sibyl_strategy_sortino",
+            "Sortino ratio per strategy (downside-deviation-only Sharpe).",
+            labelnames=("strategy",),
+            registry=registry,
+        ),
+        # Median fill slippage in basis points per strategy. Reads from
+        # data/<domain>/trades.jsonl entries that carry both `model_price`
+        # and `fill_price`. No emission when no fills observed.
+        "strategy_slippage_bps": Gauge(
+            "sibyl_strategy_slippage_bps",
+            "Median realized fill slippage per strategy in basis points.",
+            labelnames=("strategy",),
+            registry=registry,
+        ),
         # -- Regime -----------------------------------------------------------
         # data/regime/state.json is a single global flat dict with per-axis
         # regime ints. Labels by dimension (vol_regime, hmm_regime, ...) so
@@ -544,10 +573,106 @@ def _collect_calibration_ece(metrics: dict[str, Any], project_root: Path) -> Non
         if not isinstance(raw, dict):
             continue
         ece = raw.get("ece")
-        if ece is None:
+        if ece is not None:
+            try:
+                metrics["model_calibration_ece"].labels(model=str(model_id)).set(float(ece))
+            except (TypeError, ValueError):
+                pass
+        # Brier (mean squared error of probabilistic forecast). Same audit
+        # file already carries this — wired 2026-05-02 (Phase J) to feed
+        # the Risk dashboard's Brier panel.
+        brier = raw.get("brier")
+        if brier is not None:
+            try:
+                metrics["model_brier"].labels(model=str(model_id)).set(float(brier))
+            except (TypeError, ValueError):
+                pass
+
+
+def _collect_strategy_sortino(metrics: dict[str, Any], project_root: Path) -> None:
+    """Sortino ratio per strategy from paper_*_state.json pnl_history.
+
+    Mirrors DashboardDataReader._compute_metrics so the Grafana panel and
+    the dashboard's /api/strategies report agree. None (no downside) is
+    skipped — we never emit Infinity or NaN to Prometheus.
+    """
+    import math
+    import statistics
+
+    for domain in _PAPER_STATE_FILES:
+        state = _read_paper_state(project_root, domain)
+        if state is None:
+            continue
+        history = state.get("pnl_history")
+        if not isinstance(history, list) or len(history) < 3:
+            continue
+        equities: list[float] = []
+        for h in history:
+            eq = h.get("equity_cents")
+            if isinstance(eq, int | float):
+                equities.append(float(eq))
+        if len(equities) < 3:
+            continue
+        returns: list[float] = []
+        for prev, cur in zip(equities, equities[1:], strict=False):
+            if prev > 0:
+                returns.append((cur - prev) / prev)
+        if len(returns) < 2:
+            continue
+        mean_r = statistics.mean(returns)
+        downside = [r for r in returns if r < 0]
+        if not downside:
+            continue  # no downside → Sortino undefined; skip emission
+        downside_std = math.sqrt(statistics.mean([r * r for r in downside]))
+        if downside_std <= 0:
+            continue
+        sortino = mean_r / downside_std
+        try:
+            metrics["strategy_sortino"].labels(strategy=domain).set(sortino)
+        except (TypeError, ValueError):
+            continue
+
+
+def _collect_strategy_slippage(metrics: dict[str, Any], project_root: Path) -> None:
+    """Median realized slippage in bps per strategy from data/<domain>/trades.jsonl.
+
+    Slippage = ``(fill_price - model_price) / model_price * 10000``, signed.
+    Median over the last 200 fills per strategy. No emission when no fills
+    carry both fields.
+    """
+    import statistics
+
+    data_root = project_root / "data"
+    if not data_root.is_dir():
+        return
+    for domain in _PAPER_STATE_FILES:
+        path = data_root / domain / "trades.jsonl"
+        if not path.is_file():
             continue
         try:
-            metrics["model_calibration_ece"].labels(model=str(model_id)).set(float(ece))
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        bps: list[float] = []
+        lines = text.splitlines()[-200:]
+        for raw in lines:
+            try:
+                obj = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            mp = obj.get("model_price")
+            fp = obj.get("fill_price")
+            if not isinstance(mp, int | float) or not isinstance(fp, int | float):
+                continue
+            if mp <= 0:
+                continue
+            bps.append((fp - mp) / mp * 10_000.0)
+        if not bps:
+            continue
+        try:
+            metrics["strategy_slippage_bps"].labels(strategy=domain).set(statistics.median(bps))
         except (TypeError, ValueError):
             continue
 
@@ -797,6 +922,8 @@ def render_metrics(reader: Any, project_root: Path) -> tuple[bytes, str]:
     _collect_open_positions_per_domain(metrics, project_root)
     _collect_fill_latency(metrics, project_root)
     _collect_calibration_ece(metrics, project_root)
+    _collect_strategy_sortino(metrics, project_root)
+    _collect_strategy_slippage(metrics, project_root)
     _collect_regime_state(metrics, project_root)
     _collect_account_nav(metrics, project_root)
     _collect_timer_status(metrics, project_root)
