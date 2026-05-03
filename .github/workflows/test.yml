@@ -57,6 +57,18 @@ jobs:
           restore-keys: |
             opam-${{ runner.os }}-
 
+      # Phase L.24 — also cache dune's incremental build dir. Without
+      # this, every run re-compiles the whole 200-file lib + test tree
+      # from scratch (~60s on this runner). Keyed on the union of all
+      # ml/mli files so a no-op test push gets a near-instant build.
+      - name: Cache dune _build
+        uses: actions/cache@v4
+        with:
+          path: ocaml/_build
+          key: dune-build-${{ runner.os }}-${{ hashFiles('ocaml/sibyl_dx.opam', 'ocaml/dune-project', 'ocaml/lib/**/*.ml', 'ocaml/lib/**/*.mli', 'ocaml/test/**/*.ml') }}
+          restore-keys: |
+            dune-build-${{ runner.os }}-
+
       - name: Install dependencies
         working-directory: ocaml
         run: opam install . --deps-only --with-test -y

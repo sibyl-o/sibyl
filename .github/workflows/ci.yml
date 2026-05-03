@@ -5,6 +5,19 @@ on:
   pull_request:
     branches: [main]
 
+# Phase L.24 — caching strategy:
+#   - actions/cache for ``.venv`` keyed on uv.lock hash. uv-sync resolves
+#     the same packages every run; caching the resolved venv saves ~30s
+#     of "Installing N packages" per job.
+#   - actions/cache for ``.mypy_cache`` keyed on git short-sha base.
+#     mypy's incremental cache slashes the typecheck job from ~10s to
+#     ~2s on no-op runs.
+#   - actions/cache for ``.pytest_cache/v`` keyed on git short-sha base.
+#     Carries the ``last failed`` state so ``--lf`` does the right
+#     thing across runs (used by L.27 testmon work).
+# Cache key suffix: include matrix.python or runner.os if we ever
+# expand beyond a single ubuntu/python target.
+
 jobs:
   lint:
     runs-on: self-hosted
@@ -14,6 +27,13 @@ jobs:
       - uses: astral-sh/setup-uv@v4
         with:
           enable-cache: true
+      - name: Cache .venv
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-dev-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          restore-keys: |
+            venv-${{ runner.os }}-dev-
       - run: uv sync --extra dev
       - run: uv run ruff check src/
       - run: uv run ruff format --check src/ tests/
@@ -26,6 +46,21 @@ jobs:
       - uses: astral-sh/setup-uv@v4
         with:
           enable-cache: true
+      - name: Cache .venv
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-dev-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          restore-keys: |
+            venv-${{ runner.os }}-dev-
+      - name: Cache mypy
+        uses: actions/cache@v4
+        with:
+          path: .mypy_cache
+          key: mypy-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}-${{ github.sha }}
+          restore-keys: |
+            mypy-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}-
+            mypy-${{ runner.os }}-
       - run: uv sync --extra dev
       - run: uv run mypy src/sibyl/ --ignore-missing-imports
 
@@ -39,5 +74,19 @@ jobs:
       - uses: astral-sh/setup-uv@v4
         with:
           enable-cache: true
+      - name: Cache .venv (with dashboard extra)
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-dev-dashboard-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          restore-keys: |
+            venv-${{ runner.os }}-dev-dashboard-
+      - name: Cache pytest
+        uses: actions/cache@v4
+        with:
+          path: .pytest_cache
+          key: pytest-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            pytest-${{ runner.os }}-
       - run: uv sync --extra dev --extra dashboard
       - run: uv run pytest tests/ -q -n 2 -m 'not integration'
