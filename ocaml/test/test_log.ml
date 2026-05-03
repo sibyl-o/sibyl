@@ -4,11 +4,33 @@ open! Core
 
 let tmp_dir = "/tmp/sibyl_dx_test_log"
 
+(* Each test calls ``setup ()`` then ``test_path ()`` to get a unique
+   tmp file. Two CI-flake guards:
+   - ``Random.int`` collisions across runs → derive the suffix from a
+     monotonic counter instead, so paths are guaranteed unique within
+     the suite.
+   - Stale ``test_*.jsonl`` files left over from previous runs → the
+     ``Log.create`` opens with ``append:true`` so an existing file's
+     contents would survive into the new test, breaking the
+     ``check int "nothing logged" 0 ...`` assertions. setup () now
+     wipes any existing test_*.jsonl before each test. *)
+let counter = ref 0
+
 let setup () =
-  Core_unix.mkdir_p tmp_dir
+  Core_unix.mkdir_p tmp_dir;
+  (* Wipe stale test files so append-mode writes start clean. *)
+  (try
+     Stdlib.Sys.readdir tmp_dir
+     |> Array.iter ~f:(fun name ->
+       if String.is_prefix name ~prefix:"test_"
+          && String.is_suffix name ~suffix:".jsonl"
+       then
+         try Stdlib.Sys.remove (Filename.concat tmp_dir name) with _ -> ())
+   with _ -> ())
 
 let test_path () =
-  sprintf "%s/test_%d.jsonl" tmp_dir (Random.int 100000)
+  Int.incr counter;
+  sprintf "%s/test_%d.jsonl" tmp_dir !counter
 
 (* ── Level filtering ───────────────────────── *)
 
