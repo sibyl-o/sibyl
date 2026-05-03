@@ -53,6 +53,7 @@ from sibyl.markets.base import (
     Position,
     Side,
 )
+from sibyl.markets.futures_registry import FuturesContractRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +91,7 @@ class IBKRClient(MarketClient):
         self,
         auth: IBKRAuth,
         config: IBKRClientConfig | None = None,
+        futures_registry: FuturesContractRegistry | None = None,
     ):
         self._auth = auth
         self._config = config or IBKRClientConfig()
@@ -109,10 +111,25 @@ class IBKRClient(MarketClient):
         # Item 5.8: Decision price cache — last known mid per contract
         self._decision_prices: dict[str, int] = {}
 
+        # Phase 1 (futures expansion ADR-003): registry used to look up the
+        # multiplier per family root when constructing Position objects from
+        # FUT-secType IBKR positions. Defaults to a fresh instance loaded
+        # from configs/futures_specs.json — operators inject a custom one
+        # for testing or alternate spec sources.
+        self._futures_registry: FuturesContractRegistry | None = None
+        try:
+            self._futures_registry = futures_registry or FuturesContractRegistry()
+        except FileNotFoundError:
+            logger.warning(
+                "FuturesContractRegistry not found; futures position multipliers "
+                "will default to 1 — only safe for accounts with no futures"
+            )
+
         logger.info(
-            "IBKRClient initialized (default_product=%s, paper=%s)",
+            "IBKRClient initialized (default_product=%s, paper=%s, futures_registry=%s)",
             self._config.default_product,
             auth.paper,
+            "loaded" if self._futures_registry else "missing",
         )
 
     async def connect(self) -> None:
@@ -331,7 +348,14 @@ class IBKRClient(MarketClient):
     # -------------------------------------------------------------------
 
     async def get_positions(self) -> list[Position]:
-        """Get all open positions across all product types."""
+        """Get all open positions across all product types.
+
+        For FUT-typed positions, looks up the family multiplier from
+        ``FuturesContractRegistry`` so the resulting ``Position.multiplier``
+        is non-trivial. Without this, P&L for an ES position would be
+        50× too small (the bug the Phase 0 hotfix exists to prevent
+        as soon as a multiplier landed in any code path).
+        """
         await self._gateway.ensure_connected()
         ib = self._gateway.ib
 
@@ -340,15 +364,45 @@ class IBKRClient(MarketClient):
         for pos in positions:
             contract_id = pos.contract.symbol
             is_fx = getattr(pos.contract, "exchange", "") == "FORECASTEX"
+            multiplier = self._lookup_position_multiplier(pos)
             result.append(
                 parse_position_data(
                     contract_id=contract_id,
                     position=pos.position,
                     avg_cost=pos.avgCost,
                     is_forecastex=is_fx,
+                    multiplier=multiplier,
                 )
             )
         return result
+
+    def _lookup_position_multiplier(self, ib_position) -> int:  # type: ignore[no-untyped-def]
+        """Resolve the contract multiplier for a single IBKR position.
+
+        Returns 1 for non-futures positions (equity, ForecastEx, options
+        in this codebase) so existing call sites are byte-identical.
+        Returns the family ``multiplier_cents`` from FuturesContractRegistry
+        for FUT-typed positions whose root symbol is registered. Falls back
+        to 1 with a warning when an unfamiliar future is encountered — the
+        operator is alerted that P&L will be wrong for that contract.
+        """
+        sec_type = getattr(ib_position.contract, "secType", "")
+        if sec_type != "FUT":
+            return 1
+        if self._futures_registry is None:
+            return 1
+        root = getattr(ib_position.contract, "symbol", "")
+        try:
+            family = self._futures_registry.family(root)
+        except KeyError:
+            logger.warning(
+                "IBKR FUT position with unrecognized root %r — multiplier "
+                "defaulted to 1; P&L on this contract will be incorrect. "
+                "Add the family to configs/futures_specs.json.",
+                root,
+            )
+            return 1
+        return family.multiplier_cents
 
     async def get_balance_cents(self) -> int:
         """Get total account value in cents."""
@@ -489,3 +543,143 @@ class IBKRClient(MarketClient):
 
         ib.reqGlobalCancel()  # type: ignore[attr-defined]
         return 0  # IBKR global cancel doesn't return count
+
+    # -------------------------------------------------------------------
+    # FuturesMarketClient + LeveragedMarketClient Protocols
+    # (Phase 1 chunk D.4c of futures expansion, ADR-003)
+    #
+    # The methods below make IBKRClient structurally satisfy the
+    # FuturesMarketClient Protocol (which extends LeveragedMarketClient).
+    # Account-summary and margin-requirement queries are real
+    # implementations that read from IBKR's account-data stream; settlement
+    # price and active-contract enumeration are documented stubs awaiting
+    # ib_async historical-data API integration.
+    # -------------------------------------------------------------------
+
+    async def get_account_summary(self):  # noqa: ANN201 — Protocol-conformant
+        """Snapshot of broker-reported account state (Protocol implementation).
+
+        Reads NetLiquidation, AvailableFunds, InitMarginReq, MaintMarginReq,
+        UnrealizedPnL, RealizedPnL via the IBKR account summary stream.
+        Tags missing from the response default to 0 — common in paper mode
+        where some metrics are not populated.
+        """
+        from sibyl.markets.base import AccountSummary
+
+        await self._gateway.ensure_connected()
+        ib = self._gateway.ib
+
+        tags = {
+            "NetLiquidation": 0,
+            "AvailableFunds": 0,
+            "InitMarginReq": 0,
+            "MaintMarginReq": 0,
+            "UnrealizedPnL": 0,
+            "RealizedPnL": 0,
+        }
+        for av in ib.accountSummary():  # type: ignore[attr-defined]
+            if av.tag in tags and av.currency in ("USD", ""):
+                try:
+                    tags[av.tag] = round(float(av.value) * 100)
+                except (ValueError, TypeError):
+                    pass
+
+        return AccountSummary(
+            total_equity_cents=tags["NetLiquidation"],
+            available_cents=tags["AvailableFunds"],
+            initial_margin_used_cents=tags["InitMarginReq"],
+            maintenance_margin_used_cents=tags["MaintMarginReq"],
+            open_pnl_cents=tags["UnrealizedPnL"],
+            realized_pnl_today_cents=tags["RealizedPnL"],
+        )
+
+    async def get_margin_requirements(self, instrument, quantity: int) -> int:
+        """Return initial margin requirement in cents for the proposed position.
+
+        Defers to the static config in ``configs/futures_margins.json``
+        via the FuturesContractRegistry. A live broker query
+        (ib.whatIfOrderAsync(...)) gives a more authoritative number for
+        SPAN-cleared / portfolio-margined accounts; for the v1 Reg-T-style
+        retail path the static config matches IBKR's published margins
+        within a percent or two.
+        """
+        from sibyl.markets.instruments import FutureInstrument
+
+        if not isinstance(instrument, FutureInstrument):
+            return 0
+        if self._futures_registry is None:
+            return 0
+        try:
+            family = self._futures_registry.family(instrument.root)
+        except KeyError:
+            return 0
+        # multiplier_cents on the family is the per-contract dollar P&L per
+        # cent of price — we don't need it here. Margin numbers live in
+        # configs/futures_margins.json which MarginManager loads. For this
+        # Protocol method, defer to the *registry*'s view; the canonical
+        # per-position margin is computed by MarginManager.requirement().
+        # Returning the family-level initial margin × quantity is the right
+        # answer for a preflight check.
+        from sibyl.risk.margin_manager import MarginManager
+
+        mm = MarginManager()  # loads margins config
+        if not mm.has_margin_for(family.root):
+            return 0
+        return mm._initial[family.root] * abs(quantity)
+
+    async def set_leverage(self, instrument, leverage: int) -> None:
+        """No-op for IBKR futures.
+
+        IBKR does not expose a per-instrument leverage setter — leverage is
+        determined by the margin posted at the account level and the
+        SPAN/Reg-T schedule for the family. The method exists to satisfy
+        the LeveragedMarketClient Protocol so PerpetualMarketClient
+        implementations (Bybit, Phase 2b) can share the surface without
+        per-venue conditionals at call sites.
+        """
+        return None
+
+    async def get_settlement_price(self, instrument, settlement_date):
+        """Return the official daily settlement price for a futures contract.
+
+        Phase 1 stub: returns None unconditionally. Returning None is the
+        documented "settlement not yet published" signal that
+        MarkToMarketSettler interprets as "skip this position for now"
+        — see ``learning/mtm_settler.py``. The real implementation will
+        use ``ib.reqHistoricalDataAsync`` with a 1-day bar request keyed
+        on the instrument's symbol+contract_month and return the official
+        settle price (CME publishes settles ~15 minutes after RTH close).
+
+        Tracking: implementation deferred until paper-trading data flow
+        is exercised end-to-end (Phase 1 D.5 strategy work). Until then,
+        downstream MTM events for IBKR positions are produced by an
+        operator-injected fixture (e.g. a CSV of CME settles) wired into
+        the MarkToMarketSettler at the venue level.
+        """
+        return None
+
+    async def get_active_contracts(self, root: str):
+        """Enumerate active futures contracts for a family root.
+
+        Phase 1 stub: returns the front and next two back months from
+        FuturesContractRegistry. This is the *registry's* answer, not the
+        venue's — IBKR's live answer (via ``ib.reqContractDetailsAsync``
+        on a partial Future spec) may differ for thinly-listed contracts
+        or ICE products with non-standard cycles. Sufficient for
+        RollScheduler's back-month resolution and the operator dashboard's
+        "active contracts" pane; the live broker query lands as a Phase
+        1 follow-up alongside get_settlement_price.
+        """
+        from datetime import date as _date
+
+        if self._futures_registry is None:
+            return []
+        try:
+            today = _date.today()
+            return [
+                self._futures_registry.front_month(root, as_of=today),
+                self._futures_registry.back_month(root, as_of=today, n=1),
+                self._futures_registry.back_month(root, as_of=today, n=2),
+            ]
+        except (KeyError, RuntimeError):
+            return []

@@ -990,6 +990,38 @@ def create_risk_manager(
 
     group_resolver = _build_group_resolver(registry)
 
+    # Margin gate (Layer 2.6, ADR-003 — futures-only). When the operator
+    # opts in via enable_margin_gate=true in the TOML, construct the gate
+    # from the per-family margin config + thresholds. Falls back gracefully
+    # to None (gate is a no-op) if the config file is missing or the
+    # feature flag is off.
+    margin_gate = None
+    if risk.enable_margin_gate:
+        try:
+            from sibyl.risk.margin_gate import MarginGate
+            from sibyl.risk.margin_manager import MarginConfig, MarginManager
+
+            margin_config = MarginConfig(
+                warning_utilization_pct=risk.margin_warning_utilization_pct,
+                soft_block_utilization_pct=risk.margin_soft_block_utilization_pct,
+                kill_switch_utilization_pct=risk.margin_kill_switch_utilization_pct,
+                overnight_buffer_pct=risk.margin_overnight_buffer_pct,
+                enable_cross_product_offsets=risk.margin_enable_cross_product_offsets,
+            )
+            margin_gate = MarginGate(MarginManager(margin_config))
+            logger.info(
+                "Margin gate enabled (warn=%.0f%%, soft_block=%.0f%%, kill=%.0f%%)",
+                margin_config.warning_utilization_pct * 100,
+                margin_config.soft_block_utilization_pct * 100,
+                margin_config.kill_switch_utilization_pct * 100,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "MarginGate construction failed (%s); Layer 2.6 disabled. "
+                "Futures positions will fall through margin checks.",
+                exc,
+            )
+
     rm_config = RiskManagerConfig(
         limit_config=LimitConfig(
             max_position_pct=position_pct,
@@ -1009,6 +1041,7 @@ def create_risk_manager(
         enforce_position_limits=risk.enforce_position_limits,
         enforce_cvar_gate=risk.enforce_cvar_gate,
         enforce_vpin_gate=risk.enforce_vpin_gate,
+        enforce_margin_gate=risk.enable_margin_gate,
     )
     rm = RiskManager(
         bankroll_cents=risk.bankroll_cents,
@@ -1024,6 +1057,7 @@ def create_risk_manager(
         group_resolver=group_resolver,
         online_selector=online_selector,
         kill_switch_on_trigger=_kill_switch_audit_callback(),
+        margin_gate=margin_gate,
     )
     return rm, vpin_estimator
 

@@ -137,11 +137,11 @@ class LiveTrader:
     def __init__(
         self,
         config: LiveTraderConfig,
-        client: MarketClient,
-        strategy: TradingStrategy,
-        risk_manager: RiskManager,
-        executor: TradeExecutor,
-        pnl_tracker: PnLTracker,
+        client: MarketClient | None = None,
+        strategy: TradingStrategy = None,  # type: ignore[assignment]
+        risk_manager: RiskManager = None,  # type: ignore[assignment]
+        executor: TradeExecutor = None,  # type: ignore[assignment]
+        pnl_tracker: PnLTracker = None,  # type: ignore[assignment]
         drawdown_monitor: DrawdownMonitor | None = None,
         trade_logger: TradeLogger | None = None,
         alert_manager: AlertManager | None = None,
@@ -151,9 +151,49 @@ class LiveTrader:
         signal_registry: dict[str, dict] | None = None,
         settlement_bus: SettlementBus | None = None,
         vpin_estimator: VPINEstimator | None = None,
+        clients: dict[str, MarketClient] | None = None,
+        primary_venue: str | None = None,
     ):
         self._config = config
-        self._client = client
+
+        # Phase 1 (ADR-003): support multi-venue futures alongside legacy
+        # single-client callers. Either `client=` (legacy, single venue) OR
+        # `clients=` (new, multi-venue) must be provided. Internally normalize
+        # to a dict so multi-venue iteration is uniform; preserve self._client
+        # as the primary so every existing call site still works untouched.
+        if client is None and not clients:
+            raise ValueError(
+                "LiveTrader requires either client=<MarketClient> (legacy) or "
+                "clients={venue: client, ...} (multi-venue, Phase 1+)"
+            )
+        # Required dependencies (defaulted to None only so `client` could
+        # land in the optional position; missing them is still a fatal error).
+        for arg_name, arg_val in (
+            ("strategy", strategy),
+            ("risk_manager", risk_manager),
+            ("executor", executor),
+            ("pnl_tracker", pnl_tracker),
+        ):
+            if arg_val is None:
+                raise TypeError(f"LiveTrader.__init__ missing required argument: {arg_name}")
+        if clients:
+            if primary_venue is None:
+                # Default to the first key in insertion order
+                primary_venue = next(iter(clients))
+            if primary_venue not in clients:
+                raise ValueError(
+                    f"primary_venue {primary_venue!r} not found in clients keys {list(clients)}"
+                )
+            self._clients: dict[str, MarketClient] = dict(clients)
+            self._primary_venue: str = primary_venue
+        else:
+            # Legacy single-client path — derive venue name from the class
+            # so the dict view exists even without explicit naming.
+            assert client is not None  # narrowed by the check above
+            venue_name = primary_venue or client.__class__.__name__.lower().replace("client", "")
+            self._clients = {venue_name: client}
+            self._primary_venue = venue_name
+        self._client = self._clients[self._primary_venue]
         # ADR-002: enforce production-mode venue policy before any other state
         # is set, so a forbidden client never reaches the event loop.
         if self._config.mode == "live":
@@ -272,37 +312,40 @@ class LiveTrader:
         research substrate is explicitly allowed to exercise these
         clients against paper/sandbox endpoints.
 
-        Policy check walks the full MRO so a wrapper like
-        `ExchangeProxy(KalshiClient)` is still caught. Checking only
-        the concrete class name would let any wrapper silently bypass
-        the policy.
+        Policy check walks the full MRO of every registered client so a
+        wrapper like ``ExchangeProxy(KalshiClient)`` is still caught.
+        Checking only the concrete class name would let any wrapper
+        silently bypass the policy. Multi-venue traders (Phase 1 of
+        futures expansion, ADR-003) iterate all clients — a single
+        forbidden client in the dict trips the policy.
         """
-        for cls in type(self._client).__mro__:
-            lowered = cls.__name__.lower()
-            for forbidden in self._PRODUCTION_FORBIDDEN_VENUES:
-                if forbidden in lowered:
-                    raise RuntimeError(
-                        f"ADR-002: {self._client.__class__.__name__} "
-                        f"(matched via {cls.__name__}) cannot be used with "
-                        f"mode='live'. Retail options / prediction-market "
-                        f"trading is deprecated (see "
-                        f"docs/adr/002-festina-operating-discipline.md). "
-                        f"Use mode='paper' if you need this client for research."
-                    )
+        for venue, cli in self._clients.items():
+            for cls in type(cli).__mro__:
+                lowered = cls.__name__.lower()
+                for forbidden in self._PRODUCTION_FORBIDDEN_VENUES:
+                    if forbidden in lowered:
+                        raise RuntimeError(
+                            f"ADR-002: {cli.__class__.__name__} "
+                            f"(venue={venue}, matched via {cls.__name__}) "
+                            f"cannot be used with mode='live'. Retail "
+                            f"options / prediction-market trading is "
+                            f"deprecated (see "
+                            f"docs/adr/002-festina-operating-discipline.md). "
+                            f"Use mode='paper' if you need this client "
+                            f"for research."
+                        )
 
     @property
     def live_venues(self) -> frozenset[str]:
         """Venue names this trader will route live orders to.
 
-        Empty in paper mode (no live routing). In live mode, returns a
-        single-element frozenset holding the client class name lowercased
-        (the policy above guarantees it is not one of
-        _PRODUCTION_FORBIDDEN_VENUES).
+        Empty in paper mode (no live routing). In live mode, returns the
+        set of all venue keys in the clients dict — the policy above
+        guarantees none of them match ``_PRODUCTION_FORBIDDEN_VENUES``.
         """
         if self._config.mode != "live":
             return frozenset()
-        venue = self._client.__class__.__name__.lower().replace("client", "")
-        return frozenset({venue})
+        return frozenset(self._clients.keys())
 
     # ------------------------------------------------------------------
     # Checkpoint helper

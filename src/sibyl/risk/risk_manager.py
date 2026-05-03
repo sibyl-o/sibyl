@@ -5,6 +5,8 @@ Runs every signal through the full risk hierarchy before allowing execution:
 
     Layer 1: KILL SWITCH       — Block if emergency shutdown is active (cheapest, highest severity)
     Layer 2: POSITION LIMITS   — Check/reduce position size, exposure, correlation
+    Layer 2.5: VPIN            — Order-flow toxicity (when configured)
+    Layer 2.6: MARGIN GATE     — Block when futures margin would breach soft-block
     Layer 3: LIQUIDITY GATE    — Block or scale on thin order books
     Layer 4: FEATURE HEALTH    — Block if data pipeline is degraded
     Layer 5: CVAR GATE         — Scale/block on EVT tail risk (GPD-based CVaR)
@@ -57,6 +59,7 @@ from sibyl.risk.feature_health import (
 )
 from sibyl.risk.kill_switch import KillSwitch, KillSwitchConfig, KillSwitchEvent
 from sibyl.risk.liquidity_gate import LiquidityCheckResult, LiquidityConfig, LiquidityGate
+from sibyl.risk.margin_gate import MarginGate, MarginGateResult
 from sibyl.risk.position_limits import LimitCheckResult, LimitConfig, PositionLimitChecker
 from sibyl.trading.signal import Signal
 
@@ -85,6 +88,7 @@ class RiskManagerConfig:
     enforce_cvar_gate: bool = True
     enforce_vpin_gate: bool = False  # Opt-in VPIN toxicity gate
     enforce_flash_crash: bool = False  # Opt-in flash crash kill switch enhancement
+    enforce_margin_gate: bool = True  # Layer 2.6 — no-op when margin_gate is None
 
     # If True, layer exceptions block the signal (fail-closed).
     # DriftGate always fails open regardless of this setting.
@@ -108,6 +112,7 @@ class RiskCheckResult:
     liquidity_result: LiquidityCheckResult | None = None
     cvar_result: CVaRCheckResult | None = None
     drift_result: DriftGateResult | None = None
+    margin_result: MarginGateResult | None = None
     kill_switch_active: bool = False
 
     @property
@@ -146,6 +151,7 @@ class RiskManager:
         flash_crash_detector: FlashCrashDetector | None = None,
         online_selector: OnlineFeatureSelector | None = None,
         kill_switch_on_trigger: Callable[[Any], None] | None = None,
+        margin_gate: MarginGate | None = None,
     ):
         self.config = config or RiskManagerConfig()
 
@@ -221,6 +227,9 @@ class RiskManager:
 
         # VPIN gate (optional)
         self._vpin_estimator = vpin_estimator
+
+        # Margin gate (Layer 2.6, optional — futures expansion ADR-003)
+        self._margin_gate = margin_gate
 
         # Flash crash detector (optional, enhances kill switch)
         self._flash_crash_detector = flash_crash_detector
@@ -496,6 +505,49 @@ class RiskManager:
                     # is reflected in stats and the reduced flag on the result.
                     self._total_reduced += 1
 
+        # Layer 2.6: Margin gate — futures margin utilization (Phase 1 of futures expansion).
+        # No-op for prediction-market and equity signals; the underlying MarginManager
+        # returns zero margin requirement for non-futures positions, so the gate always
+        # approves. Closing-order signals (opposite-side same-contract) bypass the check.
+        margin_sub: MarginGateResult | None = None
+        if self.config.enforce_margin_gate and self._margin_gate is not None:
+            try:
+                # Equity comes from the kill switch's running tracker (updated on every
+                # fill / settlement / periodic snapshot via update_equity).
+                equity_cents = self._kill_switch._current_equity_cents
+                merged_positions = list(positions or []) + list(self._external_positions)
+                margin_sub = self._margin_gate.check(working, merged_positions, equity_cents)
+            except Exception:
+                logger.error("Layer 2.6 (margin_gate) raised", exc_info=True)
+                if self.config.fail_closed:
+                    block_result = self._fail_closed_result(
+                        working,
+                        original_qty,
+                        "margin_gate",
+                    )
+                    if not audit_mode:
+                        return block_result
+                    if first_block is None:
+                        first_block = block_result
+                    audit_blocks.append("margin_gate")
+                margin_sub = None
+            else:
+                if margin_sub is not None and not margin_sub.approved:
+                    self._record_block("margin_gate")
+                    block_result = RiskCheckResult(
+                        approved=False,
+                        signal=working,
+                        reason=f"Margin gate block: {margin_sub.reason}",
+                        layer="margin_gate",
+                        original_quantity=original_qty,
+                        margin_result=margin_sub,
+                    )
+                    if not audit_mode:
+                        return block_result
+                    if first_block is None:
+                        first_block = block_result
+                    audit_blocks.append("margin_gate")
+
         # Layer 3: Liquidity gate — market data check, block or scale
         if self.config.enforce_liquidity:
             try:
@@ -664,6 +716,7 @@ class RiskManager:
             liquidity_result=liq_sub,
             cvar_result=cvar_sub,
             drift_result=drift_sub,
+            margin_result=margin_sub,
         )
 
     def update_equity(

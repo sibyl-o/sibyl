@@ -198,8 +198,15 @@ def parse_position_data(
     position: float,
     avg_cost: float,
     is_forecastex: bool = False,
+    multiplier: int = 1,
 ) -> Position:
-    """Parse IBKR position data into a Sibyl Position."""
+    """Parse IBKR position data into a Sibyl Position.
+
+    The ``multiplier`` parameter is passed through to ``Position.multiplier``
+    (the Phase 0 hotfix field). Defaults to 1 so equity / ForecastEx /
+    legacy callers see no change. Futures callers (Phase 1) look up the
+    family multiplier from ``FuturesContractRegistry`` and pass it here.
+    """
     side = Side.BUY if position > 0 else Side.SELL
     qty = abs(round(position))
     price_converter = _forecastex_to_cents if is_forecastex else _dollars_to_cents
@@ -209,6 +216,7 @@ def parse_position_data(
         side=side,
         quantity=qty,
         avg_entry_cents=price_converter(avg_cost),
+        multiplier=multiplier,
     )
 
 
