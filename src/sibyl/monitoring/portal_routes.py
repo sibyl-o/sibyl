@@ -549,6 +549,178 @@ def _reset_festina_weights_cache() -> None:
 
 
 # ---------------------------------------------------------------------------
+# CI/CD page data — feeds the operator-facing /cicd panel without depending
+# on Grafana being configured. Audit follow-up after Phase L.10 visual
+# review: the Grafana iframes were empty until the operator manually
+# installed grafana-github-datasource + Loki + Promtail, which made the
+# page worthless on day 1. This helper backs a bare-Python data view
+# (recent runs from `gh run list`, runner systemd status, log tail) so
+# the page renders something useful immediately.
+# ---------------------------------------------------------------------------
+
+_CICD_CACHE: _TTLCache[str, dict[str, Any]] = _TTLCache(ttl_seconds=30.0)
+
+
+def _reset_cicd_cache() -> None:
+    """Test helper — drop the cached CI/CD payload."""
+    _CICD_CACHE.clear()
+
+
+async def _read_cicd_payload() -> dict[str, Any]:
+    """Bundle recent workflow runs + runner status + log tail into one dict.
+
+    All three sub-reads tolerate failure independently — a missing
+    runner directory or a `gh` CLI without auth still produces a
+    populated response with the fields it could fetch. Cached for
+    30s so repeated polls don't spawn ten subprocesses per page load.
+    """
+    cached = _CICD_CACHE.get("v1")
+    if cached is not None:
+        return cached
+
+    import asyncio as _asyncio
+    import sys as _sys
+
+    payload: dict[str, Any] = {
+        "recent_runs": [],
+        "runner_status": {},
+        "log_tail": [],
+        "errors": [],
+    }
+
+    # 1. Recent workflow runs via the gh CLI — works offline-from-Grafana
+    # because gh stores its own token. Never blocks the loop > 5s.
+    try:
+        proc = await _asyncio.create_subprocess_exec(
+            "gh",
+            "run",
+            "list",
+            "--limit",
+            "20",
+            "--json",
+            "status,conclusion,name,displayTitle,databaseId,createdAt,headBranch,event,headSha",
+            stdout=_asyncio.subprocess.PIPE,
+            stderr=_asyncio.subprocess.PIPE,
+        )
+        try:
+            out_b, err_b = await _asyncio.wait_for(proc.communicate(), timeout=5.0)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            payload["errors"].append("gh run list: timeout")
+        else:
+            if proc.returncode == 0:
+                try:
+                    payload["recent_runs"] = json.loads(out_b.decode("utf-8"))
+                except json.JSONDecodeError as exc:
+                    payload["errors"].append(f"gh run list: bad JSON ({exc})")
+            else:
+                payload["errors"].append(
+                    f"gh run list: rc={proc.returncode}: "
+                    f"{err_b.decode('utf-8', errors='replace')[:200]}"
+                )
+    except FileNotFoundError:
+        payload["errors"].append("gh CLI not installed")
+    except Exception as exc:  # noqa: BLE001
+        payload["errors"].append(f"gh run list: {type(exc).__name__}")
+
+    # 2. Runner systemd state — uses the user-bus systemctl since the
+    # runner runs as the `sibyl` user. Best-effort; don't crash if
+    # systemctl is missing (e.g. mac dev).
+    try:
+        proc = await _asyncio.create_subprocess_exec(
+            "systemctl",
+            "--user",
+            "show",
+            "actions.runner.raold-sibyl.gmk-nucbox.service",
+            "--property=ActiveState,SubState,ExecMainStartTimestamp,MainPID,NRestarts",
+            "--no-pager",
+            stdout=_asyncio.subprocess.PIPE,
+            stderr=_asyncio.subprocess.DEVNULL,
+        )
+        try:
+            out_b, _ = await _asyncio.wait_for(proc.communicate(), timeout=3.0)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+        else:
+            for line in out_b.decode("utf-8", errors="replace").splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    payload["runner_status"][k.strip()] = v.strip()
+    except FileNotFoundError:
+        payload["errors"].append("systemctl not found")
+    except Exception as exc:  # noqa: BLE001
+        payload["errors"].append(f"systemctl: {type(exc).__name__}")
+
+    # Fall back to inspecting the runner process directly when systemd
+    # has nothing useful — either the unit isn't installed (runner
+    # ran via run.sh in tmux), or the unit returned inactive/dead
+    # because the runner is still bare-process. Visual-audit fix
+    # (2026-05-03): the previous condition ``not payload["runner_status"]``
+    # never fired because systemd-show always returns at least
+    # ``ActiveState=inactive SubState=dead`` for unknown units, so
+    # the dashboard mis-reported the runner as down. Trigger fallback
+    # whenever systemd reports anything but "active".
+    _systemd_active = payload["runner_status"].get("ActiveState") == "active"
+    if not _systemd_active:
+        try:
+            proc = await _asyncio.create_subprocess_exec(
+                "pgrep",
+                "-af",
+                "Runner.Listener",
+                stdout=_asyncio.subprocess.PIPE,
+                stderr=_asyncio.subprocess.DEVNULL,
+            )
+            out_b, _ = await _asyncio.wait_for(proc.communicate(), timeout=2.0)
+            if out_b.strip():
+                pid = out_b.decode("utf-8").split()[0]
+                payload["runner_status"] = {
+                    "ActiveState": "active",
+                    "SubState": "running",
+                    "MainPID": pid,
+                    "_source": "pgrep_fallback",
+                }
+            else:
+                payload["runner_status"] = {
+                    "ActiveState": "inactive",
+                    "SubState": "no Runner.Listener process",
+                    "_source": "pgrep_fallback",
+                }
+        except Exception as exc:  # noqa: BLE001
+            payload["errors"].append(f"pgrep fallback: {type(exc).__name__}")
+
+    # 3. Log tail — newest Runner_*.log file, last 30 lines. The runner
+    # rotates these per day so reading the most-recently-modified one
+    # is the live tail.
+    try:
+        runner_dir = Path("/home/sibyl/gh-runner/_diag")
+        if runner_dir.is_dir():
+            candidates = sorted(
+                runner_dir.glob("Runner_*.log"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if candidates:
+                newest = candidates[0]
+                # Cap the disk read at 32 KB so a 200MB file doesn't
+                # block the route. tail -30 worth.
+                size = newest.stat().st_size
+                read_from = max(0, size - 32_768)
+                with newest.open("rb") as fh:
+                    fh.seek(read_from)
+                    text = fh.read().decode("utf-8", errors="replace")
+                lines = [line for line in text.splitlines() if line.strip()]
+                payload["log_tail"] = lines[-30:]
+                payload["log_file"] = newest.name
+    except Exception as exc:  # noqa: BLE001
+        payload["errors"].append(f"log_tail: {type(exc).__name__}")
+
+    _CICD_CACHE.set("v1", payload)
+    return payload
+
+
+# ---------------------------------------------------------------------------
 # Workspace storage — persistent named layouts (Phase F-UX-B "Launchpad-lite")
 # ---------------------------------------------------------------------------
 #
@@ -1393,6 +1565,22 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         except Exception as exc:  # noqa: BLE001
             logger.exception("deprecate request failed")
             return {"ok": False, "error": _safe_error(exc)}
+
+    # -- CI/CD live data (Phase L.10 follow-up) ------------------------------
+
+    @router.get("/api/portal/cicd")
+    async def api_portal_cicd(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Recent workflow runs + runner status + log tail for the CI/CD page.
+
+        Pre-fix the page was just 4 empty Grafana iframes — useless until
+        an operator manually configured the github datasource + Loki +
+        Promtail. This endpoint backs a bare-Python data view with
+        ``gh run list`` + ``systemctl --user show`` + a 30-line log
+        tail so the page renders something actionable on day 1.
+        """
+        return await _read_cicd_payload()
 
     # -- Listener health (audit 2026-05-02 D10) ------------------------------
 

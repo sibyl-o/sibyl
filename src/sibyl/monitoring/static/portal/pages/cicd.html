@@ -1,25 +1,40 @@
-<div class="page-title">CI/CD · Self-hosted GitHub Actions runner · Workflow + log tail</div>
+<div class="page-title">CI/CD · Self-hosted GitHub Actions runner</div>
 
 <!--
-  Audit 2026-05-02 follow-up (Phase L.10): operator-surface for the
-  self-hosted GitHub Actions runner at /home/sibyl/gh-runner/. Sibyl
-  CI runs here instead of GitHub-hosted runners; without this page
-  status was only visible via `gh run list` or tailing
-  /home/sibyl/gh-runner/_diag/Runner_*.log. All four panels are
-  iframed Grafana visualisations:
-
-   1. Workflow runs (last 24h) — grafana-github-datasource plugin
-   2. Job duration trend — same datasource, p50/p95 over time
-   3. Runner queue depth — gauge, derived from gh API
-   4. Live log tail — Loki/Promtail tailing /diag/Runner_*.log
-
-  Dashboard JSON: deploy/grafana/dashboards/cicd.json
-  Promtail unit:  deploy/systemd/sibyl-promtail.service
+  Phase L.10 (visual-audit follow-up): the original revision of this
+  page only iframed Grafana panels, which were empty until the
+  operator manually installed grafana-github-datasource + Loki +
+  Promtail. Useless on day 1. This rewrite leads with bare-Python
+  data — recent runs from `gh run list`, runner systemd status,
+  log tail — so the page is actionable immediately. Grafana iframes
+  remain as the optional rich-view section at the bottom.
 -->
 
 <div class="stat-strip" id="cicd-strip"></div>
 
-<div class="page-section" style="margin-top: 12px">CI/CD dashboards</div>
+<div class="grid cols-12" style="margin-top: 8px">
+  <div class="span-7 widget" data-widget-id="cicd-recent-runs">
+    <div class="widget-header">
+      <span class="title">Recent workflow runs</span>
+      <span class="muted" id="cicd-runs-summary"></span>
+    </div>
+    <div class="widget-body" id="cicd-runs-mount"></div>
+  </div>
+  <div class="span-5 widget" data-widget-id="cicd-log-tail">
+    <div class="widget-header">
+      <span class="title">Runner log tail</span>
+      <span class="muted" id="cicd-log-summary"></span>
+    </div>
+    <div class="widget-body">
+      <pre id="cicd-log-mount" style="font-size: 11px; line-height: 1.35; max-height: 320px; overflow-y: auto; margin: 0;"></pre>
+    </div>
+  </div>
+</div>
+
+<div class="page-section" style="margin-top: 12px">
+  Grafana dashboards (optional, requires
+  <code>grafana-github-datasource</code> + Loki/Promtail)
+</div>
 <div class="grid cols-12">
   <div class="span-6" id="emb-cicd-runs"></div>
   <div class="span-6" id="emb-cicd-durations"></div>
@@ -33,32 +48,123 @@
   const W = window.SibylWidgets;
 
   App.pages.cicd = async function (root) {
-    bootStrip();
+    let payload = null;
+    try {
+      payload = await App.fetchJSON("/api/portal/cicd");
+    } catch (err) {
+      console.warn("cicd payload:", err);
+    }
+    bootStrip(payload);
+    bootRunsTable(payload);
+    bootLogTail(payload);
     bootEmbeds();
   };
 
-  function bootStrip() {
-    // Cheap operator orientation — three counters that don't require
-    // hitting the GitHub API from the Python side. Hard-coded values
-    // are placeholders; the Grafana panels below are the real surface.
+  function bootStrip(p) {
     const strip = document.getElementById("cicd-strip");
-    strip.innerHTML = ["host", "runner", "src"].map(k =>
+    strip.innerHTML = ["state", "runs24h", "fail24h", "runner", "host"].map(k =>
       `<div data-stat="${k}"></div>`).join("");
-    W.StatCard.render(strip.querySelector("[data-stat=host]"), {
-      title: "Runner host",
-      value: "gmk-nucbox",
+
+    const runs = (p && p.recent_runs) || [];
+    const day = Date.now() - 24 * 3600 * 1000;
+    const last24 = runs.filter(r => new Date(r.createdAt).getTime() >= day);
+    const fail24 = last24.filter(r => r.conclusion === "failure" || r.conclusion === "cancelled");
+    const inProgress = runs.filter(r => r.status === "in_progress" || r.status === "queued").length;
+
+    const status = (p && p.runner_status) || {};
+    const active = (status.ActiveState || "?");
+    const sub = (status.SubState || "?");
+    const runnerOK = active === "active" && (sub === "running" || sub === "exited");
+
+    W.StatCard.render(strip.querySelector("[data-stat=state]"), {
+      title: "Last run",
+      value: runs.length ? prettyConclusion(runs[0]) : "—",
+      valueClass: runs.length && runs[0].conclusion === "success" ? "pos"
+        : runs.length && runs[0].conclusion === "failure" ? "neg"
+        : "muted",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=runs24h]"), {
+      title: "Runs (24h)",
+      value: last24.length.toString(),
       valueClass: "muted",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=fail24h]"), {
+      title: "Fails (24h)",
+      value: fail24.length.toString(),
+      valueClass: fail24.length === 0 ? "pos" : fail24.length < 3 ? "warn" : "neg",
     });
     W.StatCard.render(strip.querySelector("[data-stat=runner]"), {
-      title: "Runner path",
-      value: "/home/sibyl/gh-runner/",
+      title: "Runner state",
+      value: `${active}${sub && sub !== active ? ` / ${sub}` : ""}${inProgress ? ` · ${inProgress} in flight` : ""}`,
+      valueClass: runnerOK ? "pos" : "neg",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=host]"), {
+      title: "Host · path",
+      value: "gmk-nucbox · /home/sibyl/gh-runner/",
       valueClass: "muted",
     });
-    W.StatCard.render(strip.querySelector("[data-stat=src]"), {
-      title: "Workflows",
-      value: ".github/workflows/{ci,test,ci-fail-dispatch}.yml",
-      valueClass: "muted",
+  }
+
+  function bootRunsTable(p) {
+    const root = document.getElementById("cicd-runs-mount");
+    const summary = document.getElementById("cicd-runs-summary");
+    const runs = (p && p.recent_runs) || [];
+    if (!runs.length) {
+      root.innerHTML = `<div class="muted" style="padding:12px">No workflow runs returned. ${(p && p.errors && p.errors.length) ? `<br><span class="warn">errors:</span> ${App.escapeHtml(p.errors.join("; "))}` : "Check that <code>gh</code> CLI is authenticated."}</div>`;
+      summary.textContent = "";
+      return;
+    }
+    summary.textContent = `${runs.length} most recent`;
+    W.DenseTable.render(root, {
+      rows: runs.slice(0, 20),
+      pageSize: 20,
+      columns: [
+        {
+          key: "createdAt", label: "When",
+          render: r => relTime(r.createdAt),
+        },
+        {
+          key: "name", label: "Workflow",
+          render: r => `<span title="${App.escapeHtml(r.displayTitle || "")}">${App.escapeHtml(r.name || "")}</span>`,
+        },
+        {
+          key: "headBranch", label: "Branch",
+          render: r => `<span class="muted">${App.escapeHtml(r.headBranch || "")}</span>`,
+        },
+        {
+          key: "event", label: "Trigger",
+          render: r => `<span class="muted">${App.escapeHtml(r.event || "")}</span>`,
+        },
+        {
+          key: "status", label: "Status",
+          render: r => statusBadge(r),
+        },
+        {
+          key: "databaseId", label: "ID",
+          render: r => `<a class="muted" href="https://github.com/raold/sibyl/actions/runs/${r.databaseId}" target="_blank" rel="noopener">${r.databaseId}</a>`,
+        },
+      ],
     });
+  }
+
+  function bootLogTail(p) {
+    const mount = document.getElementById("cicd-log-mount");
+    const summary = document.getElementById("cicd-log-summary");
+    const lines = (p && p.log_tail) || [];
+    if (!lines.length) {
+      mount.textContent = "(no log_tail returned)";
+      summary.textContent = "";
+      return;
+    }
+    summary.textContent = p.log_file ? `${lines.length} lines · ${p.log_file}` : `${lines.length} lines`;
+    // Color-code WARN/ERR rows for at-a-glance scanning. Lines look like:
+    //   [2026-05-03 18:01:10Z ERR  BrokerServer] System.Net…
+    mount.innerHTML = lines.map(line => {
+      const safe = App.escapeHtml(line);
+      if (/\bERR\b|\bERROR\b|Exception/.test(line)) return `<span class="neg">${safe}</span>`;
+      if (/\bWARN\b/.test(line)) return `<span class="warn">${safe}</span>`;
+      return `<span class="muted">${safe}</span>`;
+    }).join("\n");
   }
 
   async function bootEmbeds() {
@@ -72,22 +178,48 @@
         "cicd-log-tail": "emb-cicd-log-tail",
       };
       const heights = {
-        "cicd-runs": 360,
-        "cicd-durations": 320,
-        "cicd-runner-queue": 280,
-        "cicd-log-tail": 320,
+        "cicd-runs": 320,
+        "cicd-durations": 280,
+        "cicd-runner-queue": 240,
+        "cicd-log-tail": 280,
       };
       for (const item of items) {
         const tid = map[item.id];
         if (!tid) continue;
         const el = document.getElementById(tid);
         if (el) W.GrafanaEmbed.render(el, {
-          url: item.url, title: item.title, height: heights[item.id] || 260,
+          url: item.url, title: item.title, height: heights[item.id] || 240,
         });
       }
     } catch (err) {
       console.warn("cicd embeds:", err);
     }
+  }
+
+  function relTime(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    const sec = Math.max(1, Math.floor((Date.now() - d.getTime()) / 1000));
+    if (sec < 60) return `${sec}s ago`;
+    if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+    if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+    return `${Math.floor(sec / 86400)}d ago`;
+  }
+
+  function statusBadge(r) {
+    if (r.status === "in_progress" || r.status === "queued") {
+      return `<span class="warn">${App.escapeHtml(r.status)}</span>`;
+    }
+    if (r.conclusion === "success") return `<span class="pos">success</span>`;
+    if (r.conclusion === "failure") return `<span class="neg">failure</span>`;
+    if (r.conclusion === "cancelled") return `<span class="muted">cancelled</span>`;
+    return `<span class="muted">${App.escapeHtml(r.conclusion || r.status || "?")}</span>`;
+  }
+
+  function prettyConclusion(r) {
+    if (r.status === "in_progress") return "in_progress";
+    if (r.status === "queued") return "queued";
+    return r.conclusion || r.status || "?";
   }
 })();
 </script>

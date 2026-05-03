@@ -82,23 +82,42 @@
         const patterns = Array.isArray(detail.patterns) ? detail.patterns : [];
         const hypos = Array.isArray(detail.hypotheses) ? detail.hypotheses : [];
         const recs = Array.isArray(detail.recommendations) ? detail.recommendations : [];
+        // Visual-audit fix (2026-05-03): patterns / recs come back as
+        // either bare strings OR rich objects ({name, description, ...})
+        // depending on which synthesizer fired. The previous code
+        // unconditionally ``String(p)``ed them, which renders as
+        // "[object Object]" for the rich-object form. Mirror the
+        // hypos render — pull a sensible string field, else stringify
+        // a short JSON snippet so the operator at least sees what's
+        // there instead of opaque garbage.
+        const _stringify = (v) => {
+          if (v == null) return "";
+          if (typeof v === "string") return v;
+          if (typeof v === "object") {
+            // Field priority: ``headline`` is the synthesizer's
+            // single-line summary (the right thing 90% of the time).
+            // ``detail`` is the longer prose, fine as a fallback.
+            // The rest cover assorted older shapes.
+            return v.headline || v.summary || v.title || v.name ||
+                   v.description || v.detail || v.pattern ||
+                   JSON.stringify(v).slice(0, 120);
+          }
+          return String(v);
+        };
         const patternsHtml = patterns.length === 0 ? "" : `
           <div style="margin-top:6px"><strong>Patterns:</strong></div>
           <ul style="margin:2px 0 4px 18px;font-size:11px">
-            ${patterns.slice(0, 8).map(p => `<li>${App.escapeHtml(String(p))}</li>`).join("")}
+            ${patterns.slice(0, 8).map(p => `<li>${App.escapeHtml(_stringify(p))}</li>`).join("")}
           </ul>`;
         const hyposHtml = hypos.length === 0 ? "" : `
           <div><strong>Auto-enqueued hypotheses:</strong></div>
           <ul style="margin:2px 0 4px 18px;font-size:11px">
-            ${hypos.slice(0, 8).map(h => {
-              const t = typeof h === "string" ? h : (h.title || h.summary || JSON.stringify(h).slice(0, 80));
-              return `<li>${App.escapeHtml(String(t))}</li>`;
-            }).join("")}
+            ${hypos.slice(0, 8).map(h => `<li>${App.escapeHtml(_stringify(h))}</li>`).join("")}
           </ul>`;
         const recsHtml = recs.length === 0 ? "" : `
           <div><strong>Recommendations:</strong></div>
           <ul style="margin:2px 0 4px 18px;font-size:11px">
-            ${recs.slice(0, 8).map(r => `<li>${App.escapeHtml(String(r))}</li>`).join("")}
+            ${recs.slice(0, 8).map(r => `<li>${App.escapeHtml(_stringify(r))}</li>`).join("")}
           </ul>`;
         return `
           <details ${i === 0 ? "open" : ""} style="margin-bottom:6px;border:1px solid var(--border, #333);padding:4px 8px">

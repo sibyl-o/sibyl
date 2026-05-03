@@ -86,13 +86,14 @@ DEFAULT_PAGES: list[str] = [
     "chatops",
     "alpha-health",  # Wedge 2C: stagnation scorecard + alpha funnel
     "architect",  # repurposed Synthesis page
+    "cicd",  # Phase L.10: self-hosted GH Actions runner panel
     "settings",
 ]
 
 # Pages whose primary reason for existing is to display third-party
 # embedded content (Grafana iframes, etc.). They legitimately produce
 # more network errors against a localhost / off-network base URL.
-IFRAME_HEAVY = {"markets"}
+IFRAME_HEAVY = {"markets", "cicd"}
 
 
 # ─── Per-page result ───────────────────────────────────────────────────
