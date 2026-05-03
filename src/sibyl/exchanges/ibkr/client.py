@@ -53,6 +53,7 @@ from sibyl.markets.base import (
     Position,
     Side,
 )
+from sibyl.markets.futures_registry import FuturesContractRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +91,7 @@ class IBKRClient(MarketClient):
         self,
         auth: IBKRAuth,
         config: IBKRClientConfig | None = None,
+        futures_registry: FuturesContractRegistry | None = None,
     ):
         self._auth = auth
         self._config = config or IBKRClientConfig()
@@ -109,10 +111,25 @@ class IBKRClient(MarketClient):
         # Item 5.8: Decision price cache — last known mid per contract
         self._decision_prices: dict[str, int] = {}
 
+        # Phase 1 (futures expansion ADR-003): registry used to look up the
+        # multiplier per family root when constructing Position objects from
+        # FUT-secType IBKR positions. Defaults to a fresh instance loaded
+        # from configs/futures_specs.json — operators inject a custom one
+        # for testing or alternate spec sources.
+        self._futures_registry: FuturesContractRegistry | None = None
+        try:
+            self._futures_registry = futures_registry or FuturesContractRegistry()
+        except FileNotFoundError:
+            logger.warning(
+                "FuturesContractRegistry not found; futures position multipliers "
+                "will default to 1 — only safe for accounts with no futures"
+            )
+
         logger.info(
-            "IBKRClient initialized (default_product=%s, paper=%s)",
+            "IBKRClient initialized (default_product=%s, paper=%s, futures_registry=%s)",
             self._config.default_product,
             auth.paper,
+            "loaded" if self._futures_registry else "missing",
         )
 
     async def connect(self) -> None:
@@ -331,7 +348,14 @@ class IBKRClient(MarketClient):
     # -------------------------------------------------------------------
 
     async def get_positions(self) -> list[Position]:
-        """Get all open positions across all product types."""
+        """Get all open positions across all product types.
+
+        For FUT-typed positions, looks up the family multiplier from
+        ``FuturesContractRegistry`` so the resulting ``Position.multiplier``
+        is non-trivial. Without this, P&L for an ES position would be
+        50× too small (the bug the Phase 0 hotfix exists to prevent
+        as soon as a multiplier landed in any code path).
+        """
         await self._gateway.ensure_connected()
         ib = self._gateway.ib
 
@@ -340,15 +364,45 @@ class IBKRClient(MarketClient):
         for pos in positions:
             contract_id = pos.contract.symbol
             is_fx = getattr(pos.contract, "exchange", "") == "FORECASTEX"
+            multiplier = self._lookup_position_multiplier(pos)
             result.append(
                 parse_position_data(
                     contract_id=contract_id,
                     position=pos.position,
                     avg_cost=pos.avgCost,
                     is_forecastex=is_fx,
+                    multiplier=multiplier,
                 )
             )
         return result
+
+    def _lookup_position_multiplier(self, ib_position) -> int:  # type: ignore[no-untyped-def]
+        """Resolve the contract multiplier for a single IBKR position.
+
+        Returns 1 for non-futures positions (equity, ForecastEx, options
+        in this codebase) so existing call sites are byte-identical.
+        Returns the family ``multiplier_cents`` from FuturesContractRegistry
+        for FUT-typed positions whose root symbol is registered. Falls back
+        to 1 with a warning when an unfamiliar future is encountered — the
+        operator is alerted that P&L will be wrong for that contract.
+        """
+        sec_type = getattr(ib_position.contract, "secType", "")
+        if sec_type != "FUT":
+            return 1
+        if self._futures_registry is None:
+            return 1
+        root = getattr(ib_position.contract, "symbol", "")
+        try:
+            family = self._futures_registry.family(root)
+        except KeyError:
+            logger.warning(
+                "IBKR FUT position with unrecognized root %r — multiplier "
+                "defaulted to 1; P&L on this contract will be incorrect. "
+                "Add the family to configs/futures_specs.json.",
+                root,
+            )
+            return 1
+        return family.multiplier_cents
 
     async def get_balance_cents(self) -> int:
         """Get total account value in cents."""

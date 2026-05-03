@@ -209,6 +209,81 @@ class TestGetPositions:
         positions = await client.get_positions()
         assert positions == []
 
+    @pytest.mark.asyncio
+    async def test_es_futures_position_carries_multiplier_50(self, client: IBKRClient):
+        """A FUT-typed ES position must populate Position.multiplier=50 from
+        the FuturesContractRegistry. Without this, P&L is 50x too small."""
+        client._gateway.ensure_connected = AsyncMock()
+        mock_ib = MagicMock()
+        client._gateway._ib = mock_ib
+
+        mock_ib.positions.return_value = [
+            SimpleNamespace(
+                contract=SimpleNamespace(symbol="ES", exchange="CME", secType="FUT"),
+                position=1,
+                avgCost=5275.00,
+            ),
+        ]
+
+        positions = await client.get_positions()
+        assert len(positions) == 1
+        assert positions[0].contract_id == "ES"
+        assert positions[0].multiplier == 50
+
+    @pytest.mark.asyncio
+    async def test_zn_futures_position_carries_multiplier_1000(self, client: IBKRClient):
+        client._gateway.ensure_connected = AsyncMock()
+        mock_ib = MagicMock()
+        client._gateway._ib = mock_ib
+
+        mock_ib.positions.return_value = [
+            SimpleNamespace(
+                contract=SimpleNamespace(symbol="ZN", exchange="CBOT", secType="FUT"),
+                position=2,
+                avgCost=110.5,
+            ),
+        ]
+
+        positions = await client.get_positions()
+        assert positions[0].multiplier == 1000
+
+    @pytest.mark.asyncio
+    async def test_unknown_futures_root_falls_back_to_multiplier_1(self, client: IBKRClient):
+        """An unrecognized FUT root logs a warning and falls back to
+        multiplier=1 — operator-visible signal that P&L will be wrong."""
+        client._gateway.ensure_connected = AsyncMock()
+        mock_ib = MagicMock()
+        client._gateway._ib = mock_ib
+
+        mock_ib.positions.return_value = [
+            SimpleNamespace(
+                contract=SimpleNamespace(symbol="XYZ", exchange="CME", secType="FUT"),
+                position=1,
+                avgCost=100.0,
+            ),
+        ]
+
+        positions = await client.get_positions()
+        assert positions[0].multiplier == 1
+
+    @pytest.mark.asyncio
+    async def test_equity_position_unaffected_by_futures_registry(self, client: IBKRClient):
+        """Equity positions (no secType=FUT) keep multiplier=1 — backwards-compat."""
+        client._gateway.ensure_connected = AsyncMock()
+        mock_ib = MagicMock()
+        client._gateway._ib = mock_ib
+
+        mock_ib.positions.return_value = [
+            SimpleNamespace(
+                contract=SimpleNamespace(symbol="AAPL", exchange="SMART", secType="STK"),
+                position=100,
+                avgCost=150.25,
+            ),
+        ]
+
+        positions = await client.get_positions()
+        assert positions[0].multiplier == 1
+
 
 # ---------------------------------------------------------------------------
 # Order methods
