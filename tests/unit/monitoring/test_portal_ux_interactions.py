@@ -60,8 +60,30 @@ def _seed_audit(project_root: Path, rows: list[dict]) -> None:
 
 
 def _seed_models(project_root: Path, rows: list[dict]) -> None:
+    """Write a registry JSON file in the canonical ``ModelRegistry`` format
+    (dict keyed by ``model_id``). Tests pass list-of-dicts for ergonomics;
+    we translate into the on-disk shape ``ModelRegistry._save_json`` writes.
+    Audit 2026-05-02 C5 routes hover-card through ``ModelRegistry``, which
+    only understands this format.
+    """
     path = project_root / "models" / "registry.json"
-    path.write_text(json.dumps(rows))
+    out: dict[str, dict] = {}
+    for row in rows:
+        mid = row.get("model_id")
+        if not mid:
+            continue
+        rest = {k: v for k, v in row.items() if k != "model_id"}
+        # Fill required ``ModelEntry`` fields with defaults so
+        # ``_dict_to_entry`` doesn't crash on minimal test fixtures.
+        rest.setdefault("domain", "test")
+        rest.setdefault("version", 1)
+        rest.setdefault("path", f"models/{mid}/model.json")
+        rest.setdefault("status", "experimental")
+        rest.setdefault("trained_at", "2026-01-01T00:00:00Z")
+        rest.setdefault("registered_at", "2026-01-01T00:00:00Z")
+        rest.setdefault("n_features", 0)
+        out[mid] = rest
+    path.write_text(json.dumps(out))
 
 
 def _seed_ticker_snapshot(project_root: Path, payload: dict) -> None:
@@ -128,27 +150,13 @@ class TestHoverCardEndpoint:
         r = client.get("/api/portal/hover-card?type=model&id=anything")
         assert r.status_code == 404
 
-    def test_model_handles_dict_registry_format(self, client, project_root):
-        path = project_root / "models" / "registry.json"
-        path.write_text(
-            json.dumps(
-                {
-                    "models": [
-                        {
-                            "model_id": "crypto_v16b",
-                            "status": "production",
-                            "domain": "crypto",
-                            "metrics": {"rank_ic": 0.2},
-                        }
-                    ]
-                }
-            )
-        )
-        r = client.get("/api/portal/hover-card?type=model&id=crypto_v16b")
-        assert r.status_code == 200
-        d = r.json()
-        assert d["model_id"] == "crypto_v16b"
-        assert d["domain"] == "crypto"
+    # Removed test_model_handles_dict_registry_format: it pinned the
+    # legacy ``{"models": [...]}`` wrapper that the bespoke hover-card
+    # parser used to accept. Audit 2026-05-02 C5 routed hover-card through
+    # ``ModelRegistry`` (single source of truth respecting
+    # ``SIBYL_REGISTRY_BACKEND``), and the canonical on-disk JSON format
+    # is dict-keyed-by-model_id (see ``ModelRegistry._save_json``). The
+    # legacy wrapper is no longer a supported input.
 
     # -- ticker ---------------------------------------------------------------
 

@@ -370,18 +370,26 @@ class TestHoverCard:
         assert r.status_code == 404
 
     def test_known_model_returns_payload(self, client, project_root):
+        # Registry file format is dict-keyed by model_id (see
+        # ``ModelRegistry._save_json``). The previous version of this test
+        # used a top-level list because the hover-card had its own lenient
+        # parser; after C5 it routes through ``ModelRegistry`` and uses
+        # the canonical format.
         registry_path = project_root / "models" / "registry.json"
         registry_path.write_text(
             json.dumps(
-                [
-                    {
-                        "model_id": "equities_v7",
-                        "status": "production",
+                {
+                    "equities_v7": {
                         "domain": "equities",
-                        "metrics": {"rank_ic": 0.139, "ic_ir": 1.056},
+                        "version": 7,
+                        "path": "models/equities_v7/model.json",
+                        "status": "production",
                         "trained_at": "2026-04-15T00:00:00Z",
+                        "registered_at": "2026-04-15T00:00:00Z",
+                        "n_features": 97,
+                        "metrics": {"rank_ic": 0.139, "ic_ir": 1.056},
                     }
-                ]
+                }
             )
         )
         r = client.get("/api/portal/hover-card?type=model&id=equities_v7")
@@ -408,6 +416,48 @@ class TestHoverCard:
     def test_unauthenticated_returns_401(self, unauth_client):
         r = unauth_client.get("/api/portal/hover-card?type=model&id=x")
         assert r.status_code == 401
+
+    def test_hover_card_routes_through_model_registry(self, client, project_root, monkeypatch):
+        """Audit 2026-05-02 C5: hover-card previously read
+        ``models/registry.json`` directly, ignoring ``SIBYL_REGISTRY_BACKEND``.
+        Operators promoting via PG saw stale JSON-only data here. After the
+        fix the lookup goes through ``ModelRegistry``, so a model only
+        present in the registry instance is still found."""
+        from sibyl.models.registry import ModelEntry, ModelRegistry
+
+        # Force the JSON file empty so a successful lookup proves we're
+        # going through the registry's get() method (which we monkeypatch).
+        # Registry uses dict-keyed format; empty dict is the JSON-backend
+        # equivalent of "no entries on disk".
+        registry_path = project_root / "models" / "registry.json"
+        registry_path.write_text("{}")
+
+        fake_entry = ModelEntry(
+            model_id="crypto_v17_pg_only",
+            domain="crypto",
+            version=17,
+            path="models/crypto_v17/model.json",
+            status="production",
+            trained_at="2026-05-02T12:00:00Z",
+            registered_at="2026-05-02T12:00:00Z",
+            n_features=42,
+            metrics={"rank_ic": 0.214, "ic_ir": 1.31},
+        )
+
+        def fake_get(self, model_id):  # noqa: ARG001
+            return fake_entry if model_id == fake_entry.model_id else None
+
+        monkeypatch.setattr(ModelRegistry, "get", fake_get)
+
+        r = client.get("/api/portal/hover-card?type=model&id=crypto_v17_pg_only")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["model_id"] == "crypto_v17_pg_only"
+        assert body["status"] == "production"
+        assert body["domain"] == "crypto"
+        assert body["rank_ic"] == pytest.approx(0.214)
+        assert body["ic_ir"] == pytest.approx(1.31)
+        assert body["last_retrain"] == "2026-05-02T12:00:00Z"
 
 
 # ═══════════════════════════════════════════════════════════════════════

@@ -1465,7 +1465,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         signal, but the new ``currently_tripped`` is the field worth
         rendering as TRIPPED/OK in the UI.
         """
+        # Audit 2026-05-02 M11 / W4 §4 finding #6: the pre-signal
+        # PredictionQualityGate (data freshness, feature completeness,
+        # dead-zone, expert health) was emitting RISK_CHECK events but
+        # was invisible on the operator dashboard because this list
+        # hardcoded only the 6 RiskManager layers. Adding it here so a
+        # tripped quality gate shows up on the Live page strip.
         layers = [
+            "PredictionQualityGate",
             "KillSwitch",
             "PositionLimits",
             "LiquidityGate",
@@ -2676,38 +2683,39 @@ def _hover_strategy(strategy: str, project_root: Path) -> dict[str, Any] | None:
 
 
 def _hover_model(model_id: str, project_root: Path) -> dict[str, Any] | None:
-    """Build a hover-card payload for a model."""
-    registry_path = project_root / "models" / "registry.json"
-    rows: list[dict[str, Any]] = []
-    if registry_path.is_file():
-        try:
-            data = json.loads(registry_path.read_text())
-            if isinstance(data, list):
-                rows = data
-            elif isinstance(data, dict):
-                rows = list(data.get("models", []))
-        except (json.JSONDecodeError, OSError):
-            rows = []
+    """Build a hover-card payload for a model.
 
-    match: dict[str, Any] | None = None
-    for r in rows:
-        if not isinstance(r, dict):
-            continue
-        if r.get("model_id") == model_id:
-            match = r
-            break
-    if match is None:
+    Routes through ``ModelRegistry`` (which honours ``SIBYL_REGISTRY_BACKEND``)
+    rather than reading ``models/registry.json`` directly. Audit 2026-05-02
+    C5 / W4 §3.1 flagged a split-brain: ``/api/models`` and ``promote``/
+    ``deprecate`` (via chat-actions) wrote to PG when the env var was
+    set, but this hover-card path always read the JSON file — so a model
+    promoted in PG would never appear here, leaving operators looking at
+    stale data.
+    """
+    from sibyl.models.registry import ModelRegistry
+
+    try:
+        # Pass the project-relative JSON path so the JSON backend resolves
+        # correctly under tests + fresh dev boxes; backend selection is
+        # env-driven inside ModelRegistry.
+        registry = ModelRegistry(path=project_root / "models" / "registry.json")
+        entry = registry.get(model_id)
+    except Exception as exc:  # noqa: BLE001
+        # Registry I/O failure is non-fatal; treat as "no data" so the
+        # hover-card falls through to a 404 rather than 500-ing the page.
+        logger.warning("hover-card model lookup failed for %s: %s", model_id, exc)
+        return None
+    if entry is None:
         return None
 
-    metrics = match.get("metrics") or {}
+    metrics = entry.metrics or {}
     if not isinstance(metrics, dict):
         metrics = {}
 
     def _fnum(*keys: str) -> float | None:
         for k in keys:
             v = metrics.get(k)
-            if v is None:
-                v = match.get(k) if isinstance(match, dict) else None
             if v is None:
                 continue
             try:
@@ -2717,12 +2725,12 @@ def _hover_model(model_id: str, project_root: Path) -> dict[str, Any] | None:
         return None
 
     return {
-        "model_id": match.get("model_id", model_id),
-        "status": match.get("status", "?"),
-        "domain": match.get("domain", ""),
+        "model_id": entry.model_id,
+        "status": entry.status or "?",
+        "domain": entry.domain or "",
         "rank_ic": _fnum("rank_ic", "ic"),
         "ic_ir": _fnum("ic_ir", "icir"),
-        "last_retrain": match.get("trained_at") or match.get("last_retrain") or "",
+        "last_retrain": entry.trained_at or "",
     }
 
 

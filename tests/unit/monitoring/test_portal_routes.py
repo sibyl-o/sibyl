@@ -220,12 +220,16 @@ class TestPortalDataEndpoints:
         for item in data["panels"]["live"]:
             assert item["url"] == ""
 
-    def test_risk_gates_returns_six_layers(self, client):
+    def test_risk_gates_returns_seven_layers_including_prediction_quality(self, client):
+        # Audit 2026-05-02 M11: PredictionQualityGate must appear on the
+        # operator dashboard; previously hardcoded list dropped it and the
+        # gate was firing invisibly.
         r = client.get("/api/portal/risk-gates")
         assert r.status_code == 200
         data = r.json()
         names = [layer["name"] for layer in data["layers"]]
         assert names == [
+            "PredictionQualityGate",
             "KillSwitch",
             "PositionLimits",
             "LiquidityGate",
