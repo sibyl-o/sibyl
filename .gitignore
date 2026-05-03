@@ -131,3 +131,4 @@ tools/*/uv.lock
 
 # LanceDB sidecar for lessons (rebuildable from PG via scripts/backfill_lessons_vector.py)
 data/lessons_vector.lance/
+.testmondata

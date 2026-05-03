@@ -98,6 +98,13 @@ dev = [
     "pytest-timeout>=2.3",
     "pytest-xdist>=3.5",
     "pytest-randomly>=3.15",
+    # Phase L.27 — pytest-testmon tracks per-test source coverage and
+    # only re-runs tests whose covered source has changed since the
+    # last run. Off by default; opt-in via SIBYL_USE_TESTMON=1 env or
+    # ``--testmon`` CLI flag. The CI workflow toggles it for shards
+    # that benefit from selective reruns; bare local ``pytest`` is
+    # unaffected.
+    "pytest-testmon>=2.1",
     "hypothesis>=6.100",
     "ruff>=0.8",
     "mypy>=1.13",
