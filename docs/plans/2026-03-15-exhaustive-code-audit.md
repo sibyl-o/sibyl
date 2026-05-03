@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED: Use superpowers:subagent-driven-development (if subagents available) or superpowers:executing-plans to implement this plan. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Perform a full-codebase audit of every source file in Sibyl, document all findings in `docs/AUDIT_FINDINGS.md`, and fix any issues discovered.
+**Goal:** Perform a full-codebase audit of every source file in Sibyl, document all findings in `docs/audits/2026-03-15-audit-findings.md`, and fix any issues discovered.
 
 **Architecture:** 12 parallel review agents (each covering a non-overlapping partition of the codebase), each writing findings to a temporary file. A consolidation phase merges all findings into a single persistent document. A fix phase addresses confirmed issues. Finally, tests verify no regressions.
 
@@ -64,14 +64,14 @@ Each agent receives:
 
 ### Task 2: Create the audit findings document
 
-- [ ] **Step 1:** Merge all 12 agent reports into `docs/AUDIT_FINDINGS.md`
+- [ ] **Step 1:** Merge all 12 agent reports into `docs/audits/2026-03-15-audit-findings.md`
 - [ ] **Step 2:** Deduplicate findings reported by multiple agents
 - [ ] **Step 3:** Sort by severity (Critical → High → Medium → Low)
 - [ ] **Step 4:** Add metadata header with date, commit hash, file counts
 - [ ] **Step 5:** Cross-reference against prior fix commits to confirm nothing was lost
 - [ ] **Step 6:** Commit the document
 
-Format for `docs/AUDIT_FINDINGS.md`:
+Format for `docs/audits/2026-03-15-audit-findings.md`:
 
 ```markdown
 # Sibyl Code Audit Findings
