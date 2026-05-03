@@ -5,12 +5,14 @@ Producer (LiveTrader / KillSwitch wrapper / festina-gate-chat / etc.):
     ...     kind="HALT", payload={"reason": "stop loss"}, expires_in_seconds=60
     ... )
 
-OpenClaw (poller, runs every N seconds via cron):
+Poller (chat_ops/telegram_poller.py, run as a long-lived daemon —
+NOT through OpenClaw; see chat_ops/__init__.py for the entrypoint):
     >>> for a in ChatActions().pending(kinds=["HALT", "TRADE", "GATE"]):
     ...     send_telegram_with_inline_kb(a)
 
-User taps button → OpenClaw shells out:
-    >>> sibyl chatops resolve <action_id> --confirm    # or --deny
+User taps button → poller's getUpdates long-poll picks up the
+callback_query → parses "<action_id>:<verb>" → calls
+ChatActions().confirm() / .deny() directly. No CLI shellout.
 
 Producer (polls again, sees confirmed):
     >>> for a in ChatActions().consumable(kinds=["HALT"]):
@@ -227,7 +229,7 @@ class ChatActions:
         self._emit(action_id=action_id, status="consumed", auto_executed=True, kind=kind)
         return int(action_id)
 
-    # ---- resolver side (OpenClaw → button tap → CLI) -----------------
+    # ---- resolver side (telegram_poller button tap → confirm/deny) ----
 
     def confirm(
         self,

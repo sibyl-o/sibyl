@@ -8,7 +8,7 @@ Environment=SIBYL_TELEGRAM_FAST=1
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-ExecStart=/home/sibyl/sibyl/scripts/openclaw_alert_ipc_stale.sh
+ExecStart=/home/sibyl/sibyl/scripts/sibyl_alert_ipc_stale.sh
 # Script exits 1 on alert sent, 2 on within-cooldown suppression — both
 # represent normal operation (the script is doing its job), not a process
 # failure. Without this, every non-zero exit registered as a systemd

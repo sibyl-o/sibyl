@@ -33,7 +33,7 @@ def _load_audit_config() -> dict[str, Any]:
 
 def _scan_alert_scripts() -> list[Path]:
     cfg = _load_audit_config()
-    glob = (cfg.get("scripts", {}) or {}).get("alert_glob") or "scripts/openclaw_alert_*.sh"
+    glob = (cfg.get("scripts", {}) or {}).get("alert_glob") or "scripts/sibyl_alert_*.sh"
     return sorted(Path(".").glob(glob))
 
 
@@ -98,7 +98,7 @@ def _grep_pipeline_without_guard(text: str) -> list[tuple[int, str]]:
 @register_check(
     surface="cron/alerts",
     check_id="alert_scripts_bash_n",
-    description="every scripts/openclaw_alert_*.sh parses with bash -n",
+    description="every scripts/sibyl_alert_*.sh parses with bash -n",
 )
 def check_alert_scripts_bash_n() -> Finding | list[Finding]:
     paths = _scan_alert_scripts()
@@ -108,7 +108,7 @@ def check_alert_scripts_bash_n() -> Finding | list[Finding]:
             check_id="alert_scripts_bash_n",
             severity="warn",
             ok=False,
-            summary="no scripts/openclaw_alert_*.sh found",
+            summary="no scripts/sibyl_alert_*.sh found",
             expected="at least 1 alert script",
             actual="0 files matched glob",
             remediation="check glob pattern in configs/audit.yml or CWD",

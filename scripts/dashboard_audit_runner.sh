@@ -31,7 +31,7 @@ LAST_ALERT_STATE="$AUDIT_ROOT/last_alert.state"
 ALERT_COOLDOWN_S=${SIBYL_AUDIT_ALERT_COOLDOWN_S:-3600}  # 1h between identical alerts
 
 # Pull the dashboard auth token + Telegram bot token from /etc/sibyl/env.
-# (Same pattern as scripts/openclaw_alert_killswitch.sh.)
+# (Same pattern as scripts/sibyl_alert_killswitch.sh.)
 # shellcheck disable=SC1091
 set -a
 [ -r /etc/sibyl/env ] && source /etc/sibyl/env

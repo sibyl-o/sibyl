@@ -11,7 +11,7 @@ config:
 
 scripts:
   # Directory of alert scripts to audit for shell-script bug patterns.
-  alert_glob: 'scripts/openclaw_alert_*.sh'
+  alert_glob: 'scripts/sibyl_alert_*.sh'
   required_strict_directives:
     - 'set -euo pipefail'
   # Pipelines ending in `grep` need `|| true` (or `set +e` block) since
@@ -21,7 +21,7 @@ scripts:
 ipc:
   heartbeat_path: '/tmp/sibyl-dx/heartbeat.json'
   sibyl_last_seen_max_age_s: 240   # 4 min — matches the threshold in
-                                   # openclaw_alert_ipc_stale.sh after
+                                   # sibyl_alert_ipc_stale.sh after
                                    # the 2026-04-30 bump from 180s.
 
 chat_actions:

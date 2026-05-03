@@ -1,89 +1,103 @@
 # Cross-machine pairing — Mac ↔ NucBox via OpenClaw
 
-Status: setup notes (Phase C1 of the OpenClaw × Sibyl integration plan).
+Status: NucBox-side ready as of 2026-05-03. Mac-side steps still need a
+human at the Mac to execute.
 
 OpenClaw supports pairing multiple devices to a single gateway. The
 NucBox already runs the gateway; pairing the Mac to it lets you issue
-`sibyl status equity`, `sibyl chatops list`, etc. from your Mac terminal
-and have them execute against the NucBox state — replacing the
-repetitive `ssh gmk + cd + uv run sibyl …` dance.
+`sibyl status equity`, `sibyl chatops list`, etc. from the Mac terminal
+and have them execute against NucBox state — replacing the repetitive
+`ssh gmk + cd + uv run sibyl …` dance.
 
-## What's already in place
+## NucBox-side state (already done)
 
-- NucBox runs `openclaw-gateway.service` on port 18789 (loopback).
-- Telegram bot (@sibyl_gmk_bot) is paired and locked to your user id.
-- chat_actions table + 5 producers/consumers (HALT/GATE/TRADE/PROMOTE)
-  all live on NucBox.
+| Item | Value | Where |
+|---|---|---|
+| Gateway service | `openclaw-gateway.service` (user mode) | `~/.config/systemd/user/` |
+| Bind | `loopback` (127.0.0.1:18789) | `gateway.bind` |
+| Tailscale exposure | `serve` mode | `gateway.tailscale.mode` |
+| Tailnet URL | `https://gmk.pug-nessie.ts.net/` | `tailscale serve status` |
+| Auth | bearer token in `~/.openclaw/openclaw.json` (`gateway.auth.token`) | `/home/sibyl/.openclaw/openclaw.json` |
+| Telegram bot | `@sibyl_gmk_bot` (paired, locked to user 5528870359) | `channels.telegram.allowFrom` |
+| Healthcheck | `openclaw-healthcheck.timer` every 2min, alerts via Telegram | `~/.config/systemd/user/` |
 
-## Adding the Mac as a paired device
+The gateway is **only** reachable on:
+1. NucBox loopback (`http://127.0.0.1:18789`)
+2. Anything on the same tailnet (`https://gmk.pug-nessie.ts.net/`)
 
-The Mac will be a *thin client* — it issues commands that route to the
-NucBox gateway. We do NOT pair the Mac as a separate gateway because
-there's only one Sibyl repo state worth talking to (NucBox's).
+It is NOT exposed on the LAN, public internet, or via tailscale Funnel.
 
-### One-time setup
+## Mac-side setup (one-time, run on richs-mba)
 
-1. **Install OpenClaw on Mac**:
-   ```bash
-   brew install --cask orbstack    # already done
-   npm i -g @anthropic-ai/claude-code openclaw
-   ```
-
-2. **Pair Mac → NucBox gateway**:
-   ```bash
-   # On Mac:
-   openclaw devices pair --gateway ws://gmk:18789
-   # OpenClaw prints a pairing code. Run on NucBox to approve:
-   ssh gmk
-   openclaw pairing approve devices <CODE>
-   ```
-
-3. **Verify**:
-   ```bash
-   # On Mac:
-   openclaw devices list   # should show the new Mac entry
-   ```
-
-### Daily use
-
-Once paired, ad-hoc Sibyl commands routed via OpenClaw run on NucBox:
 ```bash
-# On Mac:
+# 1. Install OpenClaw (Node 20+ required — already on Mac via brew/nvm)
+npm i -g openclaw
+
+# 2. Pair to the NucBox gateway
+openclaw devices pair --gateway wss://gmk.pug-nessie.ts.net/
+
+# This prints a pairing code. Copy it.
+```
+
+Then on the NucBox approve the pairing:
+
+```bash
+ssh gmk
+openclaw pairing approve devices <CODE>
+```
+
+Verify on Mac:
+
+```bash
+openclaw devices list   # should show the new Mac entry
+```
+
+## Daily use (on Mac)
+
+```bash
 openclaw run "sibyl status equity"
 openclaw run "sibyl chatops list --kind HALT"
 openclaw run "sibyl research queue stats"
+openclaw run "systemctl --user status sibyl-dashboard"
 ```
 
-OpenClaw piles up a thin layer of authentication + transport but the
-side-effect (the Sibyl CLI run) happens on NucBox where the data lives.
+The CLI executes on NucBox where the data lives. Your Mac doesn't need
+the Sibyl repo, the Python venv, or any database access — it's a thin
+client over WSS.
 
-### Trust model
+## Trust model
 
-- Mac is treated as a fully-trusted device (same as a stored SSH key).
-  If the Mac is compromised, prod is compromised regardless.
+- The Mac is a fully-trusted device (same as a stored SSH key). If the
+  Mac is compromised, Sibyl prod is compromised regardless.
 - Pairing tokens persist in `~/.openclaw/devices/`. Revoke from NucBox
-  with `openclaw devices revoke <id>` if you ever need to cut access.
+  with `openclaw devices revoke <id>` if the Mac is lost.
 - All commands still go through Sibyl's existing risk gates — a Mac
-  user with `sibyl risk halt "..."` triggers the same Telegram-confirmation
+  user typing `sibyl risk halt "..."` triggers the same Telegram-confirm
   flow as direct NucBox access. The Mac doesn't bypass anything.
 
-## Why ssh-based access is still fine
+## Troubleshooting
 
-Pairing is a quality-of-life improvement, not a replacement. Direct
-`ssh gmk` access continues to work — and remains the right tool for:
-- editing config files (`/etc/sibyl/env`, `/etc/sibyl/deploy.conf`)
-- crontab management
-- sudo operations
-- debugging anything where you need a real shell
+**`wss://gmk.pug-nessie.ts.net/` times out from the Mac:**
+- Check Mac is on tailnet: `tailscale status | grep -i mac`
+- Check NucBox tailscale serve is up: `ssh gmk tailscale serve status`
+- Check gateway is alive: `ssh gmk systemctl --user status openclaw-gateway`
 
-The OpenClaw-paired path is best for:
-- one-shot status queries
-- triggering single CLI commands
-- avoiding the cd-uv-run prefix dance
+**`openclaw pairing approve devices` rejects the code:**
+- Codes expire after a few minutes — re-run `openclaw devices pair`
+- Confirm both sides see the same gateway URL
 
-## Open follow-ups
+**Sibyl CLI commands fail with auth errors but pairing succeeded:**
+- The pairing handshake gives the Mac a device-scoped token, not the
+  gateway bearer token. The Mac should never see the gateway token in
+  `gateway.auth.token`.
 
-- Pre-bake a Mac launchd LaunchAgent so the pairing token refreshes
-  automatically (currently expires per OpenClaw's default).
-- Consider exposing a Raycast / Alfred snippet for the most common
-  status queries.
+## When to use this vs `ssh gmk`
+
+| Use OpenClaw pairing for | Use `ssh gmk` for |
+|---|---|
+| One-shot Sibyl CLI queries | Editing `/etc/sibyl/env` |
+| Status / monitoring lookups | Crontab management |
+| Triggering halt/promote/deprecate flows | sudo operations |
+| Avoiding the cd-uv-run prefix dance | Real shell debugging |
+
+OpenClaw pairing is a quality-of-life improvement, not an SSH replacement.

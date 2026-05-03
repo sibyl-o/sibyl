@@ -1,10 +1,12 @@
 """Telegram sender for chat-action approval messages.
 
-OpenClaw (the chat-actions poller, see ``actions.py``) uses this module
-to deliver pending :class:`ChatAction` rows to the operator with an
-inline keyboard (Approve / Deny / per-kind variants). User taps a
-button → Telegram POSTs a callback to OpenClaw → OpenClaw shells out
-``sibyl chatops resolve <action_id> --confirm/--deny``.
+The chat_ops/telegram_poller.py daemon uses this module to deliver
+pending :class:`ChatAction` rows to the operator with an inline
+keyboard (Approve / Deny / per-kind variants). User taps a button →
+the poller's getUpdates loop picks up the callback_query → parses
+``"<action_id>:<verb>"`` → calls ``ChatActions().confirm()`` or
+``.deny()`` directly. No OpenClaw, no CLI shellout — getUpdates
+long-poll keeps the loop closed in-process.
 
 The sender is deliberately small:
 
@@ -29,7 +31,7 @@ Wire-protocol notes
 * Inline keyboards are JSON-encoded as
   ``{"inline_keyboard": [[{"text": "...", "callback_data": "..."}]]}``.
   ``callback_data`` is opaque to Telegram (≤ 64 bytes) — we use
-  ``"<action_id>:<verb>"`` so the OpenClaw poller can parse it back.
+  ``"<action_id>:<verb>"`` so the telegram_poller can parse it back.
 """
 
 from __future__ import annotations
@@ -57,7 +59,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class Button:
-    """One inline-keyboard button. Verb feeds back to the OpenClaw poller."""
+    """One inline-keyboard button. Verb feeds back to the telegram_poller."""
 
     text: str
     verb: str  # encoded into callback_data as "<action_id>:<verb>"
@@ -65,8 +67,8 @@ class Button:
 
 # Default rows per ChatAction.kind. Each list is a row; nested lists make
 # multiple rows (Telegram caps at 8 buttons per row, ~100 total).
-# Verbs are stable strings — the OpenClaw resolver maps them to
-# ``--confirm`` / ``--deny`` / etc.
+# Verbs are stable strings — the telegram_poller maps them to
+# ChatActions().confirm() / .deny() / .skip() in-process.
 KIND_KEYBOARDS: dict[str, list[list[Button]]] = {
     "HALT": [
         [Button("✅ Confirm halt", "confirm"), Button("❌ Cancel", "deny")],
@@ -105,7 +107,7 @@ def build_inline_keyboard(action_id: int, kind: str) -> dict[str, Any]:
     """Build the Telegram inline-keyboard JSON payload.
 
     callback_data format: ``"<action_id>:<verb>"`` (e.g. ``"42:confirm"``).
-    OpenClaw's poller parses it into the resolve-CLI invocation.
+    The telegram_poller parses it into a ChatActions().confirm/deny call.
     """
     rows = keyboard_for_kind(kind)
     keyboard: list[list[dict[str, str]]] = [

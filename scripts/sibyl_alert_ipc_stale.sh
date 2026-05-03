@@ -6,7 +6,7 @@
 # warnings every cycle but those don't reach the operator; this surfaces
 # to Telegram only when sustained staleness indicates a real outage.
 #
-# Exit codes match openclaw_alert_killswitch.sh.
+# Exit codes match sibyl_alert_killswitch.sh.
 
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"

@@ -66,7 +66,7 @@ rl = [
 ]
 dashboard = ["fastapi>=0.115", "uvicorn[standard]>=0.34", "prometheus-client>=0.20"]
 visual-audit = ["playwright>=1.48"]
-openclaw = ["mcp>=1.0"]
+openclaw = ["mcp>=1.0", "lancedb>=0.27", "pyarrow>=15"]
 ibkr = ["ib_async>=1.0"]
 # ~=0.1.10 allows 0.1.x patch updates (bugfix) but blocks 0.2.0 (pre-1.0
 # SDK, no semver contract — minor bumps can break our LiveTrader wiring).
@@ -90,7 +90,7 @@ prod = [
     # cannot drift from what the deploy hook actually installs.
     # Audit before adding/removing: every extra below is imported by at
     # least one file under src/sibyl/.
-    "sibyl[claude,nfl,mlb,fomc-nlp,dashboard,crypto-ml,deep,ibkr,public,db,duckdb,rl,serving,rag,prefect,ops]",
+    "sibyl[claude,nfl,mlb,fomc-nlp,dashboard,crypto-ml,deep,ibkr,public,db,duckdb,rl,serving,rag,prefect,ops,openclaw]",
 ]
 dev = [
     "pytest>=8.0",

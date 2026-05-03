@@ -5,7 +5,7 @@
 # the 04-28 dx-paper restart loop (4× in 35 min). Reads systemd journal
 # directly so we don't depend on the dashboard surfacing this metric.
 #
-# Exit codes match openclaw_alert_killswitch.sh.
+# Exit codes match sibyl_alert_killswitch.sh.
 
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"

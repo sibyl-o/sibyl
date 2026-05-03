@@ -17,13 +17,17 @@ STATE=/tmp/sibyl-alert-killswitch.state
 COOLDOWN_S=1800
 NOW=$(date +%s)
 
-# Suppress UNREACHABLE alerts during the dashboard warmup window. Dashboard
-# restarts (deploy-local.sh, manual, OOM) take ~5-30s; alerts firing in that
-# window are false positives. Querying systemd is more robust than a flag
-# file because it covers every restart cause, not just deploy script.
-# 60s window: paired with the dashboard unit's TimeoutStopSec=30 — stop
-# can take up to 30s + start ~5-15s = up to ~45s end-to-end, plus margin.
-RESTART_WARMUP_S=60
+# Suppress UNREACHABLE alerts during the dashboard warmup OR while the
+# unit is currently deactivating. Two checks because:
+#   1. ActiveEnterTimestamp covers post-start warmup
+#   2. SubState=deactivating catches the dashboard mid-stop (TimeoutStopSec=30)
+#      where curl WILL fail but the operator already knows about the restart.
+# Without (2), a 5-min-old dashboard that's restarting would always alert.
+RESTART_WARMUP_S=120
+SUB_STATE=$(systemctl --user show sibyl-dashboard.service -p SubState --value 2>/dev/null || echo)
+if [ "$SUB_STATE" = "deactivating" ] || [ "$SUB_STATE" = "stop-sigterm" ] || [ "$SUB_STATE" = "auto-restart" ]; then
+    exit 2
+fi
 if SINCE=$(systemctl --user show sibyl-dashboard.service -p ActiveEnterTimestamp --value 2>/dev/null); then
     if [ -n "${SINCE:-}" ]; then
         ENTER_TS=$(date -d "$SINCE" +%s 2>/dev/null || echo 0)

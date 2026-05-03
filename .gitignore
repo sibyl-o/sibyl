@@ -128,3 +128,6 @@ tools/*/uv.lock
 /data/research/alerts/
 /data/research/tournament_leaderboard.json
 /data/research/tournament_state.json
+
+# LanceDB sidecar for lessons (rebuildable from PG via scripts/backfill_lessons_vector.py)
+data/lessons_vector.lance/

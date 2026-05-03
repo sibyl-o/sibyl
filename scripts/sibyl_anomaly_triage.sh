@@ -10,7 +10,14 @@
 # timestamp. Cooldown: 15 min per identical lesson_id (avoids re-alerting
 # the same anomaly the operator hasn't yet triaged).
 #
-# Exit-code contract matches the other openclaw_alert_*.sh scripts.
+# Exit-code contract matches the other sibyl_alert_*.sh scripts.
+#
+# Agent triage (opt-in): set SIBYL_ANOMALY_AGENT_TRIAGE=1 in the environment
+# (or in the systemd unit) to route fresh anomalies through
+# scripts/triage_anomalies.py. The agent uses Claude Haiku + lancedb
+# similarity search to propose DISMISS / WATCH / OPEN_TICKET / HALT verdicts,
+# writing lesson rows or chat-actions rather than blind Telegram dumps.
+# Falls back to the legacy emit_alert path on any failure.
 
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
@@ -20,11 +27,15 @@ COOLDOWN_S=900   # 15 min — re-poke if untouched
 WINDOW_MIN=15
 NOW=$(date +%s)
 
-# Suppress dashboard-unreachable alerts during dashboard warmup. The single
-# curl in this script (no retry) was firing false positives during every
-# deploy-local.sh restart. Same systemd query as openclaw_alert_killswitch.sh.
-# 60s window: paired with dashboard's TimeoutStopSec=30; see that script.
-RESTART_WARMUP_S=60
+# Suppress dashboard-unreachable alerts during warmup OR mid-stop.
+# See sibyl_alert_killswitch.sh for the rationale on adding the
+# SubState check (covers the 30s TimeoutStopSec window where curl will
+# fail but the operator already knows the dashboard is restarting).
+RESTART_WARMUP_S=120
+SUB_STATE=$(systemctl --user show sibyl-dashboard.service -p SubState --value 2>/dev/null || echo)
+if [ "$SUB_STATE" = "deactivating" ] || [ "$SUB_STATE" = "stop-sigterm" ] || [ "$SUB_STATE" = "auto-restart" ]; then
+    exit 2
+fi
 if SINCE=$(systemctl --user show sibyl-dashboard.service -p ActiveEnterTimestamp --value 2>/dev/null); then
     if [ -n "${SINCE:-}" ]; then
         ENTER_TS=$(date -d "$SINCE" +%s 2>/dev/null || echo 0)
@@ -132,12 +143,39 @@ if [ -f "$STATE" ]; then
     fi
 fi
 
-# Persist + emit.
+# Persist (regardless of agent path) so we don't re-trigger.
 {
     echo "$NOW"
     echo "$IDS" | tr ',' '\n'
 } > "$STATE"
 
 N_FRESH=$(echo "$IDS" | tr ',' '\n' | wc -l)
+
+# Optional: route through scripts/triage_anomalies.py first.
+# When SIBYL_ANOMALY_AGENT_TRIAGE=1, the agent reads each anomaly +
+# the 5 most-similar prior lessons (lancedb) and produces a verdict
+# (DISMISS / WATCH / OPEN_TICKET / HALT). The agent writes lesson rows
+# for DISMISS/WATCH and chat-actions for OPEN_TICKET/HALT — so the
+# operator only sees Telegram when there's something to approve.
+# Falls through to the legacy emit_alert path on any failure.
+if [ "${SIBYL_ANOMALY_AGENT_TRIAGE:-0}" = "1" ]; then
+    if AGENT_OUT=$(/home/sibyl/sibyl/.venv/bin/python \
+            /home/sibyl/sibyl/scripts/triage_anomalies.py \
+            --ids "$IDS" 2>&1); then
+        AGENT_EC=$?
+        # If the agent produced any non-fallback verdicts, that's a clean
+        # triage — exit 1 so systemd records the alert fired (real signal),
+        # but don't double-send via Telegram.
+        if echo "$AGENT_OUT" | grep -qE '^anomaly [0-9]+ → (DISMISS|WATCH|OPEN_TICKET|HALT)'; then
+            echo "agent-triage:"
+            echo "$AGENT_OUT"
+            exit 1
+        fi
+        echo "agent-triage fallback (no verdicts): $AGENT_OUT" >&2
+    else
+        echo "agent-triage script failed (continuing to Telegram fallback)" >&2
+    fi
+fi
+
 emit_alert "🚨 $N_FRESH fresh anomaly lessons in last ${WINDOW_MIN}m"$'\n'"$BODY"
 exit 1

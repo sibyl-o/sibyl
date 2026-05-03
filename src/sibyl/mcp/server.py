@@ -21,7 +21,9 @@ The bearer token and OpenClaw key are read from the systemd EnvironmentFile
 
 from __future__ import annotations
 
+import json
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -652,6 +654,172 @@ async def sibyl_list_routes() -> Any:
     reach. Returns ``{"routes": [{"path", "methods", "name"}, ...]}``.
     """
     return await _get("/openapi.json")
+
+
+# ─── COMPUTED TOOLS (compose dashboard endpoints + on-disk state) ───────
+
+
+_SIGNAL_REGISTRY_PATH = Path(
+    os.environ.get(
+        "SIBYL_SIGNAL_REGISTRY",
+        "/home/sibyl/sibyl/data/signal_registry.json",
+    )
+)
+
+
+@mcp.tool()
+async def sibyl_signal_explain(contract_id: str) -> Any:
+    """Per-expert breakdown + edge calc for a single contract.
+
+    Reads the live signal_registry.json maintained by the paper trader.
+    Each row has model_prob, edge_cents, side, contributing_strategies,
+    individual_edges, individual_confidences, vote_agreement, trace_id —
+    everything needed to answer "why did Sibyl size into X" without
+    crawling logs.
+
+    Returns ``{"contract_id": ..., "found": bool, "signal": {...},
+    "registry_mtime": iso, "registry_age_seconds": float}``. ``found=False``
+    means the contract isn't in the latest registry snapshot — usually
+    because the trader hasn't seen it yet, it expired, or the registry
+    is stale.
+
+    Args:
+        contract_id: e.g. "KXBTC-26MAR2917-B70000".
+    """
+    if not contract_id or not isinstance(contract_id, str):
+        raise ValueError("contract_id must be a non-empty string")
+    if not _SIGNAL_REGISTRY_PATH.is_file():
+        return {
+            "contract_id": contract_id,
+            "found": False,
+            "error": f"signal_registry not found at {_SIGNAL_REGISTRY_PATH}",
+        }
+    stat = _SIGNAL_REGISTRY_PATH.stat()
+    mtime = datetime.fromtimestamp(stat.st_mtime, tz=UTC)
+    age_seconds = (datetime.now(UTC) - mtime).total_seconds()
+    try:
+        registry = json.loads(_SIGNAL_REGISTRY_PATH.read_text())
+    except json.JSONDecodeError as exc:
+        return {
+            "contract_id": contract_id,
+            "found": False,
+            "error": f"signal_registry is not valid JSON: {exc}",
+        }
+    signal = registry.get(contract_id)
+    return {
+        "contract_id": contract_id,
+        "found": signal is not None,
+        "signal": signal,
+        "registry_mtime": mtime.isoformat(),
+        "registry_age_seconds": round(age_seconds, 1),
+    }
+
+
+@mcp.tool()
+async def sibyl_lessons_search(
+    query: str,
+    k: int = 10,
+    kind: str | None = None,
+    domain: str | None = None,
+) -> Any:
+    """Semantic-search prior lessons by free-form query.
+
+    k-NN over the LanceDB sidecar (data/lessons_vector.lance), populated
+    by every LessonsStore.write. Use before producing new synthesis or
+    triaging an anomaly to find prior matching lessons.
+
+    Returns ``{hits: [{id, created_at, source, kind, domain, summary,
+    distance}, ...], count: int}``. Lower distance = more similar.
+    Empty hits when the embedding endpoint or LanceDB is unavailable —
+    fall back to ``sibyl_lessons`` (PG-backed exact filter).
+
+    Args:
+        query: free-form text. e.g. "kill switch trip on equities".
+        k: top-k results (1-100, default 10).
+        kind: optional exact filter (session_debrief, anomaly, etc.).
+        domain: optional exact filter (equities, crypto, infra, ...).
+    """
+    if not query or not query.strip():
+        raise ValueError("query is required")
+    if not 1 <= k <= 100:
+        raise ValueError("k must be in [1, 100]")
+    from sibyl.learning.lessons_vector import search
+
+    hits = search(query, k=k, kind=kind, domain=domain)
+    return {"hits": hits, "count": len(hits), "query": query}
+
+
+@mcp.tool()
+async def sibyl_risk_postmortem(
+    window_minutes: int = 30,
+    strategy: str | None = None,
+) -> Any:
+    """Postmortem bundle for kill-switch / halt events in a recent window.
+
+    Combines five sources:
+      - audit-trail kill_switch_trip events in the window
+      - currently-active halts (HaltContext shape)
+      - current risk-gate layer state
+      - recent trades around the trip
+      - status snapshot for context
+
+    Use right after a halt fires to get a structured "what happened"
+    response without ssh-ing in. Pair with ``sibyl_lessons`` to see if
+    we've seen this exact failure mode before.
+
+    Args:
+        window_minutes: lookback for audit + trades (5-1440, default 30).
+        strategy: optional filter, e.g. "directional", "signal_ensemble".
+    """
+    if not 1 <= window_minutes <= 1440:
+        raise ValueError("window_minutes must be in [1, 1440]")
+    end = datetime.now(UTC)
+    start = end - timedelta(minutes=window_minutes)
+    audit_params: dict[str, Any] = {
+        "event_type": "kill_switch_trip",
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "limit": 200,
+    }
+    if strategy:
+        audit_params["strategy"] = strategy
+    trade_params: dict[str, Any] = {"limit": 50}
+    if strategy:
+        trade_params["domain"] = strategy
+    audit, halts, gates, trades, status = (None,) * 5
+    try:
+        audit = await _get("/api/audit-trail", audit_params)
+    except httpx.HTTPError as exc:
+        audit = {"error": f"audit-trail unavailable: {exc}"}
+    try:
+        halts = await _get("/api/portal/halts/active")
+    except httpx.HTTPError as exc:
+        halts = {"error": f"halts unavailable: {exc}"}
+    try:
+        gates = await _get("/api/portal/risk-gates")
+    except httpx.HTTPError as exc:
+        gates = {"error": f"risk-gates unavailable: {exc}"}
+    try:
+        trades = await _get("/api/trades", trade_params)
+    except httpx.HTTPError as exc:
+        trades = {"error": f"trades unavailable: {exc}"}
+    try:
+        status = await _get("/api/status")
+    except httpx.HTTPError as exc:
+        status = {"error": f"status unavailable: {exc}"}
+    return {
+        "window": {
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "minutes": window_minutes,
+        },
+        "strategy_filter": strategy,
+        "kill_switch_trips": audit,
+        "active_halts": halts,
+        "risk_gates_now": gates,
+        "recent_trades": trades,
+        "status_now": status,
+    }
 
 
 def main() -> None:

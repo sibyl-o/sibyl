@@ -20,7 +20,7 @@ from sibyl.auditing.framework import Finding, register_check
 logger = logging.getLogger(__name__)
 
 _DEFAULT_HEARTBEAT_PATH = "/tmp/sibyl-dx/heartbeat.json"
-_DEFAULT_HEARTBEAT_MAX_AGE_S = 240  # matches openclaw_alert_ipc_stale.sh threshold
+_DEFAULT_HEARTBEAT_MAX_AGE_S = 240  # matches sibyl_alert_ipc_stale.sh threshold
 
 
 def _load_audit_config() -> dict[str, Any]:

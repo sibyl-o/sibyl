@@ -165,7 +165,25 @@ class LessonsStore:
                 kind,
                 domain or "(none)",
             )
-            return int(lesson_id)
+
+        # Sidecar: mirror into LanceDB for semantic search. Best-effort —
+        # PG is the source of truth, the index is just an accelerator for
+        # the weekly synthesizer + sibyl_lessons_search MCP tool.
+        try:
+            from sibyl.learning.lessons_vector import index_lesson
+
+            index_lesson(
+                lesson_id=int(lesson_id),
+                source=source,
+                kind=kind,
+                domain=domain,
+                summary=summary,
+                detail=detail,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("lessons_vector index skipped: %s", exc)
+
+        return int(lesson_id)
 
     def get(self, lesson_id: int) -> Lesson | None:
         with self._db.get_connection() as conn, conn.cursor() as cur:

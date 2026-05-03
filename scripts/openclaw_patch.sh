@@ -29,28 +29,32 @@ if [[ -z "$OPENCLAW_PKG" ]]; then
   fi
 fi
 
-TARGET="$OPENCLAW_PKG/dist/extensions/anthropic/cli-backend.js"
-
-if [[ ! -f "$TARGET" ]]; then
-  echo "openclaw-patch: target not found: $TARGET" >&2
-  echo "openclaw-patch: set OPENCLAW_PKG to the openclaw package root if non-default." >&2
+# OpenClaw moved the literal across releases. Search the entire dist tree
+# for any file containing "mcp__openclaw__*" and patch each one. Idempotent.
+DIST_ROOT="$OPENCLAW_PKG/dist"
+if [[ ! -d "$DIST_ROOT" ]]; then
+  echo "openclaw-patch: dist dir not found: $DIST_ROOT" >&2
   exit 1
 fi
 
-if grep -q '"mcp__openclaw__\*"' "$TARGET"; then
-  cp "$TARGET" "$TARGET.bak.$(date +%s)"
-  sed -i 's|"mcp__openclaw__\*"|"mcp__*"|g' "$TARGET"
-  echo "openclaw-patch: patched $TARGET (backup written)."
-elif grep -q '"mcp__\*"' "$TARGET"; then
-  echo "openclaw-patch: already patched, nothing to do."
-else
-  echo "openclaw-patch: WARNING — neither original nor patched glob found in $TARGET." >&2
+mapfile -t TARGETS < <(grep -rl '"mcp__openclaw__\*"' "$DIST_ROOT" 2>/dev/null || true)
+
+if [[ ${#TARGETS[@]} -eq 0 ]]; then
+  if grep -rq '"mcp__\*"' "$DIST_ROOT" 2>/dev/null; then
+    echo "openclaw-patch: already patched, nothing to do."
+    exit 0
+  fi
+  echo "openclaw-patch: WARNING — neither original nor patched glob found in $DIST_ROOT." >&2
   echo "openclaw-patch: OpenClaw may have changed its allowedTools handling." >&2
-  echo "openclaw-patch: file head:" >&2
-  head -50 "$TARGET" >&2
   exit 2
 fi
 
+for TARGET in "${TARGETS[@]}"; do
+  cp "$TARGET" "$TARGET.bak.$(date +%s)"
+  sed -i 's|"mcp__openclaw__\*"|"mcp__*"|g' "$TARGET"
+  echo "openclaw-patch: patched $TARGET"
+done
+
 echo "openclaw-patch: verifying..."
-grep -nE 'allowedTools|mcp__' "$TARGET" | head -10
+grep -rnE 'mcp__\*|mcp__openclaw__\*' "$DIST_ROOT" 2>/dev/null | head -10
 echo "openclaw-patch: now restart the gateway to pick up: systemctl --user restart openclaw-gateway"
