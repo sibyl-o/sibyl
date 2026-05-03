@@ -1564,6 +1564,7 @@ def create_app(project_root: Path | None = None) -> Any:
     from fastapi import FastAPI, Query
 
     from sibyl.monitoring.auth import Role, require_role
+    from sibyl.monitoring.portal_routes import _safe_error
     from sibyl.monitoring.risk_analytics import PortfolioRiskAnalyzer
 
     if project_root is None:
@@ -2180,7 +2181,7 @@ def create_app(project_root: Path | None = None) -> Any:
                 "n_halted": sum(1 for s in strategies if s.get("halted")),
             }
         except Exception as exc:  # noqa: BLE001 — dashboard never crashes
-            return {"error": str(exc), "strategies": []}
+            return {"error": _safe_error(exc), "strategies": []}
 
     @app.get("/api/trading")
     async def api_trading(_role: Role = require_role(Role.ANALYST)) -> list[dict[str, Any]]:
@@ -2283,7 +2284,7 @@ def create_app(project_root: Path | None = None) -> Any:
         try:
             return _read_autopilot_state(reader)
         except Exception as exc:  # noqa: BLE001 — dashboard never crashes
-            return {"error": str(exc), "domains": {}, "decisions": []}
+            return {"error": _safe_error(exc), "domains": {}, "decisions": []}
 
     @app.get("/api/settlements")
     async def api_settlements(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:
@@ -2359,7 +2360,7 @@ def create_app(project_root: Path | None = None) -> Any:
 
             result["system"] = get_db().pool_stats()
         except Exception as exc:
-            result["system"] = {"error": str(exc)}
+            result["system"] = {"error": _safe_error(exc)}
 
         # Domain pools
         for domain, module_path, class_name in [
@@ -2375,7 +2376,7 @@ def create_app(project_root: Path | None = None) -> Any:
                 db = db_cls()
                 result[domain] = db.pool_stats()
             except Exception as exc:
-                result[domain] = {"error": str(exc)}
+                result[domain] = {"error": _safe_error(exc)}
 
         # Aggregate totals across all pools
         total_max = 0
@@ -2569,7 +2570,7 @@ def create_app(project_root: Path | None = None) -> Any:
         except Exception as exc:
             return {
                 "status": "corrupt",
-                "error": str(exc)[:200],
+                "error": _safe_error(exc),
                 "net_delta": 0.0,
                 "net_gamma": 0.0,
                 "net_vega": 0.0,
@@ -2713,7 +2714,7 @@ def create_app(project_root: Path | None = None) -> Any:
                 "halted": [],
                 "last_updated": "",
                 "stale_seconds": -1,
-                "error": str(exc),
+                "error": _safe_error(exc),
             }
         ts_str = payload.get("ts", "")
         stale_seconds = -1

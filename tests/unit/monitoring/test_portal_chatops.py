@@ -160,7 +160,12 @@ class TestChatopsActions:
             assert r.status_code == 200
             body = r.json()
             assert body["count"] == 0
-            assert "PG down" in body.get("error", "")
+            # Audit 2026-05-02 M5: error string is now bounded + carries
+            # only a request id so the real exception ("PG down" with
+            # full traceback) lands in the server log under the same id.
+            err = body.get("error", "")
+            assert err.startswith("internal error (id="), err
+            assert "PG down" not in err
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -617,7 +622,9 @@ class TestLessonsEndpoint:
             assert r.status_code == 200
             body = r.json()
             assert body["count"] == 0
-            assert "PG down" in body.get("error", "")
+            err = body.get("error", "")
+            assert err.startswith("internal error (id="), err
+            assert "PG down" not in err
 
 
 class TestLessonsWriteEndpoint:
@@ -711,4 +718,6 @@ class TestLessonsWriteEndpoint:
             assert r.status_code == 200
             body = r.json()
             assert body["ok"] is False
-            assert "PG down" in body.get("error", "")
+            err = body.get("error", "")
+            assert err.startswith("internal error (id="), err
+            assert "PG down" not in err

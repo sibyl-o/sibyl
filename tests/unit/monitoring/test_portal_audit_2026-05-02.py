@@ -1424,6 +1424,63 @@ class TestWebsocketBackpressure:
                 )
 
 
+class TestSafeErrorDoesNotLeakInternals:
+    """Audit 2026-05-02 M5 / W2 MEDIUM: route handlers used to return
+    ``{"error": str(exc)}`` so any backend exception leaked tracebacks,
+    library internals, file paths, SQL fragments, and version strings.
+    The replacement is a ``_safe_error()`` helper that logs the real
+    exception keyed by an 8-char request id and returns a bounded
+    string ``"internal error (id=abc12345)"`` over the wire."""
+
+    def test_safe_error_helper_returns_id_string(self):
+        from sibyl.monitoring.portal_routes import _safe_error
+
+        msg = _safe_error(RuntimeError("/secret/path/leaked\nfull traceback here"))
+        # Bounded length, no traceback content, no exception class name.
+        assert msg.startswith("internal error (id=")
+        assert "secret" not in msg
+        assert "traceback" not in msg.lower()
+        assert "RuntimeError" not in msg
+        assert len(msg) < 50
+
+    def test_helper_is_used_at_route_failure_paths(self, client):
+        # Force a failure inside the chatops actions endpoint by mocking
+        # ChatActions to raise; assert the response carries the safe
+        # shape, not str(exc).
+        from unittest.mock import patch as _patch
+
+        with _patch("sibyl.chat_ops.actions.ChatActions") as mock_cls:
+            mock_cls.side_effect = RuntimeError(
+                "/internal/path/that/should/not/leak\ninternal-only-marker"
+            )
+            r = client.get("/api/portal/chatops/actions")
+
+        assert r.status_code == 200
+        body = r.json()
+        err = body.get("error") or ""
+        assert err.startswith("internal error (id="), f"unexpected error shape: {err!r}"
+        assert "internal-only-marker" not in err
+        assert "RuntimeError" not in err
+
+    def test_no_str_exc_pattern_remaining_in_routes(self):
+        # A regression test that pins the sweep — any future regression
+        # that re-introduces ``"error": str(exc)`` will fail this.
+        import re
+        from pathlib import Path as _P
+
+        bad = re.compile(r'"error":\s*str\(exc\)')
+        for fname in (
+            "src/sibyl/monitoring/portal_routes.py",
+            "src/sibyl/monitoring/ops_dashboard.py",
+        ):
+            text = _P(__file__).resolve().parents[3].joinpath(fname).read_text()
+            assert not bad.search(text), (
+                f"{fname} re-introduced ``error: str(exc)`` (M5 regression). "
+                f"Use _safe_error(exc) so server-side log gets the full "
+                f"traceback while the wire-format stays bounded."
+            )
+
+
 class TestCsrfDoubleSubmit:
     """Audit 2026-05-02 M1 / W2 MEDIUM: ADMIN endpoints used to rely
     entirely on SameSite=Strict cookies for CSRF protection. The

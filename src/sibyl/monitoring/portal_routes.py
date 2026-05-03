@@ -967,6 +967,30 @@ def _safe_source_name(source: str) -> bool:
     return all(c.isalnum() or c in ("_", "-") for c in source)
 
 
+def _safe_error(exc: BaseException) -> str:
+    """Return a sanitised error string for inclusion in HTTP responses.
+
+    Audit 2026-05-02 M5 / W2 MEDIUM: dozens of route handlers in this
+    file (and ops_dashboard.py) returned ``{"error": _safe_error(exc)}`` so a
+    backend exception leaked tracebacks, library internals, file paths,
+    SQL fragments and library versions to whoever could trigger the
+    error. The hostile-but-cheap recon path was just hammering an
+    endpoint with bad input until the server coughed up structure.
+
+    Replacement contract: log the real exception (with request id +
+    full traceback) at WARNING server-side, return a bounded string
+    of the form ``"internal error (id=abc12345)"`` so an operator can
+    grep the logs for the id without leaking anything to the wire.
+    """
+    import uuid as _uuid
+
+    request_id = _uuid.uuid4().hex[:8]
+    logger.warning(
+        "portal_routes: handled exception (id=%s): %r", request_id, exc, exc_info=exc
+    )
+    return f"internal error (id={request_id})"
+
+
 # ---------------------------------------------------------------------------
 # Router builder
 # ---------------------------------------------------------------------------
@@ -1079,7 +1103,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "citations": [],
                 "grafana_link": None,
                 "tool_call_count": 0,
-                "error": str(exc),
+                "error": _safe_error(exc),
                 "elapsed_ms": 0,
             }
 
@@ -1129,7 +1153,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             return {"ok": True, "strategy": strategy, "halted": True}
         except Exception as exc:  # noqa: BLE001
             logger.exception("halt failed")
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": _safe_error(exc)}
 
     @router.post("/api/portal/clear-killswitch")
     async def api_clear_killswitch(
@@ -1172,7 +1196,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             return {"ok": True, "strategy": strategy, "cleared": cleared}
         except Exception as exc:  # noqa: BLE001
             logger.exception("clear failed")
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": _safe_error(exc)}
 
     @router.post("/api/portal/approve-rec")
     async def api_approve_rec(
@@ -1228,7 +1252,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             return {"ok": True, "request_id": rid, "status": new_status}
         except Exception as exc:  # noqa: BLE001
             logger.exception("approve_rec failed")
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": _safe_error(exc)}
 
     @router.post("/api/portal/promote")
     async def api_portal_promote(
@@ -1304,7 +1328,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             raise
         except Exception as exc:  # noqa: BLE001
             logger.exception("promote request failed")
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": _safe_error(exc)}
 
     @router.post("/api/portal/deprecate")
     async def api_portal_deprecate(
@@ -1363,7 +1387,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             raise
         except Exception as exc:  # noqa: BLE001
             logger.exception("deprecate request failed")
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": _safe_error(exc)}
 
     # -- Grafana embed-URL helper for the front-end --------------------------
 
@@ -1481,7 +1505,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             }
         except Exception as exc:  # noqa: BLE001
             logger.exception("portal recommendations failed")
-            return {"count": 0, "recommendations": [], "error": str(exc)}
+            return {"count": 0, "recommendations": [], "error": _safe_error(exc)}
 
     # -- Workspaces (Launchpad-lite) ----------------------------------------
 
@@ -1495,7 +1519,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             return {"workspaces": items, "count": len(items)}
         except Exception as exc:  # noqa: BLE001
             logger.exception("workspace list failed")
-            return {"workspaces": [], "count": 0, "error": str(exc)}
+            return {"workspaces": [], "count": 0, "error": _safe_error(exc)}
 
     @router.get("/api/portal/workspaces/{name}")
     async def api_get_workspace(
@@ -1767,7 +1791,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             return {"domains": reports, "count": len(reports)}
         except Exception as exc:  # noqa: BLE001
             logger.warning("domain-health read failed: %s", exc)
-            return {"domains": [], "count": 0, "error": str(exc)}
+            return {"domains": [], "count": 0, "error": _safe_error(exc)}
 
     @router.get("/api/portal/alpha-funnel")
     async def api_portal_alpha_funnel(
@@ -1797,7 +1821,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "drop_offs": {},
                 "overall_conversion": None,
                 "total_promotions": 0,
-                "error": str(exc),
+                "error": _safe_error(exc),
             }
 
     # -- Hover-card popover data --------------------------------------------
@@ -1865,7 +1889,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             raise
         except Exception as exc:  # noqa: BLE001
             logger.exception("chatops actions read failed")
-            return {"actions": [], "count": 0, "error": str(exc)}
+            return {"actions": [], "count": 0, "error": _safe_error(exc)}
 
     @router.post("/api/portal/chatops/actions/{action_id}/resolve")
     async def api_chatops_resolve(
@@ -1920,7 +1944,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             raise
         except Exception as exc:  # noqa: BLE001
             logger.exception("chatops resolve failed")
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": _safe_error(exc)}
 
     @router.get("/api/portal/chatops/intake/voice")
     async def api_chatops_voice_intake(
@@ -1991,7 +2015,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             return {"scrapers": out, "count": len(out)}
         except Exception as exc:  # noqa: BLE001
             logger.exception("chatops scrapers list failed")
-            return {"scrapers": [], "count": 0, "error": str(exc)}
+            return {"scrapers": [], "count": 0, "error": _safe_error(exc)}
 
     @router.get("/api/portal/chatops/scrapes/{source}")
     async def api_chatops_scrape_latest(
@@ -2058,7 +2082,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             raise
         except Exception as exc:  # noqa: BLE001
             logger.exception("scraper run failed: %s", source)
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": _safe_error(exc)}
 
     @router.get("/api/portal/chatops/routine-log")
     async def api_chatops_routine_log(
@@ -2101,7 +2125,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             )
         except OSError as exc:
             logger.warning("routine-log list failed: %s", exc)
-            return {"logs": [], "count": 0, "error": str(exc)}
+            return {"logs": [], "count": 0, "error": _safe_error(exc)}
 
         ts_re = re.compile(r"^\[([0-9TZ:.\-+]+)\]\s+(.*)$")
         # Crude level inference from message content — claude-routines
@@ -2182,7 +2206,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             )
         except OSError as exc:
             logger.warning("digest list failed: %s", exc)
-            return {"digests": [], "count": 0, "error": str(exc)}
+            return {"digests": [], "count": 0, "error": _safe_error(exc)}
         out: list[dict[str, Any]] = []
         for f in candidates:
             try:
@@ -2683,7 +2707,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             raise
         except Exception as exc:  # noqa: BLE001 — never error-page the dashboard
             logger.exception("lessons read failed")
-            return {"lessons": [], "count": 0, "error": str(exc)}
+            return {"lessons": [], "count": 0, "error": _safe_error(exc)}
 
     @router.post("/api/portal/lessons")
     async def api_portal_lessons_write(
@@ -2746,7 +2770,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
             logger.exception("lessons write failed")
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": _safe_error(exc)}
         return {"ok": True, "lesson_id": lesson_id}
 
     return router
