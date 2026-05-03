@@ -32,6 +32,12 @@ EXPECTED_VERSIONS: dict[str, int] = {
     "leader_signals": 1,
     "order_request": 1,
     "order_response": 1,
+    # Phase 0 of futures expansion (ADR-003): discriminated Instrument union
+    # at src/sibyl/markets/instruments.py mirrors the OCaml sum type at
+    # ocaml/lib/contract/instrument.ml. Wire format defined by to_dict() /
+    # from_dict() in instruments.py. OCaml-side bump pending: add `instrument`
+    # to the registry record + current value in ocaml/lib/ipc/schema_versions.ml.
+    "instrument": 1,
 }
 
 
