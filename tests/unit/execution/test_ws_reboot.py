@@ -105,11 +105,20 @@ class TestWSDeadAlert:
     """Verify dead alert fires when WS is down too long."""
 
     async def test_dead_alert_sets_flag(self):
-        """After exceeding dead_alert_seconds, _ws_dead_alerted should be True."""
+        """After exceeding dead_alert_seconds, _ws_dead_alerted should be True.
+
+        Phase L.19: thresholds were 0.01s/0.05s/0.3s — under self-hosted
+        runner contention (pytest-xdist -n2 + 12-domain Sibyl test suite
+        running in parallel), the asyncio event loop sometimes stalls
+        long enough that the dead-alert check doesn't run within the
+        300ms wait_for window. Bumping all three by an order of magnitude
+        keeps the test fast (~3s wall) while making it deterministic
+        under load. The original tight thresholds were CI-flake bait.
+        """
         trader, ws = _make_streaming_trader(
             max_reconnect=1,
-            reboot_interval=0.05,
-            dead_alert=0.01,  # Very short threshold for testing
+            reboot_interval=0.5,
+            dead_alert=0.1,
         )
 
         async def _connect():
@@ -121,12 +130,12 @@ class TestWSDeadAlert:
         ws.on_disconnect = None
 
         try:
-            await asyncio.wait_for(trader._ws_loop(), timeout=0.3)
+            await asyncio.wait_for(trader._ws_loop(), timeout=3.0)
         except (TimeoutError, asyncio.CancelledError):
             pass
 
         assert trader._ws_died_at is not None
-        # Alert should have fired (dead_alert=0.01s, reboot_interval=0.05s)
+        # Alert should have fired (dead_alert=0.1s, reboot_interval=0.5s)
         assert trader._ws_dead_alerted is True
 
 
