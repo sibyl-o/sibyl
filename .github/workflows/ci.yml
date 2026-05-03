@@ -64,9 +64,41 @@ jobs:
       - run: uv sync --extra dev
       - run: uv run mypy src/sibyl/ --ignore-missing-imports
 
+  # Phase L.25 — sharded test matrix.
+  #
+  # Trade-off note: with a single self-hosted runner today, shards run
+  # SEQUENTIALLY so wall time does not improve (slightly worse, in fact,
+  # because each shard re-runs setup). Net wins: per-shard pass/fail
+  # surfaces in the GH Actions UI, fast failures don't have to wait for
+  # the whole 18k-test job to finish, and the moment a 2nd runner is
+  # added the matrix runs in parallel for free.
+  #
+  # Shard split balances test volume:
+  #   - domains    — 360 test modules (crypto + equities are biggest)
+  #   - trading-ml — trading + learning + monitoring (~210 modules)
+  #   - infra      — everything else (~300 modules)
   test:
     runs-on: self-hosted
-    timeout-minutes: 30
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: domains
+            paths: tests/unit/domains
+          - shard: trading-ml
+            paths: tests/unit/trading tests/unit/learning tests/unit/monitoring
+          - shard: infra
+            paths: >-
+              tests/unit/agents tests/unit/architect tests/unit/autopilot
+              tests/unit/backtesting tests/unit/chat_ops tests/unit/cli
+              tests/unit/compat tests/unit/config tests/unit/deploy
+              tests/unit/exchanges tests/unit/execution tests/unit/ingestion
+              tests/unit/integrations tests/unit/ipc tests/unit/llm
+              tests/unit/markets tests/unit/models tests/unit/orchestration
+              tests/unit/pricing tests/unit/research tests/unit/risk
+              tests/unit/scripts tests/unit/serving tests/unit/supervisor
+              tests/unit/test_cache.py
     env:
       SIBYL_TEST_MODE: '1'
     steps:
@@ -81,12 +113,13 @@ jobs:
           key: venv-${{ runner.os }}-dev-dashboard-${{ hashFiles('uv.lock', 'pyproject.toml') }}
           restore-keys: |
             venv-${{ runner.os }}-dev-dashboard-
-      - name: Cache pytest
+      - name: Cache pytest (per-shard)
         uses: actions/cache@v4
         with:
           path: .pytest_cache
-          key: pytest-${{ runner.os }}-${{ github.sha }}
+          key: pytest-${{ runner.os }}-${{ matrix.shard }}-${{ github.sha }}
           restore-keys: |
-            pytest-${{ runner.os }}-
+            pytest-${{ runner.os }}-${{ matrix.shard }}-
       - run: uv sync --extra dev --extra dashboard
-      - run: uv run pytest tests/ -q -n 2 -m 'not integration'
+      - name: pytest (${{ matrix.shard }})
+        run: uv run pytest ${{ matrix.paths }} -q -n 2 -m 'not integration'
