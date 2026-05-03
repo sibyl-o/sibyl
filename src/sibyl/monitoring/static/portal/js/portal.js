@@ -309,12 +309,16 @@
     connectWs() {
       try {
         const proto = location.protocol === "https:" ? "wss:" : "ws:";
-        // Pass the API key as a query param — browsers can't set custom
-        // headers on WebSocket constructor; the server-side auth gate
-        // (portal_routes.py:ws_live) reads `?api_key=` as fallback.
+        // Audit 2026-05-02 H3: the API key used to be passed as
+        // `?api_key=…` here so it could survive into Cloudflare Tunnel
+        // access logs and browser history. Browsers cannot set custom
+        // headers on the WebSocket constructor, but the upgrade
+        // handshake DOES send cookies, so the SameSite=Strict
+        // `sibyl-api-key` cookie (mirrored from localStorage by
+        // _syncApiKeyCookie() above) is now what auths /ws/live.
         const key = localStorage.getItem("sibyl-api-key") || "";
-        const qs = key ? `?api_key=${encodeURIComponent(key)}` : "";
-        const url = `${proto}//${location.host}/ws/live${qs}`;
+        this._syncApiKeyCookie(key);
+        const url = `${proto}//${location.host}/ws/live`;
         const ws = new WebSocket(url);
         this.state.ws = ws;
 

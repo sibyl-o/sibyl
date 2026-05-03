@@ -1104,9 +1104,13 @@ class TestAuditTrailMalformed:
 class TestWebsocketAuthFail:
     """Auth gate runs BEFORE accept(); refused upgrades close with code 4401.
 
-    These tests use ``unauth_client`` (no header set on the TestClient) so
-    the WS upgrade carries no key by default. Bad-key scenarios pass an
-    explicit ``?api_key=...`` query param.
+    Audit 2026-05-02 H3 / W2 HIGH: the previous implementation accepted
+    ``?api_key=<KEY>`` as a fallback so the secret leaked into Cloudflare
+    Tunnel access logs and browser history. Browsers can't set custom
+    headers on the WebSocket constructor, but the upgrade-handshake HTTP
+    request DOES carry cookies, so the SameSite=Strict ``sibyl-api-key``
+    cookie now drives browser-side WS auth. Non-browser tools (curl,
+    wscat) can still use the ``X-API-Key`` header.
     """
 
     def test_no_api_key_closes_with_4401(self, unauth_client):
@@ -1119,27 +1123,51 @@ class TestWebsocketAuthFail:
         # Starlette's WebSocketDisconnect carries .code from the close frame.
         assert excinfo.value.code == 4401, f"expected 4401 close code, got {excinfo.value.code}"
 
-    def test_invalid_api_key_closes_with_4401(self, unauth_client):
+    def test_invalid_header_key_closes_with_4401(self, unauth_client):
         from starlette.websockets import WebSocketDisconnect
 
         with pytest.raises(WebSocketDisconnect) as excinfo:
             with unauth_client.websocket_connect(
-                "/ws/live?api_key=bogus-not-real",
+                "/ws/live",
+                headers={"X-API-Key": "bogus-not-real"},
             ) as ws:
                 ws.receive_json()
         assert excinfo.value.code == 4401
 
-    def test_valid_query_param_key_accepted(self, unauth_client):
-        # Browser path: WS clients can't set custom headers, so the
-        # portal JS appends ?api_key=<key>. Must be accepted at ANALYST.
-        with unauth_client.websocket_connect("/ws/live?api_key=an-key") as ws:
+    def test_valid_header_key_accepted(self, unauth_client):
+        # Non-browser path: tools that CAN set custom headers use X-API-Key.
+        with unauth_client.websocket_connect(
+            "/ws/live",
+            headers={"X-API-Key": "an-key"},
+        ) as ws:
             evt = ws.receive_json()
             assert evt.get("event") == "hello"
 
-    def test_admin_key_via_query_accepted(self, unauth_client):
-        with unauth_client.websocket_connect("/ws/live?api_key=ad-key") as ws:
+    def test_valid_cookie_key_accepted(self, unauth_client):
+        # Browser path: portal.js mirrors localStorage["sibyl-api-key"]
+        # into a SameSite=Strict cookie so the WS upgrade-handshake
+        # carries it. Must be accepted at ANALYST.
+        unauth_client.cookies.set("sibyl-api-key", "an-key")
+        with unauth_client.websocket_connect("/ws/live") as ws:
             evt = ws.receive_json()
             assert evt.get("event") == "hello"
+
+    def test_admin_cookie_key_accepted(self, unauth_client):
+        unauth_client.cookies.set("sibyl-api-key", "ad-key")
+        with unauth_client.websocket_connect("/ws/live") as ws:
+            evt = ws.receive_json()
+            assert evt.get("event") == "hello"
+
+    def test_query_param_key_no_longer_accepted(self, unauth_client):
+        # Audit 2026-05-02 H3: ``?api_key=`` was the old browser fallback.
+        # It's now ignored — the cookie is the only browser-side path.
+        # Confirms the secret can no longer leak via URL into proxy logs.
+        from starlette.websockets import WebSocketDisconnect
+
+        with pytest.raises(WebSocketDisconnect) as excinfo:
+            with unauth_client.websocket_connect("/ws/live?api_key=an-key") as ws:
+                ws.receive_json()
+        assert excinfo.value.code == 4401
 
     def test_open_to_anyone_when_auth_disabled(self, client):
         # SIBYL_AUTH_DISABLED=1 → no key required.

@@ -2841,8 +2841,19 @@ def register_ws_routes(app) -> None:  # type: ignore[no-untyped-def]
         from sibyl.monitoring.auth import Role, auth_enabled, resolve_role
 
         if auth_enabled():
+            # Audit 2026-05-02 H3 / W2 HIGH: the previous fallback was
+            # ``query_params.get("api_key")`` so the secret appeared in
+            # Cloudflare Tunnel access logs and browser history. Browsers
+            # cannot set custom headers on the WebSocket constructor, but
+            # they DO send cookies on the upgrade-handshake HTTP request,
+            # so the cookie-mirror pattern (settings.html / portal.js:138)
+            # already in use for Grafana iframes covers /ws/live too. Order:
+            # explicit X-API-Key header (curl, wscat) → SameSite=Strict
+            # cookie (browser). Query-param fallback removed.
             api_key = (
-                websocket.headers.get("x-api-key") or websocket.query_params.get("api_key") or ""
+                websocket.headers.get("x-api-key")
+                or websocket.cookies.get("sibyl-api-key")
+                or ""
             )
             role = resolve_role(api_key)
             if role is None or role < Role.ANALYST:
