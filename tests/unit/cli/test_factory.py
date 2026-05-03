@@ -204,6 +204,37 @@ class TestCreateRiskManager:
         rm, _vpin = create_risk_manager(cfg)
         assert rm._position_checker.config.max_correlation_pct == 0.08
 
+    def test_margin_gate_disabled_by_default(self):
+        """enable_margin_gate=False in config → RiskManager has no MarginGate."""
+        cfg = _cfg()
+        rm, _vpin = create_risk_manager(cfg)
+        assert rm._margin_gate is None
+
+    def test_margin_gate_enabled_via_config(self):
+        """enable_margin_gate=True wires MarginGate into Layer 2.6."""
+        from sibyl.risk.margin_gate import MarginGate
+
+        cfg = _cfg(risk=RiskConfig(enable_margin_gate=True))
+        rm, _vpin = create_risk_manager(cfg)
+        assert isinstance(rm._margin_gate, MarginGate)
+
+    def test_margin_gate_thresholds_flow_from_config(self):
+        """Per-config thresholds reach the MarginManager attached to the gate."""
+        cfg = _cfg(
+            risk=RiskConfig(
+                enable_margin_gate=True,
+                margin_warning_utilization_pct=0.40,
+                margin_soft_block_utilization_pct=0.65,
+                margin_kill_switch_utilization_pct=0.80,
+            )
+        )
+        rm, _vpin = create_risk_manager(cfg)
+        assert rm._margin_gate is not None
+        mgr_cfg = rm._margin_gate.manager.config
+        assert mgr_cfg.warning_utilization_pct == 0.40
+        assert mgr_cfg.soft_block_utilization_pct == 0.65
+        assert mgr_cfg.kill_switch_utilization_pct == 0.80
+
 
 class TestCreateLiveTrader:
     def test_paper_trader(self):

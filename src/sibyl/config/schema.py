@@ -87,6 +87,13 @@ class RiskConfig:
     vpin_scale_threshold: float = 0.5
     vpin_min_scale: float = 0.3
     vpin_classification: str = "tick"  # "tick" or "bvc" (Bulk Volume Classification)
+    # Margin gate (opt-in, Layer 2.6, ADR-003 — futures-only, no-op for non-futures)
+    enable_margin_gate: bool = False
+    margin_warning_utilization_pct: float = 0.50
+    margin_soft_block_utilization_pct: float = 0.70
+    margin_kill_switch_utilization_pct: float = 0.85
+    margin_overnight_buffer_pct: float = 0.20
+    margin_enable_cross_product_offsets: bool = True
     # Drawdown predictor (opt-in, NOT a risk layer — scales Kelly via strategy)
     enable_drawdown_predictor: bool = False
     drawdown_target_pct: float = 0.05
