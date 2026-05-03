@@ -189,7 +189,7 @@ class ChartPatternVLM:
             Detected pattern, confidence, direction, and levels.
         """
         try:
-            import anthropic
+            from sibyl import claude_cli as anthropic  # CLI-routed; see src/sibyl/claude_cli.py
         except ImportError:
             return ChartAnalysis(description="anthropic not installed")
 
