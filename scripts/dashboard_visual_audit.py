@@ -251,14 +251,32 @@ def _seed_storage(page: Page, api_key: str | None) -> None:
     into a cookie via portal.js _syncApiKeyCookie). The Grafana iframe's
     WebSocket handshake reads the cookie. Without seeding both, the WS
     auth fails with 4401 even when --api-key is passed.
+
+    Phase L.13 (visual audit): the cookie write below mirrors the
+    portal.js fix — only stamp ``Secure`` when the page is actually
+    served over HTTPS. On HTTP origins (127.0.0.1, ssh tunnel),
+    Secure-flagged cookies were rejected by Chromium and surfaced as
+    "Failed to set cookie" page errors in every audit run.
     """
     if not api_key:
         return
-    page.add_init_script(f"window.localStorage.setItem('sibyl-api-key', {json.dumps(api_key)});")
     page.add_init_script(
-        "document.cookie = 'sibyl-api-key=' + encodeURIComponent("
+        "try { window.localStorage.setItem('sibyl-api-key', "
         f"{json.dumps(api_key)}"
-        ") + '; path=/; SameSite=Strict; Secure';"
+        ") } catch (_) {}"
+    )
+    # Guard with try/catch — Chromium throws "Access is denied for this
+    # document" when the init script fires on the implicit about:blank
+    # navigation (no cookie permission on opaque origins). The error is
+    # benign (cookie has no destination on about:blank) but surfaces as
+    # a page_errors row for every audit, which masks real regressions.
+    page.add_init_script(
+        "try {"
+        "  var s = location.protocol === 'https:' ? '; Secure' : '';"
+        "  document.cookie = 'sibyl-api-key=' + encodeURIComponent("
+        f"{json.dumps(api_key)}"
+        ") + '; path=/; SameSite=Strict' + s;"
+        "} catch (_) {}"
     )
 
 

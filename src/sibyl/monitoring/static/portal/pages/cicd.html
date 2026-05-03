@@ -31,16 +31,15 @@
   </div>
 </div>
 
-<div class="page-section" style="margin-top: 12px">
-  Grafana dashboards (optional, requires
-  <code>grafana-github-datasource</code> + Loki/Promtail)
-</div>
-<div class="grid cols-12">
-  <div class="span-6" id="emb-cicd-runs"></div>
-  <div class="span-6" id="emb-cicd-durations"></div>
-  <div class="span-4" id="emb-cicd-runner-queue"></div>
-  <div class="span-8" id="emb-cicd-log-tail"></div>
-</div>
+<!--
+  Phase L.14: optional Grafana iframe section removed. The
+  ``grafana-github-datasource`` plugin + the sibyl-cicd dashboard
+  aren't installed in this Grafana yet, so the iframes always
+  rendered as empty boxes. The bare-Python view above is the day-1
+  surface; once those assets ship the iframes can be added back from
+  /api/portal/grafana-embeds → ``cicd`` group.
+-->
+
 
 <script>
 (function () {
@@ -57,7 +56,6 @@
     bootStrip(payload);
     bootRunsTable(payload);
     bootLogTail(payload);
-    bootEmbeds();
   };
 
   function bootStrip(p) {
@@ -165,35 +163,6 @@
       if (/\bWARN\b/.test(line)) return `<span class="warn">${safe}</span>`;
       return `<span class="muted">${safe}</span>`;
     }).join("\n");
-  }
-
-  async function bootEmbeds() {
-    try {
-      const data = await App.fetchJSON("/api/portal/grafana-embeds");
-      const items = (data.panels && data.panels.cicd) || [];
-      const map = {
-        "cicd-runs": "emb-cicd-runs",
-        "cicd-durations": "emb-cicd-durations",
-        "cicd-runner-queue": "emb-cicd-runner-queue",
-        "cicd-log-tail": "emb-cicd-log-tail",
-      };
-      const heights = {
-        "cicd-runs": 320,
-        "cicd-durations": 280,
-        "cicd-runner-queue": 240,
-        "cicd-log-tail": 280,
-      };
-      for (const item of items) {
-        const tid = map[item.id];
-        if (!tid) continue;
-        const el = document.getElementById(tid);
-        if (el) W.GrafanaEmbed.render(el, {
-          url: item.url, title: item.title, height: heights[item.id] || 240,
-        });
-      }
-    } catch (err) {
-      console.warn("cicd embeds:", err);
-    }
   }
 
   function relTime(iso) {

@@ -1,4 +1,4 @@
-<div class="page-title">Risk · VaR · Drawdown · Calibration · Reconciliation</div>
+<div class="page-title">Risk · VaR · Drawdown · Reconciliation</div>
 
 <div class="stat-strip" id="risk-strip"></div>
 
@@ -22,17 +22,42 @@
   </div>
 </div>
 
-<div class="page-section">Risk dashboards</div>
-<div class="grid cols-12">
-  <div class="span-6" id="emb-risk-equity"></div>
-  <div class="span-6" id="emb-risk-drawdown"></div>
-  <div class="span-4" id="emb-risk-sortino"></div>
-  <div class="span-4" id="emb-risk-var"></div>
-  <div class="span-4" id="emb-risk-es"></div>
-  <div class="span-6" id="emb-risk-slippage"></div>
-  <div class="span-6" id="emb-risk-recon"></div>
-  <div class="span-6" id="emb-risk-calibration"></div>
-  <div class="span-6" id="emb-risk-brier"></div>
+<!--
+  Phase L.12 — replaces 9 empty Grafana iframes with bare-Python charts
+  rendered inline from /api/portal/risk/series + /api/risk-report. The
+  Grafana panels were empty because the queries pointed at Prometheus
+  series that don't exist yet. Operator feedback was direct: NO
+  PLACEHOLDERS, ACTUAL DATA. So the panels we have data for are
+  inline-SVG; the panels whose data doesn't exist (slippage decomp,
+  recon drift, calibration PSI, Brier) are removed entirely so the
+  dashboard never shows empty boxes again.
+-->
+
+<div class="grid cols-12" style="margin-top: 8px">
+  <div class="span-7 widget" data-widget-id="risk-equity-curve">
+    <div class="widget-header">
+      <span class="title">Equity curves · 30d</span>
+      <span class="muted" id="risk-equity-summary"></span>
+    </div>
+    <div class="widget-body" id="risk-equity-mount"></div>
+  </div>
+  <div class="span-5 widget" data-widget-id="risk-drawdown-table">
+    <div class="widget-header">
+      <span class="title">Drawdown by strategy · 30d</span>
+      <span class="muted" id="risk-dd-summary"></span>
+    </div>
+    <div class="widget-body" id="risk-dd-mount"></div>
+  </div>
+</div>
+
+<div class="grid cols-12" style="margin-top: 8px">
+  <div class="span-12 widget" data-widget-id="risk-strategy-table">
+    <div class="widget-header">
+      <span class="title">Per-strategy risk · 30d window</span>
+      <span class="muted" id="risk-strategy-summary"></span>
+    </div>
+    <div class="widget-body" id="risk-strategy-mount"></div>
+  </div>
 </div>
 
 <script>
@@ -41,16 +66,22 @@
   const W = window.SibylWidgets;
 
   App.pages.risk = async function (root) {
-    // Single fetch — /api/risk-report already returns scenarios, domain
-    // exposure, VaR, worst-scenario, position count, concentration.
     let report = null;
-    try { report = await App.fetchJSON("/api/risk-report"); } catch (err) {
-      console.warn("risk-report:", err);
+    let series = null;
+    try {
+      [report, series] = await Promise.all([
+        App.fetchJSON("/api/risk-report"),
+        App.fetchJSON("/api/portal/risk/series?days=30"),
+      ]);
+    } catch (err) {
+      console.warn("risk page fetch:", err);
     }
     bootStrip(report);
     bootScenarios(report);
     bootDomainExposure(report);
-    bootEmbeds();
+    bootEquityChart(series);
+    bootDrawdownTable(series);
+    bootStrategyTable(series);
   };
 
   function bootStrip(r) {
@@ -59,11 +90,6 @@
       strip.innerHTML = `<div class="page-error">risk-report unavailable</div>`;
       return;
     }
-    // Field names corrected per /api/risk-report shape (audit 2026-04-30):
-    //   was es_95_cents → use var_99_cents (we don't compute ES separately)
-    //   was hhi → use concentration_pct (largest position as % of NAV;
-    //     HHI is a different metric, not currently computed)
-    //   was stress_worst_cents → use max_stress_loss_cents
     strip.innerHTML = ["var", "var99", "worst", "conc", "pos"].map(k =>
       `<div data-stat="${k}"></div>`).join("");
     const fmtCents = (c) => App.fmtUSD((c || 0) / 100);
@@ -104,7 +130,6 @@
       mount.innerHTML = `<div class="muted" style="padding:8px">no stress scenarios available</div>`;
       return;
     }
-    // Sort worst-first so the operator sees the biggest losses up top.
     const sorted = scenarios.slice().sort((a, b) => (b.loss_cents || 0) - (a.loss_cents || 0));
     const maxLoss = sorted[0].loss_cents || 1;
     mount.innerHTML = sorted.map(s => {
@@ -152,37 +177,157 @@
     }).join("");
   }
 
-  async function bootEmbeds() {
-    try {
-      const data = await App.fetchJSON("/api/portal/grafana-embeds");
-      const items = (data.panels && data.panels.risk) || [];
-      const map = {
-        "risk-equity": "emb-risk-equity",
-        "risk-drawdown": "emb-risk-drawdown",
-        "risk-sortino": "emb-risk-sortino",
-        "risk-var": "emb-risk-var",
-        "risk-es": "emb-risk-es",
-        "risk-slippage": "emb-risk-slippage",
-        "risk-recon": "emb-risk-recon",
-        "risk-calibration": "emb-risk-calibration",
-        "risk-brier": "emb-risk-brier",
-      };
-      // Per-panel heights: equity curve + slippage decomp need legend room.
-      const heights = {
-        "risk-equity": 380,
-        "risk-slippage": 300,
-        "risk-recon": 280,
-        "risk-calibration": 280,
-      };
-      for (const item of items) {
-        const tid = map[item.id];
-        if (!tid) continue;
-        const el = document.getElementById(tid);
-        if (el) W.GrafanaEmbed.render(el, { url: item.url, title: item.title, height: heights[item.id] || 220 });
-      }
-    } catch (err) {
-      console.warn("risk embeds:", err);
+  // Stable strategy → colour mapping so an operator's eye tracks one
+  // line across re-renders. Sibyl-Gruvbox-ish palette.
+  const STRAT_PALETTE = [
+    "#5b8bd6", "#83a598", "#fabd2f", "#fb4934", "#d3869b",
+    "#8ec07c", "#fe8019", "#928374", "#b16286", "#458588",
+  ];
+
+  function bootEquityChart(s) {
+    const mount = document.getElementById("risk-equity-mount");
+    const summary = document.getElementById("risk-equity-summary");
+    if (!s || !Array.isArray(s.strategies) || s.strategies.length === 0) {
+      mount.innerHTML = `<div class="muted" style="padding:12px">no equity history (no paper_*_state.json with pnl_history rows in window)</div>`;
+      summary.textContent = "";
+      return;
     }
+    const strategies = s.strategies;
+    summary.textContent = `${strategies.length} strategies · ${s.window_days}d window`;
+
+    // Small-multiples — one sparkline per strategy, each on its OWN
+    // y-axis. The previous overlay rendering was dominated by the one
+    // outlier book that 10×'d in the window (equities), squashing every
+    // other strategy to a flat line at the bottom. Per-strategy axes
+    // mean each line uses the full vertical space of its own panel.
+    const sparkW = 240, sparkH = 64, padX = 4, padY = 6;
+    const tiles = strategies.map((st, idx) => {
+      const pts = (st.points || []).map(p => ({ts: new Date(p.ts).getTime(), y: p.equity_cents}));
+      if (pts.length < 2) {
+        return `
+          <div style="padding:6px;border:1px solid rgba(255,255,255,0.06);border-radius:3px">
+            <div style="font-size:11px;display:flex;justify-content:space-between">
+              <strong>${App.escapeHtml(st.strategy)}</strong>
+              <span class="muted">${App.fmtUSD(st.equity_cents/100)}</span>
+            </div>
+            <div class="muted" style="height:${sparkH}px;display:flex;align-items:center;justify-content:center;font-size:10px">
+              ${pts.length} pt — too short to plot
+            </div>
+          </div>`;
+      }
+      let yMin = Infinity, yMax = -Infinity, tMin = Infinity, tMax = -Infinity;
+      for (const p of pts) {
+        if (p.y < yMin) yMin = p.y;
+        if (p.y > yMax) yMax = p.y;
+        if (p.ts < tMin) tMin = p.ts;
+        if (p.ts > tMax) tMax = p.ts;
+      }
+      if (yMax === yMin) yMax = yMin + 1;
+      if (tMax === tMin) tMax = tMin + 1;
+      const xs = (t) => padX + ((t - tMin) / (tMax - tMin)) * (sparkW - 2 * padX);
+      const ys = (y) => padY + (1 - (y - yMin) / (yMax - yMin)) * (sparkH - 2 * padY);
+      const d = pts.map((p, i) =>
+        (i === 0 ? "M" : "L") + xs(p.ts).toFixed(1) + "," + ys(p.y).toFixed(1)
+      ).join(" ");
+      // Area fill under the line for visual heft on tiny sparklines.
+      const baseY = ys(yMin);
+      const area = `M${xs(pts[0].ts).toFixed(1)},${baseY} ` + d.slice(1) +
+        ` L${xs(pts[pts.length-1].ts).toFixed(1)},${baseY} Z`;
+      // Colour by direction over window: green if up, red if down,
+      // muted if flat.
+      const delta = st.delta_cents || 0;
+      const colour = delta > 0 ? "#83a598" : delta < 0 ? "#fb4934" : "#928374";
+      const sign = delta > 0 ? "+" : "";
+      const dCls = delta > 0 ? "pos" : delta < 0 ? "neg" : "muted";
+      const ddCls = (st.dd_pct || 0) > 5 ? "warn" : "muted";
+      return `
+        <div style="padding:6px 8px;border:1px solid rgba(255,255,255,0.06);border-radius:3px">
+          <div style="font-size:11px;display:flex;justify-content:space-between;align-items:baseline">
+            <strong>${App.escapeHtml(st.strategy)}</strong>
+            <span class="muted" style="font-size:10px">${st.n_points}pt</span>
+          </div>
+          <div style="font-size:11px;display:flex;justify-content:space-between;margin-top:2px">
+            <span>${App.fmtUSD(st.equity_cents/100)}</span>
+            <span class="${dCls}">${sign}${App.fmtUSD(delta/100)}</span>
+          </div>
+          <svg viewBox="0 0 ${sparkW} ${sparkH}" preserveAspectRatio="none" style="width:100%;height:${sparkH}px;display:block;margin-top:2px">
+            <path d="${area}" fill="${colour}" opacity="0.15"/>
+            <path d="${d}" fill="none" stroke="${colour}" stroke-width="1.5"/>
+          </svg>
+          <div style="font-size:10px;display:flex;justify-content:space-between;margin-top:2px">
+            <span class="muted">dd <span class="${ddCls}">${(st.dd_pct||0).toFixed(2)}%</span></span>
+            <span class="muted">sortino ${st.sortino_30d == null ? "—" : st.sortino_30d.toFixed(2)}</span>
+          </div>
+        </div>`;
+    }).join("");
+
+    mount.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:8px;padding:6px 8px">
+        ${tiles}
+      </div>`;
+  }
+
+  function bootDrawdownTable(s) {
+    const mount = document.getElementById("risk-dd-mount");
+    const summary = document.getElementById("risk-dd-summary");
+    if (!s || !Array.isArray(s.strategies) || s.strategies.length === 0) {
+      mount.innerHTML = `<div class="muted" style="padding:12px">no drawdown data</div>`;
+      summary.textContent = "";
+      return;
+    }
+    const sorted = s.strategies.slice().sort((a, b) => (b.dd_pct || 0) - (a.dd_pct || 0));
+    summary.textContent = `worst ${(s.summary.worst_dd_pct || 0).toFixed(2)}%`;
+    const maxDd = sorted[0].dd_pct || 1;
+    mount.innerHTML = sorted.map(st => {
+      const dd = st.dd_pct || 0;
+      const barW = Math.min(100, (dd / maxDd) * 100);
+      const ddClass = dd > 10 ? "neg" : dd > 5 ? "warn" : "muted";
+      return `
+        <div style="display:grid;grid-template-columns:120px 1fr 70px;align-items:center;gap:8px;padding:4px 6px;font-size:12px">
+          <div><strong>${App.escapeHtml(st.strategy)}</strong></div>
+          <div style="background:rgba(208,72,72,0.10);height:12px;border-radius:2px">
+            <div style="background:#d04848;height:100%;width:${barW.toFixed(1)}%;border-radius:2px;opacity:0.85"></div>
+          </div>
+          <div class="${ddClass}" style="text-align:right">${dd.toFixed(2)}%</div>
+        </div>`;
+    }).join("");
+  }
+
+  function bootStrategyTable(s) {
+    const mount = document.getElementById("risk-strategy-mount");
+    const summary = document.getElementById("risk-strategy-summary");
+    if (!s || !Array.isArray(s.strategies) || s.strategies.length === 0) {
+      mount.innerHTML = `<div class="muted" style="padding:12px">no strategy series</div>`;
+      summary.textContent = "";
+      return;
+    }
+    summary.textContent = `${s.strategies.length} strategies · total $${(s.summary.total_equity_cents / 100).toFixed(0)} · best Sortino ${s.summary.best_sortino_30d == null ? "—" : s.summary.best_sortino_30d.toFixed(2)}`;
+    W.DenseTable.render(mount, {
+      rows: s.strategies,
+      pageSize: 20,
+      columns: [
+        {key: "strategy", label: "Strategy", render: r => `<strong>${App.escapeHtml(r.strategy)}</strong>`},
+        {key: "equity_cents", label: "Equity", render: r => App.fmtUSD(r.equity_cents / 100)},
+        {key: "delta_cents", label: "Δ window", render: r => {
+          const v = r.delta_cents || 0;
+          const cls = v > 0 ? "pos" : v < 0 ? "neg" : "muted";
+          const sign = v > 0 ? "+" : "";
+          return `<span class="${cls}">${sign}${App.fmtUSD(v / 100)}</span>`;
+        }},
+        {key: "dd_pct", label: "Drawdown", render: r => {
+          const v = r.dd_pct || 0;
+          const cls = v > 10 ? "neg" : v > 5 ? "warn" : "muted";
+          return `<span class="${cls}">${v.toFixed(2)}%</span>`;
+        }},
+        {key: "sortino_30d", label: "Sortino 30d", render: r => {
+          if (r.sortino_30d == null) return `<span class="muted">—</span>`;
+          const v = r.sortino_30d;
+          const cls = v > 1 ? "pos" : v < 0 ? "neg" : "muted";
+          return `<span class="${cls}">${v.toFixed(2)}</span>`;
+        }},
+        {key: "n_points", label: "Samples", render: r => `<span class="muted">${r.n_points}</span>`},
+      ],
+    });
   }
 })();
 </script>

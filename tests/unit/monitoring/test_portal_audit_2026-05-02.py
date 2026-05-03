@@ -1424,6 +1424,117 @@ class TestWebsocketBackpressure:
                 )
 
 
+class TestRiskSeriesEndpoint:
+    """Phase L.12 visual-audit follow-up: Risk page now renders bare-Python
+    SVG charts from /api/portal/risk/series rather than empty Grafana
+    iframes. Pin the contract so the chart code keeps rendering."""
+
+    def _seed_paper_state(self, project_root, name, history):
+        path = project_root / "data" / f"paper_{name}_state.json"
+        path.write_text(json.dumps({
+            "label": name.capitalize(),
+            "domain": name,
+            "version": "v1",
+            "initial_equity_cents": 1_000_000,
+            "cash_cents": 1_000_000,
+            "equity_cents": 1_000_000,
+            "realized_pnl_cents": 0,
+            "unrealized_pnl_cents": 0,
+            "trade_count": 0,
+            "winning_trades": 0,
+            "positions": {},
+            "open_positions": 0,
+            "start_time": "2026-04-01T00:00:00+00:00",
+            "pnl_history": history,
+            "kill_switch": {"triggered": False},
+            "kill_switch_active": False,
+        }))
+
+    def test_returns_shape_with_no_paper_states(self, client):
+        from sibyl.monitoring.portal_routes import _reset_risk_series_cache
+
+        _reset_risk_series_cache()
+        r = client.get("/api/portal/risk/series")
+        assert r.status_code == 200
+        body = r.json()
+        for k in ("window_days", "as_of", "strategies", "summary"):
+            assert k in body
+        assert body["window_days"] == 30
+        assert body["strategies"] == []
+        assert body["summary"]["n_strategies"] == 0
+        assert body["summary"]["worst_dd_pct"] == 0.0
+
+    def test_seeded_paper_state_appears_in_series(self, client, project_root):
+        from sibyl.monitoring.portal_routes import _reset_risk_series_cache
+
+        _reset_risk_series_cache()
+        # 50 in-window samples, monotonically rising → no drawdown,
+        # no negative returns → Sortino is None (no downside).
+        from datetime import UTC, datetime, timedelta
+        now = datetime.now(UTC)
+        history = [
+            {"ts": (now - timedelta(hours=50 - i)).isoformat(), "equity_cents": 1_000_000 + i * 1_000}
+            for i in range(50)
+        ]
+        self._seed_paper_state(project_root, "test_strat", history)
+        r = client.get("/api/portal/risk/series?days=30")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["summary"]["n_strategies"] == 1
+        s = body["strategies"][0]
+        assert s["strategy"] == "test_strat"
+        assert s["equity_cents"] == 1_000_000 + 49 * 1_000
+        assert s["delta_cents"] == 49_000
+        assert s["dd_pct"] == 0.0  # monotonically rising
+        assert s["sortino_30d"] is None  # no negative returns
+        assert s["n_points"] == 50
+        # Downsampled but should still have first + last.
+        assert len(s["points"]) <= 200
+        assert s["points"][0]["equity_cents"] == 1_000_000
+
+    def test_drawdown_computed_correctly(self, client, project_root):
+        from sibyl.monitoring.portal_routes import _reset_risk_series_cache
+
+        _reset_risk_series_cache()
+        # Peak at index 0 (1.0M), trough at index 5 (0.8M) → 20% drawdown.
+        from datetime import UTC, datetime, timedelta
+        now = datetime.now(UTC)
+        equities = [1_000_000, 950_000, 900_000, 850_000, 820_000, 800_000,
+                    810_000, 820_000, 830_000, 840_000]
+        history = [
+            {"ts": (now - timedelta(hours=10 - i)).isoformat(), "equity_cents": eq}
+            for i, eq in enumerate(equities)
+        ]
+        self._seed_paper_state(project_root, "drawdown_test", history)
+        r = client.get("/api/portal/risk/series?days=30")
+        body = r.json()
+        s = next(s for s in body["strategies"] if s["strategy"] == "drawdown_test")
+        # Peak 1.0M → trough 0.8M = 20% drawdown.
+        assert abs(s["dd_pct"] - 20.0) < 0.01
+
+    def test_sortino_returns_none_for_short_window(self, client, project_root):
+        from sibyl.monitoring.portal_routes import _reset_risk_series_cache
+
+        _reset_risk_series_cache()
+        # < 30 returns → Sortino must be None (small-N blow-up guard).
+        from datetime import UTC, datetime, timedelta
+        now = datetime.now(UTC)
+        history = [
+            {"ts": (now - timedelta(hours=10 - i)).isoformat(),
+             "equity_cents": 1_000_000 + (i % 2 * 2 - 1) * 1_000}
+            for i in range(10)
+        ]
+        self._seed_paper_state(project_root, "short", history)
+        r = client.get("/api/portal/risk/series?days=30")
+        body = r.json()
+        s = next(s for s in body["strategies"] if s["strategy"] == "short")
+        assert s["sortino_30d"] is None
+
+    def test_unauthenticated_returns_401(self, unauth_client):
+        r = unauth_client.get("/api/portal/risk/series")
+        assert r.status_code == 401
+
+
 class TestListenerHealthEndpoint:
     """Audit 2026-05-02 D10: surface ChatActionsListener +
     AnomalyToTicketSubscriber liveness so an operator can tell whether

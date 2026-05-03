@@ -566,6 +566,185 @@ def _reset_cicd_cache() -> None:
     _CICD_CACHE.clear()
 
 
+# ---------------------------------------------------------------------------
+# Risk page time-series — derived from paper_*_state.json ``pnl_history``.
+# Audit 2026-05-03 visual pass: the lower half of the Risk page was empty
+# Grafana iframes; this helper backs an inline-SVG fallback so the page
+# is useful even when Grafana isn't provisioned. Cached for 30s because
+# pnl_history is appended to once per minute by the paper traders.
+# ---------------------------------------------------------------------------
+
+_RISK_SERIES_CACHE: _TTLCache[tuple[str, int], dict[str, Any]] = _TTLCache(
+    ttl_seconds=30.0
+)
+
+
+def _reset_risk_series_cache() -> None:
+    """Test helper — drop the cached risk series."""
+    _RISK_SERIES_CACHE.clear()
+
+
+def _downsample(points: list[dict[str, Any]], max_n: int) -> list[dict[str, Any]]:
+    """Stride-sample to at most ``max_n`` points, keeping first + last.
+
+    LTTB would be prettier but adds a dependency; uniform stride is fine
+    for a 200-point sparkline of an already-sparse equity series.
+    """
+    if len(points) <= max_n:
+        return list(points)
+    step = max(1, len(points) // (max_n - 1))
+    out = points[::step]
+    if out[-1] is not points[-1]:
+        out.append(points[-1])
+    return out
+
+
+def _compute_drawdown(equities: list[float]) -> float:
+    """Worst peak-to-trough drawdown as a positive fraction.
+
+    Returns 0.0 for empty / single-point series. Operates on raw cents
+    to avoid float-division precision loss across long series.
+    """
+    if not equities:
+        return 0.0
+    peak = equities[0]
+    worst = 0.0
+    for v in equities:
+        if v > peak:
+            peak = v
+        if peak > 0:
+            dd = (peak - v) / peak
+            if dd > worst:
+                worst = dd
+    return worst
+
+
+def _compute_sortino(returns: list[float], periods_per_year: float = 252.0) -> float | None:
+    """Annualised Sortino over a list of period returns.
+
+    Standard form: downside deviation = sqrt(sum(min(0,r)^2) / N_total)
+    — denominator is total observations, NOT the count of negatives.
+    Requires ≥30 observations to avoid the small-N blow-up that made
+    a 16-point series report Sortino=2008.
+
+    Returns ``None`` when undefined (no losses, no variance, or
+    too-short window). H6 fix says we never return inf.
+    """
+    if len(returns) < 30:
+        return None
+    mean = sum(returns) / len(returns)
+    # Square only negative returns; sum-of-squares is divided by N
+    # (total observations) per the standard formulation.
+    downside_sq_sum = sum(r * r for r in returns if r < 0)
+    if downside_sq_sum <= 0:
+        return None
+    import math as _math
+
+    dd = (downside_sq_sum / len(returns)) ** 0.5
+    if dd <= 0:
+        return None
+    return mean / dd * _math.sqrt(periods_per_year)
+
+
+def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any]:
+    """Build the risk-page series payload from paper_*_state.json files.
+
+    Best-effort per file: a corrupt or missing state file just drops
+    that strategy from the response (no exception propagates to the
+    route). 30s TTL cache so repeated polls don't re-read 12 files.
+    """
+    cache_key = (str(project_root.resolve()), days)
+    cached = _RISK_SERIES_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    from datetime import timedelta
+
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    data_dir = project_root / "data"
+    strategies_out: list[dict[str, Any]] = []
+
+    for state_path in sorted(data_dir.glob("paper_*_state.json")):
+        try:
+            raw = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        history = raw.get("pnl_history") or []
+        if not isinstance(history, list) or not history:
+            continue
+
+        # Filter by ts ≥ cutoff. Tolerate string + dict formats; skip
+        # rows that don't parse rather than crashing the whole strategy.
+        windowed: list[dict[str, Any]] = []
+        for h in history:
+            if not isinstance(h, dict):
+                continue
+            ts = h.get("ts") or h.get("timestamp")
+            eq = h.get("equity_cents")
+            if not isinstance(ts, str) or not isinstance(eq, (int, float)):
+                continue
+            try:
+                t = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if t.tzinfo is None:
+                t = t.replace(tzinfo=UTC)
+            if t < cutoff:
+                continue
+            windowed.append({"ts": t.isoformat(), "equity_cents": int(eq)})
+
+        if not windowed:
+            continue
+
+        equities = [float(p["equity_cents"]) for p in windowed]
+        # Period returns for Sortino — equity_cents → fractional change
+        # vs the prior sample. Skips zero-base anomalies.
+        returns: list[float] = []
+        for prev, curr in zip(equities, equities[1:]):
+            if prev > 0:
+                returns.append((curr - prev) / prev)
+        sortino = _compute_sortino(returns)
+        dd = _compute_drawdown(equities)
+
+        strategy_name = state_path.stem.removeprefix("paper_").removesuffix("_state")
+        strategies_out.append(
+            {
+                "strategy": strategy_name,
+                "equity_cents": int(equities[-1]),
+                "first_equity_cents": int(equities[0]),
+                "delta_cents": int(equities[-1] - equities[0]),
+                "dd_pct": round(dd * 100.0, 2),
+                "sortino_30d": round(sortino, 3) if sortino is not None else None,
+                "n_points": len(windowed),
+                "points": _downsample(windowed, max_n=200),
+            }
+        )
+
+    # Sort biggest book first so the chart shows meaningful series.
+    strategies_out.sort(key=lambda s: s["equity_cents"], reverse=True)
+
+    total_equity = sum(s["equity_cents"] for s in strategies_out)
+    worst_dd = max((s["dd_pct"] for s in strategies_out), default=0.0)
+    best_sortino_vals = [s["sortino_30d"] for s in strategies_out if s["sortino_30d"] is not None]
+    best_sortino = max(best_sortino_vals) if best_sortino_vals else None
+
+    payload = {
+        "window_days": days,
+        "as_of": datetime.now(UTC).isoformat(timespec="seconds"),
+        "strategies": strategies_out,
+        "summary": {
+            "n_strategies": len(strategies_out),
+            "total_equity_cents": total_equity,
+            "worst_dd_pct": worst_dd,
+            "best_sortino_30d": round(best_sortino, 3) if best_sortino is not None else None,
+        },
+    }
+    _RISK_SERIES_CACHE.set(cache_key, payload)
+    return payload
+
+
 async def _read_cicd_payload() -> dict[str, Any]:
     """Bundle recent workflow runs + runner status + log tail into one dict.
 
@@ -1631,6 +1810,44 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             "anomaly_to_ticket_subscriber": anom_state,
         }
 
+    # -- Risk time-series (audit visual-pass: bare-Python equity/drawdown) ---
+    #
+    # Phase L.10 visual review found the lower half of the Risk page was
+    # 9 empty Grafana iframes — same root cause as the original CI/CD
+    # page (Grafana provisioned but the panels point at queries that
+    # don't have data yet). Closes by shipping the data the dashboard
+    # ALREADY has via paper_*_state.json `pnl_history` arrays directly,
+    # rendered as inline SVG sparklines so the page is informative on
+    # day 1. The Grafana iframes stay below as the optional rich view
+    # for once Prometheus is wired up.
+
+    @router.get("/api/portal/risk/series")
+    async def api_risk_series(
+        days: int = Query(default=30, ge=1, le=365),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-strategy equity / drawdown / Sortino series from paper_state.
+
+        Reads ``data/paper_*_state.json`` directly (the same source the
+        Strategies and Live pages already use), filters each
+        ``pnl_history`` to the last ``days``, and computes:
+          - equity points (downsampled to ≤200 per series for chart UI)
+          - peak-to-trough drawdown over the window
+          - per-strategy 30d annualised Sortino (downside deviation only)
+          - aggregate top-line: total equity, worst drawdown, best Sortino
+
+        Returns
+        -------
+        ``{
+            "window_days": int,
+            "as_of": iso_ts,
+            "strategies": [{strategy, equity_cents, dd_pct, sortino_30d,
+                points: [{ts, equity_cents}, ...]}],
+            "summary": {total_equity_cents, worst_dd_pct, best_sortino, ...}
+        }``
+        """
+        return _compute_risk_series(project_root, days=days)
+
     # -- Grafana embed-URL helper for the front-end --------------------------
 
     @router.get("/api/portal/grafana-embeds")
@@ -1656,21 +1873,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     (12, "live-audit-rate", "Audit trail event rate"),
                 ],
             ),
-            "risk": (
-                "sibyl-risk",
-                [
-                    (1, "risk-equity", "Equity curve by strategy"),
-                    (2, "risk-drawdown", "Drawdown"),
-                    (3, "risk-sortino", "Rolling 30d Sortino"),
-                    (4, "risk-calibration", "Calibration PSI"),
-                    (5, "risk-slippage", "Slippage decomp (bps)"),
-                    (6, "risk-attribution", "PnL attribution by regime"),
-                    (7, "risk-recon", "Reconciliation drift"),
-                    (8, "risk-var", "VaR-95"),
-                    (9, "risk-es", "ES-95"),
-                    (10, "risk-brier", "Brier score (30d rolling)"),
-                ],
-            ),
+            # Phase L.12 visual-audit removal — the Risk page panels were
+            # all empty Grafana iframes (Prometheus didn't have those
+            # series wired). Replaced with bare-Python charts in
+            # static/portal/pages/risk.html backed by
+            # /api/portal/risk/series + /api/risk-report. Keeping the
+            # ``risk`` group as an empty list so any client that still
+            # asks for ``data.panels.risk`` gets [] (not KeyError).
+            "risk": ("sibyl-risk", []),
             # CI/CD panels — feed by the ``grafana-github-datasource``
             # plugin (workflow runs + durations) and the Loki +
             # Promtail tail of /home/sibyl/gh-runner/_diag/. Operator

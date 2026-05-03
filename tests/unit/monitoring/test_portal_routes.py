@@ -110,20 +110,25 @@ class TestShellAndPages:
         # Fragments are non-empty and contain at least a page-title.
         assert "page-title" in r.text or "page-error" in r.text
 
-    def test_cicd_page_declares_grafana_embed_mounts(self, client):
-        # Phase L.10: CI/CD page exists and contains the four Grafana
-        # iframe mount points keyed by panel id; ensures the new page is
-        # wired to /api/portal/grafana-embeds → cicd group → 4 panel ids.
+    def test_cicd_page_renders_bare_python_panes(self, client):
+        # Phase L.14 visual-audit follow-up: CI/CD page no longer iframes
+        # Grafana (the dashboard wasn't deployed; iframes were empty
+        # boxes). Page now leads with bare-Python data backed by
+        # /api/portal/cicd. Pin the new mount IDs so a future regression
+        # that loses them gets caught.
         r = client.get("/pages/cicd")
         assert r.status_code == 200
         body = r.text
         for el_id in (
-            "emb-cicd-runs",
-            "emb-cicd-durations",
-            "emb-cicd-runner-queue",
-            "emb-cicd-log-tail",
+            "cicd-strip",
+            "cicd-runs-mount",
+            "cicd-log-mount",
         ):
             assert el_id in body, f"cicd page missing mount #{el_id}"
+        # And the obsolete Grafana mounts should be gone.
+        for el_id in ("emb-cicd-runs", "emb-cicd-durations",
+                      "emb-cicd-runner-queue", "emb-cicd-log-tail"):
+            assert el_id not in body, f"obsolete Grafana mount #{el_id} still in cicd page"
 
     def test_unknown_page_returns_404(self, client):
         r = client.get("/pages/does-not-exist")
@@ -224,8 +229,14 @@ class TestPortalDataEndpoints:
         data = r.json()
         assert data["base_url_set"] is True
         assert "live" in data["panels"]
-        assert "risk" in data["panels"]
         assert "infra" in data["panels"]
+        # Phase L.12 visual-audit removal: ``risk`` group is intentionally
+        # an empty list (the Risk page now renders bare-Python charts
+        # from /api/portal/risk/series instead of iframing Grafana).
+        # Keep the key in the taxonomy so any client that asks for
+        # ``data.panels.risk`` gets [], not KeyError.
+        assert "risk" in data["panels"]
+        assert data["panels"]["risk"] == []
         # Phase L.10: CI/CD group is part of the embed taxonomy with
         # 4 panels keyed by id (cicd-runs, cicd-durations,
         # cicd-runner-queue, cicd-log-tail) wired to the sibyl-cicd

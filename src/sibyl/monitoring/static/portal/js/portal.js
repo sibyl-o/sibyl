@@ -145,16 +145,28 @@
      * SameSite=Strict + Secure: portal is HTTPS-only behind Cloudflare Access. */
     _syncApiKeyCookie(key) {
       if (!key) return;
-      // Only re-set if the cookie value differs from what we have, to
-      // avoid spamming Set-Cookie noise in dev tools.
-      const existing = (document.cookie.split(";")
-        .map(c => c.trim())
-        .find(c => c.startsWith("sibyl-api-key=")) || "")
-        .slice("sibyl-api-key=".length);
-      if (existing === encodeURIComponent(key)) return;
-      document.cookie =
-        "sibyl-api-key=" + encodeURIComponent(key) +
-        "; path=/; SameSite=Strict; Secure";
+      try {
+        // Only re-set if the cookie value differs from what we have, to
+        // avoid spamming Set-Cookie noise in dev tools.
+        const existing = (document.cookie.split(";")
+          .map(c => c.trim())
+          .find(c => c.startsWith("sibyl-api-key=")) || "")
+          .slice("sibyl-api-key=".length);
+        if (existing === encodeURIComponent(key)) return;
+        // Phase L.13 visual-audit fix: ``Secure`` flag was unconditional
+        // before, which makes browsers reject the cookie on http origins
+        // (local dev, anyone hitting 127.0.0.1) and throw "Access is
+        // denied for this document". Only set Secure when the page is
+        // actually served over HTTPS so the cookie persists on http too.
+        // try/catch belt-and-suspenders for opaque-origin documents
+        // (about:blank, sandboxed iframes) where document.cookie throws.
+        const secure = location.protocol === "https:" ? "; Secure" : "";
+        document.cookie =
+          "sibyl-api-key=" + encodeURIComponent(key) +
+          "; path=/; SameSite=Strict" + secure;
+      } catch (_) {
+        /* opaque origin or sandbox — silent no-op */
+      }
     },
 
     authHeaders() {

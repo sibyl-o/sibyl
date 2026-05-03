@@ -64,6 +64,11 @@
   App.pages.settings = async function () {
     const cur = localStorage.getItem("sibyl-api-key") || "";
     const inp = document.getElementById("api-key-input");
+    // Phase L.13 visual-audit fix: ``Secure`` flag was unconditional in
+    // every cookie write below, which makes browsers reject the cookie
+    // on http origins (local dev, anyone hitting 127.0.0.1) and throw
+    // "Access is denied for this document". Only stamp Secure on https.
+    const _secure = location.protocol === "https:" ? "; Secure" : "";
     if (cur) {
       inp.value = "•".repeat(Math.min(cur.length, 16));
       // Heal: existing operators have an API key in localStorage but no
@@ -72,7 +77,7 @@
       if (!document.cookie.split(";").some(c => c.trim().startsWith("sibyl-api-key="))) {
         document.cookie =
           "sibyl-api-key=" + encodeURIComponent(cur) +
-          "; path=/; SameSite=Strict; Secure";
+          "; path=/; SameSite=Strict" + _secure;
       }
     }
     document.getElementById("api-key-save").addEventListener("click", () => {
@@ -81,11 +86,9 @@
         localStorage.setItem("sibyl-api-key", v);
         // Mirror into a cookie so the Grafana iframe's WebSocket
         // handshake (which can't set custom headers) authenticates.
-        // SameSite=Strict prevents CSRF; Secure required because the
-        // public portal is HTTPS-only behind Cloudflare Access.
         document.cookie =
           "sibyl-api-key=" + encodeURIComponent(v) +
-          "; path=/; SameSite=Strict; Secure";
+          "; path=/; SameSite=Strict" + _secure;
         document.getElementById("api-key-msg").textContent = "saved · reload to apply";
       }
     });
@@ -93,7 +96,7 @@
       localStorage.removeItem("sibyl-api-key");
       // Drop the mirrored cookie too (Max-Age=0 is the standard delete).
       document.cookie =
-        "sibyl-api-key=; path=/; SameSite=Strict; Secure; Max-Age=0";
+        "sibyl-api-key=; path=/; SameSite=Strict" + _secure + "; Max-Age=0";
       inp.value = "";
       document.getElementById("api-key-msg").textContent = "cleared";
     });
