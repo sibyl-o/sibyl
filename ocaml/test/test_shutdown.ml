@@ -23,11 +23,26 @@ let make_ob () =
   ; timestamp = Time_ns.now ()
   }
 
+(* Same isolation guards as test_log.ml — wipe stale files in setup
+   and use a monotonic counter so paths never collide. CI was hitting
+   ``Junk after end of JSON value`` because Log.create opens with
+   append:true and a stale test_*.jsonl from a previous run was
+   prepending content the parser couldn't handle. *)
+let counter = ref 0
+
 let setup () =
-  Core_unix.mkdir_p tmp_dir
+  Core_unix.mkdir_p tmp_dir;
+  (try
+     Stdlib.Sys.readdir tmp_dir
+     |> Array.iter ~f:(fun name ->
+       if String.is_prefix name ~prefix:"test_"
+       then
+         try Stdlib.Sys.remove (Filename.concat tmp_dir name) with _ -> ())
+   with _ -> ())
 
 let test_path () =
-  sprintf "%s/test_%d" tmp_dir (Random.int 100000)
+  Int.incr counter;
+  sprintf "%s/test_%d" tmp_dir !counter
 
 (* ══════════════════════════════════════════════════════════
    Group 1: cancel_all_open (3 tests)
