@@ -122,9 +122,18 @@ class CalibrationDriftAutoRefitSubscriber:
         if not self._is_drifting(metrics):
             return
 
-        # Rate-limit subprocess spawns
+        # Rate-limit subprocess spawns. ``last_refit_attempt_at == 0.0`` is
+        # the never-attempted sentinel — any short process uptime (e.g. on
+        # a freshly-booted box, or in unit tests where ``time.monotonic()``
+        # is only a few thousand seconds) would otherwise satisfy
+        # ``now - 0.0 < 86400`` and indefinitely block the *first* refit,
+        # which is the one that matters most. Skip the rate-limit check
+        # for the first attempt; subsequent ones gate on the real interval.
         now = time.monotonic()
-        if now - state.last_refit_attempt_at < self.config.min_refit_interval_seconds:
+        if (
+            state.last_refit_attempt_at > 0.0
+            and now - state.last_refit_attempt_at < self.config.min_refit_interval_seconds
+        ):
             logger.debug(
                 "calibration_drift: %s drifted but refit was attempted recently "
                 "(%ds ago); skipping",

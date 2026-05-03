@@ -85,6 +85,15 @@ def client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
         lambda: project_root / "data" / "kill_switches",
     )
 
+    # Force PG-backed readers off so the JSON fallback under
+    # ``project_root / "data" / "portal"`` is the only data source. Without
+    # this the unit tests pick up rows from a running devdb01 (the box
+    # this repo dev-runs against, port 5433), which violates isolation
+    # and causes order-independent flakes — TestWorkspaces.test_list_empty
+    # was the canary, but the same trap exists for any endpoint that
+    # routes through ``_try_pg()``.
+    monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
+
     from sibyl.monitoring.auth import reload_keys
 
     reload_keys()
@@ -121,6 +130,7 @@ def analyst_client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
         "sibyl.monitoring.decision_support._halt_dir",
         lambda: project_root / "data" / "kill_switches",
     )
+    monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
 
     from sibyl.monitoring.auth import reload_keys
 
@@ -155,6 +165,7 @@ def unauth_client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("SIBYL_DASHBOARD_ADMIN_KEY", "ad-key")
     monkeypatch.delenv("SIBYL_AUTH_DISABLED", raising=False)
     monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
+    monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
 
     from sibyl.monitoring.auth import reload_keys
 

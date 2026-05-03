@@ -40,6 +40,10 @@ def client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("SIBYL_AUTH_DISABLED", "1")
     monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
 
+    # Force PG-backed readers off; see test_portal_audit_2026-05-02.py for
+    # the rationale (devdb01 bleed-through in unit tests).
+    monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
+
     from sibyl.monitoring.auth import reload_keys
 
     reload_keys()
