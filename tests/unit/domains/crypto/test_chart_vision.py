@@ -192,8 +192,12 @@ class TestExtractFeaturesCache:
 
 
 class TestAnalyzeChartFallback:
-    def test_no_anthropic(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Returns default ChartAnalysis when anthropic is not installed."""
+    def test_no_claude_cli(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Returns default ChartAnalysis when sibyl.claude_cli can't import.
+
+        The wrapper ships with sibyl itself so this fallback is normally
+        unreachable — covered here for the degraded-install case.
+        """
         vlm = ChartPatternVLM()
 
         import builtins
@@ -201,11 +205,15 @@ class TestAnalyzeChartFallback:
         real_import = builtins.__import__
 
         def mock_import(name: str, *args: object, **kwargs: object) -> object:
-            if name == "anthropic":
-                raise ImportError("no anthropic")
+            # The migration switched from `import anthropic` to
+            # `from sibyl import claude_cli as anthropic`. The fromlist
+            # contains "claude_cli" when the latter form is used.
+            fromlist = args[2] if len(args) >= 3 else kwargs.get("fromlist")
+            if name == "sibyl" and fromlist and "claude_cli" in fromlist:
+                raise ImportError("no claude_cli")
             return real_import(name, *args, **kwargs)
 
         monkeypatch.setattr(builtins, "__import__", mock_import)
         result = vlm.analyze_chart(b"fake png")
-        assert result.description == "anthropic not installed"
+        assert result.description == "claude_cli unavailable"
         assert result.pattern == "none"
