@@ -77,51 +77,19 @@ if [ -f "$STATE" ]; then
     LAST_ALERTED_IDS=$(awk 'NR>1' "$STATE" 2>/dev/null || echo "")
 fi
 
-NEW_ANOMALIES=$(echo "$RESP" | python3 -c '
-import json, sys
-from datetime import datetime, UTC, timedelta
-d = json.load(sys.stdin)
-cutoff = datetime.now(UTC) - timedelta(minutes='"$WINDOW_MIN"')
-already_alerted = set(line.strip() for line in """'"$LAST_ALERTED_IDS"'""".splitlines() if line.strip())
-
-fresh = []
-for L in d.get("lessons", []):
-    lid = str(L.get("id"))
-    if lid in already_alerted:
-        continue
-    ts = L.get("created_at")
-    if not ts:
-        continue
-    try:
-        when = datetime.fromisoformat(ts.replace("Z","+00:00"))
-    except Exception:
-        continue
-    if when < cutoff:
-        continue
-    fresh.append({
-        "id": lid,
-        "ts": when.isoformat(),
-        "source": L.get("source") or "?",
-        "summary": (L.get("summary") or "")[:160],
-        "domain": L.get("domain") or "?",
-        "confidence": L.get("confidence"),
-    })
-
-if not fresh:
-    print("OK")
-else:
-    out_lines = []
-    for a in fresh:
-        conf = f" (conf={a[\"confidence\"]:.2f})" if a["confidence"] is not None else ""
-        out_lines.append(f"  • [{a[\"id\"]}] {a[\"source\"]} / {a[\"domain\"]}{conf}: {a[\"summary\"]}")
-    out_lines.append("")
-    out_lines.append("Suggested next steps:")
-    out_lines.append("  /investigate <id> -- pull the anomaly detail JSON via sibyl_recent_lessons")
-    out_lines.append("  /halt <strategy>  -- circuit-break if anomaly indicates active loss")
-    out_lines.append("  /skip <id>        -- acknowledge as benign, no further action")
-    print("\n".join(out_lines))
-    print("__IDS__:" + ",".join(a["id"] for a in fresh))
-' 2>/dev/null) || NEW_ANOMALIES="OK"
+# Filter the lesson list with a small Python helper. Pass values via env
+# so we don't have to escape quotes inside the Python source — the prior
+# bash-interpolated form had a Python 3.13 f-string SyntaxError that was
+# silently swallowed by 2>/dev/null, so the script always reported "no
+# fresh anomalies". stderr is no longer redirected — future errors surface.
+SIBYL_TRIAGE_WINDOW_MIN="$WINDOW_MIN" SIBYL_TRIAGE_LAST_IDS="$LAST_ALERTED_IDS" \
+SIBYL_TRIAGE_RESP="$RESP" /home/sibyl/sibyl/.venv/bin/python3 \
+    /home/sibyl/sibyl/scripts/_anomaly_filter.py > /tmp/sibyl-anomaly-triage.fresh
+if NEW_ANOMALIES=$(cat /tmp/sibyl-anomaly-triage.fresh) && [ -n "$NEW_ANOMALIES" ]; then
+    :
+else
+    NEW_ANOMALIES="OK"
+fi
 
 if [ "$NEW_ANOMALIES" = "OK" ]; then
     exit 0
@@ -163,13 +131,15 @@ if [ "${SIBYL_ANOMALY_AGENT_TRIAGE:-0}" = "1" ]; then
             /home/sibyl/sibyl/scripts/triage_anomalies.py \
             --ids "$IDS" 2>&1); then
         AGENT_EC=$?
-        # If the agent produced any non-fallback verdicts, that's a clean
-        # triage — exit 1 so systemd records the alert fired (real signal),
-        # but don't double-send via Telegram.
+        # If the agent produced any non-fallback verdicts, the triage flow
+        # already recorded everything (manual lessons for DISMISS/WATCH;
+        # chat_actions for OPEN_TICKET/HALT). Exit 0 so systemd doesn't
+        # mark the unit as failed — the journal carries the verdict trail,
+        # operator-action items surface via Telegram approval flows.
         if echo "$AGENT_OUT" | grep -qE '^anomaly [0-9]+ → (DISMISS|WATCH|OPEN_TICKET|HALT)'; then
             echo "agent-triage:"
             echo "$AGENT_OUT"
-            exit 1
+            exit 0
         fi
         echo "agent-triage fallback (no verdicts): $AGENT_OUT" >&2
     else
