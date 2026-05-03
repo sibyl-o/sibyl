@@ -128,6 +128,14 @@ class ChatActionsListener:
 
     # ── Internal ──────────────────────────────────────────────────
 
+    # PG connect + LISTEN can hang indefinitely if the network drops a
+    # half-open TCP socket, so we cap both with explicit wall-clock
+    # timeouts. Audit 2026-05-02 M10 / W3 MEDIUM. The dashboard's
+    # startup hook waits on ``_open_connection`` synchronously — without
+    # this cap a stuck PG instance freezes the entire app boot.
+    _CONNECT_TIMEOUT_S = 10
+    _LISTEN_TIMEOUT_S = 10
+
     def _open_connection(self) -> bool:
         try:
             import psycopg2
@@ -137,7 +145,18 @@ class ChatActionsListener:
             return False
         try:
             dsn = self._dsn or self._default_dsn()
-            self._conn = psycopg2.connect(dsn, password=self._password)
+            # ``connect_timeout`` is honoured by libpq at the TCP level —
+            # bounded handshake even if the server's TCP stack went away
+            # without a RST. Setting a per-statement ``statement_timeout``
+            # in the ``options`` arg gives us a similar cap on the LISTEN
+            # query itself, so both halves of the connect+subscribe
+            # sequence are bounded.
+            self._conn = psycopg2.connect(
+                dsn,
+                password=self._password,
+                connect_timeout=self._CONNECT_TIMEOUT_S,
+                options=f"-c statement_timeout={self._LISTEN_TIMEOUT_S * 1000}",
+            )
             self._conn.set_isolation_level(psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT)
             with self._conn.cursor() as cur:
                 cur.execute(f"LISTEN {CHANNEL};")

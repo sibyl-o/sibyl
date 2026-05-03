@@ -2340,17 +2340,30 @@ def create_app(project_root: Path | None = None) -> Any:
         return risk_analyzer.report_to_dict(report)
 
     # -- Database health endpoint ---------------------------------------------
+    #
+    # Audit 2026-05-02 M8 / W3 MEDIUM: the cache check + cache write
+    # were unguarded, so two concurrent ``GET /api/db-health`` calls
+    # could clobber each other's partial state — observable as a
+    # response with one pool's stats and another pool's error string,
+    # cached for 30s. ``threading.Lock`` (not asyncio Lock — the cache
+    # holds plain dicts and the route runs across uvicorn worker
+    # threads) gives us critical-section semantics around both the
+    # read-then-fill and the write.
+
+    import threading as _threading
 
     _db_health_cache: dict[str, Any] = {}
     _db_health_ts: float = 0.0
+    _db_health_lock = _threading.Lock()
     _DB_HEALTH_TTL = 30.0  # seconds
 
     @app.get("/api/db-health")
     async def api_db_health(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:
         nonlocal _db_health_ts
         now = time.monotonic()
-        if _db_health_cache and (now - _db_health_ts) < _DB_HEALTH_TTL:
-            return _db_health_cache
+        with _db_health_lock:
+            if _db_health_cache and (now - _db_health_ts) < _DB_HEALTH_TTL:
+                return dict(_db_health_cache)
 
         result: dict[str, Any] = {}
 
@@ -2390,9 +2403,10 @@ def create_app(project_root: Path | None = None) -> Any:
             "used_connections": total_used,
         }
 
-        _db_health_cache.clear()
-        _db_health_cache.update(result)
-        _db_health_ts = now
+        with _db_health_lock:
+            _db_health_cache.clear()
+            _db_health_cache.update(result)
+            _db_health_ts = now
         return result
 
     # -- Architect endpoints -------------------------------------------------
