@@ -191,8 +191,57 @@ async def test_set_leverage_returns_none(client: IBKRClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_settlement_price_returns_none(client: IBKRClient) -> None:
-    """Phase 1 stub — returns None, MarkToMarketSettler skips the position."""
+async def test_settlement_price_for_non_future_returns_none(client: IBKRClient) -> None:
+    """Protocol contract: only FutureInstrument inputs return prices."""
+    spy = EquityInstrument(ticker="SPY", exchange=Exchange.IBKR, is_etf=True)
+    price = await client.get_settlement_price(spy, settlement_date=date(2026, 5, 2))
+    assert price is None
+
+
+@pytest.mark.asyncio
+async def test_settlement_price_returns_close_in_cents(client: IBKRClient) -> None:
+    """Live path: bar.close is converted from dollars to cents.
+
+    Skipped when ib_async isn't installed (the live path needs to build
+    an IBContract object); fallback-path tests exercise degradation
+    without the dependency.
+    """
+    pytest.importorskip("ib_async")
+    client._gateway.ensure_connected = AsyncMock()
+    mock_ib = MagicMock()
+    client._gateway._ib = mock_ib
+
+    bar = SimpleNamespace(close=5285.50, date=date(2026, 5, 2))
+    mock_ib.reqHistoricalDataAsync = AsyncMock(return_value=[bar])
+
+    es = _es_future()
+    price = await client.get_settlement_price(es, settlement_date=date(2026, 5, 2))
+    assert price == 528_550  # $5285.50 × 100 cents
+
+
+@pytest.mark.asyncio
+async def test_settlement_price_empty_bars_returns_none(client: IBKRClient) -> None:
+    """No bars returned (settlement not yet published) → None."""
+    client._gateway.ensure_connected = AsyncMock()
+    mock_ib = MagicMock()
+    client._gateway._ib = mock_ib
+    mock_ib.reqHistoricalDataAsync = AsyncMock(return_value=[])
+
+    es = _es_future()
+    price = await client.get_settlement_price(es, settlement_date=date(2026, 5, 2))
+    assert price is None
+
+
+@pytest.mark.asyncio
+async def test_settlement_price_request_exception_returns_none(
+    client: IBKRClient,
+) -> None:
+    """Network / API error during the historical-data request → None."""
+    client._gateway.ensure_connected = AsyncMock()
+    mock_ib = MagicMock()
+    client._gateway._ib = mock_ib
+    mock_ib.reqHistoricalDataAsync = AsyncMock(side_effect=RuntimeError("timeout"))
+
     es = _es_future()
     price = await client.get_settlement_price(es, settlement_date=date(2026, 5, 2))
     assert price is None
@@ -204,15 +253,74 @@ async def test_settlement_price_returns_none(client: IBKRClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_active_contracts_returns_three_for_known_root(
+async def test_active_contracts_uses_live_data_when_available(
     client: IBKRClient,
 ) -> None:
+    """When IBKR's reqContractDetailsAsync returns rows, those are preferred
+    over the registry-based fallback.
+
+    Skipped when ib_async isn't installed (live path constructs an
+    IBContract for the partial query); fallback-path tests cover the
+    no-dependency case.
+    """
+    pytest.importorskip("ib_async")
+    client._gateway.ensure_connected = AsyncMock()
+    mock_ib = MagicMock()
+    client._gateway._ib = mock_ib
+
+    # Simulate two ES contracts returned by IBKR
+    detail_jun = SimpleNamespace(
+        contract=SimpleNamespace(
+            symbol="ES",
+            secType="FUT",
+            exchange="CME",
+            lastTradeDateOrContractMonth="20260619",
+        )
+    )
+    detail_sep = SimpleNamespace(
+        contract=SimpleNamespace(
+            symbol="ES",
+            secType="FUT",
+            exchange="CME",
+            lastTradeDateOrContractMonth="20260918",
+        )
+    )
+    mock_ib.reqContractDetailsAsync = AsyncMock(return_value=[detail_sep, detail_jun])
+
     contracts = await client.get_active_contracts("ES")
+    # Sorted ascending by expiry_date
+    assert len(contracts) == 2
+    assert contracts[0].expiry_date == date(2026, 6, 19)
+    assert contracts[1].expiry_date == date(2026, 9, 18)
+    assert contracts[0].contract_month == "M26"
+    assert contracts[1].contract_month == "U26"
+
+
+@pytest.mark.asyncio
+async def test_active_contracts_falls_back_to_registry_on_empty_live(
+    client: IBKRClient,
+) -> None:
+    """Live query returns nothing → fall back to registry's 3-month view."""
+    client._gateway.ensure_connected = AsyncMock()
+    mock_ib = MagicMock()
+    client._gateway._ib = mock_ib
+    mock_ib.reqContractDetailsAsync = AsyncMock(return_value=[])
+
+    contracts = await client.get_active_contracts("ES")
+    # Registry fallback returns front + 2 back months
     assert len(contracts) == 3
-    # Front month plus two back months — expiry dates strictly increasing
-    assert contracts[0].expiry_date < contracts[1].expiry_date
-    assert contracts[1].expiry_date < contracts[2].expiry_date
     assert all(c.root == "ES" for c in contracts)
+
+
+@pytest.mark.asyncio
+async def test_active_contracts_falls_back_on_exception(client: IBKRClient) -> None:
+    client._gateway.ensure_connected = AsyncMock()
+    mock_ib = MagicMock()
+    client._gateway._ib = mock_ib
+    mock_ib.reqContractDetailsAsync = AsyncMock(side_effect=RuntimeError("conn lost"))
+
+    contracts = await client.get_active_contracts("ES")
+    assert len(contracts) == 3  # registry fallback
 
 
 @pytest.mark.asyncio
