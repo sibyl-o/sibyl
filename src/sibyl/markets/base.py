@@ -25,12 +25,16 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
-    pass
+    from sibyl.markets.instruments import (
+        FutureInstrument,
+        Instrument,
+        PerpInstrument,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -406,6 +410,118 @@ class MarketClient(ABC):
         cancelled = 0
         # Subclasses should override with exchange-specific bulk cancel
         return cancelled
+
+
+# ---------------------------------------------------------------------------
+# Capability Protocols (Phase 1 of futures expansion, ADR-003)
+# ---------------------------------------------------------------------------
+#
+# Adding methods like ``get_settlement_price`` directly to MarketClient and
+# defaulting them to ``raise NotImplementedError`` would pollute the ABC for
+# the seven prediction-market clients that will never implement them. The
+# alternative — capability flags on the base class — is easy to misuse (a
+# True flag with a no-op implementation is a runtime trap).
+#
+# The cleaner pattern is structural typing via ``runtime_checkable`` Protocols
+# (PEP 544): futures-capable clients declare conformance by *implementing the
+# methods*, not by inheriting an ABC. Existing clients (KalshiClient,
+# PolymarketClient, AlpacaClient, KrakenClient, PaperMarketClient,
+# PublicClient, ForecastEx wiring) need zero changes; they simply don't
+# satisfy these Protocols and ``isinstance(client, FuturesMarketClient)``
+# returns False. Code paths that need futures behavior do an explicit
+# isinstance check before calling the methods.
+#
+# These dataclasses are imported by MarginManager, MarkToMarketSettler, and
+# the Phase 2+ multi-venue executor. The IBKR client extension (chunk D.4c)
+# is the first implementation.
+
+
+@dataclass(frozen=True)
+class AccountSummary:
+    """Snapshot of broker-reported account state — used by MarginManager
+    to reconcile its in-memory view against the broker truth."""
+
+    total_equity_cents: int
+    available_cents: int
+    initial_margin_used_cents: int
+    maintenance_margin_used_cents: int
+    open_pnl_cents: int
+    realized_pnl_today_cents: int
+    currency: str = "USD"
+    captured_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+
+@dataclass(frozen=True)
+class FundingRate:
+    """Current funding rate snapshot for a perpetual swap."""
+
+    instrument_id: str
+    rate: float  # signed; +0.0001 = +1bp paid by longs to shorts
+    interval_seconds: int  # typical: 28_800 = 8h on Bybit
+    next_funding_at: datetime
+    captured_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+
+@runtime_checkable
+class LeveragedMarketClient(Protocol):
+    """Capability mixin for any venue that supports margin / leverage.
+
+    Conformance is structural (PEP 544). A client implementing all three
+    methods automatically satisfies isinstance() checks; no inheritance.
+    """
+
+    async def get_account_summary(self) -> AccountSummary: ...
+
+    async def get_margin_requirements(
+        self,
+        instrument: Instrument,
+        quantity: int,
+    ) -> int:
+        """Return initial margin requirement in cents for the proposed position."""
+
+    async def set_leverage(
+        self,
+        instrument: Instrument,
+        leverage: int,
+    ) -> None:
+        """Set per-instrument leverage (perp venues only). No-op for futures."""
+
+
+@runtime_checkable
+class FuturesMarketClient(LeveragedMarketClient, Protocol):
+    """Capability for venues offering dated futures contracts (CME, CBOT, ICE).
+
+    Composes the LeveragedMarketClient surface with futures-specific
+    queries: daily settlement price (for MarkToMarketSettler) and active
+    contract enumeration (for RollScheduler back-month resolution and for
+    operator dashboards listing tradeable contracts per family).
+    """
+
+    async def get_settlement_price(
+        self,
+        instrument: FutureInstrument,
+        settlement_date: date,
+    ) -> int | None:
+        """Return the official daily settlement price in cents, or None if
+        the exchange has not yet published it for that date."""
+
+    async def get_active_contracts(self, root: str) -> list[FutureInstrument]:
+        """Enumerate active contracts in a futures family (e.g. all listed
+        ES contracts as of today)."""
+
+
+@runtime_checkable
+class PerpetualMarketClient(LeveragedMarketClient, Protocol):
+    """Capability for venues offering perpetual swaps (Bybit, Deribit)."""
+
+    async def get_funding_rate(self, instrument: PerpInstrument) -> FundingRate: ...
+
+    async def get_funding_history(
+        self,
+        instrument: PerpInstrument,
+        lookback_hours: int = 168,
+    ) -> list[FundingRate]:
+        """Return historical funding rate snapshots over the lookback window."""
 
 
 # ---------------------------------------------------------------------------
