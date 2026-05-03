@@ -11,11 +11,12 @@
 (function () {
   "use strict";
 
-  const PAGES = ["live", "strategies", "risk", "models", "markets", "audit", "chatops", "architect", "settings"];
+  const PAGES = ["live", "strategies", "risk", "models", "markets", "audit", "chatops", "architect", "cicd", "settings"];
   const PAGE_KEYS = { "1": "live", "2": "strategies", "3": "risk", "4": "models", "5": "markets",
-                       "6": "audit", "7": "chatops", "8": "architect", "9": "settings" };
+                       "6": "audit", "7": "chatops", "8": "architect", "9": "cicd", "0": "settings" };
   const G_PAGE_KEYS = { "l": "live", "s": "strategies", "r": "risk", "m": "models",
-                         "k": "markets", "a": "audit", "c": "chatops", "x": "architect", ",": "settings" };
+                         "k": "markets", "a": "audit", "c": "chatops", "x": "architect",
+                         "d": "cicd", ",": "settings" };
 
   const App = window.SibylPortal = {
     state: {

@@ -1,0 +1,70 @@
+# Promtail config — tail the self-hosted GitHub Actions runner's
+# diagnostic logs into Loki so the Sibyl portal's CI/CD page (panel id 4
+# of dashboard ``sibyl-cicd``) can render a live log stream.
+#
+# Audit 2026-05-02 follow-up (Phase L.10): we run CI on this box instead
+# of GitHub-hosted runners, so without log scraping the only operator
+# surface is `gh run list` + `tail -f /home/sibyl/gh-runner/_diag/*.log`.
+# Promtail + Loki gives us search + retention + a panel iframed into
+# /cicd.
+#
+# Install path: /etc/promtail/sibyl-cicd.yml
+# Service unit: deploy/systemd/sibyl-promtail.service
+# Loki must be reachable at clients[0].url (defaults to localhost).
+
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+positions:
+  filename: /var/lib/promtail/positions.yaml
+
+clients:
+  - url: http://127.0.0.1:3100/loki/api/v1/push
+
+scrape_configs:
+  # GitHub Actions runner main process (Runner.Listener) — receives
+  # workflow runs, dispatches them to Worker_*.log files. Useful for
+  # "did the runner pick up the job?" + reconnect/handshake debugging.
+  - job_name: gh-runner
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: gh-runner
+          host: gmk-nucbox
+          stream: runner
+          __path__: /home/sibyl/gh-runner/_diag/Runner_*.log
+    pipeline_stages:
+      # Runner log lines look like:
+      #   [2026-05-03 17:08:42Z INFO Listener] Job message received
+      - regex:
+          expression: '^\[(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z)\s+(?P<severity>[A-Z]+)\s+(?P<component>[^\]]+)\]\s+(?P<message>.*)$'
+      - labels:
+          severity:
+          component:
+      - timestamp:
+          source: timestamp
+          format: '2006-01-02 15:04:05Z'
+
+  # Per-job worker process — one Worker_*.log file per job. This is
+  # where lint/test/build output actually lands. Same stage for severity
+  # extraction so the Loki panel can colour-code WARN/ERROR rows.
+  - job_name: gh-runner-worker
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: gh-runner
+          host: gmk-nucbox
+          stream: worker
+          __path__: /home/sibyl/gh-runner/_diag/Worker_*.log
+    pipeline_stages:
+      - regex:
+          expression: '^\[(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z)\s+(?P<severity>[A-Z]+)\s+(?P<component>[^\]]+)\]\s+(?P<message>.*)$'
+      - labels:
+          severity:
+          component:
+      - timestamp:
+          source: timestamp
+          format: '2006-01-02 15:04:05Z'

@@ -85,6 +85,11 @@ PAGES = {
     "architect": "architect.html",
     "festina": "festina.html",
     "alpha-health": "alpha-health.html",
+    # CI/CD panel slotted between Synthesis (architect) and Settings.
+    # Surfaces the self-hosted GitHub Actions runner state via Grafana
+    # iframes (workflow runs from grafana-github-datasource + log tail
+    # from Loki/Promtail of /home/sibyl/gh-runner/_diag/).
+    "cicd": "cicd.html",
     "settings": "settings.html",
 }
 
@@ -1476,6 +1481,20 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     (8, "risk-var", "VaR-95"),
                     (9, "risk-es", "ES-95"),
                     (10, "risk-brier", "Brier score (30d rolling)"),
+                ],
+            ),
+            # CI/CD panels — feed by the ``grafana-github-datasource``
+            # plugin (workflow runs + durations) and the Loki +
+            # Promtail tail of /home/sibyl/gh-runner/_diag/. Operator
+            # surface for the self-hosted GitHub Actions runner so the
+            # dashboard answers "is CI green?" without `gh run list`.
+            "cicd": (
+                "sibyl-cicd",
+                [
+                    (1, "cicd-runs", "Workflow runs (last 24h)"),
+                    (2, "cicd-durations", "Job duration trend"),
+                    (3, "cicd-runner-queue", "Runner queue depth"),
+                    (4, "cicd-log-tail", "Live log tail"),
                 ],
             ),
             "infra": (

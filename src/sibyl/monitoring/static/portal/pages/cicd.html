@@ -1,0 +1,93 @@
+<div class="page-title">CI/CD · Self-hosted GitHub Actions runner · Workflow + log tail</div>
+
+<!--
+  Audit 2026-05-02 follow-up (Phase L.10): operator-surface for the
+  self-hosted GitHub Actions runner at /home/sibyl/gh-runner/. Sibyl
+  CI runs here instead of GitHub-hosted runners; without this page
+  status was only visible via `gh run list` or tailing
+  /home/sibyl/gh-runner/_diag/Runner_*.log. All four panels are
+  iframed Grafana visualisations:
+
+   1. Workflow runs (last 24h) — grafana-github-datasource plugin
+   2. Job duration trend — same datasource, p50/p95 over time
+   3. Runner queue depth — gauge, derived from gh API
+   4. Live log tail — Loki/Promtail tailing /diag/Runner_*.log
+
+  Dashboard JSON: deploy/grafana/dashboards/cicd.json
+  Promtail unit:  deploy/systemd/sibyl-promtail.service
+-->
+
+<div class="stat-strip" id="cicd-strip"></div>
+
+<div class="page-section" style="margin-top: 12px">CI/CD dashboards</div>
+<div class="grid cols-12">
+  <div class="span-6" id="emb-cicd-runs"></div>
+  <div class="span-6" id="emb-cicd-durations"></div>
+  <div class="span-4" id="emb-cicd-runner-queue"></div>
+  <div class="span-8" id="emb-cicd-log-tail"></div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets;
+
+  App.pages.cicd = async function (root) {
+    bootStrip();
+    bootEmbeds();
+  };
+
+  function bootStrip() {
+    // Cheap operator orientation — three counters that don't require
+    // hitting the GitHub API from the Python side. Hard-coded values
+    // are placeholders; the Grafana panels below are the real surface.
+    const strip = document.getElementById("cicd-strip");
+    strip.innerHTML = ["host", "runner", "src"].map(k =>
+      `<div data-stat="${k}"></div>`).join("");
+    W.StatCard.render(strip.querySelector("[data-stat=host]"), {
+      title: "Runner host",
+      value: "gmk-nucbox",
+      valueClass: "muted",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=runner]"), {
+      title: "Runner path",
+      value: "/home/sibyl/gh-runner/",
+      valueClass: "muted",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=src]"), {
+      title: "Workflows",
+      value: ".github/workflows/{ci,test,ci-fail-dispatch}.yml",
+      valueClass: "muted",
+    });
+  }
+
+  async function bootEmbeds() {
+    try {
+      const data = await App.fetchJSON("/api/portal/grafana-embeds");
+      const items = (data.panels && data.panels.cicd) || [];
+      const map = {
+        "cicd-runs": "emb-cicd-runs",
+        "cicd-durations": "emb-cicd-durations",
+        "cicd-runner-queue": "emb-cicd-runner-queue",
+        "cicd-log-tail": "emb-cicd-log-tail",
+      };
+      const heights = {
+        "cicd-runs": 360,
+        "cicd-durations": 320,
+        "cicd-runner-queue": 280,
+        "cicd-log-tail": 320,
+      };
+      for (const item of items) {
+        const tid = map[item.id];
+        if (!tid) continue;
+        const el = document.getElementById(tid);
+        if (el) W.GrafanaEmbed.render(el, {
+          url: item.url, title: item.title, height: heights[item.id] || 260,
+        });
+      }
+    } catch (err) {
+      console.warn("cicd embeds:", err);
+    }
+  }
+})();
+</script>

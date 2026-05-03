@@ -1,0 +1,174 @@
+{
+  "__inputs": [
+    {
+      "name": "DS_GITHUB",
+      "label": "GitHub",
+      "description": "grafana-github-datasource — read-only PAT with repo:status, actions:read scope",
+      "type": "datasource",
+      "pluginId": "grafana-github-datasource",
+      "pluginName": "GitHub"
+    },
+    {
+      "name": "DS_LOKI",
+      "label": "Loki",
+      "description": "Loki tail of /home/sibyl/gh-runner/_diag/Runner_*.log + Worker_*.log",
+      "type": "datasource",
+      "pluginId": "loki",
+      "pluginName": "Loki"
+    }
+  ],
+  "__requires": [
+    {
+      "type": "datasource",
+      "id": "grafana-github-datasource",
+      "name": "GitHub",
+      "version": "1.0.0"
+    },
+    {
+      "type": "datasource",
+      "id": "loki",
+      "name": "Loki",
+      "version": "2.0.0"
+    },
+    {
+      "type": "grafana",
+      "id": "grafana",
+      "name": "Grafana",
+      "version": "11.0.0"
+    }
+  ],
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": { "type": "grafana", "uid": "-- Grafana --" },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "Sibyl CI/CD — self-hosted GitHub Actions runner status (workflow runs + log tail). The runner lives at /home/sibyl/gh-runner/ and executes .github/workflows/{ci,test,ci-fail-dispatch}.yml. This dashboard is iframed into the portal's CI/CD page (/cicd) — see PAGES['cicd'] in src/sibyl/monitoring/portal_routes.py.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Workflow runs (last 24h)",
+      "description": "From grafana-github-datasource: rows are workflow runs with status (queued/in_progress/completed) + conclusion (success/failure/cancelled) + commit SHA + actor.",
+      "datasource": { "type": "grafana-github-datasource", "uid": "github" },
+      "type": "table",
+      "gridPos": { "h": 12, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "owner": "raold",
+          "repository": "sibyl",
+          "queryType": "Workflow_Runs",
+          "options": { "limit": 50 },
+          "refId": "A"
+        }
+      ],
+      "options": { "showHeader": true }
+    },
+    {
+      "id": 2,
+      "title": "Job duration trend (p50 / p95)",
+      "description": "Per-workflow job duration over time. Replaces 'is CI getting slower' eyeball-checks.",
+      "datasource": { "type": "grafana-github-datasource", "uid": "github" },
+      "type": "timeseries",
+      "gridPos": { "h": 10, "w": 12, "x": 12, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 15
+          },
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "owner": "raold",
+          "repository": "sibyl",
+          "queryType": "Workflow_Usage",
+          "options": { "workflow": "ci.yml" },
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Runner queue depth",
+      "description": "Pending + in-progress jobs on the gmk-nucbox self-hosted runner.",
+      "datasource": { "type": "grafana-github-datasource", "uid": "github" },
+      "type": "stat",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 12 },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 3 },
+              { "color": "red", "value": 8 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "owner": "raold",
+          "repository": "sibyl",
+          "queryType": "Workflow_Runs",
+          "options": { "status": "queued" },
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Live runner log tail",
+      "description": "Promtail tail of /home/sibyl/gh-runner/_diag/Runner_*.log + Worker_*.log via Loki. Operator-facing: 'what is the runner actually doing right now'.",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "type": "logs",
+      "gridPos": { "h": 12, "w": 16, "x": 8, "y": 12 },
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": false,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "expr": "{job=\"gh-runner\"} | line_format \"{{.timestamp}} [{{.severity}}] {{.message}}\"",
+          "refId": "A"
+        }
+      ]
+    }
+  ],
+  "schemaVersion": 39,
+  "style": "dark",
+  "tags": ["sibyl", "cicd", "github-actions"],
+  "templating": { "list": [] },
+  "time": { "from": "now-24h", "to": "now" },
+  "timepicker": {
+    "refresh_intervals": ["5s", "10s", "30s", "1m", "5m"]
+  },
+  "timezone": "browser",
+  "title": "Sibyl CI/CD",
+  "uid": "sibyl-cicd",
+  "version": 1,
+  "weekStart": ""
+}

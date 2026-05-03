@@ -1,0 +1,41 @@
+[Unit]
+Description=Sibyl Promtail — tail GH Actions runner logs into Loki
+After=network-online.target
+Wants=network-online.target
+
+# Audit 2026-05-02 follow-up (Phase L.10): feeds the live-log panel of
+# the Sibyl portal's CI/CD page (/cicd). Tails
+# /home/sibyl/gh-runner/_diag/Runner_*.log + Worker_*.log, parses the
+# severity/component/timestamp fields, and ships to Loki at
+# 127.0.0.1:3100. Loki ships with its default storage in
+# /var/lib/loki — sized for ~7 days at the runner's typical log volume
+# (~10MB/day). Bump retention there if you want longer.
+#
+# One-time setup before enabling:
+#   apt-get install -y loki promtail
+#   mkdir -p /var/lib/promtail && chown promtail:promtail /var/lib/promtail
+#   cp deploy/observability/promtail/sibyl-cicd.yml /etc/promtail/
+
+[Service]
+Type=simple
+User=promtail
+Group=promtail
+ExecStart=/usr/bin/promtail -config.file=/etc/promtail/sibyl-cicd.yml
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=30
+
+# Tighten where Promtail can write — only its positions file + journal.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/home/sibyl/gh-runner/_diag /etc/promtail
+ReadWritePaths=/var/lib/promtail
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-promtail
+
+[Install]
+WantedBy=default.target

@@ -99,6 +99,7 @@ class TestShellAndPages:
             "chatops",
             "architect",
             "alpha-health",
+            "cicd",
             "settings",
         ],
     )
@@ -108,6 +109,21 @@ class TestShellAndPages:
         assert "html" in r.headers["content-type"].lower()
         # Fragments are non-empty and contain at least a page-title.
         assert "page-title" in r.text or "page-error" in r.text
+
+    def test_cicd_page_declares_grafana_embed_mounts(self, client):
+        # Phase L.10: CI/CD page exists and contains the four Grafana
+        # iframe mount points keyed by panel id; ensures the new page is
+        # wired to /api/portal/grafana-embeds → cicd group → 4 panel ids.
+        r = client.get("/pages/cicd")
+        assert r.status_code == 200
+        body = r.text
+        for el_id in (
+            "emb-cicd-runs",
+            "emb-cicd-durations",
+            "emb-cicd-runner-queue",
+            "emb-cicd-log-tail",
+        ):
+            assert el_id in body, f"cicd page missing mount #{el_id}"
 
     def test_unknown_page_returns_404(self, client):
         r = client.get("/pages/does-not-exist")
@@ -210,6 +226,20 @@ class TestPortalDataEndpoints:
         assert "live" in data["panels"]
         assert "risk" in data["panels"]
         assert "infra" in data["panels"]
+        # Phase L.10: CI/CD group is part of the embed taxonomy with
+        # 4 panels keyed by id (cicd-runs, cicd-durations,
+        # cicd-runner-queue, cicd-log-tail) wired to the sibyl-cicd
+        # dashboard UID.
+        assert "cicd" in data["panels"]
+        cicd_ids = {p["id"] for p in data["panels"]["cicd"]}
+        assert cicd_ids == {
+            "cicd-runs",
+            "cicd-durations",
+            "cicd-runner-queue",
+            "cicd-log-tail",
+        }
+        for item in data["panels"]["cicd"]:
+            assert item["uid"] == "sibyl-cicd"
         # Each panel has a non-empty URL when base is set.
         for item in data["panels"]["live"]:
             assert item["url"].startswith("https://grafana.example.com/d-solo/")
