@@ -152,8 +152,17 @@ class TestTrainPipeline:
 
     def test_train_produces_5_artifacts(self, mock_db, tmp_path):
         """Train with synthetic data, verify 5 files saved."""
-        # Create synthetic games
+        # Create synthetic games. Seed + force both home_win classes in
+        # the val set (last 5 games) — without this, the unseeded RNG
+        # could randomly produce a single-class y vector and XGBoost
+        # raises "Invalid classes inferred from unique values of y"
+        # at fit time. Same guard pattern as test_train_returns_metrics.
         n_games = 20
+        rng_scores = np.random.RandomState(7)
+        home_scores = rng_scores.randint(14, 35, n_games)
+        away_scores = rng_scores.randint(14, 35, n_games)
+        away_scores[-1] = home_scores[-1] + 3  # at least one away win in val
+        away_scores[-2] = home_scores[-2] - 3  # at least one home win in val
         games_df = pd.DataFrame(
             {
                 "game_id": [f"g{i}" for i in range(n_games)],
@@ -161,8 +170,8 @@ class TestTrainPipeline:
                 "week": list(range(1, 16)) + list(range(1, 6)),
                 "home_team": ["KC"] * n_games,
                 "away_team": ["DEN"] * n_games,
-                "home_score": np.random.randint(14, 35, n_games),
-                "away_score": np.random.randint(14, 35, n_games),
+                "home_score": home_scores,
+                "away_score": away_scores,
             }
         )
         mock_db.fetch_dataframe.return_value = games_df
