@@ -39,6 +39,8 @@
       this.refreshTopbar();
       setInterval(() => this.refreshTopbar(), 5000);
       setInterval(() => this.tickClock(), 1000);
+      // Phase L.30: poll CI health every 30s; updates the header dot.
+      this.startCiHealthPoll();
       this.tickClock();
 
       // Initial route from hash or default to live
@@ -394,6 +396,59 @@
         dot.classList.toggle("dead", !live);
       }
       if (txt) txt.textContent = live ? "live" : "offline";
+    },
+
+    /* ─────── Phase L.30 — global CI health dot in header ─────── */
+    /* Refreshed every 30s by polling /api/portal/cicd. The dot styling
+     * piggybacks on .conn-dot's live/dead classes (already in CSS) and
+     * adds a 'warn' state for in-flight runs. */
+    _ciState: { last: null, timer: null },
+
+    async _refreshCiHealth() {
+      const dot = document.getElementById("ci-dot");
+      const txt = document.getElementById("ci-state");
+      if (!dot || !txt) return;
+      try {
+        const data = await this.fetchJSON("/api/portal/cicd");
+        const runs = (data && data.recent_runs) || [];
+        // Take the most recent COMPLETED run on main as the canonical
+        // "is CI healthy" answer. In-flight runs flag the dot yellow.
+        const inFlight = runs.some(
+          (r) => (r.status === "in_progress" || r.status === "queued")
+                  && r.headBranch === "main"
+        );
+        const lastMain = runs.find((r) => r.status === "completed" && r.headBranch === "main");
+        const conclusion = lastMain ? lastMain.conclusion : null;
+        let cls, label;
+        if (conclusion === "success") {
+          cls = "live"; label = inFlight ? "CI ✓ (running)" : "CI ✓";
+        } else if (conclusion === "failure" || conclusion === "cancelled") {
+          cls = "dead"; label = inFlight ? "CI ✗ (running)" : "CI ✗";
+        } else if (inFlight) {
+          cls = "warn"; label = "CI …";
+        } else {
+          cls = ""; label = "CI ?";
+        }
+        dot.className = "conn-dot " + cls;
+        txt.textContent = label;
+        // Tooltip: short ago string + sha
+        if (lastMain) {
+          const sec = Math.max(1, Math.floor((Date.now() - new Date(lastMain.createdAt).getTime()) / 1000));
+          const ago = sec < 60 ? `${sec}s` : sec < 3600 ? `${Math.floor(sec/60)}m`
+                    : sec < 86400 ? `${Math.floor(sec/3600)}h` : `${Math.floor(sec/86400)}d`;
+          const cell = document.getElementById("topbar-ci-cell");
+          if (cell) cell.title = `CI ${conclusion || "?"} ${ago} ago · ${(lastMain.headSha||"").slice(0,8)} · click for /cicd`;
+        }
+      } catch (_) {
+        // 401 / network failure — leave the dot in its previous state
+        // rather than blinking; user might just be on a bad network.
+      }
+    },
+
+    startCiHealthPoll() {
+      if (this._ciState.timer) return;  // idempotent
+      this._refreshCiHealth();
+      this._ciState.timer = setInterval(() => this._refreshCiHealth(), 30_000);
     },
 
     /* ─────── Event-bus ─────── */

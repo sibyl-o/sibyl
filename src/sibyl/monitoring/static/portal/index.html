@@ -25,6 +25,12 @@
         <div id="workspace-dropdown-list" role="menu"></div>
       </div>
       <span class="stat"><span class="conn-dot" id="ws-dot"></span><span class="stat-label" id="ws-state">offline</span></span>
+      <!-- Phase L.30 — global CI health dot. Refreshed every 30s by
+           portal.js _ciHealthPoll(); click jumps to /cicd page. -->
+      <a class="stat topbar-link" id="topbar-ci-cell" href="#cicd"
+         title="CI health (click for /cicd page)">
+        <span class="conn-dot" id="ci-dot"></span><span class="stat-label" id="ci-state">CI —</span>
+      </a>
       <span class="clock" id="clock">—</span>
       <button id="cmdk-trigger" title="Open command palette">⌘K</button>
     </header>

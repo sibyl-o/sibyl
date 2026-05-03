@@ -583,6 +583,9 @@ table.dense .truncate {
 }
 .conn-dot.live { background: var(--green); box-shadow: 0 0 6px rgba(0, 214, 143, 0.6); }
 .conn-dot.dead { background: var(--red); }
+/* Phase L.30 — yellow for in-flight CI runs (--yellow may not exist in
+ * all themes; pick a stable yellow with a soft glow). */
+.conn-dot.warn { background: #f9a825; box-shadow: 0 0 6px rgba(249, 168, 37, 0.6); }
 
 /* Page-error fallback */
 .page-error {
