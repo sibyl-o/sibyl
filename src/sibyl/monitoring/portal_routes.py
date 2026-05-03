@@ -284,8 +284,33 @@ async def _backfill_since(websocket: Any, since_id: int) -> int:
 # ---------------------------------------------------------------------------
 
 
+_INLINE_SCRIPT_OPEN_RE = re.compile(r"<script>")
+
+
+def _stamp_csp_nonce(body: str) -> str:
+    """Inject the per-process CSP nonce into every bare ``<script>`` tag.
+
+    Audit 2026-05-02 C1: with ``'unsafe-inline'`` removed from the
+    ``script-src`` directive, every inline script must carry a
+    ``nonce`` attribute matching the response's CSP. All page fragments
+    use the bare ``<script>...</script>`` form (no attributes), so a
+    targeted regex is safe — anything more elaborate (``<script src=…>``
+    or ``<script type=module>``) is left alone because external scripts
+    don't need a nonce when ``'self'`` is in the directive.
+    """
+    from sibyl.monitoring.ops_dashboard import CSP_NONCE
+
+    return _INLINE_SCRIPT_OPEN_RE.sub(f'<script nonce="{CSP_NONCE}">', body)
+
+
 def _read_page_fragment(name: str) -> str:
-    """Read a page fragment file or return a generated stub."""
+    """Read a page fragment file or return a generated stub.
+
+    The returned HTML has the per-process CSP nonce stamped onto every
+    inline ``<script>`` tag so the recreated script elements (portal.js
+    walks fragment HTML and re-injects scripts into the shell DOM)
+    execute under the shell's CSP.
+    """
     fname = PAGES.get(name)
     if fname is None:
         return f"<div class='page-error'>unknown page '{name}'</div>"
@@ -293,22 +318,26 @@ def _read_page_fragment(name: str) -> str:
     if not path.is_file():
         return f"<div class='page-error'>page fragment missing: {fname} (expected at {path})</div>"
     try:
-        return path.read_text(encoding="utf-8")
+        body = path.read_text(encoding="utf-8")
     except OSError as exc:
         logger.warning("portal_routes: page read failed: %s", exc)
         return f"<div class='page-error'>page read failed: {exc}</div>"
+    return _stamp_csp_nonce(body)
 
 
 def _read_index_html() -> str:
     """Read the shell HTML or fall back to a minimal scaffold.
 
     Used by ``GET /`` on the main app — we keep this reader colocated
-    with the page logic so layout + routing stay in lock-step.
+    with the page logic so layout + routing stay in lock-step. The CSP
+    nonce is stamped onto inline scripts (none today, but future-proof)
+    so the shell doesn't break the moment somebody adds an inline
+    <script>; external <script src=…> tags are unaffected.
     """
     path = PORTAL_DIR / "index.html"
     if path.is_file():
         try:
-            return path.read_text(encoding="utf-8")
+            return _stamp_csp_nonce(path.read_text(encoding="utf-8"))
         except OSError as exc:
             logger.warning("portal_routes: index read failed: %s", exc)
     # Minimal scaffold — still server-renderable in case static file is gone.

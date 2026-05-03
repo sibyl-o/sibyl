@@ -91,9 +91,22 @@
         // innerHTML does not execute <script> nodes. Walk and re-inject
         // them so per-page initializers register their handlers on
         // App.pages before bootPage() fires.
+        //
+        // Audit 2026-05-02 C1: with CSP nonce in effect (script-src
+        // 'nonce-…'; no 'unsafe-inline'), the recreated <script> needs
+        // its nonce preserved or the browser refuses to execute it.
+        // The trick: browsers nonce-hide — they move the attribute's
+        // value to the `script.nonce` IDL property and read the
+        // attribute back as empty. So we have to copy via the property
+        // (orig.nonce), NOT via getAttribute('nonce').
         root.querySelectorAll("script").forEach(orig => {
           const s = document.createElement("script");
-          for (const a of orig.attributes) s.setAttribute(a.name, a.value);
+          for (const a of orig.attributes) {
+            // Skip nonce — handled below via the IDL property.
+            if (a.name === "nonce") continue;
+            s.setAttribute(a.name, a.value);
+          }
+          if (orig.nonce) s.nonce = orig.nonce;
           s.text = orig.textContent;
           orig.parentNode.replaceChild(s, orig);
         });

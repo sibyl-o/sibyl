@@ -1424,6 +1424,68 @@ class TestWebsocketBackpressure:
                 )
 
 
+class TestContentSecurityPolicy:
+    """Audit 2026-05-02 C1 / W2 CRITICAL: drop ``'unsafe-inline'`` from
+    ``script-src`` so a stored-XSS payload that bypasses ``escapeHtml``
+    (defense-in-depth chain established in earlier phases) cannot
+    actually execute. Per-process CSP nonce stamped onto every inline
+    ``<script>`` so the SPA-style page-fragment innerHTML+script-recreate
+    flow keeps working under the tighter policy."""
+
+    def test_csp_header_no_longer_allows_unsafe_inline_scripts(self, client):
+        r = client.get("/")
+        assert r.status_code == 200
+        csp = r.headers.get("Content-Security-Policy", "")
+        # The directive we hardened — script-src must NOT contain
+        # 'unsafe-inline' anymore. (style-src may; that's a separate
+        # finding outside C1.)
+        script_directive = ""
+        for chunk in csp.split(";"):
+            chunk = chunk.strip()
+            if chunk.startswith("script-src "):
+                script_directive = chunk
+                break
+        assert script_directive, f"CSP missing script-src directive: {csp!r}"
+        assert "'unsafe-inline'" not in script_directive, (
+            f"script-src still allows unsafe-inline (audit C1): {script_directive!r}"
+        )
+        # Sanity — the nonce source must be present so inline scripts
+        # we DO ship (page fragments) still execute.
+        assert "'nonce-" in script_directive, (
+            f"script-src missing nonce source: {script_directive!r}"
+        )
+
+    def test_page_fragment_inline_scripts_carry_nonce(self, client):
+        # Pick an arbitrary page that we know has an inline initializer.
+        r = client.get("/pages/audit")
+        assert r.status_code == 200
+        body = r.text
+        # The fragment ships at least one ``<script>...</script>`` block
+        # for App.pages.audit registration. After C1 every bare opening
+        # tag must be stamped with nonce attribute.
+        assert "<script>" not in body, (
+            "page fragment still has bare <script>; CSP nonce not stamped"
+        )
+        assert 'nonce="' in body
+
+    def test_page_fragment_nonce_matches_csp_header_nonce(self, client):
+        import re
+
+        r1 = client.get("/")
+        csp = r1.headers.get("Content-Security-Policy", "")
+        m = re.search(r"'nonce-([^']+)'", csp)
+        assert m, f"no nonce in CSP: {csp!r}"
+        csp_nonce = m.group(1)
+
+        r2 = client.get("/pages/audit")
+        body = r2.text
+        # The same nonce must appear in the stamped <script> tag, or
+        # the browser will refuse to execute the recreated script.
+        assert f'nonce="{csp_nonce}"' in body, (
+            f"page-fragment nonce doesn't match CSP nonce {csp_nonce!r}"
+        )
+
+
 class TestWebsocketReconnect:
     """Reconnect behavior: by default the bus is in-memory + per-subscriber,
     so events emitted during a disconnect are NOT replayed automatically.

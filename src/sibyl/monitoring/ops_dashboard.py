@@ -16,6 +16,7 @@ import json
 import logging
 import math
 import os
+import secrets
 import statistics
 import time
 from datetime import UTC, datetime
@@ -23,6 +24,24 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.constants import IPC_BASE_DIR
+
+# Per-process CSP nonce (audit 2026-05-02 C1). Generated once at module
+# load and reused for the lifetime of the dashboard process. Inlined
+# into both the shell + page-fragment HTML, and into the
+# ``Content-Security-Policy`` ``script-src 'nonce-…'`` directive so we
+# can drop ``'unsafe-inline'`` while keeping the SPA-style page-fragment
+# innerHTML+script-recreate flow working — when portal.js recreates a
+# fragment's <script> element under the shell document's CSP, both
+# documents share the same nonce so the recreated tag is allowed.
+#
+# Per-process (not per-response) is intentional: the page-fragment
+# scripts are inserted into the shell DOM via ``createElement('script')
+# + setAttribute('nonce', ...)`` AFTER the shell loaded, and CSP nonces
+# are only honoured when they match the host document's nonce. Per-
+# response nonces would mean each fragment fetch races with the shell's
+# nonce. Single-operator threat model + Cloudflare Access make this
+# acceptable; the entropy budget is still 256 bits per process restart.
+CSP_NONCE = secrets.token_urlsafe(32)
 
 logger = logging.getLogger(__name__)
 
@@ -1786,10 +1805,17 @@ def create_app(project_root: Path | None = None) -> Any:
             # 5 console errors (CSP block + 4 retries). Whitelist the
             # exact host — first-party scripts on portal origin still
             # require self.
+            # Audit 2026-05-02 C1: ``'unsafe-inline'`` removed from
+            # script-src; replaced with the per-process nonce that the
+            # shell + page-fragment HTML stamp on every <script> tag.
+            # Style-src keeps unsafe-inline because the dashboard's
+            # rendered widget code uses ``el.style.cssText`` heavily;
+            # tightening that requires extracting all inline styles.
             response.headers.setdefault(
                 "Content-Security-Policy",
                 "default-src 'self'; "
-                "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; "
+                f"script-src 'self' 'nonce-{CSP_NONCE}' "
+                "https://static.cloudflareinsights.com; "
                 "style-src 'self' 'unsafe-inline'; "
                 "img-src 'self' data:; "
                 "connect-src 'self' wss: https:; "
