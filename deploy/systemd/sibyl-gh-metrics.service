@@ -1,0 +1,29 @@
+[Unit]
+Description=Scrape gh workflow runs → Prometheus textfile metrics
+After=network-online.target
+Wants=network-online.target
+
+# Phase L.29 — runs gh_workflow_metrics.py and writes
+# /var/lib/prometheus-textfile/sibyl_ci.prom for the Prometheus
+# textfile collector to pick up.
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+# Default to a user-writable path for the --user-mode install. Override
+# with SIBYL_GH_METRICS_OUT in /etc/systemd/system if running as a
+# system service that writes /var/lib/prometheus-textfile/.
+Environment=SIBYL_GH_METRICS_OUT=%h/.local/share/sibyl-metrics/sibyl_ci.prom
+Environment=SIBYL_GH_REPO=raold/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/gh_workflow_metrics.py
+
+# Capped runtime — gh API calls should never take 60s.
+TimeoutStartSec=60
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-gh-metrics
+
+[Install]
+WantedBy=default.target
