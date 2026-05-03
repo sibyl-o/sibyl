@@ -1,0 +1,59 @@
+name: Notify red main
+
+# Phase L.28 — Telegram alert when CI on main flips red.
+#
+# Fires whenever CI or Test (the two workflows that gate main) finish
+# in 'failure' state on main. Posts a one-line message to the operator's
+# Telegram via the chat-ops bot. If the bot's secrets aren't configured
+# in the repo, the workflow degrades to a GitHub Actions warning
+# annotation so it never red-bars itself.
+#
+# Required GitHub repo secrets (set via `gh secret set ...`):
+#   TELEGRAM_BOT_TOKEN  — bot HTTP API token (123456:abcdef...)
+#   TELEGRAM_CHAT_ID    — destination chat id (your user id, or a group)
+#
+# The bot itself is the same one src/sibyl/chat_ops/telegram_sender.py
+# uses for chat-ops actions. Setup runbook:
+#   docs/runbooks/cloudflare_access_sibyl_portal.md (search 'Telegram')
+
+on:
+  workflow_run:
+    workflows: ["CI", "Test"]
+    types: [completed]
+
+jobs:
+  notify:
+    if: ${{ github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_branch == 'main' }}
+    runs-on: self-hosted
+    timeout-minutes: 2
+    steps:
+      - name: Send Telegram alert
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
+          COMMIT_MSG: ${{ github.event.workflow_run.head_commit.message }}
+          ACTOR: ${{ github.event.workflow_run.actor.login }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${BOT_TOKEN:-}" || -z "${CHAT_ID:-}" ]]; then
+            echo "::warning::TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set — skipping notification"
+            exit 0
+          fi
+          short_sha="${COMMIT_SHA:0:8}"
+          first_line=$(echo "$COMMIT_MSG" | head -n1 | head -c 120)
+          # Telegram MarkdownV2 escaping is finicky — use plain text
+          # mode with HTML rendering instead.
+          message=$(printf '<b>🔴 %s on main</b>\n<code>%s</code> %s\nby %s\n\n<a href="%s">view run</a>' \
+            "$WORKFLOW" "$short_sha" "$first_line" "$ACTOR" "$RUN_URL")
+          curl -fsS \
+            --data-urlencode "chat_id=${CHAT_ID}" \
+            --data-urlencode "text=${message}" \
+            --data-urlencode "parse_mode=HTML" \
+            --data-urlencode "disable_web_page_preview=true" \
+            "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+            > /dev/null
+          echo "telegram alert sent for run ${RUN_ID}"
