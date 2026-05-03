@@ -1839,6 +1839,86 @@ def create_app(project_root: Path | None = None) -> Any:
 
     app.add_middleware(_SecurityHeadersMiddleware)
 
+    # -- CSRF double-submit (audit 2026-05-02 M1) ----------------------------
+    #
+    # ADMIN endpoints (halt-strategy, clear-killswitch, approve-rec,
+    # workspace mutations, chatops actions) previously relied entirely on
+    # SameSite=Strict cookies for CSRF protection. SameSite is good as
+    # defense-in-depth but not sufficient on its own — older browser
+    # clients, certain mobile webviews, and some proxy edge cases bypass
+    # it. The standard fix is the double-submit cookie pattern: server
+    # sets a non-HttpOnly cookie containing a random token; the client
+    # echoes its value in a custom header on every mutating request; the
+    # server compares the two using ``hmac.compare_digest``.
+    #
+    # We don't add server-side state — the cookie IS the source of truth
+    # (a CSRF attacker on a different origin can't read or set this
+    # cookie under SameSite=Strict, so they can't satisfy the header
+    # check). The token is rotated per process (CSP nonce mechanism)
+    # to bound the window if a token leaks via XSS. /api/* paths
+    # require the header; static assets, the shell, /health, /metrics,
+    # /grafana/* and /ws/* are exempt because they don't mutate state.
+    _CSRF_COOKIE_NAME = "sibyl-csrf"
+    _CSRF_HEADER_NAME = "X-CSRF-Token"
+    _CSRF_MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+    _CSRF_EXEMPT_PREFIXES = ("/static/", "/grafana/", "/ws/")
+    _CSRF_EXEMPT_PATHS = {"/health", "/metrics", "/api/status"}
+    # The first request from a fresh client has no cookie yet — we set it
+    # on the response, so the SUBSEQUENT mutating call carries it. To
+    # avoid bootstrapping pain, mutating calls without a cookie at all
+    # (typical first-load) are denied with a clear 'csrf_required' error
+    # message; the front-end retries after issuing a non-mutating GET.
+    _CSRF_TOKEN = secrets.token_urlsafe(32)
+
+    class _CsrfMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request: Request, call_next):  # type: ignore[override]
+            import hmac as _hmac
+
+            path = request.url.path
+            method = request.method.upper()
+
+            needs_check = (
+                method in _CSRF_MUTATING_METHODS
+                and path not in _CSRF_EXEMPT_PATHS
+                and not any(path.startswith(p) for p in _CSRF_EXEMPT_PREFIXES)
+                # Disabled when bearer-token middleware is also disabled
+                # so unit-test fixtures with SIBYL_AUTH_DISABLED=1 don't
+                # need to plumb CSRF tokens through every mutating call.
+                and not _auth_opt_out
+            )
+
+            if needs_check:
+                cookie_token = request.cookies.get(_CSRF_COOKIE_NAME) or ""
+                header_token = request.headers.get(_CSRF_HEADER_NAME) or ""
+                if not cookie_token or not header_token or not _hmac.compare_digest(
+                    cookie_token, header_token
+                ):
+                    return JSONResponse(
+                        {
+                            "detail": (
+                                "csrf_required: missing or mismatched "
+                                f"{_CSRF_HEADER_NAME} header"
+                            )
+                        },
+                        status_code=403,
+                    )
+
+            response = await call_next(request)
+            # Always (re-)set the cookie so a fresh client picks it up
+            # on its first GET. Idempotent: if the same value is already
+            # set, browsers no-op the duplicate Set-Cookie header.
+            response.set_cookie(
+                key=_CSRF_COOKIE_NAME,
+                value=_CSRF_TOKEN,
+                httponly=False,  # JS must read it to echo as header
+                samesite="strict",
+                secure=False,  # local dev is HTTP; CF Tunnel handles HTTPS
+                path="/",
+            )
+            return response
+
+    app.add_middleware(_CsrfMiddleware)
+
     # -- Health endpoint (exempt from auth) ----------------------------------
 
     @app.get("/health")

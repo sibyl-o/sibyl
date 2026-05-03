@@ -1102,9 +1102,13 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             )
         cooldown = _check_halt_cooldown(strategy, "halt")
         if cooldown is not None:
+            # Audit 2026-05-02 M4: include the standard ``Retry-After``
+            # header so reverse proxies / browsers / scripts get a
+            # structured retry window, not just a free-form detail string.
             raise HTTPException(
                 status_code=429,
                 detail=f"halt rate-limited; retry in {cooldown}s",
+                headers={"Retry-After": str(cooldown)},
             )
         try:
             from sibyl.monitoring.audit_trail import AuditTrail
@@ -1147,6 +1151,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             raise HTTPException(
                 status_code=429,
                 detail=f"clear rate-limited; retry in {cooldown}s",
+                headers={"Retry-After": str(cooldown)},
             )
         try:
             from sibyl.monitoring.audit_trail import AuditTrail

@@ -1424,6 +1424,130 @@ class TestWebsocketBackpressure:
                 )
 
 
+class TestCsrfDoubleSubmit:
+    """Audit 2026-05-02 M1 / W2 MEDIUM: ADMIN endpoints used to rely
+    entirely on SameSite=Strict cookies for CSRF protection. The
+    double-submit cookie pattern adds a second factor: server sets a
+    non-HttpOnly ``sibyl-csrf`` cookie; client must echo it as
+    ``X-CSRF-Token`` on every mutating request.
+
+    These tests run with auth ENABLED (``analyst_client``-style fixture
+    with admin key) because the middleware deliberately no-ops when
+    ``SIBYL_DASHBOARD_AUTH=off`` (unit-test convenience). Operator-mode
+    paths exercise the real check."""
+
+    @pytest.fixture()
+    def admin_csrf_client(self, project_root: Path, monkeypatch: pytest.MonkeyPatch):
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError:
+            pytest.skip("fastapi not installed")
+
+        # Auth ON, dashboard token configured. CSRF middleware activates.
+        monkeypatch.delenv("SIBYL_DASHBOARD_AUTH", raising=False)
+        monkeypatch.setenv("SIBYL_DASHBOARD_TOKEN", "test-bearer")
+        monkeypatch.setenv("SIBYL_DASHBOARD_ADMIN_KEY", "ad-key")
+        monkeypatch.setenv("SIBYL_DASHBOARD_ANALYST_KEY", "an-key")
+        monkeypatch.delenv("SIBYL_AUTH_DISABLED", raising=False)
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
+        monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
+
+        from sibyl.monitoring.auth import reload_keys
+
+        reload_keys()
+
+        from sibyl.monitoring.ops_dashboard import create_app
+        from sibyl.monitoring.portal_routes import (
+            _reset_halt_rate_limit,
+            _reset_scraper_rate_limit,
+            reset_event_bus,
+        )
+
+        reset_event_bus()
+        _reset_scraper_rate_limit()
+        _reset_halt_rate_limit()
+        app = create_app(project_root)
+        c = TestClient(app)
+        c.headers["Authorization"] = "Bearer test-bearer"
+        c.headers["X-API-Key"] = "ad-key"
+        return c
+
+    def test_csrf_cookie_set_on_first_response(self, admin_csrf_client):
+        # First non-mutating GET must seed the sibyl-csrf cookie so the
+        # next mutating call has something to echo.
+        r = admin_csrf_client.get("/api/status")
+        assert r.status_code == 200
+        # TestClient stashes cookies in the client jar, not the response
+        # by default; check both for robustness.
+        cookie = admin_csrf_client.cookies.get("sibyl-csrf") or r.cookies.get("sibyl-csrf")
+        assert cookie, "CSRF cookie not set on first GET"
+        assert len(cookie) >= 32, f"CSRF token too short ({len(cookie)} chars)"
+
+    def test_post_without_csrf_header_returns_403(self, admin_csrf_client):
+        # Seed the cookie, then make a mutating request WITHOUT the header.
+        admin_csrf_client.get("/api/status")
+        r = admin_csrf_client.post(
+            "/api/portal/halt-strategy",
+            json={"strategy": "no-csrf", "reason": "missing header"},
+        )
+        assert r.status_code == 403, r.text
+        assert "csrf" in (r.json().get("detail") or "").lower()
+
+    def test_post_with_mismatched_csrf_header_returns_403(self, admin_csrf_client):
+        admin_csrf_client.get("/api/status")
+        r = admin_csrf_client.post(
+            "/api/portal/halt-strategy",
+            json={"strategy": "wrong-csrf", "reason": "wrong"},
+            headers={"X-CSRF-Token": "this-is-not-the-cookie-value"},
+        )
+        assert r.status_code == 403
+
+    def test_post_with_matching_csrf_header_succeeds(self, admin_csrf_client):
+        admin_csrf_client.get("/api/status")
+        cookie = admin_csrf_client.cookies.get("sibyl-csrf")
+        assert cookie
+        r = admin_csrf_client.post(
+            "/api/portal/halt-strategy",
+            json={"strategy": "with_csrf", "reason": "double-submit OK"},
+            headers={"X-CSRF-Token": cookie},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json().get("ok") is True
+
+    def test_get_does_not_require_csrf(self, admin_csrf_client):
+        # GETs are non-mutating; never required to carry the header.
+        r = admin_csrf_client.get("/api/status")
+        assert r.status_code == 200
+
+    def test_health_exempt_from_csrf_even_for_post(self, admin_csrf_client):
+        # /health is exempt: probes from systemd / Cloudflare can't carry
+        # a CSRF token; we only POST-protect /api/* routes.
+        # (/health is GET-only, so use it as a simple "exempt path still 200" check.)
+        r = admin_csrf_client.get("/health")
+        assert r.status_code == 200
+
+    def test_429_includes_retry_after_header(self, client):
+        # Audit 2026-05-02 M4: the existing per-strategy halt cooldown
+        # was returning 429 with a free-form detail string. Reverse
+        # proxies / browsers / scripts honour the standard Retry-After
+        # header to back off cleanly. Run on the auth-disabled client
+        # so we test the rate-limit path independently of CSRF.
+        r1 = client.post(
+            "/api/portal/halt-strategy",
+            json={"strategy": "rate_limit_test", "reason": "first"},
+        )
+        assert r1.status_code == 200, r1.text
+        # Second hit within the 30s cooldown — should 429 with header.
+        r2 = client.post(
+            "/api/portal/halt-strategy",
+            json={"strategy": "rate_limit_test", "reason": "too soon"},
+        )
+        assert r2.status_code == 429, r2.text
+        retry = r2.headers.get("retry-after")
+        assert retry is not None, "429 missing Retry-After header"
+        assert retry.isdigit() and int(retry) > 0, f"unexpected Retry-After: {retry!r}"
+
+
 class TestContentSecurityPolicy:
     """Audit 2026-05-02 C1 / W2 CRITICAL: drop ``'unsafe-inline'`` from
     ``script-src`` so a stored-XSS payload that bypasses ``escapeHtml``

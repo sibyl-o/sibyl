@@ -175,6 +175,17 @@
         h["X-API-Key"] = key;
         h["Authorization"] = `Bearer ${key}`;
       }
+      // Audit 2026-05-02 M1 — CSRF double-submit. Read the
+      // sibyl-csrf cookie (set on every response by the server) and
+      // echo it on every mutating request. SameSite=Strict guarantees
+      // a cross-origin attacker can't read or set the cookie, so
+      // matching cookie+header proves the request came from a tab the
+      // operator actually opened.
+      const csrf = (document.cookie.split(";")
+        .map(c => c.trim())
+        .find(c => c.startsWith("sibyl-csrf=")) || "")
+        .slice("sibyl-csrf=".length);
+      if (csrf) h["X-CSRF-Token"] = decodeURIComponent(csrf);
       return h;
     },
 
