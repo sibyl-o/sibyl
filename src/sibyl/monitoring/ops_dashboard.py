@@ -65,6 +65,18 @@ _PAPER_STATE_REGISTRY: dict[str, tuple[str, str]] = {
     "paper_vrp_state.json": ("vrp", "VRP Harvest"),
 }
 
+
+# Single source of truth for "the set of domains this dashboard knows
+# about". Audit 2026-05-02 D6 / W4 §4 finding #6: ``_PAPER_STATE_REGISTRY``
+# already enumerates all 9 domain entries (8 unique domain names), but
+# the autopilot endpoint had its own hardcoded ``_VALID_DOMAINS = (…7…)``
+# tuple that drifted — equities-options + VRP weren't there. Derive both
+# from this constant so adding a domain only requires touching one
+# registry.
+_KNOWN_DOMAINS: tuple[str, ...] = tuple(
+    sorted({domain for (domain, _label) in _PAPER_STATE_REGISTRY.values()})
+)
+
 # Data sources to check for freshness
 _DATA_SOURCES: list[tuple[str, str, int]] = [
     # (display_name, relative_path, stale_threshold_seconds)
@@ -1424,19 +1436,13 @@ def _read_autopilot_state(reader: DashboardDataReader) -> dict[str, Any]:
     """
     from sibyl.models.registry import ModelRegistry
 
-    _VALID_DOMAINS = (
-        "nfl",
-        "crypto",
-        "economics",
-        "mlb",
-        "nhl",
-        "weather",
-        "equities",
-    )
-
+    # Audit 2026-05-02 D6: derive from the single ``_KNOWN_DOMAINS``
+    # source of truth instead of redeclaring locally. Adding a domain
+    # to ``_PAPER_STATE_REGISTRY`` (top of file) makes it appear here
+    # automatically.
     registry = ModelRegistry()
     domains: dict[str, Any] = {}
-    for d in _VALID_DOMAINS:
+    for d in _KNOWN_DOMAINS:
         prod = registry.get_production(d)
         shadow = registry.get_shadow_production(d)
         domains[d] = {

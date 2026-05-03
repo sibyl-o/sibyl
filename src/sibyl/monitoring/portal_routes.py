@@ -1389,6 +1389,55 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             logger.exception("deprecate request failed")
             return {"ok": False, "error": _safe_error(exc)}
 
+    # -- Listener health (audit 2026-05-02 D10) ------------------------------
+
+    @router.get("/api/portal/listener-health")
+    async def api_listener_health(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Surface ChatActionsListener + AnomalyToTicketSubscriber liveness.
+
+        The dashboard's startup hook wraps both in try/except so a PG
+        outage at boot doesn't crash uvicorn — but operators were left
+        with no way to tell whether the listener was actually running
+        or had silently fallen back to polling. This endpoint exposes
+        ``started`` (thread alive?), ``pg_available`` (LISTEN succeeded
+        on the connection?), and a one-line ``mode`` summary so the
+        Live page can render a green/yellow/red dot.
+        """
+        from sibyl.chat_ops.notify_listener import get_listener
+        from sibyl.learning.anomaly_to_ticket import get_subscriber
+
+        listener = get_listener()
+        if listener is None:
+            chat_state: dict[str, Any] = {
+                "started": False,
+                "pg_available": False,
+                "mode": "not_started",
+            }
+        else:
+            alive = listener.is_alive
+            chat_state = {
+                "started": alive,
+                "pg_available": listener.pg_available,
+                "mode": (
+                    "listening"
+                    if alive and listener.pg_available
+                    else ("polling_fallback" if not listener.pg_available else "stopped")
+                ),
+            }
+
+        sub = get_subscriber()
+        anom_state: dict[str, Any] = {
+            "started": sub is not None,
+            "mode": "subscribed" if sub is not None else "not_started",
+        }
+
+        return {
+            "chat_actions_listener": chat_state,
+            "anomaly_to_ticket_subscriber": anom_state,
+        }
+
     # -- Grafana embed-URL helper for the front-end --------------------------
 
     @router.get("/api/portal/grafana-embeds")

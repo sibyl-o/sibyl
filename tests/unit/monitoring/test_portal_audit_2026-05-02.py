@@ -1424,6 +1424,54 @@ class TestWebsocketBackpressure:
                 )
 
 
+class TestListenerHealthEndpoint:
+    """Audit 2026-05-02 D10: surface ChatActionsListener +
+    AnomalyToTicketSubscriber liveness so an operator can tell whether
+    real-time fan-out is working or has silently fallen back to polling
+    (the startup hook wraps both in try/except so a PG outage at boot
+    doesn't crash uvicorn — but the failure was previously invisible)."""
+
+    def test_returns_shape_when_neither_listener_started(self, client, monkeypatch):
+        from sibyl.chat_ops import notify_listener as nl
+        from sibyl.learning import anomaly_to_ticket as att
+
+        monkeypatch.setattr(nl, "_LISTENER", None)
+        monkeypatch.setattr(att, "_SUBSCRIBER", None)
+
+        r = client.get("/api/portal/listener-health")
+        assert r.status_code == 200
+        body = r.json()
+        for k in ("chat_actions_listener", "anomaly_to_ticket_subscriber"):
+            assert k in body
+        assert body["chat_actions_listener"]["started"] is False
+        assert body["chat_actions_listener"]["mode"] == "not_started"
+        assert body["anomaly_to_ticket_subscriber"]["started"] is False
+
+    def test_returns_listening_when_pg_up(self, client, monkeypatch):
+        from sibyl.chat_ops import notify_listener as nl
+
+        class _FakeListener:
+            is_alive = True
+            pg_available = True
+
+        monkeypatch.setattr(nl, "_LISTENER", _FakeListener())
+        r = client.get("/api/portal/listener-health")
+        assert r.status_code == 200
+        assert r.json()["chat_actions_listener"]["mode"] == "listening"
+
+    def test_returns_polling_fallback_when_pg_down(self, client, monkeypatch):
+        from sibyl.chat_ops import notify_listener as nl
+
+        class _FakeListener:
+            is_alive = True
+            pg_available = False
+
+        monkeypatch.setattr(nl, "_LISTENER", _FakeListener())
+        r = client.get("/api/portal/listener-health")
+        assert r.status_code == 200
+        assert r.json()["chat_actions_listener"]["mode"] == "polling_fallback"
+
+
 class TestSafeErrorDoesNotLeakInternals:
     """Audit 2026-05-02 M5 / W2 MEDIUM: route handlers used to return
     ``{"error": str(exc)}`` so any backend exception leaked tracebacks,
