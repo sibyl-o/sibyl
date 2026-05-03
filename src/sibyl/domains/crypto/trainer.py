@@ -1317,6 +1317,27 @@ class CryptoModelTrainer:
                 )
             if retrained_stacker is not None:
                 dirichlet_stacker = retrained_stacker
+                # Phase L observability: surface the post-retrain expert
+                # composition into both the run log and the metrics dict
+                # so an operator can see whether DL experts actually wired
+                # in. Without this, P3A 2026-05-02 saw silent DL training
+                # — the stacker was correctly fit with 4 experts but no
+                # log line confirmed it.
+                _expert_names = list(retrained_stacker.expert_names)
+                _alphas = dict(retrained_stacker.alphas)
+                logger.info(
+                    "DirichletStacker now blends %d experts: %s (alphas=%s, n_updates=%d)",
+                    len(_expert_names),
+                    _expert_names,
+                    _alphas,
+                    retrained_stacker.n_updates,
+                )
+                metrics["dl_experts"] = {
+                    "expert_names": _expert_names,
+                    "alphas": _alphas,
+                    "n_updates": int(retrained_stacker.n_updates),
+                    "fitted": bool(retrained_stacker.fitted),
+                }
 
         # Phase 6b (optional): Train NeuralStacker as alternative to Dirichlet
         if use_neural_stacker and dirichlet_stacker is not None:

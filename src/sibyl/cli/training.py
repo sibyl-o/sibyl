@@ -945,6 +945,23 @@ def train_impl(
     if bayesian_test:
         bayesian = True
 
+    # Audit 2026-05-02 Phase L: wire structured logging so log_timing
+    # context managers and INFO-level logger.info() calls in trainers
+    # actually print. Without this, root logger defaults to WARNING and
+    # all "TFT expert saved", "ChronosLite finished", "MAE pretrain"
+    # messages are silently dropped — the training succeeds but appears
+    # to do nothing (P3A invisible-DL-training bug 2026-05-02).
+    # SIBYL_TRAIN_LOG_LEVEL env var can override (default INFO; set to
+    # WARNING to suppress in CI test runs).
+    import os as _os
+
+    from sibyl.log_config import configure_logging
+
+    configure_logging(
+        level=_os.environ.get("SIBYL_TRAIN_LOG_LEVEL", "INFO"),
+        json_output=False,
+    )
+
     # Default val_season + seasons to the current calendar year, so
     # MLB/NHL/NFL retrains scheduled past Jan 1 don't freeze on the
     # previous-season holdout (every retrain produced byte-identical
