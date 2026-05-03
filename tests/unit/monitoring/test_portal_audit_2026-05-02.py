@@ -1425,20 +1425,23 @@ class TestWebsocketBackpressure:
 
 
 class TestWebsocketReconnect:
-    """Document the reconnect behaviour: events emitted while a client is
-    disconnected are NOT replayed on reconnect — the bus is in-memory only.
+    """Reconnect behavior: by default the bus is in-memory + per-subscriber,
+    so events emitted during a disconnect are NOT replayed automatically.
 
-    This test pins that policy so a future operator who wants persistence
-    has to consciously change the contract."""
+    Audit 2026-05-02 H2 / W4 §2.4 added an opt-in replay path: if the
+    client passes ``?since=<event_id>`` (the highest ``_replay_id`` it
+    received before the disconnect), the server backfills from the
+    persistent ``sibyl_events`` table before going live, capped at
+    ``_WS_BACKFILL_LIMIT`` rows so a long outage doesn't monopolise the
+    socket."""
 
-    def test_events_during_disconnect_window_are_not_replayed(self, client):
-        # 1. Connect, get hello, disconnect.
+    def test_no_replay_without_since_param(self, client):
+        # Default contract — no ``?since=`` → no backfill. Pins the
+        # baseline so the audit can see what changed.
         with client.websocket_connect("/ws/live") as ws1:
             hello1 = ws1.receive_json()
             assert hello1["event"] == "hello"
 
-        # 2. Publish events while no subscriber is attached. These have
-        # no destination — bus drops them on the floor.
         for i in range(3):
             r = client.post(
                 "/api/portal/halt-strategy",
@@ -1446,26 +1449,123 @@ class TestWebsocketReconnect:
             )
             assert r.status_code == 200
 
-        # 3. Reconnect — first event after the new hello must be the
-        # post-reconnect publish, NOT a replay of the disconnect-window
-        # events.
         with client.websocket_connect("/ws/live") as ws2:
             hello2 = ws2.receive_json()
             assert hello2["event"] == "hello"
 
-            # Publish a fresh event AFTER reconnect; verify we DO see that one.
             client.post(
                 "/api/portal/halt-strategy",
                 json={"strategy": "fresh-after-reconnect", "reason": "post"},
             )
             evt = ws2.receive_json()
-            # The first non-hello event must be the post-reconnect one.
             assert evt["event"] == "kill_switch_change"
             assert evt["strategy"] == "fresh-after-reconnect"
-            assert evt["strategy"] not in {"gone-0", "gone-1", "gone-2"}, (
-                "events from disconnect window leaked — bus is supposed to be "
-                "in-memory and per-subscriber, not buffered globally"
+            assert evt["strategy"] not in {"gone-0", "gone-1", "gone-2"}
+
+    def test_since_param_backfills_from_sibyl_events(self, client, monkeypatch):
+        """``?since=<id>`` backfills missed events from the PG table before
+        the live stream resumes, with a ``backfill_done`` marker.
+
+        Mocks ``_try_pg`` so the test doesn't require devdb01.
+        """
+        from sibyl.monitoring import portal_routes as pr
+
+        rows_returned = [
+            {"id": 101, "channel": "settlement", "event_type": "settlement",
+             "payload": {"contract_id": "NHL-1", "outcome": True}},
+            {"id": 102, "channel": "halt", "event_type": "kill_switch_change",
+             "payload": {"strategy": "during-outage", "halted": True}},
+            {"id": 103, "channel": "settlement", "event_type": "settlement",
+             "payload": {"contract_id": "NHL-2", "outcome": False}},
+        ]
+
+        class _FakeDb:
+            def __init__(self, rows):
+                self._rows = rows
+                self.last_args = None
+
+            def fetch_all_dicts(self, sql, params):
+                self.last_args = (sql, params)
+                # Honour the SQL filter ``id > %s`` so the test mirrors
+                # production semantics; the LIMIT param is the second.
+                since_id, limit = params
+                return [r for r in self._rows if r["id"] > since_id][:limit]
+
+        fake = _FakeDb(rows_returned)
+        monkeypatch.setattr(pr, "_try_pg", lambda: fake)
+
+        with client.websocket_connect("/ws/live?since=100") as ws:
+            hello = ws.receive_json()
+            assert hello["event"] == "hello"
+
+            # Backfill in id-ascending order, each carries _replay_id.
+            r1 = ws.receive_json()
+            assert r1["_replay_id"] == 101
+            assert r1["event"] == "settlement"
+            assert r1["contract_id"] == "NHL-1"
+
+            r2 = ws.receive_json()
+            assert r2["_replay_id"] == 102
+            assert r2["event"] == "kill_switch_change"
+            assert r2["strategy"] == "during-outage"
+
+            r3 = ws.receive_json()
+            assert r3["_replay_id"] == 103
+
+            # Marker tells the client the live stream is now authoritative.
+            done = ws.receive_json()
+            assert done["event"] == "backfill_done"
+            assert done["_replay_id"] == 103
+
+            # Live publish after the marker must arrive next.
+            client.post(
+                "/api/portal/halt-strategy",
+                json={"strategy": "post-backfill", "reason": "live"},
             )
+            live = ws.receive_json()
+            assert live["event"] == "kill_switch_change"
+            assert live["strategy"] == "post-backfill"
+
+        # Verify SQL filter was the right shape.
+        assert fake.last_args is not None
+        sql, params = fake.last_args
+        assert "id > %s" in sql
+        assert "ORDER BY id ASC" in sql
+        assert params[0] == 100
+        assert params[1] == pr._WS_BACKFILL_LIMIT
+
+    def test_since_param_with_no_pg_skips_backfill_silently(self, client, monkeypatch):
+        # PG unavailable (the typical unit-test world) — backfill should
+        # degrade to "0 events" and emit the marker so the client can
+        # still tell when live takes over.
+        from sibyl.monitoring import portal_routes as pr
+
+        monkeypatch.setattr(pr, "_try_pg", lambda: None)
+
+        with client.websocket_connect("/ws/live?since=42") as ws:
+            hello = ws.receive_json()
+            assert hello["event"] == "hello"
+
+            done = ws.receive_json()
+            assert done["event"] == "backfill_done"
+            # No rows fetched → high-water mark unchanged from request.
+            assert done["_replay_id"] == 42
+
+    def test_invalid_since_param_treated_as_no_backfill(self, client):
+        # ``?since=banana`` must not 500 the WS — fall through to no
+        # backfill (same as omitting the param).
+        with client.websocket_connect("/ws/live?since=banana") as ws:
+            hello = ws.receive_json()
+            assert hello["event"] == "hello"
+
+            client.post(
+                "/api/portal/halt-strategy",
+                json={"strategy": "post-bad-since", "reason": "live"},
+            )
+            evt = ws.receive_json()
+            # No backfill_done marker because since=0 after parse failure.
+            assert evt["event"] == "kill_switch_change"
+            assert evt["strategy"] == "post-bad-since"
 
 
 # ═══════════════════════════════════════════════════════════════════════

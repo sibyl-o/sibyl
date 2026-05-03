@@ -227,6 +227,58 @@ def reset_event_bus() -> None:
     _BUS = None
 
 
+# Backfill cap on reconnect — keep one client's catch-up bounded so a
+# long outage can't monopolise the WS for minutes. Audit 2026-05-02 H2.
+_WS_BACKFILL_LIMIT = 200
+
+
+async def _backfill_since(websocket: Any, since_id: int) -> int:
+    """Stream ``sibyl_events`` rows with id > ``since_id`` to the client.
+
+    Returns the highest event id sent so the caller can include it in the
+    ``backfill_done`` marker. Best-effort: PG unavailable or the table
+    missing both degrade to "0 events backfilled" silently.
+    """
+    db = _try_pg()
+    if db is None:
+        return since_id
+    try:
+        rows = db.fetch_all_dicts(
+            "SELECT id, channel, event_type, payload "
+            "FROM sibyl_events WHERE id > %s "
+            "ORDER BY id ASC LIMIT %s",
+            (since_id, _WS_BACKFILL_LIMIT),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("ws/live backfill query failed: %s", exc)
+        return since_id
+
+    last_id = since_id
+    for row in rows:
+        rid = int(row.get("id") or 0)
+        payload = row.get("payload") or {}
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except (TypeError, json.JSONDecodeError):
+                payload = {}
+        # Mirror the live-event envelope so the client renders backfilled
+        # rows with the same dispatcher path. Stamp _replay_id so the
+        # client tracks the high-water mark across the disconnect window.
+        envelope = {
+            "event": row.get("event_type") or row.get("channel") or "settlement",
+            "_replay_id": rid,
+            **(payload if isinstance(payload, dict) else {}),
+        }
+        try:
+            await asyncio.wait_for(websocket.send_json(envelope), timeout=10.0)
+        except (TimeoutError, Exception) as exc:  # noqa: BLE001
+            logger.warning("ws/live backfill send_json failed at id=%d: %s", rid, exc)
+            return last_id
+        last_id = rid
+    return last_id
+
+
 # ---------------------------------------------------------------------------
 # Page fragments
 # ---------------------------------------------------------------------------
@@ -2966,6 +3018,31 @@ def register_ws_routes(app) -> None:  # type: ignore[no-untyped-def]
             await websocket.send_json(
                 {"event": "hello", "ts": datetime.now(UTC).isoformat(timespec="milliseconds")}
             )
+
+            # Audit 2026-05-02 H2 / W4 §2.4: backfill on reconnect. The
+            # client passes ``?since=<event_id>`` (the highest
+            # _replay_id it received before disconnecting); we drain
+            # ``sibyl_events`` from there before switching to the live
+            # queue so a Wi-Fi outage doesn't lose anomaly / fill /
+            # halt notifications. Bounded LIMIT 200 to keep one
+            # reconnect from monopolising the WS for minutes after a
+            # long outage.
+            since_raw = websocket.query_params.get("since") or ""
+            if since_raw:
+                try:
+                    since_id = int(since_raw)
+                except ValueError:
+                    since_id = 0
+                if since_id > 0:
+                    last_replayed = await _backfill_since(websocket, since_id)
+                    await websocket.send_json(
+                        {
+                            "event": "backfill_done",
+                            "_replay_id": last_replayed,
+                            "ts": datetime.now(UTC).isoformat(timespec="milliseconds"),
+                        }
+                    )
+
             while True:
                 event = await sub.queue.get()
                 # Slow-consumer guard (audit 2026-05-02 W3 H1): wedged
