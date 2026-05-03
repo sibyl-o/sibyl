@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Sibyl pre-push hook — local "branch protection" for main.
+#
+# GitHub gates real branch protection behind Pro on private repos, so
+# this hook is the next-best thing: a client-side gate that catches
+# the most common ways a single operator accidentally trashes main
+# from this box.
+#
+# Refused operations (always, no escape hatch):
+#   - Force-push to main (refspec contains a leading + or
+#     local sha is not an ancestor of remote sha)
+#   - Branch deletion on main (local sha is all-zeros)
+#
+# Refused with override available (set SIBYL_ALLOW_DIRTY_PUSH=1 to
+# bypass — handy if you really know what you're doing):
+#   - Pushing main with uncommitted changes in the working tree
+#     (catches the "I forgot to commit my fix before pushing" case)
+#
+# Bypass everything: ``git push --no-verify`` (git's standard escape).
+# Don't get in the habit — that's how shins get kicked.
+
+set -euo pipefail
+
+remote="$1"
+url="$2"
+
+zero='0000000000000000000000000000000000000000'
+protected_branch='refs/heads/main'
+red='\033[0;31m'
+yellow='\033[0;33m'
+nc='\033[0m'
+prefix='[pre-push]'
+
+# Each push line: <local_ref> <local_sha> <remote_ref> <remote_sha>
+while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
+  # Empty input → no refs to push (skip).
+  [[ -z "$local_ref" && -z "$remote_ref" ]] && continue
+
+  if [[ "$remote_ref" != "$protected_branch" ]]; then
+    continue
+  fi
+
+  # 1. Branch deletion: local sha is all zeros.
+  if [[ "$local_sha" == "$zero" ]]; then
+    printf "${red}%s REFUSED${nc}: deletion of %s blocked.\n" "$prefix" "$remote_ref" >&2
+    printf "  This hook protects main from being deleted from this machine.\n" >&2
+    printf "  Bypass: git push --no-verify (don't).\n" >&2
+    exit 1
+  fi
+
+  # 2. Force-push: local sha doesn't have remote sha as an ancestor
+  # (i.e. the push would rewrite history or branch from a different
+  # commit, not just fast-forward). Skip this check for the very
+  # first push to a new remote (remote_sha == zero).
+  if [[ "$remote_sha" != "$zero" ]]; then
+    if ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+      printf "${red}%s REFUSED${nc}: non-fast-forward push to %s.\n" "$prefix" "$remote_ref" >&2
+      printf "  Local %s does not have remote %s as an ancestor.\n" \
+        "${local_sha:0:8}" "${remote_sha:0:8}" >&2
+      printf "  This blocks force-pushes that would rewrite main's history.\n" >&2
+      printf "  If you really need to: git push --no-verify (then expect\n" >&2
+      printf "  to re-clone on every other machine you have).\n" >&2
+      exit 1
+    fi
+  fi
+
+  # 3. Dirty working tree warning (overridable). Only checks when
+  # we're actually pushing to main from a checkout that's currently
+  # on main — pushes from a feature branch with a dirty tree don't
+  # affect the push contents.
+  current_branch=$(git symbolic-ref --short HEAD 2>/dev/null || echo "")
+  if [[ "$current_branch" == "main" ]]; then
+    if [[ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+      if [[ "${SIBYL_ALLOW_DIRTY_PUSH:-0}" != "1" ]]; then
+        printf "${yellow}%s REFUSED${nc}: pushing main with uncommitted changes.\n" "$prefix" >&2
+        printf "  You're on main with modified files — this often means\n" >&2
+        printf "  a forgotten ``git add && git commit`` before push.\n" >&2
+        printf "  Bypass: SIBYL_ALLOW_DIRTY_PUSH=1 git push   (or)\n" >&2
+        printf "          git push --no-verify\n" >&2
+        exit 1
+      fi
+    fi
+  fi
+
+  # 4. (Phase L.21) Remote-CI gate. If main on the remote is currently
+  # red (last completed CI conclusion=failure), warn loudly but DO NOT
+  # block — your push might BE the fix. Set
+  # SIBYL_REFUSE_RED_MAIN_PUSH=1 to upgrade the warning to a refusal.
+  # Skipped silently if ``gh`` isn't on PATH or auth isn't set up.
+  if command -v gh >/dev/null 2>&1; then
+    last_ci=$(gh run list --workflow=ci.yml --branch=main --limit=5 \
+      --json conclusion,status -q '
+        [.[] | select(.status == "completed")] | .[0].conclusion // ""
+      ' 2>/dev/null || echo "")
+    if [[ "$last_ci" == "failure" ]]; then
+      printf "${yellow}%s WARNING${nc}: last main CI is red.\n" "$prefix" >&2
+      printf "  If this push fixes it, ignore this message.\n" >&2
+      printf "  If you'd rather refuse pushes when main is red:\n" >&2
+      printf "    export SIBYL_REFUSE_RED_MAIN_PUSH=1\n" >&2
+      if [[ "${SIBYL_REFUSE_RED_MAIN_PUSH:-0}" == "1" ]]; then
+        printf "${red}%s REFUSED${nc}: push blocked because main CI is red.\n" "$prefix" >&2
+        printf "  Bypass: git push --no-verify\n" >&2
+        exit 1
+      fi
+    fi
+  fi
+done
+
+exit 0
