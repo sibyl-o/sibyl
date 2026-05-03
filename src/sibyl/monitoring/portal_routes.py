@@ -574,9 +574,7 @@ def _reset_cicd_cache() -> None:
 # pnl_history is appended to once per minute by the paper traders.
 # ---------------------------------------------------------------------------
 
-_RISK_SERIES_CACHE: _TTLCache[tuple[str, int], dict[str, Any]] = _TTLCache(
-    ttl_seconds=30.0
-)
+_RISK_SERIES_CACHE: _TTLCache[tuple[str, int], dict[str, Any]] = _TTLCache(ttl_seconds=30.0)
 
 
 def _reset_risk_series_cache() -> None:
@@ -643,7 +641,7 @@ def _compute_sortino(returns: list[float], periods_per_year: float = 252.0) -> f
     dd = (downside_sq_sum / len(returns)) ** 0.5
     if dd <= 0:
         return None
-    return mean / dd * _math.sqrt(periods_per_year)
+    return float(mean / dd * _math.sqrt(periods_per_year))
 
 
 def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any]:
@@ -758,7 +756,6 @@ async def _read_cicd_payload() -> dict[str, Any]:
         return cached
 
     import asyncio as _asyncio
-    import sys as _sys
 
     payload: dict[str, Any] = {
         "recent_runs": [],
@@ -1341,9 +1338,7 @@ def _safe_error(exc: BaseException) -> str:
     import uuid as _uuid
 
     request_id = _uuid.uuid4().hex[:8]
-    logger.warning(
-        "portal_routes: handled exception (id=%s): %r", request_id, exc, exc_info=exc
-    )
+    logger.warning("portal_routes: handled exception (id=%s): %r", request_id, exc, exc_info=exc)
     return f"internal error (id={request_id})"
 
 
@@ -3506,9 +3501,7 @@ def register_ws_routes(app) -> None:  # type: ignore[no-untyped-def]
             # explicit X-API-Key header (curl, wscat) → SameSite=Strict
             # cookie (browser). Query-param fallback removed.
             api_key = (
-                websocket.headers.get("x-api-key")
-                or websocket.cookies.get("sibyl-api-key")
-                or ""
+                websocket.headers.get("x-api-key") or websocket.cookies.get("sibyl-api-key") or ""
             )
             role = resolve_role(api_key)
             if role is None or role < Role.ANALYST:

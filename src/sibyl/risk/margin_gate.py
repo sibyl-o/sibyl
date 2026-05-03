@@ -139,11 +139,13 @@ class MarginGate:
         signal_side = getattr(signal, "side", None)
         if signal_side is None:
             return False
-        # Opposite-side same-contract = reducing
-        opposite = {
+        # Opposite-side same-contract = reducing.
+        opposite: dict[Side, Side] = {
             Side.BUY: Side.SELL,
             Side.SELL: Side.BUY,
             Side.YES: Side.NO,
             Side.NO: Side.YES,
         }
-        return signal_side == opposite.get(existing.side)
+        # Wrap in bool() — ``getattr`` typed as Any so the equality
+        # would otherwise propagate Any out of a bool-typed function.
+        return bool(signal_side == opposite.get(existing.side))

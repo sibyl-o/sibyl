@@ -18,7 +18,6 @@ import pytest
 
 from sibyl.markets.base import Position, Side
 
-
 # ---------------------------------------------------------------------------
 # Backwards-compat: multiplier=1 default preserves prior behavior
 # ---------------------------------------------------------------------------
@@ -27,13 +26,13 @@ from sibyl.markets.base import Position, Side
 @pytest.mark.parametrize(
     ("side", "entry", "current", "qty", "expected_pnl"),
     [
-        (Side.YES, 50, 60, 10, 100),    # YES profit: (60-50) * 10
-        (Side.YES, 50, 40, 10, -100),   # YES loss
-        (Side.NO, 50, 40, 10, 100),     # NO profit: ((100-40)-50) * 10 = 10*10
-        (Side.NO, 50, 60, 10, -100),    # NO loss
-        (Side.BUY, 100, 110, 5, 50),    # equity BUY profit
-        (Side.BUY, 100, 90, 5, -50),    # equity BUY loss
-        (Side.SELL, 100, 90, 5, 50),    # short SELL profit
+        (Side.YES, 50, 60, 10, 100),  # YES profit: (60-50) * 10
+        (Side.YES, 50, 40, 10, -100),  # YES loss
+        (Side.NO, 50, 40, 10, 100),  # NO profit: ((100-40)-50) * 10 = 10*10
+        (Side.NO, 50, 60, 10, -100),  # NO loss
+        (Side.BUY, 100, 110, 5, 50),  # equity BUY profit
+        (Side.BUY, 100, 90, 5, -50),  # equity BUY loss
+        (Side.SELL, 100, 90, 5, 50),  # short SELL profit
         (Side.SELL, 100, 110, 5, -50),  # short SELL loss
     ],
 )

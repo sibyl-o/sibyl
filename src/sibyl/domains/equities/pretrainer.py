@@ -62,9 +62,13 @@ try:
     import torch
     from torch.utils.data import DataLoader, TensorDataset
 except ImportError:
-    torch = None  # type: ignore[assignment]
-    DataLoader = None  # type: ignore[assignment]
-    TensorDataset = None  # type: ignore[assignment]
+    # mypy: newer versions report ``Cannot assign to a type [misc]`` for
+    # the class-rebinding pattern even with ``[assignment]`` ignored.
+    # Pin both codes so the optional-import shim builds against any
+    # mypy version we might pin to.
+    torch = None  # type: ignore[assignment,misc]
+    DataLoader = None  # type: ignore[assignment,misc]
+    TensorDataset = None  # type: ignore[assignment,misc]
 
 
 @dataclass

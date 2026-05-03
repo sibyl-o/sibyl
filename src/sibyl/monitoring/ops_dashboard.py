@@ -1897,14 +1897,15 @@ def create_app(project_root: Path | None = None) -> Any:
             if needs_check:
                 cookie_token = request.cookies.get(_CSRF_COOKIE_NAME) or ""
                 header_token = request.headers.get(_CSRF_HEADER_NAME) or ""
-                if not cookie_token or not header_token or not _hmac.compare_digest(
-                    cookie_token, header_token
+                if (
+                    not cookie_token
+                    or not header_token
+                    or not _hmac.compare_digest(cookie_token, header_token)
                 ):
                     return JSONResponse(
                         {
                             "detail": (
-                                "csrf_required: missing or mismatched "
-                                f"{_CSRF_HEADER_NAME} header"
+                                f"csrf_required: missing or mismatched {_CSRF_HEADER_NAME} header"
                             )
                         },
                         status_code=403,

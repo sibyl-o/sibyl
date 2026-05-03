@@ -1431,24 +1431,28 @@ class TestRiskSeriesEndpoint:
 
     def _seed_paper_state(self, project_root, name, history):
         path = project_root / "data" / f"paper_{name}_state.json"
-        path.write_text(json.dumps({
-            "label": name.capitalize(),
-            "domain": name,
-            "version": "v1",
-            "initial_equity_cents": 1_000_000,
-            "cash_cents": 1_000_000,
-            "equity_cents": 1_000_000,
-            "realized_pnl_cents": 0,
-            "unrealized_pnl_cents": 0,
-            "trade_count": 0,
-            "winning_trades": 0,
-            "positions": {},
-            "open_positions": 0,
-            "start_time": "2026-04-01T00:00:00+00:00",
-            "pnl_history": history,
-            "kill_switch": {"triggered": False},
-            "kill_switch_active": False,
-        }))
+        path.write_text(
+            json.dumps(
+                {
+                    "label": name.capitalize(),
+                    "domain": name,
+                    "version": "v1",
+                    "initial_equity_cents": 1_000_000,
+                    "cash_cents": 1_000_000,
+                    "equity_cents": 1_000_000,
+                    "realized_pnl_cents": 0,
+                    "unrealized_pnl_cents": 0,
+                    "trade_count": 0,
+                    "winning_trades": 0,
+                    "positions": {},
+                    "open_positions": 0,
+                    "start_time": "2026-04-01T00:00:00+00:00",
+                    "pnl_history": history,
+                    "kill_switch": {"triggered": False},
+                    "kill_switch_active": False,
+                }
+            )
+        )
 
     def test_returns_shape_with_no_paper_states(self, client):
         from sibyl.monitoring.portal_routes import _reset_risk_series_cache
@@ -1471,9 +1475,13 @@ class TestRiskSeriesEndpoint:
         # 50 in-window samples, monotonically rising → no drawdown,
         # no negative returns → Sortino is None (no downside).
         from datetime import UTC, datetime, timedelta
+
         now = datetime.now(UTC)
         history = [
-            {"ts": (now - timedelta(hours=50 - i)).isoformat(), "equity_cents": 1_000_000 + i * 1_000}
+            {
+                "ts": (now - timedelta(hours=50 - i)).isoformat(),
+                "equity_cents": 1_000_000 + i * 1_000,
+            }
             for i in range(50)
         ]
         self._seed_paper_state(project_root, "test_strat", history)
@@ -1498,9 +1506,20 @@ class TestRiskSeriesEndpoint:
         _reset_risk_series_cache()
         # Peak at index 0 (1.0M), trough at index 5 (0.8M) → 20% drawdown.
         from datetime import UTC, datetime, timedelta
+
         now = datetime.now(UTC)
-        equities = [1_000_000, 950_000, 900_000, 850_000, 820_000, 800_000,
-                    810_000, 820_000, 830_000, 840_000]
+        equities = [
+            1_000_000,
+            950_000,
+            900_000,
+            850_000,
+            820_000,
+            800_000,
+            810_000,
+            820_000,
+            830_000,
+            840_000,
+        ]
         history = [
             {"ts": (now - timedelta(hours=10 - i)).isoformat(), "equity_cents": eq}
             for i, eq in enumerate(equities)
@@ -1518,10 +1537,13 @@ class TestRiskSeriesEndpoint:
         _reset_risk_series_cache()
         # < 30 returns → Sortino must be None (small-N blow-up guard).
         from datetime import UTC, datetime, timedelta
+
         now = datetime.now(UTC)
         history = [
-            {"ts": (now - timedelta(hours=10 - i)).isoformat(),
-             "equity_cents": 1_000_000 + (i % 2 * 2 - 1) * 1_000}
+            {
+                "ts": (now - timedelta(hours=10 - i)).isoformat(),
+                "equity_cents": 1_000_000 + (i % 2 * 2 - 1) * 1_000,
+            }
             for i in range(10)
         ]
         self._seed_paper_state(project_root, "short", history)
@@ -1873,12 +1895,24 @@ class TestWebsocketReconnect:
         from sibyl.monitoring import portal_routes as pr
 
         rows_returned = [
-            {"id": 101, "channel": "settlement", "event_type": "settlement",
-             "payload": {"contract_id": "NHL-1", "outcome": True}},
-            {"id": 102, "channel": "halt", "event_type": "kill_switch_change",
-             "payload": {"strategy": "during-outage", "halted": True}},
-            {"id": 103, "channel": "settlement", "event_type": "settlement",
-             "payload": {"contract_id": "NHL-2", "outcome": False}},
+            {
+                "id": 101,
+                "channel": "settlement",
+                "event_type": "settlement",
+                "payload": {"contract_id": "NHL-1", "outcome": True},
+            },
+            {
+                "id": 102,
+                "channel": "halt",
+                "event_type": "kill_switch_change",
+                "payload": {"strategy": "during-outage", "halted": True},
+            },
+            {
+                "id": 103,
+                "channel": "settlement",
+                "event_type": "settlement",
+                "payload": {"contract_id": "NHL-2", "outcome": False},
+            },
         ]
 
         class _FakeDb:

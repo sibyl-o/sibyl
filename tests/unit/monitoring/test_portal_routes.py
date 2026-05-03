@@ -126,8 +126,12 @@ class TestShellAndPages:
         ):
             assert el_id in body, f"cicd page missing mount #{el_id}"
         # And the obsolete Grafana mounts should be gone.
-        for el_id in ("emb-cicd-runs", "emb-cicd-durations",
-                      "emb-cicd-runner-queue", "emb-cicd-log-tail"):
+        for el_id in (
+            "emb-cicd-runs",
+            "emb-cicd-durations",
+            "emb-cicd-runner-queue",
+            "emb-cicd-log-tail",
+        ):
             assert el_id not in body, f"obsolete Grafana mount #{el_id} still in cicd page"
 
     def test_unknown_page_returns_404(self, client):
