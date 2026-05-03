@@ -363,6 +363,106 @@ def read_audit_trail(
 
 
 # ---------------------------------------------------------------------------
+# Festina weights — cached read (audit 2026-05-02 H9)
+# ---------------------------------------------------------------------------
+#
+# ``/api/portal/festina/details`` shells out to ``sibyl festina weights`` to
+# read the configured priors / min-sources / halflife / policy. The weights
+# config is loaded from TOML at CLI startup and is unchanged for the whole
+# scheduled run, so the rendered table is effectively static. We cache it
+# for 5 minutes and serve every request from the cache (with a non-blocking
+# async subprocess on the cold path).
+
+from sibyl.cache import TTLCache as _TTLCache  # noqa: E402
+
+_FESTINA_WEIGHTS_CACHE: _TTLCache[str, dict[str, Any]] = _TTLCache(ttl_seconds=300.0)
+
+
+async def _read_festina_weights_cached(project_root: Path) -> dict[str, Any] | None:
+    """Async wrapper around ``sibyl festina weights`` with 5-min TTL.
+
+    Returns ``{"weights": [...], "min_sources": int, "halflife_days": float,
+    "missing_source_policy": str}`` on success, ``None`` on failure (caller
+    falls back to omitting the fields).
+    """
+    cache_key = str(project_root.resolve())
+    cached = _FESTINA_WEIGHTS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    import asyncio as _asyncio
+    import sys as _sys
+
+    try:
+        # ``python -m sibyl …`` resolves the entry point via the active
+        # interpreter's ``sys.executable`` — no .venv path assumption.
+        proc = await _asyncio.create_subprocess_exec(
+            _sys.executable,
+            "-m",
+            "sibyl",
+            "festina",
+            "weights",
+            stdout=_asyncio.subprocess.PIPE,
+            stderr=_asyncio.subprocess.DEVNULL,
+        )
+        try:
+            stdout_b, _ = await _asyncio.wait_for(proc.communicate(), timeout=5.0)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            logger.warning("festina-details: weights subprocess timed out")
+            return None
+        if proc.returncode != 0:
+            return None
+        out = stdout_b.decode("utf-8", errors="replace")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("festina-details: weights subprocess failed: %s", exc)
+        return None
+
+    weights: list[dict[str, Any]] = []
+    parsed: dict[str, Any] = {
+        "weights": weights,
+        "min_sources": None,
+        "halflife_days": None,
+        "missing_source_policy": None,
+    }
+    for line in out.splitlines():
+        # Lines look like: │ accumulation │ 0.2000 │
+        if "│" in line and line.count("│") >= 3:
+            parts = [p.strip() for p in line.split("│")[1:-1]]
+            if len(parts) >= 2:
+                src, val = parts[0], parts[1]
+                try:
+                    weights.append({"source": src, "prior": float(val)})
+                except ValueError:
+                    pass
+        if "min_sources=" in line:
+            for tok in line.split():
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    if k == "min_sources":
+                        try:
+                            parsed["min_sources"] = int(v)
+                        except ValueError:
+                            pass
+                    elif k == "halflife_days":
+                        try:
+                            parsed["halflife_days"] = float(v)
+                        except ValueError:
+                            pass
+                    elif k == "policy":
+                        parsed["missing_source_policy"] = v
+
+    _FESTINA_WEIGHTS_CACHE.set(cache_key, parsed)
+    return parsed
+
+
+def _reset_festina_weights_cache() -> None:
+    """Test helper — drop the cached weights so next call re-fetches."""
+    _FESTINA_WEIGHTS_CACHE.clear()
+
+
+# ---------------------------------------------------------------------------
 # Workspace storage — persistent named layouts (Phase F-UX-B "Launchpad-lite")
 # ---------------------------------------------------------------------------
 #
@@ -2181,54 +2281,33 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         except Exception as exc:  # noqa: BLE001
             logger.warning("festina-details: PG queries failed: %s", exc)
 
-        # 6. Configured priors — invoke `sibyl festina weights` and parse
-        # the table output. FestinaConfig is constructed via per-call
-        # factory inside the CLI, not exposed via from_env(); shelling
-        # out is the cleanest read-only path that doesn't duplicate
-        # config-loading logic.
-        try:
-            import subprocess
-
-            sibyl_bin = str(project_root / ".venv" / "bin" / "sibyl")
-            out = subprocess.check_output(
-                [sibyl_bin, "festina", "weights"],
-                stderr=subprocess.DEVNULL,
-                timeout=5,
-                text=True,
-            )
-            weights: list[dict[str, Any]] = []
-            for line in out.splitlines():
-                # Lines look like: │ accumulation │ 0.2000 │
-                if "│" not in line or line.count("│") < 3:
-                    continue
-                parts = [p.strip() for p in line.split("│")[1:-1]]
-                if len(parts) < 2:
-                    continue
-                src, val = parts[0], parts[1]
-                try:
-                    weights.append({"source": src, "prior": float(val)})
-                except ValueError:
-                    continue
-            result["configured_weights"] = weights
-            for line in out.splitlines():
-                if "min_sources=" in line:
-                    for tok in line.split():
-                        if "=" in tok:
-                            k, v = tok.split("=", 1)
-                            if k == "min_sources":
-                                try:
-                                    result["min_sources"] = int(v)
-                                except ValueError:
-                                    pass
-                            elif k == "halflife_days":
-                                try:
-                                    result["halflife_days"] = float(v)
-                                except ValueError:
-                                    pass
-                            elif k == "policy":
-                                result["missing_source_policy"] = v
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("festina-details: weights read failed: %s", exc)
+        # 6. Configured priors — invoke ``sibyl festina weights`` and
+        # parse the table output. FestinaConfig is constructed via a
+        # per-call factory inside the CLI, not exposed via from_env(),
+        # so shelling out is the cleanest read-only path that doesn't
+        # duplicate config-loading logic.
+        #
+        # Audit 2026-05-02 H9 / W3 HIGH / W7 F5 (484ms cold start):
+        #   - synchronous ``subprocess.check_output`` blocked the event
+        #     loop for the entire CLI startup (~480ms cold)
+        #   - hardcoded ``project_root / ".venv" / "bin" / "sibyl"`` failed
+        #     anywhere the venv lived elsewhere (Mac dev box, ad-hoc
+        #     uv-managed envs)
+        #   - the weights config rarely changes — most calls just paid the
+        #     cold-start cost for an unchanged answer.
+        #
+        # Fix:
+        #   - run via ``asyncio.create_subprocess_exec`` so the route
+        #     stays cooperative
+        #   - call as ``sys.executable -m sibyl …`` so no path lookup is
+        #     needed
+        #   - cache parsed weights for 5 minutes via the shared TTLCache
+        weights_payload = await _read_festina_weights_cached(project_root)
+        if weights_payload is not None:
+            result["configured_weights"] = weights_payload.get("weights", [])
+            for k in ("min_sources", "halflife_days", "missing_source_policy"):
+                if weights_payload.get(k) is not None:
+                    result[k] = weights_payload[k]
 
         # 7. Time-to-next-cadence — Festina runs Tue 09:00 ET = 13:00 UTC.
         # When daylight savings shifts, the timer's OnCalendar still uses
