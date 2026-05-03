@@ -1,0 +1,24 @@
+[Unit]
+Description=Prune /home/sibyl/gh-runner/_diag/ logs older than 7d
+After=network.target
+
+# Phase L.22 — _diag was accumulating 365MB across 1839 files spanning
+# 9+ days because nothing pruned it. Daily cleanup keeps disk bounded.
+
+[Service]
+# Installed as a --user unit (runs as the sibyl user already).
+# A ``User=`` directive in user-mode systemd fails with
+# "Failed at step GROUP" — drop it.
+Type=oneshot
+ExecStart=/home/sibyl/sibyl/scripts/gh_runner_log_rotate.sh
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/sibyl/gh-runner/_diag
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-gh-runner-log-rotate
+
+[Install]
+WantedBy=default.target
