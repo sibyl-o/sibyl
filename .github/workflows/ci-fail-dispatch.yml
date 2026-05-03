@@ -11,8 +11,55 @@ on:
     types: [completed]
 
 jobs:
-  dispatch:
+  # Phase L.23: circuit breaker. When CI is consistently red (last N
+  # consecutive runs all failed), dispatching another auto-fix session
+  # is wasted runner cycles — the previous attempts haven't landed
+  # yet, the same fix would just stack. Skip until either CI flips
+  # green OR a human has had time to intervene. We saw 17 dispatcher
+  # invocations in 24h during the L.10-L.18 fix loop competing with
+  # the actual fix attempts on the same single runner.
+  circuit-breaker:
     if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: self-hosted
+    timeout-minutes: 2
+    outputs:
+      should_dispatch: ${{ steps.check.outputs.should_dispatch }}
+    permissions:
+      actions: read
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          WORKFLOW_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          # Look at the last 3 COMPLETED runs of the same workflow on
+          # the same branch (excluding the one that just triggered us,
+          # which is the most recent). If all 3 are 'failure' → trip
+          # the breaker.
+          set -euo pipefail
+          THRESHOLD=3
+          recent=$(gh run list \
+            --workflow "$WORKFLOW_NAME" \
+            --branch "$WORKFLOW_BRANCH" \
+            --status completed \
+            --limit "$THRESHOLD" \
+            --repo "${{ github.repository }}" \
+            --json conclusion \
+            --jq '[.[] | .conclusion] | join(",")')
+          echo "Last $THRESHOLD completed conclusions on $WORKFLOW_BRANCH: $recent"
+          # Count failures
+          fails=$(echo "$recent" | tr ',' '\n' | grep -c '^failure$' || true)
+          if [[ "$fails" -ge "$THRESHOLD" ]]; then
+            echo "::warning::circuit breaker tripped — $fails/$THRESHOLD recent runs failed; skipping dispatch"
+            echo "should_dispatch=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_dispatch=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  dispatch:
+    needs: circuit-breaker
+    if: ${{ needs.circuit-breaker.outputs.should_dispatch == 'true' }}
     runs-on: self-hosted
     timeout-minutes: 5
     permissions:
