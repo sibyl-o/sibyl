@@ -16,7 +16,7 @@ WorkingDirectory=/home/sibyl/sibyl
 # Route LLM to local 70B via the Sibyl translation layer.
 Environment=SIBYL_LLM_BACKEND=ollama
 
-ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/onchain_whale_narrator.py run \
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/onchain_whale_narrator.py \
     --ipc-path /tmp/sibyl-dx/leader_signals.json \
     --output-dir /home/sibyl/sibyl/data/llm_reports
 

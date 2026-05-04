@@ -211,6 +211,22 @@ async def _fetch_all(
     return transcripts
 
 
+async def _fetch_all_and_close(
+    fetcher: EarningsTranscriptFetcher,
+    tickers: list[str],
+    since_days: int,
+    close_after: bool,
+) -> list[Transcript]:
+    # httpx connection pool is bound to the running loop; closing it from
+    # a second asyncio.run() raises "Event loop is closed". Keep both ops
+    # in one run.
+    try:
+        return await _fetch_all(fetcher, tickers, since_days)
+    finally:
+        if close_after:
+            await fetcher.close()
+
+
 def run_earnings_features(
     *,
     output_dir: Path,
@@ -238,11 +254,9 @@ def run_earnings_features(
             asyncio.run(fetcher.close())
         return [out]
 
-    try:
-        transcripts = asyncio.run(_fetch_all(fetcher, tickers, since_days))
-    finally:
-        if own_fetcher:
-            asyncio.run(fetcher.close())
+    transcripts = asyncio.run(
+        _fetch_all_and_close(fetcher, tickers, since_days, close_after=own_fetcher)
+    )
 
     if not transcripts:
         out = _write_placeholder(output_dir, "no_transcripts_in_window")
