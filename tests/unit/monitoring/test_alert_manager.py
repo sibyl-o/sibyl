@@ -459,3 +459,115 @@ class TestSummary:
         assert "enabled" in s
         assert "total_alerts" in s
         assert "suppressed_alerts" in s
+
+
+# ============================================================
+# Telegram fan-out
+# ============================================================
+
+
+class TestTelegram:
+    def test_no_token_no_call(self, monkeypatch):
+        """No env vars and no config → no httpx call even on CRITICAL."""
+        monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+        monkeypatch.delenv("TELEGRAM_USER_ID", raising=False)
+        mgr = AlertManager(AlertConfig())
+        with patch("httpx.Client") as MockClient:
+            mgr.alert(AlertLevel.CRITICAL, "Crit", "msg")
+            MockClient.assert_not_called()
+
+    def test_critical_sends_telegram(self):
+        """Token + chat_id configured → telegram POST is made on CRITICAL."""
+        mgr = AlertManager(
+            AlertConfig(
+                telegram_bot_token="testtoken",
+                telegram_chat_id="123456",
+            )
+        )
+        with patch("httpx.Client") as MockClient:
+            mock_instance = MagicMock()
+            MockClient.return_value.__enter__ = MagicMock(return_value=mock_instance)
+            MockClient.return_value.__exit__ = MagicMock(return_value=False)
+            mgr.alert(AlertLevel.CRITICAL, "Crit", "wiring")
+            mock_instance.post.assert_called_once()
+            url, kwargs = mock_instance.post.call_args.args[0], mock_instance.post.call_args.kwargs
+            assert url == "https://api.telegram.org/bottesttoken/sendMessage"
+            assert kwargs["json"]["chat_id"] == "123456"
+
+    def test_error_skipped_when_min_critical(self):
+        """min_level=CRITICAL → ERROR does NOT page telegram, but webhook still fires."""
+        mgr = AlertManager(
+            AlertConfig(
+                webhook_url="https://hooks.example.com/test",
+                telegram_bot_token="testtoken",
+                telegram_chat_id="123456",
+                telegram_min_level=AlertLevel.CRITICAL,
+            )
+        )
+        with patch.object(mgr, "_send_telegram") as mock_tg:
+            with patch.object(mgr, "_send_webhook") as mock_wh:
+                mgr.alert(AlertLevel.ERROR, "Err", "msg")
+        mock_tg.assert_not_called()
+        mock_wh.assert_called_once()
+
+    def test_error_sends_when_min_error(self):
+        """min_level=ERROR → ERROR pages telegram."""
+        mgr = AlertManager(
+            AlertConfig(
+                telegram_bot_token="testtoken",
+                telegram_chat_id="123456",
+                telegram_min_level=AlertLevel.ERROR,
+            )
+        )
+        with patch.object(mgr, "_send_telegram") as mock_tg:
+            mgr.alert(AlertLevel.ERROR, "Err", "msg")
+        mock_tg.assert_called_once()
+
+    def test_telegram_failure_swallowed(self):
+        """httpx error → no exception, _failed_alerts incremented."""
+        mgr = AlertManager(
+            AlertConfig(
+                telegram_bot_token="testtoken",
+                telegram_chat_id="123456",
+            )
+        )
+        with patch("httpx.Client", side_effect=Exception("network error")):
+            result = mgr.alert(AlertLevel.CRITICAL, "Crit", "msg")
+        assert result is not None  # alert() did not raise
+        assert mgr._failed_alerts == 1
+
+    def test_telegram_uses_env_vars(self, monkeypatch):
+        """Config tokens None → env vars TELEGRAM_BOT_TOKEN / TELEGRAM_USER_ID are used."""
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "envtoken")
+        monkeypatch.setenv("TELEGRAM_USER_ID", "envchat")
+        mgr = AlertManager(AlertConfig())  # no config token / chat_id
+        with patch("httpx.Client") as MockClient:
+            mock_instance = MagicMock()
+            MockClient.return_value.__enter__ = MagicMock(return_value=mock_instance)
+            MockClient.return_value.__exit__ = MagicMock(return_value=False)
+            mgr.alert(AlertLevel.CRITICAL, "Crit", "from env")
+            mock_instance.post.assert_called_once()
+            url = mock_instance.post.call_args.args[0]
+            payload = mock_instance.post.call_args.kwargs["json"]
+            assert "envtoken" in url
+            assert payload["chat_id"] == "envchat"
+
+    def test_telegram_payload_shape(self):
+        """Body includes severity emoji, level tag, title, message, host."""
+        mgr = AlertManager(
+            AlertConfig(
+                telegram_bot_token="testtoken",
+                telegram_chat_id="123456",
+            )
+        )
+        with patch("httpx.Client") as MockClient:
+            mock_instance = MagicMock()
+            MockClient.return_value.__enter__ = MagicMock(return_value=mock_instance)
+            MockClient.return_value.__exit__ = MagicMock(return_value=False)
+            mgr.alert(AlertLevel.CRITICAL, "Kill Switch", "daily_loss")
+            text = mock_instance.post.call_args.kwargs["json"]["text"]
+        assert "🚨" in text
+        assert "[CRITICAL]" in text
+        assert "Kill Switch" in text
+        assert "daily_loss" in text
+        assert "host=" in text

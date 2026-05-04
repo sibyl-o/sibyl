@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import platform
 import threading
 import time
@@ -27,6 +28,20 @@ from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+_LEVEL_RANK = {
+    "info": 0,
+    "warning": 1,
+    "error": 2,
+    "critical": 3,
+}
+
+_LEVEL_EMOJI = {
+    "info": "ℹ️",
+    "warning": "⚠️",
+    "error": "❗",
+    "critical": "🚨",
+}
 
 
 class AlertLevel(StrEnum):
@@ -46,6 +61,9 @@ class AlertConfig:
     alert_cooldown_seconds: int = 300
     enabled: bool = True
     log_dir: str | None = None
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None
+    telegram_min_level: AlertLevel = AlertLevel.CRITICAL
 
 
 @dataclass
@@ -78,6 +96,9 @@ class AlertManager:
         # under burst alert conditions.  Allow up to 3 concurrent sends
         # so a single slow webhook doesn't block all other alerts.
         self._webhook_semaphore = threading.BoundedSemaphore(3)
+        # Telegram has a separate semaphore so a slow webhook doesn't
+        # starve the path that pages a human.
+        self._telegram_semaphore = threading.BoundedSemaphore(2)
 
     def alert(
         self,
@@ -139,6 +160,10 @@ class AlertManager:
             self._write_critical_alert(alert)
 
         # INFO: log only (already done above) — no webhook, no file write
+
+        # Telegram fan-out (independent of webhook, gated by min_level)
+        if self._meets_telegram_threshold(level):
+            self._send_telegram(alert)
 
         return alert
 
@@ -224,6 +249,54 @@ class AlertManager:
             return True
         elapsed = (datetime.now(UTC) - last).total_seconds()
         return elapsed >= self.config.alert_cooldown_seconds
+
+    def _meets_telegram_threshold(self, level: AlertLevel) -> bool:
+        """True if `level` is at or above `config.telegram_min_level`."""
+        return _LEVEL_RANK[level.value] >= _LEVEL_RANK[self.config.telegram_min_level.value]
+
+    def _send_telegram(self, alert: Alert) -> None:
+        """Best-effort POST to api.telegram.org. No retries, never raises.
+
+        Resolves token/chat_id from config first, then env vars
+        TELEGRAM_BOT_TOKEN / TELEGRAM_USER_ID (matching the convention
+        in chat_ops/telegram_sender.py and deploy/claude-routines/).
+        Missing token or chat_id → log debug and return.
+        """
+        token = self.config.telegram_bot_token or os.environ.get("TELEGRAM_BOT_TOKEN")
+        chat_id = self.config.telegram_chat_id or os.environ.get("TELEGRAM_USER_ID")
+        if not token or not chat_id:
+            logger.debug("Telegram skipped for '%s' — missing token or chat_id", alert.title)
+            return
+
+        try:
+            import httpx
+        except ImportError:
+            logger.warning("httpx not installed, cannot send telegram for: %s", alert.title)
+            self._failed_alerts += 1
+            return
+
+        emoji = _LEVEL_EMOJI.get(alert.level.value, "")
+        text = (
+            f"{emoji} [{alert.level.value.upper()}] {alert.title}\n"
+            f"{alert.message}\n"
+            f"host={platform.node()}"
+        )
+        payload = {"chat_id": chat_id, "text": text}
+        url = f"https://api.telegram.org/bot{token}/sendMessage"
+
+        acquired = self._telegram_semaphore.acquire(timeout=5.0)
+        if not acquired:
+            logger.warning("Telegram semaphore acquire timed out for '%s'", alert.title)
+            self._failed_alerts += 1
+            return
+        try:
+            with httpx.Client(timeout=5.0) as client:
+                client.post(url, json=payload)
+        except Exception as exc:
+            self._failed_alerts += 1
+            logger.warning("Telegram delivery failed for '%s': %s", alert.title, exc)
+        finally:
+            self._telegram_semaphore.release()
 
     def _send_webhook(self, alert: Alert) -> None:
         """POST alert to webhook URL with retry (3 attempts, exponential backoff).
@@ -343,9 +416,13 @@ class AlertManager:
 
     def summary(self) -> dict:
         """Get alert manager summary."""
+        token = self.config.telegram_bot_token or os.environ.get("TELEGRAM_BOT_TOKEN")
+        chat_id = self.config.telegram_chat_id or os.environ.get("TELEGRAM_USER_ID")
         return {
             "enabled": self.config.enabled,
             "webhook_configured": self.config.webhook_url is not None,
+            "telegram_configured": bool(token and chat_id),
+            "telegram_min_level": self.config.telegram_min_level.value,
             "total_alerts": self._total_alerts,
             "suppressed_alerts": self._suppressed_alerts,
             "failed_alerts": self._failed_alerts,
