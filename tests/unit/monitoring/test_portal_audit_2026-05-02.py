@@ -724,6 +724,93 @@ class TestWorklist:
         r = unauth_client.get("/api/portal/worklist")
         assert r.status_code == 401
 
+    # ─── Audit 2026-05-04 atomic-trace fixes ────────────────────────────
+
+    def test_halt_emits_halted_at_as_ts(self, client, project_root):
+        """Audit BUG #2 regression: halt items must surface halted_at as
+        ts so the worklist time chip renders. Previously hardcoded None."""
+        _write_halt_file(
+            project_root,
+            "festina_eq",
+            "manual: maintenance",
+            halted_at="2026-05-04T10:00:00.000000Z",
+        )
+        r = client.get("/api/portal/worklist")
+        body = r.json()
+        halts = [i for i in body["items"] if i.get("kind") == "halt"]
+        if halts:
+            for h in halts:
+                assert h["ts"] is not None, "halt item must carry ts"
+                assert "T" in h["ts"], f"halt ts must be ISO-8601, got {h['ts']!r}"
+
+    def test_service_failure_reads_from_research_queue(self, client, monkeypatch, project_root):
+        """Audit BUG #1 regression: service_failure items must come from
+        ResearchQueue OPS_TICKETs, not from read_process_health (which
+        emits 'processes' not 'services' and lacks active_state)."""
+
+        class _FakeTicket:
+            def __init__(self, ticket_id, payload, created_at):
+                self.ticket_id = ticket_id
+                self.payload = payload
+                self.created_at = created_at
+
+        from datetime import UTC, datetime
+
+        class _FakeQueue:
+            def list_tickets(self, *, status, kind, limit):
+                if kind != "OPS_TICKET":
+                    return []
+                return [
+                    _FakeTicket(
+                        42,
+                        {"unit": "sibyl-paper-crypto.service", "cause_hint": "exit-code 1"},
+                        datetime(2026, 5, 4, 10, 30, tzinfo=UTC),
+                    )
+                ]
+
+        monkeypatch.setattr("sibyl.research.queue.ResearchQueue", lambda: _FakeQueue())
+        r = client.get("/api/portal/worklist")
+        items = r.json()["items"]
+        service_items = [i for i in items if i.get("kind") == "service_failure"]
+        assert len(service_items) == 1
+        i = service_items[0]
+        assert "sibyl-paper-crypto.service" in i["summary"]
+        assert "exit-code 1" in i["summary"]
+        assert i["severity"] == "high"
+        assert i["action"] == "restart"
+        assert i["link"].startswith("audit#ticket-")
+        assert i["ticket_id"] == 42
+        assert i["ts"] is not None
+
+    def test_anomaly_summary_truncated_with_ellipsis(self, client, monkeypatch, project_root):
+        """Audit BUG #7: 200-char summaries must render with `…`
+        suffix and full text in summary_full so the operator can hover."""
+        from datetime import UTC, datetime, timedelta
+
+        # Created 5 minutes ago — well inside the route's 1-hour cutoff.
+        recent = datetime.now(UTC) - timedelta(minutes=5)
+
+        class _FakeLesson:
+            def __init__(self, id_, summary, created_at):
+                self.id = id_
+                self.summary = summary
+                self.created_at = created_at
+
+        class _FakeStore:
+            def list_recent(self, *, kinds, days, limit):
+                long_text = "A" * 200
+                return [_FakeLesson(7, long_text, recent)]
+
+        monkeypatch.setattr("sibyl.learning.lessons.LessonsStore", lambda: _FakeStore())
+        r = client.get("/api/portal/worklist")
+        items = r.json()["items"]
+        anomalies = [i for i in items if i.get("kind") == "anomaly"]
+        assert len(anomalies) == 1
+        a = anomalies[0]
+        assert a["summary"].endswith("…")
+        assert len(a["summary"]) <= 140
+        assert a["summary_full"] == "A" * 200
+
 
 # ═══════════════════════════════════════════════════════════════════════
 # Endpoint #5: GET /api/portal/workspaces (boundary tests)

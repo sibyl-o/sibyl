@@ -2941,6 +2941,19 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             for k in risk.get("kill_switches") or []:
                 if not k.get("active"):
                     continue
+                # Audit 2026-05-04 atomic-trace BUG #2: `halted_at` is
+                # already on the kill_switch row (set by read_risk_state);
+                # surface it as `ts` so the worklist's time-chip renders
+                # for halts. Coerce datetime → ISO if needed; the
+                # decision_support layer can return either str or dt.
+                _halted_at = k.get("halted_at")
+                _ts: str | None
+                if hasattr(_halted_at, "isoformat"):
+                    _ts = _halted_at.isoformat()  # type: ignore[union-attr]
+                elif isinstance(_halted_at, str):
+                    _ts = _halted_at
+                else:
+                    _ts = None
                 items.append(
                     {
                         "severity": "high",
@@ -2948,17 +2961,25 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                         "summary": f"{k.get('label') or k.get('domain')} halted",
                         "action": "clear",
                         "link": "strategies",
-                        "ts": None,
+                        "ts": _ts,
                     }
                 )
         except Exception as exc:  # noqa: BLE001
             logger.warning("worklist: risk read failed: %s", exc)
 
         # 2. Pending recommendations — top 3 by confidence.
+        # Audit 2026-05-04 atomic-trace BUG #8: route the queue dir
+        # through the request-scoped `project_root` so tests can
+        # inject a fixture queue. Previously RecommendationQueue() with
+        # no args bound to DEFAULT_QUEUE_DIR (set at module-import time
+        # via SIBYL_DATA_DIR or pyproject.toml walk-up) — mid-process
+        # env-var changes had no effect, and tests couldn't seed a
+        # custom queue without monkey-patching the module-level
+        # constant.
         try:
             from sibyl.monitoring.recommendations import RecommendationQueue
 
-            q = RecommendationQueue()
+            q = RecommendationQueue(queue_dir=project_root / "data" / "recommendations")
             pending = sorted(
                 q.pending(),
                 key=lambda r: -float(getattr(r, "confidence", 0) or 0),
@@ -3001,12 +3022,22 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             for lesson in recent_anomalies:
                 if lesson.created_at and lesson.created_at < cutoff:
                     continue
+                # Audit 2026-05-04 atomic-trace BUG #7: indicate
+                # truncation visibly with `…` so the operator knows the
+                # summary was cut. Without this, a 200-char summary
+                # rendered identically to a 140-char one — the operator
+                # had no signal that there was more to read.
                 summary = lesson.summary or "(no summary)"
+                if len(summary) > 140:
+                    summary_display = summary[:139] + "…"
+                else:
+                    summary_display = summary
                 items.append(
                     {
                         "severity": "high",
                         "kind": "anomaly",
-                        "summary": summary[:140],
+                        "summary": summary_display,
+                        "summary_full": summary,
                         "action": "investigate",
                         "link": f"architect#lesson-{lesson.id}",
                         "ts": lesson.created_at.isoformat() if lesson.created_at else None,
@@ -3050,53 +3081,51 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         except Exception as exc:  # noqa: BLE001
             logger.warning("worklist: festina cohort read failed: %s", exc)
 
-        # 5. Failing services in last 24h.
+        # 5. Failing services from research_queue OPS_TICKETs.
+        # Audit 2026-05-04 atomic-trace BUG #1: previously read
+        # `health.get("services")` from `reader.read_process_health()`,
+        # but that returns `{"processes": [...]}` (key mismatch) and
+        # entries lack `active_state`/`sub_state`. The branch was
+        # permanently dead. The actual systemd-state producer is
+        # `service_failure_digest.py`, which enqueues OPS_TICKET rows
+        # to research_queue with payload {unit, active_state,
+        # sub_state, cause_hint, journal_tail, ...}.
         try:
-            health = reader.read_process_health()
-            failed = [
-                p
-                for p in (health.get("services") or [])
-                if p.get("active_state") == "failed" or p.get("sub_state") == "failed"
-            ]
-            for p in failed[:5]:
+            from sibyl.research.queue import ResearchQueue
+
+            ops_tickets = ResearchQueue().list_tickets(
+                status="queued",
+                kind="OPS_TICKET",
+                limit=10,
+            )
+            for t in ops_tickets[:5]:
+                payload = t.payload or {}
+                unit = payload.get("unit") or "unknown"
+                cause = payload.get("cause_hint") or payload.get("sub_state") or "failed"
                 items.append(
                     {
                         "severity": "high",
                         "kind": "service_failure",
-                        "summary": f"{p.get('name')} failed",
+                        "summary": f"{unit} failed ({cause})",
                         "action": "restart",
-                        "link": "markets",
-                        "ts": p.get("active_enter") or None,
+                        "link": f"audit#ticket-{t.ticket_id}",
+                        "ts": t.created_at.isoformat() if t.created_at else None,
+                        "ticket_id": t.ticket_id,
                     }
                 )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("worklist: process health read failed: %s", exc)
+            logger.warning("worklist: service_failure read failed: %s", exc)
 
-        # Sort: severity desc (high first), then most-recent first within
-        # a severity band. Earlier sort had ts ascending so OLDEST
-        # anomalies surfaced first within a band — wrong; operator wants
-        # to see the freshest event for each severity tier first.
+        # Sort by severity desc (high first), then most-recent ts first
+        # within the band. Two-pass: first stable sort by ts desc, then
+        # by severity desc — Python's sort stability preserves the ts
+        # order within each severity band. Audit 2026-05-04 atomic-trace
+        # BUG #4: dropped a defunct first-pass sort whose comment block
+        # talked about a "reverse-string trick" that didn't exist; the
+        # second + third sorts already produced the correct result so
+        # the first was dead code.
         sev_rank = {"high": 3, "medium": 2, "low": 1}
-        items.sort(
-            key=lambda x: (
-                -sev_rank.get(x.get("severity", "low"), 0),
-                # rows with ts sort first; among them, larger ts (=newer) first.
-                0 if x.get("ts") else 1,
-                # Negate string comparison by inverting via reverse-string trick:
-                # ISO timestamps sort lexicographically equal to chronologically,
-                # so we wrap in a tuple where larger ts -> smaller key via the
-                # idiomatic (lambda s: -s for numbers / reverse for strings).
-                # Cleaner: just do the sort in two passes.
-                x.get("ts") or "",
-            ),
-        )
-        # Stable second-pass: within (sev, ts-bucket), reverse-sort by ts so
-        # newest comes first. Done as a separate pass to avoid hand-rolling
-        # a string-comparison-inversion trick that's easy to get wrong.
-        items.sort(
-            key=lambda x: x.get("ts") or "",
-            reverse=True,
-        )
+        items.sort(key=lambda x: x.get("ts") or "", reverse=True)
         items.sort(
             key=lambda x: (
                 -sev_rank.get(x.get("severity", "low"), 0),

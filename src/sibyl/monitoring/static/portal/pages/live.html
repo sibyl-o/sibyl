@@ -195,37 +195,77 @@
         cohort: "📦",
         service_failure: "💥",
       };
+      // Audit 2026-05-04 atomic-trace BUG #3: defensive ts parsing.
+      // Route emits ts in ISO format normally, but the recommendation
+      // source has a `str(created)` fallback that can produce non-ISO
+      // strings (e.g. 'YYYY-MM-DD HH:MM:SS' with space instead of T).
+      // ts.slice(11, 16) on a non-ISO string returns garbage.
+      // new Date() handles both formats; on parse failure we render no
+      // chip rather than corrupt characters.
+      const formatTs = (ts) => {
+        if (!ts) return "";
+        const d = new Date(ts);
+        if (isNaN(d.getTime())) return "";
+        const hh = String(d.getUTCHours()).padStart(2, "0");
+        const mm = String(d.getUTCMinutes()).padStart(2, "0");
+        return `${hh}:${mm}Z`;
+      };
+
+      // Audit 2026-05-04 atomic-trace BUG #6: unify the visible vs
+      // hidden render path so items 11..N keep their action buttons.
+      // Previously the `<details>` overflow stripped the button column.
+      const renderRow = (item, isHidden) => {
+        const tsChip = formatTs(item.ts);
+        // Audit 2026-05-04 atomic-trace BUG #7: surface the full
+        // summary as a tooltip when the route truncated to 140 chars
+        // (anomaly source emits both `summary` and `summary_full`).
+        const fullTitle = item.summary_full && item.summary_full !== item.summary
+          ? ` title="${App.escapeHtml(item.summary_full)}"`
+          : "";
+        return `
+          <div style="display:flex;align-items:center;gap:8px;padding:${isHidden ? '3px' : '4px'} 6px;border-left:${isHidden ? '2px' : '3px'} solid ${sevColor[item.severity] || '#888'};${isHidden ? '' : 'background:rgba(255,255,255,0.02)'}">
+            <span style="width:18px">${kindIcon[item.kind] || '·'}</span>
+            <span style="flex:1"${fullTitle}>${App.escapeHtml(item.summary || '')}</span>
+            ${item.action
+              ? `<button class="${item.severity === 'high' ? 'danger' : 'primary'}" data-link="${App.escapeHtml(item.link || '')}" style="font-size:11px;padding:2px 8px">${App.escapeHtml(item.action)}</button>`
+              : ''}
+            ${tsChip ? `<span class="muted" style="font-size:10px;width:60px;text-align:right">${tsChip}</span>` : ''}
+          </div>`;
+      };
       const visible = items.slice(0, 10);
       const hidden = items.slice(10);
       root.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:3px;font-size:12px">
-          ${visible.map(item => `
-            <div style="display:flex;align-items:center;gap:8px;padding:4px 6px;border-left:3px solid ${sevColor[item.severity] || '#888'};background:rgba(255,255,255,0.02)">
-              <span style="width:18px">${kindIcon[item.kind] || '·'}</span>
-              <span style="flex:1">${App.escapeHtml(item.summary || '')}</span>
-              ${item.action
-                ? `<button class="${item.severity === 'high' ? 'danger' : 'primary'}" data-link="${App.escapeHtml(item.link || '')}" style="font-size:11px;padding:2px 8px">${App.escapeHtml(item.action)}</button>`
-                : ''}
-              ${item.ts ? `<span class="muted" style="font-size:10px;width:60px;text-align:right">${item.ts.slice(11, 16)}Z</span>` : ''}
-            </div>
-          `).join("")}
+          ${visible.map(item => renderRow(item, false)).join("")}
           ${hidden.length > 0
             ? `<details style="font-size:11px;padding:4px"><summary class="muted">+ ${hidden.length} more</summary>
-                ${hidden.map(item => `
-                  <div style="display:flex;align-items:center;gap:8px;padding:3px 6px;border-left:2px solid ${sevColor[item.severity] || '#888'}">
-                    <span style="width:18px">${kindIcon[item.kind] || '·'}</span>
-                    <span style="flex:1">${App.escapeHtml(item.summary || '')}</span>
-                  </div>`).join("")}
+                ${hidden.map(item => renderRow(item, true)).join("")}
               </details>`
             : ''}
         </div>`;
-      // Wire action buttons to navigate to the appropriate page.
+      // Wire action buttons. Audit 2026-05-04 atomic-trace BUG #5:
+      // preserve the `#fragment` portion so navigation can scroll to
+      // the linked anchor (e.g. `live#rec-<id>`). Previously the JS
+      // discarded everything past `#`, so 'approve rec' clicks landed
+      // on /live but never scrolled to the rec.
       root.querySelectorAll("button[data-link]").forEach(btn => {
         btn.addEventListener("click", () => {
           const link = btn.dataset.link;
           if (!link) return;
-          const [page] = link.split("#");
-          if (page) App.navigate(page);
+          const [page, frag] = link.split("#");
+          if (page) {
+            App.navigate(page);
+            if (frag) {
+              // Wait for the page-fragment fetch to swap the DOM,
+              // then scroll the anchor into view. 250ms is a generous
+              // upper bound for the local fetch round-trip; reading
+              // its result before that is racy but harmless.
+              setTimeout(() => {
+                const target = document.getElementById(frag);
+                if (target) target.scrollIntoView({behavior: "smooth", block: "center"});
+              }, 250);
+            }
+          }
         });
       });
     } catch (err) {
