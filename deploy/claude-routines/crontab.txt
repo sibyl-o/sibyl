@@ -71,6 +71,16 @@ MAILTO=""
 # operators ~60s perceived latency between tap-CONFIRM and side-effect.
 * * * * *  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/12-chatops-consumer.sh
 
+# ─── Daily memory sync (06:30 ET / 10:30 UTC EDT, ~1 claude turn) ────
+# Reads the last 24-48h of synthesis lessons + recurring-detector
+# escalations + manual lessons, asks claude --print for memory edits,
+# and applies them to ~/.claude/projects/-home-sibyl-sibyl/memory/.
+# Bridges Sibyl's own learning loop into Claude Code's auto-memory so
+# future operator sessions start informed. 12h cooldown built into the
+# script bounds cost. Runs before 01-morning-health so the operator's
+# first conversation of the day has fresh context.
+30 10 * * *  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/16-daily-memory-sync.sh
+
 # ─── Weekly lessons synthesis (Sun 12:00 UTC, ~1 claude turn) ────────
 # Reads last 7d of lessons + tournament leaderboard, asks claude --print
 # for top patterns + actionable HYPOTHESIS candidates, writes one
