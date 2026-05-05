@@ -71,6 +71,14 @@ MAILTO=""
 # operators ~60s perceived latency between tap-CONFIRM and side-effect.
 * * * * *  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/12-chatops-consumer.sh
 
+# ─── Positions reconcile (every 10 min, zero LLM cost) ───────────────
+# Runs paper + alpaca + kalshi reconcilers, populates positions_ledger,
+# evaluates drift policy, writes one routine_outcome lesson per pass.
+# Idempotent — UPSERT semantics means re-runs can't double-count. The
+# ledger is the dashboard's source of truth for the unified positions
+# view (P1.7 onward).
+*/10 * * * *  set -a; source /etc/sibyl/env 2>/dev/null; set +a; cd /home/sibyl/sibyl && /home/sibyl/sibyl/.venv/bin/python scripts/positions_reconcile.py >> /home/sibyl/claude-routines/logs/positions-reconcile.log 2>&1
+
 # ─── Daily memory sync (06:30 ET / 10:30 UTC EDT, ~1 claude turn) ────
 # Reads the last 24-48h of synthesis lessons + recurring-detector
 # escalations + manual lessons, asks claude --print for memory edits,

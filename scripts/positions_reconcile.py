@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Run the positions reconcilers and write outcome lessons.
+
+Pulls broker truth into ``positions_ledger`` for paper accounts, live
+Alpaca, and live Kalshi. Designed to be cron'd every few minutes; the
+reconcilers are idempotent (UPSERT semantics) so re-running can't
+double-count.
+
+Each reconciler's outcome is also written as a
+``kind=routine_outcome source=auto:positions-reconcile`` lesson so the
+dashboard + flywheel can see when a broker pull failed or when drift
+appeared.
+
+Usage:
+    positions-reconcile                        # all 3 reconcilers
+    positions-reconcile --only paper           # paper only
+    positions-reconcile --only alpaca,kalshi   # subset
+    positions-reconcile --dry-run              # don't write the lesson
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from typing import Any
+
+logger = logging.getLogger("positions_reconcile")
+
+
+def _build_reconcilers(only: set[str] | None) -> list[Any]:
+    from sibyl.positions.reconcilers import (
+        AlpacaReconciler,
+        KalshiReconciler,
+        PaperStateReconciler,
+    )
+
+    all_recs: list[tuple[str, Any]] = [
+        ("paper", PaperStateReconciler()),
+        ("alpaca", AlpacaReconciler()),
+        ("kalshi", KalshiReconciler()),
+    ]
+    if only:
+        return [rec for name, rec in all_recs if name in only]
+    return [rec for _, rec in all_recs]
+
+
+def _summarize(results: list[Any]) -> dict[str, Any]:
+    """Aggregate per-reconciler results into a flat summary."""
+    total_seen = sum(r.rows_seen for r in results)
+    total_updated = sum(r.rows_updated for r in results)
+    total_errors = sum(len(r.errors) for r in results)
+    return {
+        "total_rows_seen": total_seen,
+        "total_rows_updated": total_updated,
+        "total_errors": total_errors,
+        "reconcilers": [r.to_dict() for r in results],
+    }
+
+
+def _check_drift_after() -> dict[str, Any]:
+    """Run a drift evaluation pass right after reconciling.
+
+    The drift policy is the source of truth for what counts as a real
+    breach; the reconcilers themselves don't filter. Returning the
+    breach summary in the outcome lesson keeps everything in one
+    artifact for the dashboard.
+    """
+    from sibyl.positions.drift import DriftEvaluator
+
+    return DriftEvaluator().evaluate().to_dict()
+
+
+def _write_outcome_lesson(summary: dict[str, Any], drift: dict[str, Any]) -> int | None:
+    from sibyl.learning.lessons import LessonsStore
+
+    n_breaches = drift.get("n_breaches", 0)
+    n_seen = summary["total_rows_seen"]
+    n_errors = summary["total_errors"]
+
+    parts = [f"reconciled {n_seen} positions"]
+    if n_errors:
+        parts.append(f"{n_errors} errors")
+    if n_breaches:
+        parts.append(f"{n_breaches} drift breach(es)")
+    headline = "positions-reconcile: " + ", ".join(parts)
+
+    try:
+        return int(
+            LessonsStore().write(
+                source="auto:positions-reconcile",
+                kind="routine_outcome",
+                domain="meta",
+                summary=headline[:120],
+                detail={"summary": summary, "drift": drift},
+                confidence=1.0 if n_errors == 0 and n_breaches == 0 else 0.6,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("outcome lesson write failed: %s", exc)
+        return None
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument(
+        "--only",
+        type=str,
+        default=None,
+        help="comma-separated reconciler names: paper,alpaca,kalshi",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="don't write the outcome lesson",
+    )
+    args = p.parse_args()
+
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+    only_set = {x.strip() for x in args.only.split(",") if x.strip()} if args.only else None
+    reconcilers = _build_reconcilers(only_set)
+    if not reconcilers:
+        print(f"[positions-reconcile] no reconcilers selected (only={args.only!r})")
+        return 1
+
+    results = []
+    for rec in reconcilers:
+        result = rec.reconcile()
+        results.append(result)
+        print(
+            f"[{rec.name}] seen={result.rows_seen} updated={result.rows_updated} "
+            f"errors={len(result.errors)} duration={result.duration_s:.2f}s"
+        )
+
+    summary = _summarize(results)
+    drift = _check_drift_after()
+    print(
+        f"[summary] total_seen={summary['total_rows_seen']} "
+        f"total_errors={summary['total_errors']} drift_breaches={drift['n_breaches']}"
+    )
+
+    if args.dry_run:
+        print(json.dumps({"dry_run": True, **summary, "drift": drift}))
+        return 0
+
+    lesson_id = _write_outcome_lesson(summary, drift)
+    print(json.dumps({"lesson_id": lesson_id, **summary, "drift": drift}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
