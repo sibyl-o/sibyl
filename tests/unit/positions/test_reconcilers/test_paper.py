@@ -1,0 +1,173 @@
+"""Tests for PaperStateReconciler — reads paper_*_state.json into the ledger."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from sibyl.positions.reconcilers.paper import (
+    PaperStateReconciler,
+    _basis_from_fills,
+    _normalize_side,
+    _parse_state_file,
+)
+
+
+@pytest.fixture
+def state_dir(tmp_path: Path) -> Path:
+    """Lay out a minimal paper-state directory tree for the reconciler."""
+    (tmp_path / "paper_economics_state.json").write_text(
+        json.dumps(
+            {
+                "initial_equity_cents": 1_000_000,
+                "positions": {
+                    "KXCPI-26MAY-T3.0": {
+                        "side": "yes",
+                        "quantity": 37,
+                        "fills_fifo": [[55, 37]],
+                    },
+                    "KXFEDDECISION-26JUL-H25": {
+                        "side": "no",
+                        "quantity": 10,
+                        "fills_fifo": [[40, 5], [42, 5]],
+                    },
+                    "BAD-NO-SIDE": {"quantity": 5, "fills_fifo": [[10, 5]]},
+                    "BAD-SIDE-MAYBE": {"side": "maybe", "quantity": 5, "fills_fifo": [[10, 5]]},
+                },
+            }
+        )
+    )
+    (tmp_path / "paper_equities_state.json").write_text(
+        json.dumps(
+            {
+                "positions": {
+                    "AAPL": {"side": "buy", "quantity": 10, "fills_fifo": [[18500, 10]]},
+                }
+            }
+        )
+    )
+    return tmp_path
+
+
+@pytest.fixture
+def fake_ledger() -> MagicMock:
+    led = MagicMock()
+    led.upsert.return_value = 0
+    led.apply_broker_truth.return_value = True
+    return led
+
+
+# ── helper coverage ───────────────────────────────────────────────────
+
+
+class TestHelpers:
+    def test_basis_from_fills_sums_price_times_qty(self) -> None:
+        assert _basis_from_fills([[55, 37]]) == 55 * 37
+        assert _basis_from_fills([[40, 5], [42, 5]]) == 40 * 5 + 42 * 5
+
+    def test_basis_from_fills_ignores_bad_shapes(self) -> None:
+        assert _basis_from_fills([[55], [42, 5], "junk", [50, "x"]]) == 42 * 5
+
+    def test_normalize_side_uppercases_known(self) -> None:
+        assert _normalize_side("yes") == "YES"
+        assert _normalize_side("Buy") == "BUY"
+        assert _normalize_side("LONG") == "LONG"
+
+    def test_normalize_side_rejects_unknown(self) -> None:
+        assert _normalize_side("maybe") is None
+        assert _normalize_side("") is None
+        assert _normalize_side(123) is None  # type: ignore[arg-type]
+
+
+# ── _parse_state_file ─────────────────────────────────────────────────
+
+
+class TestParseStateFile:
+    def test_parses_valid_positions(self, state_dir: Path) -> None:
+        out = _parse_state_file(state_dir / "paper_economics_state.json")
+        ids = [p.contract_id for p in out]
+        # BAD-NO-SIDE and BAD-SIDE-MAYBE skipped.
+        assert "KXCPI-26MAY-T3.0" in ids
+        assert "KXFEDDECISION-26JUL-H25" in ids
+        assert "BAD-NO-SIDE" not in ids
+        assert "BAD-SIDE-MAYBE" not in ids
+
+    def test_basis_correct_for_multi_fill(self, state_dir: Path) -> None:
+        out = _parse_state_file(state_dir / "paper_economics_state.json")
+        feddec = next(p for p in out if p.contract_id == "KXFEDDECISION-26JUL-H25")
+        assert feddec.basis_cents == 40 * 5 + 42 * 5
+        assert feddec.side == "NO"
+        assert feddec.qty == 10
+
+    def test_extras_carry_fills_through(self, state_dir: Path) -> None:
+        out = _parse_state_file(state_dir / "paper_economics_state.json")
+        cpi = next(p for p in out if p.contract_id == "KXCPI-26MAY-T3.0")
+        assert cpi.extras["fills_fifo"] == [[55, 37]]
+
+
+# ── PaperStateReconciler.reconcile ────────────────────────────────────
+
+
+class TestReconcile:
+    def test_writes_each_position_via_upsert_and_apply_broker(
+        self, state_dir: Path, fake_ledger: MagicMock
+    ) -> None:
+        rec = PaperStateReconciler(data_dir=state_dir, ledger=fake_ledger)
+        result = rec.reconcile()
+
+        # Two valid economics positions + one equities position = 3 rows seen.
+        assert result.rows_seen == 3
+        assert result.rows_updated == 3
+        assert result.errors == []
+        assert result.ok is True
+
+        # Both writes per row: upsert + apply_broker_truth.
+        assert fake_ledger.upsert.call_count == 3
+        assert fake_ledger.apply_broker_truth.call_count == 3
+
+    def test_account_naming_paper_prefix(self, state_dir: Path, fake_ledger: MagicMock) -> None:
+        rec = PaperStateReconciler(data_dir=state_dir, ledger=fake_ledger)
+        rec.reconcile()
+        # Inspect one upsert call — account should be "paper:<domain>".
+        accounts = {call.kwargs["account"] for call in fake_ledger.upsert.call_args_list}
+        assert "paper:economics" in accounts
+        assert "paper:equities" in accounts
+
+    def test_missing_state_file_is_silent(self, tmp_path: Path, fake_ledger: MagicMock) -> None:
+        # No state files in tmp_path → reconciler runs cleanly with 0 rows.
+        rec = PaperStateReconciler(data_dir=tmp_path, ledger=fake_ledger)
+        result = rec.reconcile()
+        assert result.rows_seen == 0
+        assert result.errors == []
+        assert fake_ledger.upsert.call_count == 0
+
+    def test_malformed_json_recorded_as_error(self, tmp_path: Path, fake_ledger: MagicMock) -> None:
+        (tmp_path / "paper_equities_state.json").write_text("{{not json")
+        rec = PaperStateReconciler(data_dir=tmp_path, ledger=fake_ledger)
+        result = rec.reconcile()
+        assert any("paper_equities_state.json" in e for e in result.errors)
+        assert result.ok is False
+
+    def test_ledger_exception_does_not_abort_run(
+        self, state_dir: Path, fake_ledger: MagicMock
+    ) -> None:
+        # First upsert blows up; reconciler should record the error and keep going.
+        fake_ledger.upsert.side_effect = [RuntimeError("db down"), 0, 0]
+        rec = PaperStateReconciler(data_dir=state_dir, ledger=fake_ledger)
+        result = rec.reconcile()
+        assert len(result.errors) == 1
+        # The other 2 rows still went through.
+        assert result.rows_updated >= 1
+
+    def test_reconciler_result_duration_nonnegative(
+        self, state_dir: Path, fake_ledger: MagicMock
+    ) -> None:
+        rec = PaperStateReconciler(data_dir=state_dir, ledger=fake_ledger)
+        result = rec.reconcile()
+        assert result.duration_s >= 0
+        d = result.to_dict()
+        assert d["reconciler_name"] == "paper-state"
+        assert d["ok"] in (True, False)
