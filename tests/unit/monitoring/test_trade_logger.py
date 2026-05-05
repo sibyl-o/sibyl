@@ -112,6 +112,103 @@ class TestFillLogging:
         data = handler.records[0].event_data  # type: ignore[attr-defined]
         assert data["pnl_cents"] == 80
 
+    def test_strategy_and_order_id_in_jsonl(self):
+        tl, handler = _make_logger_with_capture()
+        tl.log_fill(
+            "KXNFL-KC",
+            "yes",
+            62,
+            10,
+            strategy="directional",
+            order_id="abc-1",
+        )
+        data = handler.records[0].event_data  # type: ignore[attr-defined]
+        assert data["strategy"] == "directional"
+        assert data["order_id"] == "abc-1"
+
+    def test_skips_trade_recorder_without_account_or_domain(self, monkeypatch):
+        """No account/domain → JSONL only, no DB call."""
+        from unittest.mock import MagicMock
+
+        recorder_cls = MagicMock()
+        monkeypatch.setattr("sibyl.positions.trade_recorder.TradeRecorder", recorder_cls)
+        tl, _ = _make_logger_with_capture()
+        out = tl.log_fill("X", "yes", 50, 1)
+        assert out is None
+        recorder_cls.assert_not_called()
+
+    def test_calls_trade_recorder_when_account_and_domain_set(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        instance = MagicMock()
+        instance.record_fill.return_value = 42
+        recorder_cls = MagicMock(return_value=instance)
+        monkeypatch.setattr("sibyl.positions.trade_recorder.TradeRecorder", recorder_cls)
+
+        tl, _ = _make_logger_with_capture()
+        out = tl.log_fill(
+            "KXCPI-26MAY-T3.0",
+            "yes",
+            55,
+            37,
+            account="paper:economics",
+            domain="economics",
+            broker="paper",
+            strategy="kalshi_directional",
+            feature_snapshot={"edge_cents": 12},
+            model_version_id="economics_v3",
+            active_lesson_ids=[312, 415],
+            regime_tag="rth:weekday",
+            decision_path="should_trade:edge>5",
+        )
+        assert out == 42
+        kwargs = instance.record_fill.call_args.kwargs
+        # Side gets uppercased to match the trades table CHECK constraint.
+        assert kwargs["side"] == "YES"
+        assert kwargs["account"] == "paper:economics"
+        assert kwargs["domain"] == "economics"
+        assert kwargs["active_lesson_ids"] == [312, 415]
+        assert kwargs["regime_tag"] == "rth:weekday"
+
+    def test_record_to_trades_false_disables_db_write(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        recorder_cls = MagicMock()
+        monkeypatch.setattr("sibyl.positions.trade_recorder.TradeRecorder", recorder_cls)
+        tl, _ = _make_logger_with_capture()
+        out = tl.log_fill(
+            "X",
+            "yes",
+            50,
+            1,
+            account="paper:x",
+            domain="economics",
+            record_to_trades=False,
+        )
+        assert out is None
+        recorder_cls.assert_not_called()
+
+    def test_recorder_failure_does_not_break_jsonl(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        instance = MagicMock()
+        instance.record_fill.side_effect = RuntimeError("db down")
+        recorder_cls = MagicMock(return_value=instance)
+        monkeypatch.setattr("sibyl.positions.trade_recorder.TradeRecorder", recorder_cls)
+
+        tl, handler = _make_logger_with_capture()
+        out = tl.log_fill(
+            "X",
+            "yes",
+            50,
+            1,
+            account="paper:x",
+            domain="economics",
+        )
+        # JSONL line still emitted; trades-table write returned None.
+        assert out is None
+        assert handler.records[0].event == "fill"  # type: ignore[attr-defined]
+
 
 # ============================================================
 # Risk logging

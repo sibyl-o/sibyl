@@ -201,8 +201,32 @@ class TradeLogger:
         price_cents: int,
         quantity: int,
         pnl_cents: int = 0,
-    ) -> None:
-        """Log a fill (executed trade)."""
+        *,
+        # ── Phase 2.2 attribution kwargs (all optional; callers can adopt
+        # incrementally without touching call sites that already work) ──
+        account: str | None = None,
+        domain: str | None = None,
+        broker: str = "paper",
+        strategy: str | None = None,
+        order_id: str | None = None,
+        feature_snapshot: dict | None = None,
+        model_version_id: str | None = None,
+        active_lesson_ids: list[int] | None = None,
+        regime_tag: str | None = None,
+        decision_path: str | None = None,
+        record_to_trades: bool = True,
+    ) -> int | None:
+        """Log a fill (executed trade).
+
+        Always writes the JSONL line. When ``account`` and ``domain`` are
+        provided AND ``record_to_trades`` is True, ALSO inserts a row in
+        the ``trades`` table via :class:`TradeRecorder` so Phase 2/3
+        attribution + conditioning eval have data to analyze.
+
+        Returns the trade_id if a row was written to the trades table,
+        else None. Failures in the trades-table write never break the
+        JSONL path or raise — observability over correctness here.
+        """
         data: dict = {
             "contract_id": contract_id,
             "side": side,
@@ -211,7 +235,41 @@ class TradeLogger:
         }
         if pnl_cents:
             data["pnl_cents"] = pnl_cents
+        if strategy:
+            data["strategy"] = strategy
+        if order_id:
+            data["order_id"] = order_id
         self._log(logging.INFO, "fill", data)
+
+        # ── Trades table side-effect (best-effort) ──────────────────────
+        if not record_to_trades or account is None or domain is None:
+            return None
+        # Side normalization: callers pass lowercase ("yes", "buy") via
+        # Side enum value; the trades CHECK constraint expects upper.
+        try:
+            side_upper = side.upper() if isinstance(side, str) else str(side).upper()
+            from sibyl.positions.trade_recorder import TradeRecorder
+
+            return TradeRecorder().record_fill(
+                account=account,
+                domain=domain,
+                broker=broker,
+                contract_id=contract_id,
+                side=side_upper,
+                qty=quantity,
+                price_cents=price_cents,
+                order_id=order_id,
+                strategy=strategy,
+                feature_snapshot=feature_snapshot,
+                model_version_id=model_version_id,
+                active_lesson_ids=active_lesson_ids,
+                regime_tag=regime_tag,
+                decision_path=decision_path,
+            )
+        except Exception as exc:  # noqa: BLE001
+            # Best-effort: never let a DB failure abort the JSONL emit.
+            self._logger.warning("trades table insert failed: %s", exc)
+            return None
 
     def log_execution(
         self,

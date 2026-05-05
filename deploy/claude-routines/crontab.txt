@@ -89,6 +89,13 @@ MAILTO=""
 # first conversation of the day has fresh context.
 30 10 * * *  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/16-daily-memory-sync.sh
 
+# ─── Auto-deprecate underperforming lessons (Sun 13:00 UTC) ─────────
+# Runs after the weekly synthesis so the next round of hypotheses
+# sees a freshly pruned lesson set. Pulls per-lesson PnL via
+# TradesAttribution, supersedes lessons with cohort mean PnL < -100¢
+# (and n_trades >= 30). Zero LLM cost. Idempotent.
+0 13 * * 0  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/17-auto-deprecate-lessons.sh
+
 # ─── Weekly lessons synthesis (Sun 12:00 UTC, ~1 claude turn) ────────
 # Reads last 7d of lessons + tournament leaderboard, asks claude --print
 # for top patterns + actionable HYPOTHESIS candidates, writes one
