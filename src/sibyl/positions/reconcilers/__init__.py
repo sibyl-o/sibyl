@@ -2,10 +2,12 @@
 
 from sibyl.positions.reconcilers.alpaca import AlpacaReconciler
 from sibyl.positions.reconcilers.base import Reconciler, ReconcilerResult
+from sibyl.positions.reconcilers.kalshi import KalshiReconciler
 from sibyl.positions.reconcilers.paper import PaperStateReconciler
 
 __all__ = [
     "AlpacaReconciler",
+    "KalshiReconciler",
     "PaperStateReconciler",
     "Reconciler",
     "ReconcilerResult",
