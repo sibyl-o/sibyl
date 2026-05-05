@@ -1742,6 +1742,70 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
     # -- CI/CD live data (Phase L.10 follow-up) ------------------------------
 
+    # -- Positions ledger (P1.7 — unified positions view) --------------------
+
+    @router.get("/api/portal/positions/ledger")
+    async def api_portal_positions_ledger(
+        domain: str | None = Query(default=None),
+        account: str | None = Query(default=None),
+        open_only: bool = Query(default=True),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Unified positions view — single source of truth across brokers + paper.
+
+        Backs the dashboard's "where am I" surface. Reads from
+        ``positions_ledger`` (populated every 10 min by the
+        positions-reconcile cron + the Alpaca/Kalshi/paper reconcilers).
+
+        Query params:
+            domain: filter by domain (equities, crypto, economics, ...).
+            account: filter by account (paper:equities, live:equities-alpaca, ...).
+            open_only: True (default) excludes rows where local_qty AND
+                broker_qty are both 0 — closed positions kept as history.
+
+        Response shape:
+            {
+              "positions": [Position.to_dict(), ...],
+              "summary": {
+                "n_positions": int,
+                "by_account": {<account>: int},
+                "by_domain":  {<domain>: int},
+                "total_basis_cents": int,
+                "drift_breach_count": int,
+              },
+            }
+        """
+        from sibyl.positions.drift import DriftEvaluator
+        from sibyl.positions.ledger import PositionsLedger
+
+        ledger = PositionsLedger()
+        rows = ledger.snapshot(domain=domain, account=account, open_only=open_only)
+        positions_out = [r.to_dict() for r in rows]
+
+        by_account: dict[str, int] = {}
+        by_domain: dict[str, int] = {}
+        total_basis = 0
+        for r in rows:
+            by_account[r.account] = by_account.get(r.account, 0) + 1
+            by_domain[r.domain] = by_domain.get(r.domain, 0) + 1
+            total_basis += r.local_basis_cents
+
+        # Drift summary — separate evaluator so the policy stays the
+        # source of truth (the ledger has the raw drift columns but
+        # doesn't know what counts as a *real* breach).
+        drift_report = DriftEvaluator().evaluate()
+        return {
+            "positions": positions_out,
+            "summary": {
+                "n_positions": len(rows),
+                "by_account": by_account,
+                "by_domain": by_domain,
+                "total_basis_cents": total_basis,
+                "drift_breach_count": len(drift_report.breaches),
+                "drift_breaches": [b.to_dict() for b in drift_report.breaches],
+            },
+        }
+
     @router.get("/api/portal/cicd")
     async def api_portal_cicd(
         _role: Role = require_role(Role.ANALYST),

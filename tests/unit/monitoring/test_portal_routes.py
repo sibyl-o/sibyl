@@ -763,3 +763,105 @@ class TestReadAuditTrailUnit:
         assert "panelId=4" in url
         assert "from=now-1h" in url
         assert "theme=dark" in url
+
+
+# ─────────────────────────────────────────────────────────────────────
+# /api/portal/positions/ledger — unified positions view (P1.7)
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestPositionsLedgerEndpoint:
+    """Verify the unified positions endpoint reads from PositionsLedger.
+
+    Mocks both the ledger snapshot and the drift evaluator so the test
+    doesn't hit a real DB.
+    """
+
+    def _fake_position(self, **kwargs):
+        from datetime import UTC, datetime
+
+        from sibyl.positions.ledger import Position
+
+        defaults = dict(
+            id=1,
+            domain="equities",
+            account="live:equities-alpaca",
+            broker="alpaca",
+            contract_id="AAPL",
+            side="BUY",
+            local_qty=10,
+            local_basis_cents=18500,
+            local_updated_ts=datetime(2026, 5, 4, tzinfo=UTC),
+            local_source="alpaca",
+            broker_qty=10,
+            broker_basis_cents=18500,
+            broker_reconciled_ts=datetime(2026, 5, 4, tzinfo=UTC),
+            drift_qty=0,
+            drift_cents=0,
+            version=0,
+            extras={},
+            created_at=datetime(2026, 5, 4, tzinfo=UTC),
+        )
+        defaults.update(kwargs)
+        return Position(**defaults)
+
+    def test_returns_positions_and_summary(self, client, monkeypatch):
+        from sibyl.positions.drift import DriftReport
+        from sibyl.positions.ledger import PositionsLedger
+
+        rows = [
+            self._fake_position(contract_id="AAPL", local_qty=10, local_basis_cents=18500),
+            self._fake_position(contract_id="MSFT", local_qty=5, local_basis_cents=21000),
+        ]
+        monkeypatch.setattr(PositionsLedger, "snapshot", lambda self, **kw: rows)
+        monkeypatch.setattr(
+            "sibyl.positions.drift.DriftEvaluator.evaluate", lambda self: DriftReport()
+        )
+
+        r = client.get("/api/portal/positions/ledger")
+        assert r.status_code == 200
+        body = r.json()
+        assert len(body["positions"]) == 2
+        assert body["summary"]["n_positions"] == 2
+        assert body["summary"]["total_basis_cents"] == 18500 + 21000
+        assert body["summary"]["by_account"]["live:equities-alpaca"] == 2
+        assert body["summary"]["drift_breach_count"] == 0
+
+    def test_domain_filter_propagates(self, client, monkeypatch):
+        from sibyl.positions.drift import DriftReport
+        from sibyl.positions.ledger import PositionsLedger
+
+        captured: dict = {}
+
+        def fake_snapshot(self, **kwargs):
+            captured.update(kwargs)
+            return []
+
+        monkeypatch.setattr(PositionsLedger, "snapshot", fake_snapshot)
+        monkeypatch.setattr(
+            "sibyl.positions.drift.DriftEvaluator.evaluate", lambda self: DriftReport()
+        )
+
+        r = client.get("/api/portal/positions/ledger?domain=crypto&account=paper:crypto")
+        assert r.status_code == 200
+        assert captured["domain"] == "crypto"
+        assert captured["account"] == "paper:crypto"
+        assert captured["open_only"] is True
+
+    def test_open_only_false_disables_filter(self, client, monkeypatch):
+        from sibyl.positions.drift import DriftReport
+        from sibyl.positions.ledger import PositionsLedger
+
+        captured: dict = {}
+        monkeypatch.setattr(
+            PositionsLedger,
+            "snapshot",
+            lambda self, **kw: captured.update(kw) or [],
+        )
+        monkeypatch.setattr(
+            "sibyl.positions.drift.DriftEvaluator.evaluate", lambda self: DriftReport()
+        )
+
+        r = client.get("/api/portal/positions/ledger?open_only=false")
+        assert r.status_code == 200
+        assert captured["open_only"] is False
