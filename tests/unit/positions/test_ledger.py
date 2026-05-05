@@ -1,0 +1,370 @@
+"""Unit tests for PositionsLedger — the unified position truth source."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from unittest.mock import MagicMock
+
+import pytest
+
+from sibyl.positions.ledger import (
+    VALID_BROKERS,
+    VALID_SIDES,
+    Position,
+    PositionsLedger,
+)
+
+
+def _row(
+    *,
+    id: int = 1,
+    domain: str = "equities",
+    account: str = "paper:equities",
+    broker: str = "paper",
+    contract_id: str = "AAPL",
+    side: str = "BUY",
+    local_qty: int = 10,
+    local_basis_cents: int = 18500,
+    local_source: str = "paper_equities.py",
+    broker_qty: int | None = None,
+    broker_basis_cents: int | None = None,
+    broker_reconciled_ts: datetime | None = None,
+    drift_qty: int = 0,
+    drift_cents: int = 0,
+    version: int = 0,
+    extras: dict | None = None,
+) -> tuple:
+    """Build a SELECT row tuple matching the order of ``ledger._COLUMNS``."""
+    ts = datetime(2026, 5, 4, 12, 0, 0, tzinfo=UTC)
+    return (
+        id,
+        domain,
+        account,
+        broker,
+        contract_id,
+        side,
+        local_qty,
+        local_basis_cents,
+        ts,
+        local_source,
+        broker_qty,
+        broker_basis_cents,
+        broker_reconciled_ts,
+        drift_qty,
+        drift_cents,
+        version,
+        extras if extras is not None else {},
+        ts,
+    )
+
+
+@pytest.fixture
+def fake_db():
+    cur = MagicMock()
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cur
+    conn.cursor.return_value.__exit__.return_value = False
+    db = MagicMock()
+    db.transaction.return_value.__enter__.return_value = conn
+    db.transaction.return_value.__exit__.return_value = False
+    return db, cur
+
+
+@pytest.fixture
+def ledger(fake_db, monkeypatch):
+    db, _cur = fake_db
+    monkeypatch.setattr("sibyl.positions.ledger.get_db", lambda: db)
+    return PositionsLedger()
+
+
+# ── Position dataclass ─────────────────────────────────────────────────
+
+
+class TestPositionDataclass:
+    def test_from_row_dict_extras(self) -> None:
+        row = _row(extras={"alpaca_asset_id": "abc-123"})
+        pos = Position.from_row(row)
+        assert pos.id == 1
+        assert pos.domain == "equities"
+        assert pos.contract_id == "AAPL"
+        assert pos.local_qty == 10
+        assert pos.extras == {"alpaca_asset_id": "abc-123"}
+
+    def test_from_row_string_extras_parsed_as_json(self) -> None:
+        row = _row(extras=json.dumps({"market_id": "0xfoo"}))
+        pos = Position.from_row(row)
+        assert pos.extras == {"market_id": "0xfoo"}
+
+    def test_to_dict_isoformats_timestamps(self) -> None:
+        row = _row(broker_reconciled_ts=datetime(2026, 5, 4, 13, 0, 0, tzinfo=UTC))
+        pos = Position.from_row(row)
+        d = pos.to_dict()
+        assert d["broker_reconciled_ts"] == "2026-05-04T13:00:00+00:00"
+        assert d["local_updated_ts"] == "2026-05-04T12:00:00+00:00"
+
+    def test_to_dict_handles_none_timestamps(self) -> None:
+        row = _row(broker_reconciled_ts=None)
+        pos = Position.from_row(row)
+        assert pos.to_dict()["broker_reconciled_ts"] is None
+
+
+# ── upsert ─────────────────────────────────────────────────────────────
+
+
+class TestUpsert:
+    def test_inserts_new_row_returns_version(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.fetchone.return_value = (0,)
+        v = ledger.upsert(
+            domain="equities",
+            account="paper:equities",
+            broker="paper",
+            contract_id="AAPL",
+            side="BUY",
+            local_qty=10,
+            local_basis_cents=18500,
+            source="paper_equities.py",
+        )
+        assert v == 0
+        # SQL invoked once.
+        assert cur.execute.call_count == 1
+        sql = cur.execute.call_args.args[0]
+        assert "INSERT INTO positions_ledger" in sql
+        assert "ON CONFLICT (account, contract_id, side)" in sql
+        assert "version = positions_ledger.version + 1" in sql
+
+    def test_extras_merged_via_jsonb_concat(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.fetchone.return_value = (1,)
+        ledger.upsert(
+            domain="crypto",
+            account="paper:crypto",
+            broker="kalshi",
+            contract_id="KX-FOO",
+            side="YES",
+            local_qty=37,
+            local_basis_cents=2035,
+            source="paper_crypto.py",
+            extras={"event_ticker": "KXFOO"},
+        )
+        sql = cur.execute.call_args.args[0]
+        # The MERGE-style update reads existing extras and ||-merges new ones,
+        # so a future writer adding a different key doesn't clobber the first.
+        assert "extras = positions_ledger.extras || EXCLUDED.extras" in sql
+
+    def test_unknown_broker_rejected(self, ledger) -> None:
+        with pytest.raises(ValueError, match="unknown broker"):
+            ledger.upsert(
+                domain="equities",
+                account="paper:equities",
+                broker="ibkr",  # not in VALID_BROKERS
+                contract_id="AAPL",
+                side="BUY",
+                local_qty=10,
+                local_basis_cents=18500,
+                source="x",
+            )
+
+    def test_unknown_side_rejected(self, ledger) -> None:
+        with pytest.raises(ValueError, match="unknown side"):
+            ledger.upsert(
+                domain="equities",
+                account="paper:equities",
+                broker="paper",
+                contract_id="AAPL",
+                side="MAYBE",  # not in VALID_SIDES
+                local_qty=10,
+                local_basis_cents=18500,
+                source="x",
+            )
+
+    def test_negative_qty_rejected(self, ledger) -> None:
+        with pytest.raises(ValueError, match="local_qty must be >= 0"):
+            ledger.upsert(
+                domain="equities",
+                account="paper:equities",
+                broker="paper",
+                contract_id="AAPL",
+                side="BUY",
+                local_qty=-1,
+                local_basis_cents=0,
+                source="x",
+            )
+
+    def test_empty_source_rejected(self, ledger) -> None:
+        with pytest.raises(ValueError, match="source must be non-empty"):
+            ledger.upsert(
+                domain="equities",
+                account="paper:equities",
+                broker="paper",
+                contract_id="AAPL",
+                side="BUY",
+                local_qty=10,
+                local_basis_cents=18500,
+                source="",
+            )
+
+
+# ── apply_broker_truth ─────────────────────────────────────────────────
+
+
+class TestApplyBrokerTruth:
+    def test_returns_true_when_row_updated(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.rowcount = 1
+        ok = ledger.apply_broker_truth(
+            account="live:equities-alpaca",
+            contract_id="AAPL",
+            side="BUY",
+            broker_qty=10,
+            broker_basis_cents=18500,
+        )
+        assert ok is True
+
+    def test_returns_false_when_no_row(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.rowcount = 0
+        ok = ledger.apply_broker_truth(
+            account="live:equities-alpaca",
+            contract_id="UNKNOWN",
+            side="BUY",
+            broker_qty=10,
+            broker_basis_cents=18500,
+        )
+        assert ok is False
+
+    def test_uses_explicit_ts_when_provided(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.rowcount = 1
+        ts = datetime(2026, 5, 4, 13, 0, 0, tzinfo=UTC)
+        ledger.apply_broker_truth(
+            account="x",
+            contract_id="y",
+            side="BUY",
+            broker_qty=1,
+            broker_basis_cents=100,
+            ts=ts,
+        )
+        # ts is the third positional in the param tuple (broker_qty, basis, ts, account, ...)
+        params = cur.execute.call_args.args[1]
+        assert params[2] == ts
+
+    def test_negative_broker_qty_rejected(self, ledger) -> None:
+        with pytest.raises(ValueError, match="broker_qty must be >= 0"):
+            ledger.apply_broker_truth(
+                account="x",
+                contract_id="y",
+                side="BUY",
+                broker_qty=-1,
+                broker_basis_cents=0,
+            )
+
+    def test_unknown_side_rejected(self, ledger) -> None:
+        with pytest.raises(ValueError, match="unknown side"):
+            ledger.apply_broker_truth(
+                account="x",
+                contract_id="y",
+                side="ZZZ",
+                broker_qty=1,
+                broker_basis_cents=100,
+            )
+
+
+# ── reads ──────────────────────────────────────────────────────────────
+
+
+class TestReads:
+    def test_get_returns_position_when_found(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.fetchone.return_value = _row()
+        pos = ledger.get(account="paper:equities", contract_id="AAPL", side="BUY")
+        assert pos is not None
+        assert pos.contract_id == "AAPL"
+
+    def test_get_returns_none_when_missing(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.fetchone.return_value = None
+        pos = ledger.get(account="paper:equities", contract_id="MISSING", side="BUY")
+        assert pos is None
+
+    def test_snapshot_filters_by_domain(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.fetchall.return_value = [_row(domain="crypto")]
+        rows = ledger.snapshot(domain="crypto")
+        assert len(rows) == 1
+        assert rows[0].domain == "crypto"
+        sql = cur.execute.call_args.args[0]
+        assert "domain = %s" in sql
+
+    def test_snapshot_open_only_default(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.fetchall.return_value = []
+        ledger.snapshot()
+        sql = cur.execute.call_args.args[0]
+        assert "(local_qty > 0 OR broker_qty > 0)" in sql
+
+    def test_snapshot_open_only_false_omits_clause(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.fetchall.return_value = []
+        ledger.snapshot(open_only=False)
+        sql = cur.execute.call_args.args[0]
+        assert "local_qty > 0" not in sql
+
+    def test_drift_rows_uses_abs(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.fetchall.return_value = [_row(drift_qty=2, drift_cents=400)]
+        rows = ledger.drift_rows(threshold_qty=1, threshold_cents=100)
+        assert len(rows) == 1
+        sql = cur.execute.call_args.args[0]
+        assert "ABS(drift_qty) > %s" in sql
+        assert "ABS(drift_cents) > %s" in sql
+
+    def test_drift_rows_orders_by_severity(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.fetchall.return_value = []
+        ledger.drift_rows()
+        sql = cur.execute.call_args.args[0]
+        # Largest cents-drift first, then qty-drift as tiebreak.
+        assert "ORDER BY ABS(drift_cents) DESC" in sql
+
+
+# ── close ──────────────────────────────────────────────────────────────
+
+
+class TestClose:
+    def test_close_zeroes_qty_and_basis(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.fetchone.return_value = (1,)
+        ledger.close(
+            domain="equities",
+            account="paper:equities",
+            broker="paper",
+            contract_id="AAPL",
+            side="BUY",
+            source="paper_equities.py",
+        )
+        # close() delegates to upsert() with qty=0, basis=0.
+        params = cur.execute.call_args.args[1]
+        # params order: domain, account, broker, contract, side, qty, basis, source, extras
+        assert params[5] == 0  # local_qty
+        assert params[6] == 0  # local_basis_cents
+
+
+# ── enum sanity ────────────────────────────────────────────────────────
+
+
+class TestEnums:
+    def test_valid_brokers_match_migration_check_constraint(self) -> None:
+        # Migration 014 declares CHECK (broker IN (...)) — keep these in sync.
+        assert VALID_BROKERS == {
+            "alpaca",
+            "kalshi",
+            "polymarket",
+            "kraken",
+            "bybit",
+            "paper",
+        }
+
+    def test_valid_sides_match_migration_check_constraint(self) -> None:
+        assert VALID_SIDES == {"YES", "NO", "BUY", "SELL", "LONG", "SHORT"}

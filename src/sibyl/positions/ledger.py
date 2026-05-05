@@ -1,0 +1,327 @@
+"""Unified positions ledger — thin CRUD wrapper around ``positions_ledger``.
+
+This is the single canonical truth for "where am I" across every domain
+and broker. Schema lives in migration 014.
+
+Conventions:
+
+* ``account`` distinguishes paper from live for the same domain
+  (e.g. ``"paper:equities"`` vs ``"live:equities-alpaca"``). One row per
+  ``(account, contract_id, side)``.
+* ``local_*`` columns are written by paper traders + the trade emitter —
+  what Sibyl thinks it has.
+* ``broker_*`` columns are written by per-broker reconcilers — what the
+  broker reports. NULL until the first reconcile, in which case
+  ``drift_qty`` / ``drift_cents`` are 0 by definition (the generated
+  columns COALESCE broker_qty back to local_qty when NULL).
+* ``version`` exists for optimistic concurrency control. It increments
+  on every UPSERT; callers that need CAS-style writes can read it via
+  :meth:`PositionsLedger.get` and check it after their own UPSERT.
+
+Usage::
+
+    >>> from sibyl.positions import PositionsLedger
+    >>> ledger = PositionsLedger()
+    >>> ledger.upsert(
+    ...     domain="equities", account="paper:equities", broker="paper",
+    ...     contract_id="AAPL", side="BUY",
+    ...     local_qty=10, local_basis_cents=18500,
+    ...     source="paper_equities.py",
+    ... )
+    1
+    >>> ledger.snapshot(domain="equities")
+    [Position(...)]
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from sibyl.db import get_db
+
+logger = logging.getLogger(__name__)
+
+
+VALID_BROKERS = frozenset({"alpaca", "kalshi", "polymarket", "kraken", "bybit", "paper"})
+VALID_SIDES = frozenset({"YES", "NO", "BUY", "SELL", "LONG", "SHORT"})
+
+
+@dataclass
+class Position:
+    """A row in the ``positions_ledger`` table, post-deserialization."""
+
+    id: int
+    domain: str
+    account: str
+    broker: str
+    contract_id: str
+    side: str
+    local_qty: int
+    local_basis_cents: int
+    local_updated_ts: datetime
+    local_source: str
+    broker_qty: int | None
+    broker_basis_cents: int | None
+    broker_reconciled_ts: datetime | None
+    drift_qty: int
+    drift_cents: int
+    version: int
+    extras: dict[str, Any] = field(default_factory=dict)
+    created_at: datetime | None = None
+
+    @classmethod
+    def from_row(cls, row: tuple[Any, ...]) -> Position:
+        """Build from a SELECT row using :data:`_COLUMNS` order."""
+        return cls(
+            id=row[0],
+            domain=row[1],
+            account=row[2],
+            broker=row[3],
+            contract_id=row[4],
+            side=row[5],
+            local_qty=row[6],
+            local_basis_cents=row[7],
+            local_updated_ts=row[8],
+            local_source=row[9],
+            broker_qty=row[10],
+            broker_basis_cents=row[11],
+            broker_reconciled_ts=row[12],
+            drift_qty=row[13],
+            drift_cents=row[14],
+            version=row[15],
+            extras=row[16] if isinstance(row[16], dict) else json.loads(row[16] or "{}"),
+            created_at=row[17],
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON-safe serialization for API responses."""
+        return {
+            "id": self.id,
+            "domain": self.domain,
+            "account": self.account,
+            "broker": self.broker,
+            "contract_id": self.contract_id,
+            "side": self.side,
+            "local_qty": self.local_qty,
+            "local_basis_cents": self.local_basis_cents,
+            "local_updated_ts": (
+                self.local_updated_ts.isoformat() if self.local_updated_ts else None
+            ),
+            "local_source": self.local_source,
+            "broker_qty": self.broker_qty,
+            "broker_basis_cents": self.broker_basis_cents,
+            "broker_reconciled_ts": (
+                self.broker_reconciled_ts.isoformat() if self.broker_reconciled_ts else None
+            ),
+            "drift_qty": self.drift_qty,
+            "drift_cents": self.drift_cents,
+            "version": self.version,
+            "extras": self.extras,
+        }
+
+
+_COLUMNS = (
+    "id, domain, account, broker, contract_id, side, "
+    "local_qty, local_basis_cents, local_updated_ts, local_source, "
+    "broker_qty, broker_basis_cents, broker_reconciled_ts, "
+    "drift_qty, drift_cents, version, extras, created_at"
+)
+
+
+class PositionsLedger:
+    """Thin CRUD wrapper around the ``positions_ledger`` table."""
+
+    def __init__(self) -> None:
+        self._db = get_db()
+
+    # ── writes ─────────────────────────────────────────────────────────
+
+    def upsert(
+        self,
+        *,
+        domain: str,
+        account: str,
+        broker: str,
+        contract_id: str,
+        side: str,
+        local_qty: int,
+        local_basis_cents: int,
+        source: str,
+        extras: dict[str, Any] | None = None,
+    ) -> int:
+        """UPSERT a position from a local writer. Returns the new ``version``.
+
+        On conflict (same account+contract+side already exists) the local
+        columns are overwritten and ``version`` is incremented. ``extras``
+        is *merged* into the existing JSONB rather than replaced — callers
+        can carry broker-specific overflow without clobbering each other.
+        """
+        if broker not in VALID_BROKERS:
+            raise ValueError(f"unknown broker {broker!r}; expected one of {sorted(VALID_BROKERS)}")
+        if side not in VALID_SIDES:
+            raise ValueError(f"unknown side {side!r}; expected one of {sorted(VALID_SIDES)}")
+        if local_qty < 0:
+            raise ValueError(f"local_qty must be >= 0, got {local_qty}")
+        if not source:
+            raise ValueError("source must be non-empty (use a stable identifier for the writer)")
+
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO positions_ledger (
+                    domain, account, broker, contract_id, side,
+                    local_qty, local_basis_cents, local_source, extras
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (account, contract_id, side) DO UPDATE SET
+                    local_qty = EXCLUDED.local_qty,
+                    local_basis_cents = EXCLUDED.local_basis_cents,
+                    local_updated_ts = now(),
+                    local_source = EXCLUDED.local_source,
+                    extras = positions_ledger.extras || EXCLUDED.extras,
+                    version = positions_ledger.version + 1
+                RETURNING version
+                """,
+                (
+                    domain,
+                    account,
+                    broker,
+                    contract_id,
+                    side,
+                    local_qty,
+                    local_basis_cents,
+                    source,
+                    json.dumps(extras or {}),
+                ),
+            )
+            row = cur.fetchone()
+            return int(row[0])
+
+    def apply_broker_truth(
+        self,
+        *,
+        account: str,
+        contract_id: str,
+        side: str,
+        broker_qty: int,
+        broker_basis_cents: int,
+        ts: datetime | None = None,
+    ) -> bool:
+        """Update broker-truth columns from a reconciler. Returns True iff a row exists.
+
+        If no row exists yet (the broker reports a position Sibyl doesn't
+        know about), returns False — the reconciler should follow up by
+        UPSERTing a synthetic local row representing "broker says this exists".
+        That logic is the reconciler's responsibility, not the ledger's.
+        """
+        if side not in VALID_SIDES:
+            raise ValueError(f"unknown side {side!r}; expected one of {sorted(VALID_SIDES)}")
+        if broker_qty < 0:
+            raise ValueError(f"broker_qty must be >= 0, got {broker_qty}")
+        ts = ts or datetime.now(UTC)
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE positions_ledger SET
+                    broker_qty = %s,
+                    broker_basis_cents = %s,
+                    broker_reconciled_ts = %s
+                WHERE account = %s AND contract_id = %s AND side = %s
+                """,
+                (broker_qty, broker_basis_cents, ts, account, contract_id, side),
+            )
+            return bool(cur.rowcount > 0)
+
+    def close(
+        self,
+        *,
+        domain: str,
+        account: str,
+        broker: str,
+        contract_id: str,
+        side: str,
+        source: str,
+    ) -> int:
+        """Convenience: zero out local quantity for a closed position.
+
+        Keeps the row in the table (history) — drift detection still works
+        if the broker hasn't yet acknowledged the close.
+        """
+        return self.upsert(
+            domain=domain,
+            account=account,
+            broker=broker,
+            contract_id=contract_id,
+            side=side,
+            local_qty=0,
+            local_basis_cents=0,
+            source=source,
+        )
+
+    # ── reads ──────────────────────────────────────────────────────────
+
+    def get(self, *, account: str, contract_id: str, side: str) -> Position | None:
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_COLUMNS} FROM positions_ledger "
+                f"WHERE account = %s AND contract_id = %s AND side = %s",
+                (account, contract_id, side),
+            )
+            row = cur.fetchone()
+            return Position.from_row(row) if row else None
+
+    def snapshot(
+        self,
+        *,
+        domain: str | None = None,
+        account: str | None = None,
+        open_only: bool = True,
+    ) -> list[Position]:
+        """Return positions matching the given filters.
+
+        ``open_only=True`` (default) excludes rows where both local_qty and
+        broker_qty are zero — these are closed positions kept as history.
+        Set False to query the whole ledger including closes.
+        """
+        clauses: list[str] = []
+        params: list[Any] = []
+        if domain is not None:
+            clauses.append("domain = %s")
+            params.append(domain)
+        if account is not None:
+            clauses.append("account = %s")
+            params.append(account)
+        if open_only:
+            clauses.append("(local_qty > 0 OR broker_qty > 0)")
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_COLUMNS} FROM positions_ledger {where} "
+                f"ORDER BY domain, account, contract_id, side",
+                params,
+            )
+            return [Position.from_row(r) for r in cur.fetchall()]
+
+    def drift_rows(
+        self,
+        *,
+        threshold_qty: int = 0,
+        threshold_cents: int = 0,
+    ) -> list[Position]:
+        """Return rows whose drift exceeds at least one threshold.
+
+        Use ``threshold_qty=0, threshold_cents=0`` (defaults) to return
+        every row with any drift. Phase 1.5 will wire this into a halt
+        rule with operator-tunable thresholds.
+        """
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_COLUMNS} FROM positions_ledger "
+                f"WHERE ABS(drift_qty) > %s OR ABS(drift_cents) > %s "
+                f"ORDER BY ABS(drift_cents) DESC, ABS(drift_qty) DESC",
+                (threshold_qty, threshold_cents),
+            )
+            return [Position.from_row(r) for r in cur.fetchall()]
