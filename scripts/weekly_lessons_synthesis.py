@@ -67,13 +67,39 @@ def _gather_tournament_state() -> dict[str, Any]:
         return {"present": False, "error": "failed to parse"}
 
 
+def _gather_conditioning_eval() -> dict[str, Any]:
+    """Snapshot of the lesson-conditioning A/B eval for the prompt.
+
+    Phase 3.4 produces ConditioningReport with conditioned vs
+    unconditioned cohort PnL + lift. Including it here lets the
+    synthesizer reason about whether the existing lessons are actually
+    moving the needle — and propose hypotheses that target the
+    weak spots.
+
+    If the eval table is empty (no settled trades yet, or attribution
+    not wired into emit paths), returns ``{"present": False}`` so the
+    prompt can skip the section.
+    """
+    try:
+        from sibyl.learning.conditioning_eval import ConditioningEval
+    except ImportError:  # noqa: BLE001
+        return {"present": False, "error": "conditioning_eval module unavailable"}
+    try:
+        report = ConditioningEval().evaluate()
+    except Exception as exc:  # noqa: BLE001
+        return {"present": False, "error": f"eval failed: {exc}"}
+    return {"present": True, "report": report.to_dict()}
+
+
 def _build_synthesis_prompt(
     lessons: list[dict[str, Any]],
     tournament: dict[str, Any],
     *,
     max_hypotheses: int,
+    conditioning: dict[str, Any] | None = None,
 ) -> str:
     """Assemble the prompt fed to claude --print."""
+    conditioning_block = conditioning if conditioning is not None else {"present": False}
     return f"""You are the Sibyl trading system's weekly synthesizer.
 
 Below is the last {SYNTHESIS_WINDOW_DAYS} days of structured lessons from
@@ -144,6 +170,16 @@ TOURNAMENT STATE:
 ```json
 {json.dumps(tournament, default=str, indent=2)[:5000]}
 ```
+
+CONDITIONING EVAL (lesson-conditioned vs unconditioned trade cohorts):
+```json
+{json.dumps(conditioning_block, default=str, indent=2)[:3000]}
+```
+
+When ``conditioning.report.has_data`` is true, use ``lift_cents`` /
+``lift_win_rate`` as evidence: positive lift means lessons are helping,
+negative means the synthesizer should propose hypotheses that *replace*
+the underperformers. Cite the lift numbers in patterns/hypotheses.
 
 Return ONLY the JSON, no markdown fences, no commentary."""
 
@@ -499,6 +535,7 @@ def main() -> int:
         return 0
 
     tournament = _gather_tournament_state()
+    conditioning = _gather_conditioning_eval()
 
     # Get the synthesis JSON: from injection path (tests), from claude,
     # or skip.
@@ -519,6 +556,7 @@ def main() -> int:
             lessons,
             tournament,
             max_hypotheses=args.max_hypotheses,
+            conditioning=conditioning,
         )
         print(f"[synthesis] calling LLM (claude → ollama fallback) ({len(prompt)} chars)...")
         raw, provider = _call_llm(prompt)
