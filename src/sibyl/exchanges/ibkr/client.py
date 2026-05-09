@@ -683,3 +683,64 @@ class IBKRClient(MarketClient):
             ]
         except (KeyError, RuntimeError):
             return []
+
+    # -------------------------------------------------------------------
+    # Options chain + Greeks (Phase 8 / ADR-004 fan-out)
+    # -------------------------------------------------------------------
+
+    async def get_option_chain(
+        self,
+        underlying: str,
+        *,
+        expiry_filter: str | None = None,
+    ):
+        """Enumerate listed expirations + strikes for an equity underlying."""
+        from sibyl.exchanges.ibkr.options import get_option_chain as _chain
+
+        await self._gateway.ensure_connected()
+        return await _chain(
+            self._gateway.ib, underlying, expiry_filter=expiry_filter
+        )
+
+    async def get_option_greeks_snapshot(
+        self,
+        underlying: str,
+        expiry: str,
+        strike: float,
+        right: str,
+        *,
+        timeout: float = 8.0,
+    ):
+        """One-shot Greeks snapshot for a single option."""
+        from sibyl.exchanges.ibkr.options import get_option_greeks_snapshot as _snap
+
+        await self._gateway.ensure_connected()
+        return await _snap(
+            self._gateway.ib,
+            underlying,
+            expiry,
+            strike,
+            right,
+            timeout=timeout,
+        )
+
+    async def subscribe_option_greeks(
+        self,
+        underlying: str,
+        expiry: str,
+        strike: float,
+        right: str,
+        callback,
+    ):
+        """Stream Greeks for an option contract. Caller MUST unsubscribe."""
+        from sibyl.exchanges.ibkr.options import subscribe_option_greeks as _sub
+
+        await self._gateway.ensure_connected()
+        return await _sub(
+            self._gateway.ib,
+            underlying,
+            expiry,
+            strike,
+            right,
+            callback,
+        )
