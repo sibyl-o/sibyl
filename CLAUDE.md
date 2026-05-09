@@ -226,7 +226,7 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 907 Python source files + 39 R + 4 SQL + 5 Stan + 199 OCaml (lib+test) + 221 deploy units (~123 services + 86 timers system-scope; 7 user-scope on gmk: paper-killswitch-reset / ingest-mlb / ingest-etfs / ingest-nfl / ownership-sweep / ibkr-connectivity / ibgateway), ~287K LOC src, ~288K LOC tests, 15 alembic migrations
+- 913 Python source files + 39 R + 4 SQL + 5 Stan + 199 OCaml (lib+test) + 262 deploy units (211 in `deploy/systemd/` + 51 in `deploy/systemd-user/` after the 2026-05-09 snapshot of gmk-only OpenClaw + flywheel additions), ~287K LOC src, ~288K LOC tests, 15 alembic migrations
 - 18,883 unit tests + 391 integration tests collected (19,274 total), CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (primary brokerage, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities

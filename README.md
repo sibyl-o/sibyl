@@ -548,7 +548,7 @@ See `deploy/README.md` for unit descriptions and bootstrap scripts.
 
 | Metric | Value |
 |--------|-------|
-| Python source | 907 files, ~287K LOC |
+| Python source | 913 files, ~287K LOC |
 | R scripts | 39 files |
 | SQL/Stan | 4 SQL + 5 Stan |
 | OCaml source | 199 files lib+test |
@@ -558,7 +558,7 @@ See `deploy/README.md` for unit descriptions and bootstrap scripts.
 | Research items | 408 (across 22 categories) |
 | Trained models | 93 registered (6 prod incl. Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v1 + NHL v1 + Weather v2; 1 shadow Equities v8c). Retention policy: `models/CLEANUP_POLICY.md` |
 | Exchanges | Kalshi, Polymarket, Alpaca, Kraken, IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Public.com |
-| Systemd units | 221 (123 services + 86 timers system-scope, 6 user-scope) |
+| Systemd units | 262 (211 system-scope + 51 user-scope after gmk drift snapshot) |
 
 See [CLAUDE.md](CLAUDE.md) for the complete module map, key classes, and implementation details.
 
