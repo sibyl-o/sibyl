@@ -308,7 +308,16 @@ class NHLPredictionModel(PredictionModel):
                     bay_features,
                     self._bayesian_expert.feature_names,
                 )
-                home_win_prob = 0.6 * home_win_prob + 0.4 * bayesian_prob
+                # Skip the blend if the Bayesian expert returned NaN (e.g.
+                # adapter couldn't supply a needed feature for this game).
+                # Without this guard, NaN propagated through the 60/40
+                # combination and the downstream clamp at line 616 silently
+                # pinned the result to 0.99 — a "looks like a confident
+                # prediction" failure mode that's worse than no signal.
+                if bayesian_prob is None or math.isnan(bayesian_prob):
+                    bayesian_prob = None
+                else:
+                    home_win_prob = 0.6 * home_win_prob + 0.4 * bayesian_prob
             except Exception:
                 logger.warning("NHL Bayesian prediction failed", exc_info=True)
 
@@ -613,4 +622,9 @@ class NHLPredictionModel(PredictionModel):
         else:
             raw = 0.5
 
+        # Defensive NaN guard. Without this, max(0.01, min(0.99, NaN))
+        # returns 0.99 in CPython (NaN comparisons fall through), which
+        # masquerades as a high-confidence prediction.
+        if math.isnan(raw):
+            raw = 0.5
         return max(0.01, min(0.99, raw))

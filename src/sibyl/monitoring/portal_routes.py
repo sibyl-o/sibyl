@@ -84,6 +84,7 @@ PAGES = {
     "chatops": "chatops.html",
     "architect": "architect.html",
     "festina": "festina.html",
+    "sports": "sports.html",
     "alpha-health": "alpha-health.html",
     # CI/CD panel slotted between Synthesis (architect) and Settings.
     # Surfaces the self-hosted GitHub Actions runner state via Grafana
@@ -3326,6 +3327,60 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             logger.exception("lessons write failed")
             return {"ok": False, "error": _safe_error(exc)}
         return {"ok": True, "lesson_id": lesson_id}
+
+    # -- Cross-domain opportunities (Sports tab + future weather/econ tabs) --
+
+    @router.get("/api/portal/opportunities/snapshot")
+    async def api_portal_opportunities_snapshot(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Cached cross-domain Kalshi opportunities.
+
+        Reads the in-process cache without triggering a refresh. Use
+        ``POST /api/portal/opportunities/refresh`` to force a recompute.
+        Survives process restart by reading the persisted JSON at
+        ``data/sports_snapshot.json``.
+        """
+        try:
+            from sibyl.monitoring.opportunities_endpoint import get_cache
+
+            cache = get_cache()
+            snap = await cache.get_or_load()
+            return snap.to_dict()
+        except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
+            logger.warning("opportunities/snapshot read failed: %s", exc)
+            return {
+                "last_updated": None,
+                "stale_after_s": 600,
+                "domains": {},
+                "error": _safe_error(exc),
+            }
+
+    @router.post("/api/portal/opportunities/refresh")
+    async def api_portal_opportunities_refresh(
+        domain: str | None = None,
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Recompute the opportunities snapshot.
+
+        Optional ``?domain=nhl`` recomputes a single domain only and
+        merges the result into the cached snapshot. ANALYST role since
+        this is an observability surface — no order routing happens.
+        """
+        try:
+            from sibyl.monitoring.opportunities_endpoint import get_cache
+
+            cache = get_cache()
+            snap = await cache.refresh(only_domain=domain)
+            return snap.to_dict()
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("opportunities/refresh failed")
+            return {
+                "last_updated": None,
+                "stale_after_s": 600,
+                "domains": {},
+                "error": _safe_error(exc),
+            }
 
     return router
 
