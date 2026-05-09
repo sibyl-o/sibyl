@@ -14,6 +14,19 @@ Series tracked:
     M2SL         — M2 Money Supply
     BAMLH0A0HYM2 — ICE BofA High Yield Spread (risk appetite)
 
+    Macro releases (added 2026-05 for paper-economics settler):
+    CPIAUCSL     — CPI All-Urban (settles KXCPI MoM contracts)
+    PAYEMS       — Total nonfarm payrolls (settles KXPAYROLLS contracts)
+    GDPC1        — Real GDP, quarterly (settles KXGDP contracts)
+    UNRATE       — Unemployment rate (KXUNEMPLOYMENT contracts)
+    PCE          — Personal Consumption Expenditures
+    ICSA         — Initial jobless claims, weekly
+    CCSA         — Continued jobless claims, weekly
+    MANEMP       — Manufacturing employment
+    IPMAN        — Industrial production: manufacturing
+    T10YIE       — 10Y breakeven inflation
+    T5YIFR       — 5Y/5Y forward inflation expectation
+
 Usage:
     fetcher = MacroFetcher()
     points = await fetcher.fetch_series("VIXCLS", start, end)
@@ -37,6 +50,7 @@ logger = logging.getLogger(__name__)
 FRED_BASE = "https://api.stlouisfed.org"
 
 MACRO_SERIES = [
+    # Original 9 (used by crypto features)
     "VIXCLS",
     "DTWEXBGS",
     "DGS10",
@@ -46,6 +60,21 @@ MACRO_SERIES = [
     "WALCL",
     "M2SL",
     "BAMLH0A0HYM2",
+    # Macro releases (added 2026-05 for paper-economics settler).
+    # Without these, the FRED parquet store stops at 2026-01 even though
+    # the daily ingest runs successfully — so the economics settler's
+    # freshness guard skips every settleable position.
+    "CPIAUCSL",
+    "PAYEMS",
+    "GDPC1",
+    "UNRATE",
+    "PCE",
+    "ICSA",
+    "CCSA",
+    "MANEMP",
+    "IPMAN",
+    "T10YIE",
+    "T5YIFR",
 ]
 
 
