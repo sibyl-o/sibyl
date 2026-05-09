@@ -34,7 +34,10 @@ import httpx
 logger = logging.getLogger(__name__)
 
 FINNHUB_BASE = "https://finnhub.io/api/v1"
-FMP_BASE = "https://financialmodelingprep.com/api/v3"
+# FMP migrated /api/v3 to /stable in 2025-08; legacy v3 endpoints now
+# return 403 ("Legacy Endpoint discontinued"). Stable equivalent uses
+# query-string symbol/year/quarter rather than path segments.
+FMP_BASE = "https://financialmodelingprep.com/stable"
 
 
 @dataclass
@@ -211,15 +214,34 @@ class EarningsTranscriptFetcher:
 
         out: list[dict[str, Any]] = []
         seen_dates: set[str] = set()
+        tier_locked = False  # FMP earning-call-transcript is paid-only (HTTP 402)
         for y, q in probes:
+            if tier_locked:
+                break
             try:
                 resp = await client.get(
-                    f"{FMP_BASE}/earning_call_transcript/{ticker.upper()}",
-                    params={"year": y, "quarter": q, "apikey": self.fmp_api_key},
+                    f"{FMP_BASE}/earning-call-transcript",
+                    params={
+                        "symbol": ticker.upper(),
+                        "year": y,
+                        "quarter": q,
+                        "apikey": self.fmp_api_key,
+                    },
                 )
                 resp.raise_for_status()
                 data = resp.json()
-            except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 402:
+                    tier_locked = True
+                    logger.warning(
+                        "FMP /stable/earning-call-transcript returned 402 for %s — "
+                        "endpoint requires a paid plan. Skipping ticker.",
+                        ticker,
+                    )
+                    break
+                logger.warning("FMP transcript fetch failed for %s %dQ%d: %s", ticker, y, q, exc)
+                continue
+            except (httpx.ConnectError, httpx.TimeoutException) as exc:
                 logger.warning("FMP transcript fetch failed for %s %dQ%d: %s", ticker, y, q, exc)
                 continue
             if not isinstance(data, list):
