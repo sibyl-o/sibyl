@@ -1,0 +1,346 @@
+"""Tests for IbkrConnectivityMonitor — staged probe + hysteresis alerting."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import socket
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from sibyl.monitoring.ibkr_connectivity import (
+    DEFAULT_PROBE_INTERVAL_S,
+    STATE_GREEN,
+    STATE_RED,
+    STATE_YELLOW,
+    ConnectivityStatus,
+    IbkrConnectivityMonitor,
+    ProbeResult,
+)
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _free_port() -> int:
+    """Pick a free local TCP port for the duration of a test."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+async def _start_dummy_listener(port: int) -> asyncio.AbstractServer:
+    """Spin up a real listening socket so TCP-stage probes succeed."""
+
+    async def handle(_reader, writer):  # pragma: no cover - just keep socket open
+        writer.close()
+
+    return await asyncio.start_server(handle, "127.0.0.1", port)
+
+
+def _patch_ib_async(monkeypatch, *, accounts: list[str], should_fail: bool = False):
+    """Replace ``ib_async.IB`` with an async-friendly mock."""
+    fake_ib_module = MagicMock()
+    instance = MagicMock()
+    if should_fail:
+        instance.connectAsync = AsyncMock(side_effect=ConnectionRefusedError("nope"))
+    else:
+        instance.connectAsync = AsyncMock(return_value=None)
+    instance.managedAccounts = MagicMock(return_value=accounts)
+    instance.disconnect = MagicMock()
+    fake_ib_module.IB = MagicMock(return_value=instance)
+    monkeypatch.setitem(__import__("sys").modules, "ib_async", fake_ib_module)
+    return instance
+
+
+# ---------------------------------------------------------------------------
+# Dataclasses
+# ---------------------------------------------------------------------------
+
+
+def test_probe_result_defaults() -> None:
+    r = ProbeResult(ok=True, stage="ok")
+    assert r.ok is True
+    assert r.managed_accounts == []
+    assert r.elapsed_ms == 0.0
+
+
+def test_connectivity_status_to_dict_roundtrips() -> None:
+    s = ConnectivityStatus(state=STATE_GREEN, host="127.0.0.1", port=4002)
+    d = s.to_dict()
+    assert d["state"] == STATE_GREEN
+    assert d["host"] == "127.0.0.1"
+    assert d["port"] == 4002
+    assert json.loads(json.dumps(d)) == d
+
+
+# ---------------------------------------------------------------------------
+# probe_once
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_probe_tcp_unreachable_marks_tcp_stage(tmp_path) -> None:
+    monitor = IbkrConnectivityMonitor(
+        host="127.0.0.1",
+        port=_free_port(),  # nothing listening
+        tcp_timeout_s=0.5,
+        state_path=str(tmp_path / "state.json"),
+    )
+    result = await monitor.probe_once()
+    assert result.ok is False
+    assert result.stage == "tcp"
+    assert result.elapsed_ms > 0
+
+
+@pytest.mark.asyncio
+async def test_probe_tcp_ok_then_ib_async_failure(tmp_path, monkeypatch) -> None:
+    port = _free_port()
+    server = await _start_dummy_listener(port)
+    try:
+        _patch_ib_async(monkeypatch, accounts=[], should_fail=True)
+        monitor = IbkrConnectivityMonitor(
+            host="127.0.0.1",
+            port=port,
+            tcp_timeout_s=0.5,
+            handshake_timeout_s=1.0,
+            state_path=str(tmp_path / "state.json"),
+        )
+        result = await monitor.probe_once()
+        assert result.ok is False
+        assert result.stage == "handshake"
+        assert "ConnectionRefusedError" in result.error
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_probe_full_success(tmp_path, monkeypatch) -> None:
+    port = _free_port()
+    server = await _start_dummy_listener(port)
+    try:
+        _patch_ib_async(monkeypatch, accounts=["DUQ819212"])
+        monitor = IbkrConnectivityMonitor(
+            host="127.0.0.1",
+            port=port,
+            tcp_timeout_s=0.5,
+            handshake_timeout_s=1.0,
+            state_path=str(tmp_path / "state.json"),
+        )
+        result = await monitor.probe_once()
+        assert result.ok is True
+        assert result.stage == "ok"
+        assert result.managed_accounts == ["DUQ819212"]
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_probe_handshake_ok_but_no_accounts(tmp_path, monkeypatch) -> None:
+    """A logged-out gateway returns empty managedAccounts — must alert."""
+    port = _free_port()
+    server = await _start_dummy_listener(port)
+    try:
+        _patch_ib_async(monkeypatch, accounts=[])
+        monitor = IbkrConnectivityMonitor(
+            host="127.0.0.1",
+            port=port,
+            tcp_timeout_s=0.5,
+            handshake_timeout_s=1.0,
+            state_path=str(tmp_path / "state.json"),
+        )
+        result = await monitor.probe_once()
+        assert result.ok is False
+        assert result.stage == "accounts"
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+# ---------------------------------------------------------------------------
+# State machine
+# ---------------------------------------------------------------------------
+
+
+def _apply(monitor: IbkrConnectivityMonitor, *results: ProbeResult) -> None:
+    for r in results:
+        monitor._update_status(r)  # type: ignore[attr-defined]
+
+
+def test_state_stays_green_below_warning_threshold(tmp_path) -> None:
+    m = IbkrConnectivityMonitor(
+        warning_threshold=3, state_path=str(tmp_path / "s.json")
+    )
+    _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
+    _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
+    assert m.status.state == STATE_GREEN  # 2 < 3
+    assert m.status.consecutive_failures == 2
+
+
+def test_state_transitions_to_yellow(tmp_path) -> None:
+    m = IbkrConnectivityMonitor(
+        warning_threshold=3,
+        critical_threshold=10,
+        state_path=str(tmp_path / "s.json"),
+    )
+    for _ in range(3):
+        _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
+    assert m.status.state == STATE_YELLOW
+
+
+def test_state_transitions_to_red(tmp_path) -> None:
+    m = IbkrConnectivityMonitor(
+        warning_threshold=3,
+        critical_threshold=10,
+        state_path=str(tmp_path / "s.json"),
+    )
+    for _ in range(10):
+        _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
+    assert m.status.state == STATE_RED
+    assert m.status.consecutive_failures == 10
+
+
+def test_recovery_resets_to_green(tmp_path) -> None:
+    m = IbkrConnectivityMonitor(
+        warning_threshold=3, state_path=str(tmp_path / "s.json")
+    )
+    for _ in range(5):
+        _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
+    assert m.status.state == STATE_YELLOW
+    _apply(m, ProbeResult(ok=True, stage="ok", managed_accounts=["DUQ"]))
+    assert m.status.state == STATE_GREEN
+    assert m.status.consecutive_failures == 0
+    assert m.status.consecutive_successes == 1
+    assert m.status.managed_accounts == ["DUQ"]
+    assert m.status.last_error == ""
+
+
+# ---------------------------------------------------------------------------
+# Alerting (transition-only, no storms)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_alert_fires_only_on_state_transitions(tmp_path) -> None:
+    notifier = MagicMock()
+    notifier.notify = AsyncMock(return_value=True)
+    m = IbkrConnectivityMonitor(
+        warning_threshold=3,
+        critical_threshold=10,
+        state_path=str(tmp_path / "s.json"),
+        notifier=notifier,
+    )
+
+    # 2 failures: still green, no alert
+    for _ in range(2):
+        _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
+        await m._maybe_alert(  # type: ignore[attr-defined]
+            ProbeResult(ok=False, stage="tcp", error="boom")
+        )
+    assert notifier.notify.call_count == 0
+
+    # 3rd failure: green → yellow, exactly one alert
+    _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
+    await m._maybe_alert(  # type: ignore[attr-defined]
+        ProbeResult(ok=False, stage="tcp", error="boom")
+    )
+    assert notifier.notify.call_count == 1
+    args = notifier.notify.call_args
+    assert args.kwargs["event_type"] == "broker_connectivity"
+    assert args.kwargs["severity"] == "warning"
+
+    # More yellow probes: no new alerts (still in yellow)
+    for _ in range(5):
+        _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
+        await m._maybe_alert(  # type: ignore[attr-defined]
+            ProbeResult(ok=False, stage="tcp", error="boom")
+        )
+    assert notifier.notify.call_count == 1
+
+    # Cross critical_threshold → second alert at critical severity
+    for _ in range(2):
+        _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
+        await m._maybe_alert(  # type: ignore[attr-defined]
+            ProbeResult(ok=False, stage="tcp", error="boom")
+        )
+    assert notifier.notify.call_count == 2
+    assert notifier.notify.call_args.kwargs["severity"] == "critical"
+
+    # Recovery → third alert at info severity
+    _apply(m, ProbeResult(ok=True, stage="ok", managed_accounts=["DUQ"]))
+    await m._maybe_alert(  # type: ignore[attr-defined]
+        ProbeResult(ok=True, stage="ok", managed_accounts=["DUQ"])
+    )
+    assert notifier.notify.call_count == 3
+    assert notifier.notify.call_args.kwargs["severity"] == "info"
+
+
+# ---------------------------------------------------------------------------
+# State file
+# ---------------------------------------------------------------------------
+
+
+def test_write_state_atomic(tmp_path) -> None:
+    state_path = tmp_path / "state.json"
+    m = IbkrConnectivityMonitor(state_path=str(state_path))
+    _apply(m, ProbeResult(ok=True, stage="ok", managed_accounts=["DUQ"]))
+    m._write_state()  # type: ignore[attr-defined]
+    snap = json.loads(state_path.read_text())
+    assert snap["state"] == STATE_GREEN
+    assert snap["managed_accounts"] == ["DUQ"]
+
+
+def test_read_state_file_missing_returns_none(tmp_path) -> None:
+    assert (
+        IbkrConnectivityMonitor.read_state_file(tmp_path / "nonexistent.json")
+        is None
+    )
+
+
+def test_read_state_file_corrupt_returns_none(tmp_path) -> None:
+    p = tmp_path / "bad.json"
+    p.write_text("{ not valid json")
+    assert IbkrConnectivityMonitor.read_state_file(p) is None
+
+
+def test_read_state_file_roundtrip(tmp_path) -> None:
+    state_path = tmp_path / "state.json"
+    m = IbkrConnectivityMonitor(state_path=str(state_path))
+    _apply(m, ProbeResult(ok=True, stage="ok", managed_accounts=["X1"]))
+    m._write_state()  # type: ignore[attr-defined]
+    snap = IbkrConnectivityMonitor.read_state_file(state_path)
+    assert snap is not None
+    assert snap["managed_accounts"] == ["X1"]
+
+
+# ---------------------------------------------------------------------------
+# Env factory
+# ---------------------------------------------------------------------------
+
+
+def test_from_env_paper_default(monkeypatch) -> None:
+    monkeypatch.delenv("IBKR_HOST", raising=False)
+    monkeypatch.delenv("IBKR_PORT", raising=False)
+    monkeypatch.delenv("IBKR_PAPER", raising=False)
+    m = IbkrConnectivityMonitor.from_env()
+    assert m.host == "127.0.0.1"
+    assert m.port == 4002  # paper default
+    assert m.probe_interval_s == DEFAULT_PROBE_INTERVAL_S
+
+
+def test_from_env_live_when_paper_false(monkeypatch) -> None:
+    monkeypatch.setenv("IBKR_PAPER", "false")
+    monkeypatch.delenv("IBKR_PORT", raising=False)
+    m = IbkrConnectivityMonitor.from_env()
+    assert m.port == 4001
+
+
+def test_from_env_explicit_port_wins(monkeypatch) -> None:
+    monkeypatch.setenv("IBKR_PAPER", "true")
+    monkeypatch.setenv("IBKR_PORT", "9999")
+    m = IbkrConnectivityMonitor.from_env()
+    assert m.port == 9999

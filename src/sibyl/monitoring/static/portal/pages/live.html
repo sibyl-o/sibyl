@@ -50,6 +50,16 @@
   </div>
 </div>
 
+<!-- Broker connectivity strip — IBKR gateway probe state from
+     IbkrConnectivityMonitor (sibyl-ibkr-connectivity.service). -->
+<div class="widget" data-widget-id="live-broker-status" style="margin-top: 8px">
+  <div class="widget-header">
+    <span class="title">Broker connectivity</span>
+    <span class="muted" id="live-broker-summary"></span>
+  </div>
+  <div class="widget-body" id="live-broker-mount"></div>
+</div>
+
 <!-- Trade tape (NYSE-style) -->
 <div id="live-tape"></div>
 
@@ -93,6 +103,7 @@
     bootStats();
     bootTraders();
     bootIPCFeeds();
+    bootBrokerStatus();
     bootTape();
     bootGates();
     bootHeartbeats();
@@ -103,6 +114,52 @@
     App.on("recommendation_decided", () => { bootRecs(); bootWorklist(); });
     App.on("recommendation_pending", () => { bootRecs(); bootWorklist(); });
   };
+
+  // Broker connectivity — reads /api/broker/ibkr/status which mirrors
+  // the IbkrConnectivityMonitor state file. State is one of:
+  //   green    healthy
+  //   yellow   ≥3 consecutive probe failures (warning fired)
+  //   red      ≥10 consecutive probe failures (critical fired)
+  //   stale    state file older than 3× probe interval (monitor down)
+  //   unknown  state file missing entirely
+  async function bootBrokerStatus() {
+    const mount = document.getElementById("live-broker-mount");
+    const summary = document.getElementById("live-broker-summary");
+    if (!mount) return;
+    try {
+      const data = await App.fetchJSON("/api/broker/ibkr/status");
+      const state = String(data.state || "unknown").toLowerCase();
+      const dotColor = ({
+        green: "#22c55e",
+        yellow: "#eab308",
+        red: "#ef4444",
+        stale: "#94a3b8",
+        unknown: "#64748b",
+      })[state] || "#64748b";
+      const last = data.last_success_at
+        ? new Date(data.last_success_at).toLocaleTimeString()
+        : "never";
+      const accounts = (data.managed_accounts || []).join(", ") || "—";
+      const ageS = data.age_s != null ? `${Math.round(data.age_s)}s ago` : "—";
+      mount.innerHTML = `
+        <div style="display:flex;gap:24px;flex-wrap:wrap;align-items:baseline">
+          <div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${dotColor};margin-right:6px"></span>
+               IBKR <strong>${state}</strong></div>
+          <div class="muted">accounts: ${accounts}</div>
+          <div class="muted">last probe: ${ageS}</div>
+          <div class="muted">last success: ${last}</div>
+          <div class="muted">consec. fails: ${data.consecutive_failures ?? 0}</div>
+        </div>
+        ${data.last_error ? `<div class="muted" style="margin-top:4px;font-size:12px">last error: ${data.last_error}</div>` : ""}
+      `;
+      if (summary) {
+        summary.textContent = `${data.host || "?"}:${data.port || "?"} · ${state}`;
+      }
+    } catch (e) {
+      mount.innerHTML = `<div class="muted">probe state unavailable</div>`;
+      if (summary) summary.textContent = "—";
+    }
+  }
 
   // Active halts panel — answers "why is X halted, what do I do?"
   // Hidden entirely when zero halts; the stat-strip Halts count covers

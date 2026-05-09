@@ -2601,6 +2601,54 @@ def create_app(project_root: Path | None = None) -> Any:
                 "updated_at": None,
             }
 
+    @app.get("/api/broker/ibkr/status")
+    async def api_broker_ibkr_status(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """IBKR gateway connectivity snapshot.
+
+        Reads the state file written by ``IbkrConnectivityMonitor``
+        (``sibyl-ibkr-connectivity.service``). When the file is absent
+        or stale, the dashboard treats the broker as ``unknown`` rather
+        than green — staleness here means the probe service itself is
+        down, which is independently bad.
+        """
+        from sibyl.monitoring.ibkr_connectivity import (
+            DEFAULT_STATE_PATH,
+            IbkrConnectivityMonitor,
+        )
+
+        state_path = os.environ.get("IBKR_MONITOR_STATE_PATH", DEFAULT_STATE_PATH)
+        snap = IbkrConnectivityMonitor.read_state_file(state_path)
+        if snap is None:
+            return {
+                "state": "unknown",
+                "reason": "state_file_missing",
+                "state_path": state_path,
+            }
+
+        # Treat probes older than 3× the expected interval as stale.
+        # Default interval is 60s, so 180s is the staleness threshold.
+        staleness_threshold_s = float(
+            os.environ.get("IBKR_MONITOR_STALE_S", "180")
+        )
+        last_probe_at = snap.get("last_probe_at")
+        age_s: float | None = None
+        if last_probe_at:
+            try:
+                last_probe_dt = datetime.fromisoformat(last_probe_at)
+                age_s = (
+                    datetime.now(UTC) - last_probe_dt
+                ).total_seconds()
+            except (TypeError, ValueError):
+                age_s = None
+
+        snap["age_s"] = age_s
+        snap["staleness_threshold_s"] = staleness_threshold_s
+        if age_s is not None and age_s > staleness_threshold_s:
+            snap["state"] = "stale"
+        return snap
+
     @app.get("/api/options/status")
     async def api_options_status(
         _role: Role = require_role(Role.ANALYST),
