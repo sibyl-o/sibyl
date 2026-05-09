@@ -1,0 +1,143 @@
+# Model Artifact Cleanup Policy
+
+**Status:** active | **Owner:** ML platform | **Last revised:** 2026-05-09
+
+This policy governs `models/registry.json` entries and the on-disk model
+artifact directories under `models/`. It exists because the registry has
+grown to 93 entries and 126 MB across 85 directories, with 48 of those
+marked `deprecated` and never cleaned up — making model discovery harder
+and bloating clones for no benefit.
+
+## Status taxonomy
+
+The registry uses six status values. Their lifecycle and retention
+guarantees:
+
+| Status | Meaning | Retention |
+|---|---|---|
+| `production` | Currently routing live or paper orders | **Permanent** — never archive without ADR |
+| `shadow_production` | Running in parallel with prod for soak validation (e.g., Equities v8c) | **Permanent** until promoted or rejected |
+| `candidate` | Auto-promoted from experimental on metric gate; awaiting full 6-metric review | Keep until decision (typically <30 days) |
+| `experimental` | Active research; metrics may not yet meet promotion gate | **Keep last 5 per domain** by training date; archive older |
+| `deprecated` | Superseded by a newer version, kept for reproducibility | **Archive after 90 days** (move directory to `models/_archive/`, retain registry entry) |
+| `failed` | Training crashed or metrics catastrophically bad | **Delete after 30 days** (registry entry kept with reason) |
+
+## Per-domain inventory (snapshot 2026-05-09)
+
+```
+crypto:     1 production · 15 experimental · 18 deprecated  (34 total)
+equities:   1 production · 1 shadow · 3 candidate · 12 exp · 26 deprecated  (43 total)
+mlb:        1 production · 3 experimental                                    (4 total)
+nfl:        1 production · 1 experimental · 1 deprecated                    (3 total)
+nhl:        1 production · 2 experimental                                    (3 total)
+weather:    1 production · 1 experimental                                    (2 total)
+economics:  3 deprecated  (Bayesian v1/v2/v3 — v3 is production but
+            stored separately under economics_bayesian_v3)                   (3 total)
+sector:     1 experimental                                                   (1 total)
+─────────
+93 entries · 85 directories on disk · 126 MB
+```
+
+**Largest individual artifacts (top 5):** `mlb_bayesian_v1` (12 MB),
+`nfl_bayesian_v1` (10 MB), `nhl_bayesian_v1` (6 MB), `crypto_v18_nucbox`
+(6 MB), `weather_bayesian_v1` (5 MB). Most non-Bayesian models are
+under 5 MB each — the bloat is more about *count* than *size*.
+
+## Cleanup actions
+
+Run once per quarter, or after a model promotion event:
+
+### 1. Identify deprecated artifacts older than 90 days
+
+```bash
+uv run python scripts/model_cleanup_audit.py --status deprecated --age-days 90
+```
+
+(That script doesn't exist yet — write it when this policy gets its
+first execution. Pattern: walk `models/registry.json`, filter by
+status + `metadata.training_date` or directory mtime, list candidates
+for archival.)
+
+### 2. Move to `models/_archive/<original_name>/`
+
+Archived artifacts:
+- Move the directory under `models/` → `models/_archive/`
+- Update registry entry: keep status=`deprecated`, set
+  `archived_at=<ISO date>`, `archived_path=models/_archive/<name>/`
+- Do NOT remove the registry entry — historical lookups
+  (`sibyl model show crypto_v9`) should still work
+
+### 3. Trim experimental backlog
+
+For each domain, keep the **5 most recent** experimental entries
+(by `training_date`). Move older experimentals to `_archive/`.
+Exception: any experimental that's referenced by a current
+research-registry item or a paper config in `configs/` is exempt.
+
+### 4. Delete `failed` artifacts after 30 days
+
+`failed` status implies the artifact has no value. After 30 days,
+delete the directory entirely; keep the registry entry as a record
+of the failure reason.
+
+## What stays forever
+
+These are NEVER archived without an ADR:
+
+- All `production` artifacts (currently 6: NFL v3, Crypto v16b,
+  Economics Bayesian v3, Equities v7, MLB v1, NHL v1, Weather v2)
+- All `shadow_production` artifacts (currently 1: Equities v8c)
+- Bayesian models with R/Stan dependencies (5 directories: nfl_bayesian_v1,
+  nhl_bayesian_v1, mlb_bayesian_v1, weather_bayesian_v1, equities_bayesian_v1)
+  — these encode irreproducible Stan posterior draws and are part of the
+  learning history per ADR-002
+
+## Archive structure
+
+```
+models/
+  _archive/                       <- new, gitignored or git-tracked TBD
+    crypto_v1/
+    crypto_v2/
+    ...
+    equities_v3/
+  registry.json                   <- still tracked
+  README.md
+  <active_model_dirs>/
+```
+
+Open question: should `models/_archive/` itself be gitignored or kept?
+Tracked makes recovery instant but bloats the repo. Gitignored requires
+either an `_archive/` tarball pushed to S3-equivalent storage or a
+"dead artifacts are dead, don't worry about it" stance. **Default to
+gitignoring `_archive/`** and tarballing the contents to local cold
+storage outside the repo before each prune; revisit if a recovery is
+ever actually needed.
+
+## Trigger conditions
+
+This policy gets executed when ANY of:
+
+- Total registry entries exceed 100 (currently 93 — close)
+- A `production` model is promoted (then prune the deprecated version
+  it superseded after 90 days)
+- Annual review (Q1 of each year)
+- `models/` disk usage exceeds 500 MB
+
+## Pre-policy: what NOT to clean
+
+- Anything actively referenced in a paper config under `configs/`
+  (even if the paper config is itself old; check first whether a
+  human or service is still running it)
+- Anything with `version` matching a `Production deploy on gmk`
+  systemd unit's ExecStart (grep before pruning)
+- Anything that's the comparison baseline for an active candidate
+  (e.g., v7 stays while v8c is in shadow)
+
+## Why we keep deprecated entries (not just delete them)
+
+The registry is the audit trail. When a Polymarket dispute or an SEC
+inquiry asks "what model produced trade X on date Y?", the answer must
+be traceable to the model's metadata even if the binary artifact is
+long gone. Registry entries are tiny (JSON); we can keep them forever.
+The artifact directories are what bloats — those are what we archive.
