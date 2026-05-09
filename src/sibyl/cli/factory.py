@@ -1762,6 +1762,8 @@ def _wire_optional_modules(
         settlers.append(_make_crypto_settler(crypto_price_service))
     if paper and "nhl" in domain_names:
         settlers.append(_make_nhl_settler())
+    if paper and "economics" in domain_names:
+        settlers.append(_make_economics_settler())
 
     if settlers:
         if len(settlers) == 1:
@@ -2721,6 +2723,139 @@ def _make_nhl_settler(db=None):
                 team_db == away_db and not home_won
             )
             settlements.append((cid, team_won))
+
+        return settlements
+
+    return _settle
+
+
+def _expected_economics_release_date(contract_type: str, year: int, month: int):
+    """Hardcoded release-date schedule for economics contracts.
+
+    No existing helper exists. Conservative dates ("definitely-released-by"):
+      cpi      → 13th of month-after the data month
+      payrolls → first Friday of month-after the data month
+
+    Returns datetime.date or None if the contract type is unsupported.
+    """
+    from datetime import date, timedelta
+
+    next_month = month + 1
+    next_year = year
+    if next_month > 12:
+        next_month = 1
+        next_year += 1
+
+    if contract_type == "cpi":
+        return date(next_year, next_month, 13)
+    if contract_type == "payrolls":
+        first = date(next_year, next_month, 1)
+        # weekday(): Mon=0 .. Fri=4 .. Sun=6
+        offset = (4 - first.weekday()) % 7
+        return first + timedelta(days=offset)
+    return None
+
+
+def _make_economics_settler():
+    """Settler for paper economics contracts (KXCPI + KXPAYROLLS only).
+
+    Resolves contracts whose release date has passed against actual values
+    in the FRED parquet store via MacroDataProvider. Other contract types
+    (KXFEDDECISION, KXGDP, KXRATECUTCOUNT, KXFEDCOMBO) are skipped — they
+    need per-type semantics that are not blocking the flywheel.
+
+    Returns a function: (position_ids: set[str]) -> list[tuple[str, bool]]
+    where each tuple is (contract_id, favorable_outcome).
+    """
+    from datetime import UTC, datetime
+
+    from sibyl.domains.economics.parser import EconomicsContractParser
+    from sibyl.domains.shared.macro_provider import MacroDataProvider
+
+    parser = EconomicsContractParser()
+    provider = MacroDataProvider()
+
+    def _series_has_data_for_month(macro, series_id: str, year: int, month: int) -> bool:
+        """Confirm FRED parquet has a data point dated >= the data month start.
+
+        Critical guard: latest_value silently returns the most-recent value
+        at-or-before the as_of date, which for stale parquet data means we'd
+        settle the contract using the WRONG month's value. Refusing to settle
+        when the series doesn't extend through the data month avoids that.
+        """
+        from datetime import date
+
+        df = (macro or {}).get(series_id)
+        if df is None or df.empty:
+            return False
+        target = date(year, month, 1)
+        latest_ts = df["timestamp"].iloc[-1]
+        return latest_ts.date() >= target
+
+    def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
+        settlements: list[tuple[str, bool]] = []
+        today = datetime.now(UTC).date()
+        macro = None  # lazy-load on first matching contract
+
+        for cid in position_ids:
+            meta = parser.parse(cid)
+            if meta is None:
+                continue
+            ctype = meta.contract_type
+            if ctype not in ("cpi", "payrolls"):
+                continue
+
+            extra = meta.extra
+            year = extra.get("year")
+            month = extra.get("month")
+            direction = extra.get("direction", "above")
+            threshold = extra.get("threshold")
+            if year is None or month is None or threshold is None:
+                continue
+
+            release_date = _expected_economics_release_date(ctype, year, month)
+            if release_date is None or today < release_date:
+                continue  # not yet released
+
+            if macro is None:
+                try:
+                    macro = provider.load()
+                except Exception:
+                    logger.warning("economics_settler: macro load failed", exc_info=True)
+                    return settlements
+
+            series_id = "PAYEMS" if ctype == "payrolls" else "CPIAUCSL"
+            if not _series_has_data_for_month(macro, series_id, year, month):
+                continue  # parquet stale — wait for daily ingest to refresh
+
+            if ctype == "payrolls":
+                # Strike is in thousands of jobs ADDED (MoM change), per
+                # Kalshi convention. PAYEMS is total nonfarm payrolls in
+                # thousands; change over 1 observation == jobs added.
+                change_k = MacroDataProvider.change_value(
+                    macro, "PAYEMS", release_date, lookback=1
+                )
+                if change_k is None:
+                    continue
+                actual = change_k
+
+            else:  # cpi
+                # MoM% = (curr - prev) / prev * 100
+                curr = MacroDataProvider.latest_value(
+                    macro, "CPIAUCSL", release_date
+                )
+                change = MacroDataProvider.change_value(
+                    macro, "CPIAUCSL", release_date, lookback=1
+                )
+                if curr is None or change is None:
+                    continue
+                prev = curr - change
+                if prev == 0:
+                    continue
+                actual = (change / prev) * 100.0
+
+            outcome_yes = (actual >= threshold) if direction == "above" else (actual <= threshold)
+            settlements.append((cid, outcome_yes))
 
         return settlements
 
