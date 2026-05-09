@@ -8,6 +8,12 @@
 #   4) openclaw doctor --fix to migrate config schema (skills.entries,
 #      plugins.slots) so the gateway doesn't crash-loop and self-clobber
 #      ~/.openclaw/openclaw.json on the next restart
+#   4.5) Re-pin agents.defaults.model.primary to claude-cli/claude-opus-4-7
+#      — doctor --fix tends to drift this back to anthropic/claude-opus-4-7
+#      (API tier) because both providers are configured and OpenClaw picks
+#      the first available. Caused the 2026-04-29 billing-spam incident
+#      AND the 2026-05-09 weekly_pm_letter ollama 404 chain (because the
+#      pipeline-audit block_deploy on this drift went unfixed for days).
 #   5) Restart openclaw-gateway.service
 #
 # Wired up by:
@@ -71,6 +77,32 @@ fi
 # "Invalid config" and self-clobbers ~/.openclaw/openclaw.json.
 log "running openclaw doctor --fix"
 openclaw doctor --fix 2>&1 | tail -5 || log "doctor --fix returned non-zero (continuing)"
+
+# --- 4.5) Re-pin model.primary to claude-cli ---
+# `doctor --fix` re-derives agents.defaults.model.primary based on
+# configured providers; with both `anthropic` (API tier) and `claude-cli`
+# (Max plan) listed, it picks anthropic/claude-opus-4-7 — billing!
+# Force back to claude-cli before restart so the gateway boots with
+# the correct provider. Idempotent.
+OPENCLAW_JSON="$HOME/.openclaw/openclaw.json"
+DESIRED_PRIMARY="claude-cli/claude-opus-4-7"
+if [[ -f "$OPENCLAW_JSON" ]]; then
+  CURRENT_PRIMARY="$(jq -r '.agents.defaults.model.primary // ""' "$OPENCLAW_JSON")"
+  if [[ "$CURRENT_PRIMARY" != "$DESIRED_PRIMARY" ]]; then
+    log "drift detected: model.primary='$CURRENT_PRIMARY' — re-pinning to $DESIRED_PRIMARY"
+    tmp="${OPENCLAW_JSON}.tmp"
+    if jq --arg p "$DESIRED_PRIMARY" '.agents.defaults.model.primary = $p' "$OPENCLAW_JSON" > "$tmp"; then
+      mv "$tmp" "$OPENCLAW_JSON"
+      chmod 600 "$OPENCLAW_JSON"
+      log "model.primary re-pinned"
+    else
+      rm -f "$tmp"
+      log "warn: jq re-pin failed, leaving config alone"
+    fi
+  else
+    log "model.primary already $DESIRED_PRIMARY (no drift this cycle)"
+  fi
+fi
 
 # --- 5) Restart gateway ---
 log "restarting openclaw-gateway"
