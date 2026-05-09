@@ -1,0 +1,16 @@
+[Unit]
+Description=Sibyl MLB data ingestion (games, standings, rosters, batting/pitching stats)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# `source` arg is positional but unused for MLB (the dispatcher routes
+# straight to MLBIngestion.ingest_season). Pass any non-empty value.
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl ingest mlb season --seasons 2026
+TimeoutStartSec=1800
+
+[Install]
+WantedBy=default.target

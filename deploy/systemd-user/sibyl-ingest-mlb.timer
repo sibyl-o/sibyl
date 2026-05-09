@@ -1,0 +1,14 @@
+[Unit]
+Description=Daily MLB games ingest (games, standings, rosters)
+
+[Timer]
+# 07:30 UTC daily. Late enough to follow the previous day's late-night
+# West-coast games (last game ends ~05:00 UTC); early enough to feed
+# the morning paper trader cycle. RandomizedDelaySec spreads load.
+OnCalendar=*-*-* 07:30:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+Unit=sibyl-ingest-mlb.service
+
+[Install]
+WantedBy=timers.target
