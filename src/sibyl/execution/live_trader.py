@@ -217,6 +217,13 @@ class LiveTrader:
         # Optional (set[str]) -> list[tuple[str, bool]] callback for settling
         # expired contracts.  Returns (contract_id, favorable) pairs.
         self._contract_settler: Any = None  # (set[str]) -> list[tuple[str, bool]]
+        # Optional DomainRegistry used as a domain fallback when settling
+        # contracts whose original signal isn't in _signal_registry (orphaned
+        # positions from before the signal-tracking wiring). Set by factory
+        # post-construction; without it the SettlementEvent.domain falls back
+        # to "" and downstream AnomalyToTicketSubscriber can't classify the
+        # event by domain.
+        self._domain_registry: Any = None  # DomainRegistry
         self._strategy_selector: Any = None  # ContextualStrategySelector
         self._drawdown_predictor: DrawdownPredictor | None = None
         self._ppo_tuner: PPOStrategyTuner | None = None
@@ -1510,6 +1517,19 @@ class LiveTrader:
 
                 # Emit settlement event with paired prediction data
                 sig_data = self._signal_registry.pop(contract_id, {})
+
+                # Domain fallback: orphaned positions (no signal_registry
+                # entry) lose domain attribution otherwise. Resolve via
+                # parser if registry is available.
+                domain = sig_data.get("domain", "") or ""
+                if not domain and self._domain_registry is not None:
+                    try:
+                        plugin = self._domain_registry.get_plugin(contract_id)
+                        if plugin is not None:
+                            domain = plugin.name
+                    except Exception:
+                        logger.debug("domain fallback failed for %s", contract_id, exc_info=True)
+
                 if self._trade_logger:
                     self._trade_logger.log_settlement(
                         contract_id=contract_id,
@@ -1539,7 +1559,7 @@ class LiveTrader:
                                 "quantity": sig_data.get("quantity", 1),
                                 "edge_cents": sig_data.get("edge_cents", 0),
                                 "strategy": sig_data.get("strategy", ""),
-                                "domain": sig_data.get("domain", ""),
+                                "domain": domain,
                                 "confidence": sig_data.get("confidence"),
                             }
                             with open(settle_path, "a") as f:
@@ -1558,7 +1578,7 @@ class LiveTrader:
                             outcome=favorable,
                             realized_pnl_cents=pnl,
                             side=sig_data.get("side", ""),
-                            domain=sig_data.get("domain", ""),
+                            domain=domain,
                             settled_at=datetime.now(UTC),
                         )
                     )

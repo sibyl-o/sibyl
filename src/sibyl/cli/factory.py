@@ -1661,6 +1661,7 @@ def _wire_optional_modules(
     contract_refresher: Any,
     crypto_price_service: Any,
     paper: bool,
+    registry: Any = None,
 ) -> None:
     """Wire optional modules into a LiveTrader instance.
 
@@ -1670,6 +1671,13 @@ def _wire_optional_modules(
     """
     # Wire SibylConfig for SIGUSR1 hot-reload (config_path set by CLI)
     trader._sibyl_config = config
+
+    # Wire DomainRegistry as fallback for SettlementEvent.domain when an
+    # orphaned position settles without a signal_registry entry. Without
+    # this, AnomalyToTicketSubscriber sees domain="" and can't classify
+    # the event, silently skipping it from the flywheel.
+    if registry is not None:
+        trader._domain_registry = registry
 
     if strategy_selector is not None:
         trader._strategy_selector = strategy_selector
@@ -2271,6 +2279,7 @@ def create_live_trader(
         contract_refresher,
         crypto_price_service,
         paper,
+        registry=registry,
     )
 
     # Process-liveness heartbeat. If the trader config supplies a
