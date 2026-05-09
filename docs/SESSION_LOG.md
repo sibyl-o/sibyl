@@ -1069,3 +1069,19 @@ Anchoring goal: "verify the online-learning flywheel is actually moving". Found 
 **Sudoers hardening** (`/etc/sudoers.d/claude-code`, mode 440, NOPASSWD scoped to apt/dpkg/systemctl/ufw/loginctl) so future Claude Code sessions don't need an interactive password to install packages or manage services.
 
 **Stats** (post-session): 907 src files (+10), ~287K LOC src, ~288K LOC tests, 219 deploy units (system + 5 user-scope incl. ibgateway + sibyl-ibkr-connectivity), 18,883 unit + 391 integration = 19,274 tests collected. 18 new tests for IbkrConnectivityMonitor.
+
+## Session 2026-05-09 (post-IBKR cleanup arc)
+
+Six small commits to close out the broader hygiene rabbit hole that the IBKR session opened:
+
+- `5adb837e` chore(gitignore): untrack 52 runtime-generated artifacts. `git rm --cached` on `data/crypto/*.parquet`, `data/freshness_alert/`, `data/refit_triggers/*.json`, `data/llm_budget.json`. Files preserved on disk via `--cached`. Drops gmk's phantom-modified count from 50+ to 1.
+- `71b6f788` chore(gitignore): `data/equities_earnings_features/` (LLM transcript outputs).
+- `e22e829f` feat(ops): `scripts/check_file_ownership.py` + `sibyl-ownership-sweep.{service,timer}` user-scope unit. Daily 03:30 UTC `find -not -user sibyl` sweep + auto-chown. Caught 6 mis-owned tournament `paper_state.json` files on first run; auto-cleaned. Pattern is reusable: `find` + condition + `--fix` for any "drift detection" need.
+- `061d370d` chore(file-org): moved 3 audit docs from `data/` to `docs/audits/` (config_schema_drift_inventory, equities_v8_levers_forensic, equities_v9_gate_forensic). Untracked 4 more runtime files (`data/allocation.json`, `architect.duckdb`, `factor_portfolio.json`, an old `empty_*.json`).
+- `77e3c645` chore(cleanup): `models/CLEANUP_POLICY.md` (full retention taxonomy for the 6 statuses; archive convention; trigger conditions). Moved 3 verified-dead scripts to `scripts/_archive/`: `train_equities_v3.sh`, `nhl_ev_scan.py`, `openclaw_raise_turn_limit.sh`. All had 0 grep refs across the active tree; commit messages confirmed one-off intent.
+
+**Sudoers expansion**: `/etc/sudoers.d/claude-code` now also includes `/usr/bin/chown` and `/usr/bin/install` (added by user) so future autonomous sessions can fix file ownership and atomically place config files (e.g., systemd drop-ins) without an interactive password. Demonstrated by fixing `sibyl-earnings-transcripts.service` to run as `sibyl` instead of root via a drop-in override at `/etc/systemd/system/sibyl-earnings-transcripts.service.d/override.conf` and chowning 505 historical root-owned files in one pass.
+
+**File-org audit findings** (2-pass: shallow + deep traversal): the codebase is structurally clean. False positives debunked included "53 ghost imports" (heuristic bug — `rstrip("py")` strips a char-set, not the suffix), "10 test files with no test_* functions" (all use `class Test*: def test_*` pattern which pytest collects), and "10 permanently-skipped tests" (all conditional `pytest.importorskip` patterns for optional deps). The deep audit's only actionable findings were the 3 archived scripts above + 22 missing subsystem READMEs (deferred).
+
+**Stats** (post-arc): 907 src files (unchanged), 221 deploy units (+2: ownership-sweep service + timer), 7 user-scope units on gmk (paper-killswitch-reset, ingest-mlb, ingest-etfs, ingest-nfl, ownership-sweep, ibkr-connectivity, ibgateway). Phantom-modified files in `git status` on gmk: down to 1 (`models/registry.json`, intentional).

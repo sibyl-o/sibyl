@@ -1,17 +1,17 @@
 # Model Registry
 
-Local model registry for Sibyl's prediction models. 84 registered models across 7 domains, backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
+Local model registry for Sibyl's prediction models. 93 registered models across 7 domains, backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking. **Retention policy:** see [`CLEANUP_POLICY.md`](CLEANUP_POLICY.md) for per-status retention rules and the `_archive/` convention.
 
 ## Status at a Glance
 
 ```
-   7 Production         ████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   8%
+   6 Production         ███░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   6%
    1 Shadow-Production  █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%   (equities_v8c 4-week soak vs v7)
-   2 Candidate          █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   2%   (equities v9_20260428 + v9_20260430 ratio=1.085)
-  27 Experimental       ██████████████░░░░░░░░░░░░░░░░░░░░░░░░  32%
-  47 Deprecated         ████████████████████████░░░░░░░░░░░░░░  56%
+   3 Candidate          ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%   (equities v9 candidates auto-promoted on ratio≥1.05 vs v7)
+  35 Experimental       ████████████████░░░░░░░░░░░░░░░░░░░░░░  38%
+  48 Deprecated         ███████████████████████░░░░░░░░░░░░░░░  52%
   ─────────────────────────────────────────────────────────────
-  84 Total Models       7 domains
+  93 Total Models       7 domains, 126 MB on disk across 85 dirs
 ```
 
 ## Production Models

@@ -224,7 +224,7 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 907 Python source files + 39 R + 4 SQL + 5 Stan + 199 OCaml (lib+test) + 219 deploy units (~123 services + 86 timers system-scope, 3+3 user-scope incl. ibgateway + sibyl-ibkr-connectivity), ~287K LOC src, ~288K LOC tests, 15 alembic migrations
+- 907 Python source files + 39 R + 4 SQL + 5 Stan + 199 OCaml (lib+test) + 221 deploy units (~123 services + 86 timers system-scope; 7 user-scope on gmk: paper-killswitch-reset / ingest-mlb / ingest-etfs / ingest-nfl / ownership-sweep / ibkr-connectivity / ibgateway), ~287K LOC src, ~288K LOC tests, 15 alembic migrations
 - 18,883 unit tests + 391 integration tests collected (19,274 total), CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (primary brokerage, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities

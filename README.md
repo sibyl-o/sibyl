@@ -548,17 +548,17 @@ See `deploy/README.md` for unit descriptions and bootstrap scripts.
 
 | Metric | Value |
 |--------|-------|
-| Python source | 872 files, ~278K LOC |
+| Python source | 907 files, ~287K LOC |
 | R scripts | 39 files |
-| SQL/Stan | 7 SQL + 6 Stan |
+| SQL/Stan | 4 SQL + 5 Stan |
 | OCaml source | 199 files lib+test |
-| Unit tests | 18,222 Python + ~1131 OCaml |
+| Unit tests | 18,883 Python + ~1131 OCaml |
 | Integration tests | 391 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) |
 | Research items | 408 (across 22 categories) |
-| Trained models | 93 registered (6 prod incl. Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v1 + NHL v1 + Weather v2; 1 shadow Equities v8c) |
-| Exchanges | Kalshi, Polymarket, Alpaca, Kraken, IBKR, Public.com |
-| Systemd units | 204 (120 services + 84 timers) + local dev dashboard |
+| Trained models | 93 registered (6 prod incl. Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v1 + NHL v1 + Weather v2; 1 shadow Equities v8c). Retention policy: `models/CLEANUP_POLICY.md` |
+| Exchanges | Kalshi, Polymarket, Alpaca, Kraken, IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Public.com |
+| Systemd units | 221 (123 services + 86 timers system-scope, 6 user-scope) |
 
 See [CLAUDE.md](CLAUDE.md) for the complete module map, key classes, and implementation details.
 
@@ -708,11 +708,11 @@ sibyl version
 ## Development
 
 ```bash
-uv run pytest tests/ -q                         # Unit tests (14645)
-uv run pytest tests/ -o "addopts=" -q            # Unit + integration (14645 + 205)
+uv run pytest tests/ -q                         # Unit tests (18,883)
+uv run pytest tests/ -o "addopts=" -q            # Unit + integration (18,883 + 391)
 uv run ruff check src/ tests/                    # Lint
 uv run mypy src/sibyl/ --ignore-missing-imports  # Type check
-cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1126)
+cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1131)
 ```
 
 See [CLAUDE.md](CLAUDE.md) for the complete module map and [docs/KEY_CLASSES.md](docs/KEY_CLASSES.md) for the full class catalog.
