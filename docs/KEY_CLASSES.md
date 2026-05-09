@@ -200,6 +200,9 @@
 - `KOLMonitorConfig` — poll_interval_s=900, sentiment_shift_threshold=0.5, max_daily_llm_cost_usd=5.0, mirror_base_url (TwStalker)
 - `KOLSentimentSnapshot` — frozen dataclass: per-KOL sentiment_score (-1 to 1), confidence, regime (bullish/bearish/neutral), key_themes
 - `KOLSignal` — consensus across KOLs: weighted sentiment/confidence, bullish/bearish counts, regime_shift_detected, shift_direction
+- `IbkrConnectivityMonitor` (May 2026) — long-running IB Gateway connectivity probe; staged checks (asyncio.open_connection TCP → ib_async connectAsync → managedAccounts non-empty), green/yellow/red hysteresis state machine (warning_threshold=3, critical_threshold=10), webhook fires only on state transitions to avoid storms. Atomic JSON state file (default `/tmp/sibyl-ibkr-connectivity.json`) for cross-process dashboard reads via `read_state_file()`. Runs as `sibyl-ibkr-connectivity.service` (user-scope), drives `/api/broker/ibkr/status` and the Live page Broker-connectivity widget.
+- `ConnectivityStatus` — dataclass: state (green/yellow/red), host/port, last_probe_at/last_success_at/last_failure_at, last_error, consecutive_failures/successes, managed_accounts, probe_count/success_count/failure_count, last_elapsed_ms; `to_dict()` for JSON serialization.
+- `ProbeResult` — single-cycle outcome: ok, stage (`tcp`/`handshake`/`accounts`/`ok`), error, managed_accounts, elapsed_ms.
 
 ## H-Series: Alpha, Risk, Ensemble, Execution
 

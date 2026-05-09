@@ -1044,3 +1044,28 @@ Anchoring goal: "verify the online-learning flywheel is actually moving". Found 
 **End-to-end verified**: 13 NHL + 10 economics + 1 KXFEDDECISION-26MAR-H0 settlements → real PG events → 8 EXPLAIN tickets (332-339) consumed by explain-consumer routine → 8 anomaly lessons (1227-1230, 1249-1252) → AI-diagnosed root causes written. Full loop closes within seconds of trader cycle.
 
 **Stats** (post-session): 897 src files (+25), ~285K LOC src, ~287K LOC tests, 215 deploy units (123 svc + 86 timer system + 3+3 user-scope), 15 alembic migrations, 18,820 unit + 391 integration = 19,211 tests collected, 93 registered models unchanged.
+
+## Session 2026-05-09 (later) — IBKR Gateway + connectivity monitor (3 commits, end-to-end verified)
+
+**Arc**: User-driven from "what's an API key" through three failed approaches to a working production deploy. ~3 hours of Java GUI on Wayland fights, paper-vs-live password rabbit holes, and IBKR portal-UX archaeology. Final: bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk under Xvfb :99, paper account `DUQ819212` connected, IbkrConnectivityMonitor running, Live page widget green. Full lessons + don't-repeat list captured in `MEMORY.md`.
+
+**Failed approaches that taught us something:**
+- `clientportal.gw.zip` (Client Portal Web API) — wrong product. Sibyl's `IBKRClient` uses TWS API socket via `ib_async`, not REST. Documented the four IBKR "gateway" products in `MEMORY.md`.
+- `gnzsnz/ib-gateway` Docker image — port-mismatch bug between jts.ini `LocalServerPort=4000` and bundled socat `4004→4002`; post-login config dialog cannot be dismissed without VNC. Compose path dropped in `e652eeb4`.
+- GDM auto-login + Sway/XWayland for graphical-session.target — works only when sibyl is logged in. Pivoted to self-managed Xvfb in the unit so `WantedBy=default.target` + `Linger=yes` boots it headless.
+
+**What landed (3 commits):**
+- `e652eeb4` infra(ibkr): drop docker compose path, leave smoke test (already merged in 2a299940).
+- `50b0ffc7` infra(ibkr): headless IB Gateway via Xvfb + systemd autostart on reboot. Bash wrapper spawns Xvfb :99 in background then exec's `gatewaystart.sh -inline`. Self-heals: pkill IbcTws → Restart=on-failure → back online in <30s.
+- `4e9def37` feat(monitoring): IbkrConnectivityMonitor + dashboard widget. New module under `src/sibyl/monitoring/ibkr_connectivity.py` (414 LOC, 18 tests, all green). Three-stage probe per cycle (asyncio.open_connection → ib_async connectAsync → managedAccounts non-empty); state machine GREEN→YELLOW (≥3 fails)→RED (≥10 fails)→GREEN-on-recovery; webhook fires only on transitions to avoid alert storms; atomic JSON state file at `/tmp/sibyl-ibkr-connectivity.json` for cross-process dashboard reads. New `EVENT_BROKER_CONNECTIVITY` registered in webhooks.py. New endpoint `/api/broker/ibkr/status` (ANALYST role). New widget on Live page.
+
+**Run-script trap** (worth its own line): IBC ships `gatewaystart.sh` AND `twsstart.sh`. The TWS one sets APP=TWS which makes ibcstart.sh look for `tws.vmoptions` in the wrong dir; the broken-fallback path *appears* to work first run, then fails on second run after the gateway populates the wrong dir with `jars/` ("Neither tws.vmoptions nor ibgateway.vmoptions could be found"). Always use `gatewaystart.sh -inline`.
+
+**Auth weirdness** (3 separate gotchas, all in MEMORY.md):
+1. Paper account has its OWN username + password distinct from live; the `DUQ*` string is the *account number*, not the username. Self-service paper password reset hits error PREC09 — buried setting in live-account portal.
+2. Don't retry paper logins more than ~5 times. IBKR locks the *live* parent account.
+3. Dashboard runs *two* layers of auth: outer `_BearerAuthMiddleware` checks `Authorization: Bearer $SIBYL_DASHBOARD_TOKEN`, then per-route `require_role(...)` checks `X-API-Key` against `$SIBYL_DASHBOARD_{ADMIN,ANALYST,PUBLIC}_KEY`. Both required for role-gated endpoints. Env file is `/etc/sibyl/env` (root:sibyl 0640) — *not* `~/sibyl/.env`.
+
+**Sudoers hardening** (`/etc/sudoers.d/claude-code`, mode 440, NOPASSWD scoped to apt/dpkg/systemctl/ufw/loginctl) so future Claude Code sessions don't need an interactive password to install packages or manage services.
+
+**Stats** (post-session): 907 src files (+10), ~287K LOC src, ~288K LOC tests, 219 deploy units (system + 5 user-scope incl. ibgateway + sibyl-ibkr-connectivity), 18,883 unit + 391 integration = 19,274 tests collected. 18 new tests for IbkrConnectivityMonitor.

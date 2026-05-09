@@ -98,3 +98,44 @@ with `jars/` on first run, and subsequent runs fail with
   TWS API or Client Portal. Auth is the running gateway session.
 - Do not retry the paper login many times — IBKR locks the *live*
   parent account after ~5 paper-login failures.
+
+### Ops dashboard authentication (2026-05-09)
+
+**The dashboard runs two layers of auth** that you must satisfy *both* of
+to reach a role-gated endpoint:
+
+1. **Outer Bearer middleware** (`_BearerAuthMiddleware` in
+   `src/sibyl/monitoring/ops_dashboard.py:1765`) checks
+   ``Authorization: Bearer <token>`` against ``$SIBYL_DASHBOARD_TOKEN``
+   on every non-static, non-WS path. Fails first with
+   *"Missing or malformed Authorization header"* (no Bearer) or
+   *"Invalid bearer token"* (wrong value).
+
+2. **Per-route role check** (`require_role(...)` from
+   `src/sibyl/monitoring/auth.py`) reads ``X-API-Key`` and resolves
+   it against ``$SIBYL_DASHBOARD_{ADMIN,ANALYST,PUBLIC}_KEY``.
+   Fails second with *"Invalid or missing API key"* /
+   *"Insufficient permissions"*.
+
+**Where the env vars live**: ``/etc/sibyl/env`` (root-owned, group
+``sibyl``, mode 0640). Dashboard's systemd unit reads it via
+``EnvironmentFile=/etc/sibyl/env``. ``~/sibyl/.env`` is *not* read by
+the dashboard — putting dashboard keys there silently no-ops.
+
+**Single-key shortcut**: setting ``SIBYL_DASHBOARD_TOKEN`` and
+``SIBYL_DASHBOARD_ADMIN_KEY`` to the *same* value lets one credential
+pass both layers. Acceptable for single-operator NucBox; split per
+person if more than one human ever needs access.
+
+**Dashboard restart caveat**: ``TimeoutStopSec=30`` on
+``sibyl-dashboard.service`` means a SIGTERM grace period of up to 30s
+during ``systemctl restart``. The portal returns 503 during that
+window. Drop to 5s if faster cutover matters more than draining
+in-flight requests.
+
+**curl recipe for debugging**::
+
+    curl -sS \
+      -H 'Authorization: Bearer <SIBYL_DASHBOARD_TOKEN>' \
+      -H 'X-API-Key: <SIBYL_DASHBOARD_ADMIN_KEY>' \
+      http://gmk:8271/api/<endpoint>
