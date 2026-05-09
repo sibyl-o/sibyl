@@ -592,7 +592,7 @@ class EquitiesFeatureExtractor:
             ),
         )
 
-        # UW institutional ownership (5)
+        # UW institutional ownership (9)
         self._inject_signals(
             features,
             uw_inst_ownership_signals,
@@ -602,6 +602,10 @@ class EquitiesFeatureExtractor:
                 "uw_activist_flag",
                 "uw_value_investor_pct",
                 "uw_inst_units_trend",
+                "uw_inst_top10_concentration",
+                "uw_inst_smart_money_share",
+                "uw_inst_total_inst_value",
+                "uw_inst_pct_of_float",
             ),
         )
 

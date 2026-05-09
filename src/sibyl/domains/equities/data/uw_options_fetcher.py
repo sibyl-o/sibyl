@@ -327,6 +327,9 @@ class UWGammaWallFetcher:
         return out
 
 
+_SMART_MONEY_TAGS: set[str] = {"value_investor", "activist", "hedge_fund"}
+
+
 class UWInstitutionalOwnershipFetcher:
     """Institutional ownership with tags (value_investor, activist).
 
@@ -343,20 +346,41 @@ class UWInstitutionalOwnershipFetcher:
             self._client = UnusualWhalesClient()
         return self._client
 
-    async def fetch(self, ticker: str) -> list[dict]:
+    async def fetch(self, ticker: str, *, limit: int = 50) -> list[dict]:
         client = self._ensure_client()
-        data = await client.get(f"/institution/{ticker.upper()}/ownership")
+        data = await client.get(
+            f"/institution/{ticker.upper()}/ownership",
+            params={"limit": str(limit)},
+        )
         return data.get("data", []) if data else []
 
     @staticmethod
     def compute_signals(records: list[dict]) -> dict[str, float]:
-        """5 features from institutional ownership."""
+        """9 features from institutional ownership.
+
+        Original 5 (preserved):
+            uw_inst_ownership_pct: count of institutional holders
+            uw_inst_net_buying: net change in units / total units
+            uw_activist_flag: 1.0 if any activist tag, else 0.0
+            uw_value_investor_pct: share of holders tagged as value_investor
+            uw_inst_units_trend: (deprecated stub, NaN)
+
+        Added 2026-05-09 (ADR-004 fan-out):
+            uw_inst_top10_concentration: top-10 share of total institutional value
+            uw_inst_smart_money_share: value-share held by value/activist/HF tagged holders
+            uw_inst_total_inst_value: total $ value of institutional positions
+            uw_inst_pct_of_float: inst_value / shares_outstanding (proxy)
+        """
         out = {
             "uw_inst_ownership_pct": NAN,
             "uw_inst_net_buying": NAN,
             "uw_activist_flag": 0.0,
             "uw_value_investor_pct": NAN,
             "uw_inst_units_trend": NAN,
+            "uw_inst_top10_concentration": NAN,
+            "uw_inst_smart_money_share": NAN,
+            "uw_inst_total_inst_value": NAN,
+            "uw_inst_pct_of_float": NAN,
         }
         if not records:
             return out
@@ -365,6 +389,11 @@ class UWInstitutionalOwnershipFetcher:
         net_change: float = 0.0
         activist_count = 0
         value_count = 0
+
+        # For new features
+        values: list[float] = []
+        smart_value: float = 0.0
+        pct_of_float_set: bool = False
 
         for r in records:
             units = _sf(r.get("units", 0))
@@ -384,12 +413,37 @@ class UWInstitutionalOwnershipFetcher:
                     if "value" in str(tag).lower():
                         value_count += 1
 
+            # New feature aggregations
+            value = _sf(r.get("value"))
+            if _v(value):
+                values.append(value)
+                tag_strs = [str(t).lower() for t in tags]
+                if any(smt in tag_strs for smt in _SMART_MONEY_TAGS):
+                    smart_value += value
+
+            # First holder with both inst_value + shares_outstanding wins
+            if not pct_of_float_set:
+                so = _sf(r.get("shares_outstanding"))
+                iv = _sf(r.get("inst_value"))
+                if _v(so) and so > 0 and _v(iv):
+                    out["uw_inst_pct_of_float"] = iv / so
+                    pct_of_float_set = True
+
         if total_units > 0:
             out["uw_inst_net_buying"] = net_change / total_units
         out["uw_activist_flag"] = 1.0 if activist_count > 0 else 0.0
         if records:
             out["uw_value_investor_pct"] = value_count / len(records)
         out["uw_inst_ownership_pct"] = float(len(records))  # count of institutions
+
+        # New feature compute
+        if values:
+            total_val = sum(values)
+            out["uw_inst_total_inst_value"] = total_val
+            if total_val > 0:
+                top10 = sorted(values, reverse=True)[:10]
+                out["uw_inst_top10_concentration"] = sum(top10) / total_val
+                out["uw_inst_smart_money_share"] = smart_value / total_val
 
         return out
 
