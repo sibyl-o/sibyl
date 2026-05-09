@@ -1,0 +1,14 @@
+[Unit]
+Description=Daily ETF OHLCV ingest at 06:30 UTC
+
+[Timer]
+# 06:30 UTC — 30 min after sibyl-ingest-equities.timer (06:01) so the
+# ETF ingest runs serially with single-stock ingest, sharing the
+# Alpaca rate budget and avoiding peak-of-hour API contention.
+OnCalendar=*-*-* 06:30:00 UTC
+Persistent=true
+RandomizedDelaySec=180
+Unit=sibyl-ingest-etfs.service
+
+[Install]
+WantedBy=timers.target

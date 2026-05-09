@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl ETF OHLCV ingest (Alpaca IEX) — sector ETFs + broad market + safe-haven
+Documentation=file:/home/sibyl/sibyl/scripts/ingest_alpaca_etfs.py
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/ingest_alpaca_etfs.py
+TimeoutStartSec=600
+
+[Install]
+WantedBy=default.target

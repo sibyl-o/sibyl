@@ -9,15 +9,20 @@ Fetches 6+ years of daily OHLCV for sector ETFs (GICS), broad market
 
 Usage:
     uv run python scripts/ingest_alpaca_etfs.py
+    uv run python scripts/ingest_alpaca_etfs.py --start 2024-01-01
+
+End date defaults to today (UTC). The script is idempotent at the parquet
+level — each run overwrites the per-ticker file with the full history.
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import logging
 import os
 import time
-from datetime import datetime
+from datetime import UTC, date, datetime
 
 import httpx
 import pandas as pd
@@ -26,8 +31,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logger = logging.getLogger(__name__)
 
 ALPACA_DATA_URL = "https://data.alpaca.markets"
-START_DATE = "2020-01-01"
-END_DATE = "2026-03-02"
+DEFAULT_START_DATE = "2020-01-01"
 DATA_DIR = "data/equities/prices"
 RATE_DELAY = 0.35  # ~170 req/min, well under 200/min limit
 
@@ -47,6 +51,8 @@ async def fetch_bars(
     ticker: str,
     api_key: str,
     api_secret: str,
+    start_date: str,
+    end_date: str,
 ) -> pd.DataFrame:
     """Fetch all daily bars for a ticker from Alpaca IEX feed."""
     headers = {
@@ -55,8 +61,8 @@ async def fetch_bars(
     }
     params = {
         "timeframe": "1Day",
-        "start": START_DATE,
-        "end": END_DATE,
+        "start": start_date,
+        "end": end_date,
         "limit": 10000,
         "feed": "iex",
         "adjustment": "all",  # split + dividend adjusted
@@ -102,7 +108,7 @@ async def fetch_bars(
     return pd.DataFrame(rows)
 
 
-async def main() -> None:
+async def main(start_date: str, end_date: str) -> None:
     # Load .env into os.environ (handles quotes, comments, etc.)
     try:
         from dotenv import load_dotenv
@@ -111,16 +117,26 @@ async def main() -> None:
     except ImportError:
         pass
 
-    api_key = os.environ.get("APCA_API_KEY_ID", "")
-    api_secret = os.environ.get("APCA_API_SECRET_KEY", "")
+    # Accept both Alpaca-canonical and Sibyl-canonical env var names.
+    # /etc/sibyl/env on gmk uses ALPACA_API_KEY/ALPACA_API_SECRET.
+    api_key = (
+        os.environ.get("ALPACA_API_KEY")
+        or os.environ.get("APCA_API_KEY_ID")
+        or ""
+    )
+    api_secret = (
+        os.environ.get("ALPACA_API_SECRET")
+        or os.environ.get("APCA_API_SECRET_KEY")
+        or ""
+    )
 
     if not api_key or not api_secret:
-        logger.error("APCA_API_KEY_ID and APCA_API_SECRET_KEY required")
+        logger.error("ALPACA_API_KEY (or APCA_API_KEY_ID) + secret required")
         return
 
     logger.info(
         "Ingesting %d ETF tickers from Alpaca IEX (%s to %s)",
-        len(ETF_TICKERS), START_DATE, END_DATE,
+        len(ETF_TICKERS), start_date, end_date,
     )
 
     os.makedirs(DATA_DIR, exist_ok=True)
@@ -132,7 +148,9 @@ async def main() -> None:
     async with httpx.AsyncClient(base_url=ALPACA_DATA_URL, timeout=30.0) as client:
         for i, ticker in enumerate(ETF_TICKERS):
             try:
-                df = await fetch_bars(client, ticker, api_key, api_secret)
+                df = await fetch_bars(
+                    client, ticker, api_key, api_secret, start_date, end_date
+                )
                 if not df.empty:
                     path = os.path.join(DATA_DIR, f"{ticker}.parquet")
                     df.to_parquet(path, index=False)
@@ -157,4 +175,17 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    today_utc = datetime.now(UTC).date().isoformat()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--start",
+        default=DEFAULT_START_DATE,
+        help=f"Start date YYYY-MM-DD (default {DEFAULT_START_DATE})",
+    )
+    parser.add_argument(
+        "--end",
+        default=today_utc,
+        help="End date YYYY-MM-DD (default: today UTC)",
+    )
+    args = parser.parse_args()
+    asyncio.run(main(args.start, args.end))
