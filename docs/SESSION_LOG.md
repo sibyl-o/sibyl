@@ -1011,3 +1011,36 @@ Operator complaint: "the flywheel doesn't seem to be spinning at all yet so it c
 - `97e2890a` pytest-randomly added to dev toolkit; 2 latent env-dep flakes fixed (FINNHUB_API_KEY leak, hardcoded /bin/true)
 
 **Stats** (post-session): 872 src files (+4), 949 test files (+18), ~278K LOC src, ~279K LOC tests, 93 registered models (was 84 — daily crypto retrains accumulated as experimental; one production model deprecated 7→6). 204 deploy units (120 svc + 84 timer; +13 since last session — feature-autopilot, ingest-crypto-daily, freshness-alert, openclaw-poller, plus user-side multidomain-correlation). 18,222 unit + 391 integration = 18,613 tests collected. mypy: 0 errors. CI green on default ordering. 1 ordering flake under random ordering (`nfl/test_trainer::test_train_returns_metrics`) — tracked carryover.
+
+## Session 2026-05-09 — Flywheel completion + ingest hardening (14 commits, end-to-end verified)
+
+Anchoring goal: "verify the online-learning flywheel is actually moving". Found it dead for 9 days and traced through a chain of starvation: kill switches latched (since 2026-05-01) → no fills → no settlements → no events → no tickets → no lessons. Each fix small; compounded.
+
+**Flywheel completion (4 commits):**
+- `c3980a03` + `e036919c` `_make_nhl_settler` resolves moneyline contracts vs `nhl_games` final scores (initial commit used non-existent `database.cursor()`; fix uses `fetch_one`)
+- `4d3c2cfd` `_make_economics_settler` for KXCPI MoM (CPIAUCSL.change_value) + KXPAYROLLS absolute (PAYEMS.change_value), with hardcoded release-date helpers + freshness guard against stale FRED data
+- `c3124752` KXFEDDECISION 5-way partition decoded from live Kalshi titles (parser docstring at `parser.py:109` is wrong — H/C digit IS bps, with +1 for ">N"; settler bypasses parser.basis_points by re-parsing); hardcoded 2026/2027 FOMC calendar + DFF before/after
+- `84786f9f` SettlementEvent.domain fallback via DomainRegistry — was: 44/81 historical settlements had empty domain, dropped by AnomalyToTicketSubscriber. Fix: LiveTrader gains `_domain_registry`; `_settle_expired` falls back to `registry.get_plugin(cid).name`
+
+**Daily kill-switch auto-recovery (2 commits):**
+- `ff4d2329` first-pass bash + user-scope systemd timer (00:05 UTC)
+- `3817e6cd` Python rewrite using canonical APIs + new `DrawdownMonitor.reset()` mirroring `KillSwitch.reset()` semantics. Critical: `KillSwitch.reset()` preserves peak per M5 hedge-fund convention; for paper this is wrong, so script overrides peak + current_day in snapshot before save
+- `e8c24af6` `scripts/sync_user_units.sh` for idempotent install of `deploy/systemd-user/*` after `git pull`
+
+**Ingest hardening (4 commits):**
+- `dc8f91d7` FRED `MACRO_SERIES` was missing 11 release indicators (CPIAUCSL/PAYEMS/GDPC1/UNRATE/PCE/ICSA/CCSA/MANEMP/IPMAN/T10YIE/T5YIFR). Daily ingest had refreshed parquet mtimes for months but data was stuck at 2026-01-01. Trivial list extension. After fix: PAYEMS extends to 2026-04-01.
+- `8acc1c95` CoinMetrics: 3 of 5 metrics paid (NVTAdj/SplyActPct/CapRealUSD); trimmed to 4 verified-free + bonus PriceUSD/TxCnt
+- `07ad5fe4` CryptoQuant per-instance `_tier_locked` short-circuits all subsequent metrics after first 403 (free tier only covers `btc/market-data/price-ohlcv` which Binance gives free)
+- `9023bf1b` + `5aabcbd2` + `5983ce45` FMP /api/v3 → /stable migration in earnings_transcripts; fix double-asyncio.run loop bug; hoist `_fmp_tier_locked` to fetcher instance (1 warning vs 460)
+
+**Ingest gaps closed (3 commits):**
+- `feab8a4f` MLB ingest timer (was missing — `mlb_games` stuck at 2025-09-28); first run pulled 2438 games for 2026 season
+- `297f625f` ETF OHLCV ingest (was completely missing — no SPY.parquet, no QQQ, no GICS sectors). Modernized `scripts/ingest_alpaca_etfs.py` (CLI args, dual env-var lookup) + new daily timer 06:30 UTC. 16 ETFs × 1454 daily bars = 23,264 rows in 6.4s.
+- `f96348ba` dropped 6 delisted tickers (SIVB/FRC/PEAK/WBA/WRK/ANSS) from `festina_universe.txt` and `equities_universe_liquid_v2.txt`
+
+**Operational gotcha** (no commit; 1 process killed):
+- Zombie crypto trader PID 359666 had been running 5+ days from `/opt/sibyl/current/.venv/`, parallel to systemd-managed trader from `/home/sibyl/sibyl/.venv/`. Both wrote the same `paper_crypto_state.json`, so manual JSON edits silently reverted. SIGKILL fixed it. *Lesson: when state appears to revert mysteriously, `pgrep -af` for parallel processes before assuming the loader code is buggy.*
+
+**End-to-end verified**: 13 NHL + 10 economics + 1 KXFEDDECISION-26MAR-H0 settlements → real PG events → 8 EXPLAIN tickets (332-339) consumed by explain-consumer routine → 8 anomaly lessons (1227-1230, 1249-1252) → AI-diagnosed root causes written. Full loop closes within seconds of trader cycle.
+
+**Stats** (post-session): 897 src files (+25), ~285K LOC src, ~287K LOC tests, 215 deploy units (123 svc + 86 timer system + 3+3 user-scope), 15 alembic migrations, 18,820 unit + 391 integration = 19,211 tests collected, 93 registered models unchanged.

@@ -3,24 +3,26 @@ project_name: "sibyl"
 
 
 # list of languages for which language servers are started; choose from:
-#   al                  ansible             bash                clojure             cpp
-#   cpp_ccls            crystal             csharp              csharp_omnisharp    dart
-#   elixir              elm                 erlang              fortran             fsharp
-#   go                  groovy              haskell             haxe                hlsl
-#   java                json                julia               kotlin              lean4
-#   lua                 luau                markdown            matlab              msl
-#   nix                 ocaml               pascal              perl                php
-#   php_phpactor        powershell          python              python_jedi         python_ty
-#   r                   rego                ruby                ruby_solargraph     rust
-#   scala               solidity            swift               systemverilog       terraform
-#   toml                typescript          typescript_vts      vue                 yaml
-#   zig
+#   al                  angular             ansible             bash                clojure
+#   cpp                 cpp_ccls            crystal             csharp              csharp_omnisharp
+#   dart                elixir              elm                 erlang              fortran
+#   fsharp              go                  groovy              haskell             haxe
+#   hlsl                html                java                json                julia
+#   kotlin              lean4               lua                 luau                markdown
+#   matlab              msl                 nix                 ocaml               pascal
+#   perl                php                 php_phpactor        powershell          python
+#   python_jedi         python_ty           r                   rego                ruby
+#   ruby_solargraph     rust                scala               scss                solidity
+#   swift               systemverilog       terraform           toml                typescript
+#   typescript_vts      vue                 yaml                zig
 #   (This list may be outdated. For the current list, see values of Language enum here:
 #   https://github.com/oraios/serena/blob/main/src/solidlsp/ls_config.py
 #   For some languages, there are alternative language servers, e.g. csharp_omnisharp, ruby_solargraph.)
 # Note:
 #   - For C, use cpp
 #   - For JavaScript, use typescript
+#   - For Angular projects, use angular (subsumes typescript+html; requires `npm install` in the project root)
+#   - For SCSS / Sass / plain CSS, use scss (some-sass-language-server handles all three)
 #   - For Free Pascal/Lazarus, use pascal
 # Special requirements:
 #   Some languages require additional setup/installations.
@@ -117,15 +119,22 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   + voice/photo intake → research_queue + Playwright scrapers + 8-endpoint portal
   under /api/portal/chatops/* + Bloomberg- density chatops.html (4-pane, /ws/live
   live updates) + migration 010 PG LISTEN/NOTIFY for cross-process state-change fan-out.
-  Also: 4 SQL schemas, 5 Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout,
-  872 source files, ~18,222 unit tests + 391 integration (18,613 total), ~278K src
-  LOC, 11 migrations, 204 deploy units (120 svc + 84 timer). Self-improving flywheel
-  + cross-side lessons store live as of 2026-04-26: PG-backed lessons table (migration
-  011), AnomalyToTicketSubscriber, tournament auto-promote on strict gates, weekly_lessons_synthesis
-  (Sun 12:00 UTC) closes the loop end-to-end. Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py.
-  Festina CLI: src/sibyl/cli/festina_cli.py with 9 subcommands. Festina core: src/sibyl/trading/festina/.
-  Chat-ops core: src/sibyl/chat_ops/. Migrations 004-007 Festina; 008 research_queue;
-  009 chat_actions; 010 chat_actions_notify trigger."
+  Also: 7 SQL schemas, 6 Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout,
+  897 source files, ~18,820 unit tests + 391 integration (19,211 total), ~285K src
+  LOC, 15 alembic migrations, 215 deploy units (123 svc + 86 timer system-scope, 3+3
+  user-scope under deploy/systemd-user/ for paper-killswitch-reset + ingest-mlb +
+  ingest-etfs). Self-improving flywheel + cross-side lessons store live as of 2026-04-26:
+  PG-backed lessons table (migration 011), AnomalyToTicketSubscriber, tournament
+  auto-promote on strict gates, weekly_lessons_synthesis (Sun 12:00 UTC) closes the
+  loop end-to-end. Online-learning flywheel completed 2026-05-09 for paper-mode prediction
+  markets: NHL/economics/KXFEDDECISION settlers wired in factory.py, daily kill-switch
+  auto-recovery (00:05 UTC), SettlementEvent.domain fallback via DomainRegistry,
+  FRED MACRO_SERIES expanded with 11 release indicators, ETF OHLCV ingest wired
+  (16 ETFs daily 06:30 UTC), MLB ingest timer wired (07:30 UTC). Entry: src/sibyl/cli/,
+  Factory: src/sibyl/cli/factory.py. Festina CLI: src/sibyl/cli/festina_cli.py with
+  9 subcommands. Festina core: src/sibyl/trading/festina/. Chat-ops core: src/sibyl/chat_ops/.
+  Migrations 004-007 Festina; 008 research_queue; 009 chat_actions; 010 chat_actions_notify
+  trigger; 011 lessons table."
 
 # time budget (seconds) per tool call for the retrieval of additional symbol information
 # such as docstrings or parameter information.
@@ -168,3 +177,14 @@ ls_specific_settings: {}
 # The full set of modes to be activated is base_modes (from global config) + default_modes + added_modes.
 # See https://oraios.github.io/serena/02-usage/050_configuration.html#modes
 added_modes:
+
+# list of additional workspace folder paths for cross-package reference support (e.g. in monorepos).
+# Paths can be absolute or relative to the project root.
+# Each folder is registered as an LSP workspace folder, enabling language servers to discover
+# symbols and references across package boundaries.
+# Currently supported for: TypeScript.
+# Example:
+#   additional_workspace_folders:
+#     - ../sibling-package
+#     - ../shared-lib
+additional_workspace_folders: []

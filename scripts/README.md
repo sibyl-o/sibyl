@@ -41,7 +41,9 @@ Utility and diagnostic scripts for development, debugging, and Polymarket wallet
 | `backtest_dual_momentum.py` | Dual momentum backtest for sector ETF rotation | `uv run python scripts/backtest_dual_momentum.py` |
 | `factor_portfolio_rebalance.py` | Factor-based portfolio rebalancing | `uv run python scripts/factor_portfolio_rebalance.py` |
 | `build_equities_liquid_universe.py` | Build liquid equities universe from price/volume data | `uv run python scripts/build_equities_liquid_universe.py` |
-| `ingest_alpaca_etfs.py` | Alpaca ETF price ingestion | `uv run python scripts/ingest_alpaca_etfs.py` |
+| `ingest_alpaca_etfs.py` | Alpaca ETF price ingestion (16 ETFs: SPY/QQQ/GLD/TLT/AGG + 11 GICS sectors); daily 06:30 UTC via `sibyl-ingest-etfs.timer` | `uv run python scripts/ingest_alpaca_etfs.py [--start YYYY-MM-DD] [--end YYYY-MM-DD]` |
+| `paper_killswitch_daily_reset.py` | Daily UTC-boundary auto-reset for latched paper-trader kill switches; uses `KillSwitch.reset()` + `DrawdownMonitor.reset()` + paper-mode peak rebaseline; daily 00:05 UTC via `sibyl-paper-killswitch-reset.timer` | `uv run python scripts/paper_killswitch_daily_reset.py` |
+| `sync_user_units.sh` | Idempotent install of `deploy/systemd-user/*` into `~/.config/systemd/user/`; runs `daemon-reload` once if anything changed; prints enable-hint for newly installed timers. Run after every `git pull` on gmk. | `bash scripts/sync_user_units.sh` |
 | `research_equities_robustness_gate.py` | Equities model robustness gate experiments | `uv run python scripts/research_equities_robustness_gate.py` |
 | `research_equities_feature_quality.py` | Equities feature quality analysis (NaN rates, correlations) | `uv run python scripts/research_equities_feature_quality.py` |
 | `research_equities_hparam_sweep.py` | Equities hyperparameter sweep experiments | `uv run python scripts/research_equities_hparam_sweep.py` |
