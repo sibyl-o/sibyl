@@ -13,7 +13,10 @@
 # to forget after `git pull`.
 #
 # Behavior:
-#   - copies any source file that differs from the installed copy
+#   - copies any source .service/.timer file that differs from the installed copy
+#   - copies drop-in .conf files from `deploy/systemd-user/<unit>.d/` into
+#     `~/.config/systemd/user/<unit>.d/` (used to amend npm-installed units like
+#     openclaw-gateway without owning the whole unit)
 #   - runs `systemctl --user daemon-reload` once if anything changed
 #   - prints a hint for newly-installed timers (operator must explicitly
 #     `systemctl --user enable --now <name>.timer` once)
@@ -52,6 +55,24 @@ for src in "$SRC_DIR"/*.service "$SRC_DIR"/*.timer; do
         changed=$((changed + 1))
         echo "sync_user_units: updated $name" >&2
     fi
+done
+
+# Drop-in .conf files: deploy/systemd-user/<unit>.d/<file>.conf →
+# ~/.config/systemd/user/<unit>.d/<file>.conf
+for dropin_dir in "$SRC_DIR"/*.d; do
+    [ -d "$dropin_dir" ] || continue
+    unit=$(basename "$dropin_dir")
+    mkdir -p "$DST_DIR/$unit"
+    for src in "$dropin_dir"/*.conf; do
+        [ -e "$src" ] || continue
+        cname=$(basename "$src")
+        dst="$DST_DIR/$unit/$cname"
+        if [ ! -e "$dst" ] || ! cmp -s "$src" "$dst"; then
+            cp "$src" "$dst"
+            changed=$((changed + 1))
+            echo "sync_user_units: installed drop-in $unit/$cname" >&2
+        fi
+    done
 done
 
 if [ "$changed" -gt 0 ]; then

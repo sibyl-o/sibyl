@@ -106,7 +106,20 @@ _UNEMPLOYMENT_PATTERN = re.compile(
 
 _MONTHS_RE = r"(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
 
-# KXFEDDECISION-26MAR-H0  (H=hold, C=cut, I=hike, digit=basis_points/25)
+# KXFEDDECISION-{YY}{MON}-[HCI]{N}
+#
+# Verified against live Kalshi market titles (2026-05-09): N IS basis points
+# (not bps/25), with a "+1" convention for the ">N" outcome:
+#   H0   → "Hike rates by 0 bps"   (Fed holds, delta_bps == 0)
+#   H25  → "Hike rates by 25 bps"  (delta == +25)
+#   H26  → "Hike rates by >25 bps" (delta > +25; threshold = digit-1)
+#   C25  → "Cut rates by 25 bps"   (delta == -25)
+#   C26  → "Cut rates by >25 bps"  (delta < -25)
+# The five outcomes are mutually exclusive — exactly one resolves YES per
+# (year, month) FOMC event. ContractMetadata.extra["basis_points"] still
+# encodes the older "digit × 25" convention for back-compat with model
+# code; settlement code (cli/factory._make_economics_settler) re-parses
+# the contract_id directly to get the correct outcome category.
 _FEDDECISION_PATTERN = re.compile(
     rf"KXFEDDECISION-(\d{{2}})({_MONTHS_RE})-([HCI])(\d+)$",
     re.IGNORECASE,

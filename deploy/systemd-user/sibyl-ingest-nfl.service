@@ -1,0 +1,18 @@
+[Unit]
+Description=Sibyl NFL data ingestion (R-based: pbp, schedules, injuries, tracking, QBR, coaching, etc.)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# `sibyl ingest nfl all` orchestrates ingest_pbp.R, ingest_current_season.R,
+# ingest_injuries.R, ingest_tracking.R, ingest_qbr.R, ingest_coaching.R,
+# ingest_bulk.R via Rscript. Requires a valid R install (verified during
+# this work via /usr/bin/Rscript).
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl ingest nfl all
+TimeoutStartSec=3600
+
+[Install]
+WantedBy=default.target

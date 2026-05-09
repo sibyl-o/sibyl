@@ -12,6 +12,7 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 
@@ -22,6 +23,17 @@ logger = logging.getLogger(__name__)
 EDGAR_BASE = "https://data.sec.gov"
 EDGAR_SEARCH = "https://efts.sec.gov/LATEST/search-index"
 COMPANY_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
+
+# Module-level CIK cache shared across all FilingFetcher instances.
+# SEC EDGAR has a 10 req/sec hard limit and the daily equities ingest
+# instantiates new FilingFetchers per ticker (~460 of them). Without a
+# shared cache, each instance re-fetched company_tickers.json from
+# scratch — caused 227 HTTP 429s per ingest run pre-fix.
+_GLOBAL_CIK_CACHE: dict[str, str] = {}
+_CIK_CACHE_LOCK = asyncio.Lock()
+# In-flight company_tickers.json fetch — coalesce concurrent calls into one.
+_CIK_PRIMING_FUTURE: asyncio.Future[None] | None = None
+_CIK_PRIMED: bool = False
 
 # Sections of interest in 10-K/10-Q filings.
 _SECTION_PATTERNS = {
@@ -47,15 +59,56 @@ class FilingFetcher:
             timeout=timeout,
             headers={"User-Agent": user_agent},
         )
-        # CIK cache: ticker -> zero-padded CIK string
-        self._cik_cache: dict[str, str] = {}
 
     async def close(self) -> None:
         """Close the underlying HTTP client."""
         await self._client.aclose()
 
+    async def _prime_cik_cache(self) -> None:
+        """Fetch company_tickers.json once into the module-level cache.
+
+        Concurrent callers coalesce into one fetch via the
+        ``_CIK_PRIMING_FUTURE`` so we still hit SEC exactly once even
+        when many FilingFetchers race at startup.
+        """
+        global _CIK_PRIMING_FUTURE, _CIK_PRIMED
+        if _CIK_PRIMED:
+            return
+
+        async with _CIK_CACHE_LOCK:
+            if _CIK_PRIMED:
+                return
+            if _CIK_PRIMING_FUTURE is None:
+                _CIK_PRIMING_FUTURE = asyncio.get_event_loop().create_future()
+            future = _CIK_PRIMING_FUTURE
+
+        if not future.done():
+            try:
+                resp = await self._client.get(COMPANY_TICKERS_URL)
+                resp.raise_for_status()
+                data = resp.json()
+                for entry in data.values():
+                    sym = str(entry.get("ticker", "")).upper()
+                    if sym:
+                        _GLOBAL_CIK_CACHE[sym] = str(entry["cik_str"]).zfill(10)
+                _CIK_PRIMED = True
+                if not future.done():
+                    future.set_result(None)
+                logger.info(
+                    "SEC CIK cache primed (%d tickers)", len(_GLOBAL_CIK_CACHE)
+                )
+            except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
+                logger.warning("SEC company_tickers fetch failed: %s", exc)
+                if not future.done():
+                    future.set_result(None)
+        else:
+            await future
+
     async def get_cik(self, ticker: str) -> str:
         """Look up the CIK number for a ticker via SEC company_tickers.json.
+
+        Uses the module-level shared cache primed on first call. After
+        priming, subsequent lookups are O(1) dict access — no network.
 
         Args:
             ticker: Stock ticker symbol (e.g. "AAPL").
@@ -64,22 +117,12 @@ class FilingFetcher:
             Zero-padded 10-digit CIK string, or "" if not found.
         """
         ticker = ticker.upper()
-        if ticker in self._cik_cache:
-            return self._cik_cache[ticker]
+        if ticker in _GLOBAL_CIK_CACHE:
+            return _GLOBAL_CIK_CACHE[ticker]
 
-        try:
-            resp = await self._client.get(COMPANY_TICKERS_URL)
-            resp.raise_for_status()
-            data = resp.json()
-        except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
-            logger.warning("SEC company_tickers fetch failed: %s", exc)
-            return ""
-
-        for entry in data.values():
-            if entry.get("ticker", "").upper() == ticker:
-                cik = str(entry["cik_str"]).zfill(10)
-                self._cik_cache[ticker] = cik
-                return cik
+        await self._prime_cik_cache()
+        if ticker in _GLOBAL_CIK_CACHE:
+            return _GLOBAL_CIK_CACHE[ticker]
 
         logger.warning("CIK not found for ticker %s", ticker)
         return ""

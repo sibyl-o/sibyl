@@ -2772,7 +2772,13 @@ _FOMC_MEETINGS: dict[int, list] = {}  # populated lazily inside _make_economics_
 
 
 def _populate_fomc_meetings():
-    """Hardcoded 2026/2027 FOMC announcement dates."""
+    """Hardcoded FOMC announcement dates.
+
+    Source: federalreserve.gov/monetarypolicy/fomccalendars.htm.
+    Update yearly when the Fed publishes the next year's calendar
+    (typically ~6 months ahead). Add a new year here AND extend any
+    upper-bound check below.
+    """
     from datetime import date
 
     if 2026 in _FOMC_MEETINGS:
@@ -2797,11 +2803,43 @@ def _populate_fomc_meetings():
         date(2027, 11, 3),
         date(2027, 12, 15),
     ]
+    _FOMC_MEETINGS[2028] = [
+        date(2028, 1, 26),
+        date(2028, 3, 22),
+        date(2028, 5, 3),
+        date(2028, 6, 14),
+        date(2028, 7, 26),
+        date(2028, 9, 20),
+        date(2028, 11, 1),
+        date(2028, 12, 13),
+    ]
+
+
+# Latest year for which FOMC dates are baked in. When a contract for a
+# later year hits the settler, log a one-time warning per year so the
+# annual-update cadence is loud rather than silent.
+_FOMC_HORIZON_YEAR = 2028
+_FOMC_WARNED_YEARS: set[int] = set()
 
 
 def _fomc_meeting_for(year: int, month: int):
-    """Return the FOMC announcement date for a given year/month, or None."""
+    """Return the FOMC announcement date for a given year/month, or None.
+
+    Logs a warning the first time a contract for a year > _FOMC_HORIZON_YEAR
+    arrives — stops the settler from silently skipping all future-year
+    contracts when the calendar lapses.
+    """
     _populate_fomc_meetings()
+    if year > _FOMC_HORIZON_YEAR and year not in _FOMC_WARNED_YEARS:
+        _FOMC_WARNED_YEARS.add(year)
+        logger.warning(
+            "FOMC calendar missing for year %d — "
+            "extend _FOMC_MEETINGS in cli/factory.py from "
+            "federalreserve.gov/monetarypolicy/fomccalendars.htm. "
+            "All KXFEDDECISION-%dXXX contracts will skip until then.",
+            year,
+            year - 2000,
+        )
     for d in _FOMC_MEETINGS.get(year, []):
         if d.month == month:
             return d

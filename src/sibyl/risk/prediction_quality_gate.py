@@ -174,7 +174,18 @@ class PredictionQualityGate:
                 details["dead_zone"] = "OK"
 
         # Check 4: Expert failure ratio
-        expert_failures = prediction.get("expert_failures", 0)
+        # Prefer ``expert_failures_unexpected`` when the model exposes it —
+        # crypto.model partitions failures into "expected missing" (artifact
+        # not in model dir; e.g. 13/14 DL stacker experts intentionally not
+        # trained for crypto_v16b per ADR-002) vs "unexpected" (loaded but
+        # predict_single returned None — actionable). Only the unexpected
+        # set is a real signal-quality concern; counting expected-missing
+        # experts as failures forever-blocks the trader on a designed-empty
+        # configuration.
+        expert_failures_total = prediction.get("expert_failures", 0)
+        expert_failures = prediction.get(
+            "expert_failures_unexpected", expert_failures_total
+        )
         active_experts = prediction.get("active_experts", [])
         total_experts = expert_failures + len(active_experts)
         if total_experts > 0:
