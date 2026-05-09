@@ -235,14 +235,31 @@ def run_earnings_features(
         out = _write_placeholder(output_dir, "no_api_keys")
         logger.info("no FINNHUB_API_KEY/FMP_API_KEY set; wrote %s", out)
         if own_fetcher:
-            asyncio.run(fetcher.close())
+            async def _close_only():
+                try:
+                    await fetcher.close()
+                except Exception:
+                    logger.warning("fetcher close failed", exc_info=True)
+            asyncio.run(_close_only())
         return [out]
 
-    try:
-        transcripts = asyncio.run(_fetch_all(fetcher, tickers, since_days))
-    finally:
-        if own_fetcher:
-            asyncio.run(fetcher.close())
+    # CRITICAL: fetch and close MUST share one event loop. asyncio.run()
+    # creates+destroys a loop per call; httpx clients bind to the loop
+    # they were created in, so calling .close() in a fresh loop raises
+    # "Event loop is closed" from anyio's TLS transport. Combining the
+    # work and the cleanup into a single coroutine keeps both on the
+    # same loop and lets the cleanup actually run.
+    async def _fetch_and_close():
+        try:
+            return await _fetch_all(fetcher, tickers, since_days)
+        finally:
+            if own_fetcher:
+                try:
+                    await fetcher.close()
+                except Exception:
+                    logger.warning("fetcher close failed", exc_info=True)
+
+    transcripts = asyncio.run(_fetch_and_close())
 
     if not transcripts:
         out = _write_placeholder(output_dir, "no_transcripts_in_window")
