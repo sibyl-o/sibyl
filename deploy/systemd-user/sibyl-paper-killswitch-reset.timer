@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily reset of paper-trader kill switches at UTC day boundary
+
+[Timer]
+OnCalendar=*-*-* 00:05:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+Unit=sibyl-paper-killswitch-reset.service
+
+[Install]
+WantedBy=timers.target
