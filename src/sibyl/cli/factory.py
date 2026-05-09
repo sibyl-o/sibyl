@@ -2698,14 +2698,12 @@ def _make_nhl_settler(db=None):
             game_date = extra["game_date"]
 
             try:
-                with database.cursor() as cur:
-                    cur.execute(
-                        "SELECT home_score, away_score, game_state FROM nhl_games "
-                        "WHERE game_date = %s AND home_team = %s AND away_team = %s "
-                        "LIMIT 1",
-                        (game_date, home_db, away_db),
-                    )
-                    row = cur.fetchone()
+                row = database.fetch_one(
+                    "SELECT home_score, away_score, game_state FROM nhl_games "
+                    "WHERE game_date = %s AND home_team = %s AND away_team = %s "
+                    "LIMIT 1",
+                    (game_date, home_db, away_db),
+                )
             except Exception:
                 logger.warning("nhl_settler query failed for %s", cid, exc_info=True)
                 continue
