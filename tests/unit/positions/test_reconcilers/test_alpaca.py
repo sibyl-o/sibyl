@@ -15,8 +15,14 @@ def _alpaca_position(
     side: str = "buy",
     quantity: int = 10,
     avg_entry_cents: int = 18500,
+    domain: str | None = None,
 ):
-    """Build a duck-typed object resembling sibyl.markets.base.Position."""
+    """Build a duck-typed object resembling sibyl.markets.base.Position.
+
+    ``domain`` defaults to None so legacy tests (which never set it) keep
+    exercising the reconciler's fallback-to-"equities" path. Tests that
+    care about domain routing pass it explicitly.
+    """
     p = MagicMock()
     p.contract_id = contract_id
     s = MagicMock()
@@ -24,6 +30,10 @@ def _alpaca_position(
     p.side = s
     p.quantity = quantity
     p.avg_entry_cents = avg_entry_cents
+    # Explicitly set domain to a string (or None) — without this MagicMock
+    # auto-creates a MagicMock attribute which is truthy but not a string,
+    # which the reconciler defends against via isinstance(..., str).
+    p.domain = domain
     return p
 
 
@@ -139,3 +149,88 @@ class TestReconcileErrors:
         assert result.rows_seen == 0
         assert result.rows_updated == 0
         assert result.ok is True
+
+
+# ── domain routing (A1+A2: options visibility fix) ───────────────────
+
+
+class TestDomainRouting:
+    """The reconciler must propagate ``Position.domain`` into the ledger.
+
+    Before this fix the reconciler hardcoded ``domain="equities"``, so
+    any options positions held at Alpaca were silently misfiled and
+    invisible to the dashboard's per-domain views. AlpacaClient now maps
+    ``asset_class`` → domain; the reconciler must trust that mapping.
+    """
+
+    def test_alpaca_reconciler_writes_options_to_ledger(self, fake_ledger, fake_client) -> None:
+        """An option position from Alpaca lands in the ledger as domain="options"."""
+        fake_client.get_positions.return_value = [
+            _alpaca_position(
+                contract_id="AAPL250620C00150000",
+                side="buy",
+                quantity=1,
+                avg_entry_cents=525,
+                domain="options",
+            ),
+        ]
+        rec = AlpacaReconciler(client=fake_client, ledger=fake_ledger)
+        result = rec.reconcile()
+
+        assert result.rows_seen == 1
+        kwargs = fake_ledger.upsert.call_args.kwargs
+        assert kwargs["domain"] == "options"
+        assert kwargs["broker"] == "alpaca"
+        assert kwargs["contract_id"] == "AAPL250620C00150000"
+
+    def test_alpaca_reconciler_writes_equities_to_ledger(self, fake_ledger, fake_client) -> None:
+        """Backward-compat: equity positions still tag domain="equities"."""
+        fake_client.get_positions.return_value = [
+            _alpaca_position(
+                contract_id="AAPL",
+                side="buy",
+                quantity=10,
+                avg_entry_cents=18500,
+                domain="equities",
+            ),
+        ]
+        rec = AlpacaReconciler(client=fake_client, ledger=fake_ledger)
+        rec.reconcile()
+        kwargs = fake_ledger.upsert.call_args.kwargs
+        assert kwargs["domain"] == "equities"
+
+    def test_alpaca_reconciler_falls_back_to_equities_when_domain_missing(
+        self, fake_ledger, fake_client
+    ) -> None:
+        """If a Position lacks a domain (legacy callers), fallback is "equities"."""
+        fake_client.get_positions.return_value = [
+            _alpaca_position(
+                contract_id="AAPL",
+                side="buy",
+                quantity=10,
+                avg_entry_cents=18500,
+                domain=None,
+            ),
+        ]
+        rec = AlpacaReconciler(client=fake_client, ledger=fake_ledger)
+        rec.reconcile()
+        kwargs = fake_ledger.upsert.call_args.kwargs
+        assert kwargs["domain"] == "equities"
+
+    def test_alpaca_reconciler_routes_crypto_to_crypto_domain(
+        self, fake_ledger, fake_client
+    ) -> None:
+        """Crypto positions from Alpaca tag domain="crypto"."""
+        fake_client.get_positions.return_value = [
+            _alpaca_position(
+                contract_id="BTCUSD",
+                side="buy",
+                quantity=1,
+                avg_entry_cents=6_000_000,
+                domain="crypto",
+            ),
+        ]
+        rec = AlpacaReconciler(client=fake_client, ledger=fake_ledger)
+        rec.reconcile()
+        kwargs = fake_ledger.upsert.call_args.kwargs
+        assert kwargs["domain"] == "crypto"

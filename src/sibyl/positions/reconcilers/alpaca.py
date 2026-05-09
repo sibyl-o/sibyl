@@ -1,9 +1,17 @@
-"""AlpacaReconciler — pull live equities positions into positions_ledger.
+"""AlpacaReconciler — pull live Alpaca positions into positions_ledger.
 
 Wraps :class:`sibyl.exchanges.alpaca.client.AlpacaClient` and writes both
 ``local_*`` and ``broker_*`` columns. Once Phase 1.6 lands and the
 trade emitter writes ``local_*`` directly, this reconciler shrinks to
 broker-side-only.
+
+Domain routing: the reconciler reads ``pos.domain`` (populated by
+:meth:`AlpacaClient.get_positions` from Alpaca's per-position
+``asset_class`` — ``us_equity`` → ``equities``, ``us_option`` →
+``options``, ``crypto`` → ``crypto``) so options positions held at
+Alpaca surface in the ledger as ``domain="options"`` and become visible
+to the dashboard's per-domain views. If a Position object lacks a
+domain (legacy callers, paper fixtures), falls back to ``"equities"``.
 
 Auth: ``ALPACA_API_KEY`` + ``ALPACA_SECRET_KEY`` from the environment.
 The reconciler does NOT raise on credential or network failure — errors
@@ -89,9 +97,18 @@ class AlpacaReconciler(Reconciler):
                 )
                 qty = int(pos.quantity)
                 basis_cents = int(pos.avg_entry_cents) * qty
+                # Domain comes from AlpacaClient.get_positions(), which maps
+                # Alpaca's ``asset_class`` ("us_equity"/"us_option"/"crypto")
+                # to Sibyl's domain. Legacy callers without a string domain
+                # (or test mocks) fall back to "equities" — the historical
+                # hardcoded value, preserving backward compatibility.
+                raw_domain = getattr(pos, "domain", None)
+                pos_domain = (
+                    raw_domain if isinstance(raw_domain, str) and raw_domain else "equities"
+                )
 
                 self._ledger.upsert(
-                    domain="equities",
+                    domain=pos_domain,
                     account=self.account,
                     broker="alpaca",
                     contract_id=pos.contract_id,
