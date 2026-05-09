@@ -3,12 +3,21 @@
 Free-tier access (no key required for community endpoints).
 https://docs.coinmetrics.io/api/v4
 
-Metrics tracked:
+Free-tier metrics (verified against the live API on 2026-05-09):
     AdrActCnt   -- Active addresses (unique senders + receivers)
-    NVTAdj      -- NVT signal (network-value-to-transactions, smoothed)
-    SplyActPct  -- Supply active (% of supply moved in last 1y)
-    CapRealUSD  -- Realized capitalization (USD)
     CapMVRVCur  -- MVRV ratio (market-cap / realized-cap)
+    PriceUSD    -- Reference price USD
+    TxCnt       -- Transaction count
+
+Metrics moved to paid tier (returned 403/400 in 2026-05 audit, removed
+from default fetch list to silence daily error noise):
+    NVTAdj      -- 403 paid-only
+    SplyActPct  -- 400 deprecated/renamed
+    CapRealUSD  -- 403 paid-only
+
+Set ``COINMETRICS_API_KEY`` to a paid key to access the deprecated/paid
+metrics — the fetcher still attaches ``Authorization: Bearer ...`` if
+the key is set.
 
 Usage:
     fetcher = CoinMetricsFetcher()
@@ -33,13 +42,13 @@ logger = logging.getLogger(__name__)
 
 COINMETRICS_BASE = "https://community-api.coinmetrics.io/v4"
 
-# Coin Metrics community-tier metric codes
+# Coin Metrics community-tier metric codes — only metrics that are STILL
+# free as of 2026-05-09. NVTAdj/SplyActPct/CapRealUSD moved to paid tier.
 COINMETRICS_METRICS = [
     "AdrActCnt",  # Active addresses
-    "NVTAdj",  # NVT signal (adjusted)
-    "SplyActPct",  # Supply active percentage (1 year)
-    "CapRealUSD",  # Realized capitalization
     "CapMVRVCur",  # MVRV ratio
+    "PriceUSD",   # Reference price (added 2026-05; useful sanity-check vs OHLCV)
+    "TxCnt",      # Transaction count (added 2026-05)
 ]
 
 # Assets to fetch by default

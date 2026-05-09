@@ -168,6 +168,18 @@ class CryptoQuantFetcher:
         if assets is None:
             assets = list(DEFAULT_ASSETS)
 
+        # CryptoQuant has no free tier — every endpoint returns 401 without
+        # a key. Audit (2026-05-09) showed the daily ingest spamming ~10
+        # 401s per run. Skip the entire fetch when no key is configured;
+        # log a single INFO so an operator can see why the data is empty.
+        if not self._api_key:
+            logger.info(
+                "CRYPTOQUANT_API_KEY not set — skipping CryptoQuant ingest "
+                "(every endpoint returns 401 without a key). Set the env var "
+                "to enable exchange-flow / miner-outflow metrics."
+            )
+            return {asset: {} for asset in assets}
+
         result: dict[str, dict[str, list[ExchangeFlowPoint]]] = {}
         for asset in assets:
             result[asset] = {}
