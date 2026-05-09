@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl economics paper trader
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --paper --config configs/paper_economics.toml --domain economics --yes
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=Daily 8 AM ET trigger for sibyl-daily-digest.service
+
+[Timer]
+# 8 AM ET → 13:00 UTC during EDT, 13:00 UTC during EST too (intentional —
+# we don't shift with DST so the operator sees it at the same wall-clock
+# time every day, give or take an hour around DST switches).
+OnCalendar=*-*-* 13:00:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+Unit=sibyl-daily-digest.service
+
+[Install]
+WantedBy=timers.target

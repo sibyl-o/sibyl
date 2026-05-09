@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl NHL retrain trigger on game-completion timer
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=sibyl-nhl-on-completion.service
+
+[Install]
+WantedBy=timers.target

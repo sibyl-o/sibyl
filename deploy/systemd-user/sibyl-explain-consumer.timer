@@ -1,0 +1,11 @@
+[Unit]
+Description=Sibyl EXPLAIN ticket consumer timer (every 30 min)
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=30min
+RandomizedDelaySec=60
+Unit=sibyl-explain-consumer.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl Kill-switch trip detection timer
+
+[Timer]
+OnCalendar=*:0/1
+Persistent=true
+Unit=sibyl-killswitch-monitor.service
+
+[Install]
+WantedBy=timers.target

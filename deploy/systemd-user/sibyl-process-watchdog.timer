@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl Process restart-loop detection timer
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=true
+Unit=sibyl-process-watchdog.service
+
+[Install]
+WantedBy=timers.target

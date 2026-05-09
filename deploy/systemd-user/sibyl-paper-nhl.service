@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl NHL paper trader
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --paper --config /etc/sibyl/paper_nhl.toml --domain nhl --yes
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

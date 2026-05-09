@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl Crypto retrain trigger on parquet freshness
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/scripts/retrain_crypto_on_freshness.sh

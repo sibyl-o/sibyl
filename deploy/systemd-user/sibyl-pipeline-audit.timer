@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl weekly pipeline audit timer
+
+[Timer]
+OnCalendar=Mon *-*-* 10:00:00 UTC
+Persistent=true
+Unit=sibyl-pipeline-audit.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl weekly lessons synthesizer timer
+
+[Timer]
+OnCalendar=Sun *-*-* 12:00:00
+Persistent=true
+Unit=sibyl-lessons-weekly-synth.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl Weekly cron cadence recommender (advisory) timer
+
+[Timer]
+OnCalendar=Sun *-*-* 13:00:00
+Persistent=true
+Unit=sibyl-cron-cadence-recommender.service
+
+[Install]
+WantedBy=timers.target

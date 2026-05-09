@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl Equities retrain trigger on parquet freshness timer
+
+[Timer]
+OnCalendar=*:0/30
+Persistent=true
+Unit=sibyl-equities-on-freshness.service
+
+[Install]
+WantedBy=timers.target

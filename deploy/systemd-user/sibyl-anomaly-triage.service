@@ -1,0 +1,18 @@
+[Unit]
+Description=Sibyl Anomaly Telegram triage
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Environment=SIBYL_TELEGRAM_FAST=1
+# Route fresh anomalies through scripts/triage_anomalies.py first.
+# Agent reads anomaly + 5 most-similar prior lessons (lancedb) and
+# proposes DISMISS/WATCH/OPEN_TICKET/HALT verdicts via Claude Max CLI.
+# Falls through to legacy emit_alert path on any failure.
+Environment=SIBYL_ANOMALY_AGENT_TRIAGE=1
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Exit 2 = rate-limited or warmup window (benign no-op); only exit 1 = real alert.
+SuccessExitStatus=2
+ExecStart=/home/sibyl/sibyl/scripts/sibyl_anomaly_triage.sh

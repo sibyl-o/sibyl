@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl NHL retrain trigger on game-completion
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/scripts/retrain_nhl_on_completion.sh

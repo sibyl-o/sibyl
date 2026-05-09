@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl Festina source-stats backfill on cohort maturation timer
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+Unit=sibyl-festina-cohort-backfill.service
+
+[Install]
+WantedBy=timers.target

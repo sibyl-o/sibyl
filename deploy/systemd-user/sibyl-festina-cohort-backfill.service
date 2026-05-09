@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl Festina source-stats backfill on cohort maturation
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/scripts/festina_source_stats_on_cohort_mature.sh

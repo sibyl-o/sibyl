@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl Crypto retrain trigger on parquet freshness timer
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=sibyl-crypto-on-freshness.service
+
+[Install]
+WantedBy=timers.target

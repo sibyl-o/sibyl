@@ -1,0 +1,18 @@
+[Unit]
+Description=Sibyl EXPLAIN ticket consumer (Claude root-cause for settlement losses)
+After=network-online.target sibyl-dashboard.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+# Opt-in: flip to "1" once you want the agent live. Set to 0 here so a
+# stray daemon-reload doesn't quietly start charging the Max plan and
+# burning lessons table inserts on every cron tick.
+Environment=SIBYL_EXPLAIN_AGENT=1
+Environment=PATH=/home/sibyl/.nvm/versions/node/v24.15.0/bin:/home/sibyl/sibyl/.venv/bin:/home/sibyl/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/explain_consumer.py --max-tickets 5
+TimeoutStartSec=600
+# Exit 2 = "no pending tickets, no-op" (consumer-level signal, not a failure).
+SuccessExitStatus=2

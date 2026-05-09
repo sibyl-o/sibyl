@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl Anomaly Telegram triage timer
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+Unit=sibyl-anomaly-triage.service
+
+[Install]
+WantedBy=timers.target

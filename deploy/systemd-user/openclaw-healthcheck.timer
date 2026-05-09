@@ -1,0 +1,11 @@
+[Unit]
+Description=OpenClaw gateway healthcheck timer (every 2min)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+RandomizedDelaySec=15
+Unit=openclaw-healthcheck.service
+
+[Install]
+WantedBy=timers.target

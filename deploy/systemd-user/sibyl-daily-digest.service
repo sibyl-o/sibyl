@@ -1,0 +1,12 @@
+[Unit]
+Description=Sibyl daily ops digest (Telegram 5-line summary at 8 AM ET)
+After=network-online.target sibyl-dashboard.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+Environment=PATH=/home/sibyl/.nvm/versions/node/v24.15.0/bin:/home/sibyl/sibyl/.venv/bin:/home/sibyl/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/scripts/daily_ops_digest.sh
+TimeoutStartSec=300

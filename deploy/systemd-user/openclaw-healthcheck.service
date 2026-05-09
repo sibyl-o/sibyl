@@ -1,0 +1,10 @@
+[Unit]
+Description=OpenClaw gateway healthcheck
+After=openclaw-gateway.service
+Wants=openclaw-gateway.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+Environment=PATH=/home/sibyl/.nvm/versions/node/v24.15.0/bin:/home/sibyl/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/sibyl/sibyl/scripts/openclaw_healthcheck.sh

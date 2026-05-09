@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl MLB retrain trigger on game-completion timer
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=sibyl-mlb-on-completion.service
+
+[Install]
+WantedBy=timers.target

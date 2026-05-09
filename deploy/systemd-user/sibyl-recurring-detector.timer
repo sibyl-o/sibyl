@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl recurring-anomaly meta-detector daily timer (11:00 UTC, between daily synth + ops digest)
+
+[Timer]
+# 11:00 UTC: after the daily synthesizer (10:30 UTC) so we see fresh
+# triage verdicts; before the morning ops digest (13:00 UTC) so /whatsup
+# can surface freshly-escalated clusters in the operator's morning read.
+OnCalendar=*-*-* 11:00:00 UTC
+Persistent=true
+RandomizedDelaySec=180
+Unit=sibyl-recurring-detector.service
+
+[Install]
+WantedBy=timers.target

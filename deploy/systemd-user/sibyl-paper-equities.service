@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl equities paper trader
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --paper --config configs/paper_equities.toml --domain equities --exchange alpaca --yes
+Restart=on-failure
+RestartSec=30
+WatchdogSec=1800
+
+[Install]
+WantedBy=default.target

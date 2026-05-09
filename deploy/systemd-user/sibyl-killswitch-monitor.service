@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl Kill-switch trip detection
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Environment=SIBYL_TELEGRAM_FAST=1
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Exit 2 = rate-limited or warmup window (benign no-op); only exit 1 = real alert.
+SuccessExitStatus=2
+ExecStart=/home/sibyl/sibyl/scripts/sibyl_alert_killswitch.sh
