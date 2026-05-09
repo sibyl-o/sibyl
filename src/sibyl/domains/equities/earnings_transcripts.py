@@ -118,6 +118,10 @@ class EarningsTranscriptFetcher:
     fmp_api_key: str = ""
     timeout: float = 30.0
     _client: httpx.AsyncClient | None = field(default=None, init=False, repr=False)
+    # Per-instance flag: once FMP returns 402 once, skip all further FMP
+    # calls in this run. Stops a 460-ticker run from logging 460 paid-tier
+    # warnings when the operator is on a free plan.
+    _fmp_tier_locked: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not self.finnhub_api_key:
@@ -212,12 +216,12 @@ class EarningsTranscriptFetcher:
                 y -= 1
             probes.append((y, q))
 
+        if self._fmp_tier_locked:
+            return []
+
         out: list[dict[str, Any]] = []
         seen_dates: set[str] = set()
-        tier_locked = False  # FMP earning-call-transcript is paid-only (HTTP 402)
         for y, q in probes:
-            if tier_locked:
-                break
             try:
                 resp = await client.get(
                     f"{FMP_BASE}/earning-call-transcript",
@@ -232,13 +236,15 @@ class EarningsTranscriptFetcher:
                 data = resp.json()
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 402:
-                    tier_locked = True
+                    # Lock the WHOLE fetcher, not just this ticker's loop —
+                    # otherwise every ticker in a 460-ticker run logs once.
+                    self._fmp_tier_locked = True
                     logger.warning(
-                        "FMP /stable/earning-call-transcript returned 402 for %s — "
-                        "endpoint requires a paid plan. Skipping ticker.",
-                        ticker,
+                        "FMP /stable/earning-call-transcript returned 402 — "
+                        "endpoint requires a paid plan. Skipping all remaining "
+                        "tickers this run."
                     )
-                    break
+                    return []
                 logger.warning("FMP transcript fetch failed for %s %dQ%d: %s", ticker, y, q, exc)
                 continue
             except (httpx.ConnectError, httpx.TimeoutException) as exc:
