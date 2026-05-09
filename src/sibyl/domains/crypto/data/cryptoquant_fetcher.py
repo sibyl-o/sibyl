@@ -63,6 +63,10 @@ class CryptoQuantFetcher:
             headers=headers,
         )
         self._limiter = RateLimiter(requests_per_second=10, burst=5)
+        # Short-circuit flag: if the API returns 403 (authenticated but
+        # plan doesn't cover this endpoint), all subsequent calls within
+        # the same fetch_all run will skip the network. Set per-instance.
+        self._tier_locked: bool = False
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -97,6 +101,9 @@ class CryptoQuantFetcher:
             "limit": str(limit),
         }
 
+        if self._tier_locked:
+            return []
+
         with log_timing(logger, "cryptoquant_fetch", asset=asset, metric=metric):
             try:
                 await self._limiter.acquire()
@@ -112,7 +119,29 @@ class CryptoQuantFetcher:
                     )
                 resp.raise_for_status()
                 data = resp.json()
-            except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
+            except httpx.HTTPStatusError as exc:
+                # 403 = authenticated but plan doesn't include this endpoint.
+                # CryptoQuant's free tier covers only btc/market-data/price-ohlcv;
+                # everything else is paid. Lock the fetcher for this run so we
+                # don't spam the journal with one 403 per metric.
+                if exc.response.status_code == 403:
+                    self._tier_locked = True
+                    logger.warning(
+                        "CryptoQuant 403 on %s/%s — your API key's plan does not "
+                        "cover this endpoint. Skipping remaining metrics this run. "
+                        "Upgrade tier to unlock exchange-flow / miner-flow data.",
+                        asset,
+                        metric,
+                    )
+                else:
+                    logger.warning(
+                        "CryptoQuant fetch failed for %s/%s: %s",
+                        asset,
+                        metric,
+                        exc,
+                    )
+                return []
+            except (httpx.ConnectError, httpx.TimeoutException) as exc:
                 logger.warning(
                     "CryptoQuant fetch failed for %s/%s: %s",
                     asset,
