@@ -399,6 +399,9 @@ class EquityIngestion:
                     ("filings", lambda: self._ingest_filings(ticker_list)),
                     ("insider", lambda: self._ingest_insider(ticker_list)),
                     ("congressional", lambda: self._ingest_congressional(ticker_list)),
+                    # ADR-004 SEC events
+                    ("sec_8k_events", lambda: self._ingest_sec_8k_events(ticker_list)),
+                    ("sec_13d_filings", lambda: self._ingest_sec_13d_filings(ticker_list)),
                 ),
                 _lane(
                     "fmp",
@@ -418,6 +421,8 @@ class EquityIngestion:
                     ("fmp_value", lambda: self._ingest_fmp_value(ticker_list)),
                     ("financial_scores", lambda: self._ingest_financial_scores(ticker_list)),
                     ("fmp_extended", lambda: self._ingest_fmp_extended(ticker_list)),
+                    # ADR-004 forward calendars (cross-ticker)
+                    ("fmp_forward_calendars", lambda: self._ingest_fmp_forward_calendars()),
                 ),
                 _lane(
                     "uw",
@@ -439,12 +444,20 @@ class EquityIngestion:
                     ("uw_seasonality", lambda: self._ingest_uw_seasonality(ticker_list)),
                     ("uw_market_wide", lambda: self._ingest_uw_market_wide()),
                     ("uw_earnings", lambda: self._ingest_uw_earnings(ticker_list)),
+                    # ADR-004 fan-out
+                    ("uw_etf_holdings", lambda: self._ingest_uw_etf_holdings()),
+                    ("uw_insider_flow", lambda: self._ingest_uw_insider_flow(ticker_list)),
+                ),
+                _lane(
+                    "finnhub",
+                    ("finnhub_earnings_calendar",
+                     lambda: self._ingest_finnhub_earnings_calendar()),
                 ),
             )
             for lane_counts in lanes:
                 counts.update(lane_counts)
             logger.info(
-                "ingestion ALL complete in %.0fs (40 stages across 6 lanes)",
+                "ingestion ALL complete in %.0fs (46 stages across 7 lanes)",
                 _time.monotonic() - _t0,
             )
         else:
@@ -489,6 +502,13 @@ class EquityIngestion:
                 "uw_market_wide": lambda: self._ingest_uw_market_wide(),
                 "uw_earnings": lambda: self._ingest_uw_earnings(ticker_list),
                 "fmp_extended": lambda: self._ingest_fmp_extended(ticker_list),
+                # ADR-004 fan-out sources
+                "uw_etf_holdings": lambda: self._ingest_uw_etf_holdings(),
+                "uw_insider_flow": lambda: self._ingest_uw_insider_flow(ticker_list),
+                "fmp_forward_calendars": lambda: self._ingest_fmp_forward_calendars(),
+                "sec_8k_events": lambda: self._ingest_sec_8k_events(ticker_list),
+                "sec_13d_filings": lambda: self._ingest_sec_13d_filings(ticker_list),
+                "finnhub_earnings_calendar": lambda: self._ingest_finnhub_earnings_calendar(),
             }
             counts.update(await dispatch[source]())
 
@@ -2139,6 +2159,211 @@ class EquityIngestion:
 
         logger.info("Ingested peers for %d/%d tickers", count, len(tickers))
         return {"peers": count}
+
+    # ─────────────────────────────────────────────────────────
+    # Tier-1-3 fan-out ingest (added 2026-05-09 per ADR-004)
+    # ─────────────────────────────────────────────────────────
+
+    # Fixed ETF universe for uw_etf_holdings — same 16 we ingest OHLCV
+    # for via scripts/ingest_alpaca_etfs.py. Sector-rotation analysis
+    # only needs broad-market + GICS sector ETFs.
+    _ETF_UNIVERSE: tuple[str, ...] = (
+        "SPY",
+        "QQQ",
+        "GLD",
+        "TLT",
+        "AGG",
+        "XLK",
+        "XLF",
+        "XLE",
+        "XLV",
+        "XLI",
+        "XLY",
+        "XLP",
+        "XLU",
+        "XLRE",
+        "XLC",
+        "XLB",
+    )
+
+    async def _ingest_uw_etf_holdings(
+        self,
+        _tickers: list[str] | None = None,
+    ) -> dict[str, int]:
+        """Fetch composition + per-holding option flow for sector ETFs.
+
+        Iterates the fixed ETF universe, not the equity ticker list —
+        the 'ticker' here is the ETF, and rows are its holdings.
+        """
+        try:
+            client = self._get_uw_client()
+            if not client.has_key:
+                return {"uw_etf_holdings": 0}
+        except Exception:
+            return {"uw_etf_holdings": 0}
+
+        from sibyl.domains.equities.data.uw_etf_holdings_fetcher import (
+            UWETFHoldingsFetcher,
+        )
+
+        fetcher = UWETFHoldingsFetcher(client=client)
+
+        async def _per_etf(etf: str) -> int:
+            holdings = await fetcher.fetch(etf)
+            if not holdings:
+                return 0
+            today = pd.Timestamp.now().strftime("%Y-%m-%d")
+            df = pd.DataFrame(
+                [{"date": today, **{k: v for k, v in h.items() if k != "type"}}
+                 for h in holdings]
+            )
+            # Rename ticker -> holding_ticker to match _UW_ETF_HOLDINGS_COLS
+            if "ticker" in df.columns:
+                df = df.rename(columns={"ticker": "holding_ticker"})
+            return self._store.save_uw_etf_holdings(etf, df)
+
+        total = await self._parallel_uw_loop(
+            "uw_etf_holdings", list(self._ETF_UNIVERSE), _per_etf
+        )
+        return {"uw_etf_holdings": total}
+
+    async def _ingest_uw_insider_flow(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch per-ticker daily insider flow aggregates."""
+        try:
+            client = self._get_uw_client()
+            if not client.has_key:
+                return {"uw_insider_flow": 0}
+        except Exception:
+            return {"uw_insider_flow": 0}
+
+        from sibyl.domains.equities.data.uw_insider_ticker_flow_fetcher import (
+            UWInsiderTickerFlowFetcher,
+        )
+
+        fetcher = UWInsiderTickerFlowFetcher(client=client)
+
+        async def _per_ticker(ticker: str) -> int:
+            rows = await fetcher.fetch(ticker, limit=90)
+            if not rows:
+                return 0
+            df = pd.DataFrame(rows)
+            return self._store.save_uw_insider_flow(ticker, df)
+
+        total = await self._parallel_uw_loop(
+            "uw_insider_flow", tickers, _per_ticker
+        )
+        return {"uw_insider_flow": total}
+
+    async def _ingest_fmp_forward_calendars(
+        self,
+        _tickers: list[str] | None = None,
+    ) -> dict[str, int]:
+        """Fetch FMP dividends + splits + IPO calendars (cross-ticker)."""
+        from sibyl.domains.equities.data.fmp_forward_calendars import (
+            FMPForwardCalendarsFetcher,
+        )
+
+        fetcher = FMPForwardCalendarsFetcher()
+        total = 0
+        try:
+            divs = await fetcher.fetch_dividends_calendar(days_ahead=60)
+            if divs:
+                df = pd.DataFrame(divs)
+                df["date"] = df["date"].fillna("")
+                total += self._store.save_fmp_dividends_calendar(df)
+
+            splits = await fetcher.fetch_splits_calendar(days_ahead=60)
+            if splits:
+                df = pd.DataFrame(splits)
+                df["date"] = df["date"].fillna("")
+                total += self._store.save_fmp_splits_calendar(df)
+
+            ipos = await fetcher.fetch_ipo_calendar(days_ahead=60)
+            if ipos:
+                df = pd.DataFrame(ipos)
+                df["date"] = df["date"].fillna("")
+                total += self._store.save_fmp_ipos_calendar(df)
+        finally:
+            await fetcher.close()
+        return {"fmp_forward_calendars": total}
+
+    async def _ingest_sec_8k_events(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch SEC EDGAR 8-K event filings classified by item code."""
+        from sibyl.domains.equities.data.sec_events_fetcher import SECEventsFetcher
+
+        fetcher = SECEventsFetcher(fetcher=self._get_filing_fetcher())
+        count = 0
+        for ticker in tickers:
+            try:
+                events = await fetcher.fetch_8k_events(ticker, limit=25)
+                if not events:
+                    continue
+                # Serialize list-of-strings columns to comma-delimited
+                # so parquet handles them cleanly.
+                rows = []
+                for e in events:
+                    rows.append(
+                        {
+                            "filing_date": e["filing_date"],
+                            "accession_number": e["accession_number"],
+                            "raw_items": e["raw_items"],
+                            "item_codes": ",".join(e["item_codes"]),
+                            "categories": ",".join(e["categories"]),
+                            "is_high_impact": e["is_high_impact"],
+                        }
+                    )
+                df = pd.DataFrame(rows)
+                count += self._store.save_sec_8k_events(ticker, df)
+            except Exception as exc:
+                logger.warning("SEC 8-K ingest failed for %s: %s", ticker, exc)
+        return {"sec_8k_events": count}
+
+    async def _ingest_sec_13d_filings(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch SEC EDGAR Schedule 13D activist filings."""
+        from sibyl.domains.equities.data.sec_events_fetcher import SECEventsFetcher
+
+        fetcher = SECEventsFetcher(fetcher=self._get_filing_fetcher())
+        count = 0
+        for ticker in tickers:
+            try:
+                rows = await fetcher.fetch_13d_filings(ticker, limit=10)
+                if not rows:
+                    continue
+                df = pd.DataFrame(rows)
+                count += self._store.save_sec_13d_filings(ticker, df)
+            except Exception as exc:
+                logger.warning("SEC 13D ingest failed for %s: %s", ticker, exc)
+        return {"sec_13d_filings": count}
+
+    async def _ingest_finnhub_earnings_calendar(
+        self,
+        _tickers: list[str] | None = None,
+    ) -> dict[str, int]:
+        """Fetch the cross-ticker forward earnings calendar from Finnhub."""
+        from sibyl.domains.equities.data.finnhub_earnings_calendar_fetcher import (
+            FinnhubEarningsCalendarFetcher,
+        )
+
+        fetcher = FinnhubEarningsCalendarFetcher()
+        try:
+            rows = await fetcher.fetch_calendar(days_ahead=21)
+            if not rows:
+                return {"finnhub_earnings_calendar": 0}
+            df = pd.DataFrame(rows)
+            df["date"] = df["date"].fillna("")
+            n = self._store.save_finnhub_earnings_calendar(df)
+        finally:
+            await fetcher.close()
+        return {"finnhub_earnings_calendar": n}
 
     @staticmethod
     def _compute_eps_revision(estimates: list[dict], idx: int) -> float | None:
