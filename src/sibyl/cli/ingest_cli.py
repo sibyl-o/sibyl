@@ -298,7 +298,10 @@ def _ingest_crypto(source: str, _season: int | None, console: Console) -> None:
         from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
 
         fetcher = CryptoDataFetcher()
-        for asset in ("BTC", "ETH"):
+        # Per ADR-004 multi-domain fan-out (2026-05-09): include SOL/AVAX
+        # alongside BTC/ETH. Binance.US returns since-listing for assets
+        # younger than the start date (SOL Apr 2020, AVAX Sep 2020).
+        for asset in ("BTC", "ETH", "SOL", "AVAX"):
             console.print(f"  Fetching OHLCV for [cyan]{asset}[/]...")
             start = datetime(2020, 1, 1, tzinfo=UTC)
             end = datetime.now(UTC)

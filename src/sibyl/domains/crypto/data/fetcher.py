@@ -1,8 +1,9 @@
-"""Fetch BTC/ETH OHLCV data from Binance public API (no auth required).
+"""Fetch BTC/ETH/SOL/AVAX OHLCV data from Binance.US public API (no auth).
 
 Usage:
     fetcher = CryptoDataFetcher()
     bars = await fetcher.fetch_klines("BTC", "1d", start, end)
+    intra = await fetcher.fetch_klines("SOL", "5m", start, end)
 """
 
 from __future__ import annotations
@@ -23,11 +24,19 @@ logger = logging.getLogger(__name__)
 BINANCE_BASE = "https://api.binance.us"
 KLINES_ENDPOINT = "/api/v3/klines"
 
-# Binance symbol mapping
-_SYMBOLS = {"BTC": "BTCUSDT", "ETH": "ETHUSDT"}
+# Binance.US symbol mapping. SOL/AVAX added 2026-05-09 per ADR-004
+# multi-domain fan-out — altcoins were research-only before, but
+# the prediction-market scanner now needs intraday quotes for them.
+_SYMBOLS = {
+    "BTC": "BTCUSDT",
+    "ETH": "ETHUSDT",
+    "SOL": "SOLUSDT",
+    "AVAX": "AVAXUSDT",
+}
 
-# Valid intervals for Binance klines
-_VALID_INTERVALS = {"1h", "4h", "1d", "1w"}
+# Valid Binance kline intervals. 5m / 15m / 30m enabled for the
+# microstructure-feature pipeline; daily ingest still uses 1d.
+_VALID_INTERVALS = {"5m", "15m", "30m", "1h", "4h", "1d", "1w"}
 
 # Max klines per request (Binance limit)
 _MAX_KLINES = 1000

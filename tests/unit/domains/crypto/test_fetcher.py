@@ -25,7 +25,33 @@ class TestFetchKlines:
     @pytest.mark.asyncio
     async def test_invalid_interval(self, fetcher):
         with pytest.raises(ValueError, match="Invalid interval"):
-            await fetcher.fetch_klines("BTC", "5m")
+            await fetcher.fetch_klines("BTC", "2m")
+        await fetcher.close()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("asset", ["BTC", "ETH", "SOL", "AVAX"])
+    async def test_supported_assets(self, fetcher, asset):
+        # Should resolve symbol without raising — actual fetch is HTTP
+        # so we short-circuit by patching get to return [].
+        empty_resp = MagicMock(
+            json=MagicMock(return_value=[]),
+            raise_for_status=MagicMock(),
+        )
+        fetcher._client.get = AsyncMock(return_value=empty_resp)
+        bars = await fetcher.fetch_klines(asset)
+        assert bars == []
+        await fetcher.close()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("interval", ["5m", "15m", "30m", "1h", "4h", "1d", "1w"])
+    async def test_supported_intervals(self, fetcher, interval):
+        empty_resp = MagicMock(
+            json=MagicMock(return_value=[]),
+            raise_for_status=MagicMock(),
+        )
+        fetcher._client.get = AsyncMock(return_value=empty_resp)
+        bars = await fetcher.fetch_klines("BTC", interval)
+        assert bars == []
         await fetcher.close()
 
     @pytest.mark.asyncio
