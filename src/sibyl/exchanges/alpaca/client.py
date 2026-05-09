@@ -113,6 +113,35 @@ def _alpaca_to_side(alpaca_side: str) -> Side:
     return Side.BUY if alpaca_side.lower() == "buy" else Side.SELL
 
 
+# Mapping of Alpaca's per-position ``asset_class`` value to Sibyl's
+# ``domain``. Anything outside this set falls back to "equities" with a
+# warn log so we notice new product types as Alpaca ships them.
+_ALPACA_ASSET_CLASS_TO_DOMAIN: dict[str, str] = {
+    "us_equity": "equities",
+    "us_option": "options",
+    "crypto": "crypto",
+}
+
+
+def _alpaca_asset_class_to_domain(asset_class: str, symbol: str = "") -> str:
+    """Map an Alpaca position's ``asset_class`` to a Sibyl ``domain``.
+
+    Unknown classes log a structured warning and fall back to
+    ``"equities"`` so the position is still ingested rather than
+    silently dropped — but appears with the wrong domain tag, which the
+    operator can spot in the dashboard.
+    """
+    domain = _ALPACA_ASSET_CLASS_TO_DOMAIN.get(asset_class)
+    if domain is None:
+        logger.warning(
+            "alpaca: unknown asset_class %r for %s; falling back to domain='equities'",
+            asset_class,
+            symbol or "<unknown>",
+        )
+        return "equities"
+    return domain
+
+
 # ---------------------------------------------------------------------------
 # Token bucket (same pattern as Kalshi client)
 # ---------------------------------------------------------------------------
@@ -501,6 +530,15 @@ class AlpacaClient(MarketClient):
         to validate. A small overstatement on rounding-up is preferable
         to silently hiding the position entirely.
 
+        Domain routing: Alpaca returns ``asset_class`` per position
+        (``us_equity`` / ``us_option`` / ``crypto``). We map this to
+        Sibyl's ``domain`` so options held at Alpaca surface in the
+        ledger as ``domain="options"`` instead of being silently tagged
+        as equities (the prior bug — invisible to the dashboard's
+        per-domain views). Unknown asset classes fall back to
+        ``equities`` with a structured WARN log so we notice new
+        Alpaca product types as they ship.
+
         Long-term fix: make Position.quantity Decimal-aware end-to-end.
         Tracked separately; this is the surgical patch.
         """
@@ -524,6 +562,7 @@ class AlpacaClient(MarketClient):
 
             side = Side.BUY if ap.side == "long" else Side.SELL
             avg_entry_cents = _dollars_to_cents(ap.avg_entry_price)
+            domain = _alpaca_asset_class_to_domain(ap.asset_class, ap.symbol)
 
             positions.append(
                 Position(
@@ -531,7 +570,8 @@ class AlpacaClient(MarketClient):
                     side=side,
                     quantity=qty_int,
                     avg_entry_cents=avg_entry_cents,
-                    domain="equities",
+                    domain=domain,
+                    asset_class=ap.asset_class,
                 )
             )
 

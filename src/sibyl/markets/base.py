@@ -184,6 +184,8 @@ class Position:
     market_id: str = ""
     domain: str = ""  # Domain that owns this position (e.g., "nfl", "crypto")
     multiplier: int = 1  # Contract point-value multiplier (1 for spot/prediction; ES=50, ZN=10)
+    # Broker-reported asset class (e.g. "us_equity", "us_option", "crypto")
+    asset_class: str | None = None
 
     @property
     def cost_basis_cents(self) -> int:

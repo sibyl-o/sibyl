@@ -611,6 +611,78 @@ class TestGetPositions:
         positions = await client.get_positions()
         assert len(positions) == 0
 
+    async def test_get_positions_parses_asset_class(self):
+        """Mixed equity + option positions get the right Sibyl ``domain``.
+
+        Alpaca returns ``asset_class`` per position. We assert that:
+            * us_equity → domain="equities", asset_class="us_equity"
+            * us_option → domain="options", asset_class="us_option"
+            * crypto → domain="crypto", asset_class="crypto"
+        Without this mapping options are silently misfiled as equities
+        in positions_ledger and never appear in the dashboard's options
+        view.
+        """
+        client, transport = _make_client()
+        equity_pos = dict(SAMPLE_POSITION_RESPONSE)  # AAPL, asset_class missing → us_equity default
+        option_pos = {
+            "symbol": "AAPL250620C00150000",
+            "qty": "1",
+            "side": "long",
+            "avg_entry_price": "5.25",
+            "current_price": "6.10",
+            "market_value": "610.00",
+            "unrealized_pl": "85.00",
+            "asset_class": "us_option",
+        }
+        crypto_pos = {
+            "symbol": "BTCUSD",
+            "qty": "1",
+            "side": "long",
+            "avg_entry_price": "60000.00",
+            "current_price": "61000.00",
+            "market_value": "61000.00",
+            "unrealized_pl": "1000.00",
+            "asset_class": "crypto",
+        }
+        transport._default = _mock_response(200, [equity_pos, option_pos, crypto_pos])
+
+        positions = await client.get_positions()
+
+        assert len(positions) == 3
+        by_symbol = {p.contract_id: p for p in positions}
+        assert by_symbol["AAPL"].domain == "equities"
+        assert by_symbol["AAPL"].asset_class == "us_equity"
+        assert by_symbol["AAPL250620C00150000"].domain == "options"
+        assert by_symbol["AAPL250620C00150000"].asset_class == "us_option"
+        assert by_symbol["BTCUSD"].domain == "crypto"
+        assert by_symbol["BTCUSD"].asset_class == "crypto"
+
+    async def test_get_positions_unknown_asset_class_falls_back_with_warn(self, caplog):
+        """Unknown asset_class falls back to "equities" + emits a WARN log.
+
+        Future-proofs against new Alpaca product types: we ingest the
+        position rather than dropping it, and the WARN log gives the
+        operator a paper trail to add the new mapping.
+        """
+        import logging as _logging
+
+        client, transport = _make_client()
+        weird_pos = dict(SAMPLE_POSITION_RESPONSE)
+        weird_pos["symbol"] = "WEIRD"
+        weird_pos["asset_class"] = "us_futures"
+        transport._default = _mock_response(200, [weird_pos])
+
+        with caplog.at_level(_logging.WARNING, logger="sibyl.exchanges.alpaca.client"):
+            positions = await client.get_positions()
+
+        assert len(positions) == 1
+        assert positions[0].domain == "equities"
+        assert positions[0].asset_class == "us_futures"
+        assert any(
+            "unknown asset_class" in rec.message and "us_futures" in rec.message
+            for rec in caplog.records
+        )
+
 
 # ============================================================
 # Get Balance Tests
