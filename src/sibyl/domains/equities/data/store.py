@@ -245,6 +245,84 @@ _UW_SHORTS_COLS = [
     "uw_borrow_rate",
     "uw_squeeze_score",
 ]
+# ── Tier-1-3 fan-out columns (added 2026-05-09 per ADR-004) ──
+_UW_ETF_HOLDINGS_COLS = [
+    "date",
+    "holding_ticker",
+    "name",
+    "sector",
+    "weight",
+    "shares",
+    "close",
+    "prev_price",
+    "volume",
+    "avg30_volume",
+    "call_premium",
+    "put_premium",
+    "bullish_premium",
+    "bearish_premium",
+]
+_UW_INSIDER_FLOW_COLS = [
+    "date",
+    "buy_sell",
+    "premium",
+    "transactions",
+    "uniq_insiders",
+    "volume",
+    "avg_price",
+]
+_FMP_DIVIDENDS_COLS = [
+    "date",
+    "symbol",
+    "dividend",
+    "adj_dividend",
+    "record_date",
+    "payment_date",
+    "declaration_date",
+    "frequency",
+    "yield",
+]
+_FMP_SPLITS_COLS = [
+    "date",
+    "symbol",
+    "numerator",
+    "denominator",
+    "ratio",
+]
+_FMP_IPOS_COLS = [
+    "date",
+    "symbol",
+    "company",
+    "exchange",
+    "price_range",
+    "shares",
+    "market_cap",
+]
+_SEC_8K_COLS = [
+    "filing_date",
+    "accession_number",
+    "raw_items",
+    "item_codes",
+    "categories",
+    "is_high_impact",
+]
+_SEC_13D_COLS = [
+    "filing_date",
+    "accession_number",
+    "form_type",
+    "is_amendment",
+]
+_FINNHUB_EARNINGS_COLS = [
+    "date",
+    "symbol",
+    "hour",
+    "eps_estimate",
+    "eps_actual",
+    "revenue_estimate",
+    "revenue_actual",
+    "year",
+    "quarter",
+]
 
 
 class EquityDataStore:
@@ -967,6 +1045,126 @@ class EquityDataStore:
 
     def load_uw_shorts(self, ticker: str, start=None, end=None) -> pd.DataFrame:
         return self._load_df(self._uw_shorts_path(ticker), _UW_SHORTS_COLS, start, end)
+
+    # ── UW ETF Holdings (per-ETF, ADR-004) ──────────────
+    # NB: ticker here is the ETF symbol (XLK, SPY, ...). One row per
+    # holding inside that ETF, snapshotted by date.
+
+    def _uw_etf_holdings_path(self, etf: str) -> Path:
+        return self._dir / "uw_etf_holdings" / f"{etf.upper()}.parquet"
+
+    def save_uw_etf_holdings(self, etf: str, df: pd.DataFrame) -> int:
+        return self._save_df(self._uw_etf_holdings_path(etf), df)
+
+    def load_uw_etf_holdings(self, etf: str, start=None, end=None) -> pd.DataFrame:
+        return self._load_df(self._uw_etf_holdings_path(etf), _UW_ETF_HOLDINGS_COLS, start, end)
+
+    # ── UW Insider Ticker-Flow (per-ticker daily aggregates, ADR-004) ──
+
+    def _uw_insider_flow_path(self, ticker: str) -> Path:
+        return self._dir / "uw_insider_flow" / f"{ticker.upper()}.parquet"
+
+    def save_uw_insider_flow(self, ticker: str, df: pd.DataFrame) -> int:
+        return self._save_df(self._uw_insider_flow_path(ticker), df)
+
+    def load_uw_insider_flow(self, ticker: str, start=None, end=None) -> pd.DataFrame:
+        return self._load_df(
+            self._uw_insider_flow_path(ticker), _UW_INSIDER_FLOW_COLS, start, end
+        )
+
+    # ── FMP Forward Calendars (cross-ticker, ADR-004) ──
+    # Three separate files since dividends/splits/ipos have distinct
+    # schemas and update at different cadences.
+
+    def _fmp_dividends_calendar_path(self) -> Path:
+        return self._dir / "fmp_calendars" / "dividends.parquet"
+
+    def save_fmp_dividends_calendar(self, df: pd.DataFrame) -> int:
+        return self._save_df(self._fmp_dividends_calendar_path(), df)
+
+    def load_fmp_dividends_calendar(self, start=None, end=None) -> pd.DataFrame:
+        return self._load_df(
+            self._fmp_dividends_calendar_path(), _FMP_DIVIDENDS_COLS, start, end
+        )
+
+    def _fmp_splits_calendar_path(self) -> Path:
+        return self._dir / "fmp_calendars" / "splits.parquet"
+
+    def save_fmp_splits_calendar(self, df: pd.DataFrame) -> int:
+        return self._save_df(self._fmp_splits_calendar_path(), df)
+
+    def load_fmp_splits_calendar(self, start=None, end=None) -> pd.DataFrame:
+        return self._load_df(
+            self._fmp_splits_calendar_path(), _FMP_SPLITS_COLS, start, end
+        )
+
+    def _fmp_ipos_calendar_path(self) -> Path:
+        return self._dir / "fmp_calendars" / "ipos.parquet"
+
+    def save_fmp_ipos_calendar(self, df: pd.DataFrame) -> int:
+        return self._save_df(self._fmp_ipos_calendar_path(), df)
+
+    def load_fmp_ipos_calendar(self, start=None, end=None) -> pd.DataFrame:
+        return self._load_df(
+            self._fmp_ipos_calendar_path(), _FMP_IPOS_COLS, start, end
+        )
+
+    # ── SEC EDGAR 8-K events (per-ticker, ADR-004) ──
+
+    def _sec_8k_path(self, ticker: str) -> Path:
+        return self._dir / "sec_8k" / f"{ticker.upper()}.parquet"
+
+    def save_sec_8k_events(self, ticker: str, df: pd.DataFrame) -> int:
+        # 8-K filings dedup by accession_number (a ticker can file multiple
+        # 8-Ks on the same day). filing_date drives sort.
+        return self._save_df(
+            self._sec_8k_path(ticker),
+            df,
+            dedup_col=["filing_date", "accession_number"],
+        )
+
+    def load_sec_8k_events(self, ticker: str, start=None, end=None) -> pd.DataFrame:
+        return self._load_df(
+            self._sec_8k_path(ticker),
+            _SEC_8K_COLS,
+            start,
+            end,
+            date_col="filing_date",
+        )
+
+    # ── SEC EDGAR Schedule 13D filings (per-ticker, ADR-004) ──
+
+    def _sec_13d_path(self, ticker: str) -> Path:
+        return self._dir / "sec_13d" / f"{ticker.upper()}.parquet"
+
+    def save_sec_13d_filings(self, ticker: str, df: pd.DataFrame) -> int:
+        return self._save_df(
+            self._sec_13d_path(ticker),
+            df,
+            dedup_col=["filing_date", "accession_number"],
+        )
+
+    def load_sec_13d_filings(self, ticker: str, start=None, end=None) -> pd.DataFrame:
+        return self._load_df(
+            self._sec_13d_path(ticker),
+            _SEC_13D_COLS,
+            start,
+            end,
+            date_col="filing_date",
+        )
+
+    # ── Finnhub Earnings Calendar (cross-ticker, ADR-004) ──
+
+    def _finnhub_earnings_calendar_path(self) -> Path:
+        return self._dir / "finnhub_earnings" / "calendar.parquet"
+
+    def save_finnhub_earnings_calendar(self, df: pd.DataFrame) -> int:
+        return self._save_df(self._finnhub_earnings_calendar_path(), df)
+
+    def load_finnhub_earnings_calendar(self, start=None, end=None) -> pd.DataFrame:
+        return self._load_df(
+            self._finnhub_earnings_calendar_path(), _FINNHUB_EARNINGS_COLS, start, end
+        )
 
     # ── Utility ────────────────────────────────────────────
 
