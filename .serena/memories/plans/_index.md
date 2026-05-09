@@ -1,0 +1,14 @@
+- 2026-04-10 2029Z — [`sorted-meandering-willow`](2026-04-10_sorted-meandering-willow.md) — Unusual Whales API Integration into Sibyl Equities Domain
+- 2026-04-10 2059Z — [`zippy-moseying-pretzel`](2026-04-10_zippy-moseying-pretzel.md) — Plan: Public.com Exchange Integration
+- 2026-04-11 2209Z — [`glowing-questing-plum`](2026-04-11_glowing-questing-plum.md) — Fix All CI Errors (31 issues, 10 files)
+- 2026-04-14 0028Z — [`fizzy-humming-falcon`](2026-04-14_fizzy-humming-falcon.md) — Maximum Alpha Push: COMPLETE
+- 2026-04-16 2100Z — [`quirky-conjuring-raccoon`](2026-04-16_quirky-conjuring-raccoon.md) — Plan: World-Class OCaml Derivatives Engine — First Trade to Full Production
+- 2026-04-24 2036Z — [`autofit-backfill-sounds-good-parsed-harp`](2026-04-24_autofit-backfill-sounds-good-parsed-harp.md) — Plan: GMK round 2 — walk-forward autopilot + A/B tournament + LLM feature autopilot + RL training scaffolding + backup
+- 2026-04-24 2211Z — [`gmk-round-3-saturation`](2026-04-24_gmk-round-3-saturation.md) — Plan: GMK round 3 — Ollama saturation + alpha validation + focused new infra
+- 2026-04-25 1144Z — [`fuzzy-greeting-pumpkin`](2026-04-25_fuzzy-greeting-pumpkin.md) — Plan: Sibyl Ops Console — Grafana + Slack ChatOps + Local-LLM NLQ
+- 2026-05-01 1403Z — [`make-a-plan-to-wondrous-lamport`](2026-05-01_make-a-plan-to-wondrous-lamport.md) — Plan: Phase 2 — Automation, OpenClaw↔Claude integration, gmk compute, dashboard verification
+- 2026-05-02 1614Z — [`i-want-to-revisit-melodic-dragonfly`](2026-05-02_i-want-to-revisit-melodic-dragonfly.md) — Sibyl Stabilization + Flywheel Spin-Up + Online Learning
+- 2026-05-02 1707Z — [`look-at-recent-developments-memoized-toast`](2026-05-02_look-at-recent-developments-memoized-toast.md) — Sibyl Expert Review & Improvement Plan
+- 2026-05-02 2016Z — [`consult-with-experts-and-giggly-mango`](2026-05-02_consult-with-experts-and-giggly-mango.md) — Comprehensive Frontend / Dashboard Audit Plan — sibyl.oldham.io
+- 2026-05-02 2149Z — [`given-the-sibyl-system-bubbly-newell`](2026-05-02_given-the-sibyl-system-bubbly-newell.md) — Sibyl Futures Expansion — Plan
+- 2026-05-09 2114Z — [`recursive-rolling-nygaard`](2026-05-09_recursive-rolling-nygaard.md) — Plan — Economics Settler + Kill-Switch Auto-Recovery + Smoke-Test Cleanup
