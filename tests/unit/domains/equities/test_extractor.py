@@ -87,8 +87,12 @@ class TestEmptyFeatures:
 class TestExtractNoData:
     def test_no_args_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor.extract()
-        # 434 base + 11 Pillar 4 altdata (5 BLS + 3 AIS + 3 USPTO) = 445.
-        assert len(features) == 445
+        # 434 base + 11 Pillar 4 altdata (5 BLS + 3 AIS + 3 USPTO) +
+        # 4 UW inst expansion (top10/smart_money/total_value/pct_of_float) +
+        # 30 ADR-004 fan-out (uw_etf_passive 2 + uw_insiderflow 7 +
+        # fmp_div 3 + fmp_split 2 + fmp_ipo 1 + sec_8k 6 + sec_13d 4 +
+        # finnhub_earn 5) = 479.
+        assert len(features) == 479
         assert all(np.isnan(v) for v in features.values())
 
     def test_none_prices_all_nan_technical(self, extractor: EquitiesFeatureExtractor) -> None:

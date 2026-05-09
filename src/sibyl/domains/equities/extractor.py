@@ -131,6 +131,16 @@ class EquitiesFeatureExtractor:
         bls_employment_signals: dict[str, float] | None = None,
         ais_shipping_signals: dict[str, float] | None = None,
         uspto_patents_signals: dict[str, float] | None = None,
+        # Tier-1-3 fan-out signals (added 2026-05-09 per ADR-004).
+        # All optional / NaN-tolerant — XGBoost handles missing values.
+        uw_etf_passive_signals: dict[str, float] | None = None,
+        uw_insider_flow_signals: dict[str, float] | None = None,
+        fmp_dividend_signals: dict[str, float] | None = None,
+        fmp_split_signals: dict[str, float] | None = None,
+        fmp_ipo_signals: dict[str, float] | None = None,
+        sec_8k_signals: dict[str, float] | None = None,
+        sec_13d_signals: dict[str, float] | None = None,
+        finnhub_earnings_signals: dict[str, float] | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -671,6 +681,104 @@ class EquitiesFeatureExtractor:
                 "fmp_insider_buy_ratio",
                 "fmp_insider_net_value",
                 "fmp_insider_count",
+            ),
+        )
+
+        # ── Tier-1-3 fan-out signals (ADR-004) ─────────────────────
+        # 8 sources × 2-7 features = ~30 new features.
+        # All NaN-defaulted by _inject_signals — XGBoost handles missing.
+
+        # UW ETF passive exposure (2): how much sector-ETF flow this name carries
+        self._inject_signals(
+            features,
+            uw_etf_passive_signals,
+            (
+                "uw_etf_passive_weight",
+                "uw_etf_passive_etf_count",
+            ),
+        )
+
+        # UW insider daily-flow aggregates (7)
+        self._inject_signals(
+            features,
+            uw_insider_flow_signals,
+            (
+                "uw_insiderflow_buy_premium_total",
+                "uw_insiderflow_sell_premium_total",
+                "uw_insiderflow_buy_sell_premium_ratio",
+                "uw_insiderflow_avg_uniq_insiders_buy",
+                "uw_insiderflow_max_buy_premium_day",
+                "uw_insiderflow_recent_5d_buy_share",
+                "uw_insiderflow_cluster_day_count",
+            ),
+        )
+
+        # FMP forward dividend distance + amount (3)
+        self._inject_signals(
+            features,
+            fmp_dividend_signals,
+            (
+                "fmp_div_days_until_next",
+                "fmp_div_amount_next",
+                "fmp_div_yield_implied",
+            ),
+        )
+
+        # FMP forward split (2)
+        self._inject_signals(
+            features,
+            fmp_split_signals,
+            (
+                "fmp_split_days_until_next",
+                "fmp_split_ratio_next",
+            ),
+        )
+
+        # FMP IPO sector-density (1)
+        self._inject_signals(
+            features,
+            fmp_ipo_signals,
+            (
+                "fmp_ipo_sector_density_30d",
+            ),
+        )
+
+        # SEC 8-K event frequency + classification (6)
+        self._inject_signals(
+            features,
+            sec_8k_signals,
+            (
+                "sec_8k_count_90d",
+                "sec_8k_high_impact_count",
+                "sec_8k_earnings_releases",
+                "sec_8k_officer_departures",
+                "sec_8k_restatement_flag",
+                "sec_8k_avg_items_per_filing",
+            ),
+        )
+
+        # SEC Schedule 13D activist signals (4)
+        self._inject_signals(
+            features,
+            sec_13d_signals,
+            (
+                "sec_13d_active_filers",
+                "sec_13d_recent_amendment_count",
+                "sec_13d_recent_arrival_flag",
+                "sec_13d_days_since_last",
+            ),
+        )
+
+        # Finnhub forward earnings calendar (5)
+        self._inject_signals(
+            features,
+            finnhub_earnings_signals,
+            (
+                "finnhub_earn_days_until_next",
+                "finnhub_earn_eps_estimate",
+                "finnhub_earn_revenue_estimate",
+                "finnhub_earn_is_bmo",
+                "finnhub_earn_in_window_count",
             ),
         )
 
