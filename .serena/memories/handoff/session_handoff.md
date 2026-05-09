@@ -1,89 +1,92 @@
-# Session Handoff — 2026-05-09 (flywheel completion + ingest hardening)
+# Session Handoff — 2026-05-09 (later) — IBKR Gateway end-to-end + connectivity monitor
 
 ## Context
 
-Single-day push that closed the online-learning flywheel for paper-mode prediction-market domains and silenced months of accumulated data-ingest noise. Anchoring goal was "verify the online-learning flywheel is actually moving" — found it dead for 9 days and traced through a chain of starvation: kill switches latched → no fills → no settlements → no events → no tickets → no lessons.
+User-driven session that took IBKR connectivity from "what's an API key?" through three failed approaches to a working production deploy. Also added a long-running connectivity monitor + dashboard widget so the broker is observable, not just connected. ~3 hours of Java GUI on Wayland fights, paper-vs-live password rabbit holes, and IBKR portal-UX archaeology.
 
-14 commits on origin/main from this session. 1 zombie process killed on gmk (was racing systemd-managed crypto trader's checkpoint writes).
+3 commits on origin/main from this arc: `e652eeb4` (drop docker), `50b0ffc7` (Xvfb + headless autostart), `4e9def37` (monitor + dashboard widget). Plus `f8a53769` (docs sync).
 
-## What shipped — by workstream
+## What shipped
 
-### Online-learning flywheel completion
-- **`c3980a03`** + **`e036919c`** — `_make_nhl_settler` resolves moneyline contracts vs `nhl_games` final scores. Composes alongside crypto via list-of-callables. (Initial commit used `database.cursor()` which doesn't exist on `SibylDatabase`; fix uses `fetch_one`.)
-- **`4d3c2cfd`** — `_make_economics_settler` for KXCPI (MoM via CPIAUCSL change_value) + KXPAYROLLS (absolute via PAYEMS change_value). Hardcoded release-date helpers (CPI: 13th of month-after, payrolls: first Friday of month-after). Freshness guard: only settle if FRED parquet has data dated ≥ contract month — prevents settling against stale data.
-- **`c3124752`** — `_make_economics_settler` extension for KXFEDDECISION 5-way partition. Decoded ticker semantics from live Kalshi titles: H0=hold, H25=+25 exact, H26=+>25, C25=-25 exact, C26=<-25. Parser docstring at `parser.py:109` was wrong ("digit × 25 = bps"). Settler bypasses `parser.basis_points` by re-parsing contract_id directly. Hardcoded 2026/2027 FOMC calendar; uses DFF before/after meeting rounded to nearest 25bps.
-- **`84786f9f`** — SettlementEvent.domain fallback. Was: 44/81 historical settlement events had empty domain (orphaned positions, no `_signal_registry` entry) → AnomalyToTicketSubscriber silently dropped them. Fix: LiveTrader gains `_domain_registry` set by `factory._wire_optional_modules`; `_settle_expired` falls back to `registry.get_plugin(contract_id).name`.
+### IBKR Gateway production deploy on gmk
 
-### Daily kill-switch auto-recovery
-- **`ff4d2329`** — first-pass: bash script + user-scope systemd timer. Then **`3817e6cd`** rewrote in Python using canonical APIs.
-- Added **`DrawdownMonitor.reset()`** mirroring `KillSwitch.reset()` semantics: closes active drawdown event (marks recovered=True with timestamp), re-baselines peak/trough/last_day at current equity, zeroes max_drawdown_pct, preserves event history.
-- Critical detail: `KillSwitch.reset()` preserves peak per M5 hedge-fund convention. For paper mode this is wrong — without rebaselining peak + current_day, the next equity update re-trips on the same drawdown we just cleared. Script overrides peak + current_day in the snapshot dict before save.
-- **`e8c24af6`** — `scripts/sync_user_units.sh` for idempotent install of `deploy/systemd-user/*` after `git pull` (the deploy convention is just `git pull`; no post-receive hook for user-scope units).
+- **Bare-metal install** under `~/Jts/ibgateway/1045/` (the install-version directory had to be renamed from version-less to `1045/` so IBC could find `jars/`). Self-extracting `.sh` from IBKR; bundled JRE at `~/.local/share/i4j_jres/Oda-jK0QgTEmVssfllLP/17.0.16.0.101-zulu_64/bin/java`.
+- **IBC 3.23.0** at `~/ibc/`. `gatewaystart.sh` patched to read all settings from env (TWSUSERID/TWSPASSWORD/TWS_MAJOR_VRSN/IBC_PATH/JAVA_PATH) so credentials live in a chmod-600 sibyl.env, not in the script body.
+- **systemd user unit** `~/.config/systemd/user/ibgateway.service`. Bash wrapper spawns Xvfb :99 in background, then `exec gatewaystart.sh -inline`. `WantedBy=default.target` (not graphical-session.target — works headless without GDM autologin). `Linger=yes` makes the user manager start at boot. Self-heals via `Restart=on-failure`; verified by `pkill IbcTws` → service auto-respawned in <30s.
+- **Paper account `DUQ819212`** connected via username `shmfip143` (paper username ≠ account number; both differ from live username `oldhamrichard`). Smoke test `scripts/test_ibkr_connection.py` passes all 5 stages.
 
-### Ingest hardening
-- **`dc8f91d7`** — FRED `MACRO_SERIES` was missing 11 release indicators. Daily ingest had refreshed parquet mtimes for months but the data inside CPIAUCSL/PAYEMS/GDPC1/UNRATE/PCE/ICSA/CCSA/MANEMP/IPMAN/T10YIE/T5YIFR was stuck at 2026-01-01. Trivial list-extension fix.
-- **`8acc1c95`** — CoinMetrics: 3 of 5 metrics moved to paid tier (NVTAdj 403, SplyActPct 400, CapRealUSD 403). Trimmed `MACRO_SERIES` to the 4 verified-free metrics; added PriceUSD + TxCnt as bonus sanity checks.
-- **`07ad5fe4`** — CryptoQuant per-instance `_tier_locked`: first 403 short-circuits all subsequent metrics in the same `fetch_all` run. Free-tier key only accesses `btc/market-data/price-ohlcv` (which we get free from Binance), so the tier_locked path fires on every run with this key.
-- **`9023bf1b`** — FMP `/api/v3` deprecated for new subscribers post 2025-08-31. Migrated `earnings_transcripts.py` to `/stable/earning-call-transcript` with query-string params. The endpoint requires a paid plan (HTTP 402); added per-fetcher `_fmp_tier_locked` (5983ce45) so first 402 stops all 460 watchlist tickers.
-- **`5aabcbd2`** — transcripts script had double `asyncio.run()`: each call destroys its event loop, but the httpx client from the first loop tried to close in the second → `RuntimeError: Event loop is closed`. Combined fetch+close into one coroutine. Service had been failing for 11+ hours; now exits 0/SUCCESS.
+### IbkrConnectivityMonitor (`src/sibyl/monitoring/ibkr_connectivity.py`)
 
-### Domain ingest gaps closed
-- **`feab8a4f`** — MLB ingest timer (was missing entirely; `mlb_games` table stuck at 2025-09-28 mid-2026 season). Daily 07:30 UTC. First run pulled 2438 games for 2026 season.
-- **`297f625f`** — ETF OHLCV ingest. `scripts/ingest_alpaca_etfs.py` existed but had hardcoded `END_DATE='2026-03-02'`, wrong env var names, no timer. Modernized: `--start`/`--end` CLI args defaulting to today UTC; reads both `ALPACA_API_KEY` and `APCA_API_KEY_ID`; new daily timer at 06:30 UTC. 16 ETFs × 1454 daily bars = 23,264 rows in 6.4s. Tickers: SPY, QQQ, GLD, TLT, AGG + 11 GICS sector ETFs.
-- **`f96348ba`** — dropped 6 delisted tickers (SIVB/FRC/PEAK/WBA/WRK/ANSS) from `festina_universe.txt` and `equities_universe_liquid_v2.txt`. Stale parquets removed from gmk.
+- 414 LOC, 18 tests (all green in 0.10s) at `tests/unit/monitoring/test_ibkr_connectivity.py`.
+- Three-stage probe per cycle: `asyncio.open_connection` TCP reach → `ib_async` `connectAsync` handshake → `managedAccounts()` non-empty (catches authed-but-broken gateway).
+- State machine: GREEN → YELLOW (≥3 fails) → RED (≥10 fails) → GREEN (recovery). Webhook fires only on transitions to avoid alert storms.
+- New `EVENT_BROKER_CONNECTIVITY` registered in `webhooks.py` (default severity warning; monitor promotes to critical at RED, info on recovery).
+- Atomic JSON state-file at `/tmp/sibyl-ibkr-connectivity.json` (tmp+rename) for cross-process dashboard reads.
+- Service `~/.config/systemd/user/sibyl-ibkr-connectivity.service` (256M memory cap, 10% CPU cap), `WantedBy=default.target`, `Linger=yes`-friendly.
 
-## Verification end-to-end
+### Dashboard wiring
 
-| Check | Result |
-|---|---|
-| NHL settlements firing | ✅ 13 settlements in one cycle; sibyl_events ids 32-44; 4 EXPLAIN tickets (332-335); 4 anomaly lessons (1227-1230) |
-| Economics settlements firing | ✅ 10 settlements (KXCPI-26MAR, KXPAYROLLS-26APR); 4 EXPLAIN tickets (336-339) |
-| KXFEDDECISION settling | ✅ KXFEDDECISION-26MAR-H0 → outcome=true (Fed held both Mar+Apr meetings; H0 wins) |
-| Domain attribution | ✅ End-to-end harness with PgEventBus: 3 orphaned settlements published, all attributed to economics/nhl via registry fallback |
-| Tickets consumed by explain-consumer | ✅ Tickets 332-339 transitioned queued → completed; AI lessons written (1239-1252) |
+- New endpoint `GET /api/broker/ibkr/status` (ANALYST role) reads the state file. Returns `state="stale"` if last_probe_at older than 3× probe interval; `state="unknown"` if file missing.
+- New widget on `live.html` "Broker connectivity" card: dot color (green/yellow/red/stale/unknown), accounts list, last probe age, last success time, consecutive-failure count, last error.
 
-## Operational gotchas surfaced
+### Sudoers hardening
 
-1. **Zombie crypto trader**: PID 359666 had been running 5+ days from `/opt/sibyl/current/.venv/`, parallel to systemd-managed `1391523` from `/home/sibyl/sibyl/.venv/`. Both wrote the same `paper_crypto_state.json`, so manual JSON edits were silently overwritten. SIGKILL fixed it. *Lesson: when a state file appears to revert mysteriously, `pgrep -af` for parallel processes before assuming the loader code is buggy.*
-2. **CryptoQuant free tier covers only OHLCV** — useless for our purposes since Binance gives equivalent OHLCV free. The user-provided key works (Bearer auth); the account just has no useful endpoints. Documented in `project_flywheel_ingest_2026-05-09.md` auto-memory.
-3. **Sensitive in journals**: FMP/Polygon/FRED API keys appear in raw URL form in `journalctl` (httpx logs full URL incl. query string). Already exposed pre-session; mention to user that they're recoverable from journal.
-4. **gmk uses `git pull`, not push-to-bare** — `deploy/post-receive` only runs on the system-scope deploy at `/opt/sibyl/repo.git`. User-scope units (paper-trader-*, anything in `deploy/systemd-user/`) need `scripts/sync_user_units.sh` to install + daemon-reload.
+- `/etc/sudoers.d/claude-code` (mode 440):
+  ```
+  sibyl ALL=(ALL) NOPASSWD: /usr/bin/apt, /usr/bin/apt-get, /usr/bin/dpkg, /usr/bin/systemctl, /usr/sbin/ufw, /usr/bin/loginctl
+  ```
+- Lets future Claude Code sessions install packages, manage services, and configure firewall rules without an interactive password.
+
+### Doc / housekeeping
+
+- `MEMORY.md`: full IBKR-on-gmk Lessons-learned block + dashboard two-layer auth note. Documents the four IBKR "gateway" products and don't-repeat list.
+- `CLAUDE.md`: stats refreshed (897→907, 215→219, 18820→18883), monitoring module-map row gained `IbkrConnectivityMonitor`, IBKR auth section gained Production-deploy paragraph.
+- `docs/SESSION_LOG.md`: new "Session 2026-05-09 (later)" entry.
+- `docs/KEY_CLASSES.md`: `IbkrConnectivityMonitor` + `ConnectivityStatus` + `ProbeResult` added.
+- `~/.claude/projects/-Users-dro-rice-sibyl/memory/project_ibkr_gateway_2026-05-09.md`: detailed auto-memory.
+- `.gitignore`: `data/sports_snapshot.json` (runtime cache).
+- `.claude/worktrees/`: 23 stale worktrees cleaned. All branches preserved on origin (already pushed). Removed without `--force` — all were `dirty=0`.
+
+## Don't-repeat list (from MEMORY.md, replicated for handoff completeness)
+
+- **Wrong product picked first**: `clientportal.gw.zip` (Client Portal Web API) is REST/HTTPS on port 5000 — Sibyl uses TWS API binary socket via `ib_async` instead. Four IBKR "gateway" products exist; only IB Gateway (desktop, port 4001/4002) is the right one.
+- **Wrong start script**: `twsstart.sh` sets `APP=TWS` which makes ibcstart.sh look for `tws.vmoptions` in the wrong dir. Use `gatewaystart.sh -inline`.
+- **Wrong port mapping**: `gnzsnz/ib-gateway` Docker image has socat 4004→4002 internal, expects host port mapped to 4004 not 4002. Compose path was dropped entirely — bare-metal works better.
+- **Paper-account password ≠ live password**: separate IBKR auth backend, can't use live credentials. Self-service reset hits error PREC09; new password must be set via a buried path in the live-account portal. Don't retry paper logins more than ~5 times — IBKR locks the *live* parent account.
+- **Live login from new IP requires "trust this device" + 2FA on the physical screen**. Paper logins skip 2FA entirely.
+- **Dashboard auth is two-layer**: outer `Authorization: Bearer $SIBYL_DASHBOARD_TOKEN` middleware + inner `X-API-Key: $SIBYL_DASHBOARD_*_KEY` per-route role check. Env file is `/etc/sibyl/env` (root:sibyl 0640), NOT `~/sibyl/.env`. Single-key shortcut: same value in TOKEN and a role key works for solo operator.
 
 ## Open issues for next session
 
-1. **CryptoQuant key plan upgrade** would unlock exchange-flow signals (currently account has only OHLCV which Binance gives free). User has the key; just needs paid tier.
-2. **FMP paid endpoints**: earning-call-transcript, analyst-estimates return 402. Existing `_fmp_tier_locked` short-circuits cleanly.
-3. **NFL ingest** has no schedule. Off-season is fine; needs a weekly Tuesday timer when season starts (~Aug).
-4. **SEC EDGAR rate-limit (429)**: 227 errors in last equities ingest run. Has retry; non-fatal but noisy. Could add jitter or User-Agent rotation.
-5. **Parser docstring at `parser.py:109`** ("digit × 25 = bps") is empirically wrong vs Kalshi's actual H/C semantics. Bypassed in settler; consider updating docstring + checking other consumers of `meta.extra["basis_points"]`.
+1. **Tighten gateway API listener to 127.0.0.1:4002** (currently bound to `*:4002`). One checkbox in IB Gateway → Configure → Settings → API → "Allow connections from localhost only". Requires X session — do via VNC or physical monitor.
+2. **Add tier 5 OpenClaw escalation** (deferred from monitor design): only worth building if alert fatigue actually shows up. Premature ChatAction integration is a smell.
+3. **Dashboard `TimeoutStopSec=30`** causes 30s 503 window on restart. Reduce to 5s if faster cutover matters more than draining in-flight requests.
+4. **23 worktree-agent-* branches still on origin**: backed up, recoverable via `git worktree add`. Delete from origin if cluttering.
+5. **Stale stats in `.serena/project.yml` `initial_prompt`**: Layer 8 of /sync skipped this time. Refresh next dedicated sync.
 
 ## Stats (post-session)
 
-- 897 src files (+25), ~285K LOC src, ~287K LOC tests
-- 18,820 unit + 391 integration = 19,211 tests collected (+598 vs prior session)
-- 93 registered models (6 production / 1 shadow_production / 35 experimental / 48 deprecated / 3 candidate)
-- 215 deploy units (123 services + 86 timers system-scope, 3 services + 3 timers user-scope)
-- 15 alembic migrations
-- 0 failed user systemd units on NucBox after this session
+- 907 src files (+10 vs prior session), ~287K LOC src, ~288K LOC tests
+- 18,883 unit + 391 integration = 19,274 tests collected (+63 vs prior session; 18 from this session, 45 from interim work)
+- 219 deploy units (5 user-scope incl. new ibgateway.service + sibyl-ibkr-connectivity.service)
+- 0 stale worktrees on Mac (was 23)
 
 ## Key files changed this session
 
 | File | Change |
 |---|---|
-| `src/sibyl/cli/factory.py` | `_make_nhl_settler`, `_make_economics_settler` (+KXFEDDECISION), `_FOMC_MEETINGS`, registry wiring in `_wire_optional_modules` |
-| `src/sibyl/execution/live_trader.py` | `_domain_registry` attribute + domain fallback in `_settle_expired` |
-| `src/sibyl/risk/drawdown_monitor.py` | `.reset()` method |
-| `src/sibyl/domains/crypto/data/macro_fetcher.py` | MACRO_SERIES extended with 11 release indicators |
-| `src/sibyl/domains/crypto/data/coinmetrics_fetcher.py` | trimmed to 4 free metrics |
-| `src/sibyl/domains/crypto/data/cryptoquant_fetcher.py` | per-instance tier_locked, 401/403 handling |
-| `src/sibyl/domains/equities/earnings_transcripts.py` | FMP /stable URL + per-fetcher _fmp_tier_locked |
-| `scripts/paper_killswitch_daily_reset.py` | NEW — Python rewrite using canonical APIs |
-| `scripts/sync_user_units.sh` | NEW — idempotent user-scope unit install |
-| `scripts/ingest_alpaca_etfs.py` | modernized: CLI args, dual env-var lookup |
-| `scripts/earnings_transcript_features.py` | single-loop asyncio.run for fetch+close |
-| `deploy/systemd-user/*` | NEW: paper-killswitch-reset.{service,timer}, ingest-mlb.{service,timer}, ingest-etfs.{service,timer} |
-| `configs/festina_universe.txt`, `configs/equities_universe_liquid_v2.txt` | -3 delisted tickers each |
-
-## Plan files
-
-`~/.claude/plans/recursive-rolling-nygaard.md` — 3-task plan for economics settler + kill-switch reset + smoke-test cleanup. Approved + implemented.
+| `src/sibyl/monitoring/ibkr_connectivity.py` | NEW — 414 LOC, 18-test connectivity monitor |
+| `src/sibyl/monitoring/webhooks.py` | EVENT_BROKER_CONNECTIVITY event type + DEFAULT_SEVERITY entry |
+| `src/sibyl/monitoring/ops_dashboard.py` | `/api/broker/ibkr/status` endpoint |
+| `src/sibyl/monitoring/static/portal/pages/live.html` | "Broker connectivity" widget + bootBrokerStatus() |
+| `tests/unit/monitoring/test_ibkr_connectivity.py` | NEW — 18 tests covering staged probe, state machine, alerting hysteresis, atomic state-file writes, env factory |
+| `deploy/systemd/ibgateway.service` | NEW — Xvfb-wrapped headless IB Gateway unit (template; deployed at `~/.config/systemd/user/`) |
+| `deploy/systemd/sibyl-ibkr-connectivity.service` | NEW — connectivity monitor unit |
+| `scripts/test_ibkr_connection.py` | (already in repo from earlier commit) — 5-stage smoke test |
+| `MEMORY.md` | IBKR lessons + dashboard auth lessons |
+| `CLAUDE.md` | stats + module map + IBKR Production deploy paragraph |
+| `docs/SESSION_LOG.md` | Session 2026-05-09 (later) entry |
+| `docs/KEY_CLASSES.md` | IbkrConnectivityMonitor + ConnectivityStatus + ProbeResult |
+| `.gitignore` | data/sports_snapshot.json |
+| `/etc/sudoers.d/claude-code` (gmk) | NOPASSWD scoped to apt/dpkg/systemctl/ufw/loginctl |
+| `/etc/sibyl/env` (gmk) | SIBYL_DASHBOARD_TOKEN + SIBYL_DASHBOARD_ADMIN_KEY → user-supplied key |

@@ -27,6 +27,7 @@ data/dashboard-inspect/
 data/grafana-audit/
 data/anomaly_subscriber_state.json
 data/llm_provider_stats.json
+data/sports_snapshot.json
 data/sibyl.db
 .claude/scheduled_tasks.lock
 
