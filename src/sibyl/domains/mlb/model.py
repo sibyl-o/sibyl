@@ -414,4 +414,9 @@ class MLBPredictionModel(PredictionModel):
         else:
             raw = 0.5
 
+        # Defensive NaN guard. max(0.01, min(0.99, NaN)) returns 0.99 in
+        # CPython (NaN comparisons fall through both bounds), which
+        # masquerades as a high-confidence prediction.
+        if math.isnan(raw):
+            raw = 0.5
         return max(0.01, min(0.99, raw))

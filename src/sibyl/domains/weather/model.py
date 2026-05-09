@@ -45,6 +45,19 @@ def _normal_cdf(x: float) -> float:
     return 0.5 * math.erfc(-x / math.sqrt(2))
 
 
+def _safe_clamp(p: float, lo: float = 0.01, hi: float = 0.99) -> float:
+    """Clamp probability to [lo, hi] with NaN safety.
+
+    ``max(lo, min(hi, NaN))`` returns ``hi`` in CPython because NaN
+    comparisons fall through both bounds — masquerades as a high-confidence
+    prediction. Replace NaN with the bounds midpoint (uninformative) before
+    clamping.
+    """
+    if math.isnan(p):
+        p = (lo + hi) / 2.0
+    return max(lo, min(hi, p))
+
+
 def _lognormal_exceedance(threshold: float, mu_ln: float, sigma_ln: float) -> float:
     """P(X > threshold) where X ~ LogNormal(mu_ln, sigma_ln).
 
@@ -85,13 +98,13 @@ def _precip_probability(
         # No precipitation forecast: P(X > 0) = 1 - p_zero (small),
         # P(X > t) for t > 0 is essentially zero.
         if threshold <= 0:
-            return max(0.01, min(0.99, 1.0 - p_zero))
+            return _safe_clamp(1.0 - p_zero)
         return 0.01
 
     # Log-normal parameters: mu chosen so median = forecast_amount
     mu_ln = math.log(max(forecast_amount, 0.001))
     prob_exceed = (1.0 - p_zero) * _lognormal_exceedance(threshold, mu_ln, sigma_ln)
-    return max(0.01, min(0.99, prob_exceed))
+    return _safe_clamp(prob_exceed)
 
 
 # City-specific snow midpoints — some cities snow at higher temps (elevation,
@@ -480,7 +493,7 @@ class WeatherPredictionModel(PredictionModel):
                 logger.warning("Weather Bayesian prediction failed", exc_info=True)
 
         # Clamp to valid range
-        probability = max(0.01, min(0.99, probability))
+        probability = _safe_clamp(probability)
 
         # Confidence scales with:
         # 1. Forecast horizon (implicit in sigma)
@@ -671,7 +684,7 @@ class WeatherPredictionModel(PredictionModel):
             feature_names = self._xgb_features or list(features.keys())
             X = np.array([[features.get(f, float("nan")) for f in feature_names]])
             prob = float(self._xgb_model.predict_proba(X)[0, 1])
-            return max(0.01, min(0.99, prob))
+            return _safe_clamp(prob)
         except Exception:
             return None
 

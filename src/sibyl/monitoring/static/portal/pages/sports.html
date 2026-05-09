@@ -581,8 +581,47 @@
   App.pages.sports = async function () {
     bindGlobalRefresh();
     await loadSnapshot();
+    // If the cache is empty (cold dashboard, never refreshed), trigger
+    // a refresh in the background so the operator sees data without
+    // having to click. The auto-refresh is fire-and-forget — the manual
+    // Refresh button still works for explicit re-runs.
+    if (_isCacheEmpty()) {
+      autoRefreshOnLoad();
+    }
     startCountdownTicker();
   };
+
+  function _isCacheEmpty() {
+    if (!_state.snapshot) return true;
+    if (!_state.snapshot.last_updated) return true;
+    const domains = _state.snapshot.domains || {};
+    if (Object.keys(domains).length === 0) return true;
+    // Cache is "stale-empty" if every domain has zero opportunities AND
+    // is in an active state (regular_season / playoffs). For offseason
+    // domains, zero opps is correct.
+    const activeDomains = DOMAINS.filter(d => {
+      const dom = domains[d];
+      if (!dom) return false;
+      const st = dom.status;
+      return st === "regular_season" || st === "playoffs" || st === "preseason";
+    });
+    if (activeDomains.length === 0) return false;  // all offseason: empty is fine
+    return activeDomains.every(d => (domains[d].opportunities || []).length === 0);
+  }
+
+  async function autoRefreshOnLoad() {
+    const btn = document.getElementById("sp-global-refresh");
+    if (btn) { btn.classList.add("spinning"); btn.disabled = true; }
+    const lu = document.getElementById("sp-last-updated");
+    if (lu) lu.textContent = "loading first snapshot…";
+    try {
+      await refreshAll();
+    } catch (e) {
+      paintError(e);
+    } finally {
+      if (btn) { btn.classList.remove("spinning"); btn.disabled = false; }
+    }
+  }
 
   function bindGlobalRefresh() {
     const btn = document.getElementById("sp-global-refresh");

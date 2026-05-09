@@ -332,13 +332,20 @@ class NFLPredictionModel(PredictionModel):
         if contract_type == "win":
             return home_win_prob
 
+        # Defensive NaN guard. max(0.01, min(0.99, NaN)) returns 0.99 in
+        # CPython, which masquerades as a high-confidence prediction.
+        def _clamp(p: float) -> float:
+            if math.isnan(p):
+                p = 0.5
+            return max(0.01, min(0.99, p))
+
         if contract_type == "spread":
             line = metadata.extra.get("line")
             if line is None:
                 return 0.5
             # P(home_spread + line > 0) — positive line means home is underdog
             prob = _normal_cdf(home_spread + line, loc=0, scale=self._spread_std)
-            return max(0.01, min(0.99, prob))
+            return _clamp(prob)
 
         if contract_type == "total":
             line = metadata.extra.get("line")
@@ -346,6 +353,6 @@ class NFLPredictionModel(PredictionModel):
                 return 0.5
             # P(total > line) = 1 - Phi((line - total_points) / std)
             prob = 1.0 - _normal_cdf(line, loc=total_points, scale=self._total_std)
-            return max(0.01, min(0.99, prob))
+            return _clamp(prob)
 
         return 0.5

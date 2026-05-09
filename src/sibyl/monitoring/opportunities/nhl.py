@@ -407,7 +407,8 @@ class NHLOpportunityScanner:
         queries: tuple[tuple[str, str, tuple[Any, ...]], ...] = (
             ("games_df",
              "SELECT game_id, season, game_date, home_team, away_team, "
-             "home_score, away_score, home_starter_id, away_starter_id, "
+             "home_score, away_score, home_shots, away_shots, "
+             "home_starter_id, away_starter_id, "
              "game_type, game_state, venue FROM nhl_games "
              "WHERE season >= %s AND home_score IS NOT NULL "
              "AND away_score IS NOT NULL",

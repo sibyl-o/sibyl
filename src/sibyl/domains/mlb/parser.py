@@ -3,7 +3,10 @@ MLB contract ID parser for Kalshi prediction markets.
 
 Parses Kalshi MLB contract IDs into structured metadata:
 
-Game-level (during season):
+Game-level moneyline (Kalshi KXMLBGAME series):
+    Moneyline: KXMLBGAME-{YY}{MON}{DD}{HH}{MM}{AWAY}{HOME}-{TEAM}
+
+Legacy game-level (KXMLB series, generic — no per-game date):
     Win:    KXMLB-{YY}-WIN-{TEAM}
     Spread: KXMLB-{YY}-SPREAD-{TEAM}-{LINE}
     Total:  KXMLB-{YY}-TOTAL-{O|U}{LINE}
@@ -33,8 +36,26 @@ from sibyl.domains.base import ContractMetadata, ContractParser
 # All prefixes that identify MLB contracts on Kalshi.
 MLB_PREFIX = "KXMLB"
 
+# Month abbreviation -> integer mapping for KXMLBGAME date parsing.
+_MONTH_MAP: dict[str, int] = {
+    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+}
+
 # ---------------------------------------------------------------------------
-# Game-level patterns
+# Game-level moneyline (KXMLBGAME series)
+# ---------------------------------------------------------------------------
+# Example: KXMLBGAME-26MAY112210SFLAD-SF
+#   26 MAY 11 22:10 UTC, away=SF, home=LAD, contract is YES on SF.
+# The away+home block is variable length (each team is 2 or 3 chars). We
+# disambiguate via the suffix team — see _split_away_home below.
+_GAME_ML_PATTERN = re.compile(
+    r"KXMLBGAME-(\d{2})([A-Z]{3})(\d{2})(\d{2})(\d{2})([A-Z]+)-([A-Z]{2,3})$",
+    re.IGNORECASE,
+)
+
+# ---------------------------------------------------------------------------
+# Legacy KXMLB game-level patterns
 # ---------------------------------------------------------------------------
 _WIN_PATTERN = re.compile(r"KXMLB-(\d{2})-WIN-([A-Z]{2,3})$", re.IGNORECASE)
 # Spread line can be negative (e.g. -1.5) or positive (e.g. 1.5)
@@ -72,8 +93,38 @@ class MLBContractParser(ContractParser):
             season: int  — Season year (e.g., 2026)
             game_key: str — Unique key for caching predictions
         """
-        # --- Game-level markets ---
+        # --- KXMLBGAME (per-game moneyline) — most specific, check first ---
+        m = _GAME_ML_PATTERN.match(contract_id)
+        if m:
+            year = 2000 + int(m.group(1))
+            month = _MONTH_MAP.get(m.group(2).upper(), 1)
+            day = int(m.group(3))
+            hour = int(m.group(4))
+            minute = int(m.group(5))
+            combined = m.group(6).upper()
+            team = m.group(7).upper()
+            split = self._split_away_home(combined, team)
+            if split is None:
+                return None
+            away, home = split
+            game_date = f"{year}-{month:02d}-{day:02d}"
+            return ContractMetadata(
+                domain="mlb",
+                contract_type="win",  # game moneyline reuses MLB model's "win" path
+                raw_id=contract_id,
+                extra={
+                    "team": team,
+                    "home_team": home,
+                    "away_team": away,
+                    "season": year,
+                    "game_date": game_date,
+                    "game_time_utc": f"{hour:02d}:{minute:02d}",
+                    "is_home": team == home,
+                    "game_key": f"{year}-{m.group(2).upper()}{day:02d}-{away}{home}",
+                },
+            )
 
+        # --- Legacy KXMLB-{YY}-WIN-{TEAM} ---
         m = _WIN_PATTERN.match(contract_id)
         if m:
             year = 2000 + int(m.group(1))
@@ -191,4 +242,29 @@ class MLBContractParser(ContractParser):
                 },
             )
 
+        return None
+
+    @staticmethod
+    def _split_away_home(combined: str, suffix_team: str) -> tuple[str, str] | None:
+        """Split a concatenated AWAY+HOME team block using the suffix team.
+
+        Kalshi's KXMLBGAME ticker concatenates the two team codes (e.g.
+        "SFLAD" = SF away, LAD home). Each code is 2 or 3 characters so a
+        plain regex can't disambiguate. We use the suffix team — which we
+        know is one of the two — as a wedge:
+
+            combined.startswith(suffix) → suffix is the AWAY team
+            combined.endswith(suffix)   → suffix is the HOME team
+
+        Returns (away, home) or None if neither side matches (malformed
+        ticker, or a team code we don't recognize).
+        """
+        if combined.startswith(suffix_team):
+            other = combined[len(suffix_team):]
+            if 2 <= len(other) <= 3:
+                return suffix_team, other
+        if combined.endswith(suffix_team):
+            other = combined[: len(combined) - len(suffix_team)]
+            if 2 <= len(other) <= 3:
+                return other, suffix_team
         return None

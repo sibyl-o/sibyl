@@ -1673,6 +1673,28 @@ def create_app(project_root: Path | None = None) -> Any:
                 "AnomalyToTicketSubscriber startup failed", exc_info=True
             )
 
+        # Warm the opportunities cache shortly after startup so the Sports
+        # tab shows data on first visit instead of an empty cache. Fire
+        # and forget — never blocks the app from accepting requests, and
+        # the operator can still trigger a manual refresh from the UI.
+        async def _warm_opportunities_cache() -> None:
+            await asyncio.sleep(5.0)
+            try:
+                from sibyl.monitoring.opportunities_endpoint import get_cache
+                await get_cache().refresh()
+                logging.getLogger("sibyl.dashboard").info(
+                    "Sports opportunities cache warmed at startup"
+                )
+            except Exception:  # noqa: BLE001 — never crash on warm-up
+                logging.getLogger("sibyl.dashboard").warning(
+                    "Sports opportunities cache warm-up failed", exc_info=True
+                )
+
+        try:
+            asyncio.get_running_loop().create_task(_warm_opportunities_cache())
+        except Exception:  # noqa: BLE001
+            pass
+
         yield
 
         # ── Shutdown ──────────────────────────────────────────────

@@ -24,6 +24,18 @@ from __future__ import annotations
 
 import logging
 import math
+
+
+def _safe_clamp(p: float, lo: float = 0.02, hi: float = 0.98) -> float:
+    """Clamp probability to [lo, hi] with NaN safety.
+
+    ``max(lo, min(hi, NaN))`` returns ``hi`` in CPython because NaN
+    comparisons fall through — masquerades as a high-confidence prediction.
+    Replace NaN with the midpoint before clamping.
+    """
+    if math.isnan(p):
+        p = (lo + hi) / 2.0
+    return max(lo, min(hi, p))
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -212,7 +224,7 @@ class EconomicsPredictionModel(PredictionModel):
                     upper=threshold if direction == "below" else None,
                 )
                 result: dict[str, Any] = {
-                    "probability": max(0.02, min(0.98, p)),
+                    "probability": _safe_clamp(p),
                     "confidence": min(abs(p - 0.5) * 2, _MAX_CONFIDENCE),
                     "features": features,
                     "indicator": indicator,
@@ -281,7 +293,7 @@ class EconomicsPredictionModel(PredictionModel):
                     prob = 0.3 * prob + 0.7 * fw_cut
 
         # Clamp to [0.02, 0.98] — never be absolutely certain about macro events
-        prob = max(0.02, min(0.98, prob))
+        prob = _safe_clamp(prob)
 
         # Blend with Bayesian expert if available
         bayesian_prob = None

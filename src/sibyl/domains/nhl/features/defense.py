@@ -7,6 +7,7 @@ penalty kill percentage, and team plus/minus.
 from __future__ import annotations
 
 import logging
+from datetime import date
 
 import pandas as pd
 
@@ -59,11 +60,13 @@ class DefenseFeatureExtractor:
                 df = df[df["season"] == season]
             if game_date is not None and "game_date" in df.columns:
                 df["game_date"] = pd.to_datetime(df["game_date"]).dt.date
-                gd = (
-                    game_date
-                    if isinstance(game_date, type(df["game_date"].iloc[0]))
-                    else pd.Timestamp(game_date).date()
-                )
+                # Normalize game_date directly. Previous code did
+                # ``isinstance(game_date, type(df["game_date"].iloc[0]))``
+                # which IndexError'd when the season filter left df empty —
+                # that's *the* common case for season-start prediction
+                # and for fresh-season replays, so the extractor was
+                # silently failing on every prediction in those windows.
+                gd = game_date if isinstance(game_date, date) else pd.Timestamp(game_date).date()
                 df = df[df["game_date"] < gd]
             if "game_state" in df.columns:
                 df = df[df["game_state"].str.upper().isin(["FINAL", "OFF"])]
