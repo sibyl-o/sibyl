@@ -1752,10 +1752,28 @@ def _wire_optional_modules(
         except Exception:
             logger.warning("Failed to create DXBridge", exc_info=True)
 
-    # Wire contract settler for auto-settling expired paper contracts
+    # Wire contract settler for auto-settling expired paper contracts.
+    # Without this, paper traders never call settle_contract → never emit
+    # SettlementEvent → PgEventBus stays silent → online-learning flywheel
+    # starves. Crypto has had a settler since the original ADR-002 work;
+    # NHL is added here (resolves moneylines against nhl_games final scores).
+    settlers: list = []
     if paper and "crypto" in domain_names and crypto_price_service is not None:
-        settler = _make_crypto_settler(crypto_price_service)
-        trader._contract_settler = settler
+        settlers.append(_make_crypto_settler(crypto_price_service))
+    if paper and "nhl" in domain_names:
+        settlers.append(_make_nhl_settler())
+
+    if settlers:
+        if len(settlers) == 1:
+            trader._contract_settler = settlers[0]
+        else:
+            def _composed_settler(position_ids: set[str]) -> list[tuple[str, bool]]:
+                out: list[tuple[str, bool]] = []
+                for s in settlers:
+                    out.extend(s(position_ids))
+                return out
+
+            trader._contract_settler = _composed_settler
 
 
 def create_live_trader(
@@ -2635,6 +2653,76 @@ def _make_crypto_settler(price_service):
                 market_yes = spot < strike
 
             settlements.append((cid, market_yes))
+
+        return settlements
+
+    return _settle
+
+
+# Kalshi NHL ticker codes use 2-3 char team abbreviations that mostly
+# match the nhl_games table. These four are the known divergences.
+_NHL_KALSHI_TO_DB = {"TB": "TBL", "LA": "LAK", "NJ": "NJD", "SJ": "SJS"}
+
+
+def _make_nhl_settler(db=None):
+    """Create a settler callback for expired NHL paper contracts.
+
+    Resolves moneyline contracts against final scores in ``nhl_games``.
+    Puck-line and total contracts are skipped for now — the parser
+    handles them, but the database does not yet store enough detail to
+    settle them mechanically without re-deriving spread/total math.
+
+    Returns a function: (position_ids: set[str]) -> list[tuple[str, bool]]
+    where each tuple is (contract_id, favorable_outcome).
+    """
+    from sibyl.db import get_db
+    from sibyl.domains.nhl.parser import NHLContractParser
+
+    parser = NHLContractParser()
+    database = db or get_db()
+
+    def _kalshi_to_db(team: str) -> str:
+        return _NHL_KALSHI_TO_DB.get(team, team)
+
+    def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
+        settlements: list[tuple[str, bool]] = []
+
+        for cid in position_ids:
+            meta = parser.parse(cid)
+            if meta is None or meta.contract_type != "moneyline":
+                continue
+            extra = meta.extra
+            home_db = _kalshi_to_db(extra["home_team"])
+            away_db = _kalshi_to_db(extra["away_team"])
+            team_db = _kalshi_to_db(extra["team"])
+            game_date = extra["game_date"]
+
+            try:
+                with database.cursor() as cur:
+                    cur.execute(
+                        "SELECT home_score, away_score, game_state FROM nhl_games "
+                        "WHERE game_date = %s AND home_team = %s AND away_team = %s "
+                        "LIMIT 1",
+                        (game_date, home_db, away_db),
+                    )
+                    row = cur.fetchone()
+            except Exception:
+                logger.warning("nhl_settler query failed for %s", cid, exc_info=True)
+                continue
+
+            if row is None:
+                continue
+            home_score, away_score, state = row
+            if state not in ("OFF", "FINAL") or home_score is None or away_score is None:
+                continue
+            if home_score == away_score:
+                continue  # tie / unresolved score — let the next pass try again
+
+            home_won = home_score > away_score
+            team_won = (team_db == home_db and home_won) or (
+                team_db == away_db and not home_won
+            )
+            settlements.append((cid, team_won))
 
         return settlements
 
