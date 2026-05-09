@@ -1,0 +1,16 @@
+[Unit]
+Description=Daily file-ownership drift sweep
+Documentation=man:systemd.timer(5)
+
+[Timer]
+# 03:30 UTC daily — after the heavy ingest jobs settle (most run between
+# 06:00 and 23:00 UTC) and before the morning git status checks. Random
+# 600s jitter so multiple gmk-class hosts don't pile on the same minute
+# if we ever scale.
+OnCalendar=*-*-* 03:30:00 UTC
+RandomizedDelaySec=600
+Persistent=true
+Unit=sibyl-ownership-sweep.service
+
+[Install]
+WantedBy=timers.target

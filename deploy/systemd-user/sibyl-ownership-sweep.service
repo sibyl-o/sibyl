@@ -1,0 +1,22 @@
+[Unit]
+Description=Sibyl file-ownership drift sweep (auto-chown)
+Documentation=man:find(1) man:chown(1)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/sibyl
+EnvironmentFile=-%h/sibyl/.env
+# --fix: auto-chown sibyl:sibyl on drift. Idempotent. Uses sudo /usr/bin/chown
+# which is NOPASSWD-allowed via /etc/sudoers.d/claude-code.
+ExecStart=%h/.local/bin/uv run python %h/sibyl/scripts/check_file_ownership.py --fix
+
+# Resource caps — find + chown over ~50K files takes <1s on warm cache.
+MemoryMax=128M
+TimeoutStartSec=300
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-ownership-sweep
+
+[Install]
+WantedBy=default.target
