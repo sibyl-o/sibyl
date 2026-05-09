@@ -1329,6 +1329,23 @@ class LiveTrader:
                         "reconciliation_auto_fix",
                         False,
                     )
+                    # Refresh local-side snapshot from PnL tracker so
+                    # balance drift is measured against CURRENT internal
+                    # cash, not the bankroll frozen at startup. Without
+                    # this every reconciliation reports a stale-vs-live
+                    # mismatch and three in a row trip the kill switch.
+                    if hasattr(self._reconciler, "update_local_state"):
+                        try:
+                            self._reconciler.update_local_state(
+                                balance_cents=self._pnl_tracker.summary().get(
+                                    "cash_cents"
+                                ),
+                            )
+                        except Exception:
+                            logger.debug(
+                                "Reconciler local-state refresh failed",
+                                exc_info=True,
+                            )
                     report = await self._reconciler.run(
                         auto_fix=auto_fix,
                     )

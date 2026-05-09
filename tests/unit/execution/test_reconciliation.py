@@ -287,3 +287,47 @@ class TestReportFormatting:
         assert not report.clean
         assert report.critical_count == 2
         assert report.warning_count == 1
+
+
+class TestUpdateLocalState:
+    """update_local_state refreshes the snapshot before each run."""
+
+    async def test_balance_refresh_eliminates_stale_drift(self):
+        # Trader started with $1000, has since spent $300 on fills.
+        # Reconciler was constructed with the startup bankroll; the
+        # exchange now reports the post-fill balance. Without the
+        # refresh, the reconciler would see a $300 drift and start
+        # escalating; with it, drift is zero.
+        client = _mock_client(balance_cents=70_000)
+        recon = Reconciler(client, local_balance_cents=100_000)
+
+        recon.update_local_state(balance_cents=70_000)
+        report = await recon.run()
+
+        assert report.clean
+        assert report.critical_count == 0
+
+    async def test_positions_refresh(self):
+        # Trader closed out C-1 since startup; refresh local view to []
+        # should reconcile cleanly against the exchange's empty book.
+        client = _mock_client(positions=[])
+        recon = Reconciler(client, local_positions=[_position("C-1")])
+
+        recon.update_local_state(positions=[])
+        report = await recon.run()
+
+        assert report.clean
+
+    async def test_partial_refresh_leaves_other_fields_alone(self):
+        client = _mock_client(positions=[_position("C-1")], balance_cents=50_000)
+        recon = Reconciler(
+            client,
+            local_positions=[_position("C-1")],
+            local_balance_cents=50_000,
+        )
+
+        # Refresh only the balance — positions list must be preserved.
+        recon.update_local_state(balance_cents=50_000)
+        report = await recon.run()
+
+        assert report.clean

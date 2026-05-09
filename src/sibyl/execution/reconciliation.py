@@ -136,6 +136,24 @@ class Reconciler:
         self._balance_tolerance = balance_tolerance_cents
         self._alert_manager = alert_manager
 
+    def update_local_state(
+        self,
+        *,
+        positions: list[Position] | None = None,
+        balance_cents: int | None = None,
+        fills: list[Fill] | None = None,
+    ) -> None:
+        # Without this refresh, _local_balance stays frozen at startup
+        # bankroll while client.get_balance_cents() advances with fills —
+        # every cycle reports a "critical" balance drift and three of
+        # those in a row trip the kill switch on a healthy paper book.
+        if positions is not None:
+            self._local_positions = positions
+        if balance_cents is not None:
+            self._local_balance = balance_cents
+        if fills is not None:
+            self._local_fills = fills
+
     async def run(
         self,
         auto_fix: bool = False,
