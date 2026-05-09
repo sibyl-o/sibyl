@@ -311,8 +311,17 @@ class MLBPredictionModel(PredictionModel):
                     bay_features,
                     self._bayesian_expert.feature_names,
                 )
-                w = self._bayesian_blend
-                home_win_prob = (1.0 - w) * home_win_prob + w * bayesian_prob
+                # Skip the blend if the Bayesian expert returned NaN (e.g.
+                # adapter couldn't supply a needed feature). Without this
+                # guard, NaN propagates through the linear combination and
+                # the safe_clamp pins the result to its bounds midpoint —
+                # masquerades as an "uninformative 50%" prediction across
+                # the entire scan. Same fix as NHL model.py.
+                if bayesian_prob is None or math.isnan(bayesian_prob):
+                    bayesian_prob = None
+                else:
+                    w = self._bayesian_blend
+                    home_win_prob = (1.0 - w) * home_win_prob + w * bayesian_prob
             except Exception:
                 logger.warning("MLB Bayesian prediction failed", exc_info=True)
 

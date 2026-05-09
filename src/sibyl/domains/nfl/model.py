@@ -260,7 +260,13 @@ class NFLPredictionModel(PredictionModel):
                         bay_features,
                         self._bayesian_expert.feature_names,
                     )
-                    home_win_prob = 0.6 * home_win_prob + 0.4 * bayesian_prob
+                    # Skip blend if Bayesian returned NaN (adapter gap).
+                    # Same fix as NHL/MLB — NaN through linear blend then
+                    # clamp pins the result to a fake "midpoint confidence".
+                    if bayesian_prob is None or math.isnan(bayesian_prob):
+                        bayesian_prob = None
+                    else:
+                        home_win_prob = 0.6 * home_win_prob + 0.4 * bayesian_prob
                 except Exception:
                     logger.warning("NFL Bayesian prediction failed", exc_info=True)
 
