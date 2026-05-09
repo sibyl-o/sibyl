@@ -9,4 +9,92 @@ _See AGENTS.md for the read/write protocol._
 
 ## Lessons learned
 
-(empty — fill in over time)
+### IBKR Gateway on gmk (2026-05-09)
+
+**One-line summary**: bare-metal IB Gateway 10.45 + IBC 3.23.0, headless via
+Xvfb under a systemd user unit. NOT docker, NOT TWS, NOT Client Portal API.
+
+**The four IBKR "gateways" — don't confuse them**:
+
+| Product | Protocol | Port | Sibyl uses? |
+|---|---|---|---|
+| Client Portal Web API Gateway (`clientportal.gw.zip`) | HTTPS REST on localhost | 5000 | **No** — separate session, separate auth |
+| IB Gateway desktop app | TWS API binary socket | 4001 live / 4002 paper | **Yes** — `ib_async` |
+| TWS (Trader Workstation) desktop | TWS API binary socket | 7496 live / 7497 paper | Yes (alt) |
+| FIX CTCI Gateway | FIX protocol | n/a | No (institutional only) |
+
+**Auth gotchas**:
+
+- Paper account has its own username (e.g. `shmfip143`, NOT `DUQ819212` which
+  is the *account number*) AND its own password. Live password does not work.
+- Paper-account password reset via the live portal hits error `PREC09` and
+  requires customer service. The new password landed at:
+  Account Management (paper view) → Settings → some buried path the user
+  finally found by clicking around. Document the path next time.
+- Live login from a new IP triggers a "trust this device" + 2FA dialog that
+  **must be clicked through on the physical gmk monitor** the first time.
+  Paper accounts skip 2FA entirely — restarts after that are silent.
+
+**Run-script trap**: IBC ships **two** start scripts. Use `gatewaystart.sh`
+for IB Gateway, **not** `twsstart.sh`. They look identical but `twsstart.sh`
+sets `APP=TWS` which makes `ibcstart.sh` look for `tws.vmoptions` in the
+wrong directory. The wrong script may *appear* to work on first run because
+the wrong-path fallback hits — until the gateway populates the wrong dir
+with `jars/` on first run, and subsequent runs fail with
+"Neither tws.vmoptions nor ibgateway.vmoptions could be found".
+
+**Systemd unit gotchas**:
+
+- `twsstart.sh` / `gatewaystart.sh` default to spawning xterm in the
+  *background* and exiting. Without `-inline`, systemd sees the immediate
+  exit and marks the unit dead while Java keeps running detached. Always
+  pass `-inline`.
+- The bundled scripts hardcode `TWSUSERID=` and `TWSPASSWORD=` (empty),
+  which **overrides** anything from `EnvironmentFile`. Patch them to
+  `TWSUSERID="${TWSUSERID:-}"` so env passes through. Same for
+  `TWS_MAJOR_VRSN`, `IBC_PATH`, `JAVA_PATH`.
+- Even with the script fixed, if you depend on a graphical session
+  (`WantedBy=graphical-session.target`), the unit only fires when someone
+  is logged into Sway. After a reboot with no auto-login, gateway never
+  starts. Two fixes: (a) GDM autologin, or (b) self-managed Xvfb in the
+  unit + `WantedBy=default.target` + `Linger=yes`.
+
+**Headless approach (chosen)**:
+
+- `loginctl enable-linger sibyl` — user manager starts at boot.
+- Unit's `ExecStart` wraps `/usr/bin/Xvfb :99 ... & sleep 2 && exec
+  gatewaystart.sh -inline`. Xvfb dies with the cgroup on stop.
+- `WantedBy=default.target` (no graphical session needed).
+- `Restart=on-failure` + the `pkill IbcTws` test confirms self-healing.
+
+**Layout** (gmk):
+```
+~/Jts/ibgateway/1045/        (IB Gateway 10.45 binaries; rename version-less
+                              install dir to 1045/ so IBC finds it)
+~/Jts/1045/                  (TWS settings, encrypted xml, user-name-encoded
+                              subdirectory)
+~/ibc/                       (IBC 3.23.0)
+~/ibc/sibyl.env              (chmod 600; TWSUSERID + TWSPASSWORD)
+~/ibc/config.ini             (TradingMode=paper, OverrideTwsApiPort=4002,
+                              ReadOnlyApi=no, AcceptIncomingConnectionAction=accept)
+~/.config/systemd/user/ibgateway.service
+/etc/sudoers.d/claude-code   (NOPASSWD scoped to apt/dpkg/systemctl/ufw/loginctl)
+```
+
+**Sibyl side**:
+- `scripts/test_ibkr_connection.py` — 5-stage smoke test, run after any
+  gateway change or Sibyl `[ibkr]` extra reinstall.
+- `IBKRClient` (`src/sibyl/exchanges/ibkr/`) uses `ib_async`, defaults
+  match (`host=127.0.0.1`, `port=4002`, `paper=true`).
+- TODO: tighten gateway's API listener to `127.0.0.1:4002` (currently
+  `*:4002`). One checkbox in IB Gateway → Configure → Settings → API
+  → "Allow connections from localhost only".
+
+**Don't repeat**:
+- Do not try the gnzsnz docker image. Port mismatch (jts.ini
+  `LocalServerPort=4000` vs socat `4004→4002`), no way to dismiss
+  post-login config dialog without VNC.
+- Do not waste time hunting for an "API key" — there isn't one for
+  TWS API or Client Portal. Auth is the running gateway session.
+- Do not retry the paper login many times — IBKR locks the *live*
+  parent account after ~5 paper-login failures.

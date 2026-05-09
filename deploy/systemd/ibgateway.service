@@ -1,0 +1,36 @@
+[Unit]
+Description=Interactive Brokers Gateway (paper, via IBC)
+Documentation=https://github.com/IbcAlpha/IBC
+
+[Service]
+Type=simple
+EnvironmentFile=%h/ibc/sibyl.env
+# Headless X display — Xvfb is spawned by ExecStart and shares this DISPLAY
+# with the gateway process. No physical monitor or Sway session needed.
+Environment=DISPLAY=:99
+Environment=TWS_MAJOR_VRSN=1045
+Environment=TRADING_MODE=paper
+Environment=IBC_PATH=%h/ibc
+Environment=IBC_INI=%h/ibc/config.ini
+Environment=TWS_PATH=%h/Jts
+Environment=TWS_SETTINGS_PATH=%h/Jts/1045
+Environment=LOG_PATH=%h/ibc/logs
+Environment=TWOFA_TIMEOUT_ACTION=exit
+Environment=JAVA_PATH=%h/.local/share/i4j_jres/Oda-jK0QgTEmVssfllLP/17.0.16.0.101-zulu_64/bin
+
+# Bash wrapper: start Xvfb in background, give it a moment to bind,
+# then exec gatewaystart.sh (replaces shell so systemd PID = gatewaystart).
+# Xvfb stays in the same cgroup, so systemd cleans it up on stop.
+ExecStart=/usr/bin/bash -c "/usr/bin/Xvfb :99 -screen 0 1280x800x24 -nolisten tcp -ac >/tmp/xvfb-99.log 2>&1 & sleep 2 && exec %h/ibc/gatewaystart.sh -inline"
+
+Restart=on-failure
+RestartSec=15
+TimeoutStartSec=180
+KillMode=control-group
+
+[Install]
+# Linger=yes makes systemd start the user manager at boot. default.target
+# fires when the user manager starts, so the gateway boots even with no
+# graphical login. Previously was graphical-session.target which required
+# GDM autologin to a Sway session.
+WantedBy=default.target
