@@ -1,7 +1,15 @@
 # ADR-002: Festina Operating Discipline
 
 **Date:** 2026-04-18
-**Status:** Accepted
+**Status:** Partially Superseded by ADR-004 (2026-05-09)
+
+> **2026-05-09 update:** ADR-004 lifts the §1 "research-only for non-equities"
+> restriction and the §4 "UW = confirmation only" restriction. The discipline
+> patterns from §3 — weekly cadence, conviction composite, shadow portfolio,
+> decision gate, run-stored artifacts, rate-of-change thesis — REMAIN in force
+> for every domain that promotes to live routing. §2 (Equities v7 as
+> canonical primary production strategy) also stands. Read ADR-004 for the
+> fan-out enabling decision and per-domain promotion gate.
 
 ## Context
 
