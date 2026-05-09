@@ -2756,17 +2756,80 @@ def _expected_economics_release_date(contract_type: str, year: int, month: int):
     return None
 
 
-def _make_economics_settler():
-    """Settler for paper economics contracts (KXCPI + KXPAYROLLS only).
+# FOMC meeting dates (announcement-day = second day of two-day meeting).
+# Source: federalreserve.gov/monetarypolicy/fomccalendars.htm. Update yearly.
+# Used by the fed_decision settler to compare DFF before vs after the meeting.
+_FOMC_MEETINGS: dict[int, list] = {}  # populated lazily inside _make_economics_settler
 
-    Resolves contracts whose release date has passed against actual values
-    in the FRED parquet store via MacroDataProvider. Other contract types
-    (KXFEDDECISION, KXGDP, KXRATECUTCOUNT, KXFEDCOMBO) are skipped — they
-    need per-type semantics that are not blocking the flywheel.
+
+def _populate_fomc_meetings():
+    """Hardcoded 2026/2027 FOMC announcement dates."""
+    from datetime import date
+
+    if 2026 in _FOMC_MEETINGS:
+        return
+    _FOMC_MEETINGS[2026] = [
+        date(2026, 1, 28),
+        date(2026, 3, 18),
+        date(2026, 4, 29),
+        date(2026, 6, 17),
+        date(2026, 7, 29),
+        date(2026, 9, 16),
+        date(2026, 10, 28),
+        date(2026, 12, 9),
+    ]
+    _FOMC_MEETINGS[2027] = [
+        date(2027, 1, 27),
+        date(2027, 3, 17),
+        date(2027, 4, 28),
+        date(2027, 6, 16),
+        date(2027, 7, 28),
+        date(2027, 9, 22),
+        date(2027, 11, 3),
+        date(2027, 12, 15),
+    ]
+
+
+def _fomc_meeting_for(year: int, month: int):
+    """Return the FOMC announcement date for a given year/month, or None."""
+    _populate_fomc_meetings()
+    for d in _FOMC_MEETINGS.get(year, []):
+        if d.month == month:
+            return d
+    return None
+
+
+def _make_economics_settler():
+    """Settler for paper economics contracts.
+
+    Handles three contract types via MacroDataProvider's FRED parquet:
+      * KXCPI-{YY}{MON}-T{strike}    — MoM% threshold (CPIAUCSL)
+      * KXPAYROLLS-{YY}{MON}-T{N}    — absolute jobs-added threshold (PAYEMS)
+      * KXFEDDECISION-{YY}{MON}-X{N} — Fed rate-change category (DFF before/after)
+
+    Other types (KXGDP, KXRATECUTCOUNT, KXFEDCOMBO, KXLCPIMAXYOY) are skipped
+    — they need per-type semantics not blocking the flywheel.
+
+    KXFEDDECISION ticker convention (verified against live Kalshi titles
+    2026-05-09): the parser's "digit × 25 = bps" docstring is misleading.
+    Real Kalshi semantics are simpler — the digit IS basis points, with a
+    `+1` convention for the ">N" outcome:
+        H0  → "Hike rates by 0 bps"   (== Fed holds, delta_bps == 0)
+        H25 → "Hike rates by 25 bps"  (delta == +25)
+        H26 → "Hike rates by >25 bps" (delta > +25)
+        C25 → "Cut rates by 25 bps"   (delta == -25)
+        C26 → "Cut rates by >25 bps"  (delta < -25)
+    The five outcomes are a mutually-exclusive partition of every meeting,
+    so exactly one resolves YES per (year, month) event. The settler
+    re-parses the contract_id directly to bypass parser.basis_points
+    (which encodes the wrong interpretation).
 
     Returns a function: (position_ids: set[str]) -> list[tuple[str, bool]]
     where each tuple is (contract_id, favorable_outcome).
     """
+    import re as _re
+
+    _FED_RE = _re.compile(r"^KXFEDDECISION-(\d{2})([A-Z]{3})-([HCI])(\d+)$", _re.IGNORECASE)
     from datetime import UTC, datetime
 
     from sibyl.domains.economics.parser import EconomicsContractParser
@@ -2793,11 +2856,65 @@ def _make_economics_settler():
         return latest_ts.date() >= target
 
     def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
+        from datetime import timedelta
+
         settlements: list[tuple[str, bool]] = []
         today = datetime.now(UTC).date()
         macro = None  # lazy-load on first matching contract
 
         for cid in position_ids:
+            # ─── KXFEDDECISION: re-parse directly (parser.basis_points is wrong) ───
+            fm = _FED_RE.match(cid)
+            if fm:
+                yy, mon_str, letter, digit_str = fm.group(1), fm.group(2).upper(), fm.group(3).upper(), fm.group(4)
+                year = 2000 + int(yy)
+                # Reuse the parser's month map by parsing a dummy moneyline-style date.
+                month_map = {
+                    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+                    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+                }
+                month = month_map.get(mon_str)
+                digit = int(digit_str)
+                meeting = _fomc_meeting_for(year, month) if month else None
+                # Resolve at meeting + 2 days (DFF settles to new target by then).
+                if meeting is None or today < meeting + timedelta(days=2):
+                    continue
+
+                if macro is None:
+                    try:
+                        macro = provider.load()
+                    except Exception:
+                        logger.warning("economics_settler: macro load failed", exc_info=True)
+                        return settlements
+
+                pre = MacroDataProvider.latest_value(macro, "DFF", meeting - timedelta(days=1))
+                post = MacroDataProvider.latest_value(macro, "DFF", meeting + timedelta(days=2))
+                if pre is None or post is None:
+                    continue
+                # Round to nearest 25bps to absorb DFF wiggle around the target.
+                pre_r = round(pre * 4) / 4
+                post_r = round(post * 4) / 4
+                delta_bps = int(round((post_r - pre_r) * 100))
+
+                # Map (letter, digit) → outcome match
+                # H0 = hold (delta == 0); H25 = +25 exact; H26 = >+25;
+                # C25 = -25 exact;       C26 = <-25.
+                if digit == 0:
+                    outcome_yes = (delta_bps == 0)
+                elif digit % 25 == 0:  # exact match: 25, 50, 75, ...
+                    sign = +1 if letter in ("H", "I") else -1
+                    outcome_yes = (delta_bps == sign * digit)
+                else:  # ">N" pattern: 26, 51, 76 ...  (digit-1 is the threshold)
+                    threshold = digit - 1
+                    if letter in ("H", "I"):
+                        outcome_yes = (delta_bps > threshold)
+                    else:
+                        outcome_yes = (delta_bps < -threshold)
+
+                settlements.append((cid, outcome_yes))
+                continue
+
+            # ─── KXCPI / KXPAYROLLS via parser ───
             meta = parser.parse(cid)
             if meta is None:
                 continue
