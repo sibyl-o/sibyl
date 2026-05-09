@@ -1,12 +1,13 @@
 [Unit]
 Description=Reset latched paper-trader kill switches at UTC day boundary
-Documentation=file:/home/sibyl/sibyl/scripts/paper_killswitch_daily_reset.sh
+Documentation=file:/home/sibyl/sibyl/scripts/paper_killswitch_daily_reset.py
 After=network-online.target
 
 [Service]
 Type=oneshot
 WorkingDirectory=/home/sibyl/sibyl
-ExecStart=/home/sibyl/sibyl/scripts/paper_killswitch_daily_reset.sh
+EnvironmentFile=/etc/sibyl/env
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/paper_killswitch_daily_reset.py
 TimeoutStartSec=180
 
 [Install]

@@ -460,3 +460,43 @@ class DrawdownMonitor:
             self._peak_equity_cents / 100,
             self._max_drawdown_pct * 100,
         )
+
+    def reset(self) -> None:
+        """Re-baseline the monitor at current equity.
+
+        Mirror of :meth:`KillSwitch.reset` — collapses peak and trough back
+        to current equity, zeroes max drawdown, and ends any in-progress
+        drawdown event. The completed event history is preserved so
+        forensic queries still see prior drawdowns.
+
+        Intended for paper-mode daily auto-recovery (companion to
+        :meth:`KillSwitch.reset`). For live trading the monitor should
+        keep its true peak — drawdown is measured from the all-time high
+        water mark per hedge-fund convention. Calling reset() on a live
+        monitor erases that history; only do it during operator-acknowledged
+        recovery.
+        """
+        equity = self.current_equity_cents
+        now = datetime.now(UTC)
+
+        # Close out any active drawdown event (mark recovered = True so
+        # downstream queries treat it as resolved).
+        if self._current_event is not None:
+            self._current_event.recovered = True
+            self._current_event.recovery_date = now
+            self._events.append(self._current_event)
+            self._current_event = None
+
+        self._peak_equity_cents = equity
+        self._peak_date = now
+        self._trough_equity_cents = equity
+        self._trough_date = now
+        self._max_drawdown_pct = 0.0
+        self._last_day_equity = equity
+        self._last_day = now.strftime("%Y-%m-%d")
+        self._daily_returns.clear()
+
+        logger.info(
+            "DrawdownMonitor reset: peak/current/trough re-baselined at $%.2f",
+            equity / 100,
+        )
