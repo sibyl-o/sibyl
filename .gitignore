@@ -60,6 +60,7 @@ data/crypto/*.schema.json
 # Other runtime ingest / freshness state
 data/freshness_alert/
 data/llm_budget.json
+data/equities_earnings_features/
 
 # Operator-local scripts
 scripts/*.local
