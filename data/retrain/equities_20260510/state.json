@@ -1,0 +1,18 @@
+{
+  "stages_complete": [
+    "train",
+    "validate",
+    "decide",
+    "register",
+    "commit",
+    "push"
+  ],
+  "date_tag": "20260510",
+  "created_at": "2026-05-10T12:27:57.069561+00:00",
+  "new_ic": "0.119437",
+  "prod_ic": "0.139116",
+  "ratio": "0.858543",
+  "ir_ratio": "0.694952",
+  "hit_ratio": "0.789562",
+  "decision": "auto_reject"
+}

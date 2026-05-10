@@ -1,0 +1,25 @@
+{
+  "accuracy": 0.9228855721393034,
+  "auc": 0.9797766318764409,
+  "brier": 0.06716623157262802,
+  "log_loss": 0.24347291323136694,
+  "n_train": 158320,
+  "n_val": 6700,
+  "n_val_es": 4020,
+  "n_val_cal_prune": 1876,
+  "n_val_cal_calibrate": 804,
+  "n_features": 73,
+  "n_features_original": 209,
+  "n_pruned": 136,
+  "best_iteration": 473,
+  "val_year": 2026,
+  "assets": [
+    "BTC",
+    "ETH"
+  ],
+  "decay_halflife_days": 90,
+  "va_width_median": 0.015873015873015817,
+  "va_width_q25": 0.007181397738951662,
+  "va_width_q75": 0.037037037037037035,
+  "va_width_pct_over_030": 0.0012437810945273632
+}
