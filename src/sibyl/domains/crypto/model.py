@@ -348,6 +348,7 @@ class CryptoPredictionModel(PredictionModel):
         self._feature_history: deque[dict[str, float]] = deque(maxlen=30)
         self._last_features: dict[str, float] = {}  # Cached for feature health checks
         self.calibration_tracker: BayesianCalibrationTracker | None = None
+        self._nan_feature_names_logged: bool = False  # one-shot diagnostic
 
     def load(self) -> None:
         """Load XGBoost model if available, otherwise use BS baseline."""
@@ -1064,6 +1065,20 @@ class CryptoPredictionModel(PredictionModel):
         # on-chain, social) are NaN when data sources are absent, which is
         # expected. XGBoost handles NaN natively via learned split directions.
         nan_count = int(np.isnan(X).sum())
+        # One-shot diagnostic: when NaN ratio is high enough that the
+        # PredictionQualityGate will block, name the offending features so
+        # operators know whether to wire missing data sources, retrain
+        # without them, or accept the gap. Logs once per process lifetime.
+        if not self._nan_feature_names_logged and nan_count > 0:
+            nan_mask = np.isnan(X[0])
+            nan_features = [xgb_cols[i] for i, is_nan in enumerate(nan_mask) if is_nan]
+            logger.warning(
+                "_predict_ml: NaN in %d/%d used features: %s",
+                len(nan_features),
+                len(xgb_cols),
+                nan_features,
+            )
+            self._nan_feature_names_logged = True
         if nan_count > len(xgb_cols) * 3 // 4:
             logger.warning(
                 "_predict_ml: too many NaN features (%d/%d), skipping ML",
