@@ -247,6 +247,7 @@ def sdk_position_to_sibyl(pos: PortfolioPosition) -> Position | None:
         quantity=qty_int,
         avg_entry_cents=avg_entry_cents,
         domain="equities",
+        asset_class="us_equity",
     )
 
 

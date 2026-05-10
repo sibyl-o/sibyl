@@ -142,6 +142,8 @@ def parse_position(pair: str, pos_data: dict) -> Position:
         side=side,
         quantity=vol,
         avg_entry_cents=avg_entry,
+        domain="crypto",
+        asset_class="crypto",
     )
 
 

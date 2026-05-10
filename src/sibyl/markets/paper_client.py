@@ -515,15 +515,27 @@ class PaperMarketClient(MarketClient):
         return fills
 
     def _update_position(self, fill: Fill, contract_id: str) -> None:
-        """Update or create position from a fill."""
+        """Update or create position from a fill.
+
+        Pulls `domain` and `asset_class` from the registered Contract metadata
+        when available (`self._contracts`) so paper positions carry the same
+        tags as real-exchange positions for downstream Festina + portfolio
+        gates. Falls back to defaults ("") when the contract isn't registered
+        — legacy behavior for tests that bypass `add_market(...)`.
+        """
         if contract_id in self._positions:
             self._positions[contract_id].update_from_fill(fill)
         else:
+            contract = self._contracts.get(contract_id)
+            domain = contract.domain if contract is not None else ""
+            asset_class = contract.asset_class if contract is not None else ""
             self._positions[contract_id] = Position(
                 contract_id=contract_id,
                 side=fill.side,
                 quantity=fill.quantity,
                 avg_entry_cents=fill.price_cents,
+                domain=domain,
+                asset_class=asset_class,
             )
 
     # -------------------------------------------------------------------
