@@ -2970,6 +2970,50 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         return result
 
+    @router.get("/api/portal/festina/revalidations")
+    async def api_portal_festina_revalidations(
+        _role: Role = require_role(Role.ANALYST),
+        limit: int = 5,
+        model_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Recent model_revalidations rows for the Festina dashboard panel.
+
+        Surfaces the verdict history so the empty-tables banner the
+        v7-validation-status doc warned about can be replaced with
+        actual ground truth as soon as the first revalidation lands.
+
+        Best-effort: PG outage degrades to empty list rather than 500.
+        """
+        out: list[dict[str, Any]] = []
+        try:
+            from sibyl.models.revalidations import RevalidationsRepository
+
+            rows = RevalidationsRepository().recent(
+                limit=max(1, min(limit, 50)),
+                model_id=model_id,
+            )
+            out = [
+                {
+                    "revalidation_id": r.revalidation_id,
+                    "model_id": r.model_id,
+                    "revalidation_tag": r.revalidation_tag,
+                    "ran_at": r.ran_at.isoformat() if r.ran_at else None,
+                    "new_ic": r.new_ic,
+                    "new_ic_ir": r.new_ic_ir,
+                    "new_hit_rate": r.new_hit_rate,
+                    "verdict": r.verdict,
+                    "config_hash": r.config_hash,
+                    "threshold_pass": r.threshold_pass,
+                    "new_model_path": r.new_model_path,
+                    "halt_artifact_path": r.halt_artifact_path,
+                    "notes": r.notes,
+                }
+                for r in rows
+            ]
+        except Exception as exc:  # noqa: BLE001 — dashboard fail-soft
+            logger.warning("festina-revalidations: %s", exc)
+        return {"revalidations": out, "count": len(out)}
+
     @router.get("/api/portal/worklist")
     async def api_portal_worklist(
         _role: Role = require_role(Role.ANALYST),

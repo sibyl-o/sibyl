@@ -79,6 +79,21 @@
   </div>
 </div>
 
+<!-- Row 5: model revalidations history (M5 acceptance gate) -->
+<div class="grid cols-12">
+  <div class="span-12">
+    <div class="widget" data-widget-id="festina-revalidations">
+      <div class="widget-header">
+        <span class="title">Model revalidations</span>
+        <span class="muted">PASS/WARN/HALT history vs §5.1 acceptance gate</span>
+      </div>
+      <div class="widget-body" id="festina-revalidations-mount">
+        <div class="muted" style="padding:12px">Loading…</div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   const App = window.SibylPortal;
@@ -117,7 +132,66 @@
     bootExits(data);
     bootMovers(data);
     bootSources(data);
+    bootRevalidations();  // independent fetch — endpoint is separate
   };
+
+  async function bootRevalidations() {
+    const mount = document.getElementById("festina-revalidations-mount");
+    if (!mount) return;
+    let payload = null;
+    try {
+      payload = await App.fetchJSON("/api/portal/festina/revalidations?limit=10");
+    } catch (err) {
+      mount.innerHTML = `<div class="muted" style="padding:12px">Revalidations unavailable: ${err}</div>`;
+      return;
+    }
+    const rows = (payload && payload.revalidations) || [];
+    if (!rows.length) {
+      // Empty-tables banner — replaces the v7-validation-status doc's
+      // "festina_composite_stats / source_stats are empty" warning.
+      mount.innerHTML = `
+        <div class="muted" style="padding:12px">
+          No revalidations yet. Run
+          <code>uv run sibyl revalidate-equities --tag YYYYMMDD_label</code>
+          on gmk to populate. The §5.1 acceptance gate (IC≥0.111
+          PASS / 0.08–0.111 WARN / &lt;0.08 HALT) will land its first
+          row here.
+        </div>`;
+      return;
+    }
+    const verdictClass = (v) =>
+      v === "PASS" ? "pos" : v === "HALT" ? "neg" : "warn";
+    const rowsHtml = rows.map((r) => {
+      const ran = r.ran_at ? new Date(r.ran_at).toLocaleString() : "—";
+      const cfg = (r.config_hash || "").slice(0, 12);
+      const halt = r.halt_artifact_path
+        ? `<span class="muted">halt: ${r.halt_artifact_path}</span>`
+        : "";
+      return `
+        <tr>
+          <td><span class="${verdictClass(r.verdict)}">${r.verdict}</span></td>
+          <td>${r.model_id}</td>
+          <td>${r.revalidation_tag}</td>
+          <td>${(+r.new_ic).toFixed(4)}</td>
+          <td>${(+r.new_ic_ir).toFixed(3)}</td>
+          <td>${(+r.new_hit_rate).toFixed(3)}</td>
+          <td><code>${cfg}…</code></td>
+          <td class="muted">${ran}</td>
+          <td>${halt}</td>
+        </tr>`;
+    }).join("");
+    mount.innerHTML = `
+      <table class="data-table" style="width:100%;font-size:12px">
+        <thead>
+          <tr>
+            <th>Verdict</th><th>Model</th><th>Tag</th>
+            <th>IC</th><th>IR</th><th>Hit</th>
+            <th>Config</th><th>Ran at</th><th>Halt artifact</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>`;
+  }
 
   function bootStrip(data) {
     const strip = document.getElementById("festina-strip");
