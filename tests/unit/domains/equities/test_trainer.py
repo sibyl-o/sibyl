@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -807,3 +808,122 @@ class TestValuePreset:
         """value_preset() returns an EquitiesTrainerConfig, not a plain dict."""
         cfg = EquitiesTrainerConfig.value_preset()
         assert isinstance(cfg, EquitiesTrainerConfig)
+
+
+# ------------------------------------------------------------------ #
+#  Panel parquet dump (Slice E1)                                      #
+# ------------------------------------------------------------------ #
+
+
+class TestDumpTrainingPanel:
+    """``_dump_training_panel`` writes the panel for the DL-expert orchestrator."""
+
+    @staticmethod
+    def _make_feature_df() -> pd.DataFrame:
+        """Build a (ticker, date) MultiIndex feature DataFrame."""
+        idx = pd.MultiIndex.from_tuples(
+            [
+                ("AAA", pd.Timestamp("2024-01-02")),
+                ("AAA", pd.Timestamp("2024-01-03")),
+                ("BBB", pd.Timestamp("2024-01-02")),
+                ("BBB", pd.Timestamp("2024-01-03")),
+            ],
+            names=["ticker", "date"],
+        )
+        return pd.DataFrame(
+            {
+                "feat_a": [0.1, 0.2, 0.3, 0.4],
+                "feat_b": [1.0, 2.0, 3.0, 4.0],
+            },
+            index=idx,
+        )
+
+    @staticmethod
+    def _make_store(prices: dict[str, pd.DataFrame]) -> MagicMock:
+        store = MagicMock()
+        store.load_prices = MagicMock(side_effect=lambda t: prices.get(t, pd.DataFrame()))
+        return store
+
+    def test_writes_panel_with_expected_columns(self, tmp_path: Path, monkeypatch) -> None:
+        feature_df = self._make_feature_df()
+        prices = {
+            "AAA": pd.DataFrame(
+                {
+                    "date": [pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03")],
+                    "close": [100.0, 101.0],
+                },
+            ),
+            "BBB": pd.DataFrame(
+                {
+                    "date": [pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03")],
+                    "close": [50.0, 51.0],
+                },
+            ),
+        }
+        store = self._make_store(prices)
+        trainer = EquitiesModelTrainer(EquitiesTrainerConfig())
+
+        # Redirect the dump to tmp_path so the test doesn't write under data/.
+        monkeypatch.chdir(tmp_path)
+        trainer._dump_training_panel(feature_df, store)
+
+        out_path = tmp_path / "data" / "equities" / "training_panel.parquet"
+        assert out_path.is_file()
+        panel = pd.read_parquet(out_path)
+        assert list(panel.columns) == ["as_of", "ticker", "close", "feat_a", "feat_b"]
+        assert len(panel) == 4
+        assert set(panel["ticker"]) == {"AAA", "BBB"}
+        # Closes joined correctly.
+        aaa_jan3 = panel[
+            (panel["ticker"] == "AAA") & (panel["as_of"] == pd.Timestamp("2024-01-03"))
+        ]
+        assert aaa_jan3["close"].iloc[0] == pytest.approx(101.0)
+
+    def test_skips_when_no_prices_load(self, tmp_path: Path, monkeypatch) -> None:
+        feature_df = self._make_feature_df()
+        store = self._make_store({})  # no prices for any ticker
+        trainer = EquitiesModelTrainer(EquitiesTrainerConfig())
+        monkeypatch.chdir(tmp_path)
+        trainer._dump_training_panel(feature_df, store)
+        # No parquet should be written.
+        assert not (tmp_path / "data" / "equities" / "training_panel.parquet").exists()
+
+    def test_failures_in_load_prices_dont_raise(self, tmp_path: Path, monkeypatch) -> None:
+        """A single ticker failing in load_prices shouldn't bring down the dump."""
+        feature_df = self._make_feature_df()
+        # AAA raises; BBB succeeds.
+        prices = {
+            "BBB": pd.DataFrame(
+                {
+                    "date": [pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03")],
+                    "close": [50.0, 51.0],
+                },
+            ),
+        }
+        store = self._make_store(prices)
+        original_side_effect = store.load_prices.side_effect
+
+        def raising(t: str) -> pd.DataFrame:
+            if t == "AAA":
+                raise RuntimeError("synthetic load failure")
+            return original_side_effect(t)
+
+        store.load_prices.side_effect = raising
+        trainer = EquitiesModelTrainer(EquitiesTrainerConfig())
+        monkeypatch.chdir(tmp_path)
+        trainer._dump_training_panel(feature_df, store)
+
+        out_path = tmp_path / "data" / "equities" / "training_panel.parquet"
+        assert out_path.is_file()
+        panel = pd.read_parquet(out_path)
+        # Only BBB rows survive (AAA's load failed; AAA feature rows have no close → dropped via inner join).
+        assert set(panel["ticker"]) == {"BBB"}
+
+    def test_handles_missing_multiindex_gracefully(self, tmp_path: Path, monkeypatch) -> None:
+        """If the feature DataFrame doesn't have a (ticker, date) MultiIndex, skip without raising."""
+        bad_df = pd.DataFrame({"feat_a": [1.0, 2.0]})  # plain index, no ticker/date
+        store = self._make_store({})
+        trainer = EquitiesModelTrainer(EquitiesTrainerConfig())
+        monkeypatch.chdir(tmp_path)
+        trainer._dump_training_panel(bad_df, store)
+        assert not (tmp_path / "data" / "equities" / "training_panel.parquet").exists()
