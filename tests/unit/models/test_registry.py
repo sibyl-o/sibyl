@@ -340,6 +340,57 @@ class TestScanModelsDir:
         assert entry.metrics["win_accuracy"] == 0.618
         assert entry.hyperparams == {"max_depth": 6}
 
+    def test_scan_nfl_model_reads_trained_at_from_metadata(self, tmp_path):
+        """Regression: equities/mlb/nhl/weather artifacts use `model.json`
+        (singular) so glob("*_model.json") returns []; pre-fix code
+        fell back to dir mtime which produced bogus stale timestamps
+        like 2026-03-22T10:20:12 across every model. Now metadata's
+        trained_at wins when present."""
+        import json as _json
+
+        models_dir = tmp_path / "models"
+        models_dir.mkdir()
+
+        # Equities-style model: only model.json (singular), trained_at in metadata
+        d = models_dir / "equities_v7"
+        d.mkdir()
+        expected = "2026-04-12T15:51:15.839990+00:00"
+        (d / "metadata.json").write_text(
+            _json.dumps(
+                {
+                    "trained_at": expected,
+                    "n_features": 97,
+                    "metrics": {"rank_ic": 0.139, "ic_ir": 1.056, "hit_rate": 0.892},
+                    "domain": "equities",
+                }
+            )
+        )
+        (d / "model.json").write_text('{"dummy": true}')
+        (d / "feature_names.json").write_text(_json.dumps(["f1"]))
+
+        reg = ModelRegistry.scan_models_dir(models_dir)
+        entry = reg.get("equities_v7")
+        assert entry is not None
+        assert entry.trained_at == expected, (
+            f"trained_at fell back to mtime instead of metadata; got {entry.trained_at!r}"
+        )
+
+    def test_scan_nfl_model_falls_back_to_mtime_without_trained_at(self, tmp_path):
+        """Pre-bump models without trained_at in metadata still get a
+        sensible value via the mtime fallback."""
+        models_dir = tmp_path / "models"
+        models_dir.mkdir()
+        self._create_nfl_model(
+            models_dir,
+            "nfl_v3",
+            {"n_features": 418, "metrics": {"win_accuracy": 0.618}},
+        )
+        # No trained_at in metadata → mtime fallback path
+        reg = ModelRegistry.scan_models_dir(models_dir)
+        entry = reg.get("nfl_v3")
+        assert entry is not None
+        assert entry.trained_at  # non-empty string
+
     def test_scan_mixed_models(self, tmp_path):
         models_dir = tmp_path / "models"
         models_dir.mkdir()

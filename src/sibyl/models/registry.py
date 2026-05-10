@@ -550,10 +550,17 @@ def _scan_nfl_model(path: Path, model_id: str) -> ModelEntry:
     # Model size: sum of all *_model.json files
     model_size = sum(f.stat().st_size for f in path.glob("*_model.json"))
 
-    # Trained timestamp
+    # Trained timestamp: prefer the trainer-written value in metadata.json,
+    # fall back to file mtime. The mtime fallback was authoritative until
+    # 2026-05-10 when it was discovered to silently report directory-walk
+    # times for equities/mlb/nhl/weather (their artifact is `model.json`,
+    # singular, so glob("*_model.json") returned [] and ref_file fell back
+    # to `path` whose mtime is the last `ls`-walk). This produced the stale
+    # "2026-03-22T10:20:12.13xxx" trained_at on every equities model
+    # version regardless of actual training time.
     model_files = list(path.glob("*_model.json"))
     ref_file = model_files[0] if model_files else path
-    trained_at = _get_mtime_iso(ref_file)
+    trained_at = metadata.get("trained_at") or _get_mtime_iso(ref_file)
 
     # Metrics are nested under "metrics" key
     raw_metrics = metadata.get("metrics", {})
