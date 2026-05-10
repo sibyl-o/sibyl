@@ -79,9 +79,21 @@ def generate_samples(
         prices = all_prices[asset]
         n = len(prices)
 
-        # Cross-asset data (BTC<->ETH)
-        cross_asset = "ETH" if asset == "BTC" else "BTC"
-        cross_asset_df = all_prices.get(cross_asset)
+        # Cross-asset reference data. Pre-ADR-004 this hard-coded
+        # BTC<->ETH; with SOL/AVAX in-scope (2026-05-09), use BTC as
+        # the universal numeraire for any non-BTC asset since BTC has
+        # the longest history and is the de-facto crypto market beta.
+        # If BTC happens to be missing, fall back to the next available
+        # asset rather than crashing.
+        if asset == "BTC":
+            cross_asset = "ETH" if "ETH" in all_prices else next(
+                (a for a in all_prices if a != "BTC"), None
+            )
+        else:
+            cross_asset = "BTC" if "BTC" in all_prices else next(
+                (a for a in all_prices if a != asset), None
+            )
+        cross_asset_df = all_prices.get(cross_asset) if cross_asset else None
 
         # Load supplementary data for this asset
         funding_df = store.load_funding_rates(asset)

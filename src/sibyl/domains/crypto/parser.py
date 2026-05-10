@@ -29,16 +29,22 @@ import re
 
 from sibyl.domains.base import ContractMetadata, ContractParser
 
-CRYPTO_PREFIXES = ("KXBTC", "KXETH")
+# SOL/AVAX added 2026-05-09 per ADR-004 multi-domain fan-out — the
+# OHLCV fetcher and daily ingest already pull these assets, but
+# Kalshi contracts under those tickers were silently rejected at
+# routing until this regex update.
+CRYPTO_PREFIXES = ("KXBTC", "KXETH", "KXSOL", "KXAVAX")
 
 # Format 1: KXBTC-YYMMDD-T95000 (numeric date)
 # Also matches KXBTCD (daily BTC) variant
-_NUMERIC_PATTERN = re.compile(r"KX(BTCD?|ETH)-(\d{6})-([TB])(\d+(?:\.\d+)?)$", re.IGNORECASE)
+_NUMERIC_PATTERN = re.compile(
+    r"KX(BTCD?|ETH|SOL|AVAX)-(\d{6})-([TB])(\d+(?:\.\d+)?)$", re.IGNORECASE
+)
 
 # Format 2: KXBTC-26FEB2017-B69000 (alpha month + hour)
 # Also matches KXBTCD (daily BTC) variant
 _ALPHA_PATTERN = re.compile(
-    r"KX(BTCD?|ETH)-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
+    r"KX(BTCD?|ETH|SOL|AVAX)-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
     r"(\d{2})(\d{2})-([TB])(\d+(?:\.\d+)?)$",
     re.IGNORECASE,
 )
@@ -59,7 +65,7 @@ _MONTH_MAP = {
 }
 
 # Generic fallback for other crypto series
-_GENERIC_PATTERN = re.compile(r"KX(BTCD?|ETH)-(.+)$", re.IGNORECASE)
+_GENERIC_PATTERN = re.compile(r"KX(BTCD?|ETH|SOL|AVAX)-(.+)$", re.IGNORECASE)
 
 
 class CryptoContractParser(ContractParser):

@@ -250,10 +250,14 @@ _EXPERT_SPECS: list[_ExpertSpec] = [
 # The model logs a staleness warning below if they are actually used.
 DEFAULT_BTC_PRICE = 97_000.0  # Reasonable BTC price as of Feb 2026
 DEFAULT_ETH_PRICE = 2_700.0
+DEFAULT_SOL_PRICE = 200.0  # ADR-004 fan-out (added 2026-05-09)
+DEFAULT_AVAX_PRICE = 35.0  # ADR-004 fan-out (added 2026-05-09)
 DEFAULT_BTC_VOL = 0.65  # Annualized realized vol (~65% for BTC)
 DEFAULT_ETH_VOL = 0.75  # ETH slightly more volatile
+DEFAULT_SOL_VOL = 0.95  # SOL ~30% more volatile than ETH
+DEFAULT_AVAX_VOL = 1.00  # AVAX similar to SOL
 DEFAULT_RISK_FREE = 0.045  # ~4.5% risk-free rate
-_DEFAULT_PRICES_DATE = "2026-02"  # When these defaults were last calibrated
+_DEFAULT_PRICES_DATE = "2026-05"  # When these defaults were last calibrated
 
 
 def _normal_cdf(x: float) -> float:
@@ -283,14 +287,28 @@ class CryptoPredictionModel(PredictionModel):
         *,
         btc_price: float = DEFAULT_BTC_PRICE,
         eth_price: float = DEFAULT_ETH_PRICE,
+        sol_price: float = DEFAULT_SOL_PRICE,
+        avax_price: float = DEFAULT_AVAX_PRICE,
         btc_vol: float = DEFAULT_BTC_VOL,
         eth_vol: float = DEFAULT_ETH_VOL,
+        sol_vol: float = DEFAULT_SOL_VOL,
+        avax_vol: float = DEFAULT_AVAX_VOL,
         risk_free_rate: float = DEFAULT_RISK_FREE,
         interval: str = "1d",
     ) -> None:
         self._model_dir = model_dir
-        self._spot_prices = {"BTC": btc_price, "ETH": eth_price}
-        self._vols = {"BTC": btc_vol, "ETH": eth_vol}
+        self._spot_prices = {
+            "BTC": btc_price,
+            "ETH": eth_price,
+            "SOL": sol_price,
+            "AVAX": avax_price,
+        }
+        self._vols = {
+            "BTC": btc_vol,
+            "ETH": eth_vol,
+            "SOL": sol_vol,
+            "AVAX": avax_vol,
+        }
         self._r = risk_free_rate
         self._interval = interval
         self._loaded = False
