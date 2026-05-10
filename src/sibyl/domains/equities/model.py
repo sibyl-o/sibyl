@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from sibyl.domains.equities.bayesian_expert import EquitiesBayesianExpert
+    from sibyl.domains.equities.dl_stacker import EquitiesDLStacker
     from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
     from sibyl.learning.dirichlet_stacker import DirichletStacker
 
@@ -55,7 +56,13 @@ class EquitiesPredictionModel(PredictionModel):
     # prior but can be overridden per model version.
     DEFAULT_ENSEMBLE_WEIGHT: float = 0.6
 
-    def __init__(self, model_dir: str = "", ensemble_weight: float | None = None) -> None:
+    def __init__(
+        self,
+        model_dir: str = "",
+        ensemble_weight: float | None = None,
+        *,
+        use_dl_stacker: bool = True,
+    ) -> None:
         self._model_dir = model_dir
         self._classifier: Any = None
         self._feature_names: list[str] | None = None
@@ -72,10 +79,18 @@ class EquitiesPredictionModel(PredictionModel):
         self._ensemble_weight: float = (
             ensemble_weight if ensemble_weight is not None else self.DEFAULT_ENSEMBLE_WEIGHT
         )
-        # Phase 2: Deep learning experts
+        # Phase 2: Deep learning experts (legacy skeleton — pre-Slice-3)
         self._tft_expert: Any = None
         self._autoencoder_expert: Any = None
         self._factor_timing_expert: Any = None
+        # Slice 3: DL stacker over 5 sibling-dir DL experts (v8h overlay).
+        # Default ON — fail-closed: if the overlay artifacts
+        # (``<model_dir>/dl_stacker.json`` and ``<model_dir>/<expert>/``)
+        # don't exist, the load is a silent no-op and the v7 baseline path
+        # runs unchanged.
+        self._use_dl_stacker: bool = bool(use_dl_stacker)
+        self._dl_experts: dict[str, Any] = {}
+        self._dl_stacker: EquitiesDLStacker | None = None
 
     def load(self) -> None:
         """Load XGBoost model artifacts from model_dir.
@@ -219,6 +234,12 @@ class EquitiesPredictionModel(PredictionModel):
             # Phase 2: Load deep learning experts (optional, fail silently)
             self._load_dl_experts(model_path)
 
+            # Slice 3: load 5-expert DL stacker bundle (v8h overlay).
+            # Opt-out via use_dl_stacker=False; fail-closed when artifacts absent.
+            if self._use_dl_stacker:
+                self._load_dl_overlay_experts(model_path)
+                self._load_dl_overlay_stacker(model_path)
+
             # Validate feature schema against loaded model
             if self._feature_names:
                 _validate_feature_schema(self._classifier, self._feature_names, "Equities")
@@ -281,6 +302,79 @@ class EquitiesPredictionModel(PredictionModel):
             except Exception:
                 logger.debug("Factor timing expert load failed", exc_info=True)
 
+    # Registry of expert ids for the v8h DL overlay.
+    _DL_OVERLAY_EXPERT_IDS: tuple[str, ...] = (
+        "tft",
+        "patch_tst",
+        "mamba",
+        "kan",
+        "chronos_lite",
+    )
+
+    def _load_dl_overlay_experts(self, model_path: Path) -> None:
+        """Load 5 v8h-style DL experts from per-version sibling directories.
+
+        Convention: ``<model_dir>/<expert_id>/`` holds ``config.json`` +
+        ``model.pt`` for each expert. Missing experts are skipped silently
+        — partial bundles are valid (e.g., during incremental re-training).
+        Per-expert load failures are caught individually so a single broken
+        checkpoint doesn't block the rest.
+        """
+        from sibyl.domains.equities.dl_experts._shared import load_expert_checkpoint
+        from sibyl.domains.equities.dl_experts.chronos_lite_trainer import (
+            ChronosLiteEquitiesModel,
+        )
+        from sibyl.domains.equities.dl_experts.kan_trainer import KANEquitiesModel
+        from sibyl.domains.equities.dl_experts.mamba_trainer import MambaEquitiesModel
+        from sibyl.domains.equities.dl_experts.patch_tst_trainer import PatchTSTEquitiesModel
+        from sibyl.domains.equities.dl_experts.tft_trainer import TFTEquitiesModel
+
+        registry: dict[str, type] = {
+            "tft": TFTEquitiesModel,
+            "patch_tst": PatchTSTEquitiesModel,
+            "mamba": MambaEquitiesModel,
+            "kan": KANEquitiesModel,
+            "chronos_lite": ChronosLiteEquitiesModel,
+        }
+        for expert_id in self._DL_OVERLAY_EXPERT_IDS:
+            expert_dir = model_path / expert_id
+            if not (expert_dir / "config.json").exists():
+                continue
+            try:
+                state_dict, config = load_expert_checkpoint(expert_dir)
+                model_cls = registry[expert_id]
+                self._dl_experts[expert_id] = model_cls.from_checkpoint(state_dict, config)
+                logger.info("v8h DL expert %s loaded from %s", expert_id, expert_dir)
+            except Exception:
+                logger.warning(
+                    "Failed to load v8h DL expert %s from %s",
+                    expert_id,
+                    expert_dir,
+                    exc_info=True,
+                )
+
+    def _load_dl_overlay_stacker(self, model_path: Path) -> None:
+        """Load the EquitiesDLStacker JSON bundle if present."""
+        stacker_path = model_path / "dl_stacker.json"
+        if not stacker_path.exists():
+            return
+        try:
+            from sibyl.domains.equities.dl_stacker import EquitiesDLStacker
+
+            self._dl_stacker = EquitiesDLStacker.load(stacker_path)
+            logger.info(
+                "EquitiesDLStacker loaded from %s (%d experts, fitted=%s)",
+                stacker_path,
+                len(self._dl_stacker.expert_names),
+                self._dl_stacker.fitted,
+            )
+        except Exception:
+            logger.warning(
+                "Failed to load EquitiesDLStacker from %s",
+                stacker_path,
+                exc_info=True,
+            )
+
     def _load_horizon_ensemble(self, model_path: Path) -> None:
         """Try to load multi-horizon ensemble from sibling directories."""
         try:
@@ -341,6 +435,8 @@ class EquitiesPredictionModel(PredictionModel):
         self._horizon_ensemble = None
         self._feature_extractor = None
         self._metadata = {}
+        self._dl_experts = {}
+        self._dl_stacker = None
         self._loaded = False
 
     def predict_full(
@@ -496,6 +592,48 @@ class EquitiesPredictionModel(PredictionModel):
             except Exception:
                 logger.debug("Horizon ensemble prediction failed", exc_info=True)
 
+        # Slice 3: route through the EquitiesDLStacker if all of:
+        # (a) caller passed use_dl_stacker=True at construction (default),
+        # (b) stacker JSON bundle was loaded,
+        # (c) at least one DL expert checkpoint was loaded,
+        # (d) caller provided context["feature_sequence"] = (lookback, n_features).
+        # When any condition is unmet, this block is a no-op and the v7
+        # baseline path runs unchanged.
+        stacker_weights: dict[str, float] | None = None
+        if (
+            self._use_dl_stacker
+            and self._dl_stacker is not None
+            and self._dl_experts
+            and "feature_sequence" in context
+            and context["feature_sequence"] is not None
+        ):
+            try:
+                feature_seq = np.asarray(context["feature_sequence"], dtype=np.float32)
+                if feature_seq.ndim == 2:
+                    feature_seq = feature_seq[np.newaxis, ...]  # (1, L, F)
+                stacker_scores: dict[str, float] = {"v7": float(prob)}
+                for expert_id, expert in self._dl_experts.items():
+                    try:
+                        pred = expert.predict(feature_seq)
+                        stacker_scores[expert_id] = float(np.asarray(pred).ravel()[0])
+                    except Exception:
+                        logger.debug(
+                            "v8h DL expert %s prediction failed for %s",
+                            expert_id,
+                            ticker,
+                            exc_info=True,
+                        )
+                # Need at least v7 + one DL expert for the stacker to add value.
+                if len(stacker_scores) >= 2:
+                    stacked = self._dl_stacker.combine(stacker_scores)
+                    if np.isfinite(stacked):
+                        prob = float(stacked)
+                        expert_probs.update(stacker_scores)
+                        expert_probs["dl_stacker"] = prob
+                        stacker_weights = self._dl_stacker.weights()
+            except Exception:
+                logger.debug("v8h DL stacker inference failed for %s", ticker, exc_info=True)
+
         # Clamp to avoid extremes
         prob = max(0.01, min(0.99, prob))
 
@@ -542,6 +680,7 @@ class EquitiesPredictionModel(PredictionModel):
             "prob_lower": prob_lower,
             "prob_upper": prob_upper,
             "ensemble_rank": ensemble_rank,
+            "stacker_weights": stacker_weights,
         }
 
     def _extract_features(self, ticker: str, context: dict[str, Any]) -> dict[str, float | None]:
