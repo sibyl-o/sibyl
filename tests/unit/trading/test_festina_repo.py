@@ -220,6 +220,101 @@ class TestGetLatest:
         assert row["scores"]["AAPL"]["composite"] == 0.5
 
 
+class TestUpsertSourceStats:
+    """Coverage for migration 017's horizon_days composite-PK behavior."""
+
+    def _rows(self) -> list[dict[str, object]]:
+        return [
+            {
+                "source": "equities_v7",
+                "n_observations": 100,
+                "n_periods": 5,
+                "mean_ic": 0.10,
+                "std_ic": 0.05,
+                "ic_ir": 2.0,
+            }
+        ]
+
+    def test_default_horizon_is_90(self):
+        from unittest.mock import patch
+
+        cur = MagicMock()
+        repo = FestinaRunRepository(db=_mock_db_with_cursor(cur))
+        with patch("sibyl.trading.festina.repo.execute_values") as xv:
+            n = repo.upsert_source_stats(self._rows())
+
+        assert n == 1
+        bound_rows = xv.call_args[0][2]
+        # Schema-bound row order: source, horizon_days, n_obs, n_periods,
+        # mean_ic, std_ic, ic_ir, refit_run_id.
+        assert bound_rows[0][0] == "equities_v7"
+        assert bound_rows[0][1] == 90  # default horizon
+
+    def test_explicit_horizon_30_propagates(self):
+        from unittest.mock import patch
+
+        cur = MagicMock()
+        repo = FestinaRunRepository(db=_mock_db_with_cursor(cur))
+        with patch("sibyl.trading.festina.repo.execute_values") as xv:
+            repo.upsert_source_stats(self._rows(), horizon_days=30)
+        bound_rows = xv.call_args[0][2]
+        assert bound_rows[0][1] == 30
+
+    def test_sql_uses_composite_pk_on_conflict(self):
+        from unittest.mock import patch
+
+        cur = MagicMock()
+        repo = FestinaRunRepository(db=_mock_db_with_cursor(cur))
+        with patch("sibyl.trading.festina.repo.execute_values") as xv:
+            repo.upsert_source_stats(self._rows(), horizon_days=30)
+        sql = xv.call_args[0][1]
+        assert "festina_source_stats" in sql
+        assert "(source, horizon_days)" in sql  # composite PK
+        assert "horizon_days" in sql.split("VALUES")[0]  # column listed
+
+    def test_empty_rows_returns_0_no_db_call(self):
+        from unittest.mock import patch
+
+        cur = MagicMock()
+        repo = FestinaRunRepository(db=_mock_db_with_cursor(cur))
+        with patch("sibyl.trading.festina.repo.execute_values") as xv:
+            n = repo.upsert_source_stats([])
+        assert n == 0
+        xv.assert_not_called()
+
+
+class TestGetSourceStats:
+    def test_default_horizon_90_filters_query(self):
+        cur = MagicMock()
+        cur.fetchall.return_value = []
+        repo = FestinaRunRepository(db=_mock_db_with_cursor(cur))
+        repo.get_source_stats()
+        sql, params = cur.execute.call_args[0]
+        assert "horizon_days = %s" in sql
+        assert params == (90,)
+
+    def test_explicit_horizon_30_filters_query(self):
+        cur = MagicMock()
+        cur.fetchall.return_value = []
+        repo = FestinaRunRepository(db=_mock_db_with_cursor(cur))
+        repo.get_source_stats(horizon_days=30)
+        params = cur.execute.call_args[0][1]
+        assert params == (30,)
+
+    def test_returns_dict_with_horizon_days_key(self):
+        cur = MagicMock()
+        cur.fetchall.return_value = [
+            ("equities_v7", 30, 100, 5, 0.10, 0.05, 2.0, NOW, 42),
+        ]
+        repo = FestinaRunRepository(db=_mock_db_with_cursor(cur))
+        out = repo.get_source_stats(horizon_days=30)
+        assert "equities_v7" in out
+        row = out["equities_v7"]
+        assert row["horizon_days"] == 30
+        assert row["n_observations"] == 100
+        assert row["mean_ic"] == 0.10
+
+
 class TestSetOperatorOverride:
     def test_updates_existing_row(self):
         cur = MagicMock()

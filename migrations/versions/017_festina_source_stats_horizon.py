@@ -1,0 +1,71 @@
+"""Festina source-stats — add horizon_days column for partial-IC snapshots.
+
+Revision ID: 017
+Revises: 015
+Create Date: 2026-05-10
+
+NOTE: chains directly off 015 (skipping the 016 slot reserved for
+Stream 5) so this PR is mergeable independently. If Stream 5 lands
+first and uses 016, rebase this revision's `down_revision` to "016".
+
+The original `festina_source_stats` (migration 007) keyed snapshots solely
+on `source` because the methodology doc fixed the forward-return horizon
+at 90 days. That bakes in a 90-day cold-start: until a `festina_runs`
+cohort matures past the 90d cutoff, the table is empty (the cohort-mature
+trigger refuses to fire) and the autofit refit reads only its priors.
+
+Earliest `festina_runs` row is 2026-04-19, so the first 90d-horizon fire
+is 2026-07-19 — 70+ more days of empty stats.
+
+A 30d partial-IC snapshot, run alongside the authoritative 90d job, lets
+the operator and the dashboard see *something* about source quality
+during the cold-start window. Both rows live in the same table, keyed
+by (source, horizon_days), so downstream consumers can pick the horizon
+they want without a schema fork.
+
+Schema change:
+- DROP existing PRIMARY KEY (source).
+- ADD horizon_days INT NOT NULL DEFAULT 90.
+- ADD PRIMARY KEY (source, horizon_days).
+
+The DEFAULT 90 backfills any pre-existing rows to the methodology
+horizon (none on gmk as of 2026-05-10 — `SELECT count(*) FROM
+festina_source_stats` returns 0 — so the migration is empty-table safe).
+"""
+
+from __future__ import annotations
+
+from alembic import op
+
+revision: str = "017"
+down_revision: str | None = "015"
+branch_labels: tuple[str, ...] | None = None
+depends_on: tuple[str, ...] | None = None
+
+
+def upgrade() -> None:
+    # ALTER TABLE wrapped in a single transactional block. PG handles
+    # PK swap atomically — no NOT NULL violation possible because the
+    # column ships with DEFAULT 90 applied in the same statement.
+    op.execute(
+        "ALTER TABLE festina_source_stats DROP CONSTRAINT IF EXISTS festina_source_stats_pkey"
+    )
+    op.execute(
+        "ALTER TABLE festina_source_stats "
+        "ADD COLUMN IF NOT EXISTS horizon_days INT NOT NULL DEFAULT 90"
+    )
+    op.execute(
+        "ALTER TABLE festina_source_stats "
+        "ADD CONSTRAINT festina_source_stats_pkey PRIMARY KEY (source, horizon_days)"
+    )
+
+
+def downgrade() -> None:
+    op.execute(
+        "ALTER TABLE festina_source_stats DROP CONSTRAINT IF EXISTS festina_source_stats_pkey"
+    )
+    op.execute("ALTER TABLE festina_source_stats DROP COLUMN IF EXISTS horizon_days")
+    op.execute(
+        "ALTER TABLE festina_source_stats "
+        "ADD CONSTRAINT festina_source_stats_pkey PRIMARY KEY (source)"
+    )

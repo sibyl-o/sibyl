@@ -78,6 +78,15 @@ def weights(
             "Used by the quarterly refit cron. No-op without --autofit."
         ),
     ),
+    horizon: int = typer.Option(
+        90,
+        "--horizon",
+        help=(
+            "Forward-return horizon (days) tagged on persisted rows. "
+            "90 = methodology canon. 30 = partial-IC cold-start snapshot "
+            "(coexists with the 90d row via the (source, horizon_days) PK)."
+        ),
+    ),
 ) -> None:
     """Show the configured Festina signal weights (post-normalization).
 
@@ -173,11 +182,11 @@ def weights(
             for s in stats_by_source.values()
         ]
         try:
-            n = FestinaRunRepository().upsert_source_stats(rows)
+            n = FestinaRunRepository().upsert_source_stats(rows, horizon_days=horizon)
         except Exception as exc:  # noqa: BLE001 — CLI boundary
             console.print(f"[red]festina_source_stats upsert failed:[/] {exc}")
             raise typer.Exit(code=1) from exc
-        console.print(f"[green]Persisted {n} source-stat rows.[/]")
+        console.print(f"[green]Persisted {n} source-stat rows (horizon={horizon}d).[/]")
 
 
 @festina_app.command("backfill-autofit")
