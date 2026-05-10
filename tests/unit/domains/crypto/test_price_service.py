@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pandas as pd
 import pytest
 
+from sibyl.domains.crypto.data.macro_fetcher import MACRO_SERIES
 from sibyl.domains.crypto.data.price_service import CryptoPriceService
 from sibyl.domains.crypto.data.schema import PriceBar
 
@@ -337,7 +338,7 @@ class TestRefreshMacro:
             macro_fetcher=macro_fetcher,
         )
         await service.refresh_macro()
-        assert macro_fetcher.fetch_series.call_count == 9  # All MACRO_SERIES
+        assert macro_fetcher.fetch_series.call_count == len(MACRO_SERIES)
 
 
 # ── Data freshness ────────────────────────────────────────
