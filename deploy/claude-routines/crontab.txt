@@ -96,6 +96,16 @@ MAILTO=""
 # (and n_trades >= 30). Zero LLM cost. Idempotent.
 0 13 * * 0  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/17-auto-deprecate-lessons.sh
 
+# ─── Settlement-stream health check (daily 11:00 UTC, zero LLM) ─────
+# Reads sibyl_events grouped by domain over 24h + 7d. Flags STALLED
+# domains (≥5 events in days 2-7 but 0 in last 24h). Always emits an
+# umbrella routine_outcome lesson with the per-domain table; emits one
+# extra lesson per stalled domain + an aggregated Telegram alert.
+# Catches the silent-bleed case where an upstream service stops emitting
+# settlements (e.g. ingest service down, settler crashing, PG NOTIFY
+# trigger broken). Companion to 18 (P&L truth) + 19 (zombie sweep).
+0 11 * * *  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/21-settlement-stream-health.sh
+
 # ─── Weekly lessons synthesis (Sun 12:00 UTC, ~1 claude turn) ────────
 # Reads last 7d of lessons + tournament leaderboard, asks claude --print
 # for top patterns + actionable HYPOTHESIS candidates, writes one
