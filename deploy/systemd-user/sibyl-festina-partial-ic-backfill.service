@@ -1,0 +1,17 @@
+[Unit]
+Description=Sibyl Festina partial-IC backfill (30d horizon, observability)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/scripts/festina_partial_ic_backfill.sh
+
+TimeoutStartSec=900
+MemoryMax=1G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-festina-partial-ic-backfill

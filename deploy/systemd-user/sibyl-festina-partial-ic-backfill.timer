@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl Festina partial-IC backfill timer (daily, 30d horizon)
+# Closes the live-IC observability gap until the 90d authoritative
+# cohort matures (~2026-07-19). Sets festina_source_stats with
+# horizon_days=30 so the dashboard + revalidation gate + autofit
+# warm-start have ground truth instead of training-time numbers only.
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=300
+Unit=sibyl-festina-partial-ic-backfill.service
+
+[Install]
+WantedBy=timers.target
