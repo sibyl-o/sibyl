@@ -62,6 +62,43 @@ class TestPredictionQualityGate:
         result = gate.check({"probability": 0.70}, context={})
         assert result.passed
 
+    # -- Feature NaN ratio --
+
+    def test_nan_ratio_uses_features_when_no_used_subset(self):
+        """Backwards-compat: when only ``_features`` present, gate scores it."""
+        gate = self._gate(max_nan_ratio=0.30)
+        nan = float("nan")
+        # 7 of 10 NaN = 70% > 30% threshold → block
+        features = {f"f{i}": nan for i in range(7)} | {f"g{i}": 0.5 for i in range(3)}
+        result = gate.check({"probability": 0.70, "_features": features})
+        assert not result.passed
+        assert "feature_nan_ratio: 7/10" in result.reason
+
+    def test_nan_ratio_prefers_features_used_subset(self):
+        """When the model exposes ``_features_used``, gate scores only those.
+
+        Regression: previously the gate scored over all 214 extracted features
+        and forever-blocked crypto_v16b (which uses 53), because untrained DL
+        stacker / sparse KOL+MEV / vol-surface features are designed-NaN.
+        """
+        gate = self._gate(max_nan_ratio=0.30)
+        nan = float("nan")
+        # Full extractor output: 7/10 NaN (would block under old behavior).
+        full = {f"f{i}": nan for i in range(7)} | {f"g{i}": 0.5 for i in range(3)}
+        # Subset the model actually consumed: 3 healthy features, 0 NaN.
+        used = {"g0": 0.5, "g1": 0.5, "g2": 0.5}
+        result = gate.check({"probability": 0.70, "_features": full, "_features_used": used})
+        assert result.passed, f"unexpectedly blocked: {result.reason}"
+
+    def test_nan_ratio_features_used_still_blocks_when_truly_bad(self):
+        """If the *used* features themselves are mostly NaN, still block."""
+        gate = self._gate(max_nan_ratio=0.30)
+        nan = float("nan")
+        used = {f"f{i}": nan for i in range(8)} | {f"g{i}": 0.5 for i in range(2)}
+        result = gate.check({"probability": 0.70, "_features_used": used})
+        assert not result.passed
+        assert "feature_nan_ratio: 8/10" in result.reason
+
     # -- Dead zone --
 
     def test_dead_zone_blocks(self):

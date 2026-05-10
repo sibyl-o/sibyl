@@ -138,7 +138,15 @@ class PredictionQualityGate:
                 details["data_freshness"] = "OK"
 
         # Check 3: Feature NaN ratio (audit finding C13: was configured but never checked)
-        features = prediction.get("_features", {})
+        # Prefer ``_features_used`` (the subset the model actually consumed) over
+        # ``_features`` (full extractor output) when the model exposes it. Mirrors
+        # the ``expert_failures_unexpected`` precedent below: scoring NaN over
+        # extractor methods the production model doesn't read is over-zealous —
+        # crypto_v16b uses 53 of ~214 extracted features, and the unused 161 are
+        # legitimately NaN (untrained DL stacker, sparse KOL/MEV/vol-surface,
+        # missing LLM keys). The full ``_features`` view forever-blocks the
+        # trader on a designed-empty configuration.
+        features = prediction.get("_features_used") or prediction.get("_features", {})
         if features and self.config.max_nan_ratio < 1.0:
             checks_run += 1
             import math
@@ -183,9 +191,7 @@ class PredictionQualityGate:
         # experts as failures forever-blocks the trader on a designed-empty
         # configuration.
         expert_failures_total = prediction.get("expert_failures", 0)
-        expert_failures = prediction.get(
-            "expert_failures_unexpected", expert_failures_total
-        )
+        expert_failures = prediction.get("expert_failures_unexpected", expert_failures_total)
         active_experts = prediction.get("active_experts", [])
         total_experts = expert_failures + len(active_experts)
         if total_experts > 0:

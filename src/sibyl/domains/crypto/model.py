@@ -1184,6 +1184,12 @@ class CryptoPredictionModel(PredictionModel):
             "top_features": top_features,
             "n_features": len(self._feature_names),
             "_features": features,  # private: used by TabPFN in predict_full + health checks
+            # Subset of features XGBoost actually consumed (53 of ~214 in v16b).
+            # PredictionQualityGate prefers this for nan-ratio scoring so that
+            # NaN in unused extractor outputs (untrained DL stacker, sparse
+            # KOL/MEV signals, vol-surface fits requiring many strikes, etc)
+            # do not block trading on a perfectly healthy used-feature vector.
+            "_features_used": {f: features.get(f, float("nan")) for f in xgb_cols},
         }
         if ensemble_std is not None:
             result["ensemble_std"] = round(ensemble_std, 6)
