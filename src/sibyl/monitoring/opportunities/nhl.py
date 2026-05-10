@@ -512,6 +512,7 @@ class NHLOpportunityScanner:
             dt = ts.to_pydatetime()
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=UTC)
+            assert isinstance(dt, datetime)
             return dt
         except Exception:
             return None
@@ -537,6 +538,7 @@ class NHLOpportunityScanner:
             return f"{team} · {extras.get('conference','?')} Conference"
         if ctype == "division":
             return f"{team} · {extras.get('division','?')} Division"
+        assert isinstance(meta.raw_id, str)
         return meta.raw_id
 
     @staticmethod

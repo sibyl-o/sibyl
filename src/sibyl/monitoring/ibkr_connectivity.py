@@ -48,7 +48,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 logger = logging.getLogger(__name__)
 
@@ -196,7 +196,7 @@ class IbkrConnectivityMonitor:
         the dashboard treats absence as ``state="unknown"``.
         """
         try:
-            return json.loads(Path(path).read_text())
+            return cast(dict[str, Any], json.loads(Path(path).read_text()))
         except (FileNotFoundError, json.JSONDecodeError, OSError):
             return None
 

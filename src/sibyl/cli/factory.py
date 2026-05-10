@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from sibyl.config.schema import SibylConfig
 from sibyl.domains.base import DomainPlugin
@@ -2900,7 +2900,7 @@ def _make_economics_settler():
             return False
         target = date(year, month, 1)
         latest_ts = df["timestamp"].iloc[-1]
-        return latest_ts.date() >= target
+        return cast(bool, latest_ts.date() >= target)
 
     def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
         from datetime import timedelta
