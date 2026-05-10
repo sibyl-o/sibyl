@@ -322,4 +322,5 @@ class NFLOpportunityScanner:
             return f"{team} · Super Bowl"
         if ctype in ("afc_championship", "nfc_championship"):
             return f"{team} · {extras.get('conference', '?')} Championship"
+        assert isinstance(meta.raw_id, str)
         return meta.raw_id
