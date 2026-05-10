@@ -25,7 +25,7 @@ EXPECTED_VERSIONS: dict[str, int] = {
     "options_market_data": 1,
     "portfolio_greeks": 1,
     "earnings_calendar": 1,
-    "positions": 1,
+    "positions": 2,  # v2 added optional asset_class on PositionEntry (2026-05-10)
     "halt": 1,
     "heartbeat": 1,
     "contract_edges": 1,

@@ -38,13 +38,21 @@ class SignalQueue:
 
 @dataclass(frozen=True, slots=True)
 class PositionEntry:
-    """Single derivative position from OCaml DX."""
+    """Single derivative position from OCaml DX.
+
+    ``asset_class`` is broker-reported (e.g. "us_equity", "us_option",
+    "crypto"). Optional for backward compatibility with OCaml writers
+    that predate schema_versions.positions=2 — when absent (None) the
+    consumer should treat it as "us_equity" to match historical
+    behavior.
+    """
 
     instrument: str
     quantity: int
     avg_price_cents: int
     delta: float
     updated_at: str
+    asset_class: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -463,8 +471,25 @@ def signal_queue_from_json(data: dict) -> SignalQueue:
 
 
 def position_ledger_from_json(data: dict) -> PositionLedger:
-    """Parse position_ledger JSON dict."""
-    positions = [PositionEntry(**p) for p in data["positions"]]
+    """Parse position_ledger JSON dict.
+
+    Parses positions explicitly (rather than ``PositionEntry(**p)``) so
+    legacy payloads — written by OCaml before schema_versions.positions
+    was bumped to 2 — that lack ``asset_class`` still parse cleanly. The
+    field defaults to None on the dataclass; consumers downstream should
+    treat None as "us_equity" to match pre-bump behavior.
+    """
+    positions = [
+        PositionEntry(
+            instrument=p["instrument"],
+            quantity=p["quantity"],
+            avg_price_cents=p["avg_price_cents"],
+            delta=p["delta"],
+            updated_at=p["updated_at"],
+            asset_class=p.get("asset_class"),
+        )
+        for p in data["positions"]
+    ]
     return PositionLedger(
         positions=positions,
         total_equity_cents=data["total_equity_cents"],
