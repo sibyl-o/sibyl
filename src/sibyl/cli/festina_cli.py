@@ -26,6 +26,9 @@ from rich.table import Table
 from sibyl.domains.equities.festina import (
     AccumulationSource,
     EquitiesV7Source,
+    OcamlStressHeadroomSource,
+    OcamlVolTermSource,
+    OcamlVrpSource,
     UWDarkPoolSource,
     UWInsiderSource,
     UWOptionsFlowSource,
@@ -1285,6 +1288,24 @@ def run(
     options_flow_previous: Path | None = typer.Option(
         None, "--options-flow-previous", help="Previous-run options-flow artifact."
     ),
+    vol_term_predictions: Path | None = typer.Option(
+        None, "--vol-term-predictions", help="OCaml vol-term-structure artifact."
+    ),
+    vol_term_previous: Path | None = typer.Option(
+        None, "--vol-term-previous", help="Previous-run vol-term-structure artifact."
+    ),
+    vrp_predictions: Path | None = typer.Option(
+        None, "--vrp-predictions", help="OCaml variance-risk-premium artifact."
+    ),
+    vrp_previous: Path | None = typer.Option(
+        None, "--vrp-previous", help="Previous-run variance-risk-premium artifact."
+    ),
+    stress_headroom_predictions: Path | None = typer.Option(
+        None, "--stress-headroom-predictions", help="OCaml stress-headroom artifact."
+    ),
+    stress_headroom_previous: Path | None = typer.Option(
+        None, "--stress-headroom-previous", help="Previous-run stress-headroom artifact."
+    ),
     min_sources: int | None = typer.Option(
         None,
         "--min-sources",
@@ -1324,13 +1345,20 @@ def run(
         dark_pool_previous=dark_pool_previous,
         options_flow_predictions=options_flow_predictions,
         options_flow_previous=options_flow_previous,
+        vol_term_predictions=vol_term_predictions,
+        vol_term_previous=vol_term_previous,
+        vrp_predictions=vrp_predictions,
+        vrp_previous=vrp_previous,
+        stress_headroom_predictions=stress_headroom_predictions,
+        stress_headroom_previous=stress_headroom_previous,
     )
     if not sources:
         console.print(
             "[red]No sources provided.[/] Pass at least one of "
             "--equities-v7-predictions, --accumulation-predictions, "
             "--insider-predictions, --dark-pool-predictions, "
-            "--options-flow-predictions."
+            "--options-flow-predictions, --vol-term-predictions, "
+            "--vrp-predictions, --stress-headroom-predictions."
         )
         raise typer.Exit(code=2)
 
@@ -1380,6 +1408,12 @@ def _build_sources(
     dark_pool_previous: Path | None = None,
     options_flow_predictions: Path | None = None,
     options_flow_previous: Path | None = None,
+    vol_term_predictions: Path | None = None,
+    vol_term_previous: Path | None = None,
+    vrp_predictions: Path | None = None,
+    vrp_previous: Path | None = None,
+    stress_headroom_predictions: Path | None = None,
+    stress_headroom_previous: Path | None = None,
 ) -> list[SignalSource]:
     """Assemble the SignalSource list from CLI flag paths.
 
@@ -1412,6 +1446,19 @@ def _build_sources(
         sources.append(
             UWOptionsFlowSource(
                 options_flow_predictions, previous_predictions_path=options_flow_previous
+            )
+        )
+    if vol_term_predictions:
+        sources.append(
+            OcamlVolTermSource(vol_term_predictions, previous_predictions_path=vol_term_previous)
+        )
+    if vrp_predictions:
+        sources.append(OcamlVrpSource(vrp_predictions, previous_predictions_path=vrp_previous))
+    if stress_headroom_predictions:
+        sources.append(
+            OcamlStressHeadroomSource(
+                stress_headroom_predictions,
+                previous_predictions_path=stress_headroom_previous,
             )
         )
     return sources

@@ -1,0 +1,16 @@
+[Unit]
+Description=Sibyl Festina OCaml daily scoring (22:30 ET, after UW scoring at 22:00 ET)
+
+[Timer]
+# 21:30 Central (22:30 ET) daily — 30min after sibyl-festina-uw-scoring
+# (21:00 Central / 22:00 ET) so the OCaml-side IPC writers (when they
+# ship) have a clear window after UW scoring finishes. Keeps both source
+# families ready for ad-hoc `sibyl festina run` invocations and the
+# scheduled v7-bootstrap timer at 23:00 ET.
+OnCalendar=*-*-* 21:30:00
+Timezone=America/Chicago
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target
