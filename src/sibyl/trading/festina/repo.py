@@ -333,6 +333,7 @@ class FestinaRunRepository:
         rows: list[dict[str, Any]],
         *,
         refit_run_id: int | None = None,
+        horizon_days: int = 90,
     ) -> int:
         """Snapshot per-source autofit stats into festina_source_stats.
 
@@ -344,15 +345,25 @@ class FestinaRunRepository:
         Each input dict carries: source, n_observations, n_periods,
         mean_ic (or None), std_ic (or None), ic_ir.
 
-        Snapshot semantics — last writer per `source` wins. For
-        per-refit history, query `festina_runs` (autofit weights are
-        recorded in the run notes).
+        Snapshot semantics — last writer per `(source, horizon_days)`
+        wins (PK lifted to the composite key in migration 016 so the
+        90d authoritative cohort and the 30d partial backfill can
+        coexist without overwriting each other). For per-refit history,
+        query `festina_runs` (autofit weights are recorded in the run
+        notes).
+
+        Args:
+            horizon_days: Forward-return horizon the stats were computed
+                against. Defaults to 90 to match the historical
+                authoritative cohort. Pass 30 (or another value) for
+                partial-cohort observability snapshots.
         """
         if not rows:
             return 0
         bound = [
             (
                 r["source"],
+                horizon_days,
                 r["n_observations"],
                 r["n_periods"],
                 r.get("mean_ic"),
@@ -368,10 +379,10 @@ class FestinaRunRepository:
                     cur,
                     """
                     INSERT INTO festina_source_stats
-                        (source, n_observations, n_periods,
+                        (source, horizon_days, n_observations, n_periods,
                          mean_ic, std_ic, ic_ir, refit_run_id)
                     VALUES %s
-                    ON CONFLICT (source) DO UPDATE SET
+                    ON CONFLICT (source, horizon_days) DO UPDATE SET
                         n_observations = EXCLUDED.n_observations,
                         n_periods = EXCLUDED.n_periods,
                         mean_ic = EXCLUDED.mean_ic,
@@ -384,20 +395,31 @@ class FestinaRunRepository:
                 )
         return len(bound)
 
-    def get_source_stats(self) -> dict[str, dict[str, Any]]:
+    def get_source_stats(self, *, horizon_days: int = 90) -> dict[str, dict[str, Any]]:
         """Return the latest snapshot for every source as source → row dict.
 
         Matches the keys produced by `upsert_source_stats` so a future
         warm-start path can rebuild the tracker's posterior directly.
+
+        Args:
+            horizon_days: Filter to a single forward-return horizon.
+                Defaults to 90 — the historical authoritative cohort —
+                so existing callers (autofit warm-start, dashboard) get
+                the same data they always have. Pass 30 for the partial
+                observability snapshot, or query the table directly to
+                see all horizons together.
         """
         with self.db.get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     SELECT source, n_observations, n_periods,
-                           mean_ic, std_ic, ic_ir, refit_at, refit_run_id
+                           mean_ic, std_ic, ic_ir, refit_at, refit_run_id,
+                           horizon_days
                     FROM festina_source_stats
-                    """
+                    WHERE horizon_days = %s
+                    """,
+                    (horizon_days,),
                 )
                 rows = cur.fetchall()
         return {
@@ -410,6 +432,7 @@ class FestinaRunRepository:
                 "ic_ir": row[5],
                 "refit_at": row[6],
                 "refit_run_id": row[7],
+                "horizon_days": row[8],
             }
             for row in rows
         }
