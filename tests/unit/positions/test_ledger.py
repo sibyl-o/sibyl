@@ -158,13 +158,29 @@ class TestUpsert:
             ledger.upsert(
                 domain="equities",
                 account="paper:equities",
-                broker="ibkr",  # not in VALID_BROKERS
+                broker="binance",  # not in VALID_BROKERS
                 contract_id="AAPL",
                 side="BUY",
                 local_qty=10,
                 local_basis_cents=18500,
                 source="x",
             )
+
+    def test_ibkr_broker_now_valid(self, ledger, fake_db) -> None:
+        # ibkr was added to VALID_BROKERS in migration 016 (Stream 5).
+        # Smoke-test that the ledger no longer rejects it.
+        _db, cur = fake_db
+        cur.fetchone.return_value = (1,)
+        ledger.upsert(
+            domain="equities",
+            account="live:equities-ibkr",
+            broker="ibkr",
+            contract_id="AAPL",
+            side="BUY",
+            local_qty=10,
+            local_basis_cents=18500,
+            source="ibkr",
+        )
 
     def test_unknown_side_rejected(self, ledger) -> None:
         with pytest.raises(ValueError, match="unknown side"):
@@ -356,7 +372,7 @@ class TestClose:
 
 class TestEnums:
     def test_valid_brokers_match_migration_check_constraint(self) -> None:
-        # Migration 014 declares CHECK (broker IN (...)) — keep these in sync.
+        # Migration 014 + 016 declare CHECK (broker IN (...)) — keep in sync.
         assert VALID_BROKERS == {
             "alpaca",
             "kalshi",
@@ -364,6 +380,7 @@ class TestEnums:
             "kraken",
             "bybit",
             "paper",
+            "ibkr",
         }
 
     def test_valid_sides_match_migration_check_constraint(self) -> None:

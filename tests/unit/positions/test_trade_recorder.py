@@ -151,7 +151,7 @@ class TestRecordFillValidation:
             recorder.record_fill(
                 account="x",
                 domain="x",
-                broker="ibkr",
+                broker="binance",  # ibkr added in Stream 5; use a still-invalid one
                 contract_id="x",
                 side="YES",
                 qty=1,
