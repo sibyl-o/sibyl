@@ -1,0 +1,15 @@
+{
+  "model_type": "lambdarank+dl_stacker",
+  "parent_model_id": "equities_v7",
+  "target_horizon_days": 252,
+  "dl_expert_horizon_days": 21,
+  "domain": "equities",
+  "description": "v7 LightGBM LambdaRank baseline + 5 DL experts (TFT/PatchTST/Mamba/KAN/ChronosLite) fed through EquitiesDLStacker (rank-IC weighted convex combiner). Slice 3 of the autonomous flywheel plan (ADR-005).",
+  "lineage": {
+    "v7_model_copied_from": "models/equities_v7/model.json",
+    "v7_feature_names_copied_from": "models/equities_v7/feature_names.json",
+    "dl_overlay_added_at": "2026-05-10T16:13:00.000000+00:00",
+    "dl_experts": ["tft", "patch_tst", "mamba", "kan", "chronos_lite"]
+  },
+  "notes": "DL expert checkpoints + dl_stacker.json are populated by sibyl-retrain-dl-experts-equities.timer (Sundays 02:00 CT). Until the first run completes, this directory is a v7 clone — EquitiesPredictionModel.predict_full will detect missing overlay artifacts and run the v7 baseline path unchanged. See src/sibyl/domains/equities/dl_experts/train_all.py."
+}

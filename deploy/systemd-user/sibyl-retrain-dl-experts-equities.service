@@ -1,0 +1,23 @@
+[Unit]
+Description=Sibyl equities DL-expert weekly retrain (v8h overlay)
+After=network-online.target
+Wants=network-online.target
+# Non-blocking — failure here is recoverable. v8h is a candidate
+# overlay; v7 production stays in place until the operator promotes.
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/usr/bin/env bash -lc 'uv run python -m sibyl.domains.equities.dl_experts.train_all --output-dir models/equities_v8h'
+
+# 5 experts × ~10-30min ROCm each = up to ~3h budget.
+TimeoutStartSec=14400
+MemoryMax=12G
+Nice=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-retrain-dl-experts-equities
+
+[Install]
+WantedBy=default.target
