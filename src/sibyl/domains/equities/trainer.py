@@ -625,6 +625,11 @@ class EquitiesModelTrainer:
             training_time=time.time() - start_time,
         )
 
+        # Slice E1: dump the cross-sectional panel for downstream consumers
+        # (DL-expert orchestrator at sibyl.domains.equities.dl_experts.train_all).
+        # Best-effort — failures here don't break v7 retrain.
+        self._dump_training_panel(feature_df, store)
+
         if is_cross_sectional:
             logger.info(
                 "Training complete (cross-sectional): Rank IC=%.4f, "
@@ -828,8 +833,8 @@ class EquitiesModelTrainer:
                     if h:
                         unique_holdings.add(h)
             for h in unique_holdings:
-                uw_etf_passive_by_ticker[h] = (
-                    UWETFHoldingsFetcher.aggregate_passive_exposure(per_etf_holdings, h)
+                uw_etf_passive_by_ticker[h] = UWETFHoldingsFetcher.aggregate_passive_exposure(
+                    per_etf_holdings, h
                 )
         except Exception:
             logger.debug("uw_etf_passive aggregation skipped", exc_info=True)
@@ -1360,25 +1365,23 @@ class EquitiesModelTrainer:
                                     "avg_price": float(r.get("avg_price", 0) or 0),
                                 }
                             )
-                        uw_insider_flow_signals = (
-                            UWInsiderTickerFlowFetcher.compute_signals(rows)
-                        )
+                        uw_insider_flow_signals = UWInsiderTickerFlowFetcher.compute_signals(rows)
 
                 # Finnhub earnings: forward calendar lookup for ticker
                 finnhub_earnings_signals = None
                 if ticker in finnhub_earnings_by_ticker:
                     ticker_rows = finnhub_earnings_by_ticker[ticker]
-                    finnhub_earnings_signals = (
-                        FinnhubEarningsCalendarFetcher.compute_signals(
-                            ticker_rows, as_of=dt.date()
-                        )
+                    finnhub_earnings_signals = FinnhubEarningsCalendarFetcher.compute_signals(
+                        ticker_rows, as_of=dt.date()
                     )
 
                 # FMP forward dividend: pick next event by date column
                 fmp_dividend_signals = None
                 if ticker in fmp_dividends_by_ticker:
                     div_df = fmp_dividends_by_ticker[ticker]
-                    upcoming = div_df[div_df["date"] >= pd.Timestamp(dt.date()).strftime("%Y-%m-%d")]
+                    upcoming = div_df[
+                        div_df["date"] >= pd.Timestamp(dt.date()).strftime("%Y-%m-%d")
+                    ]
                     if not upcoming.empty:
                         nxt = upcoming.sort_values("date").iloc[0]
                         fmp_dividend_signals = {
@@ -1393,7 +1396,9 @@ class EquitiesModelTrainer:
                 fmp_split_signals = None
                 if ticker in fmp_splits_by_ticker:
                     split_df = fmp_splits_by_ticker[ticker]
-                    upcoming = split_df[split_df["date"] >= pd.Timestamp(dt.date()).strftime("%Y-%m-%d")]
+                    upcoming = split_df[
+                        split_df["date"] >= pd.Timestamp(dt.date()).strftime("%Y-%m-%d")
+                    ]
                     if not upcoming.empty:
                         nxt = upcoming.sort_values("date").iloc[0]
                         fmp_split_signals = {
@@ -2333,6 +2338,85 @@ class EquitiesModelTrainer:
         except Exception:
             logger.warning("Beta calibration failed, skipping", exc_info=True)
             return None
+
+    def _dump_training_panel(self, feature_df: pd.DataFrame, store: Any) -> None:
+        """Dump the cross-sectional feature panel to parquet.
+
+        Consumed by the equities DL-expert orchestrator
+        (``sibyl.domains.equities.dl_experts.train_all``), which trains 5
+        DL experts on the same panel v7 was trained on.  The orchestrator
+        derives 21d forward-return labels from the ``close`` column, so
+        we have to materialize close alongside the features.
+
+        Output: ``data/equities/training_panel.parquet`` with columns
+        ``[as_of, ticker, close, <feature_cols...>]``.
+
+        Best-effort: failures here log a warning but don't break v7
+        retrain.  The downstream DL retrain timer will fail with a clear
+        "panel parquet not found" message until this dump succeeds at
+        least once.
+        """
+        try:
+            # The trainer's feature_df has a (ticker, date) MultiIndex per
+            # _build_feature_matrix's contract; flatten to columns.
+            flat = feature_df.reset_index()
+            # Normalize the date column name. Older code paths may emit
+            # 'date' instead of 'as_of'.
+            if "date" in flat.columns and "as_of" not in flat.columns:
+                flat = flat.rename(columns={"date": "as_of"})
+            if "as_of" not in flat.columns or "ticker" not in flat.columns:
+                logger.warning(
+                    "feature_df missing (ticker, date) MultiIndex (cols=%s); "
+                    "skipping training_panel.parquet dump",
+                    list(flat.columns)[:8],
+                )
+                return
+
+            # Pull close prices per ticker — done as a list of DataFrames then
+            # concat'd (cheaper than a per-row lookup).
+            tickers = flat["ticker"].unique().tolist()
+            price_frames: list[pd.DataFrame] = []
+            for ticker in tickers:
+                try:
+                    pdf = store.load_prices(ticker)
+                except Exception:
+                    logger.debug("load_prices failed for %s in panel dump", ticker, exc_info=True)
+                    continue
+                if pdf.empty or "close" not in pdf.columns or "date" not in pdf.columns:
+                    continue
+                subset = pdf[["date", "close"]].copy()
+                subset["ticker"] = ticker
+                subset = subset.rename(columns={"date": "as_of"})
+                price_frames.append(subset)
+
+            if not price_frames:
+                logger.warning("No tickers had price data; skipping training_panel.parquet dump")
+                return
+
+            prices_df = pd.concat(price_frames, ignore_index=True)
+
+            # Inner-join on (ticker, as_of) so we drop feature rows missing
+            # a close price — the DL trainer would skip them anyway when
+            # computing forward-return labels.
+            panel = flat.merge(prices_df, on=["ticker", "as_of"], how="inner")
+            feature_cols = [c for c in panel.columns if c not in {"as_of", "ticker", "close"}]
+            panel = panel[["as_of", "ticker", "close", *feature_cols]]
+
+            # Default location matches train_all.py's --panel-parquet default.
+            # Operators wanting a per-output-dir copy can re-dump from a notebook.
+            out_dir = Path("data/equities")
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out_path = out_dir / "training_panel.parquet"
+            panel.to_parquet(out_path, index=False)
+            logger.info(
+                "Dumped training panel to %s (rows=%d, features=%d, tickers=%d)",
+                out_path,
+                len(panel),
+                len(feature_cols),
+                panel["ticker"].nunique(),
+            )
+        except Exception:
+            logger.warning("Failed to dump training_panel.parquet", exc_info=True)
 
     def _save_artifacts(
         self,

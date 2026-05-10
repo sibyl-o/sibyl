@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl equities DL-expert weekly retrain (Sundays 02:00 America/Chicago)
+
+[Timer]
+# Sun 02:00 America/Chicago — runs after weekly equities ingest cutoffs
+# have settled on Saturday night. Persistent=true means if the host was
+# down at 02:00, the timer fires on next boot.
+OnCalendar=Sun *-*-* 02:00:00 America/Chicago
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target
