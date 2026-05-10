@@ -24,6 +24,14 @@ from __future__ import annotations
 
 import logging
 import math
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from sibyl.domains.base import ContractMetadata, PredictionModel
+from sibyl.domains.economics.features import EconomicsFeatureExtractor
+from sibyl.learning.calibration import BayesianCalibrationTracker
 
 
 def _safe_clamp(p: float, lo: float = 0.02, hi: float = 0.98) -> float:
@@ -36,14 +44,7 @@ def _safe_clamp(p: float, lo: float = 0.02, hi: float = 0.98) -> float:
     if math.isnan(p):
         p = (lo + hi) / 2.0
     return max(lo, min(hi, p))
-import time
-from datetime import UTC, datetime
-from pathlib import Path
-from typing import Any
 
-from sibyl.domains.base import ContractMetadata, PredictionModel
-from sibyl.domains.economics.features import EconomicsFeatureExtractor
-from sibyl.learning.calibration import BayesianCalibrationTracker
 
 logger = logging.getLogger(__name__)
 

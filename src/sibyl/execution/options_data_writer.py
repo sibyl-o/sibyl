@@ -129,6 +129,9 @@ class OptionsDataWriter:
         max_expiries: cap on number of expiries (closest first) to avoid
         blowing the IB Gateway market-data line budget (default 100 lines).
         """
+        # Caller (line 107) already guards `self._ibkr is not None` before
+        # invoking this method. Re-assert for mypy + defense-in-depth.
+        assert self._ibkr is not None
         try:
             chain = await self._ibkr.get_option_chain(ticker)
         except Exception:
