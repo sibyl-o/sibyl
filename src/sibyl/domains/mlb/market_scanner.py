@@ -23,8 +23,21 @@ from sibyl.exchanges.kalshi.client import KalshiClient
 
 logger = logging.getLogger(__name__)
 
-# Series tickers known to carry MLB markets on Kalshi.
-MLB_SERIES_TICKERS: list[str] = ["KXMLB"]
+# Series tickers known to carry MLB markets on Kalshi. Order matters
+# only for log readability; the scanner unions the results.
+#
+# Kalshi splits MLB into multiple series:
+#   - KXMLB     : season-long futures (World Series winner, pennants)
+#   - KXMLBGAME : daily game contracts (moneyline, run line, totals)
+#   - KXMLBHR   : per-player home-run threshold contracts
+#
+# Prior to 2026-05-10 this list contained only ``KXMLB``, so the daily
+# games (typically 30+ active events) were never enumerated and the
+# paper-MLB trader cycled with ``0 contracts polled`` even mid-season.
+# Verified against live Kalshi 2026-05-10 — KXMLBGAME had 36 open
+# events while KXMLB had only 1 (the 2026 World Series). NHL's scanner
+# already follows this pattern (KXNHL + KXNHLGAME).
+MLB_SERIES_TICKERS: list[str] = ["KXMLBGAME", "KXMLB", "KXMLBHR"]
 
 
 @dataclass

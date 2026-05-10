@@ -6,7 +6,27 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from sibyl.domains.mlb.market_scanner import MLBMarketScanner
+from sibyl.domains.mlb.market_scanner import MLB_SERIES_TICKERS, MLBMarketScanner
+
+
+class TestSeriesTickerCoverage:
+    """Regression: the scanner must enumerate KXMLBGAME (daily games), not just
+    the season-long KXMLB futures series. Verified against live Kalshi
+    2026-05-10 — KXMLBGAME had 36 open events while KXMLB had only the
+    World Series. Before this fix the paper-MLB trader cycled with
+    ``0 contracts polled`` even mid-season.
+    """
+
+    def test_kxmlbgame_in_series_list(self):
+        assert "KXMLBGAME" in MLB_SERIES_TICKERS
+
+    def test_kxmlb_still_in_series_list(self):
+        # Keep the season-long futures series too — World Series, pennants.
+        assert "KXMLB" in MLB_SERIES_TICKERS
+
+    def test_kxmlbhr_in_series_list(self):
+        # Per-player home-run threshold contracts.
+        assert "KXMLBHR" in MLB_SERIES_TICKERS
 
 
 def _make_market(
@@ -145,6 +165,47 @@ class TestScan:
         assert summary.markets_found == 1
         assert summary.markets[0].ticker == "KXMLB-26-WIN-NYY"
         assert summary.markets[0].market_group == "game"
+
+    @pytest.mark.asyncio
+    async def test_scan_unions_kxmlb_and_kxmlbgame(self, mock_client, scanner):
+        """Daily games (KXMLBGAME) and season futures (KXMLB) both surface
+        in a single scan. Regression test for the 2026-05-10 bug where
+        the scanner only searched KXMLB and missed 30+ daily game events.
+        """
+        futures_event = _make_event("KXMLB-26", "KXMLB")
+        game_event = _make_event("KXMLBGAME-26MAY10-NYYBOS", "KXMLBGAME", title="NYY vs BOS")
+        futures_market = _make_market("KXMLB-26-WIN-NYY", "KXMLB-26")
+        game_market = _make_market(
+            "KXMLBGAME-26MAY10-NYYBOS-NYY",
+            "KXMLBGAME-26MAY10-NYYBOS",
+            title="NYY moneyline vs BOS",
+        )
+
+        def _events_by_series(**kw):
+            series = kw.get("series_ticker")
+            if series == "KXMLB":
+                return [futures_event]
+            if series == "KXMLBGAME":
+                return [game_event]
+            return []
+
+        def _markets_by_event(**kw):
+            event_ticker = kw.get("event_ticker")
+            if event_ticker == "KXMLB-26":
+                return [futures_market]
+            if event_ticker == "KXMLBGAME-26MAY10-NYYBOS":
+                return [game_market]
+            return []
+
+        mock_client.get_events = AsyncMock(side_effect=_events_by_series)
+        mock_client.get_markets = AsyncMock(side_effect=_markets_by_event)
+
+        summary = await scanner.scan()
+        tickers = {m.ticker for m in summary.markets}
+        assert "KXMLB-26-WIN-NYY" in tickers
+        assert "KXMLBGAME-26MAY10-NYYBOS-NYY" in tickers
+        # The scanner reports the union of all series' events.
+        assert summary.events_searched >= 2
 
     @pytest.mark.asyncio
     async def test_scan_deduplicates(self, mock_client, scanner):
