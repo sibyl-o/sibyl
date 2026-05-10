@@ -1337,9 +1337,7 @@ class LiveTrader:
                     if hasattr(self._reconciler, "update_local_state"):
                         try:
                             self._reconciler.update_local_state(
-                                balance_cents=self._pnl_tracker.summary().get(
-                                    "cash_cents"
-                                ),
+                                balance_cents=self._pnl_tracker.summary().get("cash_cents"),
                             )
                         except Exception:
                             logger.debug(
@@ -1535,9 +1533,23 @@ class LiveTrader:
                 # Emit settlement event with paired prediction data
                 sig_data = self._signal_registry.pop(contract_id, {})
 
-                # Domain fallback: orphaned positions (no signal_registry
-                # entry) lose domain attribution otherwise. Resolve via
-                # parser if registry is available.
+                # Domain fallback chain. Without an attributable domain
+                # the SettlementEvent lands as an orphan on PgEventBus
+                # and AnomalyToTicketSubscriber skips it silently — a
+                # class of regression that surfaces only via ad-hoc SQL
+                # over sibyl_events. Three independent paths:
+                #   1. sig_data['domain'] — set when the trade signal
+                #      was generated; missing for orphaned positions
+                #      with no _signal_registry entry.
+                #   2. self._domain_registry — registry-based resolver,
+                #      works for any contract whose parser is registered.
+                #      Added 2026-05-09 to close the original orphan
+                #      gap.
+                #   3. ticker_domain_resolver — static prefix table, no
+                #      process-state dependency. Defense-in-depth so a
+                #      misconfigured registry can't silently strand the
+                #      flywheel. Added 2026-05-10 after a 44-event
+                #      FOMC-orphan flood was observed in sibyl_events.
                 domain = sig_data.get("domain", "") or ""
                 if not domain and self._domain_registry is not None:
                     try:
@@ -1545,7 +1557,29 @@ class LiveTrader:
                         if plugin is not None:
                             domain = plugin.name
                     except Exception:
-                        logger.debug("domain fallback failed for %s", contract_id, exc_info=True)
+                        # Promoted from debug → warning: a silent debug
+                        # log here is exactly how the FOMC-orphan flood
+                        # went undetected for hours. If the registry
+                        # path raises, we want to know about it next
+                        # cycle, not after-the-fact via SQL.
+                        logger.warning(
+                            "domain registry fallback raised for %s; trying static resolver",
+                            contract_id,
+                            exc_info=True,
+                        )
+                if not domain:
+                    from sibyl.learning.ticker_domain_resolver import (
+                        resolve_domain_from_ticker,
+                    )
+
+                    resolved = resolve_domain_from_ticker(contract_id)
+                    if resolved is not None:
+                        domain = resolved
+                        logger.info(
+                            "domain resolved via static ticker prefix: %s -> %s",
+                            contract_id,
+                            domain,
+                        )
 
                 if self._trade_logger:
                     self._trade_logger.log_settlement(
