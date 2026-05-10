@@ -331,7 +331,81 @@ class EquitiesDomainPlugin(DomainPlugin):
             # C20: Log but don't kill ALL context — earlier tiers may have loaded
             logger.warning("Failed to load some context for %s", ticker, exc_info=True)
 
+        # Slice E2: assemble feature_sequence for the v8h DL stacker.
+        # Reads the panel parquet that EquitiesModelTrainer dumped during
+        # the latest v7 retrain (Slice E1) and slices the last `lookback`
+        # rows for this ticker.  When the panel is missing, the ticker
+        # has insufficient history, or feature columns don't match v7's
+        # canonical ordering, returns silently — predict_full's stacker
+        # block will then no-op and the v7 baseline path runs unchanged.
+        seq = self._load_feature_sequence(ticker)
+        if seq is not None:
+            ctx["feature_sequence"] = seq
+
         return ctx
+
+    def _load_feature_sequence(
+        self,
+        ticker: str,
+        lookback: int = 60,
+    ) -> Any | None:
+        """Slice the last ``lookback`` rows of the training panel for ``ticker``.
+
+        Returns a ``(lookback, n_features)`` numpy array shaped to match the
+        v7 model's exact feature ordering (read from
+        ``<model_dir>/feature_names.json``), or ``None`` when the panel is
+        missing, the ticker has < ``lookback`` rows, or any feature column
+        is absent.  Failures log at debug — the v7 baseline path is the
+        natural fallback when the DL stacker can't engage.
+        """
+        from pathlib import Path
+
+        import numpy as np
+
+        try:
+            panel_path = Path(
+                self._config.get("panel_parquet", "data/equities/training_panel.parquet"),
+            )
+            if not panel_path.exists():
+                return None
+
+            panel = pd.read_parquet(panel_path)
+            tdf = panel[panel["ticker"] == ticker].sort_values("as_of")
+            if len(tdf) < lookback:
+                return None
+
+            # Use v7's canonical feature ordering — guarantees the DL
+            # experts see input shaped exactly like training.
+            import json
+
+            feature_names_path = Path(self._model_dir) / "feature_names.json"
+            if not feature_names_path.exists():
+                return None
+            feature_names = json.loads(feature_names_path.read_text())
+
+            missing = [c for c in feature_names if c not in tdf.columns]
+            if missing:
+                logger.debug(
+                    "feature_sequence skipped for %s: %d v7 features missing from panel "
+                    "(panel may pre-date some feature additions)",
+                    ticker,
+                    len(missing),
+                )
+                return None
+
+            window = tdf.iloc[-lookback:][feature_names].to_numpy(dtype=np.float32)
+            # Replace NaN with 0 — torch nan_to_num inside the DL trainers
+            # also handles this, but doing it here keeps the contract explicit
+            # (the array we hand off to predict_full has no NaNs).
+            window = np.nan_to_num(window, nan=0.0)
+            return window
+        except Exception:
+            logger.debug(
+                "feature_sequence assembly failed for %s",
+                ticker,
+                exc_info=True,
+            )
+            return None
 
     def _load_macro_features(self) -> dict[str, float]:
         """Load macro features from FRED parquet files for Bayesian expert.

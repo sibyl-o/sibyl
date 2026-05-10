@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import pathlib
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -635,3 +638,181 @@ class TestFactoryWiring:
         plugin = create_domain_plugin("equities", config)
         assert isinstance(plugin, EquitiesDomainPlugin)
         assert plugin.name == "equities"
+
+
+# ------------------------------------------------------------------ #
+#  feature_sequence loader (Slice E2)                                 #
+# ------------------------------------------------------------------ #
+
+
+class TestLoadFeatureSequence:
+    """``_load_feature_sequence`` builds the (lookback, n_features) array
+    from the training panel parquet that v7 dumps during retrain."""
+
+    @staticmethod
+    def _write_panel(
+        path: pathlib.Path,
+        *,
+        n_rows: int = 80,
+        feature_names: list[str] | None = None,
+        ticker: str = "AAA",
+    ) -> None:
+        feature_names = feature_names or ["feat_a", "feat_b", "feat_c"]
+        rng = np.random.default_rng(0)
+        as_ofs = pd.date_range("2024-01-01", periods=n_rows, freq="B")
+        rows = []
+        for i, dt in enumerate(as_ofs):
+            row = {
+                "as_of": dt,
+                "ticker": ticker,
+                "close": 100.0 + i * 0.1,
+            }
+            for fn in feature_names:
+                row[fn] = float(rng.standard_normal())
+            rows.append(row)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(rows).to_parquet(path, index=False)
+
+    @staticmethod
+    def _write_feature_names(model_dir: pathlib.Path, names: list[str]) -> None:
+        model_dir.mkdir(parents=True, exist_ok=True)
+        (model_dir / "feature_names.json").write_text(json.dumps(names))
+
+    def test_returns_window_when_panel_and_history_present(
+        self,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        feature_names = ["feat_a", "feat_b", "feat_c"]
+        panel_path = tmp_path / "panel.parquet"
+        self._write_panel(panel_path, n_rows=80, feature_names=feature_names)
+        model_dir = tmp_path / "model"
+        self._write_feature_names(model_dir, feature_names)
+
+        plugin = EquitiesDomainPlugin(
+            model_dir=str(model_dir),
+            config={"panel_parquet": str(panel_path)},
+        )
+        window = plugin._load_feature_sequence("AAA", lookback=60)
+
+        assert window is not None
+        assert window.shape == (60, 3)
+        assert window.dtype == np.float32
+
+    def test_returns_none_when_panel_missing(self, tmp_path: pathlib.Path) -> None:
+        plugin = EquitiesDomainPlugin(
+            model_dir=str(tmp_path / "model"),
+            config={"panel_parquet": str(tmp_path / "missing.parquet")},
+        )
+        assert plugin._load_feature_sequence("AAA") is None
+
+    def test_returns_none_when_insufficient_history(self, tmp_path: pathlib.Path) -> None:
+        feature_names = ["feat_a", "feat_b"]
+        panel_path = tmp_path / "panel.parquet"
+        self._write_panel(panel_path, n_rows=30, feature_names=feature_names)
+        model_dir = tmp_path / "model"
+        self._write_feature_names(model_dir, feature_names)
+
+        plugin = EquitiesDomainPlugin(
+            model_dir=str(model_dir),
+            config={"panel_parquet": str(panel_path)},
+        )
+        assert plugin._load_feature_sequence("AAA", lookback=60) is None
+
+    def test_returns_none_when_feature_columns_missing(self, tmp_path: pathlib.Path) -> None:
+        # Panel has 2 features; v7 model claims it expects 3 — mismatch.
+        panel_path = tmp_path / "panel.parquet"
+        self._write_panel(panel_path, n_rows=80, feature_names=["feat_a", "feat_b"])
+        model_dir = tmp_path / "model"
+        self._write_feature_names(model_dir, ["feat_a", "feat_b", "feat_missing"])
+
+        plugin = EquitiesDomainPlugin(
+            model_dir=str(model_dir),
+            config={"panel_parquet": str(panel_path)},
+        )
+        assert plugin._load_feature_sequence("AAA", lookback=60) is None
+
+    def test_returns_none_when_feature_names_json_missing(self, tmp_path: pathlib.Path) -> None:
+        panel_path = tmp_path / "panel.parquet"
+        self._write_panel(panel_path, n_rows=80)
+        # Model dir exists but no feature_names.json.
+        model_dir = tmp_path / "model"
+        model_dir.mkdir()
+
+        plugin = EquitiesDomainPlugin(
+            model_dir=str(model_dir),
+            config={"panel_parquet": str(panel_path)},
+        )
+        assert plugin._load_feature_sequence("AAA") is None
+
+    def test_returns_none_for_unknown_ticker(self, tmp_path: pathlib.Path) -> None:
+        feature_names = ["feat_a"]
+        panel_path = tmp_path / "panel.parquet"
+        self._write_panel(panel_path, n_rows=80, feature_names=feature_names, ticker="AAA")
+        model_dir = tmp_path / "model"
+        self._write_feature_names(model_dir, feature_names)
+
+        plugin = EquitiesDomainPlugin(
+            model_dir=str(model_dir),
+            config={"panel_parquet": str(panel_path)},
+        )
+        assert plugin._load_feature_sequence("ZZZ_NOT_IN_PANEL") is None
+
+    def test_replaces_nan_with_zero(self, tmp_path: pathlib.Path) -> None:
+        feature_names = ["feat_a", "feat_b"]
+        panel_path = tmp_path / "panel.parquet"
+        # Build a panel with one NaN cell in the lookback window.
+        as_ofs = pd.date_range("2024-01-01", periods=70, freq="B")
+        rows = [
+            {
+                "as_of": dt,
+                "ticker": "AAA",
+                "close": 100.0,
+                "feat_a": 1.0,
+                "feat_b": float("nan") if i == 50 else 2.0,
+            }
+            for i, dt in enumerate(as_ofs)
+        ]
+        pd.DataFrame(rows).to_parquet(panel_path, index=False)
+        model_dir = tmp_path / "model"
+        self._write_feature_names(model_dir, feature_names)
+
+        plugin = EquitiesDomainPlugin(
+            model_dir=str(model_dir),
+            config={"panel_parquet": str(panel_path)},
+        )
+        window = plugin._load_feature_sequence("AAA", lookback=60)
+        assert window is not None
+        assert not np.isnan(window).any()
+
+    def test_get_prediction_context_includes_feature_sequence(
+        self,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        """End-to-end: get_prediction_context populates ctx['feature_sequence']."""
+        feature_names = ["feat_a", "feat_b"]
+        panel_path = tmp_path / "panel.parquet"
+        self._write_panel(panel_path, n_rows=80, feature_names=feature_names, ticker="AAPL")
+        model_dir = tmp_path / "model"
+        self._write_feature_names(model_dir, feature_names)
+        # data_dir must exist so the per-tier load_* calls in
+        # get_prediction_context don't all blow up. Empty data dir is fine
+        # — the per-tier loaders skip on empty.
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+
+        plugin = EquitiesDomainPlugin(
+            model_dir=str(model_dir),
+            config={
+                "panel_parquet": str(panel_path),
+                "data_dir": str(data_dir),
+            },
+        )
+        metadata = ContractMetadata(
+            domain="equities",
+            contract_type="binary",
+            raw_id="EQT-AAPL",
+            extra={"ticker": "AAPL"},
+        )
+        ctx = plugin.get_prediction_context(metadata)
+        assert "feature_sequence" in ctx
+        assert ctx["feature_sequence"].shape == (60, 2)
