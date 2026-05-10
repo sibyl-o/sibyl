@@ -1272,18 +1272,20 @@ def _auto_generate_contracts(
     # and fill at fake 50c prices. Real contracts discovered below via
     # _scan_client Kalshi API.
 
-    # Auto-generate NHL/MLB contracts via Kalshi scanner.
+    # Auto-generate NHL/MLB/NFL contracts via Kalshi scanner.
     # Paper mode uses PaperMarketClient which lacks get_events/get_markets,
     # so we create a separate KalshiClient (demo mode) for scanning.
     _scan_client = None
-    if paper and ({"nhl", "mlb", "weather"} & set(domain_names)):
+    if paper and ({"nhl", "mlb", "nfl", "weather"} & set(domain_names)):
         try:
             from sibyl.exchanges.kalshi.auth import KalshiAuth
             from sibyl.exchanges.kalshi.client import KalshiClient
 
             _scan_client = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
         except Exception:
-            logger.warning("Could not create Kalshi scan client for NHL/MLB", exc_info=True)
+            logger.warning(
+                "Could not create Kalshi scan client for NHL/MLB/NFL", exc_info=True
+            )
 
     if paper and "nhl" in domain_names and _scan_client is not None:
         auto_gen = tc.auto_generate_contracts
@@ -1318,6 +1320,21 @@ def _auto_generate_contracts(
                 logger.info(
                     "Auto-generated %d MLB paper contracts via scanner",
                     len(mlb_contracts),
+                )
+
+    if paper and "nfl" in domain_names and _scan_client is not None:
+        auto_gen = tc.auto_generate_contracts
+        if auto_gen or not contract_ids:
+            from sibyl.domains.nfl.contract_generator import (
+                generate_nfl_contracts_sync,
+            )
+
+            nfl_contracts = generate_nfl_contracts_sync(_scan_client)
+            if nfl_contracts:
+                contract_ids = contract_ids + nfl_contracts
+                logger.info(
+                    "Auto-generated %d NFL paper contracts via scanner",
+                    len(nfl_contracts),
                 )
 
     if paper and "weather" in domain_names and _scan_client is not None:
@@ -1390,6 +1407,26 @@ def _auto_generate_contracts(
                 )
 
     # Sync paper client with real Kalshi prices for NHL/MLB/Weather
+    # Defense-in-depth: dedup unambiguously-formatted binary-game contracts
+    # (e.g. KXNHLGAME-DATE-MATCHUP-{TEAM}) regardless of source — scanner
+    # output, manual TOML config, or CLI args. The primary scanner-level
+    # dedup happens in each domain's contract_generator, but this catches
+    # bypass paths that don't go through it. MLB/NFL contract IDs lack a
+    # date field, so they pass through unchanged here and rely on the
+    # contract_generator layer.
+    if contract_ids:
+        from sibyl.exchanges.kalshi.dedup import dedupe_contract_ids_by_event
+
+        _pre_dedup = len(contract_ids)
+        contract_ids = dedupe_contract_ids_by_event(contract_ids)
+        if len(contract_ids) < _pre_dedup:
+            logger.info(
+                "Correlated-bet safety pass dropped %d contracts (%d -> %d)",
+                _pre_dedup - len(contract_ids),
+                _pre_dedup,
+                len(contract_ids),
+            )
+
     # so fills happen at realistic market levels
     if paper and _scan_client is not None and hasattr(client, "set_price"):
 

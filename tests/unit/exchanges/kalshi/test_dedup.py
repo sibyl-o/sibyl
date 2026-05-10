@@ -8,6 +8,7 @@ import pytest
 
 from sibyl.exchanges.kalshi.dedup import (
     dedupe_by_event,
+    dedupe_contract_ids_by_event,
     event_ticker_of,
     is_correlated_pair,
 )
@@ -156,3 +157,87 @@ class TestDedupeByEvent:
         result = dedupe_by_event(sigs)
         # BTC and ETH are different "events" under this naive split
         assert len(result) == 2
+
+
+class TestDedupeContractIdsByEvent:
+    """String-level defense-in-depth dedup at config-load time."""
+
+    def test_dedupes_nhl_binary_pair(self) -> None:
+        """NHL game contracts encode date+matchup in the contract_id, so
+        string-level event_ticker_of() is safe to dedup on."""
+        ids = [
+            "KXNHLGAME-26APR16STLUTA-STL",
+            "KXNHLGAME-26APR16STLUTA-UTA",
+        ]
+        result = dedupe_contract_ids_by_event(ids)
+        assert len(result) == 1
+        # Alphabetical tie-break: STL < UTA
+        assert result[0] == "KXNHLGAME-26APR16STLUTA-STL"
+
+    def test_keeps_distinct_nhl_games(self) -> None:
+        ids = [
+            "KXNHLGAME-26APR16STLUTA-STL",
+            "KXNHLGAME-26APR16LACGY-LA",
+        ]
+        result = dedupe_contract_ids_by_event(ids)
+        assert set(result) == set(ids)
+
+    def test_passes_mlb_through_unchanged(self) -> None:
+        """MLB contract_ids drop the game date — string-level dedup would
+        over-collapse across the season. They rely on contract_generator."""
+        ids = [
+            "KXMLB-26-WIN-NYY",
+            "KXMLB-26-WIN-BOS",
+            "KXMLB-26-WIN-LAD",
+        ]
+        result = dedupe_contract_ids_by_event(ids)
+        assert result == ids
+
+    def test_passes_nfl_through_unchanged(self) -> None:
+        """NFL KXNFL-{YY}-WIN-{TEAM} pattern lacks game date too."""
+        ids = [
+            "KXNFL-26-WIN-KC",
+            "KXNFL-26-WIN-BAL",
+        ]
+        result = dedupe_contract_ids_by_event(ids)
+        assert result == ids
+
+    def test_passes_crypto_strikes_through(self) -> None:
+        """Crypto strike contracts at different levels are independent."""
+        ids = [
+            "KXBTCD-26MAY10-100000",
+            "KXBTCD-26MAY10-110000",
+        ]
+        result = dedupe_contract_ids_by_event(ids)
+        assert result == ids
+
+    def test_preserves_input_order(self) -> None:
+        ids = [
+            "KXNHLGAME-26APR16LACGY-LA",
+            "KXNHLGAME-26APR16STLUTA-UTA",  # dropped
+            "KXBTCD-26MAY10-100000",
+            "KXNHLGAME-26APR16STLUTA-STL",  # kept (alphabetical)
+        ]
+        result = dedupe_contract_ids_by_event(ids)
+        assert result == [
+            "KXNHLGAME-26APR16LACGY-LA",
+            "KXBTCD-26MAY10-100000",
+            "KXNHLGAME-26APR16STLUTA-STL",
+        ]
+
+    def test_empty_input(self) -> None:
+        assert dedupe_contract_ids_by_event([]) == []
+
+    def test_mixed_nhl_and_passthrough(self) -> None:
+        ids = [
+            "KXNHLGAME-26APR16STLUTA-STL",
+            "KXNHLGAME-26APR16STLUTA-UTA",
+            "KXMLB-26-WIN-NYY",
+            "KXMLB-26-WIN-BOS",
+        ]
+        result = dedupe_contract_ids_by_event(ids)
+        # NHL pair collapses to one, MLB both pass through
+        assert len(result) == 3
+        assert "KXNHLGAME-26APR16STLUTA-STL" in result
+        assert "KXMLB-26-WIN-NYY" in result
+        assert "KXMLB-26-WIN-BOS" in result
