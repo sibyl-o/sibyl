@@ -12,3 +12,6 @@
 - 2026-05-02 2016Z — [`consult-with-experts-and-giggly-mango`](2026-05-02_consult-with-experts-and-giggly-mango.md) — Comprehensive Frontend / Dashboard Audit Plan — sibyl.oldham.io
 - 2026-05-02 2149Z — [`given-the-sibyl-system-bubbly-newell`](2026-05-02_given-the-sibyl-system-bubbly-newell.md) — Sibyl Futures Expansion — Plan
 - 2026-05-09 2114Z — [`recursive-rolling-nygaard`](2026-05-09_recursive-rolling-nygaard.md) — Plan — Economics Settler + Kill-Switch Auto-Recovery + Smoke-Test Cleanup
+- 2026-05-10 1227Z — [`ci-cleanup-g1-g7-glowing-wirth`](2026-05-10_ci-cleanup-g1-g7-glowing-wirth.md) — Plan: CI cleanup → boundary refactor Phase 1 → G1-G7 IBKR → Festina shadow stats → boundary Phase 2
+- 2026-05-10 1337Z — [`to-what-extent-have-atomic-donut`](2026-05-10_to-what-extent-have-atomic-donut.md) — Crypto Trading Domain — Ground Truth + Improvement Plan
+- 2026-05-10 1907Z — [`can-you-get-started-wise-rose`](2026-05-10_can-you-get-started-wise-rose.md) — Stage 3 — Train 5 DL Experts on Equities + Wire DL Stacker
