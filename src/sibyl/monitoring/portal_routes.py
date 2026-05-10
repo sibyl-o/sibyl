@@ -2970,6 +2970,49 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         return result
 
+    @router.get("/api/festina/revalidations")
+    async def api_festina_revalidations(
+        _role: Role = require_role(Role.ANALYST),
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        """Latest revalidation verdicts (Stream 7d).
+
+        Returns the most-recent ``model_revalidations`` rows so the
+        Festina panel can render the verdict + IC alongside the existing
+        source/composite stats. Bounded to ``limit`` rows (default 10)
+        so the JSON payload stays small even after years of quarterly
+        revalidations.
+
+        Path note: kept at ``/api/festina/...`` (no ``/portal`` prefix)
+        to match the operator runbook in PR #14, even though the rest
+        of the festina dashboard surface lives under ``/api/portal``.
+
+        Shape:
+            {"revalidations": [...], "count": N}
+
+        Each row mirrors ``ModelRevalidationsRepository._row_to_dict``:
+        revalidation_id, model_id, verdict, new_ic, new_ic_ir,
+        new_hit_rate, config_hash, notes, ran_at (ISO).
+
+        Empty list (count=0) is the common case until the first
+        ``sibyl equities revalidate`` invocation lands a row — that's
+        itself a useful signal that no revalidation has been performed
+        yet, surfaced as the "no revalidation yet" panel state.
+        """
+        try:
+            from sibyl.models.revalidations import ModelRevalidationsRepository
+
+            repo = ModelRevalidationsRepository()
+            # Cap at 100 to defend against ?limit=99999 abuse — the
+            # default of 10 is plenty for the panel and even a
+            # quarterly schedule produces only ~4 rows/year/model.
+            n = max(1, min(100, int(limit)))
+            rows = repo.latest_n(n)
+            return {"revalidations": rows, "count": len(rows)}
+        except Exception as exc:  # noqa: BLE001 — degraded read must not 500
+            logger.warning("revalidations route failed: %s", exc)
+            return {"revalidations": [], "count": 0, "error": str(exc)}
+
     @router.get("/api/portal/worklist")
     async def api_portal_worklist(
         _role: Role = require_role(Role.ANALYST),
