@@ -19,11 +19,16 @@ import logging
 import math
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
 from sibyl.ipc.bridge import DXBridge
-from sibyl.ipc.message import OptionsMarketData, OptionsMarketDataQueue
+from sibyl.ipc.message import (
+    OptionChainGreek,
+    OptionsMarketData,
+    OptionsMarketDataQueue,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +42,13 @@ class _FestinaMiss(Exception):
 
 
 class OptionsDataWriter:
-    """Assemble UW + FMP data per ticker → write to IPC for OCaml."""
+    """Assemble UW + FMP data per ticker → write to IPC for OCaml.
+
+    Phase 8 (ADR-004): when an IBKR client is provided, also populate
+    per-strike chain Greeks for each ticker. The OCaml covered_call /
+    iron_condor strategies use these for Israelov strike selection
+    instead of the aggregate IV/GEX scalars.
+    """
 
     def __init__(
         self,
@@ -45,12 +56,21 @@ class OptionsDataWriter:
         data_dir: str = "data/equities",
         *,
         interval_seconds: float = 900.0,  # 15 minutes
+        ibkr_client: Any | None = None,
+        ibkr_atm_only: bool = True,
+        ibkr_max_expiries: int = 2,
     ) -> None:
         self._bridge = bridge or DXBridge()
         self._data_dir = data_dir
         self._interval = interval_seconds
         self._running = False
         self._warned_scores_missing = False
+        # IBKR is optional — if absent, chain_greeks stays empty () in
+        # the IPC payload and OCaml falls back to the aggregate IV/GEX
+        # fields (existing behavior).
+        self._ibkr = ibkr_client
+        self._ibkr_atm_only = ibkr_atm_only
+        self._ibkr_max_expiries = ibkr_max_expiries
 
     async def run(self, tickers: list[str]) -> None:
         """Periodic loop: write options market data every interval."""
@@ -81,6 +101,13 @@ class OptionsDataWriter:
         for ticker in tickers:
             try:
                 entry = self._build_entry(store, ticker)
+                # Phase 8 (ADR-004): augment with IBKR per-strike Greeks
+                # if an IBKR client was provided. Done as a separate await
+                # so the parquet build can't block on a slow IBKR call.
+                if self._ibkr is not None:
+                    chain = await self._fetch_chain_greeks(ticker, entry.spot_price_cents)
+                    if chain:
+                        entry = _replace_chain_greeks(entry, chain)
                 entries.append(entry)
             except Exception:
                 logger.debug("Failed to build options data for %s", ticker, exc_info=True)
@@ -92,6 +119,65 @@ class OptionsDataWriter:
             logger.info("Wrote options market data for %d/%d tickers", len(entries), len(tickers))
 
         return len(entries)
+
+    async def _fetch_chain_greeks(
+        self, ticker: str, spot_cents: int
+    ) -> tuple[OptionChainGreek, ...]:
+        """Pull per-strike Greeks for the next N expiries from IBKR.
+
+        atm_only: only fetch the strike closest to spot at each expiry.
+        max_expiries: cap on number of expiries (closest first) to avoid
+        blowing the IB Gateway market-data line budget (default 100 lines).
+        """
+        try:
+            chain = await self._ibkr.get_option_chain(ticker)
+        except Exception:
+            logger.debug("IBKR option chain fetch failed for %s", ticker, exc_info=True)
+            return ()
+
+        spot = float(spot_cents) / 100.0 if spot_cents else 0.0
+
+        results: list[OptionChainGreek] = []
+        for expiry_info in chain[: self._ibkr_max_expiries]:
+            strikes = list(expiry_info.strikes)
+            if not strikes:
+                continue
+            if self._ibkr_atm_only and spot > 0:
+                strike = min(strikes, key=lambda s: abs(s - spot))
+                target_strikes = [strike]
+            else:
+                target_strikes = strikes
+            for strike in target_strikes:
+                for right in ("C", "P"):
+                    try:
+                        snap = await self._ibkr.get_option_greeks_snapshot(
+                            ticker, expiry_info.expiry, strike, right, timeout=5.0
+                        )
+                        results.append(
+                            OptionChainGreek(
+                                expiry=snap.expiry,
+                                strike=snap.strike,
+                                right=snap.right,
+                                bid=snap.bid,
+                                ask=snap.ask,
+                                last=snap.last,
+                                iv=snap.iv,
+                                delta=snap.delta,
+                                gamma=snap.gamma,
+                                vega=snap.vega,
+                                theta=snap.theta,
+                            )
+                        )
+                    except Exception:
+                        logger.debug(
+                            "IBKR greeks fetch failed for %s %s %s%s",
+                            ticker,
+                            expiry_info.expiry,
+                            strike,
+                            right,
+                            exc_info=True,
+                        )
+        return tuple(results)
 
     def _build_entry(self, store, ticker: str) -> OptionsMarketData:
         """Build OptionsMarketData for a single ticker from parquet store."""
@@ -372,6 +458,39 @@ class OptionsDataWriter:
             shares_held=shares_held,
             updated_at=now,
         )
+
+
+def _replace_chain_greeks(
+    entry: OptionsMarketData, chain: tuple[OptionChainGreek, ...]
+) -> OptionsMarketData:
+    """Return a new OptionsMarketData with chain_greeks set.
+
+    OptionsMarketData is frozen so we have to construct a new instance
+    rather than mutate. Spreads all existing fields and overrides one.
+    """
+    return OptionsMarketData(
+        ticker=entry.ticker,
+        spot_price_cents=entry.spot_price_cents,
+        iv_30d=entry.iv_30d,
+        rv_30d=entry.rv_30d,
+        iv_rank=entry.iv_rank,
+        iv_rv_spread=entry.iv_rv_spread,
+        gex_sign=entry.gex_sign,
+        gex_zscore=entry.gex_zscore,
+        max_pain_cents=entry.max_pain_cents,
+        si_float_pct=entry.si_float_pct,
+        squeeze_score=entry.squeeze_score,
+        pc_ratio=entry.pc_ratio,
+        inst_net_buying=entry.inst_net_buying,
+        insider_conviction=entry.insider_conviction,
+        analyst_consensus=entry.analyst_consensus,
+        seasonal_return=entry.seasonal_return,
+        dcf_upside=entry.dcf_upside,
+        conviction=entry.conviction,
+        shares_held=entry.shares_held,
+        updated_at=entry.updated_at,
+        chain_greeks=chain,
+    )
 
 
 def _get(row, key: str, default: float = 0.0) -> float:

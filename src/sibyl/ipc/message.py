@@ -285,6 +285,29 @@ class GreeksResponse:
 
 
 @dataclass(frozen=True, slots=True)
+class OptionChainGreek:
+    """Per-strike Greeks snapshot from a broker (currently IBKR).
+
+    Added 2026-05-09 (Phase 8 of ADR-004 fan-out): replaces the
+    aggregate IV/GEX-only data flow with per-strike Greeks the OCaml
+    covered_call / iron_condor strategies need for Israelov strike
+    selection. NaN for any greek the broker could not compute.
+    """
+
+    expiry: str  # YYYYMMDD
+    strike: float
+    right: str  # 'C' or 'P'
+    bid: float
+    ask: float
+    last: float
+    iv: float
+    delta: float
+    gamma: float
+    vega: float
+    theta: float
+
+
+@dataclass(frozen=True, slots=True)
 class OptionsMarketData:
     """Per-ticker options context for OCaml strategy decisions."""
 
@@ -308,6 +331,11 @@ class OptionsMarketData:
     conviction: float  # ML model conviction 0-1
     shares_held: int
     updated_at: str
+    # Per-strike chain Greeks from IBKR (Phase 8 / ADR-004). Empty list
+    # when IBKR Gateway is unavailable or the writer wasn't configured
+    # with an IBKR client. OCaml strategies fall back to the aggregate
+    # iv_30d / gex fields when this is empty.
+    chain_greeks: tuple[OptionChainGreek, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

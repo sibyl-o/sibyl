@@ -88,6 +88,27 @@ type vol_arb_ipc =
   }
 [@@deriving yojson]
 
+(** Per-strike Greeks snapshot from a broker (currently IBKR).
+
+    Added 2026-05-09 (Phase 8 of ADR-004 fan-out): replaces the
+    aggregate IV/GEX-only flow with per-strike Greeks needed for
+    Israelov strike selection in covered_call/iron_condor strategies.
+    NaN for any greek the broker could not compute. *)
+type option_chain_greek =
+  { expiry : string             (** YYYYMMDD *)
+  ; strike : float
+  ; right : string              (** "C" or "P" *)
+  ; bid : float
+  ; ask : float
+  ; last : float
+  ; iv : float
+  ; delta : float
+  ; gamma : float
+  ; vega : float
+  ; theta : float
+  }
+[@@deriving yojson]
+
 (** Per-ticker options market data — Python writes UW/FMP data, OCaml reads
     for strategy decisions.  Replaces all hardcoded placeholders in
     covered_call/csp/vrp/iron_condor/protective_put strategies. *)
@@ -112,6 +133,10 @@ type options_market_data =
   ; conviction : float          (** ML model conviction 0-1 *)
   ; shares_held : int           (** current equity position size *)
   ; updated_at : string
+  ; chain_greeks : option_chain_greek list [@default []]
+    (** Per-strike Greeks from IBKR (Phase 8). Empty when no IBKR
+        client wired into Python OptionsDataWriter — strategies fall
+        back to the aggregate iv_30d / gex fields when this is []. *)
   }
 [@@deriving yojson]
 
