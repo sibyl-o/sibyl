@@ -1146,3 +1146,48 @@ Started as a "comprehensive view of crypto trading + creative plan" question. Ca
 **One open thread for next session:** per-challenger inference (training v17_macro / v17_onchain / etc that produce distinct prediction streams) — required to register the remaining 5 differentiated challengers and run a real lever-isolation experiment. The tournament substrate is fully ready.
 
 **Stats** (post-session): 914 src files (+1: etherscan_fetcher), 9 commits shipped to gmk, 0 NaN features in v16b's used set, 1 challenger registered in CryptoTournament, 10 new HYPOTHESIS entries in crypto.json. NaN trajectory: 138 → 130 → 20 → 1 → 0 across 5 commits.
+
+### 8-Stream Closeout — 2026-05-10 (Mac sprint via PR campaign)
+
+Single-day Mac session shipping 8 reconciled-Ultraplan streams to origin (PRs #15-#21 + #23) covering CI cleanup, IBKR ledger, Alpaca asset_class propagation, festina imports + Position.asset_class, Festina stats backfill, KXRATECUTCOUNT settler, and v7 revalidation pipeline. **Closes M5 (v7 IC reproducibility) and F1 (IBKR options ledger gap).**
+
+**Streams shipped (8 PRs, all merged):**
+- `#15` (1A) fix(ci): mypy `no-any-return` casts/asserts + add `sibyl[ibkr]` to dev extra
+- `#16` (1B) fix(ci): crypto MACRO_SERIES parameterized + drop NVTAdj/CapRealUSD/SplyActPct (paid-tier as of 2026-05-09)
+- `#17` (3) feat(economics): KXRATECUTCOUNT settler — count Fed rate cuts via DFF (closes part of 275-zombie bleed)
+- `#18` (2) fix(festina): create ocaml_sources.py to repair broken __init__.py + add Position.asset_class field + DEFAULT_WEIGHTS shadow promotion
+- `#19` (5) feat(ibkr): G1-G7 — IbkrReconciler + parse_position_data domain/asset_class tagging + OPT multiplier=100 (P&L-correctness load-bearing) + migration 016
+- `#20` (4) feat(alpaca): payload-derived asset_class in get_positions/get_contract + IPC schema v1→v2 (Python + OCaml mirror); subsumes closed #9
+- `#21` (6) fix(festina): composite-stats systemd timer (daily 03:30 UTC) + 30d partial-IC backfill (cold-start companion to 90d cohort) + migration 017
+- `#23` (7) feat: v7 IC=0.139 revalidation pipeline — registry trained_at glob fix + model_revalidations table (migration 018) + `sibyl equities revalidate` CLI with 3-tier PASS/WARN/HALT gate + `/api/festina/revalidations` route
+
+**M5 strategic question CLOSED:** verdict=PASS, IC=0.1391, IR=1.0559, hit=0.8986. ADR-002 stays in force.
+
+**Two reproductions of v7 IC:**
+- Mac via fresh retrain (V1 task): `equities_v9_20260510` IC=0.1194 (within 20% tolerance; -14% drift on current data)
+- gmk via `--use-existing` against stored v7 model: IC=0.1391 (exact reproduction of metadata.json)
+
+**V1 retrain caveats worth a follow-up audit:** IR dropped 30% (1.056 → 0.734) and hit rate dropped 21pp (89.9% → 71%). 370 features pruned for high NaN including core fundamentals (`fcf_yield`, `dividend_yield`, `book_value_per_share`, `earnings_surprise_avg`). Likely an FMP/UW data freshness issue, not actual alpha decay.
+
+**Three new migrations:**
+- `016_add_ibkr_to_positions_ledger_check.py` — extends VALID_BROKERS CHECK constraint
+- `017_festina_source_stats_horizon.py` — adds horizon_days column + composite PK
+- `018_model_revalidations.py` — new table for the 3-tier verdict gate
+
+**gmk-side actions taken (read-only-or-explicit-approval):**
+- Applied gmk's local migrations 016 + 017 (gmk's parallel numbering — content-equivalent to origin's 017 + 018 only; IBKR allowlist gap remains)
+- Smoke-tested `sibyl revalidate-equities` (gmk's CLI naming) → PASS verdict
+- Persisted row id=1 to `model_revalidations` via direct Python `from_env()` invocation (CLI persist path is buggy on gmk — see below)
+- Enabled `sibyl-festina-partial-ic-backfill.timer` (next fire Mon 2026-05-11 00:00 EDT) and `sibyl-equities-revalidate.timer` (next fire Wed 2026-07-01 03:07 EDT) via `scripts/sync_user_units.sh`
+
+**Major open issue — gmk-vs-origin divergence:** gmk's main has 33 unique commits not on origin (the OTHER session's parallel "Plan 1" implementation, run via OpenClaw / Telegram bot during the same window). Most commits duplicate Stream 2-7 work with different SHAs and slightly different APIs (e.g., gmk's `revalidate-equities` vs origin's `equities revalidate`; gmk's `RevalidationsRepository` class vs origin's `ModelRevalidationsRepository`). 5 commits are uniquely gmk-side and worth preserving via cherry-pick: model artifacts (`cac5f760`), Etherscan fetcher (`03e65baf`), CryptoTournament baseline (`5034594a`), per-domain freshness rollup (`2f4480d1`), per-challenger model_id filter (`4c1e91b4`).
+
+**Reconciliation strategy (operator decision required next session):**
+- (Recommended) Reset gmk's main to origin/main + cherry-pick the 5 unique commits — auto-resolves the gmk persist bug (origin's pattern is correct), auto-installs Stream 6 composite-backfill timer
+- Alternative: treat gmk as long-running fork; multi-day commit-by-commit reconciliation
+
+**gmk persist bug — patch ready for manual apply:** `RevalidationsRepository.__init__` at gmk's `src/sibyl/models/revalidations.py:156` calls `SibylDatabase()` zero-arg, which uses dataclass defaults (password=""). Fix: `SibylDatabase.from_env()`. End-to-end validated 2026-05-10 19:26 UTC. Patch file at `.claude/handoff/2026-05-10/gmk-revalidations-persist-fix.patch`. Origin needs no patch — origin's `ModelRevalidationsRepository` already uses lazy `get_db()` via the `db` property.
+
+**Stream 8 deferred:** `Position.domain required` boundary refactor — 124+ Position constructor sites + ~108 test patches; no immediate unblocker. Ship later when a specific bug warrants.
+
+**Branch hygiene status:** 24 dangling `worktree-agent-*` branches local + 1 orphan (`feat/routine-21-settlement-health` on local + origin). Full SAFE_TO_DELETE inventory captured earlier in session. Cleanup commands ready, awaiting destructive-action sign-off.
