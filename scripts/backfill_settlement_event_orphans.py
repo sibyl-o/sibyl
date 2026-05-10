@@ -171,10 +171,16 @@ def _backfill_row(cursor, *, event_id: int, domain: str) -> None:
 
 
 def _open_db():
-    """Open a SibylDatabase connection. Imported lazily so --help works without psycopg."""
+    """Open a SibylDatabase connection. Imported lazily so --help works without psycopg.
+
+    Uses ``from_env()`` because the bare ``SibylDatabase()`` constructor
+    builds a default-valued config with ``password=""`` (db.py:83), so
+    the psycopg2 pool attempts to connect without auth and fails with
+    "no password supplied" against gmk's Postgres.
+    """
     from sibyl.db import SibylDatabase
 
-    return SibylDatabase()
+    return SibylDatabase.from_env()
 
 
 def run(*, execute: bool, limit: int) -> dict:
