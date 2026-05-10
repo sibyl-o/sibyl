@@ -384,14 +384,36 @@ class IBKRClient(MarketClient):
     def _lookup_position_multiplier(self, ib_position) -> int:  # type: ignore[no-untyped-def]
         """Resolve the contract multiplier for a single IBKR position.
 
-        Returns 1 for non-futures positions (equity, ForecastEx, options
-        in this codebase) so existing call sites are byte-identical.
-        Returns the family ``multiplier_cents`` from FuturesContractRegistry
-        for FUT-typed positions whose root symbol is registered. Falls back
-        to 1 with a warning when an unfamiliar future is encountered — the
-        operator is alerted that P&L will be wrong for that contract.
+        * STK (equity) → 1
+        * OPT on FORECASTX (ForecastEx prediction-market) → 1
+          (price already in cents via :func:`_forecastex_to_cents`)
+        * OPT on any other venue (single-name + index options) → **100**.
+          Standard listed-option multiplier — 1 contract = 100 shares of
+          underlying. Returning 1 here would silently 100x-understate
+          option P&L the moment IBKR options writes into the ledger.
+          (Stream 5, G7 fix.)
+        * FUT → family ``multiplier_cents`` from FuturesContractRegistry,
+          1 with a warning if the root is unknown.
+        * Anything else → 1 (defensive default).
         """
         sec_type = getattr(ib_position.contract, "secType", "")
+        exchange = getattr(ib_position.contract, "exchange", "")
+
+        if sec_type == "OPT":
+            # ForecastEx options price natively in 0..1 dollars; converted
+            # to 1..99 cents by _forecastex_to_cents — multiplier stays 1.
+            if exchange in ("FORECASTX", "FORECASTEX"):
+                return 1
+            root = getattr(ib_position.contract, "symbol", "")
+            if not root:
+                logger.warning(
+                    "IBKR OPT position with empty symbol — multiplier=100 "
+                    "applied (standard listed-option contract size). Verify "
+                    "this is a US-listed option, not an exotic with a "
+                    "non-100 multiplier."
+                )
+            return 100
+
         if sec_type != "FUT":
             return 1
         if self._futures_registry is None:
