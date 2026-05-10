@@ -104,6 +104,15 @@ MAILTO=""
 # challengers. Capped to bound downstream tournament cost.
 0 12 * * 0  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/13-weekly-lessons-synthesis.sh
 
+# ─── Cross-domain tournament digest (Sun 14:00 UTC, ~1 claude turn) ──
+# Sits AFTER the weekly synthesizer (12:00) and auto-deprecate (13:00)
+# so it sees freshly pruned state. Reads each domain's tournament
+# leaderboard + the same 7d window of lessons, asks claude --print for
+# CROSS-DOMAIN patterns (e.g. "FOMC week distorts equity factor IR"),
+# emits up to 3 HYPOTHESIS tickets. The complement to routine 13: 13
+# reasons within a single domain silo, 22 bridges across them. ADR-005 §6.
+0 14 * * 0  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/22-cross-domain-tournament-digest.sh
+
 # DST notes:
 # All times are in UTC for cron compatibility (cron doesn't honor TZ
 # changes well on Debian). The EDT offsets are +4 from CT/-4 from UTC.

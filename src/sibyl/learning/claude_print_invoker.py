@@ -1,0 +1,232 @@
+"""Shared invocation layer for ``claude --print`` and Ollama fallback.
+
+Background
+----------
+Sibyl's claude-routines (and any ad-hoc script that wants to call an
+LLM from cron) need three things consistently:
+
+1. **Locate the claude binary** robustly under systemd PATH quirks.
+2. **Strip ANTHROPIC_API_KEY from the subprocess env** so claude routes
+   the call through the operator's Max-plan session
+   (~/.claude/.credentials.json) rather than charging the paid API key.
+   This regression bit us once already — see ``project_flywheel_stabilization``
+   memory for the post-mortem.
+3. **Fall back to local Ollama** when claude is unreachable so a single
+   provider outage doesn't break the flywheel.
+
+These three concerns originally lived inline in
+``scripts/weekly_lessons_synthesis.py`` (commit f8a53769 area). Lifted
+here on 2026-05-10 so the cross-domain digest routine + future claude-
+driven routines reuse the exact same invocation contract — keeping the
+auth + fallback policy in one place so it can't drift across callers.
+
+Public surface
+--------------
+- :func:`call_llm` — try claude, fall back to ollama, return (text, provider)
+- :func:`call_claude` — claude --print only (returns None on any failure)
+- :func:`call_ollama` — local ollama only (returns None on any failure)
+- :func:`record_provider_use` — append outcome to the dashboard counter
+
+All four functions are safe to call from cron; they log structured
+warnings on failure and never raise.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+_PROVIDER_COUNTER_PATH = Path("data/llm_provider_stats.json")
+_PINNED_CLAUDE_BIN = "/home/sibyl/.local/bin/claude"
+_DEFAULT_TIMEOUT_S = 600
+_DEFAULT_OLLAMA_MODEL = "qwen2.5:7b"
+_DEFAULT_OLLAMA_URL = "http://localhost:11434"
+
+
+def resolve_claude_bin() -> str:
+    """Locate the ``claude`` binary — defense-in-depth against systemd PATH quirks.
+
+    Lookup order:
+    1. ``SIBYL_CLAUDE_CLI_BIN`` env override.
+    2. ``/home/sibyl/.local/bin/claude`` — the pinned install on gmk.
+    3. ``shutil.which("claude")`` — fallback for dev machines.
+    4. Bare ``"claude"`` — last-resort, surfaces FileNotFoundError to caller.
+    """
+    override = os.environ.get("SIBYL_CLAUDE_CLI_BIN")
+    if override and Path(override).is_file():
+        return override
+    if Path(_PINNED_CLAUDE_BIN).is_file():
+        return _PINNED_CLAUDE_BIN
+    found = shutil.which("claude")
+    if found:
+        return found
+    return "claude"
+
+
+def claude_subprocess_env() -> dict[str, str]:
+    """Build the env for the claude subprocess.
+
+    CRITICAL: strip ``ANTHROPIC_API_KEY`` (and friends) from the inherited
+    env. Claude Code's authentication priority is:
+
+        ANTHROPIC_API_KEY env > .credentials.json (subscription session)
+
+    If ``/etc/sibyl/env`` exports ``ANTHROPIC_API_KEY`` (it does, for other
+    consumers like ``LLMSignalCache``), Claude Code routes invocations
+    through the API instead of the operator's Max plan subscription. The
+    result is "Credit balance is too low" errors even though the
+    subscription is paid + active.
+
+    By stripping these vars from the subprocess env, claude falls back to
+    its on-disk session credentials and bills against the subscription
+    as intended.
+    """
+    env = dict(os.environ)
+    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_API_KEY"):
+        env.pop(key, None)
+    return env
+
+
+def call_claude(prompt: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> str | None:
+    """Invoke ``claude --print`` with ``prompt``; return stdout on success.
+
+    Returns ``None`` on any failure (binary missing, timeout, non-zero
+    exit). Caller should fall back to Ollama via :func:`call_ollama` so
+    the routine never blocks the flywheel on a single LLM-provider outage.
+    """
+    bin_path = resolve_claude_bin()
+    try:
+        result = subprocess.run(
+            [bin_path, "--print"],
+            input=prompt,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+            env=claude_subprocess_env(),
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        logger.warning("claude --print unavailable (bin=%s): %s", bin_path, exc)
+        return None
+    if result.returncode != 0:
+        logger.warning(
+            "claude --print exited %d (bin=%s): %s",
+            result.returncode,
+            bin_path,
+            (result.stderr or "")[:200],
+        )
+        return None
+    return result.stdout
+
+
+def call_ollama(
+    prompt: str,
+    *,
+    model: str | None = None,
+    timeout_s: int = _DEFAULT_TIMEOUT_S,
+    base_url: str | None = None,
+) -> str | None:
+    """Free local fallback when claude is unavailable.
+
+    Hits Ollama's ``/api/generate`` over HTTP. Lookup order for model:
+
+    1. ``model`` arg (explicit caller override).
+    2. ``SIBYL_OLLAMA_MODEL`` env var.
+    3. ``qwen2.5:7b`` — default model pulled on gmk for routine use.
+
+    Returns ``None`` on any failure (ollama down, model not pulled,
+    timeout, malformed response).
+    """
+    import urllib.error
+    import urllib.request
+
+    base = base_url or os.environ.get("SIBYL_OLLAMA_URL", _DEFAULT_OLLAMA_URL)
+    chosen_model = model or os.environ.get("SIBYL_OLLAMA_MODEL", _DEFAULT_OLLAMA_MODEL)
+
+    body = json.dumps(
+        {
+            "model": chosen_model,
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": 0.2, "num_ctx": 16384},
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base}/api/generate",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+        logger.warning("ollama call failed (model=%s, base=%s): %s", chosen_model, base, exc)
+        return None
+    text = payload.get("response")
+    if not isinstance(text, str) or not text.strip():
+        logger.warning("ollama returned empty response (model=%s)", chosen_model)
+        return None
+    return text
+
+
+def record_provider_use(provider: str, *, ok: bool) -> None:
+    """Append a single LLM-call outcome to the dashboard-visible counter.
+
+    ``data/llm_provider_stats.json`` keeps running totals so the dashboard
+    can surface "preferred provider (claude) failed N times in last 24h,
+    falling back to ollama." If claude starts silently failing (billing
+    leak, expired session), the operator sees it on the dashboard rather
+    than discovering it days later.
+
+    Best-effort: any IO failure is swallowed — the counter is observability,
+    not a correctness primitive.
+    """
+    try:
+        _PROVIDER_COUNTER_PATH.parent.mkdir(parents=True, exist_ok=True)
+        if _PROVIDER_COUNTER_PATH.is_file():
+            stats = json.loads(_PROVIDER_COUNTER_PATH.read_text())
+        else:
+            stats = {"by_provider": {}, "last_call": {}}
+        bp = stats.setdefault("by_provider", {})
+        bucket = bp.setdefault(provider, {"ok": 0, "fail": 0})
+        bucket["ok" if ok else "fail"] += 1
+        stats["last_call"] = {
+            "provider": provider,
+            "ok": ok,
+            "ts": datetime.now(UTC).isoformat(),
+        }
+        _PROVIDER_COUNTER_PATH.write_text(json.dumps(stats, indent=2))
+    except OSError:
+        logger.debug("could not write provider counter", exc_info=True)
+
+
+def call_llm(prompt: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> tuple[str | None, str]:
+    """Try claude (Max plan subscription) first, fall back to local Ollama.
+
+    Returns ``(text, provider_label)``. ``text`` is ``None`` only if BOTH
+    providers failed. ``provider_label`` is one of ``"claude"``,
+    ``"ollama"``, or ``"none"`` for the all-providers-failed case.
+
+    Records each attempted call to ``data/llm_provider_stats.json`` for
+    dashboard surfacing.
+    """
+    out = call_claude(prompt, timeout_s=timeout_s)
+    if out is not None:
+        record_provider_use("claude", ok=True)
+        return out, "claude"
+    record_provider_use("claude", ok=False)
+
+    out = call_ollama(prompt, timeout_s=timeout_s)
+    if out is not None:
+        record_provider_use("ollama", ok=True)
+        return out, "ollama"
+    record_provider_use("ollama", ok=False)
+    return None, "none"
