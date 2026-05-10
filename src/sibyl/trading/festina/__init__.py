@@ -64,6 +64,13 @@ def _require_tz_aware(dt: datetime, name: str) -> None:
 # Original 0.37 accumulation weight split ~half-and-half between accumulation
 # and equities_v7 to keep the thesis that institutional flow + model signal
 # lead fundamentals/analyst coverage. Other weights retained proportionally.
+#
+# Three OCaml-DX-derived sources (vol_term, vrp, stress_headroom) are
+# included at weight 0.0 (shadow). They're plumbed end-to-end through the
+# composite + CLI + systemd timer so flipping them on is a config-only
+# change once their walk-forward IC is validated alongside the existing
+# 7-source composite. Sum of weights stays at 1.0 — verified in
+# tests/unit/trading/test_default_weights.py.
 DEFAULT_WEIGHTS: dict[str, float] = {
     "equities_v7": 0.20,
     "accumulation": 0.20,
@@ -72,6 +79,9 @@ DEFAULT_WEIGHTS: dict[str, float] = {
     "options_flow": 0.11,
     "fundamentals": 0.11,
     "insider": 0.10,
+    "vol_term": 0.0,
+    "vrp": 0.0,
+    "stress_headroom": 0.0,
 }
 
 
@@ -381,10 +391,17 @@ class ConvictionComposite:
         if missing and self._config.missing_source_policy == "redistribute":
             missing_weight = sum(self._weights[s] for s in missing)
             present_weight = 1.0 - missing_weight
-            # present_weight > 0 is guaranteed because len(contributions) >= min_sources >= 1.
-            scale = 1.0 / present_weight
-            contributions = {k: v * scale for k, v in contributions.items()}
-            accel_contributions = {k: v * scale for k, v in accel_contributions.items()}
+            # Guard against the all-zero-weight degenerate case: if every
+            # present source is at weight 0.0 (e.g. only shadow OCaml sources
+            # in DEFAULT_WEIGHTS were supplied), present_weight is 0 and
+            # redistribution would divide by zero. Skip rescaling — the
+            # composite is the (zero) sum of zero-weighted contributions,
+            # which is the mathematically correct answer for "I asked for
+            # signals from sources that are weighted out".
+            if present_weight > 0.0:
+                scale = 1.0 / present_weight
+                contributions = {k: v * scale for k, v in contributions.items()}
+                accel_contributions = {k: v * scale for k, v in accel_contributions.items()}
         # policy == "neutral": missing sources contribute 0, no rescaling.
 
         composite = sum(contributions.values())
