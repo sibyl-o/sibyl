@@ -64,6 +64,16 @@ def _require_tz_aware(dt: datetime, name: str) -> None:
 # Original 0.37 accumulation weight split ~half-and-half between accumulation
 # and equities_v7 to keep the thesis that institutional flow + model signal
 # lead fundamentals/analyst coverage. Other weights retained proportionally.
+#
+# Shadow-mode entries (weight=0): vol_term, vrp, stress_headroom (added
+# 2026-05-10) are OCaml-DX-derived signals that fire and persist their
+# raw_magnitudes in by_source for IC study without affecting live conviction.
+# Caveat: ConvictionComposite._score_ticker counts ALL fired sources toward
+# min_sources, including weight=0 ones. With min_sources=3, a ticker covered
+# only by the three shadow sources would pass the gate at composite=0, which
+# verdict_from_score maps to WATCH. In practice equities_v7 covers the full
+# S&P 500 universe so this corner case doesn't surface; revisit if a future
+# config sets min_sources higher than the count of non-shadow sources.
 DEFAULT_WEIGHTS: dict[str, float] = {
     "equities_v7": 0.20,
     "accumulation": 0.20,
@@ -72,6 +82,9 @@ DEFAULT_WEIGHTS: dict[str, float] = {
     "options_flow": 0.11,
     "fundamentals": 0.11,
     "insider": 0.10,
+    "vol_term": 0.0,
+    "vrp": 0.0,
+    "stress_headroom": 0.0,
 }
 
 
