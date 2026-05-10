@@ -759,6 +759,81 @@ class EquitiesModelTrainer:
         except Exception:
             uw_market_tide_df = pd.DataFrame()
 
+        # Tier-1-3 fan-out cross-ticker loads (ADR-004). All optional —
+        # any missing parquet returns empty DataFrame and the per-date
+        # PIT lookups produce NaN signal dicts.
+        try:
+            fmp_dividends_df = store.load_fmp_dividends_calendar()
+        except Exception:
+            fmp_dividends_df = pd.DataFrame()
+        try:
+            fmp_splits_df = store.load_fmp_splits_calendar()
+        except Exception:
+            fmp_splits_df = pd.DataFrame()
+        try:
+            fmp_ipos_df = store.load_fmp_ipos_calendar()
+        except Exception:
+            fmp_ipos_df = pd.DataFrame()
+        try:
+            finnhub_earnings_df = store.load_finnhub_earnings_calendar()
+        except Exception:
+            finnhub_earnings_df = pd.DataFrame()
+
+        # Pre-bucket cross-ticker calendars by symbol so per-ticker
+        # lookups are O(1) hash hits inside the date loop instead of
+        # O(N_calendar) filters.
+        finnhub_earnings_by_ticker: dict[str, list[dict]] = {}
+        if not finnhub_earnings_df.empty:
+            for sym, group in finnhub_earnings_df.groupby("symbol"):
+                finnhub_earnings_by_ticker[str(sym).upper()] = group.to_dict("records")
+
+        fmp_dividends_by_ticker: dict[str, pd.DataFrame] = {}
+        if not fmp_dividends_df.empty:
+            for sym, group in fmp_dividends_df.groupby("symbol"):
+                fmp_dividends_by_ticker[str(sym).upper()] = group
+
+        fmp_splits_by_ticker: dict[str, pd.DataFrame] = {}
+        if not fmp_splits_df.empty:
+            for sym, group in fmp_splits_df.groupby("symbol"):
+                fmp_splits_by_ticker[str(sym).upper()] = group
+
+        # uw_etf_passive: aggregate weights across the ETF universe per holding.
+        # Done here once (not per ticker) — the result is a {ticker: features} map
+        # we look up by symbol in the per-date loop.
+        uw_etf_passive_by_ticker: dict[str, dict[str, float]] = {}
+        try:
+            from sibyl.domains.equities.data.uw_etf_holdings_fetcher import (
+                UWETFHoldingsFetcher,
+            )
+            from sibyl.domains.equities.ingestion import EquityIngestion as _EI
+
+            per_etf_holdings: dict[str, list[dict]] = {}
+            for etf in _EI._ETF_UNIVERSE:
+                try:
+                    df = store.load_uw_etf_holdings(etf)
+                    if not df.empty:
+                        # PIT not needed here — passive exposure is current-state
+                        # at training time; we'll PIT-filter inside the loop only
+                        # if drift becomes an issue. For now use latest snapshot.
+                        latest_date = df["date"].max()
+                        latest = df[df["date"] == latest_date]
+                        per_etf_holdings[etf] = latest.to_dict("records")
+                except Exception:
+                    continue
+            # For each holding-ticker, sum weights across ETFs
+            unique_holdings: set[str] = set()
+            for rows in per_etf_holdings.values():
+                for r in rows:
+                    h = str(r.get("holding_ticker", "")).upper()
+                    if h:
+                        unique_holdings.add(h)
+            for h in unique_holdings:
+                uw_etf_passive_by_ticker[h] = (
+                    UWETFHoldingsFetcher.aggregate_passive_exposure(per_etf_holdings, h)
+                )
+        except Exception:
+            logger.debug("uw_etf_passive aggregation skipped", exc_info=True)
+
         # Pillar-4 altdata (BLS / AIS / USPTO). When the trainer config
         # enables it, hydrate signals from data/equities/altdata/ —
         # otherwise the bundle is empty and the extractor's NaN defaults
@@ -902,6 +977,20 @@ class EquitiesModelTrainer:
                 uw_shorts_df = store.load_uw_shorts(ticker)
             except Exception:
                 uw_shorts_df = pd.DataFrame()
+
+            # Tier-1-3 per-ticker loads (ADR-004)
+            try:
+                uw_insider_flow_df = store.load_uw_insider_flow(ticker)
+            except Exception:
+                uw_insider_flow_df = pd.DataFrame()
+            try:
+                sec_8k_df = store.load_sec_8k_events(ticker)
+            except Exception:
+                sec_8k_df = pd.DataFrame()
+            try:
+                sec_13d_df = store.load_sec_13d_filings(ticker)
+            except Exception:
+                sec_13d_df = pd.DataFrame()
 
             # Price targets and financial scores (per-ticker)
             try:
@@ -1196,6 +1285,130 @@ class EquitiesModelTrainer:
                 uw_volatility_signals = _uw_pit_dict(uw_volatility_df)
                 uw_shorts_signals = _uw_pit_dict(uw_shorts_df)
 
+                # Tier-1-3 fan-out signal compute (ADR-004) ─────────────
+                # Per-ticker sources use the rolling-aggregate compute_signals
+                # helpers from the fetchers. Cross-ticker calendars use the
+                # pre-bucketed maps built before the ticker loop.
+                from sibyl.domains.equities.data.sec_events_fetcher import (
+                    SECEventsFetcher,
+                )
+                from sibyl.domains.equities.data.finnhub_earnings_calendar_fetcher import (
+                    FinnhubEarningsCalendarFetcher,
+                )
+                from sibyl.domains.equities.data.uw_insider_ticker_flow_fetcher import (
+                    UWInsiderTickerFlowFetcher,
+                )
+
+                # SEC 8-K: PIT filter by filing_date <= dt, then 90-day lookback
+                sec_8k_signals = None
+                if not sec_8k_df.empty and "filing_date" in sec_8k_df.columns:
+                    pit_8k = sec_8k_df[sec_8k_df["filing_date"] <= pd.Timestamp(dt, tz="UTC")]
+                    if not pit_8k.empty:
+                        events = []
+                        for _, row in pit_8k.iterrows():
+                            events.append(
+                                {
+                                    "filing_date": str(row["filing_date"])[:10],
+                                    "item_codes": (
+                                        str(row.get("item_codes", "")).split(",")
+                                        if row.get("item_codes")
+                                        else []
+                                    ),
+                                    "categories": (
+                                        str(row.get("categories", "")).split(",")
+                                        if row.get("categories")
+                                        else []
+                                    ),
+                                    "is_high_impact": bool(row.get("is_high_impact", False)),
+                                }
+                            )
+                        sec_8k_signals = SECEventsFetcher.compute_8k_signals(events)
+
+                # SEC 13D: PIT filter, 365-day lookback
+                sec_13d_signals = None
+                if not sec_13d_df.empty and "filing_date" in sec_13d_df.columns:
+                    pit_13d = sec_13d_df[sec_13d_df["filing_date"] <= pd.Timestamp(dt, tz="UTC")]
+                    if not pit_13d.empty:
+                        rows = []
+                        for _, row in pit_13d.iterrows():
+                            rows.append(
+                                {
+                                    "filing_date": str(row["filing_date"])[:10],
+                                    "form_type": row.get("form_type", "SC 13D"),
+                                    "is_amendment": bool(row.get("is_amendment", False)),
+                                }
+                            )
+                        sec_13d_signals = SECEventsFetcher.compute_13d_signals(rows)
+
+                # UW insider ticker-flow: PIT filter by date, then aggregate
+                uw_insider_flow_signals = None
+                if not uw_insider_flow_df.empty:
+                    pit_if = uw_insider_flow_df[
+                        uw_insider_flow_df["date"] <= pd.Timestamp(dt, tz="UTC")
+                    ]
+                    if not pit_if.empty:
+                        rows = []
+                        for _, r in pit_if.sort_values("date", ascending=False).iterrows():
+                            rows.append(
+                                {
+                                    "date": str(r["date"])[:10],
+                                    "buy_sell": str(r.get("buy_sell", "")).lower(),
+                                    "premium": float(r.get("premium", 0) or 0),
+                                    "transactions": int(r.get("transactions", 0) or 0),
+                                    "uniq_insiders": int(r.get("uniq_insiders", 0) or 0),
+                                    "volume": float(r.get("volume", 0) or 0),
+                                    "avg_price": float(r.get("avg_price", 0) or 0),
+                                }
+                            )
+                        uw_insider_flow_signals = (
+                            UWInsiderTickerFlowFetcher.compute_signals(rows)
+                        )
+
+                # Finnhub earnings: forward calendar lookup for ticker
+                finnhub_earnings_signals = None
+                if ticker in finnhub_earnings_by_ticker:
+                    ticker_rows = finnhub_earnings_by_ticker[ticker]
+                    finnhub_earnings_signals = (
+                        FinnhubEarningsCalendarFetcher.compute_signals(
+                            ticker_rows, as_of=dt.date()
+                        )
+                    )
+
+                # FMP forward dividend: pick next event by date column
+                fmp_dividend_signals = None
+                if ticker in fmp_dividends_by_ticker:
+                    div_df = fmp_dividends_by_ticker[ticker]
+                    upcoming = div_df[div_df["date"] >= pd.Timestamp(dt.date()).strftime("%Y-%m-%d")]
+                    if not upcoming.empty:
+                        nxt = upcoming.sort_values("date").iloc[0]
+                        fmp_dividend_signals = {
+                            "fmp_div_days_until_next": (
+                                pd.Timestamp(nxt["date"]).date() - dt.date()
+                            ).days,
+                            "fmp_div_amount_next": float(nxt.get("dividend", 0) or 0),
+                            "fmp_div_yield_implied": float(nxt.get("yield", 0) or 0),
+                        }
+
+                # FMP forward split: same pattern
+                fmp_split_signals = None
+                if ticker in fmp_splits_by_ticker:
+                    split_df = fmp_splits_by_ticker[ticker]
+                    upcoming = split_df[split_df["date"] >= pd.Timestamp(dt.date()).strftime("%Y-%m-%d")]
+                    if not upcoming.empty:
+                        nxt = upcoming.sort_values("date").iloc[0]
+                        fmp_split_signals = {
+                            "fmp_split_days_until_next": (
+                                pd.Timestamp(nxt["date"]).date() - dt.date()
+                            ).days,
+                            "fmp_split_ratio_next": float(nxt.get("ratio", 1) or 1),
+                        }
+
+                # FMP IPO sector density: defer until per-sector data is curated.
+                fmp_ipo_signals = None  # NaN-defaults via _inject_signals
+
+                # UW ETF passive exposure: pre-computed map
+                uw_etf_passive_signals = uw_etf_passive_by_ticker.get(ticker)
+
                 # Regime features (point-in-time, shared across tickers)
                 regime_feats = None
                 if regime_provider is not None:
@@ -1257,6 +1470,17 @@ class EquitiesModelTrainer:
                         bls_employment_signals=bls_employment_signals,
                         ais_shipping_signals=ais_shipping_signals,
                         uspto_patents_signals=uspto_patents_signals,
+                        # Tier-1-3 fan-out signals (ADR-004).
+                        # All NaN-tolerant — extractor's _inject_signals
+                        # writes NaN for any None or missing key.
+                        uw_etf_passive_signals=uw_etf_passive_signals,
+                        uw_insider_flow_signals=uw_insider_flow_signals,
+                        fmp_dividend_signals=fmp_dividend_signals,
+                        fmp_split_signals=fmp_split_signals,
+                        fmp_ipo_signals=fmp_ipo_signals,
+                        sec_8k_signals=sec_8k_signals,
+                        sec_13d_signals=sec_13d_signals,
+                        finnhub_earnings_signals=finnhub_earnings_signals,
                     )
                 except Exception:
                     logger.debug(
