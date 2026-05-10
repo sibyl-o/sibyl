@@ -1119,6 +1119,34 @@ Two-phase session. Phase A (2026-05-09) added 8 new ingest libraries + ADR-004; 
 
 **Stats** (post-session): 914 src files (+7), ~291K LOC src (+4K), ~289K LOC tests (+1K), 18,967 unit + 391 integration = 19,358 tests. Equities feature catalog 445 → 479 (+34, of which 30 are new tier-1-3 + 4 are inst-ownership expansion).
 
+## Session 2026-05-10 (crypto trader unblock + tournament substrate)
+
+Started as a "comprehensive view of crypto trading + creative plan" question. Cascaded through 4 layers of architectural gap discovery; ended with the paper-crypto trader unblocked end-to-end (had been 100%-gated for 18+ hours pre-session) and the per-challenger tournament substrate ready for use.
+
+**The cascade — 5 commits each unmasking the next:**
+- `ee5187de` Pillar 1.2: wire `coinmetrics_data` / `exchange_flow_data` / `defi_data` / `onchain_data` into `CryptoDomainPlugin.get_prediction_context()`. Model already passed these from context (line 1024-1027) — they were always being received as `None`. NaN: 138/214 → 130/214 (+8 features unblocked).
+- `84d8068f` PredictionQualityGate scope fix: scores NaN over `_features_used` (model's actual XGBoost inputs) when present, falling back to `_features` (full extractor output). Mirrors the existing `expert_failures_unexpected` precedent. NaN: 130/214 → **20/53** (correct denominator).
+- `fd20a5f1` One-shot diagnostic naming the NaN feature names. Surfaced the actual 20 missing features for triage.
+- `19fc7cc6` **The real bug**: plugin called `price_service.get_prices(asset)` with the default `lookback_bars=100`. At `interval="1h"` that's only ~4 days — insufficient for any feature requiring more than 100 bars (`ret_14d` needs 336, `vol_30d` needs 720, `ret_90d` needs 2160). Pre-2026-05-04 the codebase was 1d-only and 100 days was fine; the 1h migration silently broke it. Fix: pass `lookback_bars=2500`. NaN: 20/53 → **1/53**.
+- `cce4442d` On-chain features used `self._bars(N)` to compute lookbacks for blockchain.info data, but those parquets are daily-frequency regardless of the extractor's interval. Used literal day counts. NaN: 1/53 → **0/53**.
+
+**Trader resumed** mid-session: cycle 1 post-deploy generated 1 signal, 1 fill, 1 position open. Equity bleed (-5.8% over the prior 18h) stopped.
+
+**Tournament substrate (tasks #4-#9 follow-up):**
+- `4c1e91b4` Per-challenger model_id filter for `score_round_for_binary_challenger`. Full chain: `crypto/model.py` adds `"model_id"` to result; `directional._build_signal_metadata` copies into `Signal.metadata`; `_signal_snapshot` captures it; `_build_outcome_row` propagates to outcome rows; `score_round_for_binary_challenger` gains optional `model_id_filter` param; `_make_binary_scorer` adapter reads it from TOURNAMENT_RUN payload. Backwards-compat: `model_id_filter=None` reproduces legacy behavior. 5 new tests.
+- `2f4480d1` Per-domain rollup in `/api/data-freshness` (replaces the originally-planned hard-fail, which would cause systemd restart loops). Adds `by_domain: {crypto: {stale, warn, total}, equities: {...}, system: {...}}` to the response.
+- `03e65baf` `EtherscanFetcher` scaffolding (free-tier ETH exchange-wallet snapshots) — not yet wired to ingest schedule per evidence-first policy. 10 tests.
+- `5034594a` `scripts/seed_crypto_tournament_baseline.py`: registers 1 canonical baseline (`crypto_v16b_baseline`) instead of 6 differentiated v17 variants. Honest closure — registering 6 variants without per-challenger inference would create 6 identical leaderboard entries. The baseline validates the model_id chain end-to-end against the actual production model once outcomes accumulate.
+
+**Other this-session artifacts:**
+- `research/categories/crypto.json` (10 proposed-status HYPOTHESIS entries: Brier decomposition, validator-outcome SLA, regime-conditional scoring, feature drift PSI, Venn-Abers shadow, funding-rate momentum, IV-RV skew, Etherscan whale flow, microstructure exit, FOMC regime gating).
+- Auto-memory `project_crypto_pillar1_findings.md` documents the 4-layer gap and lessons.
+- Serena handoff `handoff/session_handoff_2026-05-10_crypto-trader-unblock`.
+
+**One open thread for next session:** per-challenger inference (training v17_macro / v17_onchain / etc that produce distinct prediction streams) — required to register the remaining 5 differentiated challengers and run a real lever-isolation experiment. The tournament substrate is fully ready.
+
+**Stats** (post-session): 914 src files (+1: etherscan_fetcher), 9 commits shipped to gmk, 0 NaN features in v16b's used set, 1 challenger registered in CryptoTournament, 10 new HYPOTHESIS entries in crypto.json. NaN trajectory: 138 → 130 → 20 → 1 → 0 across 5 commits.
+
 ### 8-Stream Closeout — 2026-05-10 (Mac sprint via PR campaign)
 
 Single-day Mac session shipping 8 reconciled-Ultraplan streams to origin (PRs #15-#21 + #23) covering CI cleanup, IBKR ledger, Alpaca asset_class propagation, festina imports + Position.asset_class, Festina stats backfill, KXRATECUTCOUNT settler, and v7 revalidation pipeline. **Closes M5 (v7 IC reproducibility) and F1 (IBKR options ledger gap).**

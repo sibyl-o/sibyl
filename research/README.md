@@ -12,6 +12,7 @@ research/
   categories/
     backtesting.json          # 3 items
     calibration.json          # 10 items
+    crypto.json               # 10 items  (NEW 2026-05-10 — proposed crypto-domain hypotheses)
     deep_learning.json        # 16 items  (NEW in P5)
     drift.json                # 5 items
     ensemble.json             # 12 items
