@@ -1,15 +1,29 @@
 # ADR-002: Festina Operating Discipline
 
 **Date:** 2026-04-18
-**Status:** Partially Superseded by ADR-004 (2026-05-09)
+**Status: SUPERSEDED — read ADR-004 and ADR-005 first.**
 
-> **2026-05-09 update:** ADR-004 lifts the §1 "research-only for non-equities"
-> restriction and the §4 "UW = confirmation only" restriction. The discipline
-> patterns from §3 — weekly cadence, conviction composite, shadow portfolio,
-> decision gate, run-stored artifacts, rate-of-change thesis — REMAIN in force
-> for every domain that promotes to live routing. §2 (Equities v7 as
-> canonical primary production strategy) also stands. Read ADR-004 for the
-> fan-out enabling decision and per-domain promotion gate.
+> ## ⚠️ READ THIS BEFORE THE REST OF THIS DOCUMENT
+>
+> **§1, §3, §4, §5 of this ADR are SUPERSEDED.** Only §2 (Equities v7 as
+> canonical primary production) and the discipline patterns from §3 (weekly
+> cadence, conviction composite, shadow portfolio, decision gate, run-stored
+> artifacts, rate-of-change thesis) remain in force — and the discipline
+> patterns have been restated verbatim in ADR-004 §3.
+>
+> - **ADR-004 (2026-05-09)** lifted §1's "research-only for non-equities" and
+>   §4's "UW = confirmation only." All 7 domains may promote to live routing
+>   per the per-domain ADR-004 §7 gate.
+> - **ADR-005 (2026-05-10)** codifies the autonomous multi-domain learning
+>   posture (auto-shadow-promotion, cross-domain reasoning routine, PPO + deep
+>   hedger NN deferral). Read this for the current learning architecture.
+> - **ADR-003 (2026-05-02)** added centrally-cleared futures as a parallel
+>   production layer above the equity book.
+>
+> This ADR is preserved in-tree because the focusing decision it represents —
+> retiring retail options trading on microstructure grounds, adopting the
+> Festina discipline patterns — is load-bearing context. **Do not edit the
+> Decision section below; write a new ADR instead.**
 
 ## Context
 
