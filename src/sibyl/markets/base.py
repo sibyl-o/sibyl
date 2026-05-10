@@ -186,9 +186,9 @@ class Position:
     # Asset class — used by Festina's portfolio gates and downstream OCaml-DX
     # consumers (Greeks library, deep hedger). Default "" so tests + legacy
     # callsites that don't care still construct cleanly. Per-exchange parsers
-    # set the appropriate value (e.g. Public: "us_equity", Kraken: "crypto",
-    # Kalshi/Polymarket: "prediction_market"). Alpaca and IBKR are deferred
-    # to Streams 4 and 5 because their per-payload inference is non-trivial.
+    # set the appropriate value: Alpaca → us_equity/us_option/crypto,
+    # Public → us_equity, Kraken → crypto, Kalshi/Polymarket → prediction_market,
+    # IBKR → us_equity/us_option/crypto_futures via sec_type+exchange.
     asset_class: str = ""
     multiplier: int = 1  # Contract point-value multiplier (1 for spot/prediction; ES=50, ZN=10)
 
