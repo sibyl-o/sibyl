@@ -14,6 +14,7 @@ between signal generation and order placement.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -101,6 +102,59 @@ def dedupe_by_event(
     # Preserve original order
     winners = set(id(s) for s in best_per_event.values())
     return [s for s in signals if id(s) in winners]
+
+
+# Patterns whose contract_id ALONE encodes the full event (date + matchup),
+# making string-level event_ticker_of() safe for deduplication. Other binary
+# game series (KXMLB-{YY}-WIN-{TEAM}, KXNFL-{YY}-WIN-{TEAM}) drop the date
+# from the contract_id and would over-dedup across the season — those rely
+# on scanner-level dedup via the domain's contract_generator, which has
+# access to Kalshi's event_ticker field.
+_UNAMBIGUOUS_BINARY_GAME_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^KXNHLGAME-", re.IGNORECASE),
+    re.compile(r"^KXNBAGAME-", re.IGNORECASE),
+    re.compile(r"^KXNCAABGAME-", re.IGNORECASE),
+    re.compile(r"^KXNCAAFBGAME-", re.IGNORECASE),
+)
+
+
+def dedupe_contract_ids_by_event(contract_ids: list[str]) -> list[str]:
+    """Defense-in-depth: dedup binary-game contract IDs whose event is
+    unambiguously encoded in the contract_id itself.
+
+    Order-preserving. For each duplicate group the alphabetically-first
+    ticker is kept so the choice is deterministic across runs. Contracts
+    not matching the unambiguous-binary-game pattern (crypto strikes,
+    weather highs, economics, MLB/NFL game contracts whose IDs lack a
+    date, futures, etc.) are passed through unchanged.
+
+    Use this as a belt-and-suspenders pass after assembling contract_ids
+    from multiple sources (scanner, manual TOML config, CLI args). The
+    primary scanner-level dedup happens in each domain's contract_generator
+    via :func:`sibyl.domains.shared.binary_event_dedup.dedupe_binary_pairs`,
+    which has parsed metadata + Kalshi event_ticker available.
+    """
+
+    def _eligible(cid: str) -> bool:
+        return any(p.match(cid) for p in _UNAMBIGUOUS_BINARY_GAME_PATTERNS)
+
+    canonical: dict[str, str] = {}
+    for cid in contract_ids:
+        if not _eligible(cid):
+            continue
+        event = event_ticker_of(cid)
+        existing = canonical.get(event)
+        if existing is None or cid < existing:
+            canonical[event] = cid
+
+    winners = set(canonical.values())
+    out: list[str] = []
+    for cid in contract_ids:
+        if not _eligible(cid):
+            out.append(cid)
+        elif cid in winners:
+            out.append(cid)
+    return out
 
 
 def is_correlated_pair(contract_a: str, contract_b: str) -> bool:
