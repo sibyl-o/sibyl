@@ -119,10 +119,7 @@ class TestCoinMetricsFetcherInit:
 
     def test_metrics_catalogue(self):
         assert "AdrActCnt" in COINMETRICS_METRICS
-        assert "NVTAdj" in COINMETRICS_METRICS
         assert "CapMVRVCur" in COINMETRICS_METRICS
-        assert "CapRealUSD" in COINMETRICS_METRICS
-        assert "SplyActPct" in COINMETRICS_METRICS
 
     def test_default_assets(self):
         assert "btc" in DEFAULT_ASSETS

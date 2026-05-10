@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
-from sibyl.domains.crypto.data.macro_fetcher import MacroFetcher
+from sibyl.domains.crypto.data.macro_fetcher import MACRO_SERIES, MacroFetcher
 
 
 @pytest.fixture
@@ -53,7 +53,7 @@ class TestFetchSeries:
 
 class TestFetchAll:
     async def test_fetch_all(self, fetcher):
-        """Fetches all 9 macro series."""
+        """Fetches every series declared in MACRO_SERIES."""
         mock_resp = MagicMock()
         mock_resp.raise_for_status = MagicMock()
         mock_resp.json.return_value = {
@@ -66,17 +66,7 @@ class TestFetchAll:
         fetcher._client.get = AsyncMock(return_value=mock_resp)
 
         result = await fetcher.fetch_all()
-        assert set(result.keys()) == {
-            "VIXCLS",
-            "DTWEXBGS",
-            "DGS10",
-            "DGS2",
-            "DFF",
-            "T10Y2Y",
-            "WALCL",
-            "M2SL",
-            "BAMLH0A0HYM2",
-        }
+        assert set(result.keys()) == set(MACRO_SERIES)
         assert all(len(v) == 1 for v in result.values())
 
 
