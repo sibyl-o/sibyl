@@ -48,6 +48,12 @@ class OptionsPosition:
     current_price_cents: int = 0
     unrealized_pnl_cents: int = 0
 
+    # Broker-reported classification (e.g. "us_option"). Carried so callers
+    # can verify the IPC source agreed this entry is an option, not an
+    # equity that happened to match the OCC-shape heuristic. None for
+    # entries from pre-bump (positions schema v1) OCaml writers.
+    asset_class: str | None = None
+
     @property
     def days_to_expiry(self) -> int:
         try:
@@ -111,16 +117,28 @@ class OptionsPositionTracker:
         self._positions.pop(symbol, None)
 
     def update_from_ipc(self) -> None:
-        """Update positions from OCaml IPC bridge."""
+        """Update positions from OCaml IPC bridge.
+
+        Skips entries whose ``asset_class`` is set and not "us_option" —
+        guards against the OCC-shape heuristic mistakenly classifying
+        equities like "ARMC" as calls now that OCaml DX may publish
+        non-option positions through the same ledger. Pre-bump entries
+        (asset_class is None) keep the legacy permissive behavior so
+        existing fixtures don't regress.
+        """
         ledger = self._bridge.read_positions()
         if ledger is None:
             return
 
         for entry in ledger.positions:
+            if entry.asset_class is not None and entry.asset_class != "us_option":
+                continue
             if entry.instrument in self._positions:
                 pos = self._positions[entry.instrument]
                 pos.delta = entry.delta
                 pos.quantity = entry.quantity
+                if pos.asset_class is None:
+                    pos.asset_class = entry.asset_class
             else:
                 # New position from OCaml
                 self._positions[entry.instrument] = OptionsPosition(
@@ -134,6 +152,7 @@ class OptionsPositionTracker:
                     strategy="unknown",
                     opened_at=entry.updated_at,
                     delta=entry.delta,
+                    asset_class=entry.asset_class,
                 )
 
     def portfolio_greeks(self) -> PortfolioGreeks:

@@ -380,6 +380,89 @@ class TestOptionsPositionTracker:
         assert len(candidates) >= 1
         assert candidates[0].action in ("roll_forward", "close_expiry")
 
+    def test_update_from_ipc_skips_non_options(self):
+        """asset_class='us_equity' entries are skipped — guards against
+        the OCC-shape heuristic mistakenly treating equities like
+        'ARMC' (matches the 'C' check) as call options."""
+        from sibyl.ipc.message import PositionEntry, PositionLedger
+        from sibyl.monitoring.options_position_tracker import OptionsPositionTracker
+
+        class _StubBridge:
+            def __init__(self, ledger):
+                self._ledger = ledger
+
+            def read_positions(self):
+                return self._ledger
+
+        ledger = PositionLedger(
+            positions=[
+                PositionEntry(
+                    instrument="ARMC",
+                    quantity=100,
+                    avg_price_cents=12500,
+                    delta=1.0,
+                    updated_at="2026-05-10T12:00:00Z",
+                    asset_class="us_equity",
+                ),
+                PositionEntry(
+                    instrument="AAPL250620C00200000",
+                    quantity=-1,
+                    avg_price_cents=350,
+                    delta=-0.18,
+                    updated_at="2026-05-10T12:00:00Z",
+                    asset_class="us_option",
+                ),
+            ],
+            total_equity_cents=1250000,
+            net_delta=0.82,
+            updated_at="2026-05-10T12:00:00Z",
+            source="dx",
+        )
+
+        tracker = OptionsPositionTracker(bridge=_StubBridge(ledger))
+        tracker.update_from_ipc()
+
+        symbols = {p.symbol for p in tracker.positions}
+        assert symbols == {"AAPL250620C00200000"}
+        opt = next(p for p in tracker.positions if p.symbol == "AAPL250620C00200000")
+        assert opt.asset_class == "us_option"
+
+    def test_update_from_ipc_legacy_entries_pass_through(self):
+        """Pre-bump (asset_class=None) entries keep the legacy permissive
+        behavior — no filter applied, OCC-shape heuristic decides."""
+        from sibyl.ipc.message import PositionEntry, PositionLedger
+        from sibyl.monitoring.options_position_tracker import OptionsPositionTracker
+
+        class _StubBridge:
+            def __init__(self, ledger):
+                self._ledger = ledger
+
+            def read_positions(self):
+                return self._ledger
+
+        ledger = PositionLedger(
+            positions=[
+                PositionEntry(
+                    instrument="AAPL250620C00200000",
+                    quantity=-1,
+                    avg_price_cents=350,
+                    delta=-0.18,
+                    updated_at="2026-05-10T12:00:00Z",
+                    asset_class=None,  # pre-bump writer
+                ),
+            ],
+            total_equity_cents=350,
+            net_delta=-0.18,
+            updated_at="2026-05-10T12:00:00Z",
+            source="dx",
+        )
+
+        tracker = OptionsPositionTracker(bridge=_StubBridge(ledger))
+        tracker.update_from_ipc()
+
+        assert len(tracker.positions) == 1
+        assert tracker.positions[0].asset_class is None
+
 
 # ── FMP rate limit ────────────────────────────────────────
 
