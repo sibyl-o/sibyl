@@ -73,9 +73,7 @@ class ModelRevalidationsRepository:
         ``psycopg2.errors.CheckViolation`` deep in the call stack.
         """
         if verdict not in ("PASS", "WARN", "HALT"):
-            raise ValueError(
-                f"verdict must be one of PASS/WARN/HALT (got {verdict!r})"
-            )
+            raise ValueError(f"verdict must be one of PASS/WARN/HALT (got {verdict!r})")
         with self.db.transaction() as conn:
             with conn.cursor() as cur:
                 cur.execute(

@@ -23,7 +23,6 @@ from sibyl.cli.equities_revalidate import (
     revalidate_impl,
 )
 
-
 # ---------------------------------------------------------------------------
 # Pure verdict classifier — exhaustive band coverage.
 # ---------------------------------------------------------------------------

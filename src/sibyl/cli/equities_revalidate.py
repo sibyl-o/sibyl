@@ -159,8 +159,7 @@ def _retrain(tag: str, project_root: Path) -> Path:
     )
     if proc.returncode != 0:
         console.print(
-            f"[red]Retrain pipeline exited {proc.returncode}; "
-            "skipping verdict (treat as HALT).[/]"
+            f"[red]Retrain pipeline exited {proc.returncode}; skipping verdict (treat as HALT).[/]"
         )
         raise typer.Exit(EXIT_HALT)
     new_model_dir = project_root / "models" / f"equities_v9_{tag}"
@@ -225,10 +224,7 @@ def _render_summary(
     ir_str = f"{new_ic_ir:.4f}" if new_ic_ir is not None else "NA"
     hit_str = f"{new_hit_rate:.4f}" if new_hit_rate is not None else "NA"
     # Plain machine-grep line (no ANSI), then the rich table.
-    print(
-        f"new_ic={new_ic:.6f} ir={ir_str} hit={hit_str} "
-        f"verdict={verdict} exit_code={exit_code}"
-    )
+    print(f"new_ic={new_ic:.6f} ir={ir_str} hit={hit_str} verdict={verdict} exit_code={exit_code}")
 
     t = Table(title=f"Revalidation — {model_id}", show_header=True)
     t.add_column("metric")
