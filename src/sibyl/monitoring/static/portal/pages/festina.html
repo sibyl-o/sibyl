@@ -79,6 +79,19 @@
   </div>
 </div>
 
+<!-- Row 5: model-revalidation verdicts (Stream 7d / ADR-002 §5.1) -->
+<div class="grid cols-12">
+  <div class="span-12">
+    <div class="widget" data-widget-id="festina-revalidations">
+      <div class="widget-header">
+        <span class="title">Equities revalidation gate — latest verdicts</span>
+        <span class="muted">PASS≥0.111 · WARN [0.08, 0.111) · HALT &lt; 0.08</span>
+      </div>
+      <div class="widget-body" id="festina-revalidations-mount"></div>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   const App = window.SibylPortal;
@@ -117,6 +130,16 @@
     bootExits(data);
     bootMovers(data);
     bootSources(data);
+    // Stream 7d — revalidation verdicts have their own endpoint so the
+    // panel renders even if /api/portal/festina/details is degraded.
+    // Failure to fetch surfaces as the "no data" state, not a hard
+    // page error.
+    try {
+      const reval = await App.fetchJSON("/api/festina/revalidations?limit=10");
+      bootRevalidations(reval);
+    } catch (err) {
+      bootRevalidations({ revalidations: [], error: String(err) });
+    }
   };
 
   function bootStrip(data) {
@@ -402,6 +425,45 @@
           halflife_days=${data.halflife_days ?? "?"}
         </div>`);
     }
+  }
+
+  function bootRevalidations(data) {
+    const root = document.getElementById("festina-revalidations-mount");
+    if (!root) return;
+    const rows = (data && data.revalidations) || [];
+    if (data && data.error) {
+      // Show degraded-read state explicitly so a DB outage doesn't
+      // masquerade as "everything healthy / no rows yet".
+      root.innerHTML = `<div class="page-error" style="font-size:11px">revalidations endpoint failed — ${App.escapeHtml(data.error)}</div>`;
+      return;
+    }
+    if (rows.length === 0) {
+      // Empty is the expected first-run state. Surface the operator
+      // hint so a fresh deploy doesn't look broken.
+      root.innerHTML = `<div class="muted" style="font-size:11px">no revalidations recorded yet · run <code>sibyl equities revalidate --use-existing --tag &lt;tag&gt;</code> to seed the first verdict</div>`;
+      return;
+    }
+    const verdictColor = { PASS: "#3aa86b", WARN: "#d4a843", HALT: "#d04848" };
+    W.DenseTable.render(root, {
+      rows,
+      pageSize: 10,
+      columns: [
+        { key: "ran_at", label: "When",
+          render: r => r.ran_at ? r.ran_at.slice(0, 19).replace("T", " ") : "—" },
+        { key: "model_id", label: "Model",
+          render: r => `<strong>${App.escapeHtml(r.model_id)}</strong>` },
+        { key: "verdict", label: "Verdict",
+          render: r => `<span style="color:${verdictColor[r.verdict] || '#888'};font-weight:bold">${App.escapeHtml(r.verdict)}</span>` },
+        { key: "new_ic", label: "IC", num: true,
+          render: r => r.new_ic != null ? r.new_ic.toFixed(4) : "—" },
+        { key: "new_ic_ir", label: "IR", num: true,
+          render: r => r.new_ic_ir != null ? r.new_ic_ir.toFixed(2) : "—" },
+        { key: "new_hit_rate", label: "Hit", num: true,
+          render: r => r.new_hit_rate != null ? r.new_hit_rate.toFixed(3) : "—" },
+        { key: "config_hash", label: "Cfg",
+          render: r => r.config_hash ? `<code style="font-size:10px">${App.escapeHtml(r.config_hash)}</code>` : "—" },
+      ],
+    });
   }
 })();
 </script>

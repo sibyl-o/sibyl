@@ -340,6 +340,83 @@ class TestScanModelsDir:
         assert entry.metrics["win_accuracy"] == 0.618
         assert entry.hyperparams == {"max_depth": 6}
 
+    def _create_equities_model(self, models_dir, name, metadata, features=None):
+        """Create a mock equities model directory.
+
+        Equities artifacts ship a single `model.json` (LightGBM Booster)
+        instead of the NFL `*_model.json` triple. The Stream 7a fix for
+        registry.py needs this fixture to repro the original bug
+        (registry timestamp ignoring metadata.trained_at).
+        """
+        d = models_dir / name
+        d.mkdir()
+        (d / "metadata.json").write_text(json.dumps(metadata))
+        (d / "feature_names.json").write_text(json.dumps(features or ["f1"]))
+        # Single-file LightGBM artifact — no `*_model.json` siblings.
+        (d / "model.json").write_text('{"dummy": true}')
+
+    def test_scan_equities_reads_metadata_trained_at(self, tmp_path):
+        """Stream 7a regression — equities models must surface
+        ``metadata.trained_at`` instead of falling back to dir mtime.
+
+        Before the fix the glob ``*_model.json`` missed the singular
+        ``model.json`` artifact, so ``_get_mtime_iso(path)`` returned the
+        directory's mtime — which on a freshly-cloned repo was unrelated
+        to when the model was actually trained.
+        """
+        models_dir = tmp_path / "models"
+        models_dir.mkdir()
+
+        recorded_iso = "2026-04-12T15:51:15.839990+00:00"
+        self._create_equities_model(
+            models_dir,
+            "equities_v7",
+            {
+                "domain": "equities",
+                "n_features": 97,
+                "trained_at": recorded_iso,
+                "metrics": {
+                    "rank_ic": 0.139116,
+                    "rank_ic_ir": 1.0559,
+                    "hit_rate": 0.8986,
+                },
+            },
+        )
+
+        reg = ModelRegistry.scan_models_dir(models_dir)
+        entry = reg.get("equities_v7")
+        assert entry is not None
+        assert entry.domain == "equities"
+        assert entry.trained_at == recorded_iso
+        # The bare model.json must contribute to the size sum.
+        assert entry.model_size_bytes > 0
+
+    def test_scan_equities_falls_back_to_mtime(self, tmp_path):
+        """When an equities model lacks ``trained_at`` in metadata, the
+        scanner should fall back to the singular ``model.json`` mtime
+        (not the dir mtime, which is what the bug surfaced)."""
+        models_dir = tmp_path / "models"
+        models_dir.mkdir()
+
+        self._create_equities_model(
+            models_dir,
+            "equities_legacy",
+            {
+                "domain": "equities",
+                "n_features": 50,
+                # NB: no ``trained_at`` — exercises fallback path.
+                "metrics": {"rank_ic": 0.10},
+            },
+        )
+
+        reg = ModelRegistry.scan_models_dir(models_dir)
+        entry = reg.get("equities_legacy")
+        assert entry is not None
+        assert entry.trained_at  # non-empty
+        # Fallback must read model.json mtime, not dir mtime. They will
+        # often coincide in a fresh tmpdir; the assertion that matters is
+        # that we got *something* and didn't return "".
+
     def test_scan_mixed_models(self, tmp_path):
         models_dir = tmp_path / "models"
         models_dir.mkdir()

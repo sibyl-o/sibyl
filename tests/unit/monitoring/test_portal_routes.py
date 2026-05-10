@@ -865,3 +865,67 @@ class TestPositionsLedgerEndpoint:
         r = client.get("/api/portal/positions/ledger?open_only=false")
         assert r.status_code == 200
         assert captured["open_only"] is False
+
+
+class TestRevalidationsEndpoint:
+    """Stream 7d — `/api/festina/revalidations` route surfacing."""
+
+    def test_returns_empty_list_when_repo_fails(self, client, monkeypatch):
+        """A DB outage (no migration 018, no PG) must surface as a
+        graceful empty payload, not a 500. The dashboard widget renders
+        the "no rows" state in this case."""
+
+        def boom(self, n: int = 10):  # noqa: ARG001
+            raise RuntimeError("relation does not exist")
+
+        monkeypatch.setattr(
+            "sibyl.models.revalidations.ModelRevalidationsRepository.latest_n",
+            boom,
+        )
+        r = client.get("/api/festina/revalidations")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["revalidations"] == []
+        assert body["count"] == 0
+        assert "error" in body
+
+    def test_returns_rows_when_repo_succeeds(self, client, monkeypatch):
+        sample = [
+            {
+                "revalidation_id": 1,
+                "model_id": "equities_v7",
+                "verdict": "PASS",
+                "new_ic": 0.139,
+                "new_ic_ir": 1.05,
+                "new_hit_rate": 0.89,
+                "config_hash": "abc",
+                "notes": None,
+                "ran_at": "2026-05-10T12:00:00+00:00",
+            },
+        ]
+        monkeypatch.setattr(
+            "sibyl.models.revalidations.ModelRevalidationsRepository.latest_n",
+            lambda self, n=10: sample,  # noqa: ARG005
+        )
+        r = client.get("/api/festina/revalidations?limit=5")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["count"] == 1
+        assert body["revalidations"][0]["model_id"] == "equities_v7"
+        assert body["revalidations"][0]["verdict"] == "PASS"
+
+    def test_limit_clamped_to_100(self, client, monkeypatch):
+        """Defends against ?limit=99999 abuse."""
+        captured = {}
+
+        def fake_latest(self, n=10):  # noqa: ARG001
+            captured["n"] = n
+            return []
+
+        monkeypatch.setattr(
+            "sibyl.models.revalidations.ModelRevalidationsRepository.latest_n",
+            fake_latest,
+        )
+        r = client.get("/api/festina/revalidations?limit=99999")
+        assert r.status_code == 200
+        assert captured["n"] == 100

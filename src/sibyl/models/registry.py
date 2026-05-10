@@ -547,13 +547,29 @@ def _scan_nfl_model(path: Path, model_id: str) -> ModelEntry:
     if imp_file.exists():
         importance = json.loads(imp_file.read_text())
 
-    # Model size: sum of all *_model.json files
+    # Model size: sum of *_model.json (NFL/MLB/NHL plural artifacts) plus a
+    # bare model.json (equities LightGBM single-file artifact). Without the
+    # singular fallback equities models reported size=0.
     model_size = sum(f.stat().st_size for f in path.glob("*_model.json"))
+    bare_model = path / "model.json"
+    if bare_model.exists() and not (path / "spread_model.json").exists():
+        model_size += bare_model.stat().st_size
 
-    # Trained timestamp
+    # Trained timestamp — prefer metadata's recorded `trained_at` so the
+    # registry reflects the model's training time, not whenever the dir was
+    # last touched. Fall back to the first artifact's mtime, then to dir
+    # mtime. Mirrors the pattern at _scan_bayesian_model:612.
+    #
+    # Equities models ship a single `model.json` (LightGBM Booster), not the
+    # NFL-style `*_model.json` triple. Without the fallback below the glob
+    # missed the artifact and `_get_mtime_iso(path)` returned the dir mtime
+    # instead — registry showed 2026-03-22 for equities_v7 while metadata
+    # said 2026-04-12. Stream 7a fix: read metadata.trained_at first.
     model_files = list(path.glob("*_model.json"))
+    if not model_files and bare_model.exists():
+        model_files = [bare_model]
     ref_file = model_files[0] if model_files else path
-    trained_at = _get_mtime_iso(ref_file)
+    trained_at = metadata.get("trained_at") or _get_mtime_iso(ref_file)
 
     # Metrics are nested under "metrics" key
     raw_metrics = metadata.get("metrics", {})
