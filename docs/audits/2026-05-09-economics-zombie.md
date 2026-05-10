@@ -6,7 +6,57 @@
 
 ---
 
-## TL;DR
+## ⚠️ UPDATE — 2026-05-09 20:30 EDT (gmk verification)
+
+**The Mac diagnosis below was largely a stale-snapshot artifact.** Operator ran the three verification commands against gmk immediately after this doc shipped. Production reality is materially different and *better*:
+
+| Metric | Mac (snapshot 2026-03-22) | **gmk (live, 2026-05-09 20:21 EDT)** |
+|---|---|---|
+| Positions open | 275 | **233** |
+| Realized P&L | $0 | **+$516.76** |
+| Unrealized P&L | −$875.50 | **+$56.89** |
+| Cash | $9,934 | **$11,334** (grew $1.3k) |
+| pnl_history | 730 | 10,000 (capped) |
+| FRED `CPIAUCSL.parquet` mtime | 2026-03-22 (10 wks stale) | **2026-05-09 16:40** (today) |
+| Ingest service last run | n/a | **2026-05-09 14:04** (success, all 19 FRED series) |
+
+**Production economics paper trader is net +$573 with cash growing.** Settlement is working for the prefixes that have settlers. The "275-zombie silent bleed" headline applied to the Mac snapshot only.
+
+### What's actually true on gmk
+
+Open-position breakdown (top prefixes from the 233 live positions):
+
+| Prefix | Open | Settler | Status |
+|---|---|---|---|
+| KXPAYROLLS | 93 | ✓ | turning over normally |
+| KXCPI | 55 | ✓ | turning over normally |
+| KXFEDDECISION | 51 | ✓ | turning over normally |
+| KXRATECUTCOUNT | 21 | ✗ | real zombie (no settler) |
+| KXGDP | 6 | ✗ | real zombie (no settler) |
+| KXFEDCOMBO | 4 | ✗ | real zombie (no settler) |
+| KXLCPIMAXYOY | 3 | ✗ | real zombie (no settler) |
+
+**199 of 233 (85%)** are healthy and producing the +$516 realized. **34 of 233 (15%)** sit on the 4 prefixes with no settler — those *are* real zombies, but at much smaller scale than the headline suggested.
+
+### What of the original audit still applies
+
+- **§5 Fix B (build settlers for the 4 missing prefixes)** — still valid, just less urgent. Priority order is now driven by which of the 34 stuck contracts is closest to expiry and bleeding the fastest, not by the audit's blanket "halt the trader" framing.
+- **§3 Amplifier (5-way KXFEDDECISION partition emission)** — still worth investigating; 51 KXFEDDECISION contracts open is a lot of correlated exposure.
+- **§4 (last_scan_time None)** — gmk shows `last_scan_time: None` despite the trader actively writing state every few minutes. Could be deprecated field; worth a glance.
+
+### What of the original audit no longer applies
+
+- **§1 (FRED data staleness)** — does not exist on gmk. Service runs daily, fetched today at 14:04 UTC, all 19 FRED series populated normally.
+- **§5 Fix A (refresh FRED ingest)** — already running automatically.
+- **§5 operator action ("manually close 34 stuck positions")** — still optional, but the trader is profitable; closing healthy unrealized losers selectively (rather than wholesale) is the better posture.
+
+### Lesson for future audits
+
+Agent 3's caveat "**verify gmk before declaring scope**" was the most operationally valuable sentence in this audit. A read-only diagnosis run against a stale local snapshot will reach a confidently-wrong conclusion. The pattern to keep: every Mac-derived diagnosis must include a "verify against gmk" command list before any code or operational action is taken.
+
+---
+
+## TL;DR (original — superseded by UPDATE above for gmk; retained as record of Mac-only state)
 
 The economics paper trader is a zombie for **two compounding reasons**, both of which need fixing:
 
