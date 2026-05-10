@@ -226,8 +226,8 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 913 Python source files + 39 R + 4 SQL + 5 Stan + 199 OCaml (lib+test) + 262 deploy units (211 in `deploy/systemd/` + 51 in `deploy/systemd-user/` after the 2026-05-09 snapshot of gmk-only OpenClaw + flywheel additions), ~287K LOC src, ~288K LOC tests, 15 alembic migrations
-- 18,883 unit tests + 391 integration tests collected (19,274 total), CI green
+- 914 Python source files + 39 R + 7 SQL + 6 Stan + 199 OCaml (lib+test) + 264 deploy units (211 in `deploy/systemd/` + 53 in `deploy/systemd-user/` after the 2026-05-10 ADR-004 fan-out wiring + new crypto-intraday timer), ~291K LOC src, ~289K LOC tests, 15 alembic migrations
+- 18,967 unit tests + 391 integration tests collected (19,358 total), CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (primary brokerage, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - **Full codebase audit (2026-04-05 to 2026-04-10):** Claude+Gemini dual-model review of 152K LOC found 410 bugs (87 CRITICAL, 97 HIGH, 118 MEDIUM, 82 LOW). All 410 fixed across 46 commits. Audit findings in `data/audit_findings_*.md` (8 files).

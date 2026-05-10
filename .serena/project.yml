@@ -119,11 +119,10 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   + voice/photo intake → research_queue + Playwright scrapers + 8-endpoint portal
   under /api/portal/chatops/* + Bloomberg- density chatops.html (4-pane, /ws/live
   live updates) + migration 010 PG LISTEN/NOTIFY for cross-process state-change fan-out.
-  Also: 4 SQL schemas, 5 Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout,
-  907 source files, ~18,883 unit tests + 391 integration (19,274 total), ~287K src
-  LOC, 15 alembic migrations, 219 deploy units (~123 svc + 86 timer system-scope, 5
-  user-scope under ~/.config/systemd/user/ for paper-killswitch-reset + ingest-mlb +
-  ingest-etfs + ibgateway + sibyl-ibkr-connectivity). Self-improving flywheel + cross-side lessons store live as of 2026-04-26:
+  Also: 7 SQL schemas, 6 Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout,
+  914 source files, ~18,967 unit tests + 391 integration (19,358 total), ~291K src
+  LOC, 15 alembic migrations, 264 deploy units (211 system-scope + 53 user-scope under
+  ~/.config/systemd/user/, including ADR-004 fan-out + crypto-intraday timer added 2026-05-10). Self-improving flywheel + cross-side lessons store live as of 2026-04-26:
   PG-backed lessons table (migration 011), AnomalyToTicketSubscriber, tournament
   auto-promote on strict gates, weekly_lessons_synthesis (Sun 12:00 UTC) closes the
   loop end-to-end. Online-learning flywheel completed 2026-05-09 for paper-mode prediction

@@ -1085,3 +1085,36 @@ Six small commits to close out the broader hygiene rabbit hole that the IBKR ses
 **File-org audit findings** (2-pass: shallow + deep traversal): the codebase is structurally clean. False positives debunked included "53 ghost imports" (heuristic bug — `rstrip("py")` strips a char-set, not the suffix), "10 test files with no test_* functions" (all use `class Test*: def test_*` pattern which pytest collects), and "10 permanently-skipped tests" (all conditional `pytest.importorskip` patterns for optional deps). The deep audit's only actionable findings were the 3 archived scripts above + 22 missing subsystem READMEs (deferred).
 
 **Stats** (post-arc): 907 src files (unchanged), 221 deploy units (+2: ownership-sweep service + timer), 7 user-scope units on gmk (paper-killswitch-reset, ingest-mlb, ingest-etfs, ingest-nfl, ownership-sweep, ibkr-connectivity, ibgateway). Phantom-modified files in `git status` on gmk: down to 1 (`models/registry.json`, intentional).
+
+## Session 2026-05-09/10 (ADR-004 fan-out + tier-1-3 wiring)
+
+Two-phase session. Phase A (2026-05-09) added 8 new ingest libraries + ADR-004; phase B (2026-05-10) wired all 8 outputs into the equities/crypto extractor → trainer → flywheel pipeline so the next Saturday retrain auto-picks them up.
+
+**Phase A — new ingest libraries (8 commits):**
+- `10fe6d0c` ADR-004 lifts ADR-002's "research-only for non-equities" + "UW = confirmation only" restrictions; per-domain promotion gate (4-week paper soak + >100 settlement events + manual reconciliation + operator approval). Festina discipline patterns from ADR-002 §3 remain in force for any live promotion.
+- `80d68dc3` Reconciler refreshes `_local_balance` from PnL tracker each cycle — fix for spurious kill-switch trips on healthy paper books (frozen-at-startup bankroll vs live cash drift).
+- `4b123b61` UW: 3 new fetchers (institutional ownership richer / ETF holdings / insider ticker-flow). 15 new features.
+- `383993f7` FMP: forward calendars (dividends/splits/IPO) with per-endpoint tier-lock.
+- `ee20fa47` Crypto: SOL/AVAX altcoins + 5m/15m/30m intraday intervals on the Binance.US fetcher.
+- `2c2ecf41` SEC EDGAR: 8-K events (10 high-impact item codes) + Schedule 13D activist scrapers.
+- `17feef32` Finnhub: forward earnings calendar (5 features per ticker, BMO/AMC routing).
+- `9edd7051` IBKR: options chain enumeration + Greeks snapshot/streaming helpers.
+
+**Phase B — wiring (9 commits):**
+- `7e6f6226` Phase 1: merge UWInstitutionalOwnershipFetcher duplicates (name collision with existing wired class at uw_options_fetcher.py:330).
+- `7d9fcfc6` Phase 2: EquityDataStore — 8 new save/load pairs.
+- `34d22d5d` Phase 3: EquityIngestion — 6 new ingest methods, lanes 6→7, stages 40→46.
+- `b95a6ad7` Phase 4: extractor — 8 signal kwargs + 30 new feature keys (445→479 total).
+- `71abe9e2` Phase 5 (inflection point): trainer loads 6 new parquets + PIT-dict + extract calls. Next Sat retrain picks up new features automatically (introspection-based feature pool).
+- `e287d689` Phase 6: crypto SOL/AVAX parser regex + spot/vol defaults + cross-asset generalization in sample_generation.
+- `04cd2e82` Phase 7: crypto 5m intraday CLI source + user-scope systemd timer (every 4h offset from daily ingest).
+- `4edcb095` Phase 8: IBKR per-strike Greeks → OptionsDataWriter → OCaml IPC schema (chain_greeks field, OCaml types extended).
+- `011fe428` Hotfix: split crypto-intraday OnCalendar into 6 separate lines (systemd parser doesn't accept comma-list times in single OnCalendar).
+
+**Deploy state on gmk** (post-pull at 2026-05-10 ~07:39 UTC):
+- All 17 commits pulled and active.
+- New `sibyl-ingest-crypto-intraday.timer` enabled, next fire `2026-05-10 10:31 EDT` (~14:31 UTC), then every 4h.
+- 53 user-scope units (was 51, +2 from intraday timer/service).
+- 264 total deploy units (was 262).
+
+**Stats** (post-session): 914 src files (+7), ~291K LOC src (+4K), ~289K LOC tests (+1K), 18,967 unit + 391 integration = 19,358 tests. Equities feature catalog 445 → 479 (+34, of which 30 are new tier-1-3 + 4 are inst-ownership expansion).
