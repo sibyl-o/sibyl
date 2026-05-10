@@ -2,9 +2,9 @@
 """Run the positions reconcilers and write outcome lessons.
 
 Pulls broker truth into ``positions_ledger`` for paper accounts, live
-Alpaca, and live Kalshi. Designed to be cron'd every few minutes; the
-reconcilers are idempotent (UPSERT semantics) so re-running can't
-double-count.
+Alpaca, live Kalshi, and live IBKR. Designed to be cron'd every few
+minutes; the reconcilers are idempotent (UPSERT semantics) so re-running
+can't double-count.
 
 Each reconciler's outcome is also written as a
 ``kind=routine_outcome source=auto:positions-reconcile`` lesson so the
@@ -12,9 +12,10 @@ dashboard + flywheel can see when a broker pull failed or when drift
 appeared.
 
 Usage:
-    positions-reconcile                        # all 3 reconcilers
+    positions-reconcile                        # all 4 reconcilers
     positions-reconcile --only paper           # paper only
     positions-reconcile --only alpaca,kalshi   # subset
+    positions-reconcile --only ibkr            # IBKR only (Stream 5)
     positions-reconcile --dry-run              # don't write the lesson
 """
 
@@ -32,6 +33,7 @@ logger = logging.getLogger("positions_reconcile")
 def _build_reconcilers(only: set[str] | None) -> list[Any]:
     from sibyl.positions.reconcilers import (
         AlpacaReconciler,
+        IbkrReconciler,
         KalshiReconciler,
         PaperStateReconciler,
     )
@@ -40,6 +42,7 @@ def _build_reconcilers(only: set[str] | None) -> list[Any]:
         ("paper", PaperStateReconciler()),
         ("alpaca", AlpacaReconciler()),
         ("kalshi", KalshiReconciler()),
+        ("ibkr", IbkrReconciler()),
     ]
     if only:
         return [rec for name, rec in all_recs if name in only]
