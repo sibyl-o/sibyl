@@ -595,3 +595,203 @@ def score_equities_v7_impl(
     )
     if thin_history and len(thin_history) <= 10:
         console.print(f"[dim]Thin-history tickers: {', '.join(thin_history)}[/]")
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Re-validation (M5 from 2026-05-09 strategic synthesis)
+# ─────────────────────────────────────────────────────────────────────
+
+
+# Exit codes mirror the verdict so wrapping systemd / shell sees the
+# state at exit. Align with model_revalidations.VERDICTS.
+_EXIT_PASS = 0
+_EXIT_WARN = 1
+_EXIT_HALT = 2
+
+
+def _read_metadata_metrics(model_dir: Path) -> tuple[float, float, float]:
+    """Pull (ic, ic_ir, hit_rate) from a freshly-trained model dir.
+
+    Mirrors the `_get` helper in `scripts/retrain_equities_taskflow.sh`:
+    metric keys live under metadata['metrics'] (preferred) but fall back
+    to top-level for legacy shapes. Accepts both `rank_ic`/`rank_ic_ir`
+    (LambdaRank trainer) and `ic`/`ic_ir` (legacy XGBoost path).
+    """
+    metadata_path = model_dir / "metadata.json"
+    if not metadata_path.exists():
+        raise FileNotFoundError(f"metadata.json missing in {model_dir}")
+    metadata = json.loads(metadata_path.read_text())
+
+    def _pick(*keys: str, default: float | None = None) -> float:
+        m = metadata.get("metrics") or {}
+        for k in keys:
+            v = m.get(k)
+            if v is None:
+                v = metadata.get(k)
+            if v is not None:
+                return float(v)
+        if default is None:
+            raise KeyError(f"no value for any of {keys} in {metadata_path}")
+        return default
+
+    return (
+        _pick("rank_ic", "ic"),
+        _pick("rank_ic_ir", "ic_ir"),
+        _pick("hit_rate"),
+    )
+
+
+def _features_sha(model_dir: Path) -> str:
+    """SHA-256 of the model's feature_names.json (or features.json), or
+    'unknown' if neither exists. Used as part of the config_hash so a
+    re-validation against a different feature set is a different row."""
+    import hashlib
+
+    for fname in ("feature_names.json", "features.json"):
+        fpath = model_dir / fname
+        if fpath.exists():
+            return hashlib.sha256(fpath.read_bytes()).hexdigest()[:16]
+    return "unknown"
+
+
+def revalidate_equities_impl(
+    *,
+    tag: str,
+    model_dir: str | None,
+    skip_retrain: bool,
+    horizon_days: int,
+    notes: str | None,
+    persist: bool,
+) -> int:
+    """Implementation of `sibyl revalidate-equities`.
+
+    Returns the exit code (0=PASS, 1=WARN, 2=HALT). The CLI command
+    (registered in cli/__init__.py) raises typer.Exit(code) on the
+    return value so wrapping systemd reports the verdict as exit
+    status.
+
+    Args:
+        tag: Revalidation label, e.g. "20260510_v7revalidation". Used
+            for the model dir name (when retraining) and as part of the
+            UNIQUE constraint on the persisted row.
+        model_dir: Path to an already-trained model dir to evaluate.
+            Mutually exclusive with the auto-retrain path. When None
+            and skip_retrain=False, the script invokes
+            scripts/retrain_equities_taskflow.sh with RETRAIN_TAG=tag.
+        skip_retrain: Skip the retrain stage (model_dir must be set).
+            For testing the gate against an existing model.
+        horizon_days: Forward-return horizon used during training (90 by
+            default — matches §5.1 methodology). Goes into config_hash.
+        notes: Free-form note attached to the persisted row.
+        persist: If False, applies the gate and prints the verdict but
+            does NOT write to model_revalidations or halt.json. Useful
+            for dry-run inspection on Mac.
+    """
+    import subprocess
+
+    from sibyl.constants import IPC_BASE_DIR
+    from sibyl.ipc.bridge import DXBridge
+    from sibyl.models.revalidations import (
+        RevalidationsRepository,
+        apply_gate,
+        compute_config_hash,
+    )
+
+    repo_root = Path(__file__).resolve().parents[3]
+
+    if skip_retrain:
+        if not model_dir:
+            console.print("[red]--skip-retrain requires --model-dir.[/]")
+            return 2
+        target_dir = Path(model_dir)
+    elif model_dir:
+        # Caller provided a model dir AND wants the retrain skipped. Be
+        # explicit: this is the gate-only path.
+        target_dir = Path(model_dir)
+        console.print(f"[dim]Using existing model dir {target_dir} (no retrain).[/]")
+    else:
+        # Full path: invoke the retrain taskflow with our tag.
+        retrain_script = repo_root / "scripts" / "retrain_equities_taskflow.sh"
+        if not retrain_script.exists():
+            console.print(f"[red]retrain script not found: {retrain_script}[/]")
+            return 2
+        console.print(
+            f"[bold green]sibyl revalidate-equities[/] — invoking retrain with RETRAIN_TAG={tag}"
+        )
+        env = {"RETRAIN_TAG": tag}
+        try:
+            subprocess.run(
+                ["bash", str(retrain_script)],
+                env={**dict(__import__("os").environ), **env},
+                check=True,
+            )
+        except subprocess.CalledProcessError as exc:
+            console.print(f"[red]Retrain failed: exit {exc.returncode}[/]")
+            return 2
+        target_dir = repo_root / "models" / f"equities_v9_{tag}"
+
+    if not target_dir.exists():
+        console.print(f"[red]Model dir not found after retrain: {target_dir}[/]")
+        return 2
+
+    # Read metrics + apply gate.
+    try:
+        new_ic, new_ic_ir, new_hit = _read_metadata_metrics(target_dir)
+    except (FileNotFoundError, KeyError) as exc:
+        console.print(f"[red]Failed to read metrics from {target_dir}: {exc}[/]")
+        return 2
+
+    verdict = apply_gate(new_ic=new_ic, new_ic_ir=new_ic_ir, new_hit_rate=new_hit)
+
+    # Tag for ranker/sample_freq match what the trainer uses by default.
+    config_hash = compute_config_hash(
+        horizon_days=horizon_days,
+        ranker="lambdarank",
+        features_sha=_features_sha(target_dir),
+        sample_freq="weekly",
+    )
+
+    console.print(
+        f"\n[bold]Verdict: {verdict.verdict}[/]  "
+        f"new_ic={verdict.new_ic:.4f}  "
+        f"ir={verdict.new_ic_ir:.4f}  "
+        f"hit={verdict.new_hit_rate:.4f}\n"
+        f"thresholds={verdict.threshold_pass}\n"
+        f"config_hash={config_hash[:16]}...  model={target_dir}"
+    )
+
+    halt_artifact_path: str | None = None
+    if verdict.verdict == "HALT" and persist:
+        halt_path = Path(IPC_BASE_DIR) / "halt.json"
+        try:
+            bridge = DXBridge(base_dir=str(IPC_BASE_DIR))
+            bridge.write_halt(f"equities_v7_revalidation: ic={verdict.new_ic:.4f} < halt_floor")
+            halt_artifact_path = str(halt_path)
+            console.print(f"[red]HALT written: {halt_path}[/]")
+        except Exception as exc:  # noqa: BLE001 — fail loud
+            console.print(f"[red]CRITICAL: HALT verdict but halt.json write failed: {exc}[/]")
+            return _EXIT_HALT
+
+    if persist:
+        try:
+            row_id = RevalidationsRepository().upsert(
+                model_id="equities_v7",
+                revalidation_tag=tag,
+                verdict=verdict,
+                config_hash=config_hash,
+                new_model_path=str(target_dir),
+                halt_artifact_path=halt_artifact_path,
+                notes=notes,
+            )
+            console.print(f"[green]Persisted revalidation_id={row_id} to model_revalidations.[/]")
+        except Exception as exc:  # noqa: BLE001 — CLI boundary
+            console.print(f"[red]Persist failed: {exc}[/]")
+            # Don't downgrade verdict on persist failure — exit reflects
+            # the gate's actual decision.
+            if verdict.verdict == "PASS":
+                return _EXIT_WARN  # signal partial failure
+            # WARN/HALT verdict already non-zero exit; just return same.
+    else:
+        console.print("[dim]--no-persist: skipping DB write and halt.json.[/]")
+
+    return {"PASS": _EXIT_PASS, "WARN": _EXIT_WARN, "HALT": _EXIT_HALT}[verdict.verdict]

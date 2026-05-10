@@ -987,6 +987,59 @@ def freshness() -> None:
     freshness_impl()
 
 
+@app.command(name="revalidate-equities")
+def revalidate_equities(
+    tag: str = typer.Option(..., "--tag", help="Revalidation label, e.g. 20260510_v7revalidation."),
+    model_dir: str | None = typer.Option(
+        None,
+        "--model-dir",
+        help=(
+            "Existing model dir to evaluate. Mutually exclusive with the "
+            "auto-retrain path; pass alongside --skip-retrain or to gate "
+            "an already-trained model."
+        ),
+    ),
+    skip_retrain: bool = typer.Option(
+        False,
+        "--skip-retrain",
+        help="Skip the retrain stage (--model-dir required).",
+    ),
+    horizon_days: int = typer.Option(
+        90,
+        "--horizon-days",
+        help="Forward-return horizon used in training (90d matches §5.1).",
+    ),
+    notes: str = typer.Option("", "--notes", help="Free-form note attached to the row."),
+    persist: bool = typer.Option(
+        True,
+        "--persist/--no-persist",
+        help="Write the verdict to model_revalidations + halt.json on HALT.",
+    ),
+) -> None:
+    """Re-validate Equities v7 IC=0.139 against §5.1 acceptance gate.
+
+    PASS (exit 0): IC>=0.111 AND IR>=0.84 AND hit>=0.85.
+    WARN (exit 1): 0.08<=IC<0.111 (IR/hit not enforced).
+    HALT (exit 2): IC<0.08 — also writes /tmp/sibyl-dx/halt.json so OCaml
+    DX refuses orders.
+
+    Default invocation triggers `scripts/retrain_equities_taskflow.sh`
+    with RETRAIN_TAG=<tag>; pass --skip-retrain --model-dir <path> to
+    only run the gate against an already-trained model.
+    """
+    from sibyl.cli.equities_cli import revalidate_equities_impl
+
+    code = revalidate_equities_impl(
+        tag=tag,
+        model_dir=model_dir,
+        skip_retrain=skip_retrain,
+        horizon_days=horizon_days,
+        notes=notes or None,
+        persist=persist,
+    )
+    raise typer.Exit(code=code)
+
+
 @app.command()
 def paper(
     domain: str = typer.Argument("equities", help="Domain to paper trade"),
