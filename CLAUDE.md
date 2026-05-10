@@ -10,15 +10,16 @@ Use Serena's symbolic tools (`find_symbol`, `get_symbols_overview`, `find_refere
 
 ## Overview
 
-Sibyl started as a domain-agnostic prediction-market trading system — a fork of the Kalshi trading modules from nfl-analytics, redesigned to support any binary contract market. As of **ADR-002 (2026-04-18)**, its production thrust has pivoted: **Equities v7** (LightGBM LambdaRank cross-sectional ranker, Rank IC=0.139) is the canonical production strategy, with UW API data as a confirmation layer and an explicit **Festina operating mode** for weekly, disciplined rebalancing. Options and prediction-market trading infrastructure remain in-tree as research substrate and risk libraries, but no longer route live orders in production mode.
+Sibyl started as a domain-agnostic prediction-market trading system — a fork of the Kalshi trading modules from nfl-analytics, redesigned to support any binary contract market. **Equities v7** (LightGBM LambdaRank cross-sectional ranker, Rank IC=0.139) is the canonical primary production strategy, run under the **Festina operating mode** (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate). Per **ADR-004 (2026-05-09)** the production surface is now multi-domain — non-equity domains may promote to live routing via a per-domain gate. Per **ADR-005 (2026-05-10)** the learning loop is autonomous: settlement → anomaly → research_queue → tournament → leaderboard → auto-promote-to-shadow runs without operator intervention; only live capital allocation requires explicit `/promote_from_shadow` sign-off. Per **ADR-003 (2026-05-02)** centrally-cleared futures sit as a parallel production layer above the equity book.
 
-## Strategic Direction (see `docs/adr/002-festina-operating-discipline.md`)
+## Strategic Direction (see `docs/adr/005-autonomous-multi-domain-learning.md`, `004-multi-domain-fanout.md`, `003-futures-overlay-layer.md`, `002-festina-operating-discipline.md`)
 
-- **Production**: Equities v7 factor model + Festina operating mode (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate, rate-of-change signals)
-- **Research-only**: Crypto / NFL / MLB / NHL / Weather / Economics prediction markets. Code remains but `LiveTrader(mode='production')` will not route to Kalshi or Polymarket.
-- **Risk library**: OCaml DX (BS/SVI/SABR/Heston/Rough Heston, deep hedger, Greeks) kept as a Greeks library for equity option overlays (covered calls, cash-secured puts on conviction names). No standalone options trading.
-- **Rationale**: retail options trading cannot produce legitimate risk-adjusted returns after 50-300 bp round-trip microstructure costs. Sophistication does not defeat microstructure. Pivot unanimously confirmed by Gemini 2.5 Pro + GPT-5-mini + local Qwen3-Thinking consultation.
-- **Revisit trigger**: Equities v7 rolling Rank IC < 0.08 for 2 quarters, or new retail venue with inside-quote fills.
+- **Primary production**: Equities v7 factor model + Festina operating mode. Engineering attention budgets favor v7 features, v8/v9 challengers, the Festina executor.
+- **Multi-domain production (ADR-004)**: All 7 domains (NFL, MLB, NHL, Weather, Economics, Crypto, Equities) run autonomous paper-trading flywheels. Per-domain promotion to live routing is gradient — paper → shadow is autonomous, shadow → live requires operator `/promote_from_shadow` plus the ADR-004 §7 criteria (4-week paper soak, 100+ settlement events, manual reconciliation).
+- **Autonomous learning (ADR-005)**: Settlement events drive anomaly→ticket→tournament→shadow-promotion without daily operator supervision. PPO RL execution agent and OCaml deep hedger NN training are explicitly deferred until ≥5 diverse DL experts ship (DirichletStacker re-enable threshold).
+- **Futures overlay (ADR-003)**: ES/MES on IBKR with TSMOM + beta overlay, in phased rollout. Allocated via `PortfolioOrchestrator` at a configurable `futures_share` (default 0.30) alongside Festina at `equity_share` (default 0.70).
+- **OCaml DX engine**: Greeks library + edge harvester for equity-option overlays (covered calls on holds, cash-secured puts on watches). Standalone retail options market-taking remains retired per ADR-002 §1's microstructure argument.
+- **Revisit triggers**: see ADR-005 §Revisit triggers and ADR-002's preserved trigger (v7 rolling Rank IC < 0.08 for 2 quarters, or new retail venue with inside-quote fills).
 
 ### Equities model version policy
 
