@@ -38,13 +38,22 @@ class SignalQueue:
 
 @dataclass(frozen=True, slots=True)
 class PositionEntry:
-    """Single derivative position from OCaml DX."""
+    """Single derivative position from OCaml DX.
+
+    ``asset_class`` is optional (added in v2 of the positions schema)
+    so older OCaml writers that don't emit the field still parse cleanly.
+    Python writers (the Alpaca/Public/etc. reconcilers) populate it with
+    the broker-native string ("us_equity", "us_option", "crypto", ...)
+    so the OCaml-side Greeks/deep-hedger consumers can route by exposure
+    type even when the underlying instrument string doesn't disambiguate.
+    """
 
     instrument: str
     quantity: int
     avg_price_cents: int
     delta: float
     updated_at: str
+    asset_class: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -463,8 +472,24 @@ def signal_queue_from_json(data: dict) -> SignalQueue:
 
 
 def position_ledger_from_json(data: dict) -> PositionLedger:
-    """Parse position_ledger JSON dict."""
-    positions = [PositionEntry(**p) for p in data["positions"]]
+    """Parse position_ledger JSON dict.
+
+    Uses an explicit field whitelist on each PositionEntry so older
+    OCaml v1 payloads (no asset_class) parse cleanly via the dataclass
+    default, and so any future fields added by OCaml that Python
+    doesn't yet know about don't TypeError on construction.
+    """
+    positions = [
+        PositionEntry(
+            instrument=p["instrument"],
+            quantity=p["quantity"],
+            avg_price_cents=p["avg_price_cents"],
+            delta=p["delta"],
+            updated_at=p["updated_at"],
+            asset_class=p.get("asset_class"),
+        )
+        for p in data["positions"]
+    ]
     return PositionLedger(
         positions=positions,
         total_equity_cents=data["total_equity_cents"],
