@@ -1026,6 +1026,35 @@ class TestDataFreshness:
         # All missing → all stale
         assert result["stale_count"] == len(result["sources"])
 
+    def test_by_domain_rollup_present(self, reader: DashboardDataReader):
+        """Per-domain breakdown groups sources by data/<domain>/ prefix.
+
+        Surfaces domain-level health so a 'crypto stale' state is visible
+        even when buried in a 28+ source flat list (the 2026-04 incident
+        that originally motivated freshness alerting).
+        """
+        result = reader.read_data_freshness()
+        assert "by_domain" in result
+        by_dom = result["by_domain"]
+        # crypto, equities, and system buckets should be present
+        # (system covers models/ + top-level data/*.json sources)
+        assert "crypto" in by_dom
+        assert "equities" in by_dom
+        # All-missing fixture: every crypto source is stale
+        crypto = by_dom["crypto"]
+        assert crypto["stale"] == crypto["total"]
+        assert crypto["total"] >= 5  # 5+ crypto entries in _DATA_SOURCES
+
+    def test_by_domain_separates_fresh_and_stale(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        """A fresh model registry shouldn't count as stale in the system bucket."""
+        p = project_root / "models" / "registry.json"
+        p.write_text("{}")
+        result = reader.read_data_freshness()
+        sys_bucket = result["by_domain"]["system"]
+        assert sys_bucket["stale"] < sys_bucket["total"]  # at least one fresh
+
 
 # ============================================================
 # API endpoints — new

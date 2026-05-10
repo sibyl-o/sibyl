@@ -134,6 +134,20 @@ def _cadence_label(threshold_s: int) -> str:
     return "weekly"
 
 
+def _domain_for_freshness_path(rel_path: str) -> str:
+    """Infer a coarse domain bucket from a freshness source's relative path.
+
+    ``data/crypto/...`` → "crypto", ``data/equities/...`` → "equities",
+    everything else (model registry, supervisor, allocation, etc) → "system".
+    Lets ``read_data_freshness`` surface a per-domain stale-count without
+    requiring each ``_DATA_SOURCES`` entry to declare its domain explicitly.
+    """
+    parts = rel_path.split("/")
+    if len(parts) >= 2 and parts[0] == "data":
+        return parts[1]
+    return "system"
+
+
 class DashboardDataReader:
     """Reads Sibyl JSON/JSONL data sources with mtime + TTL caching."""
 
@@ -1336,11 +1350,28 @@ class DashboardDataReader:
             for s in sources
             if not s.get("stale") and (s.get("age_s") or 0) > s["warn_threshold_s"]
         )
+
+        # Per-domain rollup so operators can see at a glance whether a
+        # specific domain (crypto, equities, system) has gone dark — the
+        # 2026-04 incident that motivated the freshness alert was exactly
+        # this: 4 crypto sources stale for 15+ days, lost in a 28-source
+        # mixed list. The flat counts above don't surface domain locality.
+        by_domain: dict[str, dict[str, int]] = {}
+        for s in sources:
+            dom = _domain_for_freshness_path(s["path"])
+            bucket = by_domain.setdefault(dom, {"stale": 0, "warn": 0, "total": 0})
+            bucket["total"] += 1
+            if s.get("stale"):
+                bucket["stale"] += 1
+            elif (s.get("age_s") or 0) > s["warn_threshold_s"]:
+                bucket["warn"] += 1
+
         return {
             "sources": sources,
             "stale_count": stale_count,
             "warn_count": warn_count,
             "total": len(sources),
+            "by_domain": by_domain,
         }
 
 
@@ -1681,6 +1712,7 @@ def create_app(project_root: Path | None = None) -> Any:
             await asyncio.sleep(5.0)
             try:
                 from sibyl.monitoring.opportunities_endpoint import get_cache
+
                 await get_cache().refresh()
                 logging.getLogger("sibyl.dashboard").info(
                     "Sports opportunities cache warmed at startup"
@@ -2651,17 +2683,13 @@ def create_app(project_root: Path | None = None) -> Any:
 
         # Treat probes older than 3× the expected interval as stale.
         # Default interval is 60s, so 180s is the staleness threshold.
-        staleness_threshold_s = float(
-            os.environ.get("IBKR_MONITOR_STALE_S", "180")
-        )
+        staleness_threshold_s = float(os.environ.get("IBKR_MONITOR_STALE_S", "180"))
         last_probe_at = snap.get("last_probe_at")
         age_s: float | None = None
         if last_probe_at:
             try:
                 last_probe_dt = datetime.fromisoformat(last_probe_at)
-                age_s = (
-                    datetime.now(UTC) - last_probe_dt
-                ).total_seconds()
+                age_s = (datetime.now(UTC) - last_probe_dt).total_seconds()
             except (TypeError, ValueError):
                 age_s = None
 
