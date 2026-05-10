@@ -84,6 +84,16 @@ class LiveBacktestConfig:
     # Data directories (auto-resolved from domain if empty)
     data_dir: str = ""
 
+    # Futures pipeline (Phase 1 D.6 + final wiring) — opt-in. When False
+    # the WalkForwardLiveBacktester runs identically to its pre-futures
+    # behavior; when True, BacktestMtmDriver / BacktestMarginEnforcer /
+    # BacktestRollDriver are instantiated and called per simulated day.
+    enable_futures_pipeline: bool = False
+    # Caller-injected fixture: maps (contract_id, date_str_iso) → settlement
+    # price in cents. Empty when the pipeline is disabled.
+    futures_settlement_prices: dict[tuple[str, str], int] = field(default_factory=dict)
+    futures_abort_on_margin_call: bool = True
+
 
 # ---------------------------------------------------------------------------
 # Result
@@ -107,6 +117,12 @@ class LiveBacktestResult:
     days_traded: int = 0
     final_equity_cents: int = 0
     initial_capital_cents: int = 0
+    # Futures pipeline counters (Phase 1 final wiring) — zero when the
+    # pipeline is disabled.
+    mtm_events_emitted: int = 0
+    roll_signals_emitted: int = 0
+    margin_call_events: int = 0
+    futures_pipeline_aborted: bool = False
 
     def summary(self) -> dict[str, Any]:
         """Return a flat dict summary suitable for printing or JSON."""
@@ -123,6 +139,10 @@ class LiveBacktestResult:
             "days_traded": self.days_traded,
             "final_equity_cents": self.final_equity_cents,
             "initial_capital_cents": self.initial_capital_cents,
+            "mtm_events_emitted": self.mtm_events_emitted,
+            "roll_signals_emitted": self.roll_signals_emitted,
+            "margin_call_events": self.margin_call_events,
+            "futures_pipeline_aborted": self.futures_pipeline_aborted,
         }
 
 
@@ -566,6 +586,13 @@ class WalkForwardLiveBacktester:
         # Signal registry for settlement event pairing
         self._signal_registry: dict[str, dict[str, Any]] = {}
 
+        # Futures-pipeline drivers (lazy-built when enable_futures_pipeline=True).
+        # Stay None when the flag is off so the existing code path runs
+        # identically to the pre-futures backtester.
+        self._futures_mtm_driver: Any = None
+        self._futures_margin_enforcer: Any = None
+        self._futures_roll_driver: Any = None
+
     def _build_trading_stack(
         self, model: PredictionModel
     ) -> tuple[
@@ -643,6 +670,107 @@ class WalkForwardLiveBacktester:
         self._registry = registry
         return client, strategy, risk_mgr, executor, pnl, bus
 
+    def _build_futures_drivers(self, bus: SettlementBus) -> None:
+        """Instantiate the futures-pipeline drivers (Phase 1 chunk D.6 + final).
+
+        Wires three drivers:
+          * BacktestMtmDriver — wraps a MarkToMarketSettler whose
+            MarkPriceFetcher reads from config.futures_settlement_prices.
+          * BacktestMarginEnforcer — wraps a default-config MarginManager.
+          * BacktestRollDriver — wraps a RollScheduler over the
+            FuturesContractRegistry.
+
+        No-op when ``config.enable_futures_pipeline`` is False — leaves
+        the three driver attributes at None and run() skips the per-day
+        step entirely.
+        """
+        if not self._config.enable_futures_pipeline:
+            return
+
+        from sibyl.backtesting.futures_drivers import (
+            BacktestMarginEnforcer,
+            BacktestMtmDriver,
+            BacktestRollDriver,
+        )
+        from sibyl.learning.mtm_settler import MarkToMarketSettler
+        from sibyl.markets.futures_registry import FuturesContractRegistry
+        from sibyl.markets.roll_scheduler import RollScheduler
+        from sibyl.risk.margin_manager import MarginManager
+
+        prices = self._config.futures_settlement_prices
+
+        def _fetch_settle(contract_id: str, settle_date) -> int | None:
+            return prices.get((contract_id, settle_date.isoformat()))
+
+        def _resolve_instrument_id(position) -> str | None:
+            cid = position.contract_id
+            # Heuristic: only emit instrument_id for contract IDs matching
+            # the futures suffix convention (3-char suffix, e.g. "ESM26").
+            if len(cid) < 4:
+                return None
+            suffix = cid[-3:]
+            if suffix[0] not in "FGHJKMNQUVXZ" or not suffix[1:].isdigit():
+                return None
+            return f"future:cme:{cid}"
+
+        settler = MarkToMarketSettler(
+            bus=bus,
+            fetch_settlement_price=_fetch_settle,
+            resolve_instrument_id=_resolve_instrument_id,
+            venue="backtest",
+        )
+        registry = FuturesContractRegistry()
+        scheduler = RollScheduler(registry)
+        margin_mgr = MarginManager()
+
+        self._futures_mtm_driver = BacktestMtmDriver(settler=settler)
+        self._futures_margin_enforcer = BacktestMarginEnforcer(manager=margin_mgr)
+        self._futures_roll_driver = BacktestRollDriver(scheduler=scheduler)
+
+    async def _step_futures_pipeline(
+        self,
+        today,
+        positions: list,
+        equity_cents: int,
+        result: LiveBacktestResult,
+    ) -> bool:
+        """Run all three futures drivers for one simulated day.
+
+        Returns True when the run should abort (margin call hit and
+        ``config.futures_abort_on_margin_call=True``). Otherwise returns
+        False and the run continues. Updates the in-flight result with
+        per-day driver counters so the final summary reflects pipeline
+        activity.
+        """
+        if self._futures_mtm_driver is None:
+            return False
+
+        mtm_events = self._futures_mtm_driver.step(today, positions)
+        result.mtm_events_emitted += len(mtm_events)
+
+        roll_signals = self._futures_roll_driver.step(today, positions)
+        result.roll_signals_emitted += len(roll_signals)
+        # Roll-signal-to-Order conversion deferred — the executor doesn't
+        # yet have a calendar-spread surface. Phase 1 paper-trading
+        # validates the roll detector logic; Order conversion lands in
+        # a follow-up.
+
+        margin_event = self._futures_margin_enforcer.step(today, positions, equity_cents)
+        if margin_event is not None:
+            result.margin_call_events += 1
+            logger.warning(
+                "Backtest futures pipeline: margin call on %s (utilization=%.1f%%); "
+                "%d candidates for forced reduction",
+                today,
+                margin_event.utilization_pct * 100,
+                len(margin_event.forced_reduce_candidates),
+            )
+            if self._config.futures_abort_on_margin_call:
+                result.futures_pipeline_aborted = True
+                logger.error("Backtest aborting on margin call (futures_abort_on_margin_call=True)")
+                return True
+        return False
+
     async def run(self) -> LiveBacktestResult:
         """Run the full walk-forward backtest and return results."""
         cfg = self._config
@@ -672,6 +800,9 @@ class WalkForwardLiveBacktester:
         self._pnl_tracker = pnl
         self._settlement_bus = bus
 
+        # Build futures-pipeline drivers (no-op when flag is off)
+        self._build_futures_drivers(bus)
+
         # Wire fill callback (same as LiveTrader.start())
         executor.on_fill = self._on_fill_callback
         await strategy.on_start()
@@ -684,6 +815,7 @@ class WalkForwardLiveBacktester:
         daily_returns: list[float] = []
         peak_equity = cfg.initial_capital_cents
         max_drawdown_pct = 0.0
+        futures_result = LiveBacktestResult(initial_capital_cents=cfg.initial_capital_cents)
 
         prev_equity = cfg.initial_capital_cents
 
@@ -696,6 +828,25 @@ class WalkForwardLiveBacktester:
 
             # Step 1: Settle any pending contracts from previous days
             self._settle_pending(client, pnl, bus)
+
+            # Step 1b: Futures pipeline (no-op when disabled)
+            if self._futures_mtm_driver is not None:
+                from datetime import date as _date
+
+                try:
+                    today = _date.fromisoformat(date_str)
+                except ValueError:
+                    today = None
+                if today is not None:
+                    positions_now = await client.get_positions()
+                    abort = await self._step_futures_pipeline(
+                        today,
+                        positions_now,
+                        pnl.total_equity_cents,
+                        futures_result,
+                    )
+                    if abort:
+                        break
 
             # Step 2: Reset daily loss tracking on the risk manager
             if day_idx % cfg.rebalance_interval_days == 0:
@@ -875,6 +1026,10 @@ class WalkForwardLiveBacktester:
             days_traded=days,
             final_equity_cents=final_equity,
             initial_capital_cents=initial,
+            mtm_events_emitted=futures_result.mtm_events_emitted,
+            roll_signals_emitted=futures_result.roll_signals_emitted,
+            margin_call_events=futures_result.margin_call_events,
+            futures_pipeline_aborted=futures_result.futures_pipeline_aborted,
         )
 
     def _settle_pending(

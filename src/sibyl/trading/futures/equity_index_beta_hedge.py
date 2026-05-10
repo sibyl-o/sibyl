@@ -1,0 +1,288 @@
+"""Equity-index futures overlay for beta hedging the Festina equity book.
+
+The Festina v7 production strategy holds a long-only basket of US equities
+selected by conviction composite. That book has unhedged equity-beta
+exposure — when the SPX drops 1%, the book drops roughly its weighted-
+average beta times 1%. For an operator who wants to lock in alpha while
+removing market risk, the cleanest hedge is a small short position in a
+liquid equity-index future (MES preferred at retail size, $5/index-point
+multiplier — fits a sub-$200k account cleanly without overhedging).
+
+Strategy:
+  1. Compute the dollar-beta of the existing equity book:
+       dollar_beta = Σ (position_value × per_ticker_beta)
+  2. Compute the dollar exposure per MES (= price_cents × multiplier_cents)
+     and per ES (multiplier 50 vs 5).
+  3. Target hedge contracts = -dollar_beta / dollar_exposure_per_contract.
+     The negative sign makes a long equity book hedged with a SHORT futures
+     position. Round to nearest integer; clamp by config.max_hedge_contracts.
+  4. Emit a Signal for the delta between current hedge position and target.
+
+The beta source is a pluggable callable (BetaFetcher) — production injects
+a fetcher that reads computed factor exposures from the equities feature
+store; tests inject a small dict.
+
+This is a *pure overlay*: it never opens a long-only equity index position
+(would amplify the book's beta, not hedge it). The strategy refuses to
+emit a long signal regardless of market direction. If the equity book
+flips to net short (impossible for a long-only Festina, but defensive code
+for future operator changes), the strategy goes flat rather than long.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from sibyl.markets.base import MarketData, OrderBook, Position, Side
+from sibyl.markets.futures_registry import FuturesContractRegistry
+from sibyl.trading.signal import Signal
+from sibyl.trading.strategy import StrategyConfig, TradingStrategy
+
+logger = logging.getLogger(__name__)
+
+
+# Caller-injected: returns the per-ticker beta vs the chosen index, or None
+# if the ticker is not in the beta universe (default 1.0 is then applied).
+BetaFetcher = Callable[[str], float | None]
+
+
+@dataclass
+class EquityIndexBetaHedgeConfig(StrategyConfig):
+    """Configuration for the beta-hedge overlay.
+
+    Defaults preserve a "small overlay, low impact" profile. Operators
+    sized larger than $1M should bump max_hedge_contracts; sub-$50k
+    operators may want to disable the strategy entirely (the smallest
+    MES position is already $26k notional at typical 2026 index levels).
+    """
+
+    hedge_root: str = "MES"  # MES preferred over ES for retail; smaller increments
+    max_hedge_contracts: int = 5  # Hard cap on hedge size
+    default_beta: float = 1.0  # When BetaFetcher returns None
+    rebalance_threshold_contracts: int = 1  # Don't churn for sub-1-contract drift
+    enabled: bool = True
+
+
+class EquityIndexBetaHedge(TradingStrategy):
+    """Pure beta-overlay strategy.
+
+    Generates one signal per cycle: the SHORT-side adjustment to the
+    futures hedge so the net portfolio beta lands near zero. The strategy
+    does not emit long signals — a long equity index hedge against a long
+    equity book is the opposite of a hedge.
+    """
+
+    def __init__(
+        self,
+        config: EquityIndexBetaHedgeConfig | None = None,
+        registry: FuturesContractRegistry | None = None,
+        beta_fetcher: BetaFetcher | None = None,
+    ) -> None:
+        super().__init__(config or EquityIndexBetaHedgeConfig())
+        self._cfg: EquityIndexBetaHedgeConfig = self.config  # type: ignore[assignment]
+        self._registry = registry or FuturesContractRegistry()
+        self._beta_fetcher = beta_fetcher
+
+    @property
+    def name(self) -> str:
+        return "equity_index_beta_hedge"
+
+    # ------------------------------------------------------------------
+    # ABC hooks
+    # ------------------------------------------------------------------
+
+    async def on_market_data(
+        self,
+        contract_id: str,
+        market_data: MarketData,
+        orderbook: OrderBook | None = None,
+        positions: list[Position] | None = None,
+    ) -> list[Signal]:
+        """No-op — beta hedge is cycle-driven, not tick-driven."""
+        return []
+
+    async def on_cycle_start(self, positions: list[Position] | None = None) -> None:
+        return None
+
+    # ------------------------------------------------------------------
+    # Signal generation
+    # ------------------------------------------------------------------
+
+    def generate_hedge_signal(
+        self,
+        equity_positions: list[Position],
+        current_hedge_quantity: int = 0,
+        latest_index_price_cents: int | None = None,
+    ) -> Signal | None:
+        """Compute the SHORT-side hedge adjustment for the equity book.
+
+        Args:
+            equity_positions: Long-only equity positions from Festina (or
+                the broader equity book). Non-equity positions in the list
+                are silently ignored.
+            current_hedge_quantity: Signed contract count of the existing
+                hedge. Positive = long hedge (operator override; the
+                strategy will reduce toward 0), negative = short hedge.
+            latest_index_price_cents: Last index price (e.g. SPX or
+                front-month ES settle) in cents. Used to compute dollar
+                exposure per contract. None → strategy returns None.
+
+        Returns:
+            A SELL Signal sized to bring the net portfolio beta toward 0,
+            or None when the book is already neutral or the inputs are
+            insufficient.
+        """
+        if not self._cfg.enabled:
+            return None
+        if latest_index_price_cents is None or latest_index_price_cents <= 0:
+            return None
+
+        dollar_beta = self._compute_book_dollar_beta(equity_positions)
+        if dollar_beta <= 0:
+            # No long-equity exposure to hedge — also catches the
+            # short-book case (defensive).
+            return self._maybe_flatten(current_hedge_quantity, latest_index_price_cents)
+
+        try:
+            family = self._registry.family(self._cfg.hedge_root)
+        except KeyError:
+            logger.warning(
+                "Beta hedge: unknown hedge root %s — strategy disabled",
+                self._cfg.hedge_root,
+            )
+            return None
+
+        dollar_per_contract = latest_index_price_cents * family.multiplier_cents
+        if dollar_per_contract <= 0:
+            return None
+
+        # Negative target: short hedge. Round to nearest contract.
+        raw_target = -dollar_beta / dollar_per_contract
+        target_quantity = self._clamp_target(raw_target)
+        delta = target_quantity - current_hedge_quantity
+
+        if abs(delta) < self._cfg.rebalance_threshold_contracts:
+            return None
+
+        return self._build_signal(
+            target_quantity=target_quantity,
+            delta=delta,
+            family=family,
+            latest_index_price_cents=latest_index_price_cents,
+            dollar_beta=dollar_beta,
+        )
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    def _compute_book_dollar_beta(self, positions: list[Position]) -> int:
+        """Sum dollar-beta exposure across the equity book.
+
+        Equity positions have multiplier=1 (Phase 0 hotfix invariant).
+        position_value_cents = avg_entry_cents × quantity. Per-ticker beta
+        from the BetaFetcher; default 1.0 when the ticker is unknown.
+        Returns the result in cents to keep arithmetic integer-only.
+        """
+        dollar_beta_cents = 0.0
+        for pos in positions:
+            # Skip non-equity (futures, options, etc.) — equity positions
+            # have multiplier=1 by construction. Anything else is either
+            # already in our hedge sleeve or a different domain.
+            if pos.multiplier != 1:
+                continue
+            if pos.side not in (Side.BUY, Side.YES):
+                continue  # Defensive: long-only equity book invariant
+            beta = self._lookup_beta(pos.contract_id)
+            position_value = pos.avg_entry_cents * pos.quantity
+            dollar_beta_cents += position_value * beta
+        return int(dollar_beta_cents)
+
+    def _lookup_beta(self, ticker: str) -> float:
+        if self._beta_fetcher is None:
+            return self._cfg.default_beta
+        beta = self._beta_fetcher(ticker)
+        if beta is None:
+            return self._cfg.default_beta
+        return beta
+
+    def _clamp_target(self, raw_target: float) -> int:
+        """Round to nearest integer and clamp by max_hedge_contracts.
+
+        The clamp is symmetric: negative targets (short hedges) clip at
+        -max_hedge_contracts; positive targets clip at 0 (the strategy
+        does not emit long hedges).
+        """
+        rounded = int(round(raw_target))
+        # Long hedges are not part of the strategy — clip at 0
+        if rounded > 0:
+            return 0
+        return max(rounded, -self._cfg.max_hedge_contracts)
+
+    def _maybe_flatten(
+        self,
+        current_hedge_quantity: int,
+        latest_index_price_cents: int,
+    ) -> Signal | None:
+        """When the equity book has no positive beta, unwind any existing
+        short hedge by emitting a BUY signal sized to flatten."""
+        if current_hedge_quantity == 0:
+            return None
+        if current_hedge_quantity > 0:
+            # Long hedge — sell to flatten. Strategy never opens longs but
+            # operators may have inherited one; honor the unwind.
+            try:
+                family = self._registry.family(self._cfg.hedge_root)
+            except KeyError:
+                return None
+            return self._build_signal(
+                target_quantity=0,
+                delta=-current_hedge_quantity,
+                family=family,
+                latest_index_price_cents=latest_index_price_cents,
+                dollar_beta=0,
+            )
+        # Short hedge — buy to flatten
+        try:
+            family = self._registry.family(self._cfg.hedge_root)
+        except KeyError:
+            return None
+        return self._build_signal(
+            target_quantity=0,
+            delta=-current_hedge_quantity,
+            family=family,
+            latest_index_price_cents=latest_index_price_cents,
+            dollar_beta=0,
+        )
+
+    def _build_signal(
+        self,
+        target_quantity: int,
+        delta: int,
+        family,  # FuturesFamilySpec
+        latest_index_price_cents: int,
+        dollar_beta: int,
+    ) -> Signal:
+        """Convert a delta into a Signal on the family's front-month."""
+        front = self._registry.front_month(self._cfg.hedge_root, as_of=datetime.now(UTC).date())
+        side = Side.BUY if delta > 0 else Side.SELL
+        return Signal(
+            contract_id=f"{self._cfg.hedge_root}{front.contract_month}",
+            side=side,
+            quantity=abs(delta),
+            price_cents=latest_index_price_cents,
+            edge_cents=0,  # Beta hedge is variance reduction, not alpha
+            model_prob=0.5,
+            confidence=1.0,  # Mechanical — full confidence in the hedge math
+            strategy=self.name,
+            domain="futures",
+            metadata={
+                "dollar_beta_cents": dollar_beta,
+                "target_hedge_quantity": target_quantity,
+                "front_month": front.contract_month,
+                "hedge_root": self._cfg.hedge_root,
+            },
+        )

@@ -667,40 +667,95 @@ class IBKRClient(MarketClient):
         return None
 
     async def get_settlement_price(self, instrument, settlement_date):
-        """Return the official daily settlement price for a futures contract.
+        """Return the official daily settlement price in cents for a futures contract.
 
-        Phase 1 stub: returns None unconditionally. Returning None is the
-        documented "settlement not yet published" signal that
-        MarkToMarketSettler interprets as "skip this position for now"
-        — see ``learning/mtm_settler.py``. The real implementation will
-        use ``ib.reqHistoricalDataAsync`` with a 1-day bar request keyed
-        on the instrument's symbol+contract_month and return the official
-        settle price (CME publishes settles ~15 minutes after RTH close).
+        Issues a single-bar historical-data request to IBKR's data feed.
+        CME publishes the official settle ~15 minutes after RTH close;
+        IBKR's ``reqHistoricalDataAsync`` with ``whatToShow='SETTLEMENT'``
+        returns it once available. The bar's ``close`` field is the settle.
 
-        Tracking: implementation deferred until paper-trading data flow
-        is exercised end-to-end (Phase 1 D.5 strategy work). Until then,
-        downstream MTM events for IBKR positions are produced by an
-        operator-injected fixture (e.g. a CSV of CME settles) wired into
-        the MarkToMarketSettler at the venue level.
+        Returns None when:
+          * The instrument isn't a FutureInstrument (only futures have
+            settle prices in this Protocol's contract).
+          * The IBKR data request times out, returns no bars, or raises.
+            None is the documented "settlement not yet published" signal
+            that MarkToMarketSettler interprets as "skip this position";
+            this graceful degradation is preferable to crashing the
+            settler and the trader's poll loop.
         """
-        return None
+        from sibyl.markets.instruments import FutureInstrument
+
+        if not isinstance(instrument, FutureInstrument):
+            return None
+
+        await self._gateway.ensure_connected()
+        ib = self._gateway.ib
+
+        try:
+            ib_contract = self._futures_instrument_to_ib_contract(instrument)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Settlement price: failed to build IB contract for %s%s: %s",
+                instrument.root,
+                instrument.contract_month,
+                exc,
+            )
+            return None
+
+        end_dt = f"{settlement_date.strftime('%Y%m%d')} 23:59:59"
+        try:
+            bars = await ib.reqHistoricalDataAsync(  # type: ignore[attr-defined]
+                ib_contract,
+                endDateTime=end_dt,
+                durationStr="1 D",
+                barSizeSetting="1 day",
+                whatToShow="SETTLEMENT",
+                useRTH=True,
+                formatDate=1,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Settlement price: reqHistoricalDataAsync failed for %s%s on %s: %s",
+                instrument.root,
+                instrument.contract_month,
+                settlement_date.isoformat(),
+                exc,
+            )
+            return None
+
+        if not bars:
+            return None
+        latest = bars[-1]
+        try:
+            return round(float(latest.close) * 100)
+        except (TypeError, ValueError, AttributeError):
+            return None
 
     async def get_active_contracts(self, root: str):
         """Enumerate active futures contracts for a family root.
 
-        Phase 1 stub: returns the front and next two back months from
-        FuturesContractRegistry. This is the *registry's* answer, not the
-        venue's — IBKR's live answer (via ``ib.reqContractDetailsAsync``
-        on a partial Future spec) may differ for thinly-listed contracts
-        or ICE products with non-standard cycles. Sufficient for
-        RollScheduler's back-month resolution and the operator dashboard's
-        "active contracts" pane; the live broker query lands as a Phase
-        1 follow-up alongside get_settlement_price.
+        Issues ``reqContractDetailsAsync`` against a partial Future contract
+        (symbol + secType only) to enumerate every contract IBKR will route
+        for that root. Returns FutureInstrument objects ordered by
+        last-trading-day ascending. Empty list on any failure.
+
+        Falls back to the registry's view (front + 2 back months) when the
+        live broker query times out, returns nothing, or raises. The
+        registry view is correct for normal H/M/U/Z cycles but may miss
+        thinly-listed back contracts or ICE products with non-standard
+        schedules — preferring live data when available.
         """
         from datetime import date as _date
 
         if self._futures_registry is None:
             return []
+
+        # Live broker query — preferred path
+        live_contracts = await self._fetch_live_active_contracts(root)
+        if live_contracts:
+            return live_contracts
+
+        # Registry fallback — front + 2 back months
         try:
             today = _date.today()
             return [
@@ -768,4 +823,127 @@ class IBKRClient(MarketClient):
             strike,
             right,
             callback,
+        )
+
+    # -------------------------------------------------------------------
+    # Live IBKR queries for futures contracts (PR #5 transplant)
+    # -------------------------------------------------------------------
+
+    async def _fetch_live_active_contracts(self, root: str):
+        """Live IBKR query for active contracts in a family. Returns [] on failure."""
+        if self._futures_registry is None:
+            return []
+        try:
+            family = self._futures_registry.family(root)
+        except KeyError:
+            return []
+
+        await self._gateway.ensure_connected()
+        ib = self._gateway.ib
+
+        try:
+            from ib_async import Contract as IBContract
+        except ImportError:
+            return []
+
+        partial = IBContract()
+        partial.symbol = root
+        partial.secType = "FUT"
+        partial.exchange = self._ib_exchange_name(family.exchange.value)
+
+        try:
+            details_list = await ib.reqContractDetailsAsync(partial)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Live active contracts: query failed for %s: %s", root, exc)
+            return []
+
+        if not details_list:
+            return []
+
+        contracts = []
+        for detail in details_list:
+            try:
+                inst = self._parse_active_contract(detail.contract, family)
+                if inst is not None:
+                    contracts.append(inst)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    "Skipping IBKR contract detail for %s (parse failed: %s)",
+                    root,
+                    exc,
+                )
+                continue
+
+        return sorted(contracts, key=lambda c: c.expiry_date)
+
+    def _futures_instrument_to_ib_contract(self, instrument):
+        """Build an ib_async Future Contract from a FutureInstrument."""
+        from ib_async import Contract as IBContract
+
+        contract = IBContract()
+        contract.symbol = instrument.root
+        contract.secType = "FUT"
+        contract.exchange = self._ib_exchange_name(instrument.exchange.value)
+        contract.lastTradeDateOrContractMonth = instrument.expiry_date.strftime("%Y%m%d")
+        contract.currency = instrument.quote_currency.value
+        return contract
+
+    @staticmethod
+    def _ib_exchange_name(exchange_id: str) -> str:
+        """Map our Exchange enum's lowercase string to IBKR's exchange name."""
+        # IBKR uses uppercase exchange identifiers. Most map 1:1; a couple
+        # of CME-Group umbrella codes need explicit mapping.
+        mapping = {
+            "cme": "CME",
+            "cbot": "CBOT",
+            "nymex": "NYMEX",
+            "comex": "COMEX",
+            "ice": "ICE",
+            "globex": "GLOBEX",
+            "cfe": "CFE",
+        }
+        return mapping.get(exchange_id, exchange_id.upper())
+
+    def _parse_active_contract(self, ib_contract, family):
+        """Parse an ib_async Contract row into a FutureInstrument."""
+        from datetime import date as _date
+
+        from sibyl.markets.instruments import FutureInstrument
+
+        expiry_str = getattr(ib_contract, "lastTradeDateOrContractMonth", "")
+        if not expiry_str:
+            return None
+        try:
+            if len(expiry_str) == 8:
+                expiry = _date(int(expiry_str[:4]), int(expiry_str[4:6]), int(expiry_str[6:8]))
+            elif len(expiry_str) == 6:
+                # Month-only — last trading day defaults to 1st-of-month placeholder;
+                # the registry has the real expiry rule.
+                expiry = _date(int(expiry_str[:4]), int(expiry_str[4:6]), 1)
+            else:
+                return None
+        except ValueError:
+            return None
+
+        # Construct contract_month code from the expiry month
+        from sibyl.markets.futures_registry import MONTH_TO_CODE
+
+        month_code = MONTH_TO_CODE.get(expiry.month)
+        if month_code is None:
+            return None
+        contract_month = f"{month_code}{expiry.year % 100:02d}"
+
+        return FutureInstrument(
+            root=family.root,
+            contract_month=contract_month,
+            underlying=family.underlying,
+            exchange=family.exchange,
+            expiry_date=expiry,
+            multiplier_cents=family.multiplier_cents,
+            tick_size_cents=family.tick_size_cents,
+            point_value_cents=family.point_value_cents,
+            settlement_type=family.settlement_type,
+            quote_currency=family.quote_currency,
+            margin_currency=family.margin_currency,
+            trading_hours=family.trading_hours,
         )
