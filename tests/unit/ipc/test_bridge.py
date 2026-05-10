@@ -323,9 +323,7 @@ def test_position_ledger_parsing(bridge: DXBridge, ipc_dir: Path) -> None:
     assert ledger.positions[1].asset_class is None
 
 
-def test_position_ledger_parsing_v2_with_asset_class(
-    bridge: DXBridge, ipc_dir: Path
-) -> None:
+def test_position_ledger_parsing_v2_with_asset_class(bridge: DXBridge, ipc_dir: Path) -> None:
     """Parse v2-format positions.json that includes the optional asset_class field.
 
     Mixed equity/option/crypto exposures from broker reconcilers tagged
@@ -374,9 +372,7 @@ def test_position_ledger_parsing_v2_with_asset_class(
     assert ledger.positions[2].asset_class == "crypto"
 
 
-def test_position_ledger_parsing_ignores_unknown_keys(
-    bridge: DXBridge, ipc_dir: Path
-) -> None:
+def test_position_ledger_parsing_ignores_unknown_keys(bridge: DXBridge, ipc_dir: Path) -> None:
     """A future OCaml v3 with an unknown key parses cleanly via the whitelist.
 
     Without the explicit field whitelist in position_ledger_from_json,
