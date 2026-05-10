@@ -1541,6 +1541,7 @@ class DirectionalStrategy(TradingStrategy):
         out = prediction.full_output
         meta: dict[str, Any] = {
             "model_type": out.get("model_type", ""),
+            "model_id": out.get("model_id", ""),
             "spot": out.get("spot"),
             "strike": out.get("strike"),
             "vol": out.get("vol"),

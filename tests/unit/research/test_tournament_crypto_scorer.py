@@ -6,7 +6,10 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sibyl.research.tournament import score_round_for_crypto_challenger
+from sibyl.research.tournament import (
+    score_round_for_binary_challenger,
+    score_round_for_crypto_challenger,
+)
 
 
 def _row(
@@ -15,8 +18,9 @@ def _row(
     settled_at: datetime,
     predicted_prob: float,
     outcome: bool,
+    model_id: str | None = None,
 ) -> dict:
-    return {
+    row: dict = {
         "decided_at": settled_at.isoformat(),
         "settled_at": settled_at.isoformat(),
         "contract_id": f"KXBTC-{settled_at.isoformat()}",
@@ -32,6 +36,9 @@ def _row(
         "realized_pnl_cents": 100 if outcome else -100,
         "from_cache": False,
     }
+    if model_id is not None:
+        row["model_id"] = model_id
+    return row
 
 
 def _write(path: Path, rows: list[dict]) -> None:
@@ -181,6 +188,110 @@ class TestCryptoScorer:
         )
         assert result.ic is None
         assert "invalid as_of" in result.notes
+
+    def test_model_id_filter_isolates_challenger(self, tmp_path: Path):
+        """When model_id_filter is set, only rows tagged with that id count."""
+        now = datetime(2026, 4, 30, tzinfo=UTC)
+        outcomes_path = tmp_path / "validator_outcomes.jsonl"
+        rows = []
+        # 10 rows from challenger A (perfectly calibrated)
+        for i in range(10):
+            rows.append(
+                _row(
+                    settled_at=now - timedelta(days=i),
+                    predicted_prob=1.0,
+                    outcome=True,
+                    model_id="crypto_v17_macro",
+                )
+            )
+        # 10 rows from challenger B (perfectly anti-calibrated)
+        for i in range(10):
+            rows.append(
+                _row(
+                    settled_at=now - timedelta(days=i),
+                    predicted_prob=0.0,
+                    outcome=True,
+                    model_id="crypto_v17_price_only",
+                )
+            )
+        _write(outcomes_path, rows)
+
+        # Score with filter for challenger A — should see only its 10 rows
+        result_a = score_round_for_binary_challenger(
+            challenger_name="crypto_v17_macro",
+            as_of=now.isoformat(),
+            domain="crypto",
+            window_days=30,
+            outcomes_path=str(outcomes_path),
+            model_id_filter="crypto_v17_macro",
+        )
+        assert result_a.n_observations == 10
+        assert result_a.ic is not None
+        assert result_a.ic > 0.99  # perfectly calibrated → Brier ≈ 0
+
+        # Score with filter for challenger B — sees only its 10 rows
+        result_b = score_round_for_binary_challenger(
+            challenger_name="crypto_v17_price_only",
+            as_of=now.isoformat(),
+            domain="crypto",
+            window_days=30,
+            outcomes_path=str(outcomes_path),
+            model_id_filter="crypto_v17_price_only",
+        )
+        assert result_b.n_observations == 10
+        assert result_b.ic is not None
+        assert result_b.ic < 0.01  # anti-calibrated → Brier ≈ 1
+
+    def test_model_id_filter_skips_untagged_rows(self, tmp_path: Path):
+        """Outcomes lacking model_id are excluded when filter is set."""
+        now = datetime(2026, 4, 30, tzinfo=UTC)
+        outcomes_path = tmp_path / "validator_outcomes.jsonl"
+        rows = [
+            _row(settled_at=now - timedelta(days=i), predicted_prob=0.7, outcome=True)
+            for i in range(5)
+        ]
+        _write(outcomes_path, rows)
+
+        result = score_round_for_binary_challenger(
+            challenger_name="crypto_v17_macro",
+            as_of=now.isoformat(),
+            domain="crypto",
+            window_days=30,
+            outcomes_path=str(outcomes_path),
+            model_id_filter="crypto_v17_macro",
+        )
+        assert result.n_observations == 0
+        assert result.ic is None  # insufficient observations
+
+    def test_no_filter_preserves_legacy_behavior(self, tmp_path: Path):
+        """Backwards-compat: model_id_filter=None counts all rows regardless of tag."""
+        now = datetime(2026, 4, 30, tzinfo=UTC)
+        outcomes_path = tmp_path / "validator_outcomes.jsonl"
+        rows = []
+        rows.extend(
+            _row(settled_at=now - timedelta(days=i), predicted_prob=0.7, outcome=True)
+            for i in range(5)
+        )
+        rows.extend(
+            _row(
+                settled_at=now - timedelta(days=i),
+                predicted_prob=0.7,
+                outcome=True,
+                model_id="crypto_v17_macro",
+            )
+            for i in range(5)
+        )
+        _write(outcomes_path, rows)
+
+        result = score_round_for_binary_challenger(
+            challenger_name="any",
+            as_of=now.isoformat(),
+            domain="crypto",
+            window_days=30,
+            outcomes_path=str(outcomes_path),
+            # model_id_filter omitted → None → no filter
+        )
+        assert result.n_observations == 10  # all rows count
 
     def test_malformed_rows_silently_skipped(self, tmp_path: Path):
         now = datetime(2026, 4, 30, tzinfo=UTC)

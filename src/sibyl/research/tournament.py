@@ -927,8 +927,16 @@ def score_round_for_binary_challenger(
     window_days: int = 30,
     outcomes_path: str = "data/validator_outcomes.jsonl",
     cohort_label: str = "",
+    model_id_filter: str | None = None,
 ) -> RoundResult:
-    """Compute one tournament round for a crypto challenger.
+    """Compute one tournament round for a binary-outcome challenger.
+
+    When ``model_id_filter`` is provided, additionally requires
+    ``row["model_id"] == model_id_filter`` so each challenger is scored
+    only on outcomes its own inference produced. ``None`` (default)
+    reproduces the original domain-only scoring (every challenger sees
+    the same outcomes — useful until per-challenger inference + model_id
+    tagging are wired end-to-end).
 
     Methodology:
       1. Read ``validator_outcomes.jsonl`` (populated by
@@ -992,6 +1000,8 @@ def score_round_for_binary_challenger(
                 continue
             if (row.get("domain") or "") != domain:
                 continue
+            if model_id_filter is not None and (row.get("model_id") or "") != model_id_filter:
+                continue
             settled_at = row.get("settled_at") or ""
             try:
                 settled_ts = datetime.fromisoformat(settled_at)
@@ -1012,13 +1022,16 @@ def score_round_for_binary_challenger(
             if cid:
                 contract_ids.add(cid)
 
+    filter_tag = f" model_id={model_id_filter}" if model_id_filter is not None else ""
     if n < 2:
         ic: float | None = None
-        notes = f"window=[{cutoff.isoformat()},{as_of_ts.isoformat()}] n={n} (insufficient)"
+        notes = (
+            f"window=[{cutoff.isoformat()},{as_of_ts.isoformat()}]{filter_tag} n={n} (insufficient)"
+        )
     else:
         brier = sse / n
         ic = 1.0 - brier
-        notes = f"domain={domain} window={window_days}d brier={brier:.4f}"
+        notes = f"domain={domain}{filter_tag} window={window_days}d brier={brier:.4f}"
     logger.info(
         "%s tournament round: challenger=%s as_of=%s n_obs=%d ic=%s",
         domain,

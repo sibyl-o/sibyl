@@ -1205,6 +1205,12 @@ class CryptoPredictionModel(PredictionModel):
             # KOL/MEV signals, vol-surface fits requiring many strikes, etc)
             # do not block trading on a perfectly healthy used-feature vector.
             "_features_used": {f: features.get(f, float("nan")) for f in xgb_cols},
+            # Identifier of the trained model artifact (e.g. "crypto_v16b").
+            # Flows through Signal.metadata into validator outcomes so the
+            # CryptoTournament can filter validator_outcomes.jsonl per
+            # challenger when scoring rounds. Empty when running without a
+            # loaded artifact (BS-baseline diagnostic path).
+            "model_id": Path(self._model_dir).name if self._model_dir else "",
         }
         if ensemble_std is not None:
             result["ensemble_std"] = round(ensemble_std, 6)

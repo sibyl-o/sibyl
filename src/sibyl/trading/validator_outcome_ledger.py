@@ -110,6 +110,7 @@ def record_decision(
 
 def _signal_snapshot(signal: Signal) -> dict[str, Any]:
     """Capture the join-relevant signal fields (no Side enum leak)."""
+    metadata = getattr(signal, "metadata", None) or {}
     return {
         "side": str(signal.side),
         "quantity": int(getattr(signal, "quantity", 0)),
@@ -118,6 +119,11 @@ def _signal_snapshot(signal: Signal) -> dict[str, Any]:
         "model_prob": float(getattr(signal, "model_prob", 0.0)),
         "confidence": float(getattr(signal, "confidence", 0.0)),
         "strategy": str(getattr(signal, "strategy", "")),
+        # Identifier of the model artifact that produced this prediction
+        # (e.g. "crypto_v16b"). Read from Signal.metadata where the
+        # strategy stashes it via _build_signal_metadata. Lets the
+        # tournament scorer filter validator outcomes per challenger.
+        "model_id": str(metadata.get("model_id", "")),
     }
 
 
@@ -211,6 +217,10 @@ class ValidatorOutcomeRecorder:
             "suggested_quantity": decision.get("suggested_quantity"),
             "signal_quantity": signal.get("quantity"),
             "signal_predicted_prob": signal.get("model_prob"),
+            # Propagate model_id through to the outcome row so tournament
+            # scorers can filter rounds per challenger (see
+            # score_round_for_binary_challenger.model_id_filter).
+            "model_id": signal.get("model_id", ""),
             "actual_outcome_yes": bool(event.outcome),
             "outcome_correct": outcome_correct,
             "realized_pnl_cents": int(event.realized_pnl_cents),

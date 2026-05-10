@@ -94,6 +94,12 @@ def _make_binary_scorer(domain: str) -> ScorerAdapter:
         challenger_name = str(payload.get("challenger_name") or "")
         window_days = int(payload.get("window_days") or 30)
         outcomes_path = str(payload.get("outcomes_path") or "data/validator_outcomes.jsonl")
+        # Per-challenger filter: when the TOURNAMENT_RUN payload sets
+        # ``model_id_filter`` (typically = challenger_name), the scorer
+        # only counts outcomes whose model_id matches. Omit (None) to
+        # preserve the legacy "all challengers see same outcomes" path.
+        raw_filter = payload.get("model_id_filter")
+        model_id_filter = str(raw_filter) if raw_filter else None
         return score_round_for_binary_challenger(
             challenger_name=challenger_name,
             as_of=as_of,
@@ -101,6 +107,7 @@ def _make_binary_scorer(domain: str) -> ScorerAdapter:
             window_days=window_days,
             outcomes_path=outcomes_path,
             cohort_label=str(payload.get("cohort_label") or ""),
+            model_id_filter=model_id_filter,
         )
 
     _adapter.__name__ = f"_{domain}_scorer"

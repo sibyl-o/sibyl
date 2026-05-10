@@ -92,6 +92,28 @@ class TestRecordDecision:
         rows = [json.loads(line) for line in ledger.read_text().strip().splitlines()]
         assert [r["decision"] for r in rows] == ["approve", "reject"]
 
+    def test_signal_snapshot_captures_model_id(self, tmp_path: Path):
+        """model_id from Signal.metadata flows into the decision snapshot.
+
+        Substrate for the tournament's per-challenger scorer
+        (score_round_for_binary_challenger.model_id_filter) — the scorer
+        relies on this field appearing on outcome rows so each challenger
+        is graded only against its own predictions.
+        """
+        ledger = tmp_path / "decisions.jsonl"
+        sig = _signal()
+        sig.metadata["model_id"] = "crypto_v17_macro"
+        record_decision(sig, _result(), decisions_path=ledger)
+        rows = [json.loads(line) for line in ledger.read_text().strip().splitlines()]
+        assert rows[0]["signal"]["model_id"] == "crypto_v17_macro"
+
+    def test_signal_snapshot_model_id_defaults_empty(self, tmp_path: Path):
+        """Signals without metadata model_id snapshot to empty string (no KeyError)."""
+        ledger = tmp_path / "decisions.jsonl"
+        record_decision(_signal(), _result(), decisions_path=ledger)
+        rows = [json.loads(line) for line in ledger.read_text().strip().splitlines()]
+        assert rows[0]["signal"]["model_id"] == ""
+
     def test_reduce_with_suggested_quantity(self, tmp_path: Path):
         ledger = tmp_path / "decisions.jsonl"
         record_decision(
