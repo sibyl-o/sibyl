@@ -48,9 +48,7 @@ _NEW_CONSTRAINT = "positions_ledger_broker_check"
 
 
 def upgrade() -> None:
-    op.execute(
-        f"ALTER TABLE positions_ledger DROP CONSTRAINT IF EXISTS {_OLD_CONSTRAINT}"
-    )
+    op.execute(f"ALTER TABLE positions_ledger DROP CONSTRAINT IF EXISTS {_OLD_CONSTRAINT}")
     op.execute(
         f"""
         ALTER TABLE positions_ledger
@@ -61,9 +59,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute(
-        f"ALTER TABLE positions_ledger DROP CONSTRAINT IF EXISTS {_NEW_CONSTRAINT}"
-    )
+    op.execute(f"ALTER TABLE positions_ledger DROP CONSTRAINT IF EXISTS {_NEW_CONSTRAINT}")
     op.execute(
         f"""
         ALTER TABLE positions_ledger

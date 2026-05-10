@@ -725,9 +725,7 @@ class IBKRClient(MarketClient):
         from sibyl.exchanges.ibkr.options import get_option_chain as _chain
 
         await self._gateway.ensure_connected()
-        return await _chain(
-            self._gateway.ib, underlying, expiry_filter=expiry_filter
-        )
+        return await _chain(self._gateway.ib, underlying, expiry_filter=expiry_filter)
 
     async def get_option_greeks_snapshot(
         self,
