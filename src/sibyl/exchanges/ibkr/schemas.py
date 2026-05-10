@@ -193,12 +193,41 @@ def parse_order_status(
     )
 
 
+def _sectype_to_domain_assetclass(sec_type: str, exchange: str) -> tuple[str, str]:
+    """Map IBKR (sec_type, exchange) to Sibyl (domain, asset_class).
+
+    Mirrors the logic in :func:`parse_contract_details` so positions and
+    contract metadata tag identically. Routing rules:
+
+    * ``STK`` → equities / us_equity
+    * ``OPT`` on ``FORECASTX`` → economics / prediction_market
+    * ``OPT`` elsewhere → equities / us_option (single-name + index opts)
+    * ``FUT`` → crypto / crypto_futures (Phase 1 venues are micro-BTC/ETH)
+    * everything else → equities / equity (defensive default — the IBKRClient
+      should never see CASH/CFD/BOND in its current scope)
+    """
+    if sec_type == "STK":
+        return ("equities", "us_equity")
+    if sec_type == "OPT":
+        # Accept both spellings — schemas build contracts with "FORECASTX"
+        # (the IBKR code per IB docs); some legacy code paths checked for
+        # "FORECASTEX". Treat both as the same prediction-market venue.
+        if exchange in ("FORECASTX", "FORECASTEX"):
+            return ("economics", "prediction_market")
+        return ("equities", "us_option")
+    if sec_type == "FUT":
+        return ("crypto", "crypto_futures")
+    return ("equities", "equity")
+
+
 def parse_position_data(
     contract_id: str,
     position: float,
     avg_cost: float,
     is_forecastex: bool = False,
     multiplier: int = 1,
+    sec_type: str = "",
+    exchange: str = "",
 ) -> Position:
     """Parse IBKR position data into a Sibyl Position.
 
@@ -206,18 +235,39 @@ def parse_position_data(
     (the Phase 0 hotfix field). Defaults to 1 so equity / ForecastEx /
     legacy callers see no change. Futures callers (Phase 1) look up the
     family multiplier from ``FuturesContractRegistry`` and pass it here.
+
+    ``sec_type`` and ``exchange`` (Stream 5) drive the
+    ``Position.domain`` + ``asset_class`` tagging via
+    :func:`_sectype_to_domain_assetclass`. Defaults to empty strings so
+    legacy callers that don't pass them get an untagged position
+    (back-compat); the IBKRClient.get_positions path always passes them.
     """
     side = Side.BUY if position > 0 else Side.SELL
     qty = abs(round(position))
     price_converter = _forecastex_to_cents if is_forecastex else _dollars_to_cents
 
-    return Position(
-        contract_id=contract_id,
-        side=side,
-        quantity=qty,
-        avg_entry_cents=price_converter(avg_cost),
-        multiplier=multiplier,
+    domain, asset_class = (
+        _sectype_to_domain_assetclass(sec_type, exchange) if sec_type else ("", "")
     )
+
+    # Build kwargs and only include asset_class if the Position dataclass
+    # accepts it (PR #18 in Stream 2 adds the field; this branch may be
+    # merged ahead of or behind it). Using a kwargs dict keeps both
+    # ordering possibilities working without conditional imports.
+    kwargs: dict[str, object] = {
+        "contract_id": contract_id,
+        "side": side,
+        "quantity": qty,
+        "avg_entry_cents": price_converter(avg_cost),
+        "multiplier": multiplier,
+        "domain": domain,
+    }
+    try:
+        return Position(asset_class=asset_class, **kwargs)  # type: ignore[call-arg]
+    except TypeError:
+        # Position dataclass does not yet expose ``asset_class`` (pre-PR-18).
+        # Fall back without it; downstream reconciler stashes it in extras.
+        return Position(**kwargs)  # type: ignore[arg-type]
 
 
 def parse_orderbook_data(

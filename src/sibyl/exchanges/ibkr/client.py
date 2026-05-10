@@ -363,7 +363,10 @@ class IBKRClient(MarketClient):
         result = []
         for pos in positions:
             contract_id = pos.contract.symbol
-            is_fx = getattr(pos.contract, "exchange", "") == "FORECASTEX"
+            sec_type = getattr(pos.contract, "secType", "")
+            exchange = getattr(pos.contract, "exchange", "")
+            # Accept either spelling — see _sectype_to_domain_assetclass.
+            is_fx = exchange in ("FORECASTX", "FORECASTEX")
             multiplier = self._lookup_position_multiplier(pos)
             result.append(
                 parse_position_data(
@@ -372,6 +375,8 @@ class IBKRClient(MarketClient):
                     avg_cost=pos.avgCost,
                     is_forecastex=is_fx,
                     multiplier=multiplier,
+                    sec_type=sec_type,
+                    exchange=exchange,
                 )
             )
         return result
