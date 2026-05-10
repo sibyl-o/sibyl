@@ -115,8 +115,8 @@ class TestRun:
         conn_cm.__enter__ = MagicMock(return_value=conn)
         conn_cm.__exit__ = MagicMock(return_value=False)
 
-        db = MagicMock()
-        db.connection.return_value = conn_cm
+        db = MagicMock(spec=["get_connection"])
+        db.get_connection.return_value = conn_cm
         return db, conn, cursor
 
     def test_dry_run_does_not_commit(self):
@@ -185,8 +185,8 @@ class TestMain:
         conn_cm = MagicMock()
         conn_cm.__enter__ = MagicMock(return_value=conn)
         conn_cm.__exit__ = MagicMock(return_value=False)
-        db = MagicMock()
-        db.connection.return_value = conn_cm
+        db = MagicMock(spec=["get_connection"])
+        db.get_connection.return_value = conn_cm
 
         with patch.object(backfill_module, "_open_db", return_value=db):
             rc = backfill_module.main([])
@@ -211,8 +211,8 @@ class TestMain:
         conn_cm = MagicMock()
         conn_cm.__enter__ = MagicMock(return_value=conn)
         conn_cm.__exit__ = MagicMock(return_value=False)
-        db = MagicMock()
-        db.connection.return_value = conn_cm
+        db = MagicMock(spec=["get_connection"])
+        db.get_connection.return_value = conn_cm
 
         with patch.object(backfill_module, "_open_db", return_value=db):
             rc = backfill_module.main([])

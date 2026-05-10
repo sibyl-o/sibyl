@@ -188,7 +188,10 @@ def run(*, execute: bool, limit: int) -> dict:
         "unmapped": [],
     }
 
-    with db.connection() as conn:
+    # SibylDatabase exposes ``get_connection()`` as its connection-pool
+    # context manager. Caught at first prod-run: tests mocked the DB
+    # surface so the API mismatch slipped through.
+    with db.get_connection() as conn:
         with conn.cursor() as cursor:
             orphans = _fetch_orphans(cursor, limit=limit)
             summary["n_orphans"] = len(orphans)
