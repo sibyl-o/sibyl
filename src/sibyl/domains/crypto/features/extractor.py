@@ -2531,8 +2531,11 @@ class CryptoFeatureExtractor:
         if not onchain_data:
             return features
 
-        b7 = self._bars(7)
-        b30 = self._bars(30)
+        # On-chain parquets from blockchain.info are daily-frequency regardless
+        # of the extractor's OHLCV interval, so lookback is measured in *rows*
+        # (= days for this source), not self._bars(N) which scales to the
+        # extractor's bar cadence. Pre-fix this was self._bars(30) = 720 bars
+        # at 1h, exceeding the ~438-row daily history → permanent NaN.
 
         def _pct_change(df: pd.DataFrame, lookback: int) -> float:
             as_of_ts = _ensure_ts(as_of, df["timestamp"])
@@ -2556,15 +2559,15 @@ class CryptoFeatureExtractor:
 
         hr_df = onchain_data.get("hash-rate")
         if hr_df is not None and not hr_df.empty:
-            features["hash_rate_change_30d"] = _pct_change(hr_df, b30)
+            features["hash_rate_change_30d"] = _pct_change(hr_df, 30)
 
         mp_df = onchain_data.get("mempool-size")
         if mp_df is not None and not mp_df.empty:
-            features["mempool_size_zscore_7d"] = _zscore(mp_df, b7)
+            features["mempool_size_zscore_7d"] = _zscore(mp_df, 7)
 
         tx_df = onchain_data.get("n-transactions")
         if tx_df is not None and not tx_df.empty:
-            features["tx_count_change_7d"] = _pct_change(tx_df, b7)
+            features["tx_count_change_7d"] = _pct_change(tx_df, 7)
 
         return features
 
