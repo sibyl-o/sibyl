@@ -113,6 +113,41 @@ def _alpaca_to_side(alpaca_side: str) -> Side:
     return Side.BUY if alpaca_side.lower() == "buy" else Side.SELL
 
 
+# Mapping of Alpaca's per-position/per-asset ``asset_class`` value to
+# Sibyl's ``(domain, asset_class)`` tuple. Anything outside this set
+# falls back to ``("equities", asset_class_value)`` with a warn log so
+# we notice new product types as Alpaca ships them.
+_ALPACA_ASSET_CLASS_TO_DOMAIN: dict[str, tuple[str, str]] = {
+    "us_equity": ("equities", "us_equity"),
+    "us_option": ("options", "us_option"),
+    "crypto": ("crypto", "crypto"),
+}
+
+
+def _alpaca_asset_class_to_domain(asset_class: str, symbol: str = "") -> tuple[str, str]:
+    """Map an Alpaca ``asset_class`` to a Sibyl ``(domain, asset_class)``.
+
+    Used by both :meth:`AlpacaClient.get_positions` (per-position routing
+    so options aren't silently filed as equities in positions_ledger) and
+    :meth:`AlpacaClient.get_contract` (per-asset routing).
+
+    Unknown classes log a structured warning and fall back to
+    ``("equities", asset_class)`` so the entity is still ingested rather
+    than dropped — but appears with the correct asset_class string for
+    downstream consumers (OCaml-DX Greeks, dashboard) and a possibly
+    wrong domain tag the operator can spot.
+    """
+    mapped = _ALPACA_ASSET_CLASS_TO_DOMAIN.get(asset_class)
+    if mapped is None:
+        logger.warning(
+            "alpaca: unknown asset_class %r for %s; falling back to domain='equities'",
+            asset_class,
+            symbol or "<unknown>",
+        )
+        return ("equities", asset_class)
+    return mapped
+
+
 # ---------------------------------------------------------------------------
 # Token bucket (same pattern as Kalshi client)
 # ---------------------------------------------------------------------------
@@ -501,6 +536,17 @@ class AlpacaClient(MarketClient):
         to validate. A small overstatement on rounding-up is preferable
         to silently hiding the position entirely.
 
+        Domain routing: Alpaca returns ``asset_class`` per position
+        (``us_equity`` / ``us_option`` / ``crypto``). We map this to
+        Sibyl's ``domain`` AND propagate the raw ``asset_class`` string
+        through to ``Position.asset_class`` so downstream OCaml-DX
+        consumers (Greeks library, deep hedger) and Festina's portfolio
+        gates see the correct tagging. Without this mapping options
+        held at Alpaca are silently filed as ``domain="equities"`` in
+        positions_ledger and never appear in the dashboard's options
+        view. Unknown asset classes fall back to ``equities`` with a
+        structured WARN log so we notice new Alpaca product types.
+
         Long-term fix: make Position.quantity Decimal-aware end-to-end.
         Tracked separately; this is the surgical patch.
         """
@@ -524,6 +570,7 @@ class AlpacaClient(MarketClient):
 
             side = Side.BUY if ap.side == "long" else Side.SELL
             avg_entry_cents = _dollars_to_cents(ap.avg_entry_price)
+            domain, asset_class = _alpaca_asset_class_to_domain(ap.asset_class, ap.symbol)
 
             positions.append(
                 Position(
@@ -531,7 +578,8 @@ class AlpacaClient(MarketClient):
                     side=side,
                     quantity=qty_int,
                     avg_entry_cents=avg_entry_cents,
-                    domain="equities",
+                    domain=domain,
+                    asset_class=asset_class,
                 )
             )
 
@@ -712,25 +760,50 @@ class AlpacaClient(MarketClient):
         """Get asset metadata from Alpaca.
 
         Maps the Alpaca asset response to a Sibyl Contract.
+
+        Asset-class routing: Alpaca's /v2/assets endpoint returns ``class``
+        (us_equity / us_option / crypto). We use the shared
+        ``_alpaca_asset_class_to_domain`` helper to derive the Sibyl
+        ``domain`` ("equities" / "options" / "crypto"), and translate
+        further to the legacy short ``Contract.asset_class`` label
+        ("equity" / "option" / "etf" / "crypto") that the dashboard +
+        downstream consumers expect. Without this routing options assets
+        previously hardcoded to ``domain="equities"``, hiding them from
+        the dashboard's options view.
         """
         data = await self._request("GET", f"/v2/assets/{contract_id}")
 
-        asset_class = data.get("class", "us_equity")
-        if asset_class == "us_equity":
+        raw_class = data.get("class", "us_equity")
+        symbol = data.get("symbol", contract_id)
+        domain, _native = _alpaca_asset_class_to_domain(raw_class, symbol)
+
+        # Map raw Alpaca class → ContractType + Contract.asset_class label.
+        # ETFs are signalled by raw_class == "etf" (Alpaca returns this for
+        # SPY/QQQ/etc.); us_option maps to EQUITY contract_type since we
+        # have no first-class OPTION enum yet, but asset_class="option".
+        if raw_class == "us_equity":
             contract_type = ContractType.EQUITY
+            short_class = "equity"
+        elif raw_class == "us_option":
+            contract_type = ContractType.EQUITY
+            short_class = "option"
+        elif raw_class == "crypto":
+            contract_type = ContractType.EQUITY
+            short_class = "crypto"
         else:
             contract_type = ContractType.ETF
+            short_class = "etf"
 
         tradable = data.get("tradable", False)
         status = data.get("status", "inactive")
 
         return Contract(
-            contract_id=data.get("symbol", contract_id),
+            contract_id=symbol,
             event_id="",  # No event concept for equities
             title=data.get("name", contract_id),
             contract_type=contract_type,
-            domain="equities",
-            asset_class="equity" if contract_type == ContractType.EQUITY else "etf",
+            domain=domain,
+            asset_class=short_class,
             is_active=tradable and status == "active",
         )
 

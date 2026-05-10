@@ -25,7 +25,13 @@ EXPECTED_VERSIONS: dict[str, int] = {
     "options_market_data": 1,
     "portfolio_greeks": 1,
     "earnings_calendar": 1,
-    "positions": 1,
+    # v2 (2026-05-10): PositionEntry adds optional `asset_class` field
+    # (string option in OCaml, str | None in Python) so per-broker
+    # reconcilers can tag exposures (us_equity / us_option / crypto / ...)
+    # for downstream OCaml-DX consumers without inferring from the
+    # instrument string. v1 payloads still parse cleanly via the
+    # field-whitelist in position_ledger_from_json + dataclass default.
+    "positions": 2,
     "halt": 1,
     "heartbeat": 1,
     "contract_edges": 1,

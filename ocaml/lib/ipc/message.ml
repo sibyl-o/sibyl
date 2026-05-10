@@ -9,13 +9,21 @@
 open! Core
 open Ppx_yojson_conv_lib.Yojson_conv
 
-(** Position ledger — OCaml writes after every fill, Python reads. *)
+(** Position ledger — OCaml writes after every fill, Python reads.
+
+    [asset_class] is optional (added in v2 of the positions schema) and
+    omitted entirely when [None] thanks to [@yojson.option]. Python
+    writers (the per-broker reconcilers) populate it with broker-native
+    strings (e.g. "us_equity", "us_option", "crypto") so OCaml's Greeks
+    + deep-hedger consumers can route by exposure type even when the
+    instrument string alone doesn't disambiguate. *)
 type position_entry =
   { instrument : string
   ; quantity : int
   ; avg_price_cents : int
   ; delta : float
   ; updated_at : string
+  ; asset_class : string option [@yojson.option]
   }
 [@@deriving yojson]
 

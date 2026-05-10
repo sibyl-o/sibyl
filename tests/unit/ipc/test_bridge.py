@@ -318,6 +318,90 @@ def test_position_ledger_parsing(bridge: DXBridge, ipc_dir: Path) -> None:
     assert len(ledger.positions) == 2
     assert ledger.positions[1].quantity == -5
     assert ledger.net_delta == 0.20
+    # v1 payload (no asset_class) parses cleanly via the dataclass default.
+    assert ledger.positions[0].asset_class is None
+    assert ledger.positions[1].asset_class is None
+
+
+def test_position_ledger_parsing_v2_with_asset_class(bridge: DXBridge, ipc_dir: Path) -> None:
+    """Parse v2-format positions.json that includes the optional asset_class field.
+
+    Mixed equity/option/crypto exposures from broker reconcilers tagged
+    with their broker-native asset_class string so OCaml-DX consumers
+    (Greeks, deep hedger) can route by exposure type.
+    """
+    ocaml_json = {
+        "positions": [
+            {
+                "instrument": "AAPL",
+                "quantity": 100,
+                "avg_price_cents": 14825,
+                "delta": 1.0,
+                "updated_at": "2026-05-10T14:00:00Z",
+                "asset_class": "us_equity",
+            },
+            {
+                "instrument": "AAPL250620C00150000",
+                "quantity": 5,
+                "avg_price_cents": 320,
+                "delta": 0.55,
+                "updated_at": "2026-05-10T14:00:00Z",
+                "asset_class": "us_option",
+            },
+            {
+                "instrument": "BTCUSD",
+                "quantity": 1,
+                "avg_price_cents": 6_500_000,
+                "delta": 1.0,
+                "updated_at": "2026-05-10T14:00:00Z",
+                "asset_class": "crypto",
+            },
+        ],
+        "total_equity_cents": 8_000_000,
+        "net_delta": 102.75,
+        "updated_at": "2026-05-10T14:00:00Z",
+        "source": "sibyl",
+    }
+    (ipc_dir / "positions.json").write_text(json.dumps(ocaml_json))
+
+    ledger = bridge.read_positions()
+    assert ledger is not None
+    assert len(ledger.positions) == 3
+    assert ledger.positions[0].asset_class == "us_equity"
+    assert ledger.positions[1].asset_class == "us_option"
+    assert ledger.positions[2].asset_class == "crypto"
+
+
+def test_position_ledger_parsing_ignores_unknown_keys(bridge: DXBridge, ipc_dir: Path) -> None:
+    """A future OCaml v3 with an unknown key parses cleanly via the whitelist.
+
+    Without the explicit field whitelist in position_ledger_from_json,
+    PositionEntry(**p) would raise TypeError on unknown keys, breaking
+    forward compatibility.
+    """
+    ocaml_json = {
+        "positions": [
+            {
+                "instrument": "AAPL",
+                "quantity": 10,
+                "avg_price_cents": 14825,
+                "delta": 1.0,
+                "updated_at": "2026-05-10T14:00:00Z",
+                "asset_class": "us_equity",
+                # Hypothetical v3 field — Python should ignore it.
+                "exposure_band": "long_equity",
+            }
+        ],
+        "total_equity_cents": 148250,
+        "net_delta": 10.0,
+        "updated_at": "2026-05-10T14:00:00Z",
+        "source": "sibyl",
+    }
+    (ipc_dir / "positions.json").write_text(json.dumps(ocaml_json))
+
+    ledger = bridge.read_positions()
+    assert ledger is not None
+    assert ledger.positions[0].asset_class == "us_equity"
 
 
 # ── 19. Custom base dir ──────────────────────────────────────

@@ -39,7 +39,13 @@ let current : registry =
   ; options_market_data = 1
   ; portfolio_greeks = 1
   ; earnings_calendar = 1
-  ; positions = 1
+  (* v2 (2026-05-10): position_entry adds optional [asset_class : string
+     option [@yojson.option]] so per-broker reconcilers can tag exposures
+     (us_equity / us_option / crypto / ...) for downstream OCaml-DX
+     consumers without having to infer from the instrument string. v1
+     payloads still parse cleanly because the field is omitted entirely
+     when [None]. *)
+  ; positions = 2
   ; halt = 1
   ; heartbeat = 1
   ; contract_edges = 1

@@ -15,6 +15,8 @@ def _alpaca_position(
     side: str = "buy",
     quantity: int = 10,
     avg_entry_cents: int = 18500,
+    domain: str | None = None,
+    asset_class: str | None = None,
 ):
     """Build a duck-typed object resembling sibyl.markets.base.Position."""
     p = MagicMock()
@@ -24,6 +26,11 @@ def _alpaca_position(
     p.side = s
     p.quantity = quantity
     p.avg_entry_cents = avg_entry_cents
+    # Explicitly set as None when omitted so getattr() on the MagicMock
+    # returns the test value rather than a child MagicMock (which would
+    # otherwise pass the `isinstance(..., str)` check on str() coercion).
+    p.domain = domain
+    p.asset_class = asset_class
     return p
 
 
@@ -73,6 +80,49 @@ class TestReconcileSuccess:
         assert kwargs["broker"] == "alpaca"
         assert kwargs["account"] == "live:equities-alpaca"
         assert kwargs["side"] == "BUY"  # uppercased from Side.BUY.value
+
+    def test_options_position_routes_to_options_domain(self, fake_ledger, fake_client) -> None:
+        """Position carrying domain='options' from get_positions writes options domain."""
+        fake_client.get_positions.return_value = [
+            _alpaca_position(
+                contract_id="AAPL250620C00150000",
+                domain="options",
+                asset_class="us_option",
+            ),
+        ]
+        rec = AlpacaReconciler(client=fake_client, ledger=fake_ledger)
+        rec.reconcile()
+        kwargs = fake_ledger.upsert.call_args.kwargs
+        assert kwargs["domain"] == "options"
+        assert kwargs["extras"]["asset_class"] == "us_option"
+
+    def test_crypto_position_routes_to_crypto_domain(self, fake_ledger, fake_client) -> None:
+        """Position carrying domain='crypto' from get_positions writes crypto domain."""
+        fake_client.get_positions.return_value = [
+            _alpaca_position(
+                contract_id="BTCUSD",
+                domain="crypto",
+                asset_class="crypto",
+            ),
+        ]
+        rec = AlpacaReconciler(client=fake_client, ledger=fake_ledger)
+        rec.reconcile()
+        kwargs = fake_ledger.upsert.call_args.kwargs
+        assert kwargs["domain"] == "crypto"
+        assert kwargs["extras"]["asset_class"] == "crypto"
+
+    def test_legacy_position_without_domain_falls_back_to_equities(
+        self, fake_ledger, fake_client
+    ) -> None:
+        """Position with empty/missing domain (legacy mocks) falls back to equities."""
+        fake_client.get_positions.return_value = [
+            _alpaca_position(contract_id="AAPL"),  # domain=None
+        ]
+        rec = AlpacaReconciler(client=fake_client, ledger=fake_ledger)
+        rec.reconcile()
+        kwargs = fake_ledger.upsert.call_args.kwargs
+        assert kwargs["domain"] == "equities"
+        assert kwargs["extras"]["asset_class"] == ""
 
     def test_short_side_translates_to_sell(self, fake_ledger, fake_client) -> None:
         fake_client.get_positions.return_value = [

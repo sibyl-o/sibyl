@@ -135,7 +135,14 @@ class AlpacaOrder:
 
 @dataclass
 class AlpacaPosition:
-    """Parsed Alpaca position response."""
+    """Parsed Alpaca position response.
+
+    The ``asset_class`` field carries Alpaca's per-position classification
+    ("us_equity", "us_option", "crypto"). It is used by callers to route
+    positions into the correct Sibyl ``domain`` (equities/options/crypto)
+    so options held at Alpaca are not silently mislabeled as equities in
+    the positions ledger and dashboard.
+    """
 
     symbol: str
     qty: str  # can be fractional
@@ -144,10 +151,18 @@ class AlpacaPosition:
     current_price: str
     market_value: str
     unrealized_pl: str
+    asset_class: str = "us_equity"  # "us_equity", "us_option", "crypto"; legacy default
 
     @classmethod
     def from_api(cls, data: dict) -> AlpacaPosition:
-        """Parse Alpaca position JSON into AlpacaPosition."""
+        """Parse Alpaca position JSON into AlpacaPosition.
+
+        Alpaca uses ``asset_class`` on the positions endpoint (not the
+        ``class`` key used on /v2/assets). Default to ``us_equity`` for
+        responses missing the field — historically Alpaca's positions
+        endpoint only returned equities, so unset = equity is a safe
+        backward-compatible default.
+        """
         return cls(
             symbol=data.get("symbol", ""),
             qty=str(data.get("qty", "0")),
@@ -156,6 +171,7 @@ class AlpacaPosition:
             current_price=str(data.get("current_price", "0")),
             market_value=str(data.get("market_value", "0")),
             unrealized_pl=str(data.get("unrealized_pl", "0")),
+            asset_class=str(data.get("asset_class", "us_equity")),
         )
 
 

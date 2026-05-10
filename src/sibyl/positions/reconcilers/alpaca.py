@@ -1,9 +1,19 @@
-"""AlpacaReconciler — pull live equities positions into positions_ledger.
+"""AlpacaReconciler — pull live Alpaca positions into positions_ledger.
 
 Wraps :class:`sibyl.exchanges.alpaca.client.AlpacaClient` and writes both
 ``local_*`` and ``broker_*`` columns. Once Phase 1.6 lands and the
 trade emitter writes ``local_*`` directly, this reconciler shrinks to
 broker-side-only.
+
+Domain routing: the reconciler reads ``pos.domain`` (populated by
+:meth:`AlpacaClient.get_positions` from Alpaca's per-position
+``asset_class``: ``us_equity`` → ``equities``, ``us_option`` →
+``options``, ``crypto`` → ``crypto``) so options positions held at
+Alpaca surface in the ledger as ``domain="options"`` and become visible
+to the dashboard's per-domain views. The raw asset_class string also
+flows through ``extras["asset_class"]`` for downstream OCaml-DX
+consumers (Greeks, deep hedger). If a Position lacks a domain (legacy
+mocks, paper fixtures), falls back to ``"equities"`` for backward compat.
 
 Auth: ``ALPACA_API_KEY`` + ``ALPACA_SECRET_KEY`` from the environment.
 The reconciler does NOT raise on credential or network failure — errors
@@ -90,8 +100,26 @@ class AlpacaReconciler(Reconciler):
                 qty = int(pos.quantity)
                 basis_cents = int(pos.avg_entry_cents) * qty
 
+                # Domain comes from AlpacaClient.get_positions(), which maps
+                # Alpaca's ``asset_class`` ("us_equity"/"us_option"/"crypto")
+                # to Sibyl's domain. Legacy callers without a string domain
+                # (or duck-typed test mocks) fall back to "equities" — the
+                # historical hardcoded value, preserving backward compat.
+                raw_domain = getattr(pos, "domain", None)
+                pos_domain = (
+                    raw_domain if isinstance(raw_domain, str) and raw_domain else "equities"
+                )
+                # asset_class flows through extras for downstream OCaml-DX
+                # consumers (Greeks library, deep hedger) and the Festina
+                # portfolio gates that need to distinguish equities from
+                # options exposures even within the same domain.
+                raw_asset_class = getattr(pos, "asset_class", None)
+                asset_class = (
+                    raw_asset_class if isinstance(raw_asset_class, str) and raw_asset_class else ""
+                )
+
                 self._ledger.upsert(
-                    domain="equities",
+                    domain=pos_domain,
                     account=self.account,
                     broker="alpaca",
                     contract_id=pos.contract_id,
@@ -99,7 +127,10 @@ class AlpacaReconciler(Reconciler):
                     local_qty=qty,
                     local_basis_cents=basis_cents,
                     source=self.name,
-                    extras={"avg_entry_cents": int(pos.avg_entry_cents)},
+                    extras={
+                        "avg_entry_cents": int(pos.avg_entry_cents),
+                        "asset_class": asset_class,
+                    },
                 )
                 updated = self._ledger.apply_broker_truth(
                     account=self.account,

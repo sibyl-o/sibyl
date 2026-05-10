@@ -611,6 +611,55 @@ class TestGetPositions:
         positions = await client.get_positions()
         assert len(positions) == 0
 
+    async def test_get_positions_us_equity_default(self):
+        """Position without asset_class defaults to equities/us_equity."""
+        client, transport = _make_client()
+        # SAMPLE_POSITION_RESPONSE has no asset_class — default = us_equity.
+        transport._default = _mock_response(200, [SAMPLE_POSITION_RESPONSE])
+
+        positions = await client.get_positions()
+        assert len(positions) == 1
+        assert positions[0].domain == "equities"
+        assert positions[0].asset_class == "us_equity"
+
+    async def test_get_positions_us_option_routes_to_options_domain(self):
+        """``us_option`` asset_class maps to domain='options', asset_class='us_option'."""
+        client, transport = _make_client()
+        opt = dict(SAMPLE_POSITION_RESPONSE)
+        opt["asset_class"] = "us_option"
+        opt["symbol"] = "AAPL250620C00150000"
+        transport._default = _mock_response(200, [opt])
+
+        positions = await client.get_positions()
+        assert len(positions) == 1
+        assert positions[0].domain == "options"
+        assert positions[0].asset_class == "us_option"
+
+    async def test_get_positions_crypto_routes_to_crypto_domain(self):
+        """``crypto`` asset_class maps to domain='crypto'."""
+        client, transport = _make_client()
+        c = dict(SAMPLE_POSITION_RESPONSE)
+        c["asset_class"] = "crypto"
+        c["symbol"] = "BTCUSD"
+        transport._default = _mock_response(200, [c])
+
+        positions = await client.get_positions()
+        assert len(positions) == 1
+        assert positions[0].domain == "crypto"
+        assert positions[0].asset_class == "crypto"
+
+    async def test_get_positions_unknown_asset_class_falls_back_to_equities(self):
+        """Unknown asset_class falls back to domain='equities' but preserves raw label."""
+        client, transport = _make_client()
+        weird = dict(SAMPLE_POSITION_RESPONSE)
+        weird["asset_class"] = "futures_micro"
+        transport._default = _mock_response(200, [weird])
+
+        positions = await client.get_positions()
+        assert len(positions) == 1
+        assert positions[0].domain == "equities"
+        assert positions[0].asset_class == "futures_micro"
+
 
 # ============================================================
 # Get Balance Tests
@@ -795,6 +844,30 @@ class TestGetContract:
 
         contract = await client.get_contract("DELISTED")
         assert contract.is_active is False
+
+    async def test_get_contract_us_option_routes_to_options_domain(self):
+        """``us_option`` asset class maps to domain='options'."""
+        client, transport = _make_client()
+        opt_resp = dict(SAMPLE_ASSET_RESPONSE)
+        opt_resp["class"] = "us_option"
+        opt_resp["symbol"] = "AAPL250620C00150000"
+        transport._default = _mock_response(200, opt_resp)
+
+        contract = await client.get_contract("AAPL250620C00150000")
+        assert contract.domain == "options"
+        assert contract.asset_class == "option"
+
+    async def test_get_contract_crypto_routes_to_crypto_domain(self):
+        """``crypto`` asset class maps to domain='crypto'."""
+        client, transport = _make_client()
+        c_resp = dict(SAMPLE_ASSET_RESPONSE)
+        c_resp["class"] = "crypto"
+        c_resp["symbol"] = "BTCUSD"
+        transport._default = _mock_response(200, c_resp)
+
+        contract = await client.get_contract("BTCUSD")
+        assert contract.domain == "crypto"
+        assert contract.asset_class == "crypto"
 
 
 # ============================================================

@@ -35,6 +35,7 @@ let test_write_read_positions () =
           ; avg_price_cents = 9500_00
           ; delta = 5.0
           ; updated_at = now_iso ()
+          ; asset_class = None
           } ]
     ; total_equity_cents = 10_000_00
     ; net_delta = 5.0
@@ -276,7 +277,7 @@ let test_positions_update_on_fill () =
     { positions =
         [ { instrument = "BTC-PERPETUAL"; quantity = 3
           ; avg_price_cents = 9500_00; delta = 3.0
-          ; updated_at = now_iso () } ]
+          ; updated_at = now_iso (); asset_class = None } ]
     ; total_equity_cents = 10_000_00; net_delta = 3.0
     ; updated_at = now_iso (); source = "dx" }
   in
@@ -295,11 +296,14 @@ let test_multiple_positions () =
   let ledger : Sibyl_ipc.Message.position_ledger =
     { positions =
         [ { instrument = "BTC-PERPETUAL"; quantity = 5
-          ; avg_price_cents = 9500_00; delta = 5.0; updated_at = now_iso () }
+          ; avg_price_cents = 9500_00; delta = 5.0; updated_at = now_iso ()
+          ; asset_class = None }
         ; { instrument = "ETH-PERPETUAL"; quantity = -2
-          ; avg_price_cents = 3500_00; delta = -2.0; updated_at = now_iso () }
+          ; avg_price_cents = 3500_00; delta = -2.0; updated_at = now_iso ()
+          ; asset_class = None }
         ; { instrument = "BTC-26SEP25-100000-C"; quantity = 10
-          ; avg_price_cents = 500_00; delta = 4.5; updated_at = now_iso () }
+          ; avg_price_cents = 500_00; delta = 4.5; updated_at = now_iso ()
+          ; asset_class = Some "us_option" }
         ]
     ; total_equity_cents = 15_000_00; net_delta = 7.5
     ; updated_at = now_iso (); source = "dx" }
@@ -352,14 +356,16 @@ let test_concurrent_writes_safe () =
   let ledger1 : Sibyl_ipc.Message.position_ledger =
     { positions =
         [ { instrument = "BTC-PERPETUAL"; quantity = 1
-          ; avg_price_cents = 9000_00; delta = 1.0; updated_at = now_iso () } ]
+          ; avg_price_cents = 9000_00; delta = 1.0; updated_at = now_iso ()
+          ; asset_class = None } ]
     ; total_equity_cents = 10_000_00; net_delta = 1.0
     ; updated_at = now_iso (); source = "dx" }
   in
   let ledger2 : Sibyl_ipc.Message.position_ledger =
     { positions =
         [ { instrument = "BTC-PERPETUAL"; quantity = 2
-          ; avg_price_cents = 9500_00; delta = 2.0; updated_at = now_iso () } ]
+          ; avg_price_cents = 9500_00; delta = 2.0; updated_at = now_iso ()
+          ; asset_class = None } ]
     ; total_equity_cents = 11_000_00; net_delta = 2.0
     ; updated_at = now_iso (); source = "dx" }
   in
