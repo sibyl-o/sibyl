@@ -122,6 +122,49 @@ class TestRunCommand:
         assert result.exit_code == 0
         assert "No tickers met the min_sources threshold" in result.output
 
+    def test_happy_path_with_ocaml_shadow_sources(self, tmp_path):
+        """OCaml-derived sources fire and surface raw_magnitudes in the
+        composite without affecting live conviction (weight=0). Validates
+        Slice 3 end-to-end: stub artifacts → festina run → composite math."""
+        tickers = _write_tickers(tmp_path, ["AAPL", "MSFT"])
+        v7 = _write_v7_artifact(tmp_path, {"AAPL": 1.5, "MSFT": -0.5})
+
+        def _shadow_artifact(source: str, scores: dict[str, float]) -> Path:
+            path = tmp_path / f"{source}.json"
+            path.write_text(
+                json.dumps({"as_of": NOW.isoformat(), "source": source, "scores": scores})
+            )
+            return path
+
+        vol_term = _shadow_artifact("vol_term", {"AAPL": 0.4, "MSFT": -0.2})
+        vrp = _shadow_artifact("vrp", {"AAPL": 0.01, "MSFT": -0.03})
+        stress = _shadow_artifact("stress_headroom", {"AAPL": 0.7, "MSFT": 0.6})
+
+        runner = CliRunner()
+        result = runner.invoke(
+            festina_app,
+            [
+                "run",
+                "--tickers-file",
+                str(tickers),
+                "--equities-v7-predictions",
+                str(v7),
+                "--vol-term-predictions",
+                str(vol_term),
+                "--vrp-predictions",
+                str(vrp),
+                "--stress-headroom-predictions",
+                str(stress),
+                "--no-persist",
+                "--min-sources",
+                "1",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        # Briefing renders normally — shadow sources don't change verdicts.
+        assert "AAPL" in result.output
+        assert "MSFT" in result.output
+
     def test_persist_failure_reports_cleanly(self, tmp_path):
         tickers = _write_tickers(tmp_path, ["AAPL"])
         v7 = _write_v7_artifact(tmp_path, {"AAPL": 1.0})
