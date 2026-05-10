@@ -1,0 +1,55 @@
+[Unit]
+Description=Sibyl Festina — score OCaml vol-term / vrp / stress-headroom daily
+After=network-online.target postgresql.service
+Wants=network-online.target
+# Daily OCaml scoring: produces the three FileBackedSource artifacts the
+# Festina composite consumes. Default is --stub (deterministic synthetic
+# scores) since the OCaml-side IPC writers (Live_surface.write_to_ipc
+# etc.) do not exist yet. Operator flips FESTINA_OCAML_MODE=--live in
+# /etc/sibyl/env once the OCaml writers ship.
+#
+# Timer fires every evening 22:30 ET (30min after the UW timer at
+# 22:00 ET) so OCaml-derived signals are fresh for the next Festina
+# cadence.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Run three CLIs sequentially. FESTINA_OCAML_MODE defaults to EMPTY —
+# when unset the service exits 0 WITHOUT writing any artifact, so
+# Festina's composite sees missing sources (gracefully — they're
+# weight 0.0 in DEFAULT_WEIGHTS until promoted out of shadow).
+# This is fail-closed per ADR-002: better no composite than a composite
+# built on --stub noise masquerading as signal. Operator sets
+# FESTINA_OCAML_MODE=--live in /etc/sibyl/env once the OCaml IPC
+# writers land + are quota-tested, or FESTINA_OCAML_MODE=--stub for
+# explicit dev runs.
+ExecStart=/bin/bash -c '\
+  MODE="${FESTINA_OCAML_MODE:-}"; \
+  if [[ -z "$MODE" ]]; then \
+    echo "[festina-ocaml-scoring] FESTINA_OCAML_MODE unset — skipping (fail-closed per ADR-002)."; \
+    if [[ -n "${SLACK_WEBHOOK_URL:-}" ]]; then \
+      PAYLOAD=$(printf "{\"text\":\":information_source: Festina OCaml scoring SKIPPED on %s — FESTINA_OCAML_MODE unset in /etc/sibyl/env. OCaml sources at 0.0 weight in DEFAULT_WEIGHTS so composite still fires, but no OCaml signal contribution.\"}" "$(hostname)"); \
+      curl -sS -o /dev/null -X POST -H "Content-type: application/json" --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" 2>/dev/null || true; \
+    fi; \
+    exit 0; \
+  fi; \
+  UV=/home/sibyl/sibyl/.venv/bin/sibyl; \
+  UNIVERSE=/home/sibyl/sibyl/configs/festina_universe.txt; \
+  DATA=/home/sibyl/sibyl/data/festina; \
+  mkdir -p "$DATA" && \
+  "$UV" score-ocaml-vol-term        --universe "$UNIVERSE" --out "$DATA/vol_term.json"        $MODE && \
+  "$UV" score-ocaml-vrp             --universe "$UNIVERSE" --out "$DATA/vrp.json"             $MODE && \
+  "$UV" score-ocaml-stress-headroom --universe "$UNIVERSE" --out "$DATA/stress_headroom.json" $MODE \
+'
+
+TimeoutStartSec=3600
+MemoryMax=2G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-festina-ocaml-scoring
+
+[Install]
+WantedBy=default.target

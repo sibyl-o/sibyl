@@ -217,6 +217,7 @@ def parse_position(data: dict) -> Position:
         side=side,
         quantity=size,
         avg_entry_cents=avg_price,
+        asset_class="prediction_market",
     )
 
 

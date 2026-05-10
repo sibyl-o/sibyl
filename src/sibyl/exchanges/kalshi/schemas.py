@@ -235,6 +235,8 @@ def parse_position(data: dict) -> Position:
         side=side,
         quantity=quantity,
         avg_entry_cents=avg_entry,
+        domain=_infer_domain(data.get("ticker", "")),
+        asset_class="prediction_market",
     )
 
 
