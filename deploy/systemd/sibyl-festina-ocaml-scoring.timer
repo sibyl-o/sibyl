@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl Festina OCaml daily scoring (20:30 CT / 21:30 ET, ahead of UW scoring at 21:00 CT)
+
+[Timer]
+# 20:30 Central (21:30 ET) daily — 30min before sibyl-festina-uw-scoring
+# (21:00 CT) so all four shadow + UW sets are fresh well ahead of the
+# v7-bootstrap timer at 22:00 CT. OCaml IPC is local, no rate limits, so
+# we don't need the same conservative timing the UW scorer needs.
+OnCalendar=*-*-* 20:30:00
+Timezone=America/Chicago
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
