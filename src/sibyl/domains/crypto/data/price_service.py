@@ -80,6 +80,10 @@ class CryptoPriceService:
         self._macro_cache: dict[str, pd.DataFrame] = {}
         self._fear_greed_cache: pd.DataFrame | None = None
         self._options_summaries_cache: dict[str, list[OptionSummary]] = {}
+        self._coinmetrics_cache: dict[str, dict[str, pd.DataFrame]] = {}
+        self._exchange_flow_cache: dict[str, dict[str, pd.DataFrame]] = {}
+        self._defi_cache: dict[str, pd.DataFrame] | None = None
+        self._onchain_cache: dict[str, pd.DataFrame] | None = None
 
         self._last_refresh_derivatives: dict[str, datetime] = {}
         self._last_refresh_iv: dict[str, datetime] = {}
@@ -212,6 +216,80 @@ class CryptoPriceService:
         if df is None or df.empty:
             return pd.DataFrame(columns=["timestamp", "value", "classification"])
         return df
+
+    def get_coinmetrics(self, asset: str) -> dict[str, pd.DataFrame]:
+        """Get cached Coin Metrics on-chain metrics for an asset.
+
+        Returns a dict {metric_name: DataFrame[timestamp, value]} covering
+        the community-tier metrics fetched daily by CoinMetricsFetcher.
+        Empty dict if no parquets are present.
+        """
+        from sibyl.domains.crypto.data.coinmetrics_fetcher import COINMETRICS_METRICS
+
+        asset = asset.upper()
+        if asset not in self._coinmetrics_cache:
+            loaded: dict[str, pd.DataFrame] = {}
+            for metric in COINMETRICS_METRICS:
+                df = self._store.load_coinmetrics(asset, metric)
+                if not df.empty:
+                    loaded[metric] = df
+            self._coinmetrics_cache[asset] = loaded
+        return self._coinmetrics_cache[asset]
+
+    def get_exchange_flow(self, asset: str) -> dict[str, pd.DataFrame]:
+        """Get cached exchange-flow metrics for an asset.
+
+        Returns a dict {metric_name: DataFrame[timestamp, value]} covering
+        CryptoQuant exchange/miner flow metrics. May be empty when the
+        free tier is locked (CryptoQuant 403 short-circuit) — extractor
+        feature methods fall back to NaN defaults in that case.
+        """
+        from sibyl.domains.crypto.data.cryptoquant_fetcher import EXCHANGE_FLOW_METRICS
+
+        asset = asset.upper()
+        if asset not in self._exchange_flow_cache:
+            loaded: dict[str, pd.DataFrame] = {}
+            for metric in EXCHANGE_FLOW_METRICS:
+                df = self._store.load_exchange_flow(asset, metric)
+                if not df.empty:
+                    loaded[metric] = df
+            self._exchange_flow_cache[asset] = loaded
+        return self._exchange_flow_cache[asset]
+
+    def get_defi_data(self) -> dict[str, pd.DataFrame]:
+        """Get cached DeFi Llama data (stablecoin supply + TVL).
+
+        Returns {"stablecoin_supply": df, "tvl": df}. Empty dict if neither
+        parquet is present. Keys match the extractor's defi_data contract.
+        """
+        if self._defi_cache is None:
+            loaded: dict[str, pd.DataFrame] = {}
+            supply = self._store.load_stablecoin_supply()
+            if not supply.empty:
+                loaded["stablecoin_supply"] = supply
+            tvl = self._store.load_tvl()
+            if not tvl.empty:
+                loaded["tvl"] = tvl
+            self._defi_cache = loaded
+        return self._defi_cache
+
+    def get_onchain(self) -> dict[str, pd.DataFrame]:
+        """Get cached on-chain BTC metrics from blockchain.info.
+
+        Returns a dict {metric_name: DataFrame[timestamp, value]} covering
+        market-cap, n-transactions, hash-rate, mempool-size. BTC-only by
+        source (blockchain.info is bitcoin-chain).
+        """
+        from sibyl.domains.crypto.data.onchain_fetcher import ONCHAIN_METRICS
+
+        if self._onchain_cache is None:
+            loaded: dict[str, pd.DataFrame] = {}
+            for metric in ONCHAIN_METRICS:
+                df = self._store.load_onchain(metric)
+                if not df.empty:
+                    loaded[metric] = df
+            self._onchain_cache = loaded
+        return self._onchain_cache
 
     async def refresh_derivatives(self, asset: str) -> None:
         """Refresh funding rates and OI from derivatives exchanges."""
@@ -406,6 +484,9 @@ class CryptoPriceService:
             iv_df = self._store.load_iv(asset)
             if not iv_df.empty:
                 self._iv_cache[asset] = float(iv_df["vol"].iloc[-1])
+            # Warm coinmetrics + exchange-flow caches per-asset
+            self.get_coinmetrics(asset)
+            self.get_exchange_flow(asset)
 
         from sibyl.domains.crypto.data.macro_fetcher import MACRO_SERIES
 
@@ -413,6 +494,9 @@ class CryptoPriceService:
             self._macro_cache[sid] = self._store.load_macro(sid)
 
         self._fear_greed_cache = self._store.load_fear_greed()
+        # Warm DeFi + on-chain caches (asset-agnostic)
+        self.get_defi_data()
+        self.get_onchain()
 
     def get_data_freshness(self) -> dict[str, float | None]:
         """Return seconds since last refresh for each data source.

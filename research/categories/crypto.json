@@ -1,0 +1,302 @@
+{
+  "brier-decomposition-by-confidence-bucket": {
+    "title": "Brier Decomposition by Confidence Bucket",
+    "category": "crypto",
+    "status": "proposed",
+    "priority": 1,
+    "effort": "small",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "monitoring/calibration_audit.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": "Add per-bucket calibration vs refinement decomposition for crypto_v16b"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-05-10T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "validator-outcome-dataset-sla-audit": {
+    "title": "Validator Outcome Dataset SLA Audit",
+    "category": "crypto",
+    "status": "proposed",
+    "priority": 1,
+    "effort": "small",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "monitoring/data_freshness_alert.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": "Add per-week count + settlement-lag SLA for crypto validator outcomes; alert if <50/wk or >7d lag"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [
+      "register-crypto-tournament-challengers"
+    ],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-05-10T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "regime-conditional-brier-skill": {
+    "title": "Regime-Conditional Brier Skill",
+    "category": "crypto",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "research/tournament.py",
+        "symbol": "score_round_for_binary_challenger",
+        "action": "modify",
+        "notes": "Compute Brier-skill separately per HMM regime (bull/bear/consolidation); flag challengers with >0.10 inter-regime delta"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-05-10T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "feature-drift-psi-on-v16b-inputs": {
+    "title": "Feature Drift PSI on v16b Inputs",
+    "category": "crypto",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "small",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "monitoring/drift_detection.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": "Compute PSI on rolling 60d windows for all 53 v16b features; auto-enqueue retrain ticket if PSI > 0.3"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-05-10T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "venn-abers-online-recalibration-shadow": {
+    "title": "Venn-Abers Online Recalibration Shadow Test",
+    "category": "crypto",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      "Vovk & Petej 2014 — Venn-Abers Predictors"
+    ],
+    "code_targets": [
+      {
+        "file": "domains/crypto/model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": "Add Venn-Abers calibrator as alternate to BetaCal; A/B test in shadow against v16b's BetaCal"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-05-10T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "funding-rate-momentum-overlay": {
+    "title": "Funding-Rate Momentum Overlay",
+    "category": "crypto",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "small",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "trading/strategies/funding_overlay.py",
+        "symbol": "",
+        "action": "create",
+        "notes": "When perp funding > +X bps, bias bullish; < -X bps bias bearish; modulate DirectionalStrategy size"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-05-10T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "iv-rv-skew-as-standalone-signal": {
+    "title": "IV-RV Skew as Standalone Signal",
+    "category": "crypto",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "small",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/crypto/features/extractor.py",
+        "symbol": "_iv_skew_features",
+        "action": "modify",
+        "notes": "Surface iv_rv_gap directly as a signal in DirectionalStrategy; backtest IC contribution"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-05-10T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "etherscan-whale-flow-feature": {
+    "title": "Etherscan Whale-Flow Feature",
+    "category": "crypto",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/crypto/data/etherscan_fetcher.py",
+        "symbol": "",
+        "action": "create",
+        "notes": "Free ERC-20 exchange-flow fetcher (5 calls/sec) replacing failed CryptoQuant flows"
+      },
+      {
+        "file": "domains/crypto/features/extractor.py",
+        "symbol": "_exchange_flow_features",
+        "action": "modify",
+        "notes": "Read Etherscan-derived ETH flow data alongside CryptoQuant (when latter unlocks)"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-05-10T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "microstructure-imbalance-as-exit-signal": {
+    "title": "Microstructure Imbalance as Exit Signal",
+    "category": "crypto",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "trading/strategies/directional.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": "Enter on ML signal, exit when kyle_lambda or hawkes_branching flips sign — uses 2026-05-09 intraday lane"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-05-10T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "fomc-regime-prediction-gating": {
+    "title": "FOMC Regime Prediction Gating",
+    "category": "crypto",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "small",
+    "ev_impact": "small",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/crypto/model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": "When hours_to_FOMC < 24, apply prediction conviction multiplier (0.5x default); revisit post-FOMC release"
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "crypto"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-05-10T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  }
+}

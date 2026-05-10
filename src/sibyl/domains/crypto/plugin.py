@@ -109,6 +109,10 @@ class CryptoDomainPlugin(DomainPlugin):
             for sid in ["VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF"]
         }
         ctx["fear_greed"] = self._price_service.get_fear_greed()
+        ctx["coinmetrics_data"] = self._price_service.get_coinmetrics(asset)
+        ctx["exchange_flow_data"] = self._price_service.get_exchange_flow(asset)
+        ctx["defi_data"] = self._price_service.get_defi_data()
+        ctx["onchain_data"] = self._price_service.get_onchain()
 
         # Data freshness check — warn if any source is stale (> 1 hour)
         freshness = self._price_service.get_data_freshness()

@@ -162,6 +162,52 @@ class TestCryptoPredictionContext:
         price_service.get_prices.assert_any_call("ETH")
         price_service.get_prices.assert_any_call("BTC")
 
+    def test_passes_supplementary_data_to_context(self):
+        """Coin Metrics, exchange flow, DeFi, on-chain dicts must reach ctx.
+
+        Regression: previously these keys were silently absent from
+        get_prediction_context(), so the extractor's _network_health_features,
+        _exchange_flow_features, _defi_features, _onchain_features methods
+        all received None and emitted NaN defaults — wasting fresh parquet data.
+        """
+        price_service = MagicMock()
+        price_service.get_prices.return_value = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2026-02-14"]),
+                "open": [95000.0],
+                "high": [96000.0],
+                "low": [94000.0],
+                "close": [95500.0],
+                "volume": [1000.0],
+            }
+        )
+        coinmetrics = {"AdrActCnt": pd.DataFrame({"timestamp": [], "value": []})}
+        exchange_flow = {"exchange_inflow": pd.DataFrame({"timestamp": [], "value": []})}
+        defi = {"stablecoin_supply": pd.DataFrame({"timestamp": [], "value": []})}
+        onchain = {"hash-rate": pd.DataFrame({"timestamp": [], "value": []})}
+        price_service.get_coinmetrics.return_value = coinmetrics
+        price_service.get_exchange_flow.return_value = exchange_flow
+        price_service.get_defi_data.return_value = defi
+        price_service.get_onchain.return_value = onchain
+
+        plugin = CryptoDomainPlugin(price_service=price_service)
+        metadata = ContractMetadata(
+            domain="crypto",
+            contract_type="price_above",
+            raw_id="KXBTC-260215-T95000",
+            extra={"asset": "BTC", "strike": 95000},
+        )
+        ctx = plugin.get_prediction_context(metadata)
+
+        assert ctx["coinmetrics_data"] is coinmetrics
+        assert ctx["exchange_flow_data"] is exchange_flow
+        assert ctx["defi_data"] is defi
+        assert ctx["onchain_data"] is onchain
+        price_service.get_coinmetrics.assert_called_once_with("BTC")
+        price_service.get_exchange_flow.assert_called_once_with("BTC")
+        price_service.get_defi_data.assert_called_once()
+        price_service.get_onchain.assert_called_once()
+
 
 class TestRegistryIntegration:
     def test_register_crypto(self):
