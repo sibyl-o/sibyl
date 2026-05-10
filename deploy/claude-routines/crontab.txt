@@ -114,6 +114,20 @@ MAILTO=""
 # challengers. Capped to bound downstream tournament cost.
 0 12 * * 0  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/13-weekly-lessons-synthesis.sh
 
+# ─── P&L truth daily (zero LLM cost) ─────────────────────────────────
+# Per-domain rollup (paper state files + TradesAttribution.pnl_by_strategy)
+# with three anomaly classes. Writes umbrella lesson + per-anomaly
+# routine_outcome rows. Mon-Fri 22:00 UTC (after EOD pnl); Sat-Sun
+# 12:00 UTC (weekend coverage when 04-eod-pnl is dark).
+0 22 * * 1-5  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/18-pnl-truth-daily.sh
+0 12 * * 6,0  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/18-pnl-truth-daily.sh
+
+# ─── Zombie trader sweep (daily 12:30 UTC, zero LLM cost) ────────────
+# Detects paper books with ≥10 open positions, realized_pnl == 0, and
+# ≥100 pnl_history entries — cross-references with sibyl_events
+# settlement channel over 7d. Telegram-alerts on any hit.
+30 12 * * *  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/19-zombie-trader-sweep.sh
+
 # ─── Cross-domain tournament digest (Sun 14:00 UTC, ~1 claude turn) ──
 # Sits AFTER the weekly synthesizer (12:00) and auto-deprecate (13:00)
 # so it sees freshly pruned state. Reads each domain's tournament
