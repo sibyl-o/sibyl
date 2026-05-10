@@ -32,6 +32,32 @@ class TestCanHandle:
     def test_case_insensitive(self, parser: WeatherContractParser) -> None:
         assert parser.can_handle("kxhigh-26jan15-chi-t35")
 
+    def test_compact_form_high_threshold(self, parser: WeatherContractParser) -> None:
+        """Compact form: city merged into prefix, 'T' direction."""
+        assert parser.can_handle("KXHIGHNY-26MAY10-T79")
+
+    def test_compact_form_high_below_decimal(self, parser: WeatherContractParser) -> None:
+        """Compact form with 'B' direction + decimal threshold (live Kalshi shape)."""
+        assert parser.can_handle("KXHIGHDEN-26MAY09-B73.5")
+
+    def test_compact_form_low_threshold(self, parser: WeatherContractParser) -> None:
+        assert parser.can_handle("KXLOWNY-26MAY10-T45")
+
+    def test_compact_form_low_below_decimal(self, parser: WeatherContractParser) -> None:
+        assert parser.can_handle("KXLOWDEN-26MAY09-B38.5")
+
+    def test_can_handle_rejects_lookalike_with_no_parsable_shape(
+        self, parser: WeatherContractParser
+    ) -> None:
+        """Regression: prior to 2026-05-10, ``can_handle`` matched anything
+        starting with KXHIGH, including totally non-parseable garbage.
+        The fallback to ``parse`` means it now refuses to claim what it
+        can't actually parse — guards the registry from log-spam warnings
+        like "Parser 'weather' claimed can_handle but parse returned None".
+        """
+        assert not parser.can_handle("KXHIGH-not-a-real-shape")
+        assert not parser.can_handle("KXHIGHNY-not-a-real-shape")
+
 
 class TestParseDailyHigh:
     def test_basic(self, parser: WeatherContractParser) -> None:
@@ -47,6 +73,45 @@ class TestParseDailyHigh:
         meta = parser.parse("KXHIGH-26JAN15-MSP-T-10")
         assert meta is not None
         assert meta.extra["threshold"] == -10
+
+    def test_compact_form_high_T(self, parser: WeatherContractParser) -> None:
+        """Compact form: KXHIGHNY-26MAY10-T79."""
+        meta = parser.parse("KXHIGHNY-26MAY10-T79")
+        assert meta is not None
+        assert meta.domain == "weather"
+        assert meta.contract_type == "daily_high"
+        assert meta.extra["city"] == "NY"
+        assert meta.extra["threshold"] == 79
+        assert meta.extra["direction"] == "T"
+        assert meta.extra["target_date"] == "2026-05-10"
+
+    def test_compact_form_high_B_decimal(self, parser: WeatherContractParser) -> None:
+        """Compact form with 'B' direction + decimal — the shape that
+        flooded the paper-weather journal with parser failures."""
+        meta = parser.parse("KXHIGHDEN-26MAY09-B73.5")
+        assert meta is not None
+        assert meta.extra["city"] == "DEN"
+        assert meta.extra["threshold"] == 73.5
+        assert meta.extra["direction"] == "B"
+        # game_key embeds the direction so threshold-arb can pair T+B sides
+        assert meta.extra["game_key"] == "2026-05-09-DEN-daily_high-B73.5"
+
+    def test_compact_form_low_T(self, parser: WeatherContractParser) -> None:
+        meta = parser.parse("KXLOWNY-26MAY10-T45")
+        assert meta is not None
+        assert meta.contract_type == "daily_low"
+        assert meta.extra["city"] == "NY"
+        assert meta.extra["threshold"] == 45
+
+    def test_compact_form_integer_threshold_preserved_as_int(
+        self, parser: WeatherContractParser
+    ) -> None:
+        """A B-form with no decimal point should still type-coerce to int
+        (matches legacy parse_temp semantics for downstream consumers)."""
+        meta = parser.parse("KXHIGHNY-26MAY10-B72")
+        assert meta is not None
+        assert isinstance(meta.extra["threshold"], int)
+        assert meta.extra["threshold"] == 72
 
     def test_summer_date(self, parser: WeatherContractParser) -> None:
         meta = parser.parse("KXHIGH-26JUL04-PHX-T115")

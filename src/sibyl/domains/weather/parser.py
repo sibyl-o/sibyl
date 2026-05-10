@@ -51,15 +51,41 @@ _WIND_PREFIX = "KXWIND"
 _FX_PREFIX = "FX-"
 
 # Patterns
-# KXHIGH-26JAN15-CHI-T35
+# Two Kalshi formats coexist for temperature contracts:
+#
+#   Legacy:    KXHIGH-26JAN15-CHI-T35           (city as standalone segment)
+#   Compact:   KXHIGHNY-26MAY10-T79             (city merged into prefix)
+#              KXHIGHDEN-26MAY09-B72.5          (city merged, 'B' = below
+#                                                threshold, decimal allowed)
+#
+# Both forms must parse — the live Kalshi market scanner (sampled
+# 2026-05-10 via paper-weather journal) emits the compact form
+# exclusively, and the original parser silently failed on it because
+# ``can_handle`` matched by prefix substring (``KXHIGHNY`` starts with
+# ``KXHIGH``) while ``parse`` rejected the regex shape — leaving the
+# weather flywheel starved despite an active paper trader. Adding the
+# compact pattern unstarves it; tightening ``can_handle`` to actually
+# validate prevents future log-spam on unrecognized shapes.
+
+# Legacy: KXHIGH-26JAN15-CHI-T35
 _HIGH_PATTERN = re.compile(
     r"KXHIGH-(\d{2})([A-Z]{3})(\d{2})-([A-Z]{2,5})-T(-?[\d]+)$",
     re.IGNORECASE,
 )
+# Compact: KXHIGHNY-26MAY10-T79 or KXHIGHDEN-26MAY09-B72.5
+_HIGH_COMPACT_PATTERN = re.compile(
+    r"KXHIGH([A-Z]{2,5})-(\d{2})([A-Z]{3})(\d{2})-([TB])(-?[\d]+(?:\.\d+)?)$",
+    re.IGNORECASE,
+)
 
-# KXLOW-26JAN15-NYC-T20
+# Legacy: KXLOW-26JAN15-NYC-T20
 _LOW_PATTERN = re.compile(
     r"KXLOW-(\d{2})([A-Z]{3})(\d{2})-([A-Z]{2,5})-T(-?[\d]+)$",
+    re.IGNORECASE,
+)
+# Compact: KXLOWNY-26MAY10-T45 or KXLOWDEN-26MAY09-B38.5
+_LOW_COMPACT_PATTERN = re.compile(
+    r"KXLOW([A-Z]{2,5})-(\d{2})([A-Z]{3})(\d{2})-([TB])(-?[\d]+(?:\.\d+)?)$",
     re.IGNORECASE,
 )
 
@@ -90,18 +116,17 @@ class WeatherContractParser(ContractParser):
     """
 
     def can_handle(self, contract_id: str) -> bool:
-        """Check if this is a weather contract (Kalshi or ForecastEx)."""
-        uid = contract_id.upper()
-        # Strip ForecastEx prefix for checking
-        if uid.startswith(_FX_PREFIX):
-            uid = uid[len(_FX_PREFIX) :]
-        return (
-            uid.startswith(_HIGH_PREFIX)
-            or uid.startswith(_LOW_PREFIX)
-            or uid.startswith(_SNOW_PREFIX)
-            or uid.startswith(_RAIN_PREFIX)
-            or uid.startswith(_WIND_PREFIX)
-        )
+        """True iff ``parse`` would return a non-None result.
+
+        Prior to 2026-05-10 this was a cheap prefix check, which produced
+        false positives on the compact Kalshi form (``KXHIGHNY-...``
+        starts with ``KXHIGH``) and triggered a registry warning every
+        time the paper-weather poll cycle saw a contract this parser
+        claimed to own but couldn't parse. Defer to ``parse`` so the
+        two are guaranteed consistent — the regex cost is dominated by
+        the network poll anyway.
+        """
+        return self.parse(contract_id) is not None
 
     def parse(self, contract_id: str) -> ContractMetadata | None:
         """Parse a weather contract ID into metadata.
@@ -120,9 +145,17 @@ class WeatherContractParser(ContractParser):
         if m:
             result = self._parse_temp(m, raw_id, "daily_high")
         if result is None:
+            m = _HIGH_COMPACT_PATTERN.match(ticker)
+            if m:
+                result = self._parse_temp_compact(m, raw_id, "daily_high")
+        if result is None:
             m = _LOW_PATTERN.match(ticker)
             if m:
                 result = self._parse_temp(m, raw_id, "daily_low")
+        if result is None:
+            m = _LOW_COMPACT_PATTERN.match(ticker)
+            if m:
+                result = self._parse_temp_compact(m, raw_id, "daily_low")
         if result is None:
             m = _SNOW_PATTERN.match(ticker)
             if m:
@@ -172,6 +205,47 @@ class WeatherContractParser(ContractParser):
                 "threshold": threshold,
                 "year": year,
                 "game_key": f"{target_date}-{city}-{contract_type}-T{threshold}",
+            },
+        )
+
+    def _parse_temp_compact(
+        self,
+        m: re.Match[str],
+        raw_id: str,
+        contract_type: str,
+    ) -> ContractMetadata:
+        """Compact form: ``KX{HIGH|LOW}{CITY}-{YY}{MON}{DD}-{T|B}{THRESH}``.
+
+        Groups: 1=city, 2=yy, 3=mon_str, 4=dd, 5=direction (T|B), 6=threshold.
+        Threshold may be decimal in the ``B`` (below) variant; coerce to
+        float and preserve as int when the value is exactly integral so
+        downstream consumers that expect ``int`` for the legacy form still
+        work. ``direction`` ('T'==at-or-above, 'B'==below) is preserved in
+        ``extra`` so the threshold-arb / harvester strategies can branch.
+        """
+        city = m.group(1).upper()
+        year, target_date = self._parse_date(
+            m.group(2),
+            m.group(3),
+            m.group(4),
+        )
+        direction = m.group(5).upper()
+        threshold_raw = float(m.group(6))
+        threshold: float | int = (
+            int(threshold_raw) if threshold_raw == int(threshold_raw) else threshold_raw
+        )
+
+        return ContractMetadata(
+            domain="weather",
+            contract_type=contract_type,
+            raw_id=raw_id,
+            extra={
+                "city": city,
+                "target_date": target_date,
+                "threshold": threshold,
+                "direction": direction,
+                "year": year,
+                "game_key": f"{target_date}-{city}-{contract_type}-{direction}{threshold}",
             },
         )
 
