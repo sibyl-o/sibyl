@@ -16,14 +16,17 @@ WorkingDirectory=/home/sibyl/sibyl
 
 # IPC defaults to /tmp/sibyl-dx (sibyl.constants.IPC_BASE_DIR). Override
 # via /etc/sibyl/env if needed (the runner reads from configs TOML).
+# PrivateTmp=no required so kol_signals.json is visible to other services
+# reading the IPC dir; ExecStartPre creates the dir on first boot.
 
+ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/twitter_kol_daily.py \
     --config /home/sibyl/sibyl/configs/twitter_kol.toml
 
 TimeoutStartSec=900
 MemoryMax=1G
 NoNewPrivileges=yes
-PrivateTmp=yes
+PrivateTmp=no
 ProtectSystem=strict
 ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data /tmp/sibyl-dx
 ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
