@@ -9,13 +9,23 @@
 open! Core
 open Ppx_yojson_conv_lib.Yojson_conv
 
-(** Position ledger — OCaml writes after every fill, Python reads. *)
+(** Position ledger — OCaml writes after every fill, Python reads.
+
+    [asset_class] (added 2026-05-10, schema_versions.positions=2)
+    classifies each entry as "us_equity" / "us_option" / "crypto" so the
+    Python dashboard can group positions by sibyl domain. The
+    [@yojson.option] annotation makes the field omittable on write
+    (None → field absent in JSON) and absent-tolerant on read (matching
+    Python's `asset_class: str | None = None` default). Pre-bump readers
+    that don't know the field will silently ignore it; pre-bump writers
+    that don't emit it round-trip cleanly through post-bump readers. *)
 type position_entry =
   { instrument : string
   ; quantity : int
   ; avg_price_cents : int
   ; delta : float
   ; updated_at : string
+  ; asset_class : string option [@yojson.option]
   }
 [@@deriving yojson]
 

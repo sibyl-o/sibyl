@@ -35,6 +35,7 @@ let test_write_read_positions () =
           ; avg_price_cents = 9500_00
           ; delta = 5.0
           ; updated_at = now_iso ()
+          ; asset_class = None
           } ]
     ; total_equity_cents = 10_000_00
     ; net_delta = 5.0
@@ -276,7 +277,7 @@ let test_positions_update_on_fill () =
     { positions =
         [ { instrument = "BTC-PERPETUAL"; quantity = 3
           ; avg_price_cents = 9500_00; delta = 3.0
-          ; updated_at = now_iso () } ]
+          ; updated_at = now_iso (); asset_class = None } ]
     ; total_equity_cents = 10_000_00; net_delta = 3.0
     ; updated_at = now_iso (); source = "dx" }
   in
@@ -295,11 +296,14 @@ let test_multiple_positions () =
   let ledger : Sibyl_ipc.Message.position_ledger =
     { positions =
         [ { instrument = "BTC-PERPETUAL"; quantity = 5
-          ; avg_price_cents = 9500_00; delta = 5.0; updated_at = now_iso () }
+          ; avg_price_cents = 9500_00; delta = 5.0; updated_at = now_iso ()
+          ; asset_class = None }
         ; { instrument = "ETH-PERPETUAL"; quantity = -2
-          ; avg_price_cents = 3500_00; delta = -2.0; updated_at = now_iso () }
+          ; avg_price_cents = 3500_00; delta = -2.0; updated_at = now_iso ()
+          ; asset_class = None }
         ; { instrument = "BTC-26SEP25-100000-C"; quantity = 10
-          ; avg_price_cents = 500_00; delta = 4.5; updated_at = now_iso () }
+          ; avg_price_cents = 500_00; delta = 4.5; updated_at = now_iso ()
+          ; asset_class = None }
         ]
     ; total_equity_cents = 15_000_00; net_delta = 7.5
     ; updated_at = now_iso (); source = "dx" }
@@ -352,14 +356,16 @@ let test_concurrent_writes_safe () =
   let ledger1 : Sibyl_ipc.Message.position_ledger =
     { positions =
         [ { instrument = "BTC-PERPETUAL"; quantity = 1
-          ; avg_price_cents = 9000_00; delta = 1.0; updated_at = now_iso () } ]
+          ; avg_price_cents = 9000_00; delta = 1.0; updated_at = now_iso ()
+          ; asset_class = None } ]
     ; total_equity_cents = 10_000_00; net_delta = 1.0
     ; updated_at = now_iso (); source = "dx" }
   in
   let ledger2 : Sibyl_ipc.Message.position_ledger =
     { positions =
         [ { instrument = "BTC-PERPETUAL"; quantity = 2
-          ; avg_price_cents = 9500_00; delta = 2.0; updated_at = now_iso () } ]
+          ; avg_price_cents = 9500_00; delta = 2.0; updated_at = now_iso ()
+          ; asset_class = None } ]
     ; total_equity_cents = 11_000_00; net_delta = 2.0
     ; updated_at = now_iso (); source = "dx" }
   in
@@ -557,6 +563,66 @@ let test_existing_dir_tightened () =
   let st = Core_unix.lstat base_dir in
   Alcotest.(check int) "tightened to 0700" 0o700 (st.st_perm land 0o777)
 
+(* ── Test 30+: position_entry asset_class round-trip ─────────────
+   Schema bump positions=2 (2026-05-10) added an optional asset_class
+   field. Two tests guard the wire contract:
+   1. modern: writing asset_class=Some "us_option" reads back identically
+   2. legacy: a payload without the field (pre-bump OCaml writer or
+      hand-crafted JSON) parses cleanly with asset_class=None *)
+
+let test_position_entry_asset_class_round_trip () =
+  let bridge = make_bridge () in
+  let ledger : Sibyl_ipc.Message.position_ledger =
+    { positions =
+        [ { instrument = "AAPL250620C00150000"; quantity = 1
+          ; avg_price_cents = 525; delta = 0.42
+          ; updated_at = now_iso (); asset_class = Some "us_option" } ]
+    ; total_equity_cents = 525; net_delta = 0.42
+    ; updated_at = now_iso (); source = "dx" }
+  in
+  (match Sibyl_ipc.Bridge.write_positions bridge ledger with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail e);
+  match Sibyl_ipc.Bridge.read_positions bridge with
+  | Ok (Some loaded) ->
+    let p = List.hd_exn loaded.positions in
+    (match p.asset_class with
+     | Some s -> Alcotest.(check string) "asset_class round-trips" "us_option" s
+     | None -> Alcotest.fail "expected Some \"us_option\"")
+  | Ok None -> Alcotest.fail "expected Some ledger"
+  | Error e -> Alcotest.fail e
+
+let test_position_entry_legacy_payload_parses () =
+  (* Hand-craft a pre-bump JSON payload (asset_class omitted entirely)
+     and feed it through the parser. Defends against any reader-side
+     regression that would require the field to be present. *)
+  let bridge = make_bridge () in
+  let legacy_json =
+    `Assoc [ "positions", `List
+               [ `Assoc [ "instrument", `String "AAPL"
+                        ; "quantity", `Int 100
+                        ; "avg_price_cents", `Int 18500
+                        ; "delta", `Float 1.0
+                        ; "updated_at", `String (now_iso ())
+                        ] ]
+           ; "total_equity_cents", `Int 1850000
+           ; "net_delta", `Float 1.0
+           ; "updated_at", `String (now_iso ())
+           ; "source", `String "dx"
+           ]
+  in
+  let path = bridge.base_dir ^/ "positions.json" in
+  Out_channel.write_all path ~data:(Yojson.Safe.pretty_to_string legacy_json);
+  match Sibyl_ipc.Bridge.read_positions bridge with
+  | Ok (Some loaded) ->
+    let p = List.hd_exn loaded.positions in
+    Alcotest.(check string) "instrument" "AAPL" p.instrument;
+    (match p.asset_class with
+     | None -> ()
+     | Some s -> Alcotest.failf "expected None, got Some %S" s)
+  | Ok None -> Alcotest.fail "expected Some ledger"
+  | Error e -> Alcotest.fail e
+
 (* ── Runner ─────────────────────────────────── *)
 
 let () =
@@ -570,6 +636,8 @@ let () =
         ; Alcotest.test_case "atomic" `Quick test_positions_atomic
         ; Alcotest.test_case "update_on_fill" `Quick test_positions_update_on_fill
         ; Alcotest.test_case "multiple" `Quick test_multiple_positions
+        ; Alcotest.test_case "asset_class_round_trip" `Quick test_position_entry_asset_class_round_trip
+        ; Alcotest.test_case "legacy_payload" `Quick test_position_entry_legacy_payload_parses
         ] )
     ; ( "halt"
       , [ Alcotest.test_case "write_read" `Quick test_write_read_halt
