@@ -1233,6 +1233,12 @@ from sibyl.cli.festina_cli import festina_app  # noqa: E402
 
 app.add_typer(festina_app, name="festina")
 
+# Equities sub-app — currently exposes the ADR-002 §5.1 revalidation gate
+# (`sibyl equities revalidate`). Stream 7c.
+from sibyl.cli.equities_revalidate import equities_app  # noqa: E402
+
+app.add_typer(equities_app, name="equities")
+
 
 def _create_monitor_engine(config: str | None) -> Any:
     """Build a PaperMonitorEngine from config."""
