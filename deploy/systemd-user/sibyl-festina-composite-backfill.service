@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl Festina composite-stats backfill (Rank IC vs benchmark)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Backfill the trailing 120-day window so a missed timer day still
+# overlaps the prior run on the next fire. --persist upserts per-run
+# rows into festina_composite_stats (composite PK = run_id, horizon_days,
+# benchmark — idempotent re-run).
+ExecStart=/bin/bash -c '/home/sibyl/sibyl/.venv/bin/sibyl festina backtest-composite --start "$(date -u -d \'120 days ago\' +%%F)" --end "$(date -u +%%F)" --horizon-days 90 --benchmark SPY --persist'

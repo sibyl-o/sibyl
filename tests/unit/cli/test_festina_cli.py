@@ -355,6 +355,50 @@ class TestWeightsCommand:
         assert v7["mean_ic"] is not None
         assert v7["ic_ir"] >= 0  # mean_ic positive → ic_ir uncapped
         assert "Persisted" in result.output
+        # Default horizon=90 must propagate as a kwarg.
+        assert fake_repo.upsert_source_stats.call_args.kwargs.get("horizon_days") == 90
+
+    def test_persist_stats_with_horizon_30_propagates_kwarg(self, tmp_path):
+        """Migration 017: 30d partial-IC backfill must tag rows horizon_days=30."""
+        obs = tmp_path / "obs.jsonl"
+        from datetime import timedelta
+
+        rows = []
+        for period_offset in (0, 7):
+            t = NOW + timedelta(days=period_offset)
+            for ticker, mag, ret in [("A", 1.0, 0.10), ("B", -1.0, -0.10)]:
+                rows.append(
+                    {
+                        "source": "equities_v7",
+                        "ticker": ticker,
+                        "observed_at": t.isoformat(),
+                        "magnitude": mag,
+                        "realized_target": ret,
+                    }
+                )
+        obs.write_text("\n".join(json.dumps(r) for r in rows))
+
+        fake_repo = MagicMock()
+        fake_repo.upsert_source_stats.return_value = 1
+        runner = CliRunner()
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "weights",
+                    "--autofit",
+                    str(obs),
+                    "--min-periods",
+                    "1",
+                    "--persist-stats",
+                    "--horizon",
+                    "30",
+                ],
+            )
+        assert result.exit_code == 0, result.output
+        fake_repo.upsert_source_stats.assert_called_once()
+        assert fake_repo.upsert_source_stats.call_args.kwargs.get("horizon_days") == 30
+        assert "horizon=30d" in result.output
 
 
 class TestBackfillAutofitCommand:

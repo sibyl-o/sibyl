@@ -333,6 +333,7 @@ class FestinaRunRepository:
         rows: list[dict[str, Any]],
         *,
         refit_run_id: int | None = None,
+        horizon_days: int = 90,
     ) -> int:
         """Snapshot per-source autofit stats into festina_source_stats.
 
@@ -344,15 +345,22 @@ class FestinaRunRepository:
         Each input dict carries: source, n_observations, n_periods,
         mean_ic (or None), std_ic (or None), ic_ir.
 
-        Snapshot semantics — last writer per `source` wins. For
-        per-refit history, query `festina_runs` (autofit weights are
-        recorded in the run notes).
+        `horizon_days` (default 90 — methodology canon) tags the row
+        with the forward-return window the IC was computed against.
+        Migration 017 made (source, horizon_days) the composite PK so
+        a 30d partial-IC snapshot (cold-start visibility) can coexist
+        with the authoritative 90d row without overwriting it.
+
+        Snapshot semantics — last writer per (source, horizon_days)
+        wins. For per-refit history, query `festina_runs` (autofit
+        weights are recorded in the run notes).
         """
         if not rows:
             return 0
         bound = [
             (
                 r["source"],
+                horizon_days,
                 r["n_observations"],
                 r["n_periods"],
                 r.get("mean_ic"),
@@ -368,10 +376,10 @@ class FestinaRunRepository:
                     cur,
                     """
                     INSERT INTO festina_source_stats
-                        (source, n_observations, n_periods,
+                        (source, horizon_days, n_observations, n_periods,
                          mean_ic, std_ic, ic_ir, refit_run_id)
                     VALUES %s
-                    ON CONFLICT (source) DO UPDATE SET
+                    ON CONFLICT (source, horizon_days) DO UPDATE SET
                         n_observations = EXCLUDED.n_observations,
                         n_periods = EXCLUDED.n_periods,
                         mean_ic = EXCLUDED.mean_ic,
@@ -384,8 +392,12 @@ class FestinaRunRepository:
                 )
         return len(bound)
 
-    def get_source_stats(self) -> dict[str, dict[str, Any]]:
-        """Return the latest snapshot for every source as source → row dict.
+    def get_source_stats(self, *, horizon_days: int = 90) -> dict[str, dict[str, Any]]:
+        """Return the latest snapshot for every source at a given horizon.
+
+        Default horizon=90 matches the methodology canon and the row
+        that quarterly refit consumers expect. Pass `horizon_days=30`
+        for the partial-IC cold-start view.
 
         Matches the keys produced by `upsert_source_stats` so a future
         warm-start path can rebuild the tracker's posterior directly.
@@ -394,22 +406,25 @@ class FestinaRunRepository:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT source, n_observations, n_periods,
+                    SELECT source, horizon_days, n_observations, n_periods,
                            mean_ic, std_ic, ic_ir, refit_at, refit_run_id
                     FROM festina_source_stats
-                    """
+                    WHERE horizon_days = %s
+                    """,
+                    (horizon_days,),
                 )
                 rows = cur.fetchall()
         return {
             row[0]: {
                 "source": row[0],
-                "n_observations": row[1],
-                "n_periods": row[2],
-                "mean_ic": row[3],
-                "std_ic": row[4],
-                "ic_ir": row[5],
-                "refit_at": row[6],
-                "refit_run_id": row[7],
+                "horizon_days": row[1],
+                "n_observations": row[2],
+                "n_periods": row[3],
+                "mean_ic": row[4],
+                "std_ic": row[5],
+                "ic_ir": row[6],
+                "refit_at": row[7],
+                "refit_run_id": row[8],
             }
             for row in rows
         }
