@@ -908,3 +908,140 @@ class TestVPINGateWiring:
         assert rc.vpin_toxicity_threshold == 0.7
         assert rc.vpin_scale_threshold == 0.5
         assert rc.vpin_min_scale == 0.3
+
+
+class TestEconomicsSettlerRateCuts:
+    """Stream 3 — KXRATECUTCOUNT settler dispatch.
+
+    Closes the silent skip-clause that dropped these contracts despite the
+    parser routing them through with valid types. Mirrors the structural
+    pattern of the FED block (DFF before/after each FOMC meeting in horizon).
+    """
+
+    def _macro_with_dff(self, dff_rows: list[tuple[str, float]]) -> dict:
+        """Build a fake macro dict with only a DFF series."""
+        df = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime([d for d, _ in dff_rows]),
+                "value": [v for _, v in dff_rows],
+            }
+        )
+        return {"DFF": df}
+
+    def test_rate_cuts_settles_above_threshold(self, monkeypatch):
+        """KXRATECUTCOUNT-26DEC31-T2 with two 25bp cuts at FOMC meetings → YES.
+
+        FOMC 2026 has 8 meetings; we plant rate cuts at the Mar 18 and Sep 16
+        meetings (each 25bp) and a hold at every other meeting. With T2 and
+        direction=above, the contract resolves YES (cut_count >= 2).
+        """
+        import datetime as _dt
+        from datetime import UTC, datetime
+
+        from sibyl.cli import factory as factory_mod
+
+        # Pin "today" to a date past the horizon so the settler will resolve.
+        class FakeDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2027, 1, 5, tzinfo=tz or UTC)
+
+        monkeypatch.setattr(_dt, "datetime", FakeDateTime)
+
+        # Build a DFF series with cuts at March + September meetings.
+        # Pre-Jan-28 hold at 4.50, post still 4.50 (no cut).
+        # Pre-Mar-18 4.50, post 4.25 (25bp cut).
+        # Pre-Apr-29 4.25, post 4.25 (hold).
+        # Pre-Jun-17 4.25, post 4.25 (hold).
+        # Pre-Jul-29 4.25, post 4.25 (hold).
+        # Pre-Sep-16 4.25, post 4.00 (25bp cut).
+        # Pre-Oct-28 4.00, post 4.00 (hold).
+        # Pre-Dec-09 4.00, post 4.00 (hold).
+        dff_rows = [
+            ("2025-12-15", 4.50),
+            ("2026-01-27", 4.50),
+            ("2026-01-30", 4.50),
+            ("2026-03-17", 4.50),
+            ("2026-03-20", 4.25),
+            ("2026-04-28", 4.25),
+            ("2026-05-01", 4.25),
+            ("2026-06-16", 4.25),
+            ("2026-06-19", 4.25),
+            ("2026-07-28", 4.25),
+            ("2026-07-31", 4.25),
+            ("2026-09-15", 4.25),
+            ("2026-09-18", 4.00),
+            ("2026-10-27", 4.00),
+            ("2026-10-30", 4.00),
+            ("2026-12-08", 4.00),
+            ("2026-12-11", 4.00),
+        ]
+        macro = self._macro_with_dff(dff_rows)
+
+        # Patch MacroDataProvider.load() to return our fake macro.
+        from sibyl.domains.shared.macro_provider import MacroDataProvider
+
+        monkeypatch.setattr(MacroDataProvider, "load", lambda self: macro)
+
+        settle = factory_mod._make_economics_settler()
+        result = settle({"KXRATECUTCOUNT-26DEC31-T2"})
+
+        assert result == [("KXRATECUTCOUNT-26DEC31-T2", True)], (
+            f"Expected YES (2 cuts >= T2), got {result}"
+        )
+
+    def test_rate_cuts_skipped_before_horizon(self, monkeypatch):
+        """A KXRATECUTCOUNT contract whose horizon is in the future is not settled."""
+        import datetime as _dt
+        from datetime import UTC, datetime
+
+        from sibyl.cli import factory as factory_mod
+
+        # Pin "today" to BEFORE the contract's Dec 31 horizon.
+        class FakeDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 6, 1, tzinfo=tz or UTC)
+
+        monkeypatch.setattr(_dt, "datetime", FakeDateTime)
+
+        settle = factory_mod._make_economics_settler()
+        result = settle({"KXRATECUTCOUNT-26DEC31-T1"})
+
+        assert result == [], f"Expected no settlement before horizon, got {result}"
+
+    def test_other_deferred_types_skip_cleanly(self, monkeypatch):
+        """KXGDP, KXFEDCOMBO, KXLCPIMAXYOY remain deferred — must not crash.
+
+        Explicit assertion that the settler returns an empty list rather
+        than raising, even when fed contracts with valid parser routing
+        but no settle block. Guards against future regressions where a
+        new ctype slips past the gate without a handler.
+        """
+        import datetime as _dt
+        from datetime import UTC, datetime
+
+        from sibyl.cli import factory as factory_mod
+
+        class FakeDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2027, 6, 1, tzinfo=tz or UTC)
+
+        monkeypatch.setattr(_dt, "datetime", FakeDateTime)
+
+        deferred_contracts = {
+            "KXGDP-26Q4-T2.0",
+            "KXFEDCOMBO-26MAR-0-T0",
+            "KXLCPIMAXYOY-27-P3",
+        }
+
+        settle = factory_mod._make_economics_settler()
+        result = settle(deferred_contracts)
+
+        # All three must skip — none should appear in settlements.
+        settled_ids = {cid for cid, _ in result}
+        for cid in deferred_contracts:
+            assert cid not in settled_ids, (
+                f"{cid} unexpectedly settled — handler added without test update?"
+            )

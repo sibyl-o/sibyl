@@ -1814,6 +1814,7 @@ def _wire_optional_modules(
         if len(settlers) == 1:
             trader._contract_settler = settlers[0]
         else:
+
             def _composed_settler(position_ids: set[str]) -> list[tuple[str, bool]]:
                 out: list[tuple[str, bool]] = []
                 for s in settlers:
@@ -2765,9 +2766,7 @@ def _make_nhl_settler(db=None):
                 continue  # tie / unresolved score — let the next pass try again
 
             home_won = home_score > away_score
-            team_won = (team_db == home_db and home_won) or (
-                team_db == away_db and not home_won
-            )
+            team_won = (team_db == home_db and home_won) or (team_db == away_db and not home_won)
             settlements.append((cid, team_won))
 
         return settlements
@@ -2886,13 +2885,16 @@ def _fomc_meeting_for(year: int, month: int):
 def _make_economics_settler():
     """Settler for paper economics contracts.
 
-    Handles three contract types via MacroDataProvider's FRED parquet:
-      * KXCPI-{YY}{MON}-T{strike}    — MoM% threshold (CPIAUCSL)
-      * KXPAYROLLS-{YY}{MON}-T{N}    — absolute jobs-added threshold (PAYEMS)
-      * KXFEDDECISION-{YY}{MON}-X{N} — Fed rate-change category (DFF before/after)
+    Handles four contract types via MacroDataProvider's FRED parquet:
+      * KXCPI-{YY}{MON}-T{strike}     — MoM% threshold (CPIAUCSL)
+      * KXPAYROLLS-{YY}{MON}-T{N}     — absolute jobs-added threshold (PAYEMS)
+      * KXFEDDECISION-{YY}{MON}-X{N}  — Fed rate-change category (DFF before/after)
+      * KXRATECUTCOUNT-{YY}{MON}{DD}-T{N} — count of >=25bp Fed cuts via DFF
+        before/after every FOMC meeting between today and the horizon day.
 
-    Other types (KXGDP, KXRATECUTCOUNT, KXFEDCOMBO, KXLCPIMAXYOY) are skipped
-    — they need per-type semantics not blocking the flywheel.
+    Other types (KXGDP, KXFEDCOMBO, KXLCPIMAXYOY) are skipped — they need
+    per-type semantics not blocking the flywheel. See TODOs in the dispatch
+    loop below.
 
     KXFEDDECISION ticker convention (verified against live Kalshi titles
     2026-05-09): the parser's "digit × 25 = bps" docstring is misleading.
@@ -2940,7 +2942,7 @@ def _make_economics_settler():
         return cast(bool, latest_ts.date() >= target)
 
     def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
-        from datetime import timedelta
+        from datetime import date, timedelta
 
         settlements: list[tuple[str, bool]] = []
         today = datetime.now(UTC).date()
@@ -2950,12 +2952,27 @@ def _make_economics_settler():
             # ─── KXFEDDECISION: re-parse directly (parser.basis_points is wrong) ───
             fm = _FED_RE.match(cid)
             if fm:
-                yy, mon_str, letter, digit_str = fm.group(1), fm.group(2).upper(), fm.group(3).upper(), fm.group(4)
+                yy, mon_str, letter, digit_str = (
+                    fm.group(1),
+                    fm.group(2).upper(),
+                    fm.group(3).upper(),
+                    fm.group(4),
+                )
                 year = 2000 + int(yy)
                 # Reuse the parser's month map by parsing a dummy moneyline-style date.
                 month_map = {
-                    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
-                    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+                    "JAN": 1,
+                    "FEB": 2,
+                    "MAR": 3,
+                    "APR": 4,
+                    "MAY": 5,
+                    "JUN": 6,
+                    "JUL": 7,
+                    "AUG": 8,
+                    "SEP": 9,
+                    "OCT": 10,
+                    "NOV": 11,
+                    "DEC": 12,
                 }
                 month = month_map.get(mon_str)
                 digit = int(digit_str)
@@ -2984,26 +3001,27 @@ def _make_economics_settler():
                 # H0 = hold (delta == 0); H25 = +25 exact; H26 = >+25;
                 # C25 = -25 exact;       C26 = <-25.
                 if digit == 0:
-                    outcome_yes = (delta_bps == 0)
+                    outcome_yes = delta_bps == 0
                 elif digit % 25 == 0:  # exact match: 25, 50, 75, ...
                     sign = +1 if letter in ("H", "I") else -1
-                    outcome_yes = (delta_bps == sign * digit)
+                    outcome_yes = delta_bps == sign * digit
                 else:  # ">N" pattern: 26, 51, 76 ...  (digit-1 is the threshold)
                     threshold = digit - 1
                     if letter in ("H", "I"):
-                        outcome_yes = (delta_bps > threshold)
+                        outcome_yes = delta_bps > threshold
                     else:
-                        outcome_yes = (delta_bps < -threshold)
+                        outcome_yes = delta_bps < -threshold
 
                 settlements.append((cid, outcome_yes))
                 continue
 
-            # ─── KXCPI / KXPAYROLLS via parser ───
+            # ─── KXCPI / KXPAYROLLS / KXRATECUTCOUNT via parser ───
             meta = parser.parse(cid)
             if meta is None:
                 continue
             ctype = meta.contract_type
-            if ctype not in ("cpi", "payrolls"):
+            # TODO(stream-N): handle KXGDP/KXFEDCOMBO/KXLCPIMAXYOY — see plan
+            if ctype not in ("cpi", "payrolls", "rate_cuts"):
                 continue
 
             extra = meta.extra
@@ -3012,6 +3030,60 @@ def _make_economics_settler():
             direction = extra.get("direction", "above")
             threshold = extra.get("threshold")
             if year is None or month is None or threshold is None:
+                continue
+
+            # ─── KXRATECUTCOUNT: count >=25bp DFF cuts across FOMC meetings ───
+            if ctype == "rate_cuts":
+                horizon_day = extra.get("day")
+                if horizon_day is None:
+                    continue
+                try:
+                    horizon = date(year, month, horizon_day)
+                except ValueError:
+                    continue
+                # Only settle once the horizon has passed (otherwise we'd
+                # under-count cuts that happen after `today` but before
+                # the contract's resolution date).
+                if today < horizon:
+                    continue
+
+                # Trip the calendar-lapsed warning (no-op when horizon year
+                # is already populated). Returns a single meeting or None.
+                _fomc_meeting_for(year, month)
+                _populate_fomc_meetings()
+                meetings = [d for d in _FOMC_MEETINGS.get(year, []) if d <= horizon]
+
+                if macro is None:
+                    try:
+                        macro = provider.load()
+                    except Exception:
+                        logger.warning("economics_settler: macro load failed", exc_info=True)
+                        return settlements
+
+                cut_count = 0
+                missing = False
+                for meeting in meetings:
+                    pre = MacroDataProvider.latest_value(macro, "DFF", meeting - timedelta(days=1))
+                    post = MacroDataProvider.latest_value(macro, "DFF", meeting + timedelta(days=2))
+                    if pre is None or post is None:
+                        missing = True
+                        break
+                    # Round each side to 25bp grid to absorb DFF wiggle
+                    # around the new target, then take the rounded delta.
+                    pre_r = round(pre * 4) / 4
+                    post_r = round(post * 4) / 4
+                    delta_bps = int(round((pre_r - post_r) * 100))
+                    if delta_bps >= 25:
+                        # 50bp cut counts as 2, 75bp as 3, etc.
+                        cut_count += delta_bps // 25
+
+                if missing:
+                    continue  # parquet stale — wait for daily ingest
+
+                outcome_yes = (
+                    (cut_count >= threshold) if direction == "above" else (cut_count <= threshold)
+                )
+                settlements.append((cid, outcome_yes))
                 continue
 
             release_date = _expected_economics_release_date(ctype, year, month)
@@ -3033,21 +3105,15 @@ def _make_economics_settler():
                 # Strike is in thousands of jobs ADDED (MoM change), per
                 # Kalshi convention. PAYEMS is total nonfarm payrolls in
                 # thousands; change over 1 observation == jobs added.
-                change_k = MacroDataProvider.change_value(
-                    macro, "PAYEMS", release_date, lookback=1
-                )
+                change_k = MacroDataProvider.change_value(macro, "PAYEMS", release_date, lookback=1)
                 if change_k is None:
                     continue
                 actual = change_k
 
             else:  # cpi
                 # MoM% = (curr - prev) / prev * 100
-                curr = MacroDataProvider.latest_value(
-                    macro, "CPIAUCSL", release_date
-                )
-                change = MacroDataProvider.change_value(
-                    macro, "CPIAUCSL", release_date, lookback=1
-                )
+                curr = MacroDataProvider.latest_value(macro, "CPIAUCSL", release_date)
+                change = MacroDataProvider.change_value(macro, "CPIAUCSL", release_date, lookback=1)
                 if curr is None or change is None:
                     continue
                 prev = curr - change
