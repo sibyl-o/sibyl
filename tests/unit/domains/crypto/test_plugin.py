@@ -74,10 +74,11 @@ class TestCryptoPredictionContext:
         assert "prices" in ctx
         assert "as_of" in ctx
         assert len(ctx["prices"]) == 1
-        # Called twice: once for BTC (primary), once for ETH (cross-asset)
+        # Called twice: once for BTC (primary), once for ETH (cross-asset).
+        # lookback_bars=2500 covers the longest feature lookback (ret_90d).
         assert price_service.get_prices.call_count == 2
-        price_service.get_prices.assert_any_call("BTC")
-        price_service.get_prices.assert_any_call("ETH")
+        price_service.get_prices.assert_any_call("BTC", lookback_bars=2500)
+        price_service.get_prices.assert_any_call("ETH", lookback_bars=2500)
 
     def test_cross_asset_prices_in_context(self):
         price_service = MagicMock()
@@ -159,8 +160,8 @@ class TestCryptoPredictionContext:
         plugin.get_prediction_context(metadata)
         # Called twice: once for ETH (primary), once for BTC (cross-asset)
         assert price_service.get_prices.call_count == 2
-        price_service.get_prices.assert_any_call("ETH")
-        price_service.get_prices.assert_any_call("BTC")
+        price_service.get_prices.assert_any_call("ETH", lookback_bars=2500)
+        price_service.get_prices.assert_any_call("BTC", lookback_bars=2500)
 
     def test_passes_supplementary_data_to_context(self):
         """Coin Metrics, exchange flow, DeFi, on-chain dicts must reach ctx.

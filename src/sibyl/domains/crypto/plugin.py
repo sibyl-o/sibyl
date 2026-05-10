@@ -66,7 +66,12 @@ class CryptoDomainPlugin(DomainPlugin):
         if self._price_service is None:
             return {}
         asset = metadata.extra.get("asset", "BTC")
-        prices = self._price_service.get_prices(asset)
+        # Request enough bars to cover the longest feature lookback (ret_90d ≈
+        # 90 days). 2500 covers ≥ 90 days at 1h (2160 bars) with buffer for
+        # rolling stats; ≈ 6.8 years at 1d. Default lookback_bars=100 only
+        # covered ~4 days at 1h, NaN'ing 12 of v16b's 53 used features
+        # (ret_14d/30d/90d, vol_7d/30d/90d, rsi_14, microstructure, etc).
+        prices = self._price_service.get_prices(asset, lookback_bars=2500)
         if prices.empty:
             return {}
         spot = float(prices["close"].iloc[-1])
@@ -78,7 +83,7 @@ class CryptoDomainPlugin(DomainPlugin):
 
         # Cross-asset data (BTC↔ETH spread features)
         cross_asset = "ETH" if asset == "BTC" else "BTC"
-        cross_prices = self._price_service.get_prices(cross_asset)
+        cross_prices = self._price_service.get_prices(cross_asset, lookback_bars=2500)
         if not cross_prices.empty:
             ctx["cross_asset_prices"] = cross_prices
 
