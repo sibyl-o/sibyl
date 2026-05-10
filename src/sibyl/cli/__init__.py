@@ -903,6 +903,50 @@ def score_uw_options_flow(
     score_uw_options_flow_impl(universe_file, out, stub, concurrency, min_interval_ms)
 
 
+_OCAML_STUB_HELP = (
+    "Stub mode emits deterministic synthetic scores (sha256-seeded). "
+    "Live mode reads OCaml IPC files from /tmp/sibyl-dx/ when present, "
+    "returning empty artifact when missing — use --stub until OCaml ships "
+    "live_surface.json + heston_tail.json."
+)
+
+
+@app.command(name="score-ocaml-vol-term")
+def score_ocaml_vol_term(
+    universe_file: str = typer.Option(..., "--universe", "-u", help="Ticker universe file."),
+    out: str = typer.Option(..., "--out", "-o", help="Output JSON artifact path."),
+    stub: bool = typer.Option(True, "--stub/--live", help=_OCAML_STUB_HELP),
+) -> None:
+    """Score universe with OCaml SVI vol-term-structure slope for Festina."""
+    from sibyl.cli.score_ocaml_festina_cli import score_ocaml_vol_term_impl
+
+    score_ocaml_vol_term_impl(universe_file, out, stub)
+
+
+@app.command(name="score-ocaml-vrp")
+def score_ocaml_vrp(
+    universe_file: str = typer.Option(..., "--universe", "-u", help="Ticker universe file."),
+    out: str = typer.Option(..., "--out", "-o", help="Output JSON artifact path."),
+    stub: bool = typer.Option(True, "--stub/--live", help=_OCAML_STUB_HELP),
+) -> None:
+    """Score universe with OCaml IV-vs-RV vol-risk-premium for Festina."""
+    from sibyl.cli.score_ocaml_festina_cli import score_ocaml_vrp_impl
+
+    score_ocaml_vrp_impl(universe_file, out, stub)
+
+
+@app.command(name="score-ocaml-stress-headroom")
+def score_ocaml_stress_headroom(
+    universe_file: str = typer.Option(..., "--universe", "-u", help="Ticker universe file."),
+    out: str = typer.Option(..., "--out", "-o", help="Output JSON artifact path."),
+    stub: bool = typer.Option(True, "--stub/--live", help=_OCAML_STUB_HELP),
+) -> None:
+    """Score universe with OCaml Heston tail-CVaR headroom for Festina."""
+    from sibyl.cli.score_ocaml_festina_cli import score_ocaml_stress_headroom_impl
+
+    score_ocaml_stress_headroom_impl(universe_file, out, stub)
+
+
 @app.command(name="score-equities-v7")
 def score_equities_v7(
     universe_file: str = typer.Option(
