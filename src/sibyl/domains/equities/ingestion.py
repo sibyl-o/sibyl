@@ -450,8 +450,7 @@ class EquityIngestion:
                 ),
                 _lane(
                     "finnhub",
-                    ("finnhub_earnings_calendar",
-                     lambda: self._ingest_finnhub_earnings_calendar()),
+                    ("finnhub_earnings_calendar", lambda: self._ingest_finnhub_earnings_calendar()),
                 ),
             )
             for lane_counts in lanes:
@@ -646,9 +645,17 @@ class EquityIngestion:
             if self._is_fresh(ticker, "fundamentals"):
                 continue
             try:
-                ratios = await fetcher.fetch_ratios(ticker, period="quarter", limit=20)
+                # FMP /stable tier-gating (verified 2026-05-10): /ratios and
+                # /key-metrics with period=quarter return "Premium Query
+                # Parameter" errors on the current subscription, leaving
+                # ingest writing all-NaN rows. v9_20260510 retrain pruned
+                # 370/542 features as a result and IR collapsed 1.056→0.734.
+                # Annual works on the current tier; limit=10 ≈ same history
+                # depth as the prior 20 quarters. /financial-growth still
+                # accepts quarter, so leave that endpoint alone.
+                ratios = await fetcher.fetch_ratios(ticker, period="annual", limit=10)
                 await asyncio.sleep(self._fmp_delay)
-                key_metrics = await fetcher.fetch_key_metrics(ticker, period="quarter", limit=20)
+                key_metrics = await fetcher.fetch_key_metrics(ticker, period="annual", limit=10)
                 await asyncio.sleep(self._fmp_delay)
                 profile = await fetcher.fetch_profile(ticker)
                 await asyncio.sleep(self._fmp_delay)
@@ -2214,17 +2221,14 @@ class EquityIngestion:
                 return 0
             today = pd.Timestamp.now().strftime("%Y-%m-%d")
             df = pd.DataFrame(
-                [{"date": today, **{k: v for k, v in h.items() if k != "type"}}
-                 for h in holdings]
+                [{"date": today, **{k: v for k, v in h.items() if k != "type"}} for h in holdings]
             )
             # Rename ticker -> holding_ticker to match _UW_ETF_HOLDINGS_COLS
             if "ticker" in df.columns:
                 df = df.rename(columns={"ticker": "holding_ticker"})
             return self._store.save_uw_etf_holdings(etf, df)
 
-        total = await self._parallel_uw_loop(
-            "uw_etf_holdings", list(self._ETF_UNIVERSE), _per_etf
-        )
+        total = await self._parallel_uw_loop("uw_etf_holdings", list(self._ETF_UNIVERSE), _per_etf)
         return {"uw_etf_holdings": total}
 
     async def _ingest_uw_insider_flow(
@@ -2252,9 +2256,7 @@ class EquityIngestion:
             df = pd.DataFrame(rows)
             return self._store.save_uw_insider_flow(ticker, df)
 
-        total = await self._parallel_uw_loop(
-            "uw_insider_flow", tickers, _per_ticker
-        )
+        total = await self._parallel_uw_loop("uw_insider_flow", tickers, _per_ticker)
         return {"uw_insider_flow": total}
 
     async def _ingest_fmp_forward_calendars(

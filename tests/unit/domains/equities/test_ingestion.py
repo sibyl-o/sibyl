@@ -127,6 +127,43 @@ class TestFundamentalsIngestion:
         assert counts["fundamentals"] > 0
 
     @pytest.mark.asyncio
+    async def test_fmp_fundamentals_uses_annual_period(self, ingestion, store):
+        """Regression: FMP /stable/ratios and /stable/key-metrics with
+        period=quarter return 'Premium Query Parameter' on the current
+        subscription (verified 2026-05-10), leaving ingest writing
+        all-NaN rows. The v9_20260510 retrain pruned 370/542 features
+        as a result, IR collapsed 1.056→0.734.
+
+        This test pins ratios + key_metrics to period='annual' so a
+        well-meaning revert ('quarterly is more granular') can't quietly
+        re-break the trainer. /financial-growth still accepts quarter
+        on the current tier — it's not pinned here.
+        """
+        mock_fetcher = AsyncMock()
+        mock_fetcher.fetch_ratios = AsyncMock(return_value=[])
+        mock_fetcher.fetch_key_metrics = AsyncMock(return_value=[])
+        mock_fetcher.fetch_profile = AsyncMock(return_value={})
+        mock_fetcher.fetch_financial_growth = AsyncMock(return_value=[])
+        ingestion._fundamental_fetcher = mock_fetcher
+
+        # Call the FMP path directly — the public `_ingest_fundamentals`
+        # dispatches to Finnhub first when FINNHUB_API_KEY is set, which
+        # would skip our spy. The FMP path is the regression target here.
+        await ingestion._ingest_fundamentals_fmp(["AAPL"])
+
+        # Lock in: ratios + key_metrics MUST use period='annual'
+        ratios_kwargs = mock_fetcher.fetch_ratios.call_args.kwargs
+        key_metrics_kwargs = mock_fetcher.fetch_key_metrics.call_args.kwargs
+        assert ratios_kwargs.get("period") == "annual", (
+            f"fetch_ratios period regressed to {ratios_kwargs.get('period')!r}; "
+            "/stable/ratios?period=quarter is Premium-gated. See ingestion.py:649."
+        )
+        assert key_metrics_kwargs.get("period") == "annual", (
+            f"fetch_key_metrics period regressed to {key_metrics_kwargs.get('period')!r}; "
+            "/stable/key-metrics?period=quarter is Premium-gated. See ingestion.py:651."
+        )
+
+    @pytest.mark.asyncio
     async def test_fundamentals_cache_skips_fresh(self, ingestion, store):
         """Tickers with fresh cache should be skipped entirely."""
         # Save some fundamentals first to create a fresh file
