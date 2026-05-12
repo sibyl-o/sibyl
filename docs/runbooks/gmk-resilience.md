@@ -1,0 +1,55 @@
+# gmk Resilience Runbook
+
+This runbook indexes the system-level resilience layers installed on the
+gmk box and how to verify each one is operational. Each layer was
+introduced by a specific PR; see `git log` for the rationale.
+
+## Layer overview
+
+| Layer | What | Trigger | Installed by |
+|---|---|---|---|
+| Hardware watchdog | Intel iTCO reboots box on userspace hang | 30s of missed pings | PR #?? — `deploy/scripts/install_watchdog.sh` |
+| SMART monitoring | Predict NVMe failure (wear, sector errors) | Threshold breach | PR #?? — `deploy/scripts/install_smartd.sh` |
+| systemd-oomd | Userspace OOM killer (PSI-aware) | 60% mem pressure for 20s | PR #?? — `deploy/scripts/install_systemd_oomd.sh` |
+| Apt reboot schedule | Saturday-only auto-reboot for kernel patches | Sat 04:00 UTC | PR #48 — `scripts/install_apt_reboot_policy.sh` |
+| Service hardening | Wants=network-online, Restart=always | Service exit | PR #48 — `deploy/systemd-user/sibyl-paper-*.service` |
+| Contract fast-retry | Scanner re-polls 60s on empty | Empty contract list | PR #48 — `live_trader.py:_contract_refresh_loop` |
+| Claude API fallback | Ollama fallback + 24h circuit breaker | claude --print fails | PRs #51/#52 — `scripts/claude_invoke.py` |
+
+## Daily verification (operator)
+
+```bash
+ssh gmk '
+echo "--- Disk ---"           ; df -h /
+echo "--- Watchdog ---"       ; cat /sys/class/watchdog/watchdog0/state 2>/dev/null || echo "not active"
+echo "--- smartd ---"         ; systemctl is-active smartd
+echo "--- oomd ---"           ; systemctl is-active systemd-oomd
+echo "--- ollama (fallback)" ; systemctl is-active ollama && curl -sf -m 2 http://127.0.0.1:11434/api/tags | head -c 100
+echo "--- paper services ---" ; systemctl --user list-units "sibyl-paper-*" --state=active --no-legend | wc -l
+echo "--- recent SMART alerts ---" ; journalctl -t sibyl-smart-alert --since "7 days ago" | tail -5
+echo "--- recent OOM kills ---" ; journalctl -u systemd-oomd --since "7 days ago" | grep -i killed | tail -5
+'
+```
+
+## What each layer does NOT cover
+
+- **Power outage > UPS battery**: covered by `nut-client` graceful shutdown (Tier 5 of the resilience plan). Without nut, an ungraceful poweroff still risks Postgres WAL replay on next boot.
+- **Network partition (Tailscale down)**: paper services keep cycling locally but can't reach Kalshi. Recovery automatic when network returns. There's no in-box "park trades" mode for prolonged outages — covered by daily reconciliation.
+- **TrueNAS unavailable during backup window**: borg backup fails for one night; next night retries. Add a `borg list` check + webhook alert if you want explicit notification (Tier 4 follow-on).
+- **Anthropic billing leak (claude routed to API not session)**: caught by `claude_print_invoker.claude_subprocess_env()` stripping `ANTHROPIC_API_KEY` (PR #51) and the circuit breaker opening after 5 failures.
+
+## Incident response cheatsheet
+
+| Symptom | First check | Then |
+|---|---|---|
+| Paper trader showing "0 contracts polled" >2h | `systemctl --user status sibyl-paper-<domain>` for restart loops, `dig kalshi.com @127.0.0.1` for DNS | If DNS slow on cold boot, unbound (Tier 3) not yet installed |
+| SMART warning posted to dashboard | `sudo smartctl -a /dev/nvme0n1` for full attribute dump | If Percentage_Used > 80% or Available_Spare < 10%, plan replacement |
+| OOM kill in journal | `journalctl -u systemd-oomd -S "1 hour ago"` for which cgroup was killed | If Postgres or non-paper service was killed, raise paper services' ManagedOOMMemoryPressure to 'avoid' |
+| Box auto-rebooted unexpectedly | `last reboot` for time; `journalctl -k --since "30 min ago"` for kernel logs | If repeated, check watchdog 30s window — might be too tight under sustained heavy GPU work |
+| `/` filling up again | `sudo du -hx -d 2 / \| sort -rh \| head -10` | Common culprits: `/opt/docker.OLD` re-creation, journald cap blown, Ollama models re-pulled to /usr/share |
+
+## Out of scope here
+
+- Backups (Tier 4) — see `docs/runbooks/restore-from-backup.md` once shipped.
+- UPS (Tier 5) — see `docs/runbooks/ups-graceful-shutdown.md` once shipped.
+- Monitoring dashboard (Tier 6) — see `dashboards/grafana/gmk-host.json`.
