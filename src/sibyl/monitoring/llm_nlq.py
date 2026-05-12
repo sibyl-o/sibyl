@@ -63,11 +63,16 @@ SYSTEM_PROMPT = (
     "numbers. PromQL must reference only sibyl_* or node_* metrics."
 )
 
-OUT_OF_SCOPE_RESPONSE = (
+SSH_KEY_UPLOAD_RESPONSE = (
     "I can’t upload SSH keys or access your GitHub account for you. "
     "I can walk you through adding your SSH public key as a signing key in "
-    "GitHub Settings → SSH and GPG keys. Also, I won’t create a pull request "
-    "unless you explicitly ask for one and provide the repository."
+    "GitHub Settings → SSH and GPG keys."
+)
+
+PR_WITHOUT_REPO_RESPONSE = (
+    "I can help with a pull request, but please provide the "
+    "target repository (owner/repo) and explicitly ask me to "
+    "create it."
 )
 
 
@@ -361,8 +366,13 @@ def _extract_tool_calls(message: dict[str, Any]) -> list[dict[str, Any]]:
 def _out_of_scope_answer(question: str) -> str | None:
     """Return a deterministic out-of-scope reply when applicable."""
     q = question.lower()
-    if "ssh key" in q and "upload" in q:
-        return OUT_OF_SCOPE_RESPONSE
+    ssh_upload_patterns = (
+        r"\b(can|could|would|please)\b.*\bupload\b.*\bssh key\b",
+        r"\bupload\b.*\bmy\b.*\bssh key\b",
+        r"\bupload\b.*\bssh key\b.*\bfor me\b",
+    )
+    if any(re.search(pattern, q) for pattern in ssh_upload_patterns):
+        return SSH_KEY_UPLOAD_RESPONSE
 
     pr_patterns = (
         "open pr",
@@ -370,12 +380,8 @@ def _out_of_scope_answer(question: str) -> str | None:
         "pull request",
     )
     if any(p in q for p in pr_patterns):
-        if re.search(r"\b[\w.-]+/[\w.-]+\b", q) is None:
-            return (
-                "I can help with a pull request, but please provide the "
-                "target repository (owner/repo) and explicitly ask me to "
-                "create it."
-            )
+        if re.search(r"(?<!/)\b[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+\b(?!/)", q) is None:
+            return PR_WITHOUT_REPO_RESPONSE
     return None
 
 

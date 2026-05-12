@@ -92,6 +92,15 @@ class TestAnswerLoop:
         assert ans.citations == []
 
     @pytest.mark.asyncio
+    async def test_ssh_non_upload_question_does_not_short_circuit(self, llm_nlq):
+        client = _FakeClient([{"message": {"role": "assistant", "content": "ok"}}])
+        with patch("httpx.AsyncClient", return_value=client) as async_client:
+            ans = await llm_nlq.answer("how do I configure SSH key-based authentication?")
+
+        async_client.assert_called_once()
+        assert ans.text == "ok"
+
+    @pytest.mark.asyncio
     async def test_zero_tool_calls_returns_text(self, llm_nlq):
         client = _FakeClient(
             [
