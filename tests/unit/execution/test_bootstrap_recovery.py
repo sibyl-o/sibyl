@@ -333,3 +333,81 @@ class TestContractRefreshRecovery:
 
         # Refresher still called even without price feed
         refresher.assert_called()
+
+
+class TestFastRetryOnEmpty:
+    """Fast-retry-on-empty path. The DNS-cold-boot scenario: scanner's
+    first call fails (Kalshi unreachable), refresher returns [], trader
+    is stuck. Pre-2026-05-12 the next attempt waited a full
+    ``contract_refresh_interval_seconds`` (1h prod default). Post-fix,
+    up to ``_EMPTY_REFRESH_FAST_RETRY_MAX`` rapid attempts happen
+    before falling back to the slow cadence.
+    """
+
+    async def test_empty_refresh_triggers_multiple_fast_attempts(self):
+        """When refresher keeps returning [], we should call it many times
+        in a short window (not wait one full slow interval per attempt).
+        """
+        price_feed = MagicMock()
+        price_feed.refresh_assets = AsyncMock()
+        price_feed.update = AsyncMock()
+
+        refresher = MagicMock(return_value=[])
+
+        trader = _make_recovery_trader(
+            contract_ids=[],
+            refresher=refresher,
+            price_feed=price_feed,
+        )
+        # Force ``min(fast_retry, configured)`` to pick the smaller test
+        # interval. Already 0.01 from _make_recovery_trader.
+        trader._running = True
+
+        async def _stop_after_window():
+            # Window long enough for ~5+ fast-retry iterations at 0.01s.
+            await asyncio.sleep(0.15)
+            trader._running = False
+
+        task = asyncio.create_task(_stop_after_window())
+        await trader._contract_refresh_loop()
+        await task
+
+        # Refresher should have been called many times — at least 3 —
+        # not just once. Pre-fix this was exactly 1 (one fire then
+        # idle for the full slow interval).
+        assert refresher.call_count >= 3
+
+    async def test_fast_retry_budget_resets_after_success(self):
+        """After a successful refresh (non-empty result), the fast-retry
+        budget resets so the next empty episode gets the full quota.
+        Tested by: empty → empty → SUCCESS → empty refresher call count
+        stays in the fast-retry regime.
+        """
+        price_feed = MagicMock()
+        price_feed.refresh_assets = AsyncMock()
+        price_feed.update = AsyncMock()
+
+        # Drive a sequence: [], [], ["NEW"], [], []
+        responses = iter([[], [], ["NEW-CONTRACT"], [], []])
+        refresher = MagicMock(side_effect=lambda: next(responses, []))
+
+        trader = _make_recovery_trader(
+            contract_ids=[],
+            refresher=refresher,
+            price_feed=price_feed,
+        )
+        trader._running = True
+
+        async def _stop_after_window():
+            # Long enough for the full sequence plus a couple more.
+            await asyncio.sleep(0.2)
+            trader._running = False
+
+        task = asyncio.create_task(_stop_after_window())
+        await trader._contract_refresh_loop()
+        await task
+
+        # We expect at least 5 calls (the full sequence). If the budget
+        # didn't reset after the SUCCESS, we'd stop after exhausting the
+        # initial budget regardless of recovery.
+        assert refresher.call_count >= 5

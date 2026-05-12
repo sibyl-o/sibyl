@@ -1,14 +1,17 @@
 [Unit]
 Description=Sibyl weather paper trader
 After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --paper --config /etc/sibyl/paper_weather.toml --domain weather --yes
-Restart=on-failure
-RestartSec=10
+Restart=always
+RestartSec=30
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Install]
 WantedBy=default.target

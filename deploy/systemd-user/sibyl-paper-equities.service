@@ -1,15 +1,21 @@
 [Unit]
 Description=Sibyl equities paper trader
 After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --paper --config configs/paper_equities.toml --domain equities --exchange alpaca --yes
-Restart=on-failure
+Restart=always
 RestartSec=30
+# Existing WatchdogSec=1800 kept — the equities trader is the only paper
+# trader with watchdog-pinging support (sd_notify); other domains would
+# need explicit instrumentation before adding WatchdogSec.
 WatchdogSec=1800
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Install]
 WantedBy=default.target
