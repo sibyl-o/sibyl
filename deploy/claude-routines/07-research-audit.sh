@@ -87,15 +87,19 @@ Stop after producing the JSON. Do not modify files yet — that's the next step
 performed by the routine if and only if auto_fix_safe is true.
 EOF
 
-# ─── 3. Run claude in non-interactive mode ────────────────────────────
-log "invoking claude --print (this may take 5-30 minutes)"
+# ─── 3. Run claude (wrapper handles Ollama fallback + circuit breaker) ─
+# The wrapper script (PR #51) gives this audit path Ollama fallback and
+# 24h circuit-breaker semantics; if claude is unreachable, Ollama's
+# reduced-quality output still drains the ticket queue rather than
+# letting it pile up indefinitely.
+log "invoking claude (with Ollama fallback) — may take 5-30 minutes"
 CLAUDE_OUT="$LOGDIR/$ROUTINE-$TICKET_ID-out.txt"
-if ! claude --print "$PROMPT" > "$CLAUDE_OUT" 2>&1; then
-    log "ERROR: claude --print exited non-zero"
-    uv run sibyl research queue fail "$TICKET_ID" --error "claude --print exited non-zero; see $CLAUDE_OUT" --retry || true
+if ! uv run python scripts/claude_invoke.py <<< "$PROMPT" > "$CLAUDE_OUT" 2>>"$LOG"; then
+    log "ERROR: claude_invoke exited non-zero (both providers failed?)"
+    uv run sibyl research queue fail "$TICKET_ID" --error "claude_invoke exited non-zero; see $CLAUDE_OUT" --retry || true
     exit 2
 fi
-log "claude returned $(wc -c < "$CLAUDE_OUT") bytes"
+log "LLM returned $(wc -c < "$CLAUDE_OUT") bytes"
 
 # Extract the JSON object — claude often wraps in code fences.
 OUTCOME_JSON=$(awk '/^\{/,/^\}/' "$CLAUDE_OUT" | head -c 200000)
@@ -119,7 +123,9 @@ if [ "${N_LOW_AUTO:-0}" -gt 0 ] && [ "${RESEARCH_AUTO_PR:-1}" = "1" ]; then
         # Apply each auto_fix_safe finding by asking claude to make the change.
         FIX_PROMPT=$(jq -n --arg out "$OUTCOME_JSON" --arg target "$TARGET" \
             '{instructions: "Apply ONLY the findings with auto_fix_safe=true from the JSON below to the target. Do not touch anything else. Stop after the edits.", target: $target, audit_result: ($out | fromjson)}')
-        if claude --print "$FIX_PROMPT" >> "$LOG" 2>&1; then
+        # --no-fallback: code edits require claude's tool-use; Ollama
+        # cannot reliably modify production files.
+        if uv run python scripts/claude_invoke.py --no-fallback <<< "$FIX_PROMPT" >> "$LOG" 2>&1; then
             git add -A
             if ! git diff --cached --quiet; then
                 git commit -m "research-audit/$TICKET_ID: auto-fix $N_LOW_AUTO low-risk findings in $TARGET" >>"$LOG" 2>&1

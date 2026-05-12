@@ -145,10 +145,13 @@ for e in board[:5]:
 if [ "${CLAUDE_TOURNAMENT_NARRATIVE:-0}" = "1" ]; then
     log "invoking claude for top-3 narrative"
     PROMPT="Read data/research/tournament_leaderboard.json and the recent rounds in data/research/tournament_state.json. For the top-3 leaders by mean_ic, write a 3-bullet narrative each: (1) what feature does this challenger add, (2) why is it leading right now (regime/cohort/etc.), (3) is this likely to persist or is it a recent-round artifact. Write the narrative to data/research/tournament_narrative.md. Use the backtest-runner subagent if helpful. Stop when the file is written."
-    if claude --print "$PROMPT" > "$LOGDIR/$ROUTINE-narrative-out.txt" 2>&1; then
+    # --no-fallback: the narrative invocation expects claude to USE TOOLS
+    # (read JSON, write markdown). Ollama can't do tool use, so falling
+    # back would produce a noisy log without writing the narrative file.
+    if uv run python scripts/claude_invoke.py --no-fallback <<< "$PROMPT" > "$LOGDIR/$ROUTINE-narrative-out.txt" 2>>"$LOG"; then
         log "narrative written to data/research/tournament_narrative.md"
     else
-        log "WARN: claude narrative failed (non-fatal)"
+        log "WARN: claude narrative failed (non-fatal; circuit-breaker may be open)"
     fi
 fi
 
