@@ -92,11 +92,11 @@ Output format: a single JSON object on stdout, no other text. Schema:
 }
 EOF
 
-log "invoking claude --print (paper read + originality check + spec)"
+log "invoking claude (with Ollama fallback) — paper read + originality check + spec"
 CLAUDE_OUT="$LOGDIR/$ROUTINE-$TICKET_ID-out.txt"
-if ! claude --print "$PROMPT" > "$CLAUDE_OUT" 2>&1; then
-    log "ERROR: claude --print exited non-zero"
-    uv run sibyl research queue fail "$TICKET_ID" --error "claude --print exited non-zero; see $CLAUDE_OUT" --retry || true
+if ! uv run python scripts/claude_invoke.py <<< "$PROMPT" > "$CLAUDE_OUT" 2>>"$LOG"; then
+    log "ERROR: claude_invoke exited non-zero (both providers failed?)"
+    uv run sibyl research queue fail "$TICKET_ID" --error "claude_invoke exited non-zero; see $CLAUDE_OUT" --retry || true
     exit 2
 fi
 log "claude returned $(wc -c < "$CLAUDE_OUT") bytes"
