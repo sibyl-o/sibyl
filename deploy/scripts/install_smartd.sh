@@ -79,12 +79,21 @@ install -m 0644 /dev/stdin /etc/smartmontools/smartd.conf <<'EOF'
 EOF
 
 # ── 4. Enable + start ──────────────────────────────────────────────
-systemctl enable --now smartd
+# Debian-13 ships the unit as ``smartmontools.service`` with
+# ``smartd.service`` only as an alias. Plain ``systemctl enable smartd``
+# fails with "Refusing to operate on linked unit file" on Debian; the
+# canonical unit name is what works. Use the canonical name first;
+# fall back to the alias for distros that use that as primary.
+if systemctl list-unit-files smartmontools.service >/dev/null 2>&1; then
+    systemctl enable --now smartmontools.service
+else
+    systemctl enable --now smartd.service
+fi
 
 echo "installed: /usr/local/bin/sibyl-smart-alert"
 echo "installed: /etc/smartmontools/smartd.conf"
-echo "smartd status:"
-systemctl is-active smartd
+echo "smartmontools status:"
+systemctl is-active smartmontools 2>/dev/null || systemctl is-active smartd
 echo ""
 echo "Initial NVMe health snapshot:"
 smartctl -a /dev/nvme0n1 2>&1 | grep -E "Model Number|Critical Warning|Available Spare|Percentage Used|Power On Hours|Unsafe Shutdowns|Media and Data Integrity" || true
