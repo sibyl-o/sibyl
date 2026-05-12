@@ -75,12 +75,16 @@ PR_WITHOUT_REPO_RESPONSE = (
     "create it."
 )
 
-# Matches owner/repo tokens while avoiding path-like extra segments.
+# Matches owner/repo tokens while avoiding extra slash segments
+# (e.g., "owner/repo" matches, "path/to/repo" does not).
 OWNER_REPO_PATTERN = r"(?<!/)\b[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+\b(?!/)"
+# Matches direct requests to upload/add an SSH key
+# (e.g., "can you upload my SSH key for me?", "please add ssh key").
 SSH_UPLOAD_REQUEST_PATTERN = (
     r"\b(?:can|could|would|please)?\s*(?:upload|add)\b.*\b(?:my\s+)?ssh key\b"
     r"(?:.*\bfor me\b)?"
 )
+PR_REQUEST_PATTERN = r"\b(open|create)\s+pr\b|\bpull request\b"
 
 
 @dataclass
@@ -376,12 +380,7 @@ def _out_of_scope_answer(question: str) -> str | None:
     if re.search(SSH_UPLOAD_REQUEST_PATTERN, q):
         return SSH_KEY_UPLOAD_RESPONSE
 
-    pr_patterns = (
-        "open pr",
-        "create pr",
-        "pull request",
-    )
-    if any(p in q for p in pr_patterns):
+    if re.search(PR_REQUEST_PATTERN, q):
         if re.search(OWNER_REPO_PATTERN, q) is None:
             return PR_WITHOUT_REPO_RESPONSE
     return None
