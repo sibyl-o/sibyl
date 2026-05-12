@@ -33,6 +33,7 @@ import json
 import logging
 import os
 import re
+import string
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -370,10 +371,12 @@ def _extract_tool_calls(message: dict[str, Any]) -> list[dict[str, Any]]:
 def _out_of_scope_answer(question: str) -> str | None:
     """Return a deterministic out-of-scope reply when applicable."""
     q = question.lower()
-    has_ssh_upload_phrase = re.search(SSH_UPLOAD_PHRASE_PATTERN, q) is not None
+    has_ssh_upload_phrase = (
+        re.search(SSH_UPLOAD_PHRASE_PATTERN, question, flags=re.IGNORECASE) is not None
+    )
     is_direct_request = any(
         phrase in q for phrase in ("can you", "could you", "would you", "please", "for me")
-    ) or "my ssh key" in q
+    ) or q.startswith("upload ") or q.startswith("add ")
     if has_ssh_upload_phrase and is_direct_request:
         return SSH_KEY_UPLOAD_RESPONSE
 
@@ -386,7 +389,7 @@ def _out_of_scope_answer(question: str) -> str | None:
 def _contains_owner_repo_ref(text: str) -> bool:
     """Return True when a standalone owner/repo token is present."""
     for raw in re.split(r"\s+", text):
-        token = raw.strip(".,;:!?()[]{}<>\"'")
+        token = raw.strip(string.punctuation + "“”‘’`—")
         if token.count("/") != 1:
             continue
         if re.fullmatch(OWNER_REPO_TOKEN_PATTERN, token):
