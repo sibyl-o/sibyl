@@ -1430,11 +1430,48 @@ class LiveTrader:
                 logger.debug("IPC heartbeat write failed", exc_info=True)
                 await asyncio.sleep(interval)
 
+    # Fast-retry interval used when contract_ids stays empty after a refresh
+    # attempt. Without this, a DNS-cold-boot at 04:02 (after the box's
+    # 04:00 reboot) misses the initial scan and the trader idles for a
+    # full ``contract_refresh_interval_seconds`` (typically 3600s) before
+    # the next attempt. Capped by ``_EMPTY_REFRESH_FAST_RETRY_MAX`` so we
+    # don't busy-loop forever if Kalshi is genuinely unreachable.
+    _EMPTY_REFRESH_FAST_RETRY_SECONDS = 60.0
+    _EMPTY_REFRESH_FAST_RETRY_MAX = 10
+
     async def _contract_refresh_loop(self) -> None:
-        """Periodically regenerate contract IDs from a refresher callback."""
+        """Periodically regenerate contract IDs from a refresher callback.
+
+        Behaves in two modes:
+          * **Normal mode** (contract_ids non-empty): sleep
+            ``contract_refresh_interval_seconds`` then refresh.
+          * **Bootstrap mode** (contract_ids empty AND fast-retry budget
+            unused): sleep ``_EMPTY_REFRESH_FAST_RETRY_SECONDS`` then
+            refresh, up to ``_EMPTY_REFRESH_FAST_RETRY_MAX`` consecutive
+            attempts. This handles the DNS-cold-boot case where the
+            scanner's initial call fails and the trader would otherwise
+            idle for ``contract_refresh_interval_seconds`` (1h default).
+        """
+        fast_retry_remaining = self._EMPTY_REFRESH_FAST_RETRY_MAX
         while self._running:
             try:
-                await asyncio.sleep(self._config.contract_refresh_interval_seconds)
+                # Choose sleep duration based on current bootstrap state.
+                # An empty contract_ids list means we haven't yet acquired
+                # the universe (either initial startup or post-Kalshi-
+                # outage); poll quickly until we get something back.
+                # ``min`` against the configured interval handles two
+                # cases at once: prod with a 3600s normal cadence
+                # bootstraps at 60s, while tests with a 0.01s cadence
+                # are not penalized by the fast-retry constant.
+                if not self._config.contract_ids and fast_retry_remaining > 0:
+                    sleep_s = min(
+                        self._EMPTY_REFRESH_FAST_RETRY_SECONDS,
+                        self._config.contract_refresh_interval_seconds,
+                    )
+                    await asyncio.sleep(sleep_s)
+                    fast_retry_remaining -= 1
+                else:
+                    await asyncio.sleep(self._config.contract_refresh_interval_seconds)
                 if not self._running:
                     break
 
@@ -1450,6 +1487,10 @@ class LiveTrader:
 
                     new_ids = self._contract_refresher()
                     if new_ids:
+                        # Successful acquisition — reset the fast-retry
+                        # budget so the next bootstrap event (e.g. a
+                        # mid-day Kalshi outage) gets the full quota.
+                        fast_retry_remaining = self._EMPTY_REFRESH_FAST_RETRY_MAX
                         old_count = len(self._config.contract_ids)
                         # Retain contract IDs for open positions so they
                         # continue to get price updates and exit checks

@@ -1,14 +1,17 @@
 [Unit]
 Description=Sibyl copy trader (paper mode)
 After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl copy run --config /etc/sibyl/paper_copy_trader.toml
-Restart=on-failure
-RestartSec=10
+Restart=always
+RestartSec=30
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Install]
 WantedBy=default.target
