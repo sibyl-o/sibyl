@@ -78,12 +78,6 @@ PR_WITHOUT_REPO_RESPONSE = (
 # Matches owner/repo tokens while avoiding extra slash segments
 # (e.g., "owner/repo" matches, "path/to/repo" does not).
 OWNER_REPO_PATTERN = r"(?<!/)\b[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+\b(?!/)"
-# Matches direct requests to upload/add an SSH key
-# (e.g., "can you upload my SSH key for me?", "please add ssh key").
-SSH_UPLOAD_REQUEST_PATTERN = (
-    r"\b(?:can|could|would|please)?\s*(?:upload|add)\b.*\b(?:my\s+)?ssh key\b"
-    r"(?:.*\bfor me\b)?"
-)
 PR_REQUEST_PATTERN = r"\b(open|create)\s+pr\b|\bpull request\b"
 
 
@@ -377,7 +371,12 @@ def _extract_tool_calls(message: dict[str, Any]) -> list[dict[str, Any]]:
 def _out_of_scope_answer(question: str) -> str | None:
     """Return a deterministic out-of-scope reply when applicable."""
     q = question.lower()
-    if re.search(SSH_UPLOAD_REQUEST_PATTERN, q):
+    has_ssh_key = "ssh key" in q
+    has_upload_verb = "upload" in q or "add" in q
+    is_direct_request = any(
+        phrase in q for phrase in ("can you", "could you", "would you", "please", "for me")
+    ) or "my ssh key" in q
+    if has_ssh_key and has_upload_verb and is_direct_request:
         return SSH_KEY_UPLOAD_RESPONSE
 
     if re.search(PR_REQUEST_PATTERN, q):

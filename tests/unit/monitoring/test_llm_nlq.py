@@ -110,6 +110,23 @@ class TestAnswerLoop:
         assert ans.text == "ok"
 
     @pytest.mark.asyncio
+    async def test_open_progress_phrase_does_not_short_circuit(self, llm_nlq):
+        client = _FakeClient([{"message": {"role": "assistant", "content": "ok"}}])
+        with patch("httpx.AsyncClient", return_value=client) as async_client:
+            ans = await llm_nlq.answer("please open progress reports for this week")
+
+        async_client.assert_called_once()
+        assert ans.text == "ok"
+
+    @pytest.mark.asyncio
+    async def test_pr_request_with_path_like_token_still_requires_repo(self, llm_nlq):
+        with patch("httpx.AsyncClient") as async_client:
+            ans = await llm_nlq.answer("please open pr for path/to/repo")
+
+        async_client.assert_not_called()
+        assert "target repository" in ans.text
+
+    @pytest.mark.asyncio
     async def test_zero_tool_calls_returns_text(self, llm_nlq):
         client = _FakeClient(
             [
