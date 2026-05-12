@@ -75,9 +75,8 @@ PR_WITHOUT_REPO_RESPONSE = (
     "create it."
 )
 
-# Matches owner/repo tokens while avoiding extra slash segments
-# (e.g., "owner/repo" matches, "path/to/repo" does not).
-OWNER_REPO_PATTERN = r"(?<!/)\b[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+\b(?!/)"
+OWNER_REPO_TOKEN_PATTERN = r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+"
+SSH_UPLOAD_PHRASE_PATTERN = r"\b(?:upload|add)\s+(?:my\s+)?ssh key\b"
 PR_REQUEST_PATTERN = r"\b(open|create)\s+pr\b|\bpull request\b"
 
 
@@ -371,18 +370,28 @@ def _extract_tool_calls(message: dict[str, Any]) -> list[dict[str, Any]]:
 def _out_of_scope_answer(question: str) -> str | None:
     """Return a deterministic out-of-scope reply when applicable."""
     q = question.lower()
-    has_ssh_key = "ssh key" in q
-    has_upload_verb = "upload" in q or "add" in q
+    has_ssh_upload_phrase = re.search(SSH_UPLOAD_PHRASE_PATTERN, q) is not None
     is_direct_request = any(
         phrase in q for phrase in ("can you", "could you", "would you", "please", "for me")
     ) or "my ssh key" in q
-    if has_ssh_key and has_upload_verb and is_direct_request:
+    if has_ssh_upload_phrase and is_direct_request:
         return SSH_KEY_UPLOAD_RESPONSE
 
     if re.search(PR_REQUEST_PATTERN, q):
-        if re.search(OWNER_REPO_PATTERN, q) is None:
+        if not _contains_owner_repo_ref(q):
             return PR_WITHOUT_REPO_RESPONSE
     return None
+
+
+def _contains_owner_repo_ref(text: str) -> bool:
+    """Return True when a standalone owner/repo token is present."""
+    for raw in re.split(r"\s+", text):
+        token = raw.strip(".,;:!?()[]{}<>\"'")
+        if token.count("/") != 1:
+            continue
+        if re.fullmatch(OWNER_REPO_TOKEN_PATTERN, token):
+            return True
+    return False
 
 
 def _dispatch_tool(name: str, arguments: dict[str, Any]) -> Any:

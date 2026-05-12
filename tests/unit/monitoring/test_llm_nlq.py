@@ -127,6 +127,15 @@ class TestAnswerLoop:
         assert "target repository" in ans.text
 
     @pytest.mark.asyncio
+    async def test_pr_request_with_owner_repo_does_not_short_circuit(self, llm_nlq):
+        client = _FakeClient([{"message": {"role": "assistant", "content": "ok"}}])
+        with patch("httpx.AsyncClient", return_value=client) as async_client:
+            ans = await llm_nlq.answer("please open pr for raold/sibyl")
+
+        async_client.assert_called_once()
+        assert ans.text == "ok"
+
+    @pytest.mark.asyncio
     async def test_zero_tool_calls_returns_text(self, llm_nlq):
         client = _FakeClient(
             [
