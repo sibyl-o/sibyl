@@ -75,6 +75,13 @@ PR_WITHOUT_REPO_RESPONSE = (
     "create it."
 )
 
+# Matches owner/repo tokens while avoiding path-like extra segments.
+OWNER_REPO_PATTERN = r"(?<!/)\b[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+\b(?!/)"
+SSH_UPLOAD_REQUEST_PATTERN = (
+    r"\b(?:can|could|would|please)?\s*(?:upload|add)\b.*\b(?:my\s+)?ssh key\b"
+    r"(?:.*\bfor me\b)?"
+)
+
 
 @dataclass
 class Answer:
@@ -366,12 +373,7 @@ def _extract_tool_calls(message: dict[str, Any]) -> list[dict[str, Any]]:
 def _out_of_scope_answer(question: str) -> str | None:
     """Return a deterministic out-of-scope reply when applicable."""
     q = question.lower()
-    ssh_upload_patterns = (
-        r"\b(can|could|would|please)\b.*\bupload\b.*\bssh key\b",
-        r"\bupload\b.*\bmy\b.*\bssh key\b",
-        r"\bupload\b.*\bssh key\b.*\bfor me\b",
-    )
-    if any(re.search(pattern, q) for pattern in ssh_upload_patterns):
+    if re.search(SSH_UPLOAD_REQUEST_PATTERN, q):
         return SSH_KEY_UPLOAD_RESPONSE
 
     pr_patterns = (
@@ -380,7 +382,7 @@ def _out_of_scope_answer(question: str) -> str | None:
         "pull request",
     )
     if any(p in q for p in pr_patterns):
-        if re.search(r"(?<!/)\b[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+\b(?!/)", q) is None:
+        if re.search(OWNER_REPO_PATTERN, q) is None:
             return PR_WITHOUT_REPO_RESPONSE
     return None
 
