@@ -33,7 +33,7 @@ import httpx
 import pandas as pd
 
 from sibyl.domains.nhl.db import NHLDatabase
-from sibyl.domains.nhl.market_scanner import NHLMarketScanner, NHLScanResult
+from sibyl.domains.nhl.market_scanner import NHLScanResult
 from sibyl.domains.nhl.model import NHLPredictionModel
 from sibyl.domains.nhl.parser import NHLContractParser
 
@@ -207,10 +207,20 @@ class NHLOpportunityScanner:
                         seen.add(ticker)
                         # yes_ask comes back as decimal-dollar string in the
                         # public endpoint; normalize to int cents [0, 100].
-                        yes_ask = self._to_int_cents(m.get("yes_ask_dollars") or m.get("yes_ask"))
-                        yes_bid = self._to_int_cents(m.get("yes_bid_dollars") or m.get("yes_bid"))
-                        last = self._to_int_cents(m.get("last_price_dollars") or m.get("last_price"))
-                        parsed = self._parser.parse(ticker) if self._parser.can_handle(ticker) else None
+                        yes_ask = self._to_int_cents(
+                            m.get("yes_ask_dollars") or m.get("yes_ask")
+                        )
+                        yes_bid = self._to_int_cents(
+                            m.get("yes_bid_dollars") or m.get("yes_bid")
+                        )
+                        last = self._to_int_cents(
+                            m.get("last_price_dollars") or m.get("last_price")
+                        )
+                        parsed = (
+                            self._parser.parse(ticker)
+                            if self._parser.can_handle(ticker)
+                            else None
+                        )
                         out.append(NHLScanResult(
                             ticker=ticker,
                             event_ticker=str(m.get("event_ticker", "")),
@@ -221,7 +231,9 @@ class NHLOpportunityScanner:
                             yes_ask=yes_ask,
                             last_price=last,
                             volume=int(m.get("volume", 0) or 0),
-                            open_interest=int(float(m.get("open_interest_fp") or m.get("open_interest") or 0)),
+                            open_interest=int(
+                                float(m.get("open_interest_fp") or m.get("open_interest") or 0)
+                            ),
                             expiry=m.get("expiration_time"),
                             market_group="game" if series == "KXNHLGAME" else "futures",
                             parsed=parsed,

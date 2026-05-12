@@ -21,10 +21,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_cache: "SnapshotCache | None" = None
+_cache: SnapshotCache | None = None
 
 
-def _build_default_scanners() -> "list[OpportunityScanner]":
+def _build_default_scanners() -> list[OpportunityScanner]:
     """Default scanner set: NHL/MLB/NFL.
 
     Each scanner is constructed fresh per refresh so transient state
@@ -43,7 +43,7 @@ def _build_default_scanners() -> "list[OpportunityScanner]":
     ]
 
 
-def get_cache() -> "SnapshotCache":
+def get_cache() -> SnapshotCache:
     """Process-lifetime cache singleton."""
     global _cache
     if _cache is None:

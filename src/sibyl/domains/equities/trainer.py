@@ -776,9 +776,13 @@ class EquitiesModelTrainer:
         except Exception:
             fmp_splits_df = pd.DataFrame()
         try:
-            fmp_ipos_df = store.load_fmp_ipos_calendar()
+            # Load but ignore the result for now — the IPO calendar feature
+            # extractor isn't wired into per-ticker bucketing yet. Calling
+            # the loader keeps the parquet warm + surfaces missing-file
+            # errors at training time rather than first-prediction time.
+            _ = store.load_fmp_ipos_calendar()
         except Exception:
-            fmp_ipos_df = pd.DataFrame()
+            pass
         try:
             finnhub_earnings_df = store.load_finnhub_earnings_calendar()
         except Exception:
@@ -1294,11 +1298,11 @@ class EquitiesModelTrainer:
                 # Per-ticker sources use the rolling-aggregate compute_signals
                 # helpers from the fetchers. Cross-ticker calendars use the
                 # pre-bucketed maps built before the ticker loop.
-                from sibyl.domains.equities.data.sec_events_fetcher import (
-                    SECEventsFetcher,
-                )
                 from sibyl.domains.equities.data.finnhub_earnings_calendar_fetcher import (
                     FinnhubEarningsCalendarFetcher,
+                )
+                from sibyl.domains.equities.data.sec_events_fetcher import (
+                    SECEventsFetcher,
                 )
                 from sibyl.domains.equities.data.uw_insider_ticker_flow_fetcher import (
                     UWInsiderTickerFlowFetcher,

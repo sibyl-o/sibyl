@@ -62,11 +62,14 @@ class IbkrReconciler(Reconciler):
         if self._client is not None:
             return self._client
         # Lazy import — avoids dragging ib_async into modules that don't
-        # reconcile with IBKR. IBKRClient connects to the local Gateway;
-        # there are no env-var credentials to read.
+        # reconcile with IBKR. IBKRAuth is required by IBKRClient.__init__
+        # even though the Gateway itself handles login: the auth dataclass
+        # carries host/port/client_id from env vars (IBKR_HOST, IBKR_PORT,
+        # IBKR_CLIENT_ID, IBKR_PAPER), which the socket connection uses.
+        from sibyl.exchanges.ibkr.auth import IBKRAuth
         from sibyl.exchanges.ibkr.client import IBKRClient
 
-        self._client = IBKRClient()
+        self._client = IBKRClient(auth=IBKRAuth.from_env())
         return self._client
 
     # ── reconcile ──────────────────────────────────────────────────────

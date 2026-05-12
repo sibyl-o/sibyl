@@ -110,7 +110,8 @@ def _load_metadata(model_dir: Path) -> dict[str, Any]:
         console.print(f"[red]metadata.json not found at {metadata_path}[/]")
         raise typer.Exit(EXIT_HALT)
     try:
-        return json.loads(metadata_path.read_text())
+        loaded: dict[str, Any] = json.loads(metadata_path.read_text())
+        return loaded
     except json.JSONDecodeError as exc:
         console.print(f"[red]metadata.json is malformed: {exc}[/]")
         raise typer.Exit(EXIT_HALT) from exc

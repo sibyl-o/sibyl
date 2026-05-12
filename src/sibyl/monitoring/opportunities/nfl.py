@@ -18,7 +18,6 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 import httpx
-import pandas as pd
 
 from sibyl.domains.nfl.parser import NFLContractParser
 
