@@ -83,14 +83,20 @@ PAPER_SERVICES=(
     sibyl-paper-equities
 )
 
+SIBYL_UID=$(id -u sibyl)
 for svc in "${PAPER_SERVICES[@]}"; do
-    if sudo -u sibyl XDG_RUNTIME_DIR=/run/user/$(id -u sibyl) \
-         systemctl --user is-loaded "$svc" 2>/dev/null | grep -q "loaded"; then
-        sudo -u sibyl XDG_RUNTIME_DIR=/run/user/$(id -u sibyl) \
+    # ``is-active`` returns 0 for active/activating units; the previous
+    # iteration of this script used ``is-loaded`` which is not a real
+    # systemctl subcommand, so every service silently skipped on first
+    # deploy (2026-05-12). Switched to ``is-active`` because we only
+    # want to tag services that are actually running.
+    if sudo -u sibyl XDG_RUNTIME_DIR=/run/user/$SIBYL_UID \
+         systemctl --user is-active "$svc" >/dev/null 2>&1; then
+        sudo -u sibyl XDG_RUNTIME_DIR=/run/user/$SIBYL_UID \
             systemctl --user set-property "$svc" ManagedOOMMemoryPressure=kill 2>&1 || true
         echo "tagged: $svc"
     else
-        echo "skip: $svc (not loaded)"
+        echo "skip: $svc (not active)"
     fi
 done
 
