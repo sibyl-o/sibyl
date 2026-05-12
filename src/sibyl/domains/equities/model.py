@@ -342,7 +342,7 @@ class EquitiesPredictionModel(PredictionModel):
                 continue
             try:
                 state_dict, config = load_expert_checkpoint(expert_dir)
-                model_cls = registry[expert_id]
+                model_cls: Any = registry[expert_id]
                 self._dl_experts[expert_id] = model_cls.from_checkpoint(state_dict, config)
                 logger.info("v8h DL expert %s loaded from %s", expert_id, expert_dir)
             except Exception:

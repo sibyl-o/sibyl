@@ -178,7 +178,11 @@ def temporal_train_val_split(
         msg = f"length mismatch: X={len(X)} y={len(y)} groups={len(group_ids)}"
         raise ValueError(msg)
     if len(X) == 0:
-        empty = (np.asarray(X), np.asarray(y), [])
+        empty: tuple[np.ndarray, np.ndarray, list[tuple[str, str]]] = (
+            np.asarray(X),
+            np.asarray(y),
+            [],
+        )
         return empty, empty
 
     distinct_dates = sorted({as_of for _, as_of in group_ids})

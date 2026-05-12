@@ -15,11 +15,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from enum import Enum
+from enum import StrEnum
 from typing import Any, Protocol
 
 
-class SeasonStatus(str, Enum):
+class SeasonStatus(StrEnum):
     """Where a sport sits in its annual cycle. Sports-only concept.
 
     Weather/economics use :class:`OpportunityStatus.ALWAYS_ACTIVE` instead
@@ -33,7 +33,7 @@ class SeasonStatus(str, Enum):
     UNKNOWN = "unknown"
 
 
-class OpportunityStatus(str, Enum):
+class OpportunityStatus(StrEnum):
     """Higher-level status that subsumes :class:`SeasonStatus` for sports
     and adds non-sport states (continuous, dormant)."""
 
@@ -110,9 +110,10 @@ class EventOpportunity:
     reference_worst_american: float | None = None
 
     # Computed edges (cents). None = no signal.
-    edge_vs_market_cents: float | None = None     # 100 * model_prob - yes_ask_cents
+    edge_vs_market_cents: float | None = None  # 100 * model_prob - yes_ask_cents
     edge_vs_reference_cents: float | None = None  # 100 * reference_prob - yes_ask_cents
-    ev_per_dollar: float | None = None            # primary EV: vs reference if available, else vs model
+    # Primary EV: vs reference if available, else vs model.
+    ev_per_dollar: float | None = None
 
     # Domain-specific free-form fields the dashboard surfaces in extras column.
     extras: dict[str, Any] = field(default_factory=dict)

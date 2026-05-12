@@ -81,7 +81,9 @@ async def generate_nfl_contracts(
 
     logger.info(
         "NFL scanner: %d game contracts, %d futures (%d parsed, %d->%d after dedup)",
-        sum(1 for r in deduped if r.parsed and r.parsed.contract_type in ("win", "spread", "total")),
+        sum(
+            1 for r in deduped if r.parsed and r.parsed.contract_type in ("win", "spread", "total")
+        ),
         sum(
             1
             for r in deduped

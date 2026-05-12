@@ -23,7 +23,7 @@ import os
 import statistics
 from dataclasses import dataclass
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 import httpx
@@ -35,7 +35,7 @@ DEFAULT_BOOKMAKERS = ("draftkings", "fanduel", "betmgm", "caesars", "pinnacle")
 TIMEOUT_S = 20.0
 
 
-class SportKey(str, Enum):
+class SportKey(StrEnum):
     """Odds API sport keys for the three sports we cover."""
 
     NHL = "icehockey_nhl"
@@ -56,7 +56,8 @@ class GameOdds:
     away_implied_prob: float  # = 1 - home_implied_prob (after de-vig)
     n_books: int
     books: tuple[str, ...]
-    home_best_american: float | None  # most generous (largest positive / smallest abs negative) home price
+    # Most generous (largest positive / smallest abs negative) home price.
+    home_best_american: float | None
     home_worst_american: float | None
     away_best_american: float | None
     away_worst_american: float | None

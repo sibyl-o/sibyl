@@ -263,7 +263,7 @@ def parse_position_data(
         "domain": domain,
     }
     try:
-        return Position(asset_class=asset_class, **kwargs)  # type: ignore[call-arg]
+        return Position(asset_class=asset_class, **kwargs)  # type: ignore[call-arg,arg-type]
     except TypeError:
         # Position dataclass does not yet expose ``asset_class`` (pre-PR-18).
         # Fall back without it; downstream reconciler stashes it in extras.
