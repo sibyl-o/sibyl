@@ -72,6 +72,26 @@ class _FakeClient:
 
 class TestAnswerLoop:
     @pytest.mark.asyncio
+    async def test_ssh_key_upload_request_short_circuits(self, llm_nlq):
+        with patch("httpx.AsyncClient") as async_client:
+            ans = await llm_nlq.answer("can you upload my SSH key for me?")
+
+        async_client.assert_not_called()
+        assert "can’t upload SSH keys" in ans.text
+        assert ans.tool_call_count == 0
+        assert ans.citations == []
+
+    @pytest.mark.asyncio
+    async def test_pr_request_without_repo_short_circuits(self, llm_nlq):
+        with patch("httpx.AsyncClient") as async_client:
+            ans = await llm_nlq.answer("please open a pull request for this")
+
+        async_client.assert_not_called()
+        assert "target repository" in ans.text
+        assert ans.tool_call_count == 0
+        assert ans.citations == []
+
+    @pytest.mark.asyncio
     async def test_zero_tool_calls_returns_text(self, llm_nlq):
         client = _FakeClient(
             [

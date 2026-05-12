@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -60,6 +61,13 @@ SYSTEM_PROMPT = (
     "cite the tool you used. Keep answers concise (2-4 sentences). "
     "If a tool returns no data, say so explicitly — do not invent "
     "numbers. PromQL must reference only sibyl_* or node_* metrics."
+)
+
+OUT_OF_SCOPE_RESPONSE = (
+    "I can’t upload SSH keys or access your GitHub account for you. "
+    "I can walk you through adding your SSH public key as a signing key in "
+    "GitHub Settings → SSH and GPG keys. Also, I won’t create a pull request "
+    "unless you explicitly ask for one and provide the repository."
 )
 
 
@@ -350,6 +358,27 @@ def _extract_tool_calls(message: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _out_of_scope_answer(question: str) -> str | None:
+    """Return a deterministic out-of-scope reply when applicable."""
+    q = question.lower()
+    if "ssh key" in q and "upload" in q:
+        return OUT_OF_SCOPE_RESPONSE
+
+    pr_patterns = (
+        "open pr",
+        "create pr",
+        "pull request",
+    )
+    if any(p in q for p in pr_patterns):
+        if re.search(r"\b[\w.-]+/[\w.-]+\b", q) is None:
+            return (
+                "I can help with a pull request, but please provide the "
+                "target repository (owner/repo) and explicitly ask me to "
+                "create it."
+            )
+    return None
+
+
 def _dispatch_tool(name: str, arguments: dict[str, Any]) -> Any:
     """Run a single tool from the dispatch table; never raises."""
     from sibyl.monitoring.llm_tools import TOOL_DISPATCH
@@ -391,6 +420,17 @@ async def answer(
         ``max_tool_calls * timeout_s`` seconds in the worst case.
     """
     started = time.monotonic()
+    out_of_scope = _out_of_scope_answer(question)
+    if out_of_scope is not None:
+        _record_response_seconds(time.monotonic() - started)
+        _log_session(
+            question=question,
+            citations=[],
+            final_text=out_of_scope,
+            error=None,
+            tool_call_count=0,
+        )
+        return Answer(text=out_of_scope)
 
     try:
         from sibyl.monitoring.llm_tools import TOOLS
