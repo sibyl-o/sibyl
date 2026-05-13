@@ -161,12 +161,17 @@ fi
 install -m 0755 /dev/stdin /usr/local/bin/sibyl-backup <<'EOF'
 #!/usr/bin/env bash
 # Sibyl nightly backup: pg_dump → borg → prune → check → emit lesson.
-# Run via systemd timer at 03:00 UTC; safe to invoke manually for smoke tests.
+#
+# Intended invocation: ``sudo systemctl start sibyl-backup.service``,
+# which loads /etc/sibyl/env via the unit's EnvironmentFile= directive.
+# The /etc/sibyl/env file is 0600 root:root, so direct ``./sibyl-backup``
+# from the sibyl user would hit "Permission denied" on the env source.
+# We don't source it here — systemd already injected it.
 set -euo pipefail
-. /etc/sibyl/env
 
-# BorgWarehouse endpoint. Override via /etc/sibyl/env if the SSH port
-# or repo ID ever change.
+# BorgWarehouse endpoint. systemd's EnvironmentFile injection provides
+# BORG_PASSPHRASE + any operator overrides for BORG_REPO_URL and
+# BORG_SSH_PORT. Defaults below cover the current BorgWarehouse install.
 export BORG_RSH="ssh -i /home/sibyl/.ssh/borg_backup -p ${BORG_SSH_PORT:-30407}"
 export BORG_REPO="${BORG_REPO_URL:-ssh://borgwarehouse@truenas-scale/./c3d6d02a}"
 export HOME=/home/sibyl
