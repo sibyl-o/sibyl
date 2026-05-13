@@ -940,6 +940,10 @@ def create_risk_manager(
     autoencoder_feature_names: list[str] | None = None,
     registry: DomainRegistry | None = None,
     online_selector: Any | None = None,
+    *,
+    event_bus: Any | None = None,
+    audit_trail: Any | None = None,
+    domain: str | None = None,
 ) -> tuple[RiskManager, Any]:
     """Create a risk manager from config.
 
@@ -1058,6 +1062,9 @@ def create_risk_manager(
         online_selector=online_selector,
         kill_switch_on_trigger=_kill_switch_audit_callback(),
         margin_gate=margin_gate,
+        event_bus=event_bus,
+        audit_trail=audit_trail,
+        domain=domain,
     )
     return rm, vpin_estimator
 
@@ -2083,7 +2090,24 @@ def create_live_trader(
         except Exception:
             logger.warning("Failed to create online feature selector", exc_info=True)
 
-    # Risk
+    # Risk. Thread settlement_bus (which is either SettlementBus or
+    # PgEventBus — only the latter supports publish_kill_switch) and the
+    # AuditTrail singleton through so KillSwitch._trigger() persists trips
+    # to sibyl_events + audit JSONL (audit R-P0-1, postmortem P1 §7).
+    # ``primary_domain`` is the trader's first declared domain — paper
+    # traders are 1-to-1 (paper-crypto only handles crypto, etc.) so this
+    # accurately attributes trips to their owning trader.
+    primary_domain = domain_names[0] if domain_names else None
+    _kill_switch_event_bus: Any | None = None
+    if hasattr(settlement_bus, "publish_kill_switch"):
+        _kill_switch_event_bus = settlement_bus
+    try:
+        from sibyl.monitoring.audit_trail import AuditTrail
+
+        _kill_switch_audit = AuditTrail.get_instance()
+    except Exception:  # pragma: no cover — defensive
+        _kill_switch_audit = None
+
     risk_mgr, vpin_estimator = create_risk_manager(
         config,
         feature_groups,
@@ -2095,6 +2119,9 @@ def create_live_trader(
         autoencoder_feature_names=ae_feature_names,
         registry=registry,
         online_selector=online_selector,
+        event_bus=_kill_switch_event_bus,
+        audit_trail=_kill_switch_audit,
+        domain=primary_domain,
     )
 
     # Execution — wire appropriate CostModel per exchange
