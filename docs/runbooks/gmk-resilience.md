@@ -48,6 +48,31 @@ echo "--- recent OOM kills ---" ; journalctl -u systemd-oomd --since "7 days ago
 | Box auto-rebooted unexpectedly | `last reboot` for time; `journalctl -k --since "30 min ago"` for kernel logs | If repeated, check watchdog 30s window — might be too tight under sustained heavy GPU work |
 | `/` filling up again | `sudo du -hx -d 2 / \| sort -rh \| head -10` | Common culprits: `/opt/docker.OLD` re-creation, journald cap blown, Ollama models re-pulled to /usr/share |
 
+## Tailscale + unbound caveat
+
+`deploy/scripts/install_unbound.sh` (Tier 3) auto-skips on this host
+because Tailscale's MagicDNS rewrites `/etc/resolv.conf` to point at
+`100.100.100.100`. Standard local-resolver installs are a no-op under
+that setup.
+
+To enable unbound under Tailscale anyway (do NOT do this casually —
+the cold-boot DNS race the script targeted is likely already fixed by
+PR #48's `Wants=network-online.target`, which prevents paper services
+from starting before Tailscale comes up):
+
+1. Pick one approach:
+   - **Tailscale admin console**: DNS → Use custom nameservers → add
+     `127.0.0.1`. Applies tailnet-wide. Tailscale forwards `*.ts.net`
+     internally; unbound handles everything else.
+   - **Per-node**: `sudo tailscale set --accept-dns=false` then manage
+     /etc/resolv.conf manually. Loses *.ts.net resolution **unless**
+     you add `forward-zone: name: "ts.net" forward-addr: 100.100.100.100`
+     to the unbound config first.
+
+2. Re-run the installer with `--force-on-tailscale` (not currently
+   implemented — would need a follow-up PR if this ever becomes
+   actually-needed).
+
 ## Out of scope here
 
 - Backups (Tier 4) — see `docs/runbooks/restore-from-backup.md` once shipped.
