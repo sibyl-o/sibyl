@@ -22,7 +22,6 @@ from sibyl.backtesting.walk_forward_live import (
 )
 from sibyl.markets.base import Position, Side
 
-
 # ---------------------------------------------------------------------------
 # Driver wiring presence
 # ---------------------------------------------------------------------------

@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import math
-from datetime import UTC, date, datetime
+from datetime import date
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -128,9 +127,7 @@ async def test_no_api_key_returns_empty(monkeypatch):
 @pytest.mark.anyio
 async def test_from_date_passed_to_request(fetcher):
     fetcher._client.get = AsyncMock(return_value=_resp(200, []))
-    await fetcher.fetch_dividends_calendar(
-        days_ahead=10, from_date=date(2026, 6, 1)
-    )
+    await fetcher.fetch_dividends_calendar(days_ahead=10, from_date=date(2026, 6, 1))
     call = fetcher._client.get.call_args
     assert call.kwargs["params"]["from"] == "2026-06-01"
     assert call.kwargs["params"]["to"] == "2026-06-11"

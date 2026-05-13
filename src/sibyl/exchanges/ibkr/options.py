@@ -99,9 +99,7 @@ async def get_option_chain(
         return []
     con_id = qualified[0].conId
 
-    chains = await ib.reqSecDefOptParamsAsync(
-        underlying, "", "STK", con_id
-    )
+    chains = await ib.reqSecDefOptParamsAsync(underlying, "", "STK", con_id)
     out: list[OptionExpiry] = []
     for ch in chains or []:
         if exchange_filter and ch.exchange != exchange_filter:

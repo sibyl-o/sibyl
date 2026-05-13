@@ -17,7 +17,6 @@ from sibyl.exchanges.ibkr.options import (
     subscribe_option_greeks,
 )
 
-
 # --- _safe sentinel handling ------------------------------------------
 
 
@@ -51,7 +50,6 @@ async def test_get_option_chain_no_qualified(monkeypatch):
 
     # Patch the IBStock import to a lightweight stand-in so we don't
     # require ib_async at test time.
-    import sibyl.exchanges.ibkr.options as opts_mod
 
     fake_ib_async = SimpleNamespace(
         Stock=MagicMock(return_value=SimpleNamespace(conId=0)),
@@ -152,9 +150,7 @@ async def test_get_option_greeks_snapshot_with_greeks(monkeypatch):
     )
     monkeypatch.setitem(__import__("sys").modules, "ib_async", fake_ib_async)
 
-    snap = await get_option_greeks_snapshot(
-        ib, "AAPL", "20260620", 150.0, "C", timeout=0.5
-    )
+    snap = await get_option_greeks_snapshot(ib, "AAPL", "20260620", 150.0, "C", timeout=0.5)
     assert snap.bid == 1.50
     assert snap.ask == 1.55
     assert snap.delta == 0.55
@@ -189,9 +185,7 @@ async def test_get_option_greeks_snapshot_handles_minus_one_sentinel(monkeypatch
     )
     monkeypatch.setitem(__import__("sys").modules, "ib_async", fake_ib_async)
 
-    snap = await get_option_greeks_snapshot(
-        ib, "AAPL", "20260620", 150.0, "C", timeout=0.5
-    )
+    snap = await get_option_greeks_snapshot(ib, "AAPL", "20260620", 150.0, "C", timeout=0.5)
     assert math.isnan(snap.iv)
     assert math.isnan(snap.delta)
     assert snap.gamma == 0.01  # untouched
@@ -249,9 +243,7 @@ async def test_subscribe_option_greeks_callback_fires(monkeypatch):
     monkeypatch.setitem(__import__("sys").modules, "ib_async", fake_ib_async)
 
     received: list[OptionGreeksSnapshot] = []
-    sub = await subscribe_option_greeks(
-        ib, "AAPL", "20260620", 150.0, "C", received.append
-    )
+    sub = await subscribe_option_greeks(ib, "AAPL", "20260620", 150.0, "C", received.append)
 
     # Simulate an ib tick
     ticker.updateEvent.fire(ticker)

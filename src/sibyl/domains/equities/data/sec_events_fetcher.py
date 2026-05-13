@@ -254,9 +254,7 @@ class SECEventsFetcher:
         if not recent:
             return out
 
-        out["sec_13d_recent_amendment_count"] = float(
-            sum(1 for f in recent if f["is_amendment"])
-        )
+        out["sec_13d_recent_amendment_count"] = float(sum(1 for f in recent if f["is_amendment"]))
         out["sec_13d_recent_arrival_flag"] = float(
             any(not f["is_amendment"] and f["_date"] >= cutoff_30d for f in recent)
         )

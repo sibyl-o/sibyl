@@ -86,12 +86,12 @@ def generate_samples(
         # If BTC happens to be missing, fall back to the next available
         # asset rather than crashing.
         if asset == "BTC":
-            cross_asset = "ETH" if "ETH" in all_prices else next(
-                (a for a in all_prices if a != "BTC"), None
+            cross_asset = (
+                "ETH" if "ETH" in all_prices else next((a for a in all_prices if a != "BTC"), None)
             )
         else:
-            cross_asset = "BTC" if "BTC" in all_prices else next(
-                (a for a in all_prices if a != asset), None
+            cross_asset = (
+                "BTC" if "BTC" in all_prices else next((a for a in all_prices if a != asset), None)
             )
         cross_asset_df = all_prices.get(cross_asset) if cross_asset else None
 

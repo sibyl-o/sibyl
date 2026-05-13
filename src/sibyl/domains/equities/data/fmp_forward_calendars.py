@@ -59,8 +59,7 @@ class FMPForwardCalendarsFetcher:
     def _require_key(self) -> str | None:
         if not self._api_key:
             logger.warning(
-                "FMP_API_KEY missing — forward calendars unavailable; "
-                "set FMP_API_KEY to enable",
+                "FMP_API_KEY missing — forward calendars unavailable; set FMP_API_KEY to enable",
             )
             return None
         return self._api_key
@@ -120,9 +119,7 @@ class FMPForwardCalendarsFetcher:
         recordDate, paymentDate, declarationDate, frequency, adjDividend,
         yield (when present).
         """
-        rows = await self._fetch_calendar(
-            "/dividends-calendar", "dividends", days_ahead, from_date
-        )
+        rows = await self._fetch_calendar("/dividends-calendar", "dividends", days_ahead, from_date)
         return [_normalize_dividend(r) for r in rows]
 
     async def fetch_splits_calendar(
@@ -136,9 +133,7 @@ class FMPForwardCalendarsFetcher:
         Returns list of dicts with: symbol, date, numerator, denominator
         (ratio = numerator/denominator).
         """
-        rows = await self._fetch_calendar(
-            "/splits-calendar", "splits", days_ahead, from_date
-        )
+        rows = await self._fetch_calendar("/splits-calendar", "splits", days_ahead, from_date)
         return [_normalize_split(r) for r in rows]
 
     async def fetch_ipo_calendar(
@@ -152,9 +147,7 @@ class FMPForwardCalendarsFetcher:
         Returns list of dicts with: symbol, date, company, exchange,
         priceRange, shares, marketCap.
         """
-        rows = await self._fetch_calendar(
-            "/ipos-calendar", "ipos", days_ahead, from_date
-        )
+        rows = await self._fetch_calendar("/ipos-calendar", "ipos", days_ahead, from_date)
         return [_normalize_ipo(r) for r in rows]
 
 

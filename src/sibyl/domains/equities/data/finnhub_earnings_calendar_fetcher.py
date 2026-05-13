@@ -87,8 +87,7 @@ class FinnhubEarningsCalendarFetcher:
             if resp.status_code in (401, 403):
                 self._tier_locked = True
                 logger.warning(
-                    "Finnhub /calendar/earnings returned %d — locking endpoint "
-                    "for this process",
+                    "Finnhub /calendar/earnings returned %d — locking endpoint for this process",
                     resp.status_code,
                 )
                 return []

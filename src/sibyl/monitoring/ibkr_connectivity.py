@@ -60,7 +60,7 @@ DEFAULT_STATE_PATH = "/tmp/sibyl-ibkr-connectivity.json"
 DEFAULT_PROBE_INTERVAL_S = 60.0
 DEFAULT_TCP_TIMEOUT_S = 2.0
 DEFAULT_HANDSHAKE_TIMEOUT_S = 10.0
-DEFAULT_WARNING_THRESHOLD = 3   # consecutive failures → webhook WARNING
+DEFAULT_WARNING_THRESHOLD = 3  # consecutive failures → webhook WARNING
 DEFAULT_CRITICAL_THRESHOLD = 10  # consecutive failures → webhook CRITICAL
 
 STATE_GREEN = "green"
@@ -163,11 +163,7 @@ class IbkrConnectivityMonitor:
         port = int(os.environ.get("IBKR_PORT", str(default_port)))
         # Use a high client_id to avoid colliding with LiveTrader's id=1.
         client_id = int(os.environ.get("IBKR_MONITOR_CLIENT_ID", "99"))
-        interval = float(
-            os.environ.get(
-                "IBKR_MONITOR_INTERVAL_S", str(DEFAULT_PROBE_INTERVAL_S)
-            )
-        )
+        interval = float(os.environ.get("IBKR_MONITOR_INTERVAL_S", str(DEFAULT_PROBE_INTERVAL_S)))
         state_path = os.environ.get("IBKR_MONITOR_STATE_PATH", DEFAULT_STATE_PATH)
         return cls(
             host=host,
@@ -187,9 +183,7 @@ class IbkrConnectivityMonitor:
         return self._status.to_dict()
 
     @classmethod
-    def read_state_file(
-        cls, path: str | Path = DEFAULT_STATE_PATH
-    ) -> dict[str, Any] | None:
+    def read_state_file(cls, path: str | Path = DEFAULT_STATE_PATH) -> dict[str, Any] | None:
         """Read the most recent snapshot written by a running monitor.
 
         Returns ``None`` if the file does not exist or is unparseable —
@@ -240,9 +234,7 @@ class IbkrConnectivityMonitor:
         ib = IB()
         try:
             await asyncio.wait_for(
-                ib.connectAsync(
-                    self.host, self.port, clientId=self.client_id
-                ),
+                ib.connectAsync(self.host, self.port, clientId=self.client_id),
                 timeout=self.handshake_timeout_s,
             )
         except Exception as e:
@@ -386,8 +378,7 @@ class IbkrConnectivityMonitor:
             )
         # GREEN — recovery
         return (
-            f"IBKR gateway RECOVERED at {self.host}:{self.port} "
-            f"(was {prev})",
+            f"IBKR gateway RECOVERED at {self.host}:{self.port} (was {prev})",
             "info",
         )
 

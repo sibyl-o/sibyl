@@ -47,8 +47,7 @@ def test_script_parses() -> None:
         timeout=10,
     )
     assert result.returncode == 0, (
-        f"{ROUTINE_21.name} failed bash -n:\n"
-        f"stdout: {result.stdout}\nstderr: {result.stderr}"
+        f"{ROUTINE_21.name} failed bash -n:\nstdout: {result.stdout}\nstderr: {result.stderr}"
     )
 
 
@@ -128,6 +127,4 @@ def test_crontab_routine_21_loads_env() -> None:
     )
     assert line_match, "could not locate routine-21 crontab line"
     line = line_match.group(0)
-    assert "/etc/sibyl/env" in line, (
-        "routine-21 cron line must source /etc/sibyl/env for DB creds"
-    )
+    assert "/etc/sibyl/env" in line, "routine-21 cron line must source /etc/sibyl/env for DB creds"

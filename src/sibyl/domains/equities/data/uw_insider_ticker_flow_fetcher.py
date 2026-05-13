@@ -92,19 +92,13 @@ class UWInsiderTickerFlowFetcher:
         buy_rows = [r for r in flows if r["buy_sell"] == "buy"]
         sell_rows = [r for r in flows if r["buy_sell"] == "sell"]
 
-        buy_premium_total = sum(
-            r["premium"] for r in buy_rows if not math.isnan(r["premium"])
-        )
-        sell_premium_total = sum(
-            r["premium"] for r in sell_rows if not math.isnan(r["premium"])
-        )
+        buy_premium_total = sum(r["premium"] for r in buy_rows if not math.isnan(r["premium"]))
+        sell_premium_total = sum(r["premium"] for r in sell_rows if not math.isnan(r["premium"]))
         out["uw_insiderflow_buy_premium_total"] = buy_premium_total
         out["uw_insiderflow_sell_premium_total"] = sell_premium_total
 
         if sell_premium_total > 0:
-            out["uw_insiderflow_buy_sell_premium_ratio"] = (
-                buy_premium_total / sell_premium_total
-            )
+            out["uw_insiderflow_buy_sell_premium_ratio"] = buy_premium_total / sell_premium_total
         elif buy_premium_total > 0:
             out["uw_insiderflow_buy_sell_premium_ratio"] = 10.0  # cap
 

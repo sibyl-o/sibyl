@@ -172,9 +172,7 @@ def _apply(monitor: IbkrConnectivityMonitor, *results: ProbeResult) -> None:
 
 
 def test_state_stays_green_below_warning_threshold(tmp_path) -> None:
-    m = IbkrConnectivityMonitor(
-        warning_threshold=3, state_path=str(tmp_path / "s.json")
-    )
+    m = IbkrConnectivityMonitor(warning_threshold=3, state_path=str(tmp_path / "s.json"))
     _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
     _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
     assert m.status.state == STATE_GREEN  # 2 < 3
@@ -205,9 +203,7 @@ def test_state_transitions_to_red(tmp_path) -> None:
 
 
 def test_recovery_resets_to_green(tmp_path) -> None:
-    m = IbkrConnectivityMonitor(
-        warning_threshold=3, state_path=str(tmp_path / "s.json")
-    )
+    m = IbkrConnectivityMonitor(warning_threshold=3, state_path=str(tmp_path / "s.json"))
     for _ in range(5):
         _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
     assert m.status.state == STATE_YELLOW
@@ -295,10 +291,7 @@ def test_write_state_atomic(tmp_path) -> None:
 
 
 def test_read_state_file_missing_returns_none(tmp_path) -> None:
-    assert (
-        IbkrConnectivityMonitor.read_state_file(tmp_path / "nonexistent.json")
-        is None
-    )
+    assert IbkrConnectivityMonitor.read_state_file(tmp_path / "nonexistent.json") is None
 
 
 def test_read_state_file_corrupt_returns_none(tmp_path) -> None:

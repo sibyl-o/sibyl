@@ -49,7 +49,7 @@ _MLB_SERIES_TICKERS = ("KXMLBGAME", "KXMLB")
 # 3-letter codes (NYY, SF, LAD, AZ, etc.); Odds API uses long names.
 _KALSHI_TO_ODDS: dict[str, str] = {
     "ARI": "Arizona Diamondbacks",
-    "AZ":  "Arizona Diamondbacks",
+    "AZ": "Arizona Diamondbacks",
     "ATL": "Atlanta Braves",
     "BAL": "Baltimore Orioles",
     "BOS": "Boston Red Sox",
@@ -60,7 +60,7 @@ _KALSHI_TO_ODDS: dict[str, str] = {
     "COL": "Colorado Rockies",
     "DET": "Detroit Tigers",
     "HOU": "Houston Astros",
-    "KC":  "Kansas City Royals",
+    "KC": "Kansas City Royals",
     "KCR": "Kansas City Royals",
     "LAA": "Los Angeles Angels",
     "LAD": "Los Angeles Dodgers",
@@ -73,13 +73,13 @@ _KALSHI_TO_ODDS: dict[str, str] = {
     "ATH": "Athletics",
     "PHI": "Philadelphia Phillies",
     "PIT": "Pittsburgh Pirates",
-    "SD":  "San Diego Padres",
+    "SD": "San Diego Padres",
     "SDP": "San Diego Padres",
-    "SF":  "San Francisco Giants",
+    "SF": "San Francisco Giants",
     "SFG": "San Francisco Giants",
     "SEA": "Seattle Mariners",
     "STL": "St. Louis Cardinals",
-    "TB":  "Tampa Bay Rays",
+    "TB": "Tampa Bay Rays",
     "TBR": "Tampa Bay Rays",
     "TEX": "Texas Rangers",
     "TOR": "Toronto Blue Jays",
@@ -113,7 +113,8 @@ class MLBOpportunityScanner:
         today = today or datetime.now(UTC).date()
         last, nxt = await self._db_game_window()
         season = detect_season_status(
-            "mlb", today,
+            "mlb",
+            today,
             last_completed_game=last,
             next_scheduled_game=nxt,
         )
@@ -125,7 +126,8 @@ class MLBOpportunityScanner:
             status=op_status,
             season_label=season_label("mlb", season),
             next_milestone=next_milestone("mlb", today)
-                if op_status == OpportunityStatus.OFFSEASON else None,
+            if op_status == OpportunityStatus.OFFSEASON
+            else None,
         )
 
     async def scan(self) -> list[EventOpportunity]:
@@ -218,8 +220,7 @@ class MLBOpportunityScanner:
                 # MLB has no trained futures model. predict_full returns
                 # uniform 0.5 — surface as an "uninformed" signal rather
                 # than fake confidence.
-                full = {"probability": 0.5, "confidence": 0.0,
-                        "model_type": "uniform_prior"}
+                full = {"probability": 0.5, "confidence": 0.0, "model_type": "uniform_prior"}
             else:
                 return None
         except Exception as exc:
@@ -306,9 +307,7 @@ class MLBOpportunityScanner:
             },
         )
 
-    def _predict_game(
-        self, meta: Any, supporting: dict[str, pd.DataFrame]
-    ) -> dict[str, Any]:
+    def _predict_game(self, meta: Any, supporting: dict[str, pd.DataFrame]) -> dict[str, Any]:
         extras = meta.extra
         game_date = extras.get("game_date")
         games_df = supporting["games_df"]
@@ -359,20 +358,18 @@ class MLBOpportunityScanner:
         # Schema discovered from refit_nhl_beta_cal.py-style + mlb/db.py docs.
         # Soft-fail per query: a missing supporting table doesn't kill the scan.
         queries: tuple[tuple[str, str, tuple[Any, ...]], ...] = (
-            ("games_df",
-             "SELECT game_id, season, game_date, home_team, away_team, "
-             "home_score, away_score, home_starter_id, away_starter_id "
-             "FROM mlb_games WHERE season >= %s AND home_score IS NOT NULL "
-             "AND away_score IS NOT NULL",
-             (history_min,)),
-            ("pitching_df",
-             "SELECT * FROM mlb_pitching_stats WHERE season = ANY(%s)", (seasons,)),
-            ("batting_df",
-             "SELECT * FROM mlb_batting_stats WHERE season = ANY(%s)", (seasons,)),
-            ("rosters_df",
-             "SELECT * FROM mlb_rosters WHERE season = ANY(%s)", (seasons,)),
-            ("standings_df",
-             "SELECT * FROM mlb_standings WHERE season = ANY(%s)", (seasons,)),
+            (
+                "games_df",
+                "SELECT game_id, season, game_date, home_team, away_team, "
+                "home_score, away_score, home_starter_id, away_starter_id "
+                "FROM mlb_games WHERE season >= %s AND home_score IS NOT NULL "
+                "AND away_score IS NOT NULL",
+                (history_min,),
+            ),
+            ("pitching_df", "SELECT * FROM mlb_pitching_stats WHERE season = ANY(%s)", (seasons,)),
+            ("batting_df", "SELECT * FROM mlb_batting_stats WHERE season = ANY(%s)", (seasons,)),
+            ("rosters_df", "SELECT * FROM mlb_rosters WHERE season = ANY(%s)", (seasons,)),
+            ("standings_df", "SELECT * FROM mlb_standings WHERE season = ANY(%s)", (seasons,)),
         )
         for key, sql, params in queries:
             try:
@@ -383,9 +380,7 @@ class MLBOpportunityScanner:
                 out[key] = pd.DataFrame()
         if not out["games_df"].empty:
             try:
-                out["games_df"]["game_date"] = pd.to_datetime(
-                    out["games_df"]["game_date"]
-                ).dt.date
+                out["games_df"]["game_date"] = pd.to_datetime(out["games_df"]["game_date"]).dt.date
             except Exception:
                 pass
         return out
@@ -410,8 +405,7 @@ class MLBOpportunityScanner:
             pass
         try:
             df = self._mlb_db.fetch_dataframe(
-                "SELECT MIN(game_date) AS d FROM mlb_games "
-                "WHERE game_date >= CURRENT_DATE",
+                "SELECT MIN(game_date) AS d FROM mlb_games WHERE game_date >= CURRENT_DATE",
                 (),
             )
             if df is not None and not df.empty and df.iloc[0]["d"] is not None:
@@ -489,9 +483,9 @@ class MLBOpportunityScanner:
         if ctype == "world_series":
             return f"{team} · World Series"
         if ctype == "pennant":
-            return f"{team} · {extras.get('league','?')} Pennant"
+            return f"{team} · {extras.get('league', '?')} Pennant"
         if ctype == "division":
-            return f"{team} · {extras.get('division','?')} Division"
+            return f"{team} · {extras.get('division', '?')} Division"
         assert isinstance(meta.raw_id, str)
         return meta.raw_id
 

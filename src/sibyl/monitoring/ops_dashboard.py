@@ -1681,6 +1681,7 @@ def create_app(project_root: Path | None = None) -> Any:
             await asyncio.sleep(5.0)
             try:
                 from sibyl.monitoring.opportunities_endpoint import get_cache
+
                 await get_cache().refresh()
                 logging.getLogger("sibyl.dashboard").info(
                     "Sports opportunities cache warmed at startup"
@@ -2651,17 +2652,13 @@ def create_app(project_root: Path | None = None) -> Any:
 
         # Treat probes older than 3× the expected interval as stale.
         # Default interval is 60s, so 180s is the staleness threshold.
-        staleness_threshold_s = float(
-            os.environ.get("IBKR_MONITOR_STALE_S", "180")
-        )
+        staleness_threshold_s = float(os.environ.get("IBKR_MONITOR_STALE_S", "180"))
         last_probe_at = snap.get("last_probe_at")
         age_s: float | None = None
         if last_probe_at:
             try:
                 last_probe_dt = datetime.fromisoformat(last_probe_at)
-                age_s = (
-                    datetime.now(UTC) - last_probe_dt
-                ).total_seconds()
+                age_s = (datetime.now(UTC) - last_probe_dt).total_seconds()
             except (TypeError, ValueError):
                 age_s = None
 

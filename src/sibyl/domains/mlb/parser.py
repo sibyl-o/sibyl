@@ -38,8 +38,18 @@ MLB_PREFIX = "KXMLB"
 
 # Month abbreviation -> integer mapping for KXMLBGAME date parsing.
 _MONTH_MAP: dict[str, int] = {
-    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
-    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+    "JAN": 1,
+    "FEB": 2,
+    "MAR": 3,
+    "APR": 4,
+    "MAY": 5,
+    "JUN": 6,
+    "JUL": 7,
+    "AUG": 8,
+    "SEP": 9,
+    "OCT": 10,
+    "NOV": 11,
+    "DEC": 12,
 }
 
 # ---------------------------------------------------------------------------
@@ -260,7 +270,7 @@ class MLBContractParser(ContractParser):
         ticker, or a team code we don't recognize).
         """
         if combined.startswith(suffix_team):
-            other = combined[len(suffix_team):]
+            other = combined[len(suffix_team) :]
             if 2 <= len(other) <= 3:
                 return suffix_team, other
         if combined.endswith(suffix_team):
