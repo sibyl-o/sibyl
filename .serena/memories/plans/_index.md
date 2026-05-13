@@ -12,3 +12,4 @@
 - 2026-05-02 2016Z — [`consult-with-experts-and-giggly-mango`](2026-05-02_consult-with-experts-and-giggly-mango.md) — Comprehensive Frontend / Dashboard Audit Plan — sibyl.oldham.io
 - 2026-05-02 2149Z — [`given-the-sibyl-system-bubbly-newell`](2026-05-02_given-the-sibyl-system-bubbly-newell.md) — Sibyl Futures Expansion — Plan
 - 2026-05-09 2114Z — [`recursive-rolling-nygaard`](2026-05-09_recursive-rolling-nygaard.md) — Plan — Economics Settler + Kill-Switch Auto-Recovery + Smoke-Test Cleanup
+- 2026-05-13 1316Z — [`the-remote-ultraplan-session-temporal-trinket`](2026-05-13_the-remote-ultraplan-session-temporal-trinket.md) — Plan — 2026-05-13 multi-domain outage: investigation, postmortem, hardening
