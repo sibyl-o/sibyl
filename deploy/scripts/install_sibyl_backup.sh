@@ -181,9 +181,20 @@ mkdir -p "$DUMP_DIR"
 TS=$(date -u +%FT%H%M)
 DUMP="$DUMP_DIR/pg-$TS.dump"
 
-# 1. Postgres logical dump (custom format — portable + restorable per-table)
-pg_dump --host=127.0.0.1 --port=5432 --username=sibyl --no-owner --no-acl \
-    --format=custom --file="$DUMP" sibyl
+# 1. Postgres logical dump (custom format — portable + restorable per-table).
+# /etc/sibyl/env supplies DB_PASSWORD; pg_dump reads PGPASSWORD (or
+# ~/.pgpass). Map between the two with a one-liner; alternative would
+# be writing a .pgpass file but the env-var mapping is simpler and
+# means there's no extra file to rotate when the password changes.
+# Hostname/port/user default to localhost:5432/sibyl matching the
+# Docker-compose Postgres on gmk, but accept env overrides for
+# portability to other hosts.
+export PGPASSWORD="${PGPASSWORD:-${DB_PASSWORD:-}}"
+pg_dump \
+    --host="${DB_HOST:-127.0.0.1}" --port="${DB_PORT:-5432}" \
+    --username="${DB_USER:-sibyl}" \
+    --no-owner --no-acl \
+    --format=custom --file="$DUMP" "${DB_NAME:-sibyl}"
 
 # 2. Borg archive
 borg create --stats --compression zstd,6 \
