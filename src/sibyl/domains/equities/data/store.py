@@ -1068,9 +1068,7 @@ class EquityDataStore:
         return self._save_df(self._uw_insider_flow_path(ticker), df)
 
     def load_uw_insider_flow(self, ticker: str, start=None, end=None) -> pd.DataFrame:
-        return self._load_df(
-            self._uw_insider_flow_path(ticker), _UW_INSIDER_FLOW_COLS, start, end
-        )
+        return self._load_df(self._uw_insider_flow_path(ticker), _UW_INSIDER_FLOW_COLS, start, end)
 
     # ── FMP Forward Calendars (cross-ticker, ADR-004) ──
     # Three separate files since dividends/splits/ipos have distinct
@@ -1083,9 +1081,7 @@ class EquityDataStore:
         return self._save_df(self._fmp_dividends_calendar_path(), df)
 
     def load_fmp_dividends_calendar(self, start=None, end=None) -> pd.DataFrame:
-        return self._load_df(
-            self._fmp_dividends_calendar_path(), _FMP_DIVIDENDS_COLS, start, end
-        )
+        return self._load_df(self._fmp_dividends_calendar_path(), _FMP_DIVIDENDS_COLS, start, end)
 
     def _fmp_splits_calendar_path(self) -> Path:
         return self._dir / "fmp_calendars" / "splits.parquet"
@@ -1094,9 +1090,7 @@ class EquityDataStore:
         return self._save_df(self._fmp_splits_calendar_path(), df)
 
     def load_fmp_splits_calendar(self, start=None, end=None) -> pd.DataFrame:
-        return self._load_df(
-            self._fmp_splits_calendar_path(), _FMP_SPLITS_COLS, start, end
-        )
+        return self._load_df(self._fmp_splits_calendar_path(), _FMP_SPLITS_COLS, start, end)
 
     def _fmp_ipos_calendar_path(self) -> Path:
         return self._dir / "fmp_calendars" / "ipos.parquet"
@@ -1105,9 +1099,7 @@ class EquityDataStore:
         return self._save_df(self._fmp_ipos_calendar_path(), df)
 
     def load_fmp_ipos_calendar(self, start=None, end=None) -> pd.DataFrame:
-        return self._load_df(
-            self._fmp_ipos_calendar_path(), _FMP_IPOS_COLS, start, end
-        )
+        return self._load_df(self._fmp_ipos_calendar_path(), _FMP_IPOS_COLS, start, end)
 
     # ── SEC EDGAR 8-K events (per-ticker, ADR-004) ──
 

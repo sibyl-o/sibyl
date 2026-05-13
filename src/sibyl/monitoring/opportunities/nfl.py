@@ -43,17 +43,38 @@ _NFL_SERIES_TICKERS = ("KXNFLGAME", "KXNFL")
 # Kalshi NFL team codes → The Odds API full team names. Reused from
 # ``sibyl.domains.nfl.ingestion.odds_ingest.ODDS_API_TEAM_MAP`` (inverted).
 _KALSHI_TO_ODDS: dict[str, str] = {
-    "ARI": "Arizona Cardinals", "ATL": "Atlanta Falcons", "BAL": "Baltimore Ravens",
-    "BUF": "Buffalo Bills", "CAR": "Carolina Panthers", "CHI": "Chicago Bears",
-    "CIN": "Cincinnati Bengals", "CLE": "Cleveland Browns", "DAL": "Dallas Cowboys",
-    "DEN": "Denver Broncos", "DET": "Detroit Lions", "GB":  "Green Bay Packers",
-    "HOU": "Houston Texans", "IND": "Indianapolis Colts", "JAX": "Jacksonville Jaguars",
-    "KC":  "Kansas City Chiefs", "LV":  "Las Vegas Raiders", "LAC": "Los Angeles Chargers",
-    "LAR": "Los Angeles Rams", "MIA": "Miami Dolphins", "MIN": "Minnesota Vikings",
-    "NE":  "New England Patriots", "NO":  "New Orleans Saints", "NYG": "New York Giants",
-    "NYJ": "New York Jets", "PHI": "Philadelphia Eagles", "PIT": "Pittsburgh Steelers",
-    "SF":  "San Francisco 49ers", "SEA": "Seattle Seahawks", "TB":  "Tampa Bay Buccaneers",
-    "TEN": "Tennessee Titans", "WAS": "Washington Commanders",
+    "ARI": "Arizona Cardinals",
+    "ATL": "Atlanta Falcons",
+    "BAL": "Baltimore Ravens",
+    "BUF": "Buffalo Bills",
+    "CAR": "Carolina Panthers",
+    "CHI": "Chicago Bears",
+    "CIN": "Cincinnati Bengals",
+    "CLE": "Cleveland Browns",
+    "DAL": "Dallas Cowboys",
+    "DEN": "Denver Broncos",
+    "DET": "Detroit Lions",
+    "GB": "Green Bay Packers",
+    "HOU": "Houston Texans",
+    "IND": "Indianapolis Colts",
+    "JAX": "Jacksonville Jaguars",
+    "KC": "Kansas City Chiefs",
+    "LV": "Las Vegas Raiders",
+    "LAC": "Los Angeles Chargers",
+    "LAR": "Los Angeles Rams",
+    "MIA": "Miami Dolphins",
+    "MIN": "Minnesota Vikings",
+    "NE": "New England Patriots",
+    "NO": "New Orleans Saints",
+    "NYG": "New York Giants",
+    "NYJ": "New York Jets",
+    "PHI": "Philadelphia Eagles",
+    "PIT": "Pittsburgh Steelers",
+    "SF": "San Francisco 49ers",
+    "SEA": "Seattle Seahawks",
+    "TB": "Tampa Bay Buccaneers",
+    "TEN": "Tennessee Titans",
+    "WAS": "Washington Commanders",
 }
 
 
@@ -88,7 +109,8 @@ class NFLOpportunityScanner:
         today = today or datetime.now(UTC).date()
         last, nxt = await self._db_game_window()
         season = detect_season_status(
-            "nfl", today,
+            "nfl",
+            today,
             last_completed_game=last,
             next_scheduled_game=nxt,
         )
@@ -100,7 +122,8 @@ class NFLOpportunityScanner:
             status=op_status,
             season_label=season_label("nfl", season),
             next_milestone=next_milestone("nfl", today)
-                if op_status == OpportunityStatus.OFFSEASON else None,
+            if op_status == OpportunityStatus.OFFSEASON
+            else None,
         )
 
     async def scan(self) -> list[EventOpportunity]:
@@ -267,6 +290,7 @@ class NFLOpportunityScanner:
             return
         try:
             from sibyl.domains.nfl.model import NFLPredictionModel
+
             self._model = NFLPredictionModel(model_dir=self._model_dir)
             self._model.load()
         except Exception as exc:

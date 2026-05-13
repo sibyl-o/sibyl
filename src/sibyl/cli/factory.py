@@ -1283,9 +1283,7 @@ def _auto_generate_contracts(
 
             _scan_client = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
         except Exception:
-            logger.warning(
-                "Could not create Kalshi scan client for NHL/MLB/NFL", exc_info=True
-            )
+            logger.warning("Could not create Kalshi scan client for NHL/MLB/NFL", exc_info=True)
 
     if paper and "nhl" in domain_names and _scan_client is not None:
         auto_gen = tc.auto_generate_contracts

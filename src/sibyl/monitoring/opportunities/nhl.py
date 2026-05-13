@@ -77,20 +77,20 @@ _KALSHI_TO_ODDS: dict[str, str] = {
     "DET": "Detroit Red Wings",
     "EDM": "Edmonton Oilers",
     "FLA": "Florida Panthers",
-    "LA":  "Los Angeles Kings",
+    "LA": "Los Angeles Kings",
     "MIN": "Minnesota Wild",
     "MTL": "Montréal Canadiens",
     "NSH": "Nashville Predators",
-    "NJ":  "New Jersey Devils",
+    "NJ": "New Jersey Devils",
     "NYI": "New York Islanders",
     "NYR": "New York Rangers",
     "OTT": "Ottawa Senators",
     "PHI": "Philadelphia Flyers",
     "PIT": "Pittsburgh Penguins",
-    "SJ":  "San Jose Sharks",
+    "SJ": "San Jose Sharks",
     "SEA": "Seattle Kraken",
     "STL": "St. Louis Blues",
-    "TB":  "Tampa Bay Lightning",
+    "TB": "Tampa Bay Lightning",
     "TOR": "Toronto Maple Leafs",
     "UTA": "Utah Hockey Club",
     "VAN": "Vancouver Canucks",
@@ -130,7 +130,8 @@ class NHLOpportunityScanner:
         today = today or datetime.now(UTC).date()
         last, nxt = await self._db_game_window()
         season = detect_season_status(
-            "nhl", today,
+            "nhl",
+            today,
             last_completed_game=last,
             next_scheduled_game=nxt,
         )
@@ -142,7 +143,8 @@ class NHLOpportunityScanner:
             status=op_status,
             season_label=season_label("nhl", season),
             next_milestone=next_milestone("nhl", today)
-                if op_status == OpportunityStatus.OFFSEASON else None,
+            if op_status == OpportunityStatus.OFFSEASON
+            else None,
         )
 
     async def scan(self) -> list[EventOpportunity]:
@@ -207,37 +209,33 @@ class NHLOpportunityScanner:
                         seen.add(ticker)
                         # yes_ask comes back as decimal-dollar string in the
                         # public endpoint; normalize to int cents [0, 100].
-                        yes_ask = self._to_int_cents(
-                            m.get("yes_ask_dollars") or m.get("yes_ask")
-                        )
-                        yes_bid = self._to_int_cents(
-                            m.get("yes_bid_dollars") or m.get("yes_bid")
-                        )
+                        yes_ask = self._to_int_cents(m.get("yes_ask_dollars") or m.get("yes_ask"))
+                        yes_bid = self._to_int_cents(m.get("yes_bid_dollars") or m.get("yes_bid"))
                         last = self._to_int_cents(
                             m.get("last_price_dollars") or m.get("last_price")
                         )
                         parsed = (
-                            self._parser.parse(ticker)
-                            if self._parser.can_handle(ticker)
-                            else None
+                            self._parser.parse(ticker) if self._parser.can_handle(ticker) else None
                         )
-                        out.append(NHLScanResult(
-                            ticker=ticker,
-                            event_ticker=str(m.get("event_ticker", "")),
-                            title=str(m.get("title") or m.get("yes_sub_title") or ""),
-                            status=str(m.get("status", "")),
-                            market_type=str(m.get("market_type", "")),
-                            yes_bid=yes_bid,
-                            yes_ask=yes_ask,
-                            last_price=last,
-                            volume=int(m.get("volume", 0) or 0),
-                            open_interest=int(
-                                float(m.get("open_interest_fp") or m.get("open_interest") or 0)
-                            ),
-                            expiry=m.get("expiration_time"),
-                            market_group="game" if series == "KXNHLGAME" else "futures",
-                            parsed=parsed,
-                        ))
+                        out.append(
+                            NHLScanResult(
+                                ticker=ticker,
+                                event_ticker=str(m.get("event_ticker", "")),
+                                title=str(m.get("title") or m.get("yes_sub_title") or ""),
+                                status=str(m.get("status", "")),
+                                market_type=str(m.get("market_type", "")),
+                                yes_bid=yes_bid,
+                                yes_ask=yes_ask,
+                                last_price=last,
+                                volume=int(m.get("volume", 0) or 0),
+                                open_interest=int(
+                                    float(m.get("open_interest_fp") or m.get("open_interest") or 0)
+                                ),
+                                expiry=m.get("expiration_time"),
+                                market_group="game" if series == "KXNHLGAME" else "futures",
+                                parsed=parsed,
+                            )
+                        )
                     cursor = j.get("cursor") or None
                     if not cursor:
                         break
@@ -367,9 +365,7 @@ class NHLOpportunityScanner:
             },
         )
 
-    def _predict_moneyline(
-        self, meta: Any, supporting: dict[str, pd.DataFrame]
-    ) -> dict[str, Any]:
+    def _predict_moneyline(self, meta: Any, supporting: dict[str, pd.DataFrame]) -> dict[str, Any]:
         extras = meta.extra
         game_date = extras.get("game_date")
         games_df = supporting["games_df"]
@@ -417,14 +413,16 @@ class NHLOpportunityScanner:
         history_min = min(seasons) - 1
         out: dict[str, pd.DataFrame] = {}
         queries: tuple[tuple[str, str, tuple[Any, ...]], ...] = (
-            ("games_df",
-             "SELECT game_id, season, game_date, home_team, away_team, "
-             "home_score, away_score, home_shots, away_shots, "
-             "home_starter_id, away_starter_id, "
-             "game_type, game_state, venue FROM nhl_games "
-             "WHERE season >= %s AND home_score IS NOT NULL "
-             "AND away_score IS NOT NULL",
-             (history_min,)),
+            (
+                "games_df",
+                "SELECT game_id, season, game_date, home_team, away_team, "
+                "home_score, away_score, home_shots, away_shots, "
+                "home_starter_id, away_starter_id, "
+                "game_type, game_state, venue FROM nhl_games "
+                "WHERE season >= %s AND home_score IS NOT NULL "
+                "AND away_score IS NOT NULL",
+                (history_min,),
+            ),
             ("goalie_df", "SELECT * FROM nhl_goalie_stats WHERE season = ANY(%s)", (seasons,)),
             ("skater_df", "SELECT * FROM nhl_skater_stats WHERE season = ANY(%s)", (seasons,)),
             ("rosters_df", "SELECT * FROM nhl_rosters WHERE season = ANY(%s)", (seasons,)),
@@ -439,9 +437,7 @@ class NHLOpportunityScanner:
                 out[key] = pd.DataFrame()
         if "games_df" in out and not out["games_df"].empty:
             try:
-                out["games_df"]["game_date"] = pd.to_datetime(
-                    out["games_df"]["game_date"]
-                ).dt.date
+                out["games_df"]["game_date"] = pd.to_datetime(out["games_df"]["game_date"]).dt.date
             except Exception:
                 pass
         return out
@@ -547,9 +543,9 @@ class NHLOpportunityScanner:
         if ctype == "stanley_cup":
             return f"{team} · Stanley Cup"
         if ctype == "conference":
-            return f"{team} · {extras.get('conference','?')} Conference"
+            return f"{team} · {extras.get('conference', '?')} Conference"
         if ctype == "division":
-            return f"{team} · {extras.get('division','?')} Division"
+            return f"{team} · {extras.get('division', '?')} Division"
         assert isinstance(meta.raw_id, str)
         return meta.raw_id
 

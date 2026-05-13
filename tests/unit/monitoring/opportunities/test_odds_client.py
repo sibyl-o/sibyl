@@ -53,23 +53,27 @@ class TestParseEvent:
             "bookmakers": [
                 {
                     "key": "draftkings",
-                    "markets": [{
-                        "key": "h2h",
-                        "outcomes": [
-                            {"name": "Carolina Hurricanes", "price": -120},
-                            {"name": "New Jersey Devils", "price": 110},
-                        ],
-                    }],
+                    "markets": [
+                        {
+                            "key": "h2h",
+                            "outcomes": [
+                                {"name": "Carolina Hurricanes", "price": -120},
+                                {"name": "New Jersey Devils", "price": 110},
+                            ],
+                        }
+                    ],
                 },
                 {
                     "key": "fanduel",
-                    "markets": [{
-                        "key": "h2h",
-                        "outcomes": [
-                            {"name": "Carolina Hurricanes", "price": -130},
-                            {"name": "New Jersey Devils", "price": 115},
-                        ],
-                    }],
+                    "markets": [
+                        {
+                            "key": "h2h",
+                            "outcomes": [
+                                {"name": "Carolina Hurricanes", "price": -130},
+                                {"name": "New Jersey Devils", "price": 115},
+                            ],
+                        }
+                    ],
                 },
             ],
         }

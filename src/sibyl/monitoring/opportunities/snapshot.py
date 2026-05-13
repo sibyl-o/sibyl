@@ -189,7 +189,8 @@ class SnapshotCache:
                 scanners = [s for s in scanners if s.domain == only_domain]
             if only_domain is None or self._snapshot is None:
                 snap = await compute_snapshot(
-                    scanners, stale_after_s=self._stale_after_s,
+                    scanners,
+                    stale_after_s=self._stale_after_s,
                 )
                 # If we did partial refresh but no prior snapshot, just
                 # use it as-is.
@@ -200,7 +201,8 @@ class SnapshotCache:
             else:
                 # Partial refresh: replace only the requested domain.
                 partial = await compute_snapshot(
-                    scanners, stale_after_s=self._stale_after_s,
+                    scanners,
+                    stale_after_s=self._stale_after_s,
                 )
                 merged_domains = dict(self._snapshot.domains)
                 merged_domains.update(partial.domains)

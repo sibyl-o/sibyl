@@ -235,9 +235,11 @@ class OddsClient:
                 return []
 
             book_filter = {b.lower() for b in self.bookmakers} if self.bookmakers else None
-            return [g for g in (
-                _parse_event(event, sport.value, book_filter) for event in data
-            ) if g is not None]
+            return [
+                g
+                for g in (_parse_event(event, sport.value, book_filter) for event in data)
+                if g is not None
+            ]
         finally:
             if owns_client:
                 await client.aclose()

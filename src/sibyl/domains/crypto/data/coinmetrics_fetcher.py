@@ -47,8 +47,8 @@ COINMETRICS_BASE = "https://community-api.coinmetrics.io/v4"
 COINMETRICS_METRICS = [
     "AdrActCnt",  # Active addresses
     "CapMVRVCur",  # MVRV ratio
-    "PriceUSD",   # Reference price (added 2026-05; useful sanity-check vs OHLCV)
-    "TxCnt",      # Transaction count (added 2026-05)
+    "PriceUSD",  # Reference price (added 2026-05; useful sanity-check vs OHLCV)
+    "TxCnt",  # Transaction count (added 2026-05)
 ]
 
 # Assets to fetch by default

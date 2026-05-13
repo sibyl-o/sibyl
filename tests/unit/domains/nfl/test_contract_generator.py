@@ -56,9 +56,7 @@ def mock_client() -> MagicMock:
 
 class TestGenerateNFLContracts:
     @pytest.mark.asyncio
-    async def test_finds_win_contracts_across_separate_games(
-        self, mock_client: MagicMock
-    ) -> None:
+    async def test_finds_win_contracts_across_separate_games(self, mock_client: MagicMock) -> None:
         """WIN contracts on different events both survive dedup."""
 
         async def _get_markets(event_ticker: str) -> list[dict]:

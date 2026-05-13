@@ -23,7 +23,6 @@ from sibyl.trading.futures.equity_index_beta_hedge import (
     EquityIndexBetaHedgeConfig,
 )
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------

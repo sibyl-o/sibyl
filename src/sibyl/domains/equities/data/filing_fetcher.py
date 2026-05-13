@@ -94,9 +94,7 @@ class FilingFetcher:
                 _CIK_PRIMED = True
                 if not future.done():
                     future.set_result(None)
-                logger.info(
-                    "SEC CIK cache primed (%d tickers)", len(_GLOBAL_CIK_CACHE)
-                )
+                logger.info("SEC CIK cache primed (%d tickers)", len(_GLOBAL_CIK_CACHE))
             except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
                 logger.warning("SEC company_tickers fetch failed: %s", exc)
                 if not future.done():

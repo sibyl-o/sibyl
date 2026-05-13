@@ -96,14 +96,20 @@ def detect_season_status(
     if next_scheduled_game is not None:
         gap = (next_scheduled_game - today).days
         if 0 <= gap <= 14:
-            return cal if cal in (SeasonStatus.PLAYOFFS, SeasonStatus.REGULAR_SEASON) \
+            return (
+                cal
+                if cal in (SeasonStatus.PLAYOFFS, SeasonStatus.REGULAR_SEASON)
                 else SeasonStatus.REGULAR_SEASON
+            )
 
     if last_completed_game is not None:
         ago = (today - last_completed_game).days
         if 0 <= ago <= 7:
-            return cal if cal in (SeasonStatus.PLAYOFFS, SeasonStatus.REGULAR_SEASON) \
+            return (
+                cal
+                if cal in (SeasonStatus.PLAYOFFS, SeasonStatus.REGULAR_SEASON)
                 else SeasonStatus.REGULAR_SEASON
+            )
 
     return cal
 

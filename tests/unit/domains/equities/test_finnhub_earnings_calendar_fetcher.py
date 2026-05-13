@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from datetime import UTC, date, datetime, timedelta
+from datetime import date
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -142,24 +142,45 @@ def test_compute_signals_picks_imminent_print():
 
 def test_compute_signals_bmo_classification():
     today = date(2026, 5, 9)
-    rows = [{"symbol": "MSFT", "date": "2026-05-15", "hour": "bmo",
-             "eps_estimate": 3.0, "revenue_estimate": 6.5e10}]
+    rows = [
+        {
+            "symbol": "MSFT",
+            "date": "2026-05-15",
+            "hour": "bmo",
+            "eps_estimate": 3.0,
+            "revenue_estimate": 6.5e10,
+        }
+    ]
     out = FinnhubEarningsCalendarFetcher.compute_signals(rows, as_of=today)
     assert out["finnhub_earn_is_bmo"] == 1.0
 
 
 def test_compute_signals_unknown_hour_is_half():
     today = date(2026, 5, 9)
-    rows = [{"symbol": "X", "date": "2026-05-15", "hour": "",
-             "eps_estimate": 1.0, "revenue_estimate": 1e9}]
+    rows = [
+        {
+            "symbol": "X",
+            "date": "2026-05-15",
+            "hour": "",
+            "eps_estimate": 1.0,
+            "revenue_estimate": 1e9,
+        }
+    ]
     out = FinnhubEarningsCalendarFetcher.compute_signals(rows, as_of=today)
     assert out["finnhub_earn_is_bmo"] == 0.5
 
 
 def test_compute_signals_all_past_no_upcoming():
     today = date(2026, 5, 9)
-    rows = [{"symbol": "X", "date": "2026-04-15", "hour": "amc",
-             "eps_estimate": 1.0, "revenue_estimate": 1e9}]
+    rows = [
+        {
+            "symbol": "X",
+            "date": "2026-04-15",
+            "hour": "amc",
+            "eps_estimate": 1.0,
+            "revenue_estimate": 1e9,
+        }
+    ]
     out = FinnhubEarningsCalendarFetcher.compute_signals(rows, as_of=today)
     assert out["finnhub_earn_in_window_count"] == 0.0
     assert math.isnan(out["finnhub_earn_days_until_next"])

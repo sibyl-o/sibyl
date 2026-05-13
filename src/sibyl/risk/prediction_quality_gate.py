@@ -183,9 +183,7 @@ class PredictionQualityGate:
         # experts as failures forever-blocks the trader on a designed-empty
         # configuration.
         expert_failures_total = prediction.get("expert_failures", 0)
-        expert_failures = prediction.get(
-            "expert_failures_unexpected", expert_failures_total
-        )
+        expert_failures = prediction.get("expert_failures_unexpected", expert_failures_total)
         active_experts = prediction.get("active_experts", [])
         total_experts = expert_failures + len(active_experts)
         if total_experts > 0:

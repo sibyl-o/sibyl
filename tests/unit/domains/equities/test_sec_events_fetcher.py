@@ -118,9 +118,7 @@ async def test_fetch_8k_low_impact_filing(fetcher, mock_filing_fetcher):
 
 
 @pytest.mark.anyio
-async def test_fetch_13d_includes_amendments_only_excludes_13g(
-    fetcher, mock_filing_fetcher
-):
+async def test_fetch_13d_includes_amendments_only_excludes_13g(fetcher, mock_filing_fetcher):
     mock_filing_fetcher._client.get = AsyncMock(
         return_value=_resp(
             {

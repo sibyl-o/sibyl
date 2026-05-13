@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from datetime import UTC, datetime
 
 import pytest
 
@@ -135,6 +134,7 @@ class TestSnapshotCache:
                 _StubScanner("nhl", OpportunityStatus.PLAYOFFS, [_make_opp("A")]),
                 _StubScanner("mlb", OpportunityStatus.REGULAR_SEASON, [_make_opp("B")]),
             ]
+
         cache = SnapshotCache(factory_initial, persist_path=tmp_path / "snap.json")
         await cache.refresh()
         assert len(cache.snapshot.domains["nhl"].opportunities) == 1
@@ -146,6 +146,7 @@ class TestSnapshotCache:
                 _StubScanner("nhl", OpportunityStatus.PLAYOFFS, [_make_opp("A2"), _make_opp("A3")]),
                 _StubScanner("mlb", OpportunityStatus.REGULAR_SEASON, [_make_opp("BX")]),
             ]
+
         cache._scanner_factory = factory_partial  # type: ignore[attr-defined]
         await cache.refresh(only_domain="nhl")
         # NHL has 2 new opps; MLB still has the original "B".
@@ -170,12 +171,15 @@ class TestSnapshotCache:
     async def test_concurrent_refreshes_serialise(self, tmp_path):
         # Two concurrent refresh() calls should not double-fan-out scanners.
         call_count = {"n": 0}
+
         def factory():
             call_count["n"] += 1
             return [_StubScanner("nhl", OpportunityStatus.PLAYOFFS)]
+
         cache = SnapshotCache(factory, persist_path=tmp_path / "s.json")
 
         import asyncio
+
         await asyncio.gather(cache.refresh(), cache.refresh())
         # Lock serialises but both calls do execute (each gets the lock once);
         # this just ensures we don't crash on concurrency.

@@ -104,7 +104,11 @@ class TestAllExportedFromPackage:
         # should resolve without ImportError.
         from sibyl.domains.equities.festina import (
             OcamlStressHeadroomSource as PkgStress,
+        )
+        from sibyl.domains.equities.festina import (
             OcamlVolTermSource as PkgVolTerm,
+        )
+        from sibyl.domains.equities.festina import (
             OcamlVrpSource as PkgVrp,
         )
 

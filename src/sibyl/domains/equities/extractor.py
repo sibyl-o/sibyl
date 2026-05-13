@@ -738,9 +738,7 @@ class EquitiesFeatureExtractor:
         self._inject_signals(
             features,
             fmp_ipo_signals,
-            (
-                "fmp_ipo_sector_density_30d",
-            ),
+            ("fmp_ipo_sector_density_30d",),
         )
 
         # SEC 8-K event frequency + classification (6)
