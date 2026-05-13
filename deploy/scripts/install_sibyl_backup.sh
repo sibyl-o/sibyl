@@ -59,6 +59,17 @@ if ! command -v pg_dump >/dev/null; then
     exit 2
 fi
 
+# Clean up the legacy local borg repo at /home/sibyl/backups/borg-repo/
+# (pre-BorgWarehouse). Without removal, borg create traverses it
+# during the /home/sibyl/backups source and emits permission-denied
+# warnings (the repo's chunks dir is 0700 sibyl-owned and root can
+# read it, but the warning emits anyway from a different code path).
+# The legacy repo is unused — BorgWarehouse is the only target now.
+if [[ -d /home/sibyl/backups/borg-repo ]]; then
+    echo "removing legacy local borg repo at /home/sibyl/backups/borg-repo/"
+    rm -rf /home/sibyl/backups/borg-repo
+fi
+
 KEY_PATH=/home/sibyl/.ssh/borg_backup
 # BorgWarehouse app on TrueNAS exposes its own SSH endpoint on a
 # non-standard port (default 30407). Repo URL format:

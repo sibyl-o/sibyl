@@ -5,9 +5,23 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=sibyl
-Group=sibyl
-# Inherit /etc/sibyl/env so BORG_PASSPHRASE + DB creds reach the script.
+# Runs as root because /etc/sibyl/env (0600 root:root) holds the
+# secrets we MUST back up to make restore-from-disaster meaningful.
+# Sibyl user can't read its own secrets file (defense in depth — only
+# the systemd-injected env reaches paper services), but a backup that
+# excludes /etc/sibyl/env defeats the purpose. Root is the right
+# privilege boundary for this one job.
+#
+# Mitigations against the broader root surface:
+#   - The service runs once at 03:00 UTC for ~30s, not continuously.
+#   - Borg uses ssh as a sub-process with a sibyl-user key on a
+#     restricted SSH endpoint (BorgWarehouse forced ``borg serve``
+#     command), so even if root is compromised the SSH credential is
+#     restricted to that one repo.
+#   - We don't enable additional capabilities; default + Type=oneshot
+#     suffices.
+User=root
+Group=root
 EnvironmentFile=/etc/sibyl/env
 ExecStart=/usr/local/bin/sibyl-backup
 # Don't restart on failure — if a backup fails, we want the operator to
