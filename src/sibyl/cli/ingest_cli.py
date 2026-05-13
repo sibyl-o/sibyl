@@ -297,35 +297,56 @@ def _ingest_crypto(source: str, _season: int | None, console: Console) -> None:
     if source == "ohlcv":
         from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
 
-        fetcher = CryptoDataFetcher()
         # Per ADR-004 multi-domain fan-out (2026-05-09): include SOL/AVAX
         # alongside BTC/ETH. Binance.US returns since-listing for assets
         # younger than the start date (SOL Apr 2020, AVAX Sep 2020).
-        for asset in ("BTC", "ETH", "SOL", "AVAX"):
-            console.print(f"  Fetching OHLCV for [cyan]{asset}[/]...")
-            start = datetime(2020, 1, 1, tzinfo=UTC)
-            end = datetime.now(UTC)
-            bars = asyncio.run(fetcher.fetch_klines(asset, "1d", start, end))
-            n = store.save(asset, "1d", bars)
-            console.print(f"    -> {n} bars saved")
+        #
+        # Single asyncio.run wraps all 4 assets — calling asyncio.run per
+        # iteration closes the event loop between calls, but the fetcher's
+        # httpx.AsyncClient (created in __init__) has transport state bound
+        # to the first loop. The second iteration's loop tries to clean up
+        # that state and raises "Event loop is closed" during GC. Observed
+        # on gmk 2026-05-13: BTC saved successfully, then process exited 1
+        # before ETH/SOL/AVAX. One loop, all four assets, explicit close.
+        async def _run_ohlcv_daily() -> None:
+            fetcher = CryptoDataFetcher()
+            try:
+                start = datetime(2020, 1, 1, tzinfo=UTC)
+                end = datetime.now(UTC)
+                for asset in ("BTC", "ETH", "SOL", "AVAX"):
+                    console.print(f"  Fetching OHLCV for [cyan]{asset}[/]...")
+                    bars = await fetcher.fetch_klines(asset, "1d", start, end)
+                    n = store.save(asset, "1d", bars)
+                    console.print(f"    -> {n} bars saved")
+            finally:
+                await fetcher.close()
+
+        asyncio.run(_run_ohlcv_daily())
     elif source == "ohlcv_5m":
         # Phase 7 of tier-1-3 wiring: 5-minute intraday bars for the
         # microstructure feature pipeline. Bounded window (14 days) so
         # one ingest run stays under the rate-limiter budget — Binance
         # returns 1000 bars per page and 14 days of 5m = ~4032 bars per
-        # asset, fitting in 5 pagination requests.
+        # asset, fitting in 5 pagination requests. See _run_ohlcv_daily
+        # above for why this is a single asyncio.run, not one per asset.
         from datetime import timedelta
 
         from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
 
-        fetcher = CryptoDataFetcher()
-        end = datetime.now(UTC)
-        start = end - timedelta(days=14)
-        for asset in ("BTC", "ETH", "SOL", "AVAX"):
-            console.print(f"  Fetching 5m OHLCV for [cyan]{asset}[/]...")
-            bars = asyncio.run(fetcher.fetch_klines(asset, "5m", start, end))
-            n = store.save(asset, "5m", bars)
-            console.print(f"    -> {n} bars saved")
+        async def _run_ohlcv_5m() -> None:
+            fetcher = CryptoDataFetcher()
+            try:
+                end = datetime.now(UTC)
+                start = end - timedelta(days=14)
+                for asset in ("BTC", "ETH", "SOL", "AVAX"):
+                    console.print(f"  Fetching 5m OHLCV for [cyan]{asset}[/]...")
+                    bars = await fetcher.fetch_klines(asset, "5m", start, end)
+                    n = store.save(asset, "5m", bars)
+                    console.print(f"    -> {n} bars saved")
+            finally:
+                await fetcher.close()
+
+        asyncio.run(_run_ohlcv_5m())
     elif source == "all":
         console.print("[bold green]Use 'sibyl fetch-data --all' for full crypto data fetch[/]")
     else:
