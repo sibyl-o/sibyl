@@ -89,18 +89,124 @@ def test_kill_switch_trip_triggers_state(reason: str) -> None:
     assert ks.is_triggered, f"trip path for reason={reason!r} did not set triggered"
 
 
-@pytest.mark.xfail(
-    reason="P1 action item 7 — KillSwitch._trigger() does not write to sibyl_events yet"
-)
 def test_trip_writes_audit_row() -> None:
-    """`KillSwitch._trigger()` should append a row to sibyl_events.
+    """`KillSwitch._trigger()` writes to both audit JSONL and PG event bus.
 
-    Currently it doesn't — the audit trail is fed by `LiveTrader`,
-    which doesn't catch trips that happen during teardown / restart
-    paths. This is the root cause of the 2026-05-13 black-hole pattern.
+    Resolves postmortem P1 §7 / audit R-P0-1. The 2026-05-13 black-hole
+    pattern (``halt with reason=null``) was caused by the trip path not
+    reaching either persistence layer. With ``set_event_bus`` /
+    ``set_audit_trail`` wired, a trip records the reason+value+threshold
+    in both stores. We test via spies because both stores need their own
+    integration fixtures (sibyl_events table, audit dir) and this test's
+    point is the wiring, not the storage.
     """
-    # Marked xfail; when action item 7 lands, drop the marker.
-    raise NotImplementedError("waiting on KillSwitch._trigger() to write to sibyl_events")
+    cfg = KillSwitchConfig(
+        max_daily_loss_pct=0.10,
+        max_drawdown_pct=0.20,
+        max_consecutive_errors=3,
+    )
+
+    class SpyAuditTrail:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def log_kill_switch(self, **kwargs):  # noqa: ANN003
+            self.calls.append(kwargs)
+
+    class SpyEventBus:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def publish_kill_switch(self, **kwargs):  # noqa: ANN003
+            self.calls.append(kwargs)
+
+    audit = SpyAuditTrail()
+    bus = SpyEventBus()
+
+    ks = KillSwitch(
+        initial_equity_cents=100_000,
+        config=cfg,
+        event_bus=bus,
+        audit_trail=audit,
+        domain="testdomain",
+    )
+    ks.update_equity(100_000)
+    # 15% daily loss > 10% threshold → daily_loss trip
+    ks.update_equity(85_000)
+    assert ks.is_triggered
+
+    assert len(audit.calls) == 1
+    audit_call = audit.calls[0]
+    assert audit_call["reason"] == "daily_loss"
+    assert audit_call["equity_cents"] == 85_000
+    assert audit_call["domain"] == "testdomain"
+    assert audit_call["threshold"] is not None
+
+    assert len(bus.calls) == 1
+    bus_call = bus.calls[0]
+    assert bus_call["reason"] == "daily_loss"
+    assert bus_call["equity_at_trigger_cents"] == 85_000
+    assert bus_call["peak_equity_cents"] == 100_000
+    assert bus_call["domain"] == "testdomain"
+
+
+def test_trip_persistence_failures_dont_propagate() -> None:
+    """Persistence failures must not block the trip itself.
+
+    The whole point of the kill switch is to halt trading; a PG outage
+    must not prevent that. Test that ``_triggered=True`` still holds
+    even when both audit + bus throw.
+    """
+    cfg = KillSwitchConfig(max_daily_loss_pct=0.10, max_drawdown_pct=0.20)
+
+    class ExplodingStore:
+        def log_kill_switch(self, **_):  # noqa: ANN003
+            raise RuntimeError("audit dir read-only")
+
+        def publish_kill_switch(self, **_):  # noqa: ANN003
+            raise RuntimeError("PG unavailable")
+
+    boom = ExplodingStore()
+    ks = KillSwitch(
+        initial_equity_cents=100_000,
+        config=cfg,
+        event_bus=boom,
+        audit_trail=boom,
+    )
+    ks.update_equity(100_000)
+    ks.update_equity(85_000)  # 15% loss → trip
+    assert ks.is_triggered, "persistence failure must not block the trip"
+
+
+def test_late_bound_persistence_via_setters() -> None:
+    """``set_event_bus`` / ``set_audit_trail`` wire persistence after init.
+
+    The paper trader bootstrap sometimes builds the event bus AFTER the
+    KillSwitch instance (chicken-and-egg: bus needs the initial equity
+    snapshot). Late binding via setters covers that path.
+    """
+    cfg = KillSwitchConfig(max_daily_loss_pct=0.10, max_drawdown_pct=0.20)
+
+    class SpyStore:
+        def __init__(self) -> None:
+            self.audit_calls = 0
+            self.bus_calls = 0
+
+        def log_kill_switch(self, **_):  # noqa: ANN003
+            self.audit_calls += 1
+
+        def publish_kill_switch(self, **_):  # noqa: ANN003
+            self.bus_calls += 1
+
+    spy = SpyStore()
+    ks = KillSwitch(initial_equity_cents=100_000, config=cfg)
+    ks.set_event_bus(spy)
+    ks.set_audit_trail(spy)
+    ks.update_equity(100_000)
+    ks.update_equity(85_000)
+    assert ks.is_triggered
+    assert spy.audit_calls == 1
+    assert spy.bus_calls == 1
 
 
 @pytest.mark.xfail(reason="P1 action item 7 — halt file is only written by some paths")

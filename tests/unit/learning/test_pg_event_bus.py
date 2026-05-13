@@ -66,6 +66,52 @@ class TestSerialization:
         event = _deserialize_settlement(payload)
         assert isinstance(event.settled_at, datetime)
 
+    def test_trace_id_roundtrip(self):
+        """Audit R-P1-1: trace_id survives the serialize → PG → deserialize loop."""
+        event = SettlementEvent(
+            contract_id="KXBTC-26MAR-UP",
+            predicted_prob=0.72,
+            outcome=True,
+            realized_pnl_cents=350,
+            side="yes",
+            domain="crypto",
+            settled_at=datetime(2026, 3, 26, 12, 0, tzinfo=UTC),
+            trace_id="34393f90511d",
+        )
+        payload = _serialize_settlement(event)
+        assert payload["trace_id"] == "34393f90511d"
+        restored = _deserialize_settlement(payload)
+        assert restored.trace_id == "34393f90511d"
+
+    def test_trace_id_omitted_when_none(self):
+        """Don't bloat the payload with explicit nulls — drop the key."""
+        event = SettlementEvent(
+            contract_id="C001",
+            predicted_prob=0.5,
+            outcome=True,
+            realized_pnl_cents=0,
+            side="yes",
+            domain="test",
+            settled_at=datetime(2026, 1, 1, tzinfo=UTC),
+            # trace_id defaults to None
+        )
+        payload = _serialize_settlement(event)
+        assert "trace_id" not in payload
+
+    def test_deserialize_legacy_payload_without_trace_id(self):
+        """Legacy sibyl_events rows (pre-R-P1-1) lack trace_id; default to None."""
+        payload = {
+            "contract_id": "C001",
+            "predicted_prob": 0.5,
+            "outcome": True,
+            "realized_pnl_cents": 0,
+            "side": "yes",
+            "domain": "test",
+            "settled_at": "2026-03-26T12:00:00+00:00",
+        }
+        event = _deserialize_settlement(payload)
+        assert event.trace_id is None
+
 
 # ── In-memory fallback (no PG) ─────────────────────────────────────
 
@@ -257,6 +303,62 @@ class TestPgPersistence:
         result = bus._persist_event("settlement", "settlement", "crypto", {})
         assert result is None
         assert bus._pg_available is False
+
+    def test_publish_kill_switch_writes_to_sibyl_events(self):
+        """Closes audit R-P0-1 / postmortem P1 §7 at the bus layer.
+
+        Verifies the kill-switch trip lands as channel="kill_switch",
+        event_type="trip" with the expected payload shape. The
+        ``KillSwitch._trigger`` integration test in
+        tests/integration/risk/test_kill_switch_recovery.py covers the
+        call site; this test pins the persistence contract.
+        """
+        bus, conn, cursor = self._make_bus_with_mock_conn()
+        bus.publish_kill_switch(
+            reason="daily_loss",
+            value=0.15,
+            threshold=0.10,
+            equity_at_trigger_cents=85_000,
+            peak_equity_cents=100_000,
+            positions_open=3,
+            orders_open=1,
+            domain="crypto",
+            trace_id="abc123def456",
+        )
+        cursor.execute.assert_called_once()
+        sql, params = cursor.execute.call_args[0]
+        assert "INSERT INTO sibyl_events" in sql
+        # (channel, event_type, domain, payload_json, producer_id)
+        assert params[0] == "kill_switch"
+        assert params[1] == "trip"
+        assert params[2] == "crypto"
+        # payload was wrapped in psycopg2.extras.Json — its .adapted holds the dict
+        payload = params[3].adapted
+        assert payload["reason"] == "daily_loss"
+        assert payload["value"] == 0.15
+        assert payload["threshold"] == 0.10
+        assert payload["equity_at_trigger_cents"] == 85_000
+        assert payload["peak_equity_cents"] == 100_000
+        assert payload["positions_open"] == 3
+        assert payload["orders_open"] == 1
+        assert payload["trace_id"] == "abc123def456"
+
+    def test_publish_kill_switch_omits_trace_id_when_absent(self):
+        """trace_id is optional — None during teardown / restart paths."""
+        bus, conn, cursor = self._make_bus_with_mock_conn()
+        bus.publish_kill_switch(
+            reason="manual",
+            value=0.0,
+            threshold=0.0,
+            equity_at_trigger_cents=100_000,
+            peak_equity_cents=100_000,
+            domain=None,
+        )
+        cursor.execute.assert_called_once()
+        params = cursor.execute.call_args[0][1]
+        payload = params[3].adapted
+        assert "trace_id" not in payload
+        assert params[2] is None  # domain
 
 
 # ── Reconnect + ordering — production stability surface ──────────────

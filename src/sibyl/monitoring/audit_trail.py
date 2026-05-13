@@ -250,15 +250,46 @@ class AuditTrail:
         reason: str,
         equity_cents: int,
         trigger_value: float,
+        *,
+        threshold: float | None = None,
+        domain: str | None = None,
     ) -> None:
-        """Log kill switch activation."""
+        """Log kill switch activation.
+
+        Writes TWO records to the audit JSONL:
+
+        1. The dedicated ``KILL_SWITCH`` event (forensic detail — reason,
+           equity, trigger value, threshold, domain).
+        2. A companion ``RISK_CHECK`` event with ``layer="KillSwitch"`` and
+           ``approved=False`` so the Live-page risk-gates panel surfaces
+           the trip. The panel filters audit-trail rows for
+           ``event_type=RISK_CHECK`` (see
+           ``portal_routes.api_portal_risk_gates``) — without the companion
+           record, an automatic trip is invisible on the operator dashboard.
+           This is the dashboard half of audit R-P0-1 / postmortem P1 §7
+           (the PG ``sibyl_events`` half is in
+           ``PgEventBus.publish_kill_switch``).
+        """
+        common = {
+            "reason": reason,
+            "equity_cents": equity_cents,
+            "trigger_value": trigger_value,
+        }
+        if threshold is not None:
+            common["threshold"] = threshold
+        if domain is not None:
+            common["domain"] = domain
+        self._write("KILL_SWITCH", "", common)
         self._write(
-            "KILL_SWITCH",
+            "RISK_CHECK",
             "",
             {
+                "layer": "KillSwitch",
+                "approved": False,
                 "reason": reason,
-                "equity_cents": equity_cents,
                 "trigger_value": trigger_value,
+                "threshold": threshold,
+                "domain": domain,
             },
         )
 

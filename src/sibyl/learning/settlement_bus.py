@@ -35,7 +35,16 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class SettlementEvent:
-    """Immutable record of a settled contract outcome."""
+    """Immutable record of a settled contract outcome.
+
+    ``trace_id`` is the originating signal's correlation ID (12-char hex
+    from ``LiveTrader``'s structlog contextvar bind). Audit R-P1-1 /
+    2026-05-13 traceability gap: without this field, settlement events in
+    ``sibyl_events`` lose their link to the JSONL signal/order/fill chain
+    that produced them — cross-process subscribers can only correlate
+    fuzzily on ``(contract_id, time window)``. Optional + default None
+    so legacy callers and historical PG rows remain valid.
+    """
 
     contract_id: str
     predicted_prob: float
@@ -44,6 +53,7 @@ class SettlementEvent:
     side: str
     domain: str
     settled_at: datetime
+    trace_id: str | None = None
 
 
 @dataclass(frozen=True)
