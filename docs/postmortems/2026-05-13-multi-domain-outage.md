@@ -53,6 +53,30 @@ JSON snapshots of every dashboard panel at 2026-05-13 13:17 UTC are in `snapshot
 1. **Initial trip on 2026-05-11 04:02 EDT** — when systemd sent SIGTERM during reboot, the paper traders' kill-switch consecutive-error counter advanced past threshold during teardown (or `update_equity` was called with a transient bad value). No trigger reason was persisted because the trip happened in the destructor path, before `KillSwitch._trigger()` had a chance to write to PG.
 2. **Re-trip after reset on 2026-05-13 00:07 UTC** — the reset script successfully wrote `triggered=false` to disk and restarted the trader, but the trader's first checkpoint after restart writes `triggered=true` back. Crypto's paper state still shows `current_day=2026-05-11` (4 days stale) — because `KillSwitch.new_trading_day()` is a no-op when `_triggered=True` (`kill_switch.py:418-423`), so once stuck, `current_day` cannot advance. The reset script writes `current_day=today_utc` explicitly (`paper_killswitch_daily_reset.py:114`), so this regression means **the trader re-trips immediately and overwrites the reset's writeback within seconds**.
 
+### Component 1b — Zombie processes from `/opt/sibyl/current/` (discovered during recovery)
+
+**Observed during recovery:** After the standard stop+edit+start dance worked for economics/nhl/mlb, crypto's halt flag kept flickering on/off every 30-50s. Journal showed **zero CRITICAL trip events** — `_trigger()` was never being called. Yet `paper_crypto_state.json` was getting `kill_switch.triggered=true` written intermittently.
+
+`ps -ef | grep "paper-crypto"` revealed **two trader processes**:
+- **PID 2647** (sibyl, 2d 7h uptime) — running from `/opt/sibyl/current/.venv/bin/sibyl` — escaped systemctl's cgroup during the May 11 reboot, kept running with stale `_triggered=True` in memory, checkpointed every cycle.
+- **PID 2727885** (sibyl, just-restarted) — the legitimate trader from `/home/sibyl/sibyl/.venv/bin/sibyl` under the systemctl-managed cgroup.
+
+Plus **3 root-owned tournament zombies** writing to `data/tournament/*/paper_state.json`:
+- PID 2650 `crypto_aggressive.toml`
+- PID 2651 `crypto_baseline.toml`
+- PID 2652 `crypto_conservative.toml`
+
+Same root cause for all four: a prior deployment at `/opt/sibyl/` (now defunct) left a `current/` symlink that the May 11 reboot's systemd-user setup didn't clean up, and the tournament starter ran as root for some historical reason. All four survived `systemctl --user stop` because they weren't in systemctl's slice tree.
+
+**Recovery:** `kill 2647 2650 2651 2652` (last 3 via sudo). After kill, crypto's `paper_crypto_state.json` stopped flickering — `kill_switch.triggered=false` stayed false. **Total recovery time post-kill: ~5 seconds for the flicker to settle.**
+
+**Why existing safeguards didn't catch this:**
+- No "process inventory drift" detector. `pgrep` for systemd-managed unit names compared against `systemctl --user list-units` would have surfaced 4 strays on day one.
+- The `kill_switch.triggered` field has no provenance: multiple writers can clobber each other without warning.
+- Tournament traders running as root is a privilege boundary smell — they should run as `sibyl` like the production traders.
+
+**New P1 action item 13**: zombie process detector — boot-time + hourly check that compares `ps -ef | grep sibyl` to `systemctl --user list-units sibyl-*` and alerts on mismatch.
+
 **Why existing safeguards didn't catch this:**
 - The 6-layer risk hierarchy is healthy (`/api/portal/risk-gates` shows all layers `currently_tripped=false`). The halts only exist in the persisted paper-state files, not in the live `RiskManager.KillSwitch` instance.
 - `KillSwitch._trigger()` does not write to `sibyl_events`. The audit trail is fed by the `LiveTrader` orchestrator, which evidently isn't called on the trip path under restart.
@@ -144,6 +168,10 @@ None of these were *bad* changes individually — each fixed a real problem. The
 ### P2 (this month)
 
 9. **Wire IBKR connectivity probe to auto-restart**: extend `IbkrConnectivityMonitor` so on `red transition` for `stage=tcp` it invokes `systemctl --user restart ibgateway`. Keep alerts but stop requiring an operator to mechanically restart a known-fixable state. (Owner: monitoring, ETA: 2026-05-25.)
+
+13. **Zombie process detector** (NEW from this session's recovery): write `scripts/zombie_check.sh` that lists `ps -ef | grep "sibyl run --paper"` and compares against `systemctl --user list-units sibyl-paper-*` (and equivalent for root-scope). Any process whose cmd doesn't match a live systemd unit is a zombie. Run at boot + hourly via timer. Alert on first detection. (Owner: ops, ETA: 2026-05-20.) The 2026-05-13 outage had 4 zombies from a defunct `/opt/sibyl/current/` deployment that survived multiple reboots and was the actual root cause of crypto's kill_switch flickering — neither the dashboard, kill-switch logic, nor the daily-reset script could have detected this.
+
+14. **Block paper-trader startup outside `/home/sibyl/sibyl/`** (NEW): every paper trader unit's ExecStart= should validate `pwd` matches `/home/sibyl/sibyl/` before running. Belt-and-suspenders against rogue start commands or stale install paths. (Owner: ops, ETA: 2026-05-20.)
 10. **Add a `sibyl-env-readable.service`** that runs at boot and asserts every `EnvironmentFile=` referenced by `sibyl-*.service` is readable by its target user. Fails fast at boot with a Telegram alert. (Owner: ops, ETA: 2026-05-25.)
 11. **`claude` binary smoke-test at boot**: oneshot service that runs `claude -p --output-format text "echo OK"` once at user-manager startup and alerts on failure. Same shape for `node`, `npm`, `psql`, `docker`. Catches "binary disappeared after package upgrade" the moment the user logs in. (Owner: ops, ETA: 2026-05-25.)
 12. **Postmortem-from-snapshot tooling**: add `scripts/outage_snapshot.sh` that takes the JSON-snapshot bundle from §Visual evidence on demand. Future outages start with a `/tmp/outage-YYYYMMDDTHHMM.tgz` in 30 seconds. (Owner: monitoring, ETA: 2026-05-25.)

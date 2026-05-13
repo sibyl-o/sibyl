@@ -110,13 +110,15 @@ def test_data_source_has_writer(source: tuple[str, str, int], corpus: str) -> No
         return
 
     # System files (model registry, supervisor state) — special-case;
-    # they're not written by a single grep-able literal.
-    if rel_path in {
-        "models/registry.json",
-        "data/supervisor_state.json",
-        "data/allocation.json",
-    }:
-        # Grep for the basename
+    # they're not written by a single grep-able literal. After the
+    # 2026-05-13 outage RCA found `data/allocation.json` had no writer
+    # at all (file `exists: false`), the previous over-broad fallback
+    # was tightened: data/allocation.json must match a deploy unit
+    # (the sibyl-allocate.timer that ships now), not just a basename
+    # mention. models/registry.json and data/supervisor_state.json are
+    # still allowed to match by basename since they're written by
+    # python code paths that are hard to grep for a single string.
+    if rel_path in {"models/registry.json", "data/supervisor_state.json"}:
         if Path(rel_path).name in corpus:
             return
 
