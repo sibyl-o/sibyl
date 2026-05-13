@@ -152,6 +152,10 @@ class RiskManager:
         online_selector: OnlineFeatureSelector | None = None,
         kill_switch_on_trigger: Callable[[Any], None] | None = None,
         margin_gate: MarginGate | None = None,
+        *,
+        event_bus: Any | None = None,
+        audit_trail: Any | None = None,
+        domain: str | None = None,
     ):
         self.config = config or RiskManagerConfig()
 
@@ -200,11 +204,19 @@ class RiskManager:
         self._last_health_result: HealthCheckResult | None = None
         self._last_health_check_time: float | None = None  # monotonic seconds
 
-        # Layer 1: Kill switch (persistent state)
+        # Layer 1: Kill switch (persistent state). event_bus/audit_trail/domain
+        # are threaded through so KillSwitch._trigger() can persist trips to
+        # sibyl_events + audit JSONL — audit R-P0-1 / postmortem P1 §7. All
+        # three are optional: when None, the kill switch logs in-memory only
+        # (the pre-2026-05-13 behavior). The audit trail singleton is the
+        # default when a caller passes audit_trail=... explicitly.
         self._kill_switch = KillSwitch(
             initial_equity_cents=bankroll_cents,
             config=self.config.kill_switch_config,
             on_trigger=kill_switch_on_trigger,
+            event_bus=event_bus,
+            audit_trail=audit_trail,
+            domain=domain,
         )
 
         # Layer 2: Position limits

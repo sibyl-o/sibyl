@@ -175,6 +175,39 @@ class TestKillSwitchBlocking:
         result = rm.check_signal(_signal())
         assert not result.approved
 
+    def test_event_bus_audit_trail_domain_threaded_to_kill_switch(self):
+        """RiskManager kwargs reach KillSwitch's persistence hooks.
+
+        Audit R-P0-1 / postmortem P1 §7: a kill-switch trip must land in
+        both sibyl_events and the audit JSONL. The plumbing is
+        ``factory.create_risk_manager(... event_bus=, audit_trail=, domain=)``
+        → ``RiskManager(... event_bus=, audit_trail=, domain=)`` →
+        ``KillSwitch(... event_bus=, audit_trail=, domain=)``. This test
+        pins that contract at the RiskManager seam.
+        """
+
+        class SpyBus:
+            def publish_kill_switch(self, **_):  # noqa: ANN003
+                pass
+
+        class SpyAudit:
+            def log_kill_switch(self, **_):  # noqa: ANN003
+                pass
+
+        bus = SpyBus()
+        audit = SpyAudit()
+        rm = RiskManager(
+            bankroll_cents=100_000,
+            event_bus=bus,
+            audit_trail=audit,
+            domain="crypto",
+        )
+        # Reach through to the kill switch and verify the wiring landed.
+        ks = rm.kill_switch
+        assert ks._event_bus is bus
+        assert ks._audit_trail is audit
+        assert ks._domain == "crypto"
+
     def test_api_success_resets_counter(self):
         """Successful API call resets error counter."""
         rm = RiskManager(bankroll_cents=100_000)
