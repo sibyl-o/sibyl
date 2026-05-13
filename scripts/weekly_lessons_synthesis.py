@@ -256,12 +256,31 @@ def _call_claude(prompt: str, *, timeout_s: int = 600) -> str | None:
         logger.warning("claude --print unavailable (bin=%s): %s", bin_path, exc)
         return None
     if result.returncode != 0:
-        logger.warning(
-            "claude --print exited %d (bin=%s): %s",
-            result.returncode,
-            bin_path,
-            (result.stderr or "")[:200],
+        stderr_tail = (result.stderr or "")[:400]
+        # Auth-error pattern: the credentials file (~/.claude/.credentials.json)
+        # holds an OAuth refresh token for the Max-plan subscription. When it
+        # expires server-side claude --print emits a 401 with
+        # "Invalid authentication credentials" on stderr. The fix requires
+        # interactive `claude /login` — there's no automated path. Tag the log
+        # line so journalctl | grep CLAUDE_AUTH_ERROR catches it fast.
+        is_auth_error = any(
+            tok in stderr_tail.lower()
+            for tok in ("invalid authentication", "401", "failed to authenticate")
         )
+        if is_auth_error:
+            logger.error(
+                "CLAUDE_AUTH_ERROR claude --print returned 401 (bin=%s) — "
+                "run `claude /login` on gmk to refresh the Max-plan session: %s",
+                bin_path,
+                stderr_tail,
+            )
+        else:
+            logger.warning(
+                "claude --print exited %d (bin=%s): %s",
+                result.returncode,
+                bin_path,
+                stderr_tail,
+            )
         return None
     return result.stdout
 

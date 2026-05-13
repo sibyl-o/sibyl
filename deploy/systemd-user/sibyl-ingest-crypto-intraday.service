@@ -11,7 +11,7 @@ WorkingDirectory=/home/sibyl/sibyl
 # (volatility_14, volume_zscore_20 etc are _BARS_PER_DAY-aware and
 # automatically pick up 5m bars when present in the parquet store).
 # Bounded 14-day window keeps the run under 60s per asset typically.
-ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl ingest crypto --source ohlcv_5m
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl ingest crypto ohlcv_5m
 TimeoutStartSec=900
 MemoryMax=2G
 NoNewPrivileges=yes
