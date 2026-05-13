@@ -68,6 +68,19 @@ EOF
 systemctl restart prometheus-node-exporter
 systemctl is-active prometheus-node-exporter
 
+# ── 2b. UFW rule: allow docker bridges to reach :9100 ──────────────
+# gmk has UFW active with INPUT policy=DROP. Existing rules allow
+# the dashboard (:8271) + prometheus (:9090) from 172.16.0.0/12, which
+# covers every default Docker bridge (172.17/16 for the root bridge,
+# 172.18-31/16 for user-defined bridges). Add the same pattern for
+# :9100 so the Prometheus container can scrape us — otherwise scrapes
+# time out at the host firewall and the target stays health=down.
+if command -v ufw >/dev/null && ufw status 2>&1 | head -1 | grep -q "Status: active"; then
+    ufw allow from 172.16.0.0/12 to any port 9100 comment 'docker bridges → node_exporter' >/dev/null
+    ufw allow from 172.17.0.0/16 to any port 9100 comment 'docker0 → node_exporter' >/dev/null
+    echo "ufw: added rules for 9100"
+fi
+
 # ── 3. Restart Prometheus container so it picks up the new scrape ──
 if docker ps --format '{{.Names}}' | grep -q '^sibyl-prometheus$'; then
     docker restart sibyl-prometheus
