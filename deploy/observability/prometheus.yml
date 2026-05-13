@@ -21,12 +21,14 @@ scrape_configs:
         labels:
           service: ops_dashboard
 
-  # TODO(T2.1): ship node_exporter on the host (NucBox + dev box) and
-  # uncomment this block. Bind it to 127.0.0.1:9100 — never expose.
-  #
-  # - job_name: node_exporter
-  #   static_configs:
-  #     - targets:
-  #         - host.docker.internal:9100
-  #       labels:
-  #         service: node_exporter
+  # Host-level metrics from prometheus-node-exporter (PR #?? — Tier 6 of
+  # the resilience plan). Bound to 127.0.0.1:9100 on the gmk host; never
+  # exposed beyond Tailscale. host.docker.internal is mapped to the host
+  # gateway in docker-compose.observability.yml.
+  - job_name: node_exporter
+    static_configs:
+      - targets:
+          - host.docker.internal:9100
+        labels:
+          service: node_exporter
+          host: gmk
