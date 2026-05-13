@@ -1663,6 +1663,24 @@ class LiveTrader:
                             )
 
                 if self._settlement_bus:
+                    # Audit R-P1-1: thread the fill-time trace_id through to
+                    # the settlement event so cross-process subscribers can
+                    # correlate the settlement back to its originating signal
+                    # via sibyl_events.payload.trace_id. The trace_id was
+                    # re-bound onto contextvars in the fill callback (live_trader.py
+                    # ~line 1139) from signal.metadata["trace_id"], so it's
+                    # present here when the settlement closes the same loop.
+                    settlement_trace_id: str | None = None
+                    try:
+                        import structlog.contextvars
+
+                        _ctx = structlog.contextvars.get_contextvars()
+                        _tid = _ctx.get("trace_id")
+                        if isinstance(_tid, str):
+                            settlement_trace_id = _tid
+                    except Exception:  # pragma: no cover — defensive
+                        pass
+
                     self._settlement_bus.publish(
                         SettlementEvent(
                             contract_id=contract_id,
@@ -1672,6 +1690,7 @@ class LiveTrader:
                             side=sig_data.get("side", ""),
                             domain=domain,
                             settled_at=datetime.now(UTC),
+                            trace_id=settlement_trace_id,
                         )
                     )
 

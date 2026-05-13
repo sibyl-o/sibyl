@@ -161,6 +161,48 @@ class PgEventBus:
         # Also update local cache immediately
         self._cross_domain_cache[(event_type, domain)] = (time.monotonic(), payload)
 
+    def publish_kill_switch(
+        self,
+        *,
+        reason: str,
+        value: float,
+        threshold: float,
+        equity_at_trigger_cents: int,
+        peak_equity_cents: int,
+        positions_open: int = 0,
+        orders_open: int = 0,
+        domain: str | None = None,
+        trace_id: str | None = None,
+    ) -> None:
+        """Persist a kill-switch trip to ``sibyl_events``.
+
+        Closes audit R-P0-1 / postmortem P1 §7. The dashboard's
+        ``/api/portal/risk-gates`` panel reads the audit JSONL for
+        ``RISK_CHECK`` rows (see ``AuditTrail.log_kill_switch`` for the
+        companion write that flips the panel). This method handles the
+        cross-process observability half: subscribers and replayers of
+        the PG event bus see kill-switch trips on ``channel="kill_switch"``.
+
+        The 2026-05-13 outage's "halt with reason=null" black hole was
+        the direct consequence of neither persistence path being wired —
+        a trip happened in the destructor and nothing landed anywhere
+        queryable. With both this method and ``log_kill_switch`` called
+        from ``KillSwitch._trigger``, the same trip would have left
+        evidence in two stores.
+        """
+        payload: dict[str, Any] = {
+            "reason": reason,
+            "value": value,
+            "threshold": threshold,
+            "equity_at_trigger_cents": equity_at_trigger_cents,
+            "peak_equity_cents": peak_equity_cents,
+            "positions_open": positions_open,
+            "orders_open": orders_open,
+        }
+        if trace_id:
+            payload["trace_id"] = trace_id
+        self._persist_event("kill_switch", "trip", domain, payload)
+
     # ── Cross-domain cache ────────────────────────────────────────
 
     def get_cached_signal(
@@ -458,8 +500,14 @@ class _PgListener(threading.Thread):
 
 
 def _serialize_settlement(event: SettlementEvent) -> dict:
-    """Convert SettlementEvent to a JSON-safe dict."""
-    return {
+    """Convert SettlementEvent to a JSON-safe dict.
+
+    ``trace_id`` is included only when present (None is dropped) so the
+    PG payload column stays compact and legacy events without trace IDs
+    look unchanged in queries that haven't been updated for the field.
+    Audit R-P1-1 / 2026-05-13 cross-process traceability.
+    """
+    payload = {
         "contract_id": event.contract_id,
         "predicted_prob": event.predicted_prob,
         "outcome": event.outcome,
@@ -470,10 +518,18 @@ def _serialize_settlement(event: SettlementEvent) -> dict:
         if isinstance(event.settled_at, datetime)
         else str(event.settled_at),
     }
+    if event.trace_id:
+        payload["trace_id"] = event.trace_id
+    return payload
 
 
 def _deserialize_settlement(payload: dict) -> SettlementEvent:
-    """Convert a JSON dict back to a SettlementEvent."""
+    """Convert a JSON dict back to a SettlementEvent.
+
+    Legacy rows (written before R-P1-1 landed) lack ``trace_id`` —
+    ``payload.get("trace_id")`` returns None which matches the
+    dataclass default. No migration needed.
+    """
     settled_at = payload["settled_at"]
     if isinstance(settled_at, str):
         try:
@@ -488,4 +544,5 @@ def _deserialize_settlement(payload: dict) -> SettlementEvent:
         side=payload["side"],
         domain=payload["domain"],
         settled_at=settled_at,
+        trace_id=payload.get("trace_id"),
     )

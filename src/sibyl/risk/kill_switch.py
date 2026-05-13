@@ -131,9 +131,23 @@ class KillSwitch:
         initial_equity_cents: int,
         config: KillSwitchConfig | None = None,
         on_trigger: Any | None = None,
+        *,
+        event_bus: Any | None = None,
+        audit_trail: Any | None = None,
+        domain: str | None = None,
     ):
         self.config = config or KillSwitchConfig()
         self._on_trigger = on_trigger  # Optional callback(event: KillSwitchEvent)
+
+        # Persistence hooks (audit R-P0-1 / postmortem P1 §7). Both are
+        # optional and Any-typed to avoid pulling PgEventBus / AuditTrail
+        # imports into the risk hot path. ``_trigger`` calls them
+        # defensively — a persistence failure must never block the trip.
+        # ``domain`` is included in the persisted payload so per-domain
+        # dashboards can attribute trips correctly.
+        self._event_bus = event_bus
+        self._audit_trail = audit_trail
+        self._domain = domain
 
         # Equity tracking
         self._peak_equity_cents = initial_equity_cents
@@ -154,6 +168,15 @@ class KillSwitch:
         self._triggered = False
         self._trigger_event: KillSwitchEvent | None = None
         self._events: list[KillSwitchEvent] = []
+
+    def set_event_bus(self, event_bus: Any | None) -> None:
+        """Late-bind the PG event bus (the trader sometimes builds it
+        after the KillSwitch instance — paper trader bootstrap sequence)."""
+        self._event_bus = event_bus
+
+    def set_audit_trail(self, audit_trail: Any | None) -> None:
+        """Late-bind the audit trail. See ``set_event_bus`` for rationale."""
+        self._audit_trail = audit_trail
 
     def set_realized_vol(self, daily_vol: float) -> None:
         """Update realized volatility for threshold scaling.
@@ -559,6 +582,13 @@ class KillSwitch:
             self._current_equity_cents / 100,
         )
 
+        # Audit R-P0-1 / postmortem P1 §7. Persist the trip BEFORE invoking
+        # the user-provided on_trigger callback so a callback exception
+        # doesn't prevent the durable record. Both writes are best-effort —
+        # persistence failure must never propagate, because the trip itself
+        # (self._triggered = True above) is the load-bearing invariant.
+        self._persist_trip(event, reason=reason, value=value, threshold=threshold)
+
         if self._on_trigger is not None:
             try:
                 self._on_trigger(event)
@@ -566,3 +596,80 @@ class KillSwitch:
                 logger.warning("Kill switch on_trigger callback failed", exc_info=True)
 
         return event
+
+    def _persist_trip(
+        self,
+        event: KillSwitchEvent,
+        *,
+        reason: str,
+        value: float,
+        threshold: float,
+    ) -> None:
+        """Write the trip to audit JSONL + PG event bus.
+
+        Audit R-P0-1 / postmortem P1 §7. The 2026-05-13 outage's
+        ``halt with reason=null`` black hole was caused by neither
+        persistence layer being wired — a trip in the destructor path
+        left nothing queryable. Wiring both here closes that gap.
+
+        Defensive: each call is wrapped so a single layer's failure
+        doesn't lose the other. The kill-switch state in memory
+        (``self._triggered``) is the source of truth; these writes are
+        for cross-process observability and forensics, not for the trip
+        itself.
+        """
+        # Best-effort grab of the current trace_id from structlog
+        # contextvars — when the trip fires inside a LiveTrader poll
+        # cycle (audit §4 — 2,583 of 18,844 prod trades.jsonl lines
+        # carry one) this lets analysts join the kill row against
+        # the originating signal trace. None during teardown / restart.
+        trace_id: str | None = None
+        try:
+            import structlog.contextvars
+
+            ctx = structlog.contextvars.get_contextvars()
+            tid = ctx.get("trace_id")
+            if isinstance(tid, str):
+                trace_id = tid
+        except Exception:  # pragma: no cover — defensive
+            pass
+
+        # Audit JSONL — both the dedicated KILL_SWITCH event AND a
+        # companion RISK_CHECK event (layer="KillSwitch", approved=False)
+        # so the Live-page risk-gates panel surfaces the trip. See
+        # AuditTrail.log_kill_switch for the dual-write rationale.
+        try:
+            if self._audit_trail is not None:
+                self._audit_trail.log_kill_switch(
+                    reason=reason,
+                    equity_cents=event.equity_at_trigger_cents,
+                    trigger_value=value,
+                    threshold=threshold,
+                    domain=self._domain,
+                )
+        except Exception:
+            logger.warning(
+                "KillSwitch: audit_trail.log_kill_switch failed",
+                exc_info=True,
+            )
+
+        # PG sibyl_events — closes postmortem P1 §7. Subscribers + replayers
+        # of the event bus see kill-switch trips on channel="kill_switch".
+        try:
+            if self._event_bus is not None:
+                self._event_bus.publish_kill_switch(
+                    reason=reason,
+                    value=value,
+                    threshold=threshold,
+                    equity_at_trigger_cents=event.equity_at_trigger_cents,
+                    peak_equity_cents=event.peak_equity_cents,
+                    positions_open=event.positions_open,
+                    orders_open=event.orders_open,
+                    domain=self._domain,
+                    trace_id=trace_id,
+                )
+        except Exception:
+            logger.warning(
+                "KillSwitch: event_bus.publish_kill_switch failed",
+                exc_info=True,
+            )

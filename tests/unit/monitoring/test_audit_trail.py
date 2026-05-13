@@ -273,17 +273,54 @@ class TestLogSettlement:
 
 class TestLogKillSwitch:
     def test_kill_switch_fields(self, tmp_path):
+        """log_kill_switch writes TWO records: KILL_SWITCH (forensic detail)
+        plus a companion RISK_CHECK with layer="KillSwitch", approved=False
+        so the Live-page risk-gates panel surfaces the trip (audit R-P0-1)."""
         log_path = tmp_path / "audit.jsonl"
         audit = AuditTrail(log_path=str(log_path))
-        audit.log_kill_switch(reason="max drawdown 15%", equity_cents=8500, trigger_value=0.15)
+        audit.log_kill_switch(
+            reason="max drawdown 15%",
+            equity_cents=8500,
+            trigger_value=0.15,
+            threshold=0.10,
+            domain="crypto",
+        )
         audit.close()
 
-        entry = json.loads(log_path.read_text().strip())
-        assert entry["event_type"] == "KILL_SWITCH"
-        assert entry["contract_id"] == ""
-        assert entry["reason"] == "max drawdown 15%"
-        assert entry["equity_cents"] == 8500
-        assert entry["trigger_value"] == 0.15
+        lines = log_path.read_text().strip().split("\n")
+        assert len(lines) == 2
+
+        kill_entry = json.loads(lines[0])
+        assert kill_entry["event_type"] == "KILL_SWITCH"
+        assert kill_entry["contract_id"] == ""
+        assert kill_entry["reason"] == "max drawdown 15%"
+        assert kill_entry["equity_cents"] == 8500
+        assert kill_entry["trigger_value"] == 0.15
+        assert kill_entry["threshold"] == 0.10
+        assert kill_entry["domain"] == "crypto"
+
+        risk_entry = json.loads(lines[1])
+        assert risk_entry["event_type"] == "RISK_CHECK"
+        assert risk_entry["layer"] == "KillSwitch"
+        assert risk_entry["approved"] is False
+        assert risk_entry["reason"] == "max drawdown 15%"
+        assert risk_entry["domain"] == "crypto"
+
+    def test_kill_switch_optional_threshold_domain(self, tmp_path):
+        """threshold + domain are optional; companion RISK_CHECK still emits."""
+        log_path = tmp_path / "audit.jsonl"
+        audit = AuditTrail(log_path=str(log_path))
+        audit.log_kill_switch(reason="test", equity_cents=1000, trigger_value=0.1)
+        audit.close()
+
+        lines = log_path.read_text().strip().split("\n")
+        assert len(lines) == 2
+        kill = json.loads(lines[0])
+        assert "threshold" not in kill
+        assert "domain" not in kill
+        risk = json.loads(lines[1])
+        assert risk["layer"] == "KillSwitch"
+        assert risk["approved"] is False
 
 
 # ============================================================
@@ -405,8 +442,10 @@ class TestSelfContained:
         audit.log_market_snapshot("X", bid=48, ask=52, mid=50.0, volume=100)
         audit.close()
 
+        # log_kill_switch writes 2 records (KILL_SWITCH + companion RISK_CHECK),
+        # so the 8 method calls produce 9 lines. See TestLogKillSwitch.
         lines = log_path.read_text().strip().split("\n")
-        assert len(lines) == 8
+        assert len(lines) == 9
 
         for line in lines:
             entry = json.loads(line)
