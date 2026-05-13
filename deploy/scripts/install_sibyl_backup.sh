@@ -60,7 +60,19 @@ if ! command -v pg_dump >/dev/null; then
 fi
 
 KEY_PATH=/home/sibyl/.ssh/borg_backup
-REPO=truenas:/mnt/atlas/backups/gmk
+# BorgWarehouse app on TrueNAS exposes its own SSH endpoint on a
+# non-standard port (default 30407). Repo URL format:
+#   ssh://borgwarehouse@<truenas-host>:<port>/./<repo-id>
+# Where <repo-id> is the per-repo random string BorgWarehouse generates
+# via its WebUI. The corresponding pubkey is added to the repo in the
+# WebUI (BorgWarehouse manages its own authorized_keys per repo).
+#
+# Override these via /etc/sibyl/env if the BorgWarehouse port or repo
+# ID ever changes:
+#   BORG_REPO_URL=ssh://borgwarehouse@truenas-scale/./<new-id>
+#   BORG_SSH_PORT=30407
+BORG_SSH_PORT_DEFAULT=30407
+BORG_REPO_DEFAULT="ssh://borgwarehouse@truenas-scale/./c3d6d02a"
 ENV_FILE=/etc/sibyl/env
 
 # ── 1. SSH keypair for borg-only access ────────────────────────────
@@ -69,25 +81,40 @@ if [[ ! -f "$KEY_PATH" ]]; then
     sudo -u sibyl ssh-keygen -t ed25519 -N '' -f "$KEY_PATH" -C 'sibyl-gmk-borg'
     echo ""
     echo "=========================================="
-    echo "ACTION REQUIRED — paste this line into"
-    echo "truenas:~/.ssh/authorized_keys"
+    echo "ACTION REQUIRED — paste this pubkey into"
+    echo "the BorgWarehouse WebUI for the gmk repo:"
     echo "=========================================="
     echo ""
-    echo "command=\"borg serve --restrict-to-path /mnt/atlas/backups/gmk\",restrict $(cat "$KEY_PATH.pub")"
+    cat "$KEY_PATH.pub"
     echo ""
-    echo "(The 'command=' prefix locks this key to borg-only ops on"
-    echo " just the gmk subdir; SSH login as a shell is blocked.)"
+    echo "BorgWarehouse manages its own authorized_keys per-repo."
+    echo "WebUI default: http://truenas-scale:30406"
     echo ""
-    echo "After pasting, re-run this script."
+    echo "After pasting + creating the repo, re-run this script."
     exit 0
 fi
 
-# ── 2. Verify SSH access works (silent test using BatchMode) ───────
-if ! sudo -u sibyl ssh -i "$KEY_PATH" -o BatchMode=yes -o ConnectTimeout=10 \
-     truenas 'true' 2>/dev/null; then
-    echo "SSH to truenas as borg user failed."
-    echo "Did you paste the pubkey from $KEY_PATH.pub into"
-    echo "truenas:~/.ssh/authorized_keys?  Re-run after fixing."
+# Source env so BORG_REPO_URL / BORG_SSH_PORT overrides are honored.
+# shellcheck disable=SC1090
+[[ -f "$ENV_FILE" ]] && source "$ENV_FILE"
+BORG_SSH_PORT="${BORG_SSH_PORT:-$BORG_SSH_PORT_DEFAULT}"
+REPO="${BORG_REPO_URL:-$BORG_REPO_DEFAULT}"
+
+# ── 2. Verify SSH access works ──────────────────────────────────────
+# BorgWarehouse's authorized_keys uses a forced command (``borg serve``)
+# so the SSH session immediately exits with borg's argparse error if
+# we try to send 'true' as the command. Acceptable proof-of-life:
+# borg-related stderr in the first 200 chars. Anything else = real
+# connection failure.
+SSH_PROBE=$(sudo -u sibyl ssh -i "$KEY_PATH" -p "$BORG_SSH_PORT" \
+    -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new \
+    borgwarehouse@truenas-scale 'true' 2>&1 | head -c 200 || true)
+if ! echo "$SSH_PROBE" | grep -qE "borg|init|create"; then
+    echo "SSH to BorgWarehouse on truenas-scale:$BORG_SSH_PORT failed."
+    echo "Probe response: $SSH_PROBE"
+    echo ""
+    echo "Did you paste $KEY_PATH.pub into the BorgWarehouse repo?"
+    echo "WebUI: http://truenas-scale:30406"
     exit 3
 fi
 
@@ -110,12 +137,23 @@ if [[ ! -f "$ENV_FILE" ]] || ! grep -q "^BORG_PASSPHRASE=" "$ENV_FILE"; then
     exit 0
 fi
 
-# ── 4. Init the borg repo on TrueNAS (idempotent) ──────────────────
-if ! sudo -u sibyl env BORG_RSH="ssh -i $KEY_PATH" BORG_REPO="$REPO" \
-     bash -c 'set -a; . /etc/sibyl/env; set +a; borg info' >/dev/null 2>&1; then
+# ── 4. Init the borg repo (idempotent) ──────────────────────────────
+# Sibyl-user HOME must be passed explicitly — without it the sudo -u
+# inherits HOME=/root from the calling shell, and borg fails with
+# "Permission denied: '/root/.config'" trying to write its cache there.
+if ! sudo -u sibyl env \
+        HOME=/home/sibyl \
+        BORG_RSH="ssh -i $KEY_PATH -p $BORG_SSH_PORT" \
+        BORG_REPO="$REPO" \
+        BORG_PASSPHRASE="$BORG_PASSPHRASE" \
+        borg info >/dev/null 2>&1; then
     echo "Initializing new borg repo at $REPO ..."
-    sudo -u sibyl env BORG_RSH="ssh -i $KEY_PATH" BORG_REPO="$REPO" \
-        bash -c 'set -a; . /etc/sibyl/env; set +a; borg init --encryption=repokey-blake2'
+    sudo -u sibyl env \
+        HOME=/home/sibyl \
+        BORG_RSH="ssh -i $KEY_PATH -p $BORG_SSH_PORT" \
+        BORG_REPO="$REPO" \
+        BORG_PASSPHRASE="$BORG_PASSPHRASE" \
+        borg init --encryption=repokey-blake2
     echo "Repo initialized."
 fi
 
@@ -127,8 +165,11 @@ install -m 0755 /dev/stdin /usr/local/bin/sibyl-backup <<'EOF'
 set -euo pipefail
 . /etc/sibyl/env
 
-export BORG_RSH="ssh -i /home/sibyl/.ssh/borg_backup"
-export BORG_REPO="truenas:/mnt/atlas/backups/gmk"
+# BorgWarehouse endpoint. Override via /etc/sibyl/env if the SSH port
+# or repo ID ever change.
+export BORG_RSH="ssh -i /home/sibyl/.ssh/borg_backup -p ${BORG_SSH_PORT:-30407}"
+export BORG_REPO="${BORG_REPO_URL:-ssh://borgwarehouse@truenas-scale/./c3d6d02a}"
+export HOME=/home/sibyl
 
 DUMP_DIR=/home/sibyl/backups
 mkdir -p "$DUMP_DIR"
@@ -181,8 +222,12 @@ systemctl enable --now sibyl-backup.timer
 # ── 7. Smoke test: list any existing archives (will be 0 on first run) ─
 echo ""
 echo "=== Existing archives in repo: ==="
-sudo -u sibyl env BORG_RSH="ssh -i $KEY_PATH" BORG_REPO="$REPO" \
-    bash -c 'set -a; . /etc/sibyl/env; set +a; borg list --short' | tail -10 || true
+sudo -u sibyl env \
+    HOME=/home/sibyl \
+    BORG_RSH="ssh -i $KEY_PATH -p $BORG_SSH_PORT" \
+    BORG_REPO="$REPO" \
+    BORG_PASSPHRASE="$BORG_PASSPHRASE" \
+    borg list --short 2>&1 | tail -10 || true
 
 echo ""
 echo "Next scheduled run:"
