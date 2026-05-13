@@ -1,0 +1,17 @@
+[Unit]
+Description=Daily Sibyl backup
+Documentation=file:///home/sibyl/sibyl/docs/runbooks/restore-from-backup.md
+
+[Timer]
+# 03:00 UTC = before the unattended-upgrades' Saturday 04:00 UTC reboot
+# window from PR #48. If the backup is in flight when Saturday's reboot
+# fires, OnFailure semantics on the service will handle it cleanly via
+# next-day retry.
+OnCalendar=*-*-* 03:00:00 UTC
+# 10-minute jitter so this doesn't synchronize with other 03:00 events.
+RandomizedDelaySec=10min
+# If gmk was off at 03:00 (rare), run on next boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

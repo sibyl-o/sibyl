@@ -1,0 +1,27 @@
+[Unit]
+Description=Sibyl nightly backup to TrueNAS (pg_dump + borg)
+After=network-online.target docker.service postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sibyl
+Group=sibyl
+# Inherit /etc/sibyl/env so BORG_PASSPHRASE + DB creds reach the script.
+EnvironmentFile=/etc/sibyl/env
+ExecStart=/usr/local/bin/sibyl-backup
+# Don't restart on failure — if a backup fails, we want the operator to
+# see it on the dashboard (via the emitted lesson) and investigate.
+# Auto-restart could mask a real problem.
+TimeoutStartSec=2h
+StandardOutput=journal
+StandardError=journal
+
+# Soft IO + CPU limits so the backup doesn't starve paper traders if
+# they happen to be in a busy moment.
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
