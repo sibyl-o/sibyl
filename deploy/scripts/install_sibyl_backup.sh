@@ -183,7 +183,14 @@ set -euo pipefail
 # BorgWarehouse endpoint. systemd's EnvironmentFile injection provides
 # BORG_PASSPHRASE + any operator overrides for BORG_REPO_URL and
 # BORG_SSH_PORT. Defaults below cover the current BorgWarehouse install.
-export BORG_RSH="ssh -i /home/sibyl/.ssh/borg_backup -p ${BORG_SSH_PORT:-30407}"
+#
+# UserKnownHostsFile pins the known_hosts location to sibyl's, where
+# the host key fingerprint was first accepted. Without this, ssh
+# (running as the root user under systemd) looks at /root/.ssh/
+# known_hosts (empty) and refuses with "Host key verification failed".
+# accept-new lets the first run also work cleanly on a fresh host;
+# strict afterwards.
+export BORG_RSH="ssh -i /home/sibyl/.ssh/borg_backup -p ${BORG_SSH_PORT:-30407} -o UserKnownHostsFile=/home/sibyl/.ssh/known_hosts -o StrictHostKeyChecking=accept-new"
 export BORG_REPO="${BORG_REPO_URL:-ssh://borgwarehouse@truenas-scale/./c3d6d02a}"
 export HOME=/home/sibyl
 
