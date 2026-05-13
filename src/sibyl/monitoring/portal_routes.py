@@ -3011,7 +3011,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             return {"revalidations": rows, "count": len(rows)}
         except Exception as exc:  # noqa: BLE001 — degraded read must not 500
             logger.warning("revalidations route failed: %s", exc)
-            return {"revalidations": [], "count": 0, "error": str(exc)}
+            return {"revalidations": [], "count": 0, "error": _safe_error(exc)}
 
     @router.get("/api/portal/worklist")
     async def api_portal_worklist(
