@@ -46,12 +46,21 @@ fi
 # ── 1. Install ─────────────────────────────────────────────────────
 DEBIAN_FRONTEND=noninteractive apt-get install -y prometheus-node-exporter >/dev/null
 
-# ── 2. Bind to localhost only (defense in depth) ──────────────────
+# ── 2. Bind config ─────────────────────────────────────────────────
+# Bind to 0.0.0.0:9100 — the Docker Prometheus container reaches us via
+# host.docker.internal, which on Linux Docker resolves to the host's
+# docker0 gateway IP (NOT the host's 127.0.0.1). Binding 127.0.0.1
+# means the container's scrape times out with "context deadline
+# exceeded".  Verified live 2026-05-12 — initial 127.0.0.1 bind kept
+# the scrape target health=down for 10+ minutes despite node_exporter
+# running locally.
+#
+# Tailscale-only access is preserved because gmk has no public ingress;
+# 9100 is reachable from the tailnet (intended — that's how a future
+# offsite Prometheus could scrape this host too) and the local LAN
+# (acceptable — operator-controlled network).
 install -m 0644 /dev/stdin /etc/default/prometheus-node-exporter <<'EOF'
-# Sibyl: bind to localhost only. The Docker prometheus container reaches
-# us via host.docker.internal (Linux: host gateway). Binding to 0.0.0.0
-# would also work but leaves metrics on the LAN; Tailscale is enough.
-ARGS="--web.listen-address=127.0.0.1:9100 \
+ARGS="--web.listen-address=0.0.0.0:9100 \
       --collector.systemd \
       --collector.processes"
 EOF
