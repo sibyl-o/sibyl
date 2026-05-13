@@ -1,0 +1,14 @@
+[Unit]
+Description=Weekly Sibyl HRP allocation refresh
+
+[Timer]
+# Sunday 00:30 UTC — after the kill-switch reset (00:05) and the
+# Sunday market-open Festina backfill. RandomizedDelaySec prevents
+# the timer from contending with other Sunday-night jobs.
+OnCalendar=Sun *-*-* 00:30:00 UTC
+Persistent=true
+RandomizedDelaySec=600
+Unit=sibyl-allocate.service
+
+[Install]
+WantedBy=timers.target

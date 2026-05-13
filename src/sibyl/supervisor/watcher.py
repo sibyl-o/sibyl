@@ -170,17 +170,23 @@ def _replay_settlements(
         if trigger is None:
             continue
 
+        # Coerce numerics with `or default` guard — dict.get("k", default) only
+        # returns the default if the key is missing. A key with an explicit
+        # null value (e.g. `{"predicted_prob": null}`, common when upstream
+        # producers don't set the field) returns None, and `float(None)`
+        # raises TypeError. Crashed the supervisor service on 2026-05-13.
+        predicted_prob = data.get("predicted_prob")
+        realized_pnl_cents = data.get("realized_pnl_cents")
+        settled_at = data.get("settled_at") or data.get("timestamp")
         event = SettlementEvent(
             contract_id=data.get("contract_id", ""),
-            predicted_prob=float(data.get("predicted_prob", 0.5)),
+            predicted_prob=float(predicted_prob) if predicted_prob is not None else 0.5,
             # LiveTrader writes "outcome_yes", test fixtures use "outcome"
             outcome=bool(data.get("outcome_yes", data.get("outcome", False))),
-            realized_pnl_cents=int(data.get("realized_pnl_cents", 0)),
+            realized_pnl_cents=int(realized_pnl_cents) if realized_pnl_cents is not None else 0,
             side=data.get("side", "yes"),
             domain=domain,
-            settled_at=datetime.fromisoformat(
-                data.get("settled_at", data.get("timestamp", datetime.now(UTC).isoformat())),
-            ),
+            settled_at=datetime.fromisoformat(settled_at) if settled_at else datetime.now(UTC),
         )
         trigger.on_settlement(event)
         replayed += 1
