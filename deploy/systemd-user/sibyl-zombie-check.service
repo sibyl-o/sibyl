@@ -1,0 +1,20 @@
+[Unit]
+Description=Sibyl zombie process detector (paper-trader install-path drift)
+Documentation=file:/home/sibyl/sibyl/scripts/zombie_check.sh
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+# Script is read-only (ps/pgrep/stat). Exits non-zero if any
+# `sibyl run --paper` process is found whose cwd or .venv path
+# falls outside /home/sibyl/sibyl/ (the canonical install root).
+# Postmortem 2026-05-13 §13: the outage had 4 zombies from a
+# defunct /opt/sibyl/current/ deployment that survived the reboot.
+# Failed-state surfaces via `systemctl --user list-units --failed`
+# and (after R-P2-3 lands) on the dashboard's Failed Units panel.
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/zombie_check.sh
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

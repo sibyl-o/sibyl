@@ -1,0 +1,17 @@
+[Unit]
+Description=Sibyl zombie process detector — boot + hourly
+Documentation=file:/home/sibyl/sibyl/scripts/zombie_check.sh
+
+[Timer]
+# Fire 2 min after boot (give paper traders a chance to start) and
+# then hourly. The 2026-05-13 outage's zombies survived the reboot
+# itself, so the boot-time check is the load-bearing one — it would
+# have caught those 4 stray processes within minutes of the next
+# reboot rather than after multi-day operator forensics.
+OnBootSec=2min
+OnUnitActiveSec=1h
+RandomizedDelaySec=30
+Unit=sibyl-zombie-check.service
+
+[Install]
+WantedBy=timers.target
