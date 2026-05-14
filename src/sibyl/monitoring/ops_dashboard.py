@@ -1306,13 +1306,24 @@ class DashboardDataReader:
                 "cadence_label": _cadence_label(threshold_s),
             }
             if p.is_file():
-                age_s = time.time() - p.stat().st_mtime
+                # For per-ticker canary files (AAPL.parquet pattern), use the
+                # newest sibling's mtime instead of AAPL specifically. The
+                # 2026-05-14 follow-up to the 2026-05-13 outage found that
+                # ingest rate-limits caused AAPL to skip while TOL/VTR/WMS/WRB
+                # refreshed — panel went red despite ingest working. The panel
+                # should answer "did the ingest run at all" (ground truth =
+                # newest mtime in the dir), not "is this one specific ticker
+                # refreshed" (brittle to ticker-order rate-limit truncation).
+                mtime = p.stat().st_mtime
+                if p.name == "AAPL.parquet":
+                    siblings = list(p.parent.glob("*.parquet"))
+                    if siblings:
+                        mtime = max(s.stat().st_mtime for s in siblings)
+                age_s = time.time() - mtime
                 entry["exists"] = True
                 entry["age_s"] = round(age_s, 1)
                 entry["stale"] = age_s > threshold_s
-                entry["last_updated"] = datetime.fromtimestamp(
-                    p.stat().st_mtime, tz=UTC
-                ).isoformat()
+                entry["last_updated"] = datetime.fromtimestamp(mtime, tz=UTC).isoformat()
             else:
                 entry["exists"] = False
                 entry["age_s"] = None
