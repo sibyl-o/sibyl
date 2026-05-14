@@ -177,7 +177,7 @@ def test_dashboard_reader_takes_max_of_canary_and_sidecar(
     # Monkeypatch _DATA_SOURCES so we test only our fixture entry, isolated
     # from the production list. Use the same display name + threshold the
     # production code uses for uw_analysts (24h).
-    fake_sources = [("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400)]
+    fake_sources = [("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400, "test")]
     monkeypatch.setattr("sibyl.monitoring.ops_dashboard._DATA_SOURCES", fake_sources)
 
     result = reader.read_data_freshness()
@@ -212,7 +212,7 @@ def test_dashboard_reader_no_sidecar_falls_back_to_canary(
     assert not (src_dir / ".last_check").exists()
 
     reader = DashboardDataReader(project_root=tmp_path)
-    fake_sources = [("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400)]
+    fake_sources = [("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400, "test")]
     monkeypatch.setattr("sibyl.monitoring.ops_dashboard._DATA_SOURCES", fake_sources)
 
     result = reader.read_data_freshness()
@@ -255,7 +255,7 @@ def test_dashboard_reader_sibling_max_still_works_with_sidecar(
     os.utime(sidecar, (five_min_ago, five_min_ago))
 
     reader = DashboardDataReader(project_root=tmp_path)
-    fake_sources = [("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400)]
+    fake_sources = [("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400, "test")]
     monkeypatch.setattr("sibyl.monitoring.ops_dashboard._DATA_SOURCES", fake_sources)
 
     result = reader.read_data_freshness()

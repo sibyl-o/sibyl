@@ -78,41 +78,109 @@ _KNOWN_DOMAINS: tuple[str, ...] = tuple(
 )
 
 # Data sources to check for freshness
-_DATA_SOURCES: list[tuple[str, str, int]] = [
-    # (display_name, relative_path, stale_threshold_seconds)
+_DATA_SOURCES: list[tuple[str, str, int, str]] = [
+    # (display_name, relative_path, stale_threshold_seconds, responsible_unit)
+    #
+    # ``responsible_unit`` is the systemd unit (system or user scope) whose
+    # job is to keep this file fresh. Surfaced on the freshness panel so an
+    # operator with a stale row can `journalctl -u <unit>` directly instead
+    # of grepping deploy/systemd*/ to find the writer (audit R-MARKET-1).
+    # Use "(multi)" when several units write the path; "(none)" if there's
+    # genuinely no scheduled writer (e.g. on-demand outputs).
+    #
     # -- Crypto --
-    ("BTC OHLCV (1h)", "data/crypto/BTC_1h.parquet", 7200),
-    ("ETH OHLCV (1h)", "data/crypto/ETH_1h.parquet", 7200),
-    ("Fear & Greed", "data/crypto/fear_greed.parquet", 86400),
-    ("VIX (FRED)", "data/crypto/macro_VIXCLS.parquet", 86400),
-    ("On-chain (BTC)", "data/crypto/onchain_n-transactions.parquet", 86400),
+    ("BTC OHLCV (1h)", "data/crypto/BTC_1h.parquet", 7200, "sibyl-ingest-crypto-daily.timer"),
+    ("ETH OHLCV (1h)", "data/crypto/ETH_1h.parquet", 7200, "sibyl-ingest-crypto-daily.timer"),
+    ("Fear & Greed", "data/crypto/fear_greed.parquet", 86400, "sibyl-ingest-crypto-daily.timer"),
+    ("VIX (FRED)", "data/crypto/macro_VIXCLS.parquet", 86400, "sibyl-ingest-crypto-daily.timer"),
+    (
+        "On-chain (BTC)",
+        "data/crypto/onchain_n-transactions.parquet",
+        86400,
+        "sibyl-ingest-crypto-daily.timer",
+    ),
     # -- Equities core --
-    ("Eq Prices", "data/equities/prices/AAPL.parquet", 86400),
-    ("Eq Fundamentals", "data/equities/fundamentals/AAPL.parquet", 604800),
-    ("Eq Earnings", "data/equities/earnings/AAPL.parquet", 604800),
-    ("Eq Estimates", "data/equities/estimates/AAPL.parquet", 604800),
-    ("Eq News", "data/equities/news/AAPL.parquet", 86400),
-    ("Eq Filings", "data/equities/filings/AAPL.parquet", 604800),
+    ("Eq Prices", "data/equities/prices/AAPL.parquet", 86400, "sibyl-ingest-equities.timer"),
+    (
+        "Eq Fundamentals",
+        "data/equities/fundamentals/AAPL.parquet",
+        604800,
+        "sibyl-ingest-equities.timer",
+    ),
+    ("Eq Earnings", "data/equities/earnings/AAPL.parquet", 604800, "sibyl-ingest-equities.timer"),
+    ("Eq Estimates", "data/equities/estimates/AAPL.parquet", 604800, "sibyl-ingest-equities.timer"),
+    ("Eq News", "data/equities/news/AAPL.parquet", 86400, "sibyl-ingest-news.timer"),
+    ("Eq Filings", "data/equities/filings/AAPL.parquet", 604800, "sibyl-ingest-equities.timer"),
     # -- UW data (Unusual Whales) --
-    ("UW Dark Pool", "data/equities/dark_pool/AAPL.parquet", 86400),
-    ("UW Options Flow", "data/equities/uw_flow/AAPL.parquet", 86400),
-    ("UW Insider Txns", "data/equities/uw_insider/AAPL.parquet", 86400),
-    ("UW GEX/Greeks", "data/equities/uw_greeks/AAPL.parquet", 86400),
-    ("UW Volatility", "data/equities/uw_volatility/AAPL.parquet", 86400),
-    ("UW Shorts", "data/equities/uw_shorts/AAPL.parquet", 86400),
-    ("UW Net Premium", "data/equities/uw_net_premium/AAPL.parquet", 86400),
-    ("UW Options Vol", "data/equities/uw_options_volume/AAPL.parquet", 86400),
-    ("UW Inst Ownership", "data/equities/uw_inst_ownership/AAPL.parquet", 86400),
-    ("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400),
-    ("UW Seasonality", "data/equities/uw_seasonality/AAPL.parquet", 604800),
+    ("UW Dark Pool", "data/equities/dark_pool/AAPL.parquet", 86400, "sibyl-ingest-equities.timer"),
+    ("UW Options Flow", "data/equities/uw_flow/AAPL.parquet", 86400, "sibyl-ingest-equities.timer"),
+    (
+        "UW Insider Txns",
+        "data/equities/uw_insider/AAPL.parquet",
+        86400,
+        "sibyl-ingest-equities.timer",
+    ),
+    ("UW GEX/Greeks", "data/equities/uw_greeks/AAPL.parquet", 86400, "sibyl-ingest-equities.timer"),
+    (
+        "UW Volatility",
+        "data/equities/uw_volatility/AAPL.parquet",
+        86400,
+        "sibyl-ingest-equities.timer",
+    ),
+    ("UW Shorts", "data/equities/uw_shorts/AAPL.parquet", 86400, "sibyl-ingest-equities.timer"),
+    (
+        "UW Net Premium",
+        "data/equities/uw_net_premium/AAPL.parquet",
+        86400,
+        "sibyl-ingest-equities.timer",
+    ),
+    (
+        "UW Options Vol",
+        "data/equities/uw_options_volume/AAPL.parquet",
+        86400,
+        "sibyl-ingest-equities.timer",
+    ),
+    (
+        "UW Inst Ownership",
+        "data/equities/uw_inst_ownership/AAPL.parquet",
+        86400,
+        "sibyl-ingest-equities.timer",
+    ),
+    ("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400, "sibyl-ingest-equities.timer"),
+    (
+        "UW Seasonality",
+        "data/equities/uw_seasonality/AAPL.parquet",
+        604800,
+        "sibyl-ingest-equities.timer",
+    ),
     # -- FMP data --
-    ("FMP Cash Flow", "data/equities/cash_flow/AAPL.parquet", 604800),
-    ("FMP Value (DCF)", "data/equities/fmp_value/AAPL.parquet", 86400),
-    ("FMP Extended", "data/equities/fmp_extended/AAPL.parquet", 604800),
+    (
+        "FMP Cash Flow",
+        "data/equities/cash_flow/AAPL.parquet",
+        604800,
+        "sibyl-ingest-equities.timer",
+    ),
+    (
+        "FMP Value (DCF)",
+        "data/equities/fmp_value/AAPL.parquet",
+        86400,
+        "sibyl-ingest-equities.timer",
+    ),
+    (
+        "FMP Extended",
+        "data/equities/fmp_extended/AAPL.parquet",
+        604800,
+        "sibyl-ingest-equities.timer",
+    ),
     # -- System --
-    ("Model Registry", "models/registry.json", 604800),
-    ("Supervisor", "data/supervisor_state.json", 600),
-    ("Allocation", "data/allocation.json", 604800),
+    (
+        "Model Registry",
+        "models/registry.json",
+        604800,
+        "(multi: sibyl-train.timer, sibyl-retrain-equities.timer)",
+    ),
+    ("Supervisor", "data/supervisor_state.json", 600, "sibyl-supervisor-watch.timer"),
+    ("Allocation", "data/allocation.json", 604800, "sibyl-allocate.timer"),
 ]
 
 
@@ -1296,7 +1364,7 @@ class DashboardDataReader:
             weekly cadence" inline rather than guessing.
         """
         sources: list[dict[str, Any]] = []
-        for name, rel_path, threshold_s in _DATA_SOURCES:
+        for name, rel_path, threshold_s, responsible_unit in _DATA_SOURCES:
             p = self.project_root / rel_path
             entry: dict[str, Any] = {
                 "name": name,
@@ -1304,6 +1372,11 @@ class DashboardDataReader:
                 "threshold_s": threshold_s,
                 "warn_threshold_s": int(threshold_s * 0.75),
                 "cadence_label": _cadence_label(threshold_s),
+                # Audit R-MARKET-1: name the systemd unit responsible for
+                # writing this file so the operator can jump straight to
+                # `journalctl -u <unit>` from a stale row instead of
+                # grepping deploy/systemd*/ to find the writer.
+                "responsible_unit": responsible_unit,
             }
             if p.is_file():
                 # For per-ticker canary files (AAPL.parquet pattern), use the
