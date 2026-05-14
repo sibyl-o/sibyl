@@ -1,0 +1,46 @@
+{
+  "layers": [
+    {
+      "name": "PredictionQualityGate",
+      "currently_tripped": false,
+      "last_trip_ts": null,
+      "trips_recent": 0
+    },
+    {
+      "name": "KillSwitch",
+      "currently_tripped": false,
+      "last_trip_ts": null,
+      "trips_recent": 0
+    },
+    {
+      "name": "PositionLimits",
+      "currently_tripped": false,
+      "last_trip_ts": null,
+      "trips_recent": 0
+    },
+    {
+      "name": "LiquidityGate",
+      "currently_tripped": false,
+      "last_trip_ts": null,
+      "trips_recent": 0
+    },
+    {
+      "name": "FeatureHealth",
+      "currently_tripped": false,
+      "last_trip_ts": null,
+      "trips_recent": 0
+    },
+    {
+      "name": "CVaRGate",
+      "currently_tripped": false,
+      "last_trip_ts": null,
+      "trips_recent": 0
+    },
+    {
+      "name": "DriftGate",
+      "currently_tripped": false,
+      "last_trip_ts": null,
+      "trips_recent": 0
+    }
+  ]
+}
