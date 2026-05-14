@@ -329,6 +329,23 @@ class IbkrConnectivityMonitor:
         if new_state == prev:
             return
 
+        # Audit R-P1-4: emit a structured journald line on every state
+        # transition with the probe stage that caused it. Without this,
+        # journalctl shows only the startup line + webhook delivery
+        # warnings — operators investigating "why did the panel go red?"
+        # had to read the JSON state file. With grep-friendly tags
+        # (`probe=<state> stage=<tcp|handshake|accounts|ok>`) the
+        # transition reason surfaces at the unit-journal level.
+        logger.warning(
+            "IBKR probe state transition: probe=%s prev=%s stage=%s "
+            "consecutive_failures=%d last_error=%r",
+            new_state,
+            prev,
+            result.stage,
+            self._status.consecutive_failures,
+            self._status.last_error,
+        )
+
         notifier = self._notifier
         if notifier is None:
             try:
