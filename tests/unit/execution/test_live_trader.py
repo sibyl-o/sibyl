@@ -270,6 +270,65 @@ class TestPollCycle:
         mocks["executor"].submit_signal.assert_not_called()
         await trader.stop()
 
+    async def test_rejection_cooldown_skips_re_check(self):
+        """Audit TODO #30: a rejection on a state-bound layer caches the
+        (contract_id, layer) pair so the next cycle short-circuits before
+        reaching ``check_signal``. Without this, the economics paper trader
+        burned 1,250 risk_breach events in 3 days re-emitting the same
+        oversized signal every cycle.
+        """
+        signal = _make_signal()
+        trader, mocks = _make_trader(signals=[signal], risk_approved=False)
+        # First poll: rejection happens, cache populated.
+        await trader.start()
+        await trader._poll_cycle()
+        assert mocks["risk_manager"].check_signal.call_count == 1
+        assert (signal.contract_id, "position_limits") in trader._signal_rejection_cache
+        assert trader._signals_skipped_cooldown == 0
+
+        # Second poll within cooldown: same signal short-circuits without
+        # re-running check_signal.
+        await trader._poll_cycle()
+        assert mocks["risk_manager"].check_signal.call_count == 1  # unchanged
+        assert trader._signals_skipped_cooldown == 1
+
+        # After cooldown expires the entry is pruned and check_signal runs again.
+        trader._signal_rejection_cooldown_s = 0.0
+        # Reset cache so the immediate next-cycle prune picks up the elapsed entry.
+        for k in list(trader._signal_rejection_cache):
+            trader._signal_rejection_cache[k] = 0.0
+        await trader._poll_cycle()
+        assert mocks["risk_manager"].check_signal.call_count == 2
+        await trader.stop()
+
+    async def test_rejection_cooldown_excludes_kill_switch_and_liquidity(self):
+        """``kill_switch`` and ``liquidity`` rejections are NOT cached —
+        kill_switch halts the whole trader (no re-emit possible anyway)
+        and liquidity moves fast enough that a 5-min cache would be
+        wrong more often than right.
+        """
+        signal = _make_signal()
+        trader, mocks = _make_trader(signals=[signal], risk_approved=False)
+
+        from sibyl.risk.risk_manager import RiskCheckResult
+
+        liquidity_result = RiskCheckResult(
+            approved=False,
+            signal=signal,
+            layer="liquidity",
+            reason="spread_too_wide",
+            original_quantity=signal.quantity,
+        )
+        mocks["risk_manager"].check_signal.return_value = liquidity_result
+
+        await trader.start()
+        await trader._poll_cycle()
+        assert (signal.contract_id, "liquidity") not in trader._signal_rejection_cache
+        # Second cycle re-runs check_signal (no short-circuit).
+        await trader._poll_cycle()
+        assert mocks["risk_manager"].check_signal.call_count == 2
+        await trader.stop()
+
     async def test_api_error_recorded(self):
         trader, mocks = _make_trader()
         mocks["client"].get_market_data = AsyncMock(side_effect=MarketError("timeout"))

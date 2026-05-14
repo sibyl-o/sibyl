@@ -21,7 +21,7 @@ enforce_position_limits = true
 enabled = true
 min_edge_cents = 8              # Was 5 — must clear variable RT fees (~6¢ at 50¢)
 max_contracts_per_signal = 50
-kelly_fraction_cap = 0.20       # Was 0.10 — half-Kelly on calibrated model
+kelly_fraction_cap = 0.10       # 2026-05-14: reverted from 0.20 — economics paper trader was emitting $4,188 (40%-of-NAV) signals every cycle, getting rejected by group_kelly_cap=0.10 (~$1,059), generating 1,250 risk_breach events/3 days. Audit TODO #30. Existing book is also over the cap (92% domain concentration); operator needs to decide whether to trim or raise group_kelly_cap separately.
 use_meta_labeling = false
 min_meta_prob = 0.40
 use_lascal_recalibration = true # Online calibration correction (fixes 19.6% ECE)

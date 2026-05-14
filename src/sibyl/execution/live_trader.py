@@ -35,6 +35,7 @@ import functools
 import json
 import logging
 import signal as _signal
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -259,6 +260,21 @@ class LiveTrader:
 
         # Audit trail (optional, set by factory or caller)
         self._audit: Any = None
+
+        # Per-(contract_id, layer) rejection cooldown — audit TODO #30.
+        # When the risk manager rejects a signal on a state-bound layer
+        # (correlation, position_limits, etc.) the strategy keeps emitting
+        # the same signal every cycle and gets the same rejection. The
+        # 2026-05-13 audit found 1,250 risk_breach events over 3 days were
+        # the same economics signal being re-rejected on the correlation
+        # layer (~1 per 4 minutes). Cache the (contract_id, layer) tuple
+        # for ``_signal_rejection_cooldown_s`` and short-circuit re-emit
+        # before reaching ``check_signal``. Cleared automatically when
+        # the entry expires; never persisted across restarts (in-memory
+        # only — a fresh trader gets a fresh look at every signal).
+        self._signal_rejection_cache: dict[tuple[str, str], float] = {}
+        self._signal_rejection_cooldown_s: float = 300.0
+        self._signals_skipped_cooldown: int = 0
 
         # Signal registry: maps contract_id → prediction data for settlement pairing
         self._signal_registry: dict[str, dict] = signal_registry or {}
@@ -945,9 +961,51 @@ class LiveTrader:
                 except Exception:
                     logger.debug("Timing analyzer error", exc_info=True)
 
+            # Per-(contract_id, layer) rejection cooldown (audit TODO #30).
+            # If the same signal was rejected on a state-bound layer
+            # (correlation/position_limits/etc) within the last
+            # ``_signal_rejection_cooldown_s`` seconds, skip the re-check —
+            # the underlying state hasn't moved enough to flip the verdict
+            # and re-running just adds noise to trades.jsonl + the audit
+            # trail. ``kill_switch`` is excluded because the trader is
+            # already halted globally; ``liquidity`` is excluded because
+            # order books move fast enough that a 5-min cache is too long.
+            _now = time.monotonic()
+            _cooldown_hit: str | None = None
+            for (_cid, _layer), _expiry in list(self._signal_rejection_cache.items()):
+                if _expiry < _now:
+                    del self._signal_rejection_cache[(_cid, _layer)]
+                elif _cid == signal.contract_id:
+                    _cooldown_hit = _layer
+                    break
+            if _cooldown_hit is not None:
+                self._signals_skipped_cooldown += 1
+                self._signals_blocked += 1
+                logger.debug(
+                    "Signal cooldown: skip %s (recently rejected on %s)",
+                    signal.contract_id,
+                    _cooldown_hit,
+                )
+                continue
+
             # Risk check (includes liquidity gate via order book)
             # Reuse positions fetched above to avoid TOCTOU race
             result = self._risk_manager.check_signal(signal, positions=positions, orderbook=ob)
+
+            # Cache state-bound rejections so the next cycle short-circuits.
+            # Excluded layers (kill_switch, liquidity) per the rationale above.
+            if (
+                not result.approved
+                and result.layer
+                and result.layer
+                not in {
+                    "kill_switch",
+                    "liquidity",
+                }
+            ):
+                self._signal_rejection_cache[(signal.contract_id, result.layer)] = (
+                    _now + self._signal_rejection_cooldown_s
+                )
 
             # Audit: log risk check result
             if self._audit is not None:
