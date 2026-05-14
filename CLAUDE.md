@@ -298,6 +298,22 @@ journalctl --user -u sibyl-dashboard -f    # Tail logs
 
 **Agent discipline** before returning from a worktree: `git add -A && git commit -m "..."`, `git push origin HEAD`, include branch+commit hash in result. After compaction, read `~/.claude/plans/agent-progress.log` to recover.
 
+## Parallel Claude Code Sessions
+
+Multiple concurrent Claude Code sessions on this machine share ONE git checkout by default — branch switches, staging, and `git commit` are all global. The 2026-05-14 fallout: a commit from session A landed on session B's branch with session B's files but session A's message (see `docs/parallel-sessions.md` for the postmortem). Recovery required `git commit --amend` + branch swaps.
+
+**Use one git worktree per concurrent session.** Helpers:
+
+| Command | Purpose |
+|---|---|
+| `scripts/new-claude-session.sh <tag> [base]` | Create `../sibyl-<tag>/` worktree on `claude/<tag>-YYYY-MM-DD` branch (off `main` by default). Installs the per-worktree pre-commit guard. Registers in `~/.claude/plans/active-sessions.json`. |
+| `scripts/end-claude-session.sh <tag>` | Push unpushed commits, remove the worktree, deregister. Branch is preserved. |
+| `scripts/install-session-hook.sh [path]` | Re-install the pre-commit guard into an existing worktree (run after guard logic changes). |
+
+The pre-commit guard (`scripts/_session-guard.sh`) reads `.claude-session.json` at the worktree root and refuses commits if (a) branch ≠ session's owner branch, (b) cwd ≠ session's worktree path, (c) another session in the registry claims the same branch. Bypass with `git commit --no-verify` or `SIBYL_SESSION_GUARD_DISABLE=1`. Worktrees without `.claude-session.json` (legacy main, subagent worktrees) are unaffected.
+
+Full rationale + recovery patterns: `docs/parallel-sessions.md`.
+
 ## Documentation Sync
 
 When making code changes, keep these in sync:
