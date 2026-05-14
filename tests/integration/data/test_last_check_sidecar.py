@@ -75,6 +75,73 @@ def test_helper_omits_optional_field_when_none(tmp_path: Path) -> None:
     assert payload["source"] == "sec_8k"
 
 
+def test_all_event_driven_ingest_methods_call_sidecar() -> None:
+    """Every event-driven ingest function should call `_write_last_check_sidecar`.
+
+    Source-level check (grep against the module) rather than a runtime
+    invocation test, because most of these methods have multi-second
+    fixture setup costs. This is a "you forgot to add the sidecar"
+    safety net for new sparse ingest methods.
+
+    Extend `_EVENT_DRIVEN_INGEST_METHODS` whenever a new sparse source
+    lands. Continuous sources (prices, dark_pool, options_flow,
+    market_tide) are intentionally excluded — they don't need sidecars
+    because mtime IS truth there.
+    """
+    from pathlib import Path
+
+    ingestion_py = (
+        Path(__file__).resolve().parents[3]
+        / "src"
+        / "sibyl"
+        / "domains"
+        / "equities"
+        / "ingestion.py"
+    )
+    text = ingestion_py.read_text()
+
+    # Methods that MUST call _write_last_check_sidecar (or route through
+    # _ingest_generic_uw_ticker which calls it for all its consumers).
+    direct_callers = [
+        "_ingest_uw_analysts",
+        "_ingest_filings",
+        "_ingest_earnings",
+        "_ingest_estimates",
+        "_ingest_uw_insider",
+        "_ingest_uw_etf_holdings",
+        "_ingest_uw_insider_flow",
+        "_ingest_fmp_forward_calendars",
+        "_ingest_sec_8k_events",
+        "_ingest_sec_13d_filings",
+        "_ingest_finnhub_earnings_calendar",
+    ]
+    # Also: _ingest_generic_uw_ticker writes a sidecar for any UW lane
+    # that routes through it (uw_inst_ownership, uw_seasonality,
+    # uw_net_premium, uw_options_volume, uw_gamma_walls, uw_earnings,
+    # uw_oi_change, uw_max_pain).
+    indirect_callers = [
+        "_ingest_generic_uw_ticker",
+    ]
+
+    for fname in direct_callers + indirect_callers:
+        # Slice from `async def <fname>` to the next `async def ` at
+        # the same indentation (4-space, top-level class method).
+        start = text.find(f"async def {fname}(")
+        assert start >= 0, f"method {fname} not found in ingestion.py — has it moved?"
+        # Find next top-level method definition
+        end = text.find("\n    async def ", start + 1)
+        if end < 0:
+            end = text.find("\n    def ", start + 1)
+        if end < 0:
+            end = len(text)
+        body = text[start:end]
+        assert "_write_last_check_sidecar(" in body, (
+            f"{fname} does not call _write_last_check_sidecar — "
+            "event-driven sparse sources need it so the dashboard "
+            "panel reflects 'last verification' not 'last data change'"
+        )
+
+
 def test_dashboard_reader_takes_max_of_canary_and_sidecar(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -110,7 +177,7 @@ def test_dashboard_reader_takes_max_of_canary_and_sidecar(
     # Monkeypatch _DATA_SOURCES so we test only our fixture entry, isolated
     # from the production list. Use the same display name + threshold the
     # production code uses for uw_analysts (24h).
-    fake_sources = [("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400)]
+    fake_sources = [("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400, "test")]
     monkeypatch.setattr("sibyl.monitoring.ops_dashboard._DATA_SOURCES", fake_sources)
 
     result = reader.read_data_freshness()
@@ -145,7 +212,7 @@ def test_dashboard_reader_no_sidecar_falls_back_to_canary(
     assert not (src_dir / ".last_check").exists()
 
     reader = DashboardDataReader(project_root=tmp_path)
-    fake_sources = [("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400)]
+    fake_sources = [("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400, "test")]
     monkeypatch.setattr("sibyl.monitoring.ops_dashboard._DATA_SOURCES", fake_sources)
 
     result = reader.read_data_freshness()
@@ -188,7 +255,7 @@ def test_dashboard_reader_sibling_max_still_works_with_sidecar(
     os.utime(sidecar, (five_min_ago, five_min_ago))
 
     reader = DashboardDataReader(project_root=tmp_path)
-    fake_sources = [("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400)]
+    fake_sources = [("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400, "test")]
     monkeypatch.setattr("sibyl.monitoring.ops_dashboard._DATA_SOURCES", fake_sources)
 
     result = reader.read_data_freshness()

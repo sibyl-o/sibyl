@@ -590,8 +590,15 @@
           ? `<span class="muted" style="font-size:9px;letter-spacing:0.5px">${s.cadence_label}</span>`
           : "";
         const ageLabel = s.exists === false ? "missing" : App.fmtAge(age);
+        // Audit R-MARKET-1: responsible_unit on the title attribute so
+        // hovering a stale row tells the operator which systemd unit
+        // should be writing it. Saves a `grep deploy/systemd*/` round
+        // when triaging "why is this red?". Falls back to "(unset)" for
+        // older API responses without the field.
+        const unit = s.responsible_unit || "(unset)";
+        const tooltip = `path: ${s.path || "?"}\nresponsible: ${unit}\ncadence: ${s.cadence_label || "?"}\nthreshold: ${s.threshold_s}s`;
         return `
-          <div class="heartbeat-cell ${cls}">
+          <div class="heartbeat-cell ${cls}" title="${App.escapeHtml(tooltip)}">
             <span class="name">${App.escapeHtml(name)} ${cadence}</span>
             <span class="age">${ageLabel}</span>
           </div>

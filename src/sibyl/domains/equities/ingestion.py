@@ -866,6 +866,12 @@ class EquityIngestion:
             except Exception:
                 logger.warning("filings failed for %s", ticker, exc_info=True)
 
+        _write_last_check_sidecar(
+            self._store._dir / "filings",
+            source="filings",
+            universe_size=len(tickers),
+            tickers_with_signals=total,
+        )
         return {"filings": total}
 
     async def _ingest_insider(
@@ -920,6 +926,12 @@ class EquityIngestion:
                 logger.warning("earnings failed for %s", ticker, exc_info=True)
             await asyncio.sleep(self._fmp_delay)
 
+        _write_last_check_sidecar(
+            self._store._dir / "earnings",
+            source="earnings",
+            universe_size=len(tickers),
+            tickers_with_signals=total,
+        )
         return {"earnings": total}
 
     # ── Tier 2: High-Value Additions ─────────────────────────
@@ -1120,6 +1132,12 @@ class EquityIngestion:
                 logger.warning("estimates failed for %s", ticker, exc_info=True)
             await asyncio.sleep(self._fmp_delay)
 
+        _write_last_check_sidecar(
+            self._store._dir / "estimates",
+            source="estimates",
+            universe_size=len(tickers),
+            tickers_with_signals=total,
+        )
         return {"estimates": total}
 
     async def _ingest_events(
@@ -1707,6 +1725,12 @@ class EquityIngestion:
             return self._store.save_uw_insider(ticker, df)
 
         total = await self._parallel_uw_loop("uw_insider", tickers, _per_ticker)
+        _write_last_check_sidecar(
+            self._store._dir / "uw_insider",
+            source="uw_insider",
+            universe_size=len(tickers),
+            tickers_with_signals=total,
+        )
         return {"uw_insider": total}
 
     async def _ingest_uw_greeks(
@@ -1867,6 +1891,16 @@ class EquityIngestion:
                         logger.info("%s [%d/%d]", name, completed, len(tickers))
 
         await asyncio.gather(*[_fetch_one(i, t) for i, t in enumerate(tickers)])
+        # Sidecar — see uw_analysts comment + _write_last_check_sidecar docstring.
+        # All UW lanes that flow through this helper get sidecar freshness for
+        # free; sparse coverage is the norm not the exception (insider txns,
+        # institutional ownership, options vol all have ticker-by-ticker gaps).
+        _write_last_check_sidecar(
+            self._store._dir / name,
+            source=name,
+            universe_size=len(tickers),
+            tickers_with_signals=total,
+        )
         return {name: total}
 
     async def _ingest_uw_net_premium(self, tickers: list[str]) -> dict[str, int]:
@@ -2298,6 +2332,12 @@ class EquityIngestion:
             return self._store.save_uw_etf_holdings(etf, df)
 
         total = await self._parallel_uw_loop("uw_etf_holdings", list(self._ETF_UNIVERSE), _per_etf)
+        _write_last_check_sidecar(
+            self._store._dir / "uw_etf_holdings",
+            source="uw_etf_holdings",
+            universe_size=len(self._ETF_UNIVERSE),
+            tickers_with_signals=total,
+        )
         return {"uw_etf_holdings": total}
 
     async def _ingest_uw_insider_flow(
@@ -2326,6 +2366,12 @@ class EquityIngestion:
             return self._store.save_uw_insider_flow(ticker, df)
 
         total = await self._parallel_uw_loop("uw_insider_flow", tickers, _per_ticker)
+        _write_last_check_sidecar(
+            self._store._dir / "uw_insider_flow",
+            source="uw_insider_flow",
+            universe_size=len(tickers),
+            tickers_with_signals=total,
+        )
         return {"uw_insider_flow": total}
 
     async def _ingest_fmp_forward_calendars(
@@ -2359,6 +2405,14 @@ class EquityIngestion:
                 total += self._store.save_fmp_ipos_calendar(df)
         finally:
             await fetcher.close()
+        # Cross-ticker source — universe_size=0 here is a marker for
+        # "no per-ticker fan-out, just the 3 calendar files".
+        _write_last_check_sidecar(
+            self._store._dir / "fmp_calendars",
+            source="fmp_forward_calendars",
+            universe_size=0,
+            tickers_with_signals=total,
+        )
         return {"fmp_forward_calendars": total}
 
     async def _ingest_sec_8k_events(
@@ -2393,6 +2447,12 @@ class EquityIngestion:
                 count += self._store.save_sec_8k_events(ticker, df)
             except Exception as exc:
                 logger.warning("SEC 8-K ingest failed for %s: %s", ticker, exc)
+        _write_last_check_sidecar(
+            self._store._dir / "sec_8k",
+            source="sec_8k_events",
+            universe_size=len(tickers),
+            tickers_with_signals=count,
+        )
         return {"sec_8k_events": count}
 
     async def _ingest_sec_13d_filings(
@@ -2413,6 +2473,12 @@ class EquityIngestion:
                 count += self._store.save_sec_13d_filings(ticker, df)
             except Exception as exc:
                 logger.warning("SEC 13D ingest failed for %s: %s", ticker, exc)
+        _write_last_check_sidecar(
+            self._store._dir / "sec_13d",
+            source="sec_13d_filings",
+            universe_size=len(tickers),
+            tickers_with_signals=count,
+        )
         return {"sec_13d_filings": count}
 
     async def _ingest_finnhub_earnings_calendar(
@@ -2425,15 +2491,23 @@ class EquityIngestion:
         )
 
         fetcher = FinnhubEarningsCalendarFetcher()
+        n = 0
         try:
             rows = await fetcher.fetch_calendar(days_ahead=21)
-            if not rows:
-                return {"finnhub_earnings_calendar": 0}
-            df = pd.DataFrame(rows)
-            df["date"] = df["date"].fillna("")
-            n = self._store.save_finnhub_earnings_calendar(df)
+            if rows:
+                df = pd.DataFrame(rows)
+                df["date"] = df["date"].fillna("")
+                n = self._store.save_finnhub_earnings_calendar(df)
         finally:
             await fetcher.close()
+        # Cross-ticker source — sidecar still written even when no rows
+        # so the panel reflects "ingest ran, calendar was empty" as fresh.
+        _write_last_check_sidecar(
+            self._store._dir / "finnhub_earnings",
+            source="finnhub_earnings_calendar",
+            universe_size=0,
+            tickers_with_signals=n,
+        )
         return {"finnhub_earnings_calendar": n}
 
     @staticmethod
