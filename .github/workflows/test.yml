@@ -59,15 +59,15 @@ jobs:
           # populating runner's _work dir; cross-runner restore breaks
           # `opam exec -- dune build` with "Makefile.config: No such
           # file or directory". gmk-nucbox-{1..8} pool needs scoped caches.
-          cache-prefix: v3-${{ runner.name }}
+          cache-prefix: v3-${{ runner.name }}--
 
       - name: Cache opam switch
         uses: actions/cache@v4
         with:
           path: _opam
-          key: opam-${{ runner.os }}-${{ runner.name }}-${{ hashFiles('ocaml/sibyl_dx.opam', 'ocaml/dune-project') }}
+          key: opam-${{ runner.os }}-${{ runner.name }}--${{ hashFiles('ocaml/sibyl_dx.opam', 'ocaml/dune-project') }}
           restore-keys: |
-            opam-${{ runner.os }}-${{ runner.name }}-
+            opam-${{ runner.os }}-${{ runner.name }}--
 
       # Phase L.24 — also cache dune's incremental build dir. Without
       # this, every run re-compiles the whole 200-file lib + test tree
@@ -77,9 +77,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ocaml/_build
-          key: dune-build-${{ runner.os }}-${{ runner.name }}-${{ hashFiles('ocaml/sibyl_dx.opam', 'ocaml/dune-project', 'ocaml/lib/**/*.ml', 'ocaml/lib/**/*.mli', 'ocaml/test/**/*.ml') }}
+          key: dune-build-${{ runner.os }}-${{ runner.name }}--${{ hashFiles('ocaml/sibyl_dx.opam', 'ocaml/dune-project', 'ocaml/lib/**/*.ml', 'ocaml/lib/**/*.mli', 'ocaml/test/**/*.ml') }}
           restore-keys: |
-            dune-build-${{ runner.os }}-${{ runner.name }}-
+            dune-build-${{ runner.os }}-${{ runner.name }}--
 
       - name: Install dependencies
         working-directory: ocaml
