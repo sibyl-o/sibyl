@@ -45,7 +45,13 @@ jobs:
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@v3
         with:
-          ocaml-compiler: "5.1"
+          # 2026-05-14: ocaml-base-compiler.5.1.1 was yanked from the
+          # opam registry mid-day, breaking every PR's ocaml job with
+          # `No solution found, exiting`. Bumping to a specific 5.2.x
+          # pin (project requires >= 5.1 per ocaml/sibyl_dx.opam, so 5.2
+          # is forward-compatible). Switch back to a major.minor matcher
+          # once 5.1 stabilizes again upstream.
+          ocaml-compiler: "5.2.0"
           opam-repositories: |
             default: https://opam.ocaml.org
           # Per-runner cache prefix. Same reason as the venv cache fix —
