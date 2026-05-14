@@ -1,0 +1,23 @@
+[Unit]
+Description=Rotate + gzip the trading audit JSONL nightly
+Documentation=file:/home/sibyl/sibyl/scripts/rotate_audit_log.sh
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+# Rotation is safe to run live: writers hold the inode (the script
+# truncates with `> $LOG`, doesn't unlink), so AuditTrail keeps
+# appending to the same file post-rotation.
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/rotate_audit_log.sh
+TimeoutStartSec=300
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/home/sibyl/sibyl/data/audit
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
