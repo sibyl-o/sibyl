@@ -1,0 +1,16 @@
+[Unit]
+Description=GitHub Actions self-hosted runner 2 (gmk-nucbox-2)
+Documentation=https://docs.github.com/en/actions/hosting-your-own-runners/about-self-hosted-runners
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/gh-runner-2
+ExecStart=/home/sibyl/gh-runner-2/run.sh
+Restart=always
+RestartSec=5
+Environment="PATH=/home/sibyl/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+[Install]
+WantedBy=default.target
