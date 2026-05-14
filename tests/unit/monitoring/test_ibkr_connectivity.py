@@ -276,9 +276,7 @@ async def test_alert_fires_only_on_state_transitions(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_state_transition_emits_grep_friendly_journald_line(
-    tmp_path, caplog
-) -> None:
+async def test_state_transition_emits_grep_friendly_journald_line(tmp_path, caplog) -> None:
     """Audit R-P1-4: every state transition logs the stage that caused it
     in a grep-friendly format (`probe=<state> stage=<tcp|...>`). Without
     this, journalctl on a stale-red probe shows only the startup line +
