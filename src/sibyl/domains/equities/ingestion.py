@@ -17,6 +17,7 @@ CLI:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import os
@@ -116,6 +117,52 @@ _FRED_SERIES = [
     "T10YIE",  # 10Y breakeven inflation rate
     "DFF",  # Effective federal funds rate
 ]
+
+
+def _write_last_check_sidecar(
+    dir_path: Path,
+    *,
+    source: str,
+    universe_size: int,
+    tickers_with_signals: int,
+    global_records_seen: int | None = None,
+) -> None:
+    """Write a ``.last_check`` JSON sidecar marking "ingest ran, no exceptions".
+
+    Companion to the per-ticker parquet writes. Event-driven sparse data
+    sources (analyst ratings, SEC filings, insider txns) often have
+    individual tickers go silent for days or weeks — the per-ticker
+    parquet's mtime drifts past the dashboard's freshness threshold even
+    when the underlying ingest is healthy and the cached data is still
+    correct.
+
+    The dashboard's ``_data_freshness`` reader takes
+    ``max(canary_mtime, sidecar_mtime)``, so any ingest cycle that
+    completes without exception counts toward freshness regardless of
+    whether new per-ticker data landed. See PR following the
+    2026-05-13 outage RCA for the discovery + design notes.
+
+    Best-effort: catches OSError so a sidecar write failure cannot break
+    an otherwise-successful ingest.
+    """
+    try:
+        dir_path.mkdir(parents=True, exist_ok=True)
+        payload: dict[str, Any] = {
+            "checked_at": datetime.now(UTC).isoformat(),
+            "source": source,
+            "universe_size": universe_size,
+            "tickers_with_signals": tickers_with_signals,
+        }
+        if global_records_seen is not None:
+            payload["global_records_seen"] = global_records_seen
+        (dir_path / ".last_check").write_text(json.dumps(payload, indent=2))
+    except OSError as exc:
+        logger.warning(
+            "Failed to write .last_check sidecar for %s in %s: %s",
+            source,
+            dir_path,
+            exc,
+        )
 
 
 class EquityIngestion:
@@ -1871,7 +1918,21 @@ class EquityIngestion:
         )
 
     async def _ingest_uw_analysts(self, tickers: list[str]) -> dict[str, int]:
-        """Analyst ratings — market-wide, filter per ticker in signal computation."""
+        """Analyst ratings — market-wide, filter per ticker in signal computation.
+
+        Event-driven sparse data: UW's ``/screener/analysts?limit=500`` is
+        hard-capped at 500 rows = ~1-2 days of analyst actions covering
+        ~83% of the S&P 500. Tickers with no recent activity (e.g. AAPL
+        going 5 days without an upgrade/downgrade) drop off the rolling
+        window and get NaN signals → no parquet write → file mtime drifts
+        past the dashboard's freshness threshold.
+
+        That mtime drift is misleading because the parquet's content is
+        still valid (just no newer events to update it with). The fix:
+        write a ``.last_check`` sidecar at the end of each run regardless
+        of per-ticker write count, then the dashboard reader takes
+        ``max(canary_mtime, sidecar_mtime)``.
+        """
         try:
             client = self._get_uw_client()
             if not client.has_key:
@@ -1885,14 +1946,22 @@ class EquityIngestion:
         # Fetch all ratings once (screener endpoint is market-wide)
         all_ratings = await fetcher.fetch()
         total = 0
+        dir_path = self._store._dir / "uw_analysts"
+        dir_path.mkdir(parents=True, exist_ok=True)
         for ticker in tickers:
             signals = UWAnalystFetcher.compute_signals(all_ratings, ticker=ticker)
             if any(not math.isnan(v) for v in signals.values()):
                 df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
-                path = self._store._dir / "uw_analysts" / f"{ticker.upper()}.parquet"
-                path.parent.mkdir(parents=True, exist_ok=True)
+                path = dir_path / f"{ticker.upper()}.parquet"
                 df.to_parquet(path, index=False)
                 total += 1
+        _write_last_check_sidecar(
+            dir_path,
+            source="uw_analysts",
+            universe_size=len(tickers),
+            tickers_with_signals=total,
+            global_records_seen=len(all_ratings),
+        )
         return {"uw_analysts": total}
 
     async def _ingest_uw_seasonality(self, tickers: list[str]) -> dict[str, int]:
