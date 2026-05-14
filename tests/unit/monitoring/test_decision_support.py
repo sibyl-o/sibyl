@@ -23,10 +23,17 @@ from sibyl.monitoring.decision_support import (
 
 @pytest.fixture
 def halt_dir(tmp_path, monkeypatch):
-    """Return a tmp halt dir + monkeypatch the resolver to point at it."""
+    """Return a tmp halt dir + monkeypatch the resolver to point at it.
+
+    Also stubs the PG trip lookup to return ``{}`` so unit tests don't
+    depend on whether devdb01 is running locally (or what's in it).
+    Tests that exercise the PG-join path override this with their own
+    monkeypatch.
+    """
     d = tmp_path / "data" / "kill_switches"
     d.mkdir(parents=True)
     monkeypatch.setattr(decision_support, "_halt_dir", lambda: d)
+    monkeypatch.setattr(decision_support, "_fetch_latest_trips_from_pg", lambda _domains: {})
     return d
 
 
@@ -206,6 +213,139 @@ class TestListActiveHalts:
         assert crypto.reason == "drawdown"
         assert crypto.layer == "KillSwitch"
         assert nhl.reason == "auto_halt"
+
+
+# ─── PG trip-row join (audit 2026-05-14 W2 fix) ─────────────────────────
+
+
+class TestPgTripJoin:
+    """Paper-state auto-halts enriched with sibyl_events trip payload.
+
+    Closes the audit-2026-05-14 W2 split-brain: PR #71 wrote trips to
+    sibyl_events but list_active_halts never queried them, so the panel
+    showed reason=auto_halt + halted_at=null. Joining the latest trip
+    per domain surfaces reason / threshold / value / trace_id.
+    """
+
+    def test_pg_trip_surfaces_real_reason(self, halt_dir, monkeypatch):
+        # Override the default no-op stub from the halt_dir fixture
+        monkeypatch.setattr(
+            decision_support,
+            "_fetch_latest_trips_from_pg",
+            lambda _domains: {
+                "Crypto": {
+                    "reason": "daily_loss",
+                    "threshold": 0.10,
+                    "value": 0.15,
+                    "trace_id": "abc123",
+                    "halted_at": "2026-05-14T17:41:00+00:00",
+                }
+            },
+        )
+        ps = [{"label": "Crypto", "kill_switch_active": True, "state_age_s": 42}]
+        out = list_active_halts(paper_states=ps)
+        assert len(out) == 1
+        h = out[0]
+        assert h.reason == "daily_loss"
+        assert h.halt_type == "auto"
+        assert h.layer == "KillSwitch"
+        assert h.threshold == 0.10
+        assert h.current_value == 0.15
+        assert h.exceeded_pct == pytest.approx(50.0)  # 100*(0.15/0.10 - 1)
+        assert h.detail.get("trace_id") == "abc123"
+        # The reason now routes through the daily_loss-specific recovery list,
+        # not the generic auto_halt fallback
+        assert any("daily PnL" in step for step in h.recovery_checklist)
+
+    def test_helper_swallows_pg_errors(self, monkeypatch):
+        """The PG helper itself must fail-soft — return {} on any error —
+        so the halts panel keeps working when PG is unreachable. This is
+        the audit's hard requirement: no 500 on a transient hiccup.
+        """
+        # Force SibylDatabase.from_env to raise as if PG were down
+        import sibyl.db
+
+        def _boom(*_a, **_kw):
+            raise RuntimeError("PG simulated outage")
+
+        monkeypatch.setattr(sibyl.db.SibylDatabase, "from_env", classmethod(lambda cls: _boom()))
+        result = decision_support._fetch_latest_trips_from_pg(["crypto", "nhl"])
+        assert result == {}
+
+    def test_pg_no_match_falls_back_to_auto_halt(self, halt_dir, monkeypatch):
+        # PG up but no trip row for this domain (e.g. retention rolled it
+        # off, or the trip predates PR #71).
+        monkeypatch.setattr(decision_support, "_fetch_latest_trips_from_pg", lambda _domains: {})
+        ps = [{"label": "NHL", "kill_switch_active": True, "state_age_s": 300}]
+        out = list_active_halts(paper_states=ps)
+        assert len(out) == 1
+        h = out[0]
+        assert h.reason == "auto_halt"
+        assert h.threshold is None
+        assert h.current_value is None
+        assert h.exceeded_pct is None
+
+    def test_halt_file_takes_precedence_over_pg_trip(self, halt_dir, monkeypatch):
+        """Manual halt file wins over PG trip — operator intent is authoritative."""
+        _write_halt(halt_dir, "Crypto", "manual: alice", age_seconds=60)
+        monkeypatch.setattr(
+            decision_support,
+            "_fetch_latest_trips_from_pg",
+            lambda _domains: {"Crypto": {"reason": "daily_loss", "threshold": 0.10, "value": 0.15}},
+        )
+        ps = [{"label": "Crypto", "kill_switch_active": True, "state_age_s": 300}]
+        out = list_active_halts(paper_states=ps)
+        crypto = next(c for c in out if c.strategy == "Crypto")
+        assert crypto.reason == "manual: alice"
+        assert crypto.halt_type == "manual"
+        # Manual halt → no PG-derived fields (we don't join when source 1 wins)
+        assert crypto.threshold is None
+
+    def test_only_unseen_domains_queried(self, halt_dir, monkeypatch):
+        """PG fetcher should only be asked about domains not already covered
+        by halt files (perf + correctness)."""
+        _write_halt(halt_dir, "Crypto", "drawdown")
+        observed: list[list[str]] = []
+
+        def _capture(domains):
+            observed.append(list(domains))
+            return {}
+
+        monkeypatch.setattr(decision_support, "_fetch_latest_trips_from_pg", _capture)
+        ps = [
+            {"label": "Crypto", "kill_switch_active": True, "state_age_s": 300},
+            {"label": "NHL", "kill_switch_active": True, "state_age_s": 600},
+        ]
+        list_active_halts(paper_states=ps)
+        # Exactly one call; Crypto already had a halt file, so only NHL queried
+        assert observed == [["NHL"]]
+
+    def test_age_uses_pg_halted_at_when_available(self, halt_dir, monkeypatch):
+        """When the PG row has a created_at timestamp, age_s should derive
+        from it (real trigger time), not from paper-state mtime (an upper
+        bound proxy)."""
+        # halted_at one hour ago — age_s should be ~3600
+        from datetime import UTC as _UTC
+        from datetime import datetime as _dt
+        from datetime import timedelta as _td
+
+        one_hr_ago = (_dt.now(_UTC) - _td(hours=1)).isoformat()
+        monkeypatch.setattr(
+            decision_support,
+            "_fetch_latest_trips_from_pg",
+            lambda _domains: {
+                "MLB": {
+                    "reason": "drawdown",
+                    "halted_at": one_hr_ago,
+                }
+            },
+        )
+        # Paper-state mtime claims only 10s old (would be misleading)
+        ps = [{"label": "MLB", "kill_switch_active": True, "state_age_s": 10}]
+        out = list_active_halts(paper_states=ps)
+        h = out[0]
+        assert h.age_s is not None
+        assert 3590 <= h.age_s <= 3610
 
 
 # ─── HaltContext.to_dict ────────────────────────────────────────────────
