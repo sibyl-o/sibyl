@@ -189,9 +189,17 @@ def _fetch_latest_trips_from_pg(domains: list[str]) -> dict[str, dict[str, Any]]
 
     Best-effort: returns an empty dict on any failure. The halts panel
     must never 500 on a transient PG hiccup; degrade to current behaviour.
+
+    Case handling: ``sibyl_events.domain`` is the lowercase canonical key
+    (``KillSwitch._domain`` is initialized lowercase), but paper-state
+    strategy labels are Title-Cased (``Crypto`` / ``Economics`` / ``NHL``
+    / ``MLB``). Inputs are lowercased for the query; the result dict is
+    keyed by the lowercase domain. Callers normalize lookups via
+    ``strategy.lower()``. PR #89 missed this and shipped a broken join.
     """
     if not domains:
         return {}
+    norm_domains = [d.lower() for d in domains]
     try:
         from sibyl.db import SibylDatabase
 
@@ -206,7 +214,7 @@ def _fetch_latest_trips_from_pg(domains: list[str]) -> dict[str, dict[str, Any]]
               AND domain = ANY(%s)
             ORDER BY domain, created_at DESC
             """,
-            (list(domains),),
+            (norm_domains,),
         )
     except Exception as exc:
         logger.warning("decision_support: PG trip lookup failed: %s", exc)
@@ -225,7 +233,9 @@ def _fetch_latest_trips_from_pg(domains: list[str]) -> dict[str, dict[str, Any]]
         enriched["halted_at"] = (
             created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at)
         )
-        out[domain] = enriched
+        # Lowercase key to match the lowercased query input — callers
+        # do `pg_trips.get(strategy.lower())`.
+        out[str(domain).lower()] = enriched
     return out
 
 
@@ -301,7 +311,8 @@ def list_active_halts(
             int(ps["state_age_s"]) if isinstance(ps.get("state_age_s"), (int, float)) else None
         )
 
-        trip = pg_trips.get(strategy)
+        # PG stores lowercase domain; paper-state labels are Title-Cased.
+        trip = pg_trips.get(strategy.lower())
         if trip:
             reason = trip.get("reason") or "auto_halt"
             halted_at = trip.get("halted_at")

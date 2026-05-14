@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -228,12 +229,13 @@ class TestPgTripJoin:
     """
 
     def test_pg_trip_surfaces_real_reason(self, halt_dir, monkeypatch):
-        # Override the default no-op stub from the halt_dir fixture
+        # PG stores domains lowercase (canonical from KillSwitch._domain);
+        # paper-state labels are Title-Cased — fetcher returns lowercase keys.
         monkeypatch.setattr(
             decision_support,
             "_fetch_latest_trips_from_pg",
             lambda _domains: {
-                "Crypto": {
+                "crypto": {
                     "reason": "daily_loss",
                     "threshold": 0.10,
                     "value": 0.15,
@@ -285,13 +287,58 @@ class TestPgTripJoin:
         assert h.current_value is None
         assert h.exceeded_pct is None
 
+    def test_pg_trip_lookup_is_case_insensitive(self, halt_dir, monkeypatch):
+        """Paper-state labels are Title-Cased (`Crypto`, `Economics`,
+        `NHL`, `MLB`) but PG stores lowercase domain. The lookup must
+        normalize via ``.lower()`` — otherwise the join misses entirely
+        and the panel reverts to ``auto_halt``.
+
+        Regression: PR #89 shipped without case normalization. The
+        2026-05-14 production deploy surfaced the same 4 latched halts
+        with ``reason=auto_halt`` because of this mismatch.
+        """
+        monkeypatch.setattr(
+            decision_support,
+            "_fetch_latest_trips_from_pg",
+            lambda _domains: {"crypto": {"reason": "drawdown", "threshold": 0.20, "value": 0.25}},
+        )
+        # Title-Cased label as produced by paper_state files
+        ps = [{"label": "Crypto", "kill_switch_active": True, "state_age_s": 99}]
+        out = list_active_halts(paper_states=ps)
+        assert len(out) == 1
+        h = out[0]
+        assert h.strategy == "Crypto"  # display preserves original case
+        assert h.reason == "drawdown"  # lookup succeeded despite case difference
+        assert h.threshold == 0.20
+
+    def test_fetcher_lowercases_input_domains(self, monkeypatch):
+        """The fetcher itself must lowercase before querying PG, since
+        sibyl_events.domain is the lowercase canonical."""
+        captured: dict[str, Any] = {}
+
+        class _FakeDB:
+            @classmethod
+            def from_env(cls):
+                return cls()
+
+            def fetch_all(self, _query, params):
+                captured["params"] = params
+                return []  # no rows — we only care what we asked PG for
+
+        import sibyl.db
+
+        monkeypatch.setattr(sibyl.db, "SibylDatabase", _FakeDB)
+        decision_support._fetch_latest_trips_from_pg(["Crypto", "NHL", "MLB"])
+        # Verify lowercase was sent to PG
+        assert captured["params"] == (["crypto", "nhl", "mlb"],)
+
     def test_halt_file_takes_precedence_over_pg_trip(self, halt_dir, monkeypatch):
         """Manual halt file wins over PG trip — operator intent is authoritative."""
         _write_halt(halt_dir, "Crypto", "manual: alice", age_seconds=60)
         monkeypatch.setattr(
             decision_support,
             "_fetch_latest_trips_from_pg",
-            lambda _domains: {"Crypto": {"reason": "daily_loss", "threshold": 0.10, "value": 0.15}},
+            lambda _domains: {"crypto": {"reason": "daily_loss", "threshold": 0.10, "value": 0.15}},
         )
         ps = [{"label": "Crypto", "kill_switch_active": True, "state_age_s": 300}]
         out = list_active_halts(paper_states=ps)
@@ -334,7 +381,7 @@ class TestPgTripJoin:
             decision_support,
             "_fetch_latest_trips_from_pg",
             lambda _domains: {
-                "MLB": {
+                "mlb": {
                     "reason": "drawdown",
                     "halted_at": one_hr_ago,
                 }
