@@ -231,6 +231,42 @@ journalctl --user -u sibyl-dashboard -f    # Tail logs
 
 Enabled at login (`WantedBy=default.target`), auto-restarts on failure. Access at `http://127.0.0.1:8271`.
 
+## GitHub Actions runner pool
+
+The 16-core gmk box runs **8 self-hosted GH Actions runners** (`gmk-nucbox`, `gmk-nucbox-2..8`) so PR CI runs in parallel. With one runner, a 7-job PR queues sequentially (~13 min wall time); with 8, every job lands on its own runner (~3 min). Cost: $0 GH-hosted minutes consumed (all `runs-on: self-hosted`).
+
+| Runner | Working dir | Service unit |
+|---|---|---|
+| `gmk-nucbox`   | `/home/sibyl/gh-runner/`   | `deploy/systemd-user/gh-runner.service`   |
+| `gmk-nucbox-2` | `/home/sibyl/gh-runner-2/` | `deploy/systemd-user/gh-runner-2.service` |
+| `gmk-nucbox-3` | `/home/sibyl/gh-runner-3/` | `deploy/systemd-user/gh-runner-3.service` |
+| `gmk-nucbox-4` | `/home/sibyl/gh-runner-4/` | `deploy/systemd-user/gh-runner-4.service` |
+| `gmk-nucbox-5` | `/home/sibyl/gh-runner-5/` | `deploy/systemd-user/gh-runner-5.service` |
+| `gmk-nucbox-6` | `/home/sibyl/gh-runner-6/` | `deploy/systemd-user/gh-runner-6.service` |
+| `gmk-nucbox-7` | `/home/sibyl/gh-runner-7/` | `deploy/systemd-user/gh-runner-7.service` |
+| `gmk-nucbox-8` | `/home/sibyl/gh-runner-8/` | `deploy/systemd-user/gh-runner-8.service` |
+
+### Initial setup / re-spin after reimage
+
+After installing the original runner per [GH docs](https://docs.github.com/en/actions/hosting-your-own-runners/about-self-hosted-runners) at `/home/sibyl/gh-runner/`, generate a registration token from any box with `gh` CLI auth and run the bootstrap script:
+
+```bash
+# Local box (one-time, generates a 1-hour-TTL token):
+gh api -X POST repos/raold/sibyl/actions/runners/registration-token --jq .token
+
+# On gmk:
+export RUNNER_TOKEN='AABBCCDD...'   # paste output above
+bash scripts/setup_gh_runner_pool.sh        # default: 8 runners total
+```
+
+The script is idempotent — skips runners whose directory already exists. Service units sync via `scripts/sync_user_units.sh` on every `git pull`.
+
+### CI cache notes
+
+`.github/workflows/ci.yml` and `test.yml` scope `actions/cache@v4` keys per-runner via `runner.name`. **Do not undo this** — without it, runner N restoring runner 1's `.venv` cache breaks `uv run pytest` because `.venv/bin/pytest` shebangs reference runner 1's `_work` path. Same pattern for opam (`cache-prefix: v3-${{ runner.name }}`) and dune `_build`. See PR #74.
+
+---
+
 ## Self-hosted services (GMK NucBox)
 
 Three supporting services run on the GMK NucBox (Debian 13) alongside the trader, TimescaleDB (port 5432), dashboard (port 8271), and the GitHub Actions runner. All bind to `127.0.0.1` only — external access is provided by Cloudflare Tunnel or Tailscale and is configured out-of-band.
