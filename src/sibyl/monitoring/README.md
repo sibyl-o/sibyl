@@ -73,6 +73,10 @@ Structured JSONL logging with automatic rotation via `RotatingFileHandler`.
 
 `LiveTrader` sets a UUID trace ID per poll cycle via `structlog.contextvars.bind_contextvars(trace_id=...)`. The `TradeLogger` reads this from the context, enabling end-to-end signal-to-fill tracing across JSONL entries.
 
+As of 2026-05-13 (audit R-P1-1), `SettlementEvent` carries `trace_id` and `PgEventBus._serialize_settlement` persists it into `sibyl_events.payload.trace_id` — so cross-process subscribers (calibration tracker, learning loop, supervisor watcher) can correlate settlements back to their originating signal trace via PG join, not just `(contract_id, time window)` fuzzy match.
+
+**Remaining gap** (audit R-P1-2, deferred): the Python↔OCaml IPC messages at `src/sibyl/ipc/message.py` (`MLSignal`, `PositionEntry`, `PositionLedger`, `HaltState`, `Heartbeat`, `RegimeIPC`) do not yet carry a `correlation_id`, so OCaml-side actions (delta hedge, deep-hedge fills) cannot be linked back to the originating Python trace by ID — only by wall-clock timestamp + instrument.
+
 ### Health Monitoring
 
 `TradeLogger` tracks I/O failures via `_MonitoredRotatingHandler`. The `healthy` property returns False when recent write failures exceed a threshold, signaling the LiveTrader to raise an alert.
