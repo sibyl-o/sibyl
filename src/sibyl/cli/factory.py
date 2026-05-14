@@ -2362,6 +2362,23 @@ def create_live_trader(
             trader._heartbeat.alert_path,
         )
 
+    # Wire the audit trail singleton onto the trader so all 9 of its
+    # `if self._audit is not None: self._audit.log_*` call sites actually
+    # write — closes audit TODO #16. The 2026-05-13 logging audit found
+    # `data/audit/trading_audit.jsonl` had only OPERATOR_OVERRIDE events
+    # (3,192 of 3,192) and concluded the other 8 event types were dead
+    # code. They weren't dead — they were guarded by `_audit is None`,
+    # which was the default because nobody assigned it. After this wiring
+    # SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/
+    # KILL_SWITCH/MARKET_SNAPSHOT all start landing in the JSONL.
+    try:
+        from sibyl.monitoring.audit_trail import AuditTrail
+
+        trader._audit = AuditTrail.get_instance()
+        logger.info("AuditTrail wired onto LiveTrader (audit TODO #16)")
+    except Exception:  # pragma: no cover — defensive
+        logger.warning("AuditTrail wire failed; audit JSONL writes will skip", exc_info=True)
+
     return trader
 
 

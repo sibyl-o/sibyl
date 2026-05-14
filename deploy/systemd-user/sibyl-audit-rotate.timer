@@ -1,0 +1,15 @@
+[Unit]
+Description=Daily rotation of trading audit JSONL (04:00 UTC)
+Documentation=file:/home/sibyl/sibyl/scripts/rotate_audit_log.sh
+
+[Timer]
+# 04:00 UTC = 23:00 ET / 00:00 ET (DST) — overnight US window
+# when no live trading is happening, so a brief rotation pause
+# (the truncate is atomic but flushes are coordinated with writes)
+# can't disrupt order flow.
+OnCalendar=*-*-* 04:00:00 UTC
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
