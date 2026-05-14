@@ -1319,6 +1319,22 @@ class DashboardDataReader:
                     siblings = list(p.parent.glob("*.parquet"))
                     if siblings:
                         mtime = max(s.stat().st_mtime for s in siblings)
+                # Event-driven sparse sources (uw_analysts, sec_8k, sec_13d,
+                # uw_insider) can have all tickers go silent for days while
+                # the ingest is healthy — the parquet contents are still
+                # valid, just no newer events to update them with. The
+                # ingest writes a `.last_check` JSON sidecar after each run
+                # regardless of per-ticker write count. Take the max of the
+                # canary mtime and the sidecar mtime so "ingest ran today"
+                # counts toward freshness even when no per-ticker file was
+                # rewritten. Backwards-compatible: no sidecar → just use
+                # the canary mtime, behavior unchanged.
+                last_check = p.parent / ".last_check"
+                if last_check.is_file():
+                    try:
+                        mtime = max(mtime, last_check.stat().st_mtime)
+                    except OSError:
+                        pass
                 age_s = time.time() - mtime
                 entry["exists"] = True
                 entry["age_s"] = round(age_s, 1)
