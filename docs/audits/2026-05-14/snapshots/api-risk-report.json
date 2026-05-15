@@ -1,0 +1,50 @@
+{
+  "date": "2026-05-14",
+  "portfolio_value_cents": 446453,
+  "var_95_cents": 0,
+  "var_99_cents": 0,
+  "var_95_usd": 0.0,
+  "var_99_usd": 0.0,
+  "es_95_cents": 0,
+  "es_99_cents": 0,
+  "es_95_usd": 0.0,
+  "es_99_usd": 0.0,
+  "max_stress_loss_cents": 67080,
+  "worst_scenario": "Regime Change",
+  "position_count": 277,
+  "concentration_pct": 1.04,
+  "scenarios": [
+    {
+      "name": "Regime Change",
+      "loss_cents": 67080,
+      "loss_pct": 0.1503,
+      "reference_date": null
+    },
+    {
+      "name": "Flash Crash",
+      "loss_cents": 44636,
+      "loss_pct": 0.1,
+      "reference_date": null
+    },
+    {
+      "name": "COVID Crash",
+      "loss_cents": 43521,
+      "loss_pct": 0.0975,
+      "reference_date": "2020-03-16"
+    },
+    {
+      "name": "FTX Collapse",
+      "loss_cents": 23064,
+      "loss_pct": 0.0517,
+      "reference_date": "2022-11-08"
+    }
+  ],
+  "domain_exposure": {
+    "economics": 407735,
+    "crypto": 1800,
+    "nhl": 3560,
+    "mlb": 33292,
+    "equities": 0,
+    "vrp": 66
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "state": "green",
+  "host": "127.0.0.1",
+  "port": 4002,
+  "last_probe_at": "2026-05-14T22:00:07.156022+00:00",
+  "last_success_at": "2026-05-14T22:00:07.156022+00:00",
+  "last_failure_at": "2026-05-13T14:07:11.219411+00:00",
+  "last_error": "",
+  "consecutive_failures": 0,
+  "consecutive_successes": 1841,
+  "managed_accounts": [
+    "[REDACTED-ACCOUNT]"
+  ],
+  "probe_count": 3708,
+  "success_count": 3085,
+  "failure_count": 623,
+  "last_elapsed_ms": 4052.6676299923565
+}
