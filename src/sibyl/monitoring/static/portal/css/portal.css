@@ -426,6 +426,14 @@ table.dense .truncate {
 .heartbeat-cell.fresh { border-left: 3px solid var(--green); }
 .heartbeat-cell.warn { border-left: 3px solid var(--amber); }
 .heartbeat-cell.stale { border-left: 3px solid var(--red); }
+/* R-P2-5: writer-empty = recent mtime but sidecar shows zero rows.
+   Distinct from `warn` (time-based) — operator should triage as
+   "writer is alive but upstream is silent" (often an API outage). */
+.heartbeat-cell.writer-empty { border-left: 3px solid #c084fc; background: rgba(192, 132, 252, 0.05); }
+/* R-P2-5: file-missing = canary parquet was never written. Often a
+   first-run state but also a catastrophic deletion symptom. Same red
+   as `stale` but with a striped border to distinguish at a glance. */
+.heartbeat-cell.missing { border-left: 3px dashed var(--red); background: rgba(239, 68, 68, 0.05); }
 .heartbeat-cell .name { color: var(--muted); }
 .heartbeat-cell .age { font-family: var(--font-mono); }
 

@@ -349,6 +349,88 @@ def test_cadence_label_buckets() -> None:
 
 
 # ============================================================
+# Audit R-P2-5 — five-state freshness classification
+# ============================================================
+
+
+class TestFreshnessState:
+    """`_freshness_state` distinguishes writer-dead from writer-empty (sidecar
+    shows zero rows produced) from missing — the visual distinction the
+    operator needs to triage between "writer is broken" and "writer is fine
+    but upstream API returned nothing"."""
+
+    def _state(self, **kwargs):
+        from sibyl.monitoring.ops_dashboard import _freshness_state
+
+        return _freshness_state(**kwargs)
+
+    def test_fresh_within_warn_band(self):
+        assert (
+            self._state(age_s=60, threshold_s=3600, warn_threshold_s=2700, sidecar=None) == "fresh"
+        )
+
+    def test_warn_above_warn_threshold_below_stale(self):
+        assert (
+            self._state(age_s=3000, threshold_s=3600, warn_threshold_s=2700, sidecar=None) == "warn"
+        )
+
+    def test_stale_above_stale_threshold(self):
+        assert (
+            self._state(age_s=4000, threshold_s=3600, warn_threshold_s=2700, sidecar=None)
+            == "stale"
+        )
+
+    def test_writer_empty_takes_precedence_over_warn_when_both_zero(self):
+        # Sidecar shows the writer ran with zero rows AND zero tickers —
+        # writer-empty even though age is in the warn band (since the
+        # contents are the real signal).
+        sidecar = {
+            "checked_at": "2026-05-15T06:48:17+00:00",
+            "tickers_with_signals": 0,
+            "global_records_seen": 0,
+        }
+        assert (
+            self._state(age_s=3000, threshold_s=3600, warn_threshold_s=2700, sidecar=sidecar)
+            == "writer-empty"
+        )
+
+    def test_writer_empty_does_not_fire_when_either_field_missing(self):
+        # Backwards-compat: older sidecars without `global_records_seen`
+        # must NOT trip writer-empty (only one of two zero counters).
+        sidecar = {
+            "checked_at": "2026-05-15T06:48:17+00:00",
+            "tickers_with_signals": 0,
+            # global_records_seen omitted
+        }
+        assert (
+            self._state(age_s=60, threshold_s=3600, warn_threshold_s=2700, sidecar=sidecar)
+            == "fresh"
+        )
+
+    def test_writer_empty_does_not_fire_when_either_field_nonzero(self):
+        # If the writer wrote ≥1 record, it's not empty even if other
+        # counters are zero. Either-both-zero rule prevents false flags.
+        sidecar = {
+            "tickers_with_signals": 0,
+            "global_records_seen": 5,
+        }
+        assert (
+            self._state(age_s=60, threshold_s=3600, warn_threshold_s=2700, sidecar=sidecar)
+            == "fresh"
+        )
+
+    def test_stale_takes_precedence_over_writer_empty(self):
+        # If we're past the stale threshold, writer-dead is the more
+        # important signal — the writer hasn't run AT ALL recently, so
+        # the empty-rows signal from a prior run is moot.
+        sidecar = {"tickers_with_signals": 0, "global_records_seen": 0}
+        assert (
+            self._state(age_s=10_000, threshold_s=3600, warn_threshold_s=2700, sidecar=sidecar)
+            == "stale"
+        )
+
+
+# ============================================================
 # DashboardDataReader — experiments
 # ============================================================
 

@@ -202,6 +202,51 @@ def _cadence_label(threshold_s: int) -> str:
     return "weekly"
 
 
+def _freshness_state(
+    *,
+    age_s: float,
+    threshold_s: int,
+    warn_threshold_s: int,
+    sidecar: dict[str, Any] | None,
+) -> str:
+    """Five-state classification for the data-freshness panel (audit R-P2-5).
+
+    Operator-facing categories:
+
+      * ``fresh``        — file age within warn band; healthy.
+      * ``warn``         — file age between warn and stale thresholds.
+      * ``stale``        — file age beyond stale threshold; writer is dead
+                           (or has been dead long enough to matter).
+      * ``writer-empty`` — file age fresh, but the most recent ``.last_check``
+                           sidecar shows the writer ran with zero rows /
+                           zero tickers-with-signals. Catches silent
+                           partial outages where the ingest cron fires
+                           but the upstream API returns nothing.
+      * ``missing``      — file does not exist at all (caller emits this
+                           directly without invoking us).
+
+    The writer-empty check inspects two sidecar fields written by
+    ``sibyl.domains.equities.ingestion._write_last_check_sidecar``:
+    ``tickers_with_signals`` and ``global_records_seen``. Both must be
+    explicitly zero (not absent) for writer-empty to fire — keeps the
+    classification backwards-compatible with sidecars that don't carry
+    counters yet.
+    """
+    if age_s > threshold_s:
+        return "stale"
+    # Writer-empty: only flag when both counters present AND both zero.
+    # Either field absent → fall through to time-based classification,
+    # so older sidecar formats don't false-positive.
+    if sidecar is not None:
+        twss = sidecar.get("tickers_with_signals")
+        grs = sidecar.get("global_records_seen")
+        if twss == 0 and grs == 0:
+            return "writer-empty"
+    if age_s > warn_threshold_s:
+        return "warn"
+    return "fresh"
+
+
 class DashboardDataReader:
     """Reads Sibyl JSON/JSONL data sources with mtime + TTL caching."""
 
@@ -1403,20 +1448,38 @@ class DashboardDataReader:
                 # rewritten. Backwards-compatible: no sidecar → just use
                 # the canary mtime, behavior unchanged.
                 last_check = p.parent / ".last_check"
+                sidecar_payload: dict[str, Any] | None = None
                 if last_check.is_file():
                     try:
                         mtime = max(mtime, last_check.stat().st_mtime)
                     except OSError:
                         pass
+                    # Audit R-P2-5: parse the sidecar contents to detect
+                    # the writer-empty state — writer ran recently but
+                    # produced zero rows / zero tickers-with-signals. A
+                    # silent partial outage that's invisible to the binary
+                    # stale/fresh check today (age_s is fresh, contents
+                    # are stale).
+                    try:
+                        sidecar_payload = json.loads(last_check.read_text())
+                    except (OSError, json.JSONDecodeError):
+                        sidecar_payload = None
                 age_s = time.time() - mtime
                 entry["exists"] = True
                 entry["age_s"] = round(age_s, 1)
                 entry["stale"] = age_s > threshold_s
                 entry["last_updated"] = datetime.fromtimestamp(mtime, tz=UTC).isoformat()
+                entry["state"] = _freshness_state(
+                    age_s=age_s,
+                    threshold_s=threshold_s,
+                    warn_threshold_s=entry["warn_threshold_s"],
+                    sidecar=sidecar_payload,
+                )
             else:
                 entry["exists"] = False
                 entry["age_s"] = None
                 entry["stale"] = True
+                entry["state"] = "missing"
             sources.append(entry)
 
         # Sort by severity so the operator scans top→bottom and sees
