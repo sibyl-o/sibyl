@@ -2330,7 +2330,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         try:
             sections = get_counter().snapshot()
-            total_1h = sum(int(s.get("errors_1h", 0)) for s in sections)
+            total_1h = 0
+            for s in sections:
+                count = s.get("errors_1h", 0)
+                if isinstance(count, int):
+                    total_1h += count
         except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
             logger.warning("handler-errors snapshot failed: %s", exc)
             sections = []
