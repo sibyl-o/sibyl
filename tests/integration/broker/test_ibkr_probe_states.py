@@ -45,9 +45,13 @@ def monitor(probe_state_path: Path):
         host="127.0.0.1",
         port=4002,
         state_path=probe_state_path,
-        green_at_consecutive_successes=1,
-        yellow_at_consecutive_failures=3,
-        red_at_consecutive_failures=10,
+        # Constructor kwargs were renamed in IbkrConnectivityMonitor:
+        #   yellow_at_consecutive_failures → warning_threshold
+        #   red_at_consecutive_failures    → critical_threshold
+        # The `green_at_consecutive_successes` knob no longer exists —
+        # any successful probe transitions to green.
+        warning_threshold=3,
+        critical_threshold=10,
     )
 
 
