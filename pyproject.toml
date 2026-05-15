@@ -23,7 +23,9 @@ dependencies = [
     "structlog>=24.1.0",
     "pydantic>=2.0",
     "typing-extensions>=4.0",
-    "yfinance>=1.2.0",
+    "yfinance>=1.3.0",
+    "curl-cffi>=0.15.0",
+    "urllib3>=2.7.0",
     "orjson>=3.9",
     "pyyaml>=6.0",
 ]
@@ -38,11 +40,11 @@ nfl = [
     "scipy>=1.11",
     "pandas>=2.0",
 ]
-prefect = ["prefect>=3.0"]
+prefect = ["prefect>=3.7.0", "pydocket>=0.20.2"]
 # T3.2 scaffolding — pinned to the 2.x API surface. Prefect 2.20+ is the
 # last 2.x line; the flows use only @flow / @task / PREFECT_API_URL so they
 # also run under Prefect 3.x for forward compatibility.
-orchestration = ["prefect>=2.20"]
+orchestration = ["prefect>=3.7.0", "pydocket>=0.20.2"]
 duckdb = ["duckdb>=1.2"]
 mlb = ["pybaseball>=2.2"]
 crypto-ml = ["hmmlearn>=0.3", "lightgbm>=4.0", "catboost>=1.2", "shap>=0.43"]
@@ -66,12 +68,17 @@ rl = [
 ]
 dashboard = ["fastapi>=0.115", "uvicorn[standard]>=0.34", "prometheus-client>=0.20"]
 visual-audit = ["playwright>=1.48"]
-openclaw = ["mcp>=1.0", "lancedb>=0.27", "pyarrow>=15"]
+openclaw = [
+    "mcp>=1.27.1",
+    "python-multipart>=0.0.27",
+    "lancedb>=0.27",
+    "pyarrow>=15",
+]
 ibkr = ["ib_async>=1.0"]
 # ~=0.1.10 allows 0.1.x patch updates (bugfix) but blocks 0.2.0 (pre-1.0
 # SDK, no semver contract — minor bumps can break our LiveTrader wiring).
 public = ["publicdotcom-py~=0.1.10"]
-db = ["alembic>=1.13", "sqlalchemy>=2.0"]
+db = ["alembic>=1.13", "mako>=1.3.12", "sqlalchemy>=2.0"]
 ops = [
     # slack_bolt async + Socket Mode for the operator console (Phase C).
     # The bot opens an outbound WebSocket to Slack, no public URL needed.
@@ -186,10 +193,12 @@ dev = [
 ]
 
 [tool.uv]
-# Linux (ROCm 6.4 production) + macOS (dev)
+# Linux (ROCm 6.4 production) + macOS (dev).
+# Lock to 3.13 for now: pytorch-triton-rocm has no published cp314 wheels,
+# which blocks lock refreshes for security updates on the deep extra.
 environments = [
-    "sys_platform == 'linux' and python_version >= '3.13'",
-    "sys_platform == 'darwin' and python_version >= '3.13'",
+    "sys_platform == 'linux' and python_version >= '3.13' and python_version < '3.14'",
+    "sys_platform == 'darwin' and python_version >= '3.13' and python_version < '3.14'",
 ]
 
 [[tool.uv.index]]
