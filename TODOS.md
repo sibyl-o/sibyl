@@ -4,6 +4,37 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-05-15 PM (repo security tightening)
+
+5-item GitHub-repo security audit prompted by "anything we need to tighten security of the repo itself on gh? im using pgp and yubikey for commits". Auto-memory: `feedback_github_security_tier_gating.md` (records the API-silent-no-op gotcha I learned the hard way).
+
+**Shipped this sub-session** (12 PRs total across the day; 3 new this batch):
+- [x] CVE dep bumps — urllib3 2.6.3→2.7.0, python-multipart 0.0.26→0.0.28, mako 1.3.11→1.3.12. All 5 HIGH dependabot alerts closed → shipped via PR #108
+- [x] Actions SHA-pinned in workflow YAML — 21 `uses:` lines across `ci.yml`, `test.yml`, `ci-fail-dispatch.yml`. Blocks the tj-actions/changed-files supply-chain attack class. → shipped via PR #109
+- [x] Settings flip: `delete_branch_on_merge=true` → applied directly via `gh api`
+- [x] Settings flip: squash-only merging (`allow_merge_commit=false`, `allow_rebase_merge=false`) — matches the actual merge pattern, avoids accidental non-linear history → applied via `gh api`
+- [x] `gitleaks` pre-commit + CI gate — replacement for GHAS-gated secret scanning push protection. Pre-commit hook (`gitleaks/gitleaks rev v8.30.1`) + CI job (`gitleaks-action SHA-pinned`) + allowlist (`.gitleaks.toml`) for the test-token + uv.lock + audit-snapshot dirs. → shipped via PR #111
+
+**Documented gotcha (saved to auto-memory)**: GitHub API silently no-ops PATCHes to `security_and_analysis.secret_scanning_push_protection.status` and `actions/permissions/workflow.sha_pinning_required` when the plan tier doesn't support them (private + Free returns 200 OK but field stays disabled/null). Always re-read the field to verify a settings flip took effect. My earlier claim that secret scanning push protection is "free for private repos as of 2024" was wrong — that announcement was for **public** repos; private still requires GHAS ($21/mo per active dev).
+
+**Open items from the security audit (operator decisions, $)**:
+- [ ] **Consider GitHub Pro ($4/mo)** → unlocks rulesets → required signed commits on `main` + required CI checks for merge + force-push protection on `main`. Highest-ROI security upgrade for a Yubikey-signing user — your signatures are *observable* (verified badges) but not currently *enforceable*. The 2 write-access collaborators (`jtyree`, `jixo434`) can push directly to main with unsigned commits today.
+- [ ] **Audit `jtyree` + `jixo434` write access** — both have direct-push to main. Downgrade to `triage`/`read` if they only review; keep `write` only if they're actively committing.
+- [ ] **GitHub Advanced Security ($21/mo per active dev)** — would unlock CodeQL static analysis + full historical secret scanning + push protection at the GitHub-native layer. **Defer** unless threat model changes; `gitleaks` + `mypy` + `ruff` cover most of what GHAS would catch for now.
+
+**Verified OK (don't re-check)**:
+- Workflow default token: `read` (least privilege) ✅
+- `can_approve_pull_request_reviews: false` ✅
+- 0 webhooks, 0 deploy keys ✅
+- 0 repo-level secrets stored ✅
+- `delete_branch_on_merge: true` now ✅
+- Squash-only merge ✅
+- Actions SHA-pinned in workflow files ✅
+- `gitleaks` pre-commit + CI gate ✅
+- Dependabot alerts: 0 HIGH open (was 5 before this session) ✅
+
+---
+
 ## Open — Session 2026-05-14/15 closeout (dashboard re-audit + 9-PR cascade)
 
 Captured by `docs/audits/2026-05-14/` (8-workstream audit deliverable, PR #87) + this session's 9 merged PRs (#87, #89, #90, #92, #93, #94, #98, #101, #102). All audit findings, gap matrix, and prioritized P0/P1/P2 list are in `docs/audits/2026-05-14/00-summary.md`. Plan file: `~/.claude/plans/vast-sniffing-hickey.md`.
