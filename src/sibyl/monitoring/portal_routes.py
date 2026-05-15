@@ -1321,7 +1321,7 @@ def _safe_source_name(source: str) -> bool:
     return all(c.isalnum() or c in ("_", "-") for c in source)
 
 
-def _safe_error(exc: BaseException) -> str:
+def _safe_error(exc: BaseException, *, path: str | None = None) -> str:
     """Return a sanitised error string for inclusion in HTTP responses.
 
     Audit 2026-05-02 M5 / W2 MEDIUM: dozens of route handlers in this
@@ -1335,11 +1335,26 @@ def _safe_error(exc: BaseException) -> str:
     full traceback) at WARNING server-side, return a bounded string
     of the form ``"internal error (id=abc12345)"`` so an operator can
     grep the logs for the id without leaking anything to the wire.
+
+    Audit R-P2-4: also bumps the per-section handler-error counter so
+    swallowed exceptions surface on the Live page widget. The middleware
+    only sees uncaught exceptions; this path catches the
+    "caught-and-converted-to-200-empty" failure mode that hides degraded
+    panels behind apparently-working ones. ``path`` is optional — when
+    provided, it's resolved to a section; when None, the bump goes to
+    the catch-all ``"unknown"`` bucket.
     """
     import uuid as _uuid
 
+    from sibyl.monitoring.handler_error_counter import get_counter, resolve_section
+
     request_id = _uuid.uuid4().hex[:8]
     logger.warning("portal_routes: handled exception (id=%s): %r", request_id, exc, exc_info=exc)
+    try:
+        section = resolve_section(path) if path else "unknown"
+        get_counter().bump(section)
+    except Exception:  # noqa: BLE001 — counter bump must never crash the route
+        logger.debug("handler-error counter bump failed", exc_info=True)
     return f"internal error (id={request_id})"
 
 
@@ -2291,6 +2306,36 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             logger.warning("halts/active read failed: %s", exc)
             halts = []
         return {"halts": halts, "count": len(halts)}
+
+    # -- Per-section handler error rates (audit R-P2-4) --------------------
+
+    @router.get("/api/portal/handler-errors")
+    async def api_portal_handler_errors(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-section handler-error counts (audit R-P2-4).
+
+        Surfaces both classes of route failure on the Live page widget:
+          * Uncaught exceptions counted by ``HandlerErrorCountMiddleware``.
+          * Caught-and-swallowed exceptions counted by ``_safe_error()``
+            instrumentation in this module.
+
+        Returns ``{sections: [...], total_1h: N}``. Each section row has
+        ``section / errors_5m / errors_1h / color`` (color = green/yellow/red
+        thresholded on errors_1h). Counter resets on process restart, so
+        operator reads as "errors since last deploy" — short, actionable
+        time horizon.
+        """
+        from sibyl.monitoring.handler_error_counter import get_counter
+
+        try:
+            sections = get_counter().snapshot()
+            total_1h = sum(int(s.get("errors_1h", 0)) for s in sections)
+        except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
+            logger.warning("handler-errors snapshot failed: %s", exc)
+            sections = []
+            total_1h = 0
+        return {"sections": sections, "total_1h": total_1h}
 
     # -- Failed sibyl-* systemd units (audit R-P2-3) ------------------------
 
