@@ -1234,3 +1234,39 @@ Follow-up work surfaced by operator dashboard checks after the outage recovery. 
 Guard bypass: `git commit --no-verify` or `SIBYL_SESSION_GUARD_DISABLE=1`. Worktrees without `.claude-session.json` (legacy main checkout, subagent worktrees) are unaffected.
 
 **End-state numbers (2026-05-15):** 934 Python src + 39 R + 7 SQL + 6 Stan + 199 OCaml, 19,287 unit + 613 integration tests, 98 models in registry (6 prod / 1 shadow / 4 candidate / 37 experimental / 50 deprecated), 290 deploy units (215 system + 75 user), 19 alembic migrations, 407 research items across 22 categories.
+
+### Dashboard Re-Audit + Repo Security Tightening — 2026-05-14 → 2026-05-15 PM
+
+Two-prompt session from "re-examine the entire dashboard as before with ultraplan" → "anything we need to tighten security of the repo itself on gh?" → **12 PRs merged in ~12 hours**.
+
+**Dashboard re-audit (9 PRs).** Plan file `~/.claude/plans/vast-sniffing-hickey.md` → 8-workstream multi-agent audit deliverable at `docs/audits/2026-05-14/` (PR #87).
+
+| PR | Title | Outcome |
+|---|---|---|
+| #87 | `docs(audit): 2026-05-14 dashboard re-examination` | 8-workstream audit (9 md + 23 snapshot JSONs); P0/P1/P2 gap matrix; verified-OK list |
+| #89 / #92 / #93 | Halt-panel `sibyl_events` join cascade | Production 4 latched halts now surface real reason (`reconciliation_escalation`), layer (KillSwitch), threshold/value/exceeded_pct, trace_id. PR #71's write-path-only fix finally closed end-to-end. |
+| #90 | `ibgateway.service Restart=always` | Survives IB protocol's daily clean exit (`status=0`); postmortem P0-3 closed. |
+| #94 | `alpha_decay_watcher` clock-relative fixtures | Time-bomb test defused — was about to start failing daily as wall-clock crossed the 30-day window threshold. |
+| #98 | OCaml opam `maintainer` + `authors` | OCaml CI red-on-every-PR (1+ week baseline) → green. |
+| #101 | Audit cleanup bundle | 6 files: endpoint_smoke 12/12, settlement 2/2, IBKR partial; doc-drift sweep (README is_healthy, CLAUDE.md 9-events, ADR-002 audit-trail wording). |
+| #102 | IBKR probe-states test full rewrite | 11/11 pass — three layers of API drift closed (`_probe`→`probe_once`, `tick()`→inline `probe + _update_status + _write_state`, ProbeResult dataclass). |
+
+**Repo security tightening (3 PRs + 2 settings).**
+
+| PR | Title | Outcome |
+|---|---|---|
+| #108 | `chore(deps): close 5 HIGH dependabot advisories` | urllib3 2.7.0, python-multipart 0.0.28, mako 1.3.12. All 5 HIGH alerts → 0. |
+| #109 | `chore(ci): pin GitHub Actions to SHAs` | 21 `uses:` lines SHA-pinned. Blocks tj-actions/changed-files-style supply-chain attack. |
+| #111 | `chore(security): gitleaks pre-commit + CI gate` | Free replacement for GHAS-gated secret scanning push protection. Pre-commit hook + CI job + `.gitleaks.toml` allowlist. |
+
+Settings flips (`gh api -X PATCH`): `delete_branch_on_merge=true`; squash-only merging (`allow_merge_commit=false`, `allow_rebase_merge=false`).
+
+**Documented gotcha** (saved to auto-memory `feedback_github_security_tier_gating.md`): GitHub API silently no-ops PATCHes to `security_and_analysis.secret_scanning_push_protection.status` and `actions/permissions/workflow.sha_pinning_required` when the plan tier doesn't support them — 200 OK but the field stays disabled/null. Both features are GHAS-gated for private repos, not "free as of 2024" as I'd wrongly claimed. Always re-read after a settings PATCH.
+
+**Open operator decisions** (only fixable with $): GitHub Pro $4/mo for rulesets-enforced signed commits + required CI checks; audit `jtyree` + `jixo434` write access (both can push unsigned commits directly to main today); defer GHAS unless threat model changes (gitleaks + mypy + ruff cover the overlap).
+
+**Patterns named this session**:
+1. **Write-path-only-fix recurs**: PR #71 (KillSwitch → sibyl_events) wrote without re-pointing the read; PR #78 (AuditTrail events) wrote without UI surface; PR #80 (canary write fix) didn't re-point freshness panel. Audit checklist add: "verify read path consumes new write" on every observability change.
+2. **Test fixture rot is layered**: surface fix exposes deeper rot. IBKR test had three drift layers (kwarg → attr → method) before passing. P3 filed: `scripts/check_test_api_drift.py` linter comparing mocked attribute names against the live module's symbol table.
+
+**End-state numbers (post-sync 2026-05-15 PM):** 934 Python src + 39 R + 7 SQL + 6 Stan + 199 OCaml, **19,902 unit + 613 integration = 20,515 tests** collected, 98 models in registry (unchanged), **292 deploy units (215 system + 77 user)**, 19 alembic migrations, 407 research items across 22 categories. Dependabot HIGH alerts: 5 → 0.
