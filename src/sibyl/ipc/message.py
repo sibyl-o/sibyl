@@ -27,10 +27,19 @@ class MLSignal:
 
 @dataclass(frozen=True, slots=True)
 class SignalQueue:
-    """Wrapper matching OCaml signal_queue type."""
+    """Wrapper matching OCaml signal_queue type.
+
+    Audit R-P1-2: ``correlation_id`` is optional and propagates the
+    request-scoped trace ID across the Python↔OCaml bridge so an operator
+    can grep one ID across both sides — see :mod:`sibyl.ipc.bridge` for
+    the contextvar-driven injection path. Backwards-compatible: older
+    OCaml writers that don't emit the field still parse cleanly here
+    (default None), and the JSON envelope omits it via ``_strip_none``.
+    """
 
     signals: list[MLSignal]
     updated_at: str
+    correlation_id: str | None = None
 
 
 # ── Position ledger (OCaml writes, Python reads) ─────────────
@@ -58,13 +67,18 @@ class PositionEntry:
 
 @dataclass(frozen=True, slots=True)
 class PositionLedger:
-    """Full position state from OCaml DX."""
+    """Full position state from OCaml DX.
+
+    Audit R-P1-2: ``correlation_id`` propagates the request trace ID
+    across the bridge. See :class:`SignalQueue` for the rationale.
+    """
 
     positions: list[PositionEntry]
     total_equity_cents: int
     net_delta: float
     updated_at: str
     source: str  # "dx" or "sibyl"
+    correlation_id: str | None = None
 
 
 # ── Halt sentinel (bidirectional) ─────────────────────────────
@@ -72,12 +86,18 @@ class PositionLedger:
 
 @dataclass(frozen=True, slots=True)
 class HaltState:
-    """Cross-system emergency stop."""
+    """Cross-system emergency stop.
+
+    Audit R-P1-2: ``correlation_id`` propagates the originating trip
+    trace ID so a halt that flowed from a Python-side ``KillSwitch._trigger``
+    can be correlated with the OCaml-side observer (and vice versa).
+    """
 
     halted: bool
     reason: str
     source: str  # "dx" or "sibyl"
     halted_at: str
+    correlation_id: str | None = None
 
 
 # ── Heartbeat (bidirectional, fields optional) ────────────────
@@ -85,10 +105,16 @@ class HaltState:
 
 @dataclass(slots=True)
 class Heartbeat:
-    """Liveness heartbeat. Fields are optional (omitted when None in OCaml)."""
+    """Liveness heartbeat. Fields are optional (omitted when None in OCaml).
+
+    Audit R-P1-2: ``correlation_id`` lets an operator who's investigating
+    a stale heartbeat trace the originating health-check across both
+    sides of the bridge.
+    """
 
     dx_last_seen: str | None = None
     sibyl_last_seen: str | None = None
+    correlation_id: str | None = None
 
 
 # ── Regime state (Python writes, OCaml reads) ────────────────
@@ -96,13 +122,18 @@ class Heartbeat:
 
 @dataclass(frozen=True, slots=True)
 class RegimeIPC:
-    """HMM regime state for OCaml's regime router."""
+    """HMM regime state for OCaml's regime router.
+
+    Audit R-P1-2: ``correlation_id`` ties a regime publication back to
+    the upstream HMM forward-pass that produced it.
+    """
 
     direction: int  # 0=bull, 1=neutral, 2=bear
     direction_probs: list[float]  # [P(bull), P(neutral), P(bear)]
     realized_vol_24h: float
     updated_at: str
     source: str  # "hmm_v1", etc.
+    correlation_id: str | None = None
 
 
 # ── Vol regime (OCaml writes, Python reads) ──────────────────
@@ -110,11 +141,16 @@ class RegimeIPC:
 
 @dataclass(frozen=True, slots=True)
 class VolRegimeIPC:
-    """High-freq vol regime from OCaml DX (2-min Deribit tick mid-prices)."""
+    """High-freq vol regime from OCaml DX (2-min Deribit tick mid-prices).
+
+    Audit R-P1-2: ``correlation_id`` ties a vol-regime publication to the
+    OCaml-side computation context that produced it.
+    """
 
     vol_regime: str  # "low", "medium", "high"
     vol_percentile: float  # 0.0-1.0
     updated_at: str  # ISO 8601 UTC
+    correlation_id: str | None = None
 
 
 # ── Contract edges (Python writes, OCaml reads) ──────────────
@@ -468,7 +504,11 @@ def _strip_none(d: dict) -> dict:
 def signal_queue_from_json(data: dict) -> SignalQueue:
     """Parse signal_queue JSON dict."""
     signals = [MLSignal(**s) for s in data["signals"]]
-    return SignalQueue(signals=signals, updated_at=data["updated_at"])
+    return SignalQueue(
+        signals=signals,
+        updated_at=data["updated_at"],
+        correlation_id=data.get("correlation_id"),
+    )
 
 
 def position_ledger_from_json(data: dict) -> PositionLedger:
@@ -496,12 +536,19 @@ def position_ledger_from_json(data: dict) -> PositionLedger:
         net_delta=data["net_delta"],
         updated_at=data["updated_at"],
         source=data["source"],
+        correlation_id=data.get("correlation_id"),
     )
 
 
 def halt_state_from_json(data: dict) -> HaltState:
     """Parse halt_state JSON dict."""
-    return HaltState(**data)
+    return HaltState(
+        halted=data["halted"],
+        reason=data["reason"],
+        source=data["source"],
+        halted_at=data["halted_at"],
+        correlation_id=data.get("correlation_id"),
+    )
 
 
 def heartbeat_from_json(data: dict) -> Heartbeat:
@@ -509,12 +556,20 @@ def heartbeat_from_json(data: dict) -> Heartbeat:
     return Heartbeat(
         dx_last_seen=data.get("dx_last_seen"),
         sibyl_last_seen=data.get("sibyl_last_seen"),
+        correlation_id=data.get("correlation_id"),
     )
 
 
 def regime_ipc_from_json(data: dict) -> RegimeIPC:
     """Parse regime_ipc JSON dict."""
-    return RegimeIPC(**data)
+    return RegimeIPC(
+        direction=data["direction"],
+        direction_probs=data["direction_probs"],
+        realized_vol_24h=data["realized_vol_24h"],
+        updated_at=data["updated_at"],
+        source=data["source"],
+        correlation_id=data.get("correlation_id"),
+    )
 
 
 def vol_regime_ipc_from_json(data: dict) -> VolRegimeIPC:
@@ -523,6 +578,7 @@ def vol_regime_ipc_from_json(data: dict) -> VolRegimeIPC:
         vol_regime=data["vol_regime"],
         vol_percentile=float(data["vol_percentile"]),
         updated_at=data["updated_at"],
+        correlation_id=data.get("correlation_id"),
     )
 
 

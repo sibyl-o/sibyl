@@ -183,6 +183,10 @@ let write_halt t ~reason =
     ; reason
     ; source = t.source
     ; halted_at = now_iso ()
+    ; correlation_id = None  (* R-P1-2: optional trace ID; OCaml-side
+                                writers don't have a contextvar source
+                                yet, so emit None — Python-side writers
+                                populate via [DXBridge] when present. *)
     }
   in
   let json = Message.yojson_of_halt_state halt in
@@ -225,11 +229,15 @@ let write_heartbeat t =
   let existing =
     match read_json ~path:hb_path ~of_yojson:Message.heartbeat_of_yojson with
     | Ok (Some hb) -> hb
-    | _ -> { dx_last_seen = None; sibyl_last_seen = None }
+    | _ -> { dx_last_seen = None; sibyl_last_seen = None; correlation_id = None }
   in
   let updated : Message.heartbeat =
     { dx_last_seen = Some (now_iso ())
     ; sibyl_last_seen = existing.sibyl_last_seen
+    ; correlation_id = existing.correlation_id  (* preserve any trace ID
+                                                   that was set on the prior
+                                                   heartbeat (e.g. by a
+                                                   Python-side writer). *)
     }
   in
   let json = Message.yojson_of_heartbeat updated in

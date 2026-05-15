@@ -25,6 +25,7 @@ let test_write_read_vol_regime () =
     { vol_regime = "high"
     ; vol_percentile = 0.85
     ; updated_at = now_iso ()
+    ; correlation_id = None
     }
   in
   (match Sibyl_ipc.Bridge.write_vol_regime bridge msg with
@@ -61,7 +62,7 @@ let test_vol_regime_corrupt () =
 let test_vol_regime_atomic () =
   let bridge = make_bridge () in
   let msg : Sibyl_ipc.Message.vol_regime_ipc =
-    { vol_regime = "low"; vol_percentile = 0.15; updated_at = now_iso () }
+    { vol_regime = "low"; vol_percentile = 0.15; updated_at = now_iso (); correlation_id = None }
   in
   (match Sibyl_ipc.Bridge.write_vol_regime bridge msg with
    | Ok () -> ()
@@ -115,7 +116,7 @@ let test_vol_arb_corrupt () =
 let test_check_files_vol_present () =
   let bridge = make_bridge () in
   let vr : Sibyl_ipc.Message.vol_regime_ipc =
-    { vol_regime = "medium"; vol_percentile = 0.5; updated_at = now_iso () }
+    { vol_regime = "medium"; vol_percentile = 0.5; updated_at = now_iso (); correlation_id = None }
   in
   let va : Sibyl_ipc.Message.vol_arb_ipc =
     { mean_zscore = 0.9; net_skew = 0.1; n_expiries = 2; updated_at = now_iso () }
@@ -135,10 +136,10 @@ let test_check_files_vol_present () =
 let test_vol_regime_overwrite () =
   let bridge = make_bridge () in
   let msg1 : Sibyl_ipc.Message.vol_regime_ipc =
-    { vol_regime = "low"; vol_percentile = 0.10; updated_at = now_iso () }
+    { vol_regime = "low"; vol_percentile = 0.10; updated_at = now_iso (); correlation_id = None }
   in
   let msg2 : Sibyl_ipc.Message.vol_regime_ipc =
-    { vol_regime = "high"; vol_percentile = 0.90; updated_at = now_iso () }
+    { vol_regime = "high"; vol_percentile = 0.90; updated_at = now_iso (); correlation_id = None }
   in
   (match Sibyl_ipc.Bridge.write_vol_regime bridge msg1 with
    | Ok () -> ()

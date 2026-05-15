@@ -41,6 +41,7 @@ let test_write_read_positions () =
     ; net_delta = 5.0
     ; updated_at = now_iso ()
     ; source = "dx"
+    ; correlation_id = None
     }
   in
   (match Sibyl_ipc.Bridge.write_positions bridge ledger with
@@ -71,7 +72,7 @@ let test_positions_atomic () =
   let bridge = make_bridge () in
   let ledger : Sibyl_ipc.Message.position_ledger =
     { positions = []; total_equity_cents = 0; net_delta = 0.0
-    ; updated_at = now_iso (); source = "dx" }
+    ; updated_at = now_iso (); source = "dx"; correlation_id = None }
   in
   (match Sibyl_ipc.Bridge.write_positions bridge ledger with
    | Ok () -> ()
@@ -133,6 +134,7 @@ let test_write_read_signals () =
           ; created_at = now_iso ()
           } ]
     ; updated_at = now_iso ()
+    ; correlation_id = None
     }
   in
   let json = Sibyl_ipc.Message.yojson_of_signal_queue queue in
@@ -187,6 +189,7 @@ let test_sibyl_alive_true () =
   let hb : Sibyl_ipc.Message.heartbeat =
     { dx_last_seen = None
     ; sibyl_last_seen = Some (now_iso ())
+    ; correlation_id = None
     }
   in
   let json = Sibyl_ipc.Message.yojson_of_heartbeat hb in
@@ -207,6 +210,7 @@ let test_sibyl_alive_stale () =
     { dx_last_seen = None
     ; sibyl_last_seen =
         Some (Time_float.to_string_iso8601_basic old_time ~zone:Time_float.Zone.utc)
+    ; correlation_id = None
     }
   in
   let json = Sibyl_ipc.Message.yojson_of_heartbeat hb in
@@ -267,7 +271,7 @@ let test_positions_update_on_fill () =
   (* Initial empty positions *)
   let ledger : Sibyl_ipc.Message.position_ledger =
     { positions = []; total_equity_cents = 10_000_00; net_delta = 0.0
-    ; updated_at = now_iso (); source = "dx" }
+    ; updated_at = now_iso (); source = "dx"; correlation_id = None }
   in
   (match Sibyl_ipc.Bridge.write_positions bridge ledger with
    | Ok () -> ()
@@ -279,7 +283,7 @@ let test_positions_update_on_fill () =
           ; avg_price_cents = 9500_00; delta = 3.0
           ; updated_at = now_iso (); asset_class = None } ]
     ; total_equity_cents = 10_000_00; net_delta = 3.0
-    ; updated_at = now_iso (); source = "dx" }
+    ; updated_at = now_iso (); source = "dx"; correlation_id = None }
   in
   (match Sibyl_ipc.Bridge.write_positions bridge updated with
    | Ok () -> ()
@@ -306,7 +310,7 @@ let test_multiple_positions () =
           ; asset_class = Some "us_option" }
         ]
     ; total_equity_cents = 15_000_00; net_delta = 7.5
-    ; updated_at = now_iso (); source = "dx" }
+    ; updated_at = now_iso (); source = "dx"; correlation_id = None }
   in
   (match Sibyl_ipc.Bridge.write_positions bridge ledger with
    | Ok () -> ()
@@ -328,6 +332,7 @@ let test_signal_queue_multiple () =
           ; regime = 2; source = "crypto_v6"; created_at = now_iso () }
         ]
     ; updated_at = now_iso ()
+    ; correlation_id = None
     }
   in
   let json = Sibyl_ipc.Message.yojson_of_signal_queue queue in
@@ -359,7 +364,7 @@ let test_concurrent_writes_safe () =
           ; avg_price_cents = 9000_00; delta = 1.0; updated_at = now_iso ()
           ; asset_class = None } ]
     ; total_equity_cents = 10_000_00; net_delta = 1.0
-    ; updated_at = now_iso (); source = "dx" }
+    ; updated_at = now_iso (); source = "dx"; correlation_id = None }
   in
   let ledger2 : Sibyl_ipc.Message.position_ledger =
     { positions =
@@ -367,7 +372,7 @@ let test_concurrent_writes_safe () =
           ; avg_price_cents = 9500_00; delta = 2.0; updated_at = now_iso ()
           ; asset_class = None } ]
     ; total_equity_cents = 11_000_00; net_delta = 2.0
-    ; updated_at = now_iso (); source = "dx" }
+    ; updated_at = now_iso (); source = "dx"; correlation_id = None }
   in
   (match Sibyl_ipc.Bridge.write_positions bridge ledger1 with
    | Ok () -> ()
@@ -403,6 +408,7 @@ let test_read_regime_valid () =
     ; realized_vol_24h = 0.42
     ; updated_at = now_iso ()
     ; source = "hmm_v1"
+    ; correlation_id = None
     }
   in
   let json = Sibyl_ipc.Message.yojson_of_regime_ipc regime in
@@ -437,6 +443,7 @@ let test_regime_stale_old () =
     ; realized_vol_24h = 0.35
     ; updated_at = "2020-01-01T00:00:00Z"
     ; source = "hmm_v1"
+    ; correlation_id = None
     }
   in
   let json = Sibyl_ipc.Message.yojson_of_regime_ipc regime in
@@ -455,6 +462,7 @@ let test_regime_fresh () =
     ; realized_vol_24h = 0.42
     ; updated_at = now_iso ()
     ; source = "hmm_v1"
+    ; correlation_id = None
     }
   in
   let json = Sibyl_ipc.Message.yojson_of_regime_ipc regime in
@@ -517,6 +525,7 @@ let test_heartbeat_stale_check () =
     { dx_last_seen = None
     ; sibyl_last_seen =
         Some (Time_float.to_string_iso8601_basic old_time ~zone:Time_float.Zone.utc)
+    ; correlation_id = None
     }
   in
   let json = Sibyl_ipc.Message.yojson_of_heartbeat hb in

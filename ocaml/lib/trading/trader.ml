@@ -411,6 +411,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
            { vol_regime = vol_str
            ; vol_percentile = Vol_regime.current_percentile vr
            ; updated_at = Sibyl_ipc.Bridge.now_iso ()
+           ; correlation_id = None  (* R-P1-2 *)
            }
          in
          ignore (Sibyl_ipc.Bridge.write_vol_regime b msg : (unit, string) Result.t)

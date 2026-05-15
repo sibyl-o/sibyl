@@ -29,6 +29,9 @@ type registry =
   ; leader_signals : int           (** leader_signals *)
   ; order_request : int            (** order_request *)
   ; order_response : int           (** order_response *)
+  ; signal_queue : int             (** signal_queue *)
+  ; regime_ipc : int               (** regime_ipc *)
+  ; vol_regime_ipc : int           (** vol_regime_ipc *)
   ; written_at : string
   }
 [@@deriving yojson]
@@ -45,13 +48,23 @@ let current : registry =
      consumers without having to infer from the instrument string. v1
      payloads still parse cleanly because the field is omitted entirely
      when [None]. *)
-  ; positions = 2
-  ; halt = 1
-  ; heartbeat = 1
+  (* v3 (2026-05-15, R-P1-2): position_ledger adds optional
+     [correlation_id : string option [@yojson.option]] for cross-language
+     trace propagation. v2 payloads still parse cleanly. *)
+  ; positions = 3
+  (* R-P1-2 bumps: halt_state + heartbeat add optional [correlation_id]. *)
+  ; halt = 2
+  ; heartbeat = 2
   ; contract_edges = 1
   ; leader_signals = 1
   ; order_request = 1
   ; order_response = 1
+  (* R-P1-2 (2026-05-15): three message types not previously tracked in
+     the registry now opt in so version drift is visible at startup. All
+     three add only the optional [correlation_id] field. *)
+  ; signal_queue = 2
+  ; regime_ipc = 2
+  ; vol_regime_ipc = 2
   ; written_at = ""  (* filled at write time *)
   }
 
