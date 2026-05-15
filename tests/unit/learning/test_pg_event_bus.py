@@ -360,6 +360,57 @@ class TestPgPersistence:
         assert "trace_id" not in payload
         assert params[2] is None  # domain
 
+    def test_publish_risk_breach_position_limits_writes_to_sibyl_events(self):
+        """Audit R-RISK-1 — position-limits trip persists with channel=
+        risk_breach, event_type=position_limits, full layer/reason payload."""
+        bus, conn, cursor = self._make_bus_with_mock_conn()
+        bus.publish_risk_breach(
+            gate="position_limits",
+            layer="single_position",
+            reason="size_exceeds_5pct_bankroll",
+            contract_id="KXNHLGAME-26MAY15-CHI",
+            value=0.07,
+            threshold=0.05,
+            domain="nhl",
+            trace_id="trace_xyz789",
+        )
+        cursor.execute.assert_called_once()
+        sql, params = cursor.execute.call_args[0]
+        assert "INSERT INTO sibyl_events" in sql
+        assert params[0] == "risk_breach"
+        assert params[1] == "position_limits"
+        assert params[2] == "nhl"
+        payload = params[3].adapted
+        assert payload["gate"] == "position_limits"
+        assert payload["layer"] == "single_position"
+        assert payload["reason"] == "size_exceeds_5pct_bankroll"
+        assert payload["contract_id"] == "KXNHLGAME-26MAY15-CHI"
+        assert payload["value"] == 0.07
+        assert payload["threshold"] == 0.05
+        assert payload["trace_id"] == "trace_xyz789"
+
+    def test_publish_risk_breach_cvar_minimal_payload(self):
+        """The contract_id/value/threshold fields are optional — CVaR trips
+        from background refits don't have a concrete signal yet."""
+        bus, conn, cursor = self._make_bus_with_mock_conn()
+        bus.publish_risk_breach(
+            gate="cvar",
+            layer="extreme_tail_risk",
+            reason="GPD shape >= 1.0",
+        )
+        cursor.execute.assert_called_once()
+        sql, params = cursor.execute.call_args[0]
+        assert params[0] == "risk_breach"
+        assert params[1] == "cvar"
+        assert params[2] is None
+        payload = params[3].adapted
+        assert payload["gate"] == "cvar"
+        assert payload["layer"] == "extreme_tail_risk"
+        assert "contract_id" not in payload
+        assert "value" not in payload
+        assert "threshold" not in payload
+        assert "trace_id" not in payload
+
 
 # ── Reconnect + ordering — production stability surface ──────────────
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 from sibyl.markets.base import Position, Side
 from sibyl.risk.position_limits import LimitConfig, PositionLimitChecker
 from sibyl.trading.signal import Signal
@@ -494,3 +496,91 @@ class TestGroupResolver:
         assert result.approved
         assert result.reduced
         assert sig.quantity <= 10
+
+
+# ============================================================
+# Audit R-RISK-1 — sibyl_events publishing on rejection
+# ============================================================
+
+
+class TestRiskBreachPublishing:
+    """When a layer rejects a signal, PositionLimitChecker must call
+    event_bus.publish_risk_breach (when injected). Mirrors the KillSwitch
+    pattern from PR #71. Caller-provided MagicMock keeps the test free of
+    DB / connection state."""
+
+    def _maxed_existing(self):
+        """Existing position at 5% layer-1 cap — blocks any further qty."""
+        return _position(quantity=100, avg_entry_cents=50)  # 5,000¢ = 5%
+
+    def test_no_event_bus_no_publish(self):
+        """Backwards-compat: callers without an injected bus see no call.
+
+        Prevents the ``AttributeError: NoneType has no publish_risk_breach``
+        regression class that would happen if we forgot the None-guard."""
+        checker = PositionLimitChecker(bankroll_cents=100_000)
+        sig = _signal(quantity=10, price_cents=50)
+        result = checker.check(sig, [self._maxed_existing()])
+        assert not result.approved
+        # No bus injected — no exception, no call recorded anywhere.
+
+    def test_layer1_rejection_publishes(self):
+        """Layer 1 rejection emits gate=position_limits, layer carrying the
+        rejecting layer string, reason from result, contract_id from signal."""
+        bus = MagicMock()
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,
+            event_bus=bus,
+            domain="nhl",
+        )
+        sig = _signal(contract_id="TEST-01", quantity=10, price_cents=50)
+        result = checker.check(sig, [self._maxed_existing()])
+        assert not result.approved
+        bus.publish_risk_breach.assert_called_once()
+        kwargs = bus.publish_risk_breach.call_args.kwargs
+        assert kwargs["gate"] == "position_limits"
+        assert kwargs["layer"] == result.layer
+        assert kwargs["contract_id"] == "TEST-01"
+        assert kwargs["domain"] == "nhl"
+        assert "reason" in kwargs
+
+    def test_event_bus_failure_does_not_crash_check(self):
+        """publish_risk_breach raising must NOT propagate to the trade-decision
+        path. Mirrors the KillSwitch persistence path's error discipline."""
+        bus = MagicMock()
+        bus.publish_risk_breach.side_effect = RuntimeError("PG down")
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,
+            event_bus=bus,
+        )
+        sig = _signal(quantity=10, price_cents=50)
+        # Must not raise — the rejection result must still be returned.
+        result = checker.check(sig, [self._maxed_existing()])
+        assert not result.approved
+
+    def test_approved_signal_does_not_publish(self):
+        """Only rejections produce events — approved signals are silent."""
+        bus = MagicMock()
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,
+            event_bus=bus,
+        )
+        sig = _signal(quantity=5, price_cents=50)  # 250¢ = 0.25%
+        result = checker.check(sig, [])
+        assert result.approved
+        bus.publish_risk_breach.assert_not_called()
+
+    def test_trace_id_propagated_from_signal_metadata(self):
+        """If the signal carries a trace_id in metadata, the bus call uses it
+        — closes the cross-process audit chain so an operator can grep one
+        ID across kill_switch + risk_breach + settlement events."""
+        bus = MagicMock()
+        checker = PositionLimitChecker(
+            bankroll_cents=100_000,
+            event_bus=bus,
+        )
+        sig = _signal(quantity=10, price_cents=50)
+        sig.metadata = {"trace_id": "trace_pos_lim_abc"}
+        checker.check(sig, [self._maxed_existing()])
+        kwargs = bus.publish_risk_breach.call_args.kwargs
+        assert kwargs["trace_id"] == "trace_pos_lim_abc"

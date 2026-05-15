@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from scipy.stats import genpareto
@@ -428,6 +429,8 @@ class CVaRGate:
         self,
         config: TailRiskConfig | None = None,
         window_selector: AdaptiveWindowSelector | None = None,
+        event_bus: Any | None = None,
+        domain: str | None = None,
     ) -> None:
         self.config = config or TailRiskConfig()
         self._estimator = TailRiskEstimator(self.config)
@@ -438,6 +441,12 @@ class CVaRGate:
         self._timestamps: list[float] = []
         self._daily_returns: list[float] = []
         self._window_selector = window_selector
+        # Audit R-RISK-1: optional event bus for sibyl_events writes on
+        # non-approved (extreme tail risk) trips. Mirrors KillSwitch + the
+        # PositionLimits pattern. Optional so callers without a bus injected
+        # keep working unchanged.
+        self._event_bus = event_bus
+        self._domain = domain
 
     @property
     def estimator(self) -> TailRiskEstimator:
@@ -514,18 +523,20 @@ class CVaRGate:
         except ValueError:
             # shape >= 1.0 → infinite mean → extreme tail risk, block
             logger.warning("CVaR undefined (shape >= 1.0), blocking signal")
-            return CVaRCheckResult(
+            result = CVaRCheckResult(
                 approved=False,
                 scale=0.0,
                 reason="infinite_mean_tail_risk (GPD shape >= 1.0)",
                 is_extreme=True,
             )
+            self._publish_breach(signal, result)
+            return result
         except RuntimeError:
             # Not fitted — pass through (cold start)
             return CVaRCheckResult(approved=True, scale=1.0, reason="cvar_not_fitted")
 
         if cvar_cents >= self.config.extreme_cvar_cents:
-            return CVaRCheckResult(
+            result = CVaRCheckResult(
                 approved=False,
                 scale=0.0,
                 reason=(
@@ -534,6 +545,8 @@ class CVaRGate:
                 cvar_cents=cvar_cents,
                 is_extreme=True,
             )
+            self._publish_breach(signal, result, value=float(cvar_cents))
+            return result
 
         if cvar_cents >= self.config.elevated_cvar_cents:
             return CVaRCheckResult(
@@ -551,3 +564,41 @@ class CVaRGate:
             scale=1.0,
             cvar_cents=cvar_cents,
         )
+
+    def _publish_breach(
+        self,
+        signal: Signal,
+        result: CVaRCheckResult,
+        *,
+        value: float | None = None,
+    ) -> None:
+        """Publish a CVaR-extreme trip to ``sibyl_events`` (audit R-RISK-1).
+
+        Mirrors :meth:`PositionLimits._publish_breach`. Best-effort — exceptions
+        in the bus call are swallowed so a degraded PG can't break the
+        risk-decision hot path.
+        """
+        if self._event_bus is None:
+            return
+        try:
+            trace_id = None
+            meta = signal.metadata or {}
+            if isinstance(meta, dict):
+                tid = meta.get("trace_id")
+                if isinstance(tid, str) and tid:
+                    trace_id = tid
+            self._event_bus.publish_risk_breach(
+                gate="cvar",
+                layer="extreme_tail_risk" if result.is_extreme else "elevated_tail_risk",
+                reason=result.reason or "cvar_breach",
+                contract_id=getattr(signal, "contract_id", None),
+                value=value,
+                threshold=float(self.config.extreme_cvar_cents),
+                domain=self._domain,
+                trace_id=trace_id,
+            )
+        except Exception:  # noqa: BLE001 — must never crash the risk path
+            logger.warning(
+                "CVaRGate: publish_risk_breach failed",
+                exc_info=True,
+            )
