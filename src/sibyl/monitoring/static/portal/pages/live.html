@@ -30,6 +30,19 @@
   <div class="widget-body" id="live-failed-units-mount"></div>
 </div>
 
+<!-- Per-section handler error rates (audit R-P2-4). Counts both
+     uncaught route exceptions (via ASGI middleware) AND handlers that
+     caught exceptions internally and returned 200-with-empty (via
+     _safe_error instrumentation). Hidden when no errors in the last
+     hour — operator focuses elsewhere when nothing's actively broken. -->
+<div class="widget" id="live-handler-errors-widget" data-widget-id="live-handler-errors" style="margin-bottom: 8px; display: none">
+  <div class="widget-header">
+    <span class="title">Handler errors</span>
+    <span class="muted" id="live-handler-errors-summary"></span>
+  </div>
+  <div class="widget-body" id="live-handler-errors-mount"></div>
+</div>
+
 <!-- Stat strip — top row of stat cards -->
 <div class="stat-strip" id="live-stat-strip">
   <div data-stat="nav"></div>
@@ -112,6 +125,7 @@
     bootWorklist();
     bootHalts();
     bootFailedUnits();
+    bootHandlerErrors();
     bootStats();
     bootTraders();
     bootIPCFeeds();
@@ -126,6 +140,12 @@
     // operators want to see them without a page reload.
     if (App.pages.live._failedUnitsTimer) clearInterval(App.pages.live._failedUnitsTimer);
     App.pages.live._failedUnitsTimer = setInterval(bootFailedUnits, 30_000);
+    // Refresh handler-errors every 60s — slower than failed-units because
+    // handler errors are accumulating-counter shaped (not state-flip), so
+    // a 60s cadence still surfaces a sustained burst within the operator's
+    // attention window without polling overhead.
+    if (App.pages.live._handlerErrorsTimer) clearInterval(App.pages.live._handlerErrorsTimer);
+    App.pages.live._handlerErrorsTimer = setInterval(bootHandlerErrors, 60_000);
     // Listen to relevant WS events for visual flashes + worklist refresh.
     App.on("kill_switch_change", () => { bootGates(); bootWorklist(); bootHalts(); });
     App.on("recommendation_decided", () => { bootRecs(); bootWorklist(); });
@@ -297,6 +317,61 @@
               <div style="margin-top:4px;padding-left:8px;font-size:11px;color:#aaa">
                 <span class="muted">recover:</span>
                 <code>journalctl ${u.scope === "user" ? "--user " : ""}-u ${App.escapeHtml(u.unit)} --no-pager -n 30</code>
+              </div>
+            </div>`;
+          }).join("")}
+        </div>`;
+    } catch (err) {
+      mount.innerHTML = `<div class="page-error">${err}</div>`;
+      widget.style.display = "";
+    }
+  }
+
+  // Per-section handler errors (audit R-P2-4). Polled every 60s from
+  // App.pages.live's setInterval. Hidden when total_1h == 0 — operator
+  // focuses elsewhere when nothing's actively broken.
+  async function bootHandlerErrors() {
+    const widget = document.getElementById("live-handler-errors-widget");
+    const mount = document.getElementById("live-handler-errors-mount");
+    const summary = document.getElementById("live-handler-errors-summary");
+    if (!widget || !mount) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/handler-errors");
+      const sections = (data.sections || []).filter(s => (s.errors_1h || 0) > 0);
+      const total_1h = data.total_1h || 0;
+      if (total_1h === 0 || sections.length === 0) {
+        widget.style.display = "none";
+        return;
+      }
+      widget.style.display = "";
+      // Sort by severity (red→yellow→green) then by errors_1h desc so
+      // the operator sees the worst section at top.
+      const colorRank = { red: 0, yellow: 1, green: 2 };
+      sections.sort((a, b) => {
+        const c = (colorRank[a.color] ?? 3) - (colorRank[b.color] ?? 3);
+        return c !== 0 ? c : (b.errors_1h - a.errors_1h);
+      });
+      const reds = sections.filter(s => s.color === "red").length;
+      const ambers = sections.filter(s => s.color === "yellow").length;
+      summary.textContent =
+        `${total_1h} errors / 1h · ${reds} red · ${ambers} yellow`;
+
+      const colorHex = { red: "#d04848", yellow: "#d4a843", green: "#22c55e" };
+      mount.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:6px;font-size:12px">
+          ${sections.map(s => {
+            const color = colorHex[s.color] || "#888";
+            return `
+            <div style="border-left:3px solid ${color};padding:6px 8px;background:rgba(255,255,255,0.02)">
+              <div style="display:flex;align-items:center;gap:8px">
+                <strong style="color:${color}">${App.escapeHtml(s.section)}</strong>
+                <span style="flex:1"></span>
+                <span class="muted" style="font-size:11px">${s.errors_5m}/5m</span>
+                <span style="font-size:13px;color:${color};font-weight:600">${s.errors_1h}/1h</span>
+              </div>
+              <div style="margin-top:4px;padding-left:8px;font-size:11px;color:#aaa">
+                <span class="muted">grep:</span>
+                <code>journalctl --user -u sibyl-dashboard --since "1h ago" | grep "id="</code>
               </div>
             </div>`;
           }).join("")}

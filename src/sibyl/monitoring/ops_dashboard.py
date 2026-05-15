@@ -1981,6 +1981,15 @@ def create_app(project_root: Path | None = None) -> Any:
 
     app.add_middleware(_BearerAuthMiddleware)
 
+    # -- Handler-error counter (audit R-P2-4) -------------------------------
+    # Mounts BEFORE the route handlers so uncaught exceptions land in the
+    # per-section counter. The complementary "caught and swallowed"
+    # exception path is instrumented inside ``_safe_error()`` directly,
+    # so both flavours of handler failure surface in the Live page widget.
+    from sibyl.monitoring.middleware.handler_errors import HandlerErrorCountMiddleware
+
+    app.add_middleware(HandlerErrorCountMiddleware)
+
     # -- CSP + security headers ---------------------------------------------
     # The portal serves static JS that holds the operator's API key in
     # localStorage. A successful XSS would let an attacker exfil it. CSP

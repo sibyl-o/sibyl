@@ -59,9 +59,17 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: _opam
-          key: opam-${{ runner.os }}-${{ runner.name }}-${{ hashFiles('ocaml/sibyl_dx.opam', 'ocaml/dune-project') }}
+          # Double-hyphen separator after runner.name — same fix as
+          # PR #88 for the venv cache. Without it, restore-keys prefix
+          # `opam-Linux-gmk-nucbox-` prefix-matches the longer
+          # `opam-Linux-gmk-nucbox-2-...` cache when the job lands on
+          # the unnumbered `gmk-nucbox` runner, restoring runner-2's
+          # _opam (with /home/sibyl/gh-runner-2/... absolute symlinks)
+          # onto runner-1, which then fails with `Makefile.config: No
+          # such file or directory` because the symlinks dangle.
+          key: opam-${{ runner.os }}-${{ runner.name }}--${{ hashFiles('ocaml/sibyl_dx.opam', 'ocaml/dune-project') }}
           restore-keys: |
-            opam-${{ runner.os }}-${{ runner.name }}-
+            opam-${{ runner.os }}-${{ runner.name }}--
 
       # Phase L.24 — also cache dune's incremental build dir. Without
       # this, every run re-compiles the whole 200-file lib + test tree
@@ -71,9 +79,10 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ocaml/_build
-          key: dune-build-${{ runner.os }}-${{ runner.name }}-${{ hashFiles('ocaml/sibyl_dx.opam', 'ocaml/dune-project', 'ocaml/lib/**/*.ml', 'ocaml/lib/**/*.mli', 'ocaml/test/**/*.ml') }}
+          # See opam-switch cache above for the double-hyphen rationale.
+          key: dune-build-${{ runner.os }}-${{ runner.name }}--${{ hashFiles('ocaml/sibyl_dx.opam', 'ocaml/dune-project', 'ocaml/lib/**/*.ml', 'ocaml/lib/**/*.mli', 'ocaml/test/**/*.ml') }}
           restore-keys: |
-            dune-build-${{ runner.os }}-${{ runner.name }}-
+            dune-build-${{ runner.os }}-${{ runner.name }}--
 
       - name: Install dependencies
         working-directory: ocaml

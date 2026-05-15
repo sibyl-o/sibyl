@@ -226,6 +226,25 @@ class TestPortalDataEndpoints:
         assert isinstance(data["recommendations"], list)
         assert data["count"] == len(data["recommendations"])
 
+    def test_handler_errors_endpoint_returns_shape(self, client):
+        # Audit R-P2-4. The endpoint reads from the process-local counter;
+        # at test time it might be empty (clean test process) or have
+        # entries from prior tests in the same suite. Either way the
+        # shape must be ``{sections: [...], total_1h: N}`` with
+        # well-formed per-section dicts.
+        r = client.get("/api/portal/handler-errors")
+        assert r.status_code == 200
+        data = r.json()
+        assert "total_1h" in data
+        assert isinstance(data["sections"], list)
+        for s in data["sections"]:
+            assert {"section", "errors_5m", "errors_1h", "color"} <= set(s.keys())
+            assert s["color"] in ("green", "yellow", "red")
+            assert isinstance(s["errors_5m"], int)
+            assert isinstance(s["errors_1h"], int)
+        # total_1h matches the sum of the per-section 1h counts.
+        assert data["total_1h"] == sum(int(s["errors_1h"]) for s in data["sections"])
+
     def test_units_failed_endpoint_returns_shape(self, client):
         # Audit R-P2-3. The endpoint shells out to systemctl; on a CI
         # runner with no sibyl-* services installed we expect an empty
