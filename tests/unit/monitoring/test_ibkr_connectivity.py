@@ -275,6 +275,44 @@ async def test_alert_fires_only_on_state_transitions(tmp_path) -> None:
     assert notifier.notify.call_args.kwargs["severity"] == "info"
 
 
+@pytest.mark.asyncio
+async def test_state_transition_emits_grep_friendly_journald_line(tmp_path, caplog) -> None:
+    """Audit R-P1-4: every state transition logs the stage that caused it
+    in a grep-friendly format (`probe=<state> stage=<tcp|...>`). Without
+    this, journalctl on a stale-red probe shows only the startup line +
+    webhook delivery warnings; investigators have to read the JSON state
+    file to learn the failing stage.
+    """
+    import logging
+
+    notifier = MagicMock()
+    notifier.notify = AsyncMock(return_value=True)
+    m = IbkrConnectivityMonitor(
+        warning_threshold=2,
+        critical_threshold=10,
+        state_path=str(tmp_path / "s.json"),
+        notifier=notifier,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="sibyl.monitoring.ibkr_connectivity"):
+        # Force the green→yellow transition with a TCP-stage failure.
+        for _ in range(2):
+            _apply(m, ProbeResult(ok=False, stage="tcp", error="connection refused"))
+        await m._maybe_alert(  # type: ignore[attr-defined]
+            ProbeResult(ok=False, stage="tcp", error="connection refused")
+        )
+
+    transition_lines = [
+        r.getMessage() for r in caplog.records if "state transition" in r.getMessage()
+    ]
+    assert len(transition_lines) == 1
+    line = transition_lines[0]
+    # Exact tag prefixes — operator's grep targets these substrings
+    assert "probe=yellow" in line
+    assert "stage=tcp" in line
+    assert "consecutive_failures=2" in line
+
+
 # ---------------------------------------------------------------------------
 # State file
 # ---------------------------------------------------------------------------
