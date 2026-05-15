@@ -23,12 +23,12 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
         with:
           enable-cache: true
       - name: Cache .venv
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .venv
           # Cache key includes runner.name because actions/cache restores
@@ -49,12 +49,12 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
         with:
           enable-cache: true
       - name: Cache .venv
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .venv
           # Cache key includes runner.name because actions/cache restores
@@ -68,7 +68,7 @@ jobs:
           restore-keys: |
             venv-${{ runner.os }}-${{ runner.name }}-dev-
       - name: Cache mypy
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .mypy_cache
           key: mypy-${{ runner.os }}-${{ runner.name }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}-${{ github.sha }}
@@ -116,12 +116,12 @@ jobs:
     env:
       SIBYL_TEST_MODE: '1'
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
         with:
           enable-cache: true
       - name: Cache .venv (with dashboard extra)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .venv
           # See lint job for why runner.name is in the cache key.
@@ -129,7 +129,7 @@ jobs:
           restore-keys: |
             venv-${{ runner.os }}-${{ runner.name }}-dev-dashboard-
       - name: Cache pytest (per-shard)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .pytest_cache
           key: pytest-${{ runner.os }}-${{ runner.name }}-${{ matrix.shard }}-${{ github.sha }}
