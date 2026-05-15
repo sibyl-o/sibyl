@@ -107,7 +107,10 @@ patterns from Festina-Lente as cleanroom Sibyl modules:
      accepts, defers, or overrides each one, and the choice is logged.
    - **Run-stored pattern.** Every invocation of the weekly job writes a
      full artifact — inputs, composite scores, recommendations, overrides —
-     to durable storage.
+     to durable storage. Implementation uses `FestinaRunRepository` (PG
+     `festina_runs` table) plus `sibyl_events` (channel='festina',
+     event_type='run_completed') rather than `AuditTrail`; the audit trail
+     stays scoped to the 9 risk/order/settlement event types.
    - **Formal DECISIONS log.** This ADR directory continues that role.
      Material strategy shifts, like this one, land here.
    - **Rate of change is the thesis.** A signal without a known derivative

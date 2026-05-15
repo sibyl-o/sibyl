@@ -44,13 +44,21 @@ _ENDPOINTS_NO_BODY = [
 
 
 @pytest.fixture(scope="module")
-def app() -> Any:
+def app(auth_headers: dict[str, str]) -> Any:
     """Build the dashboard FastAPI app via the same factory production uses.
+
+    Depends on ``auth_headers`` so the test's ``SIBYL_DASHBOARD_TOKEN`` is
+    in the environment *before* ``_bg_app_factory`` runs — the auth
+    middleware captures the token from env at factory time (closure
+    capture, not per-request lookup), so setting the env var after the
+    factory yields the 503 "Dashboard auth not configured" path that
+    used to make every endpoint smoke fail.
 
     Skip the module if the dashboard's import surface fails — that means
     a downstream dependency (e.g. fastapi extra) isn't installed, which
     is a separate concern from this test's purpose.
     """
+    _ = auth_headers  # establish fixture-order dependency
     try:
         from sibyl.monitoring.ops_dashboard import _bg_app_factory
     except ImportError as e:
@@ -62,13 +70,14 @@ def app() -> Any:
 def auth_headers(monkeypatch_session: Any) -> dict[str, str]:
     """Use a known token via the dashboard's env-var-based auth.
 
-    ops_dashboard.py reads SIBYL_API_KEY at request time. We can't use
-    monkeypatch (function-scope) directly with module-scoped fixtures,
-    so the session-scoped monkeypatch shim from conftest is needed.
-    If unavailable, fall back to env-var direct set + restore.
+    ops_dashboard.py reads SIBYL_DASHBOARD_TOKEN at request time. (Was
+    SIBYL_API_KEY in an earlier revision; renamed when the auth layer
+    consolidated on the dashboard-token name.) We can't use monkeypatch
+    (function-scope) directly with module-scoped fixtures, so the
+    session-scoped monkeypatch shim from conftest is needed.
     """
     token = "test-token-for-smoke-tests-only"
-    monkeypatch_session.setenv("SIBYL_API_KEY", token)
+    monkeypatch_session.setenv("SIBYL_DASHBOARD_TOKEN", token)
     return {
         "Authorization": f"Bearer {token}",
         "X-API-Key": token,

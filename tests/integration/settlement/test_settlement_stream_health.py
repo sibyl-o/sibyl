@@ -75,12 +75,14 @@ def test_stalled_domain_detected(db, fresh_events_table: str) -> None:
     """Domain with ≥5 events in last 7d but 0 in last 24h → flagged as stalled."""
     import json
 
-    # Insert 6 events 3-7 days ago (alive) + nothing in last 24h
+    # Insert 6 events 3-7 days ago (alive) + nothing in last 24h.
+    # event_type is NOT NULL in sibyl_events — the original fixture omitted
+    # it and the INSERT failed before the test could even reach its assertion.
     for i, days_ago in enumerate([7, 6, 5, 4, 3, 2]):
         db.execute(
             """
-            INSERT INTO sibyl_events (channel, domain, payload, created_at)
-            VALUES ('settlement', 'crypto',
+            INSERT INTO sibyl_events (channel, event_type, domain, payload, created_at)
+            VALUES ('settlement', 'settled', 'crypto',
                     %s::jsonb, now() - interval '%s days')
             """,
             (json.dumps({"test_run_id": fresh_events_table, "seq": i}), days_ago),
@@ -88,14 +90,15 @@ def test_stalled_domain_detected(db, fresh_events_table: str) -> None:
     # And a control domain that's still active (event 30 minutes ago)
     db.execute(
         """
-        INSERT INTO sibyl_events (channel, domain, payload, created_at)
-        VALUES ('settlement', 'nhl',
+        INSERT INTO sibyl_events (channel, event_type, domain, payload, created_at)
+        VALUES ('settlement', 'settled', 'nhl',
                 %s::jsonb, now() - interval '30 minutes')
         """,
         (json.dumps({"test_run_id": fresh_events_table, "seq": 99}),),
     )
 
-    rows = db.fetch_all(_STALL_QUERY, (fresh_events_table,))
+    # fetch_all_dicts (not fetch_all) so we can address columns by name
+    rows = db.fetch_all_dicts(_STALL_QUERY, (fresh_events_table,))
     stalled = {r["domain"] for r in rows}
     assert "crypto" in stalled, "crypto should be flagged as stalled (alive in 7d, silent in 24h)"
     assert "nhl" not in stalled, "nhl should NOT be flagged (has events in 24h)"
@@ -113,11 +116,12 @@ def test_freshly_silent_domain_not_yet_stalled(db, fresh_events_table: str) -> N
 
     db.execute(
         """
-        INSERT INTO sibyl_events (channel, domain, payload, created_at)
-        VALUES ('settlement', 'mlb', %s::jsonb, now() - interval '6 hours')
+        INSERT INTO sibyl_events (channel, event_type, domain, payload, created_at)
+        VALUES ('settlement', 'settled', 'mlb', %s::jsonb, now() - interval '6 hours')
         """,
         (json.dumps({"test_run_id": fresh_events_table, "seq": 1}),),
     )
-    rows = db.fetch_all(_STALL_QUERY, (fresh_events_table,))
+    # fetch_all_dicts (not fetch_all) so we can address columns by name
+    rows = db.fetch_all_dicts(_STALL_QUERY, (fresh_events_table,))
     domains = {r["domain"] for r in rows}
     assert "mlb" not in domains, "mlb has events within 24h — should not be flagged as stalled"
