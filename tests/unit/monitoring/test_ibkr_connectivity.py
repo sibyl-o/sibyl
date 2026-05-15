@@ -375,3 +375,206 @@ def test_from_env_explicit_port_wins(monkeypatch) -> None:
     monkeypatch.setenv("IBKR_PORT", "9999")
     m = IbkrConnectivityMonitor.from_env()
     assert m.port == 9999
+
+
+# ---------------------------------------------------------------------------
+# PM #9 — auto-restart wiring on RED transition (stage=tcp only)
+# ---------------------------------------------------------------------------
+
+
+class _FakeProc:
+    """Minimal asyncio.subprocess.Process stand-in for systemctl mocking."""
+
+    def __init__(self, returncode: int = 0, stdout: bytes = b"", stderr: bytes = b""):
+        self.returncode = returncode
+        self._stdout = stdout
+        self._stderr = stderr
+
+    async def communicate(self):
+        return self._stdout, self._stderr
+
+
+@pytest.mark.asyncio
+async def test_auto_restart_disabled_by_default(tmp_path, monkeypatch) -> None:
+    """Operator must opt in — RED transition without flag is a no-op."""
+    calls = []
+
+    async def fake_exec(*args, **kwargs):
+        calls.append(args)
+        return _FakeProc()
+
+    monkeypatch.setattr(
+        "sibyl.monitoring.ibkr_connectivity.asyncio.create_subprocess_exec",
+        fake_exec,
+    )
+    notifier = MagicMock()
+    notifier.notify = AsyncMock(return_value=True)
+    m = IbkrConnectivityMonitor(
+        warning_threshold=1,
+        critical_threshold=2,
+        state_path=str(tmp_path / "s.json"),
+        notifier=notifier,
+        # auto_restart_enabled defaults to False
+    )
+    # Cross threshold to RED
+    for _ in range(2):
+        _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
+    await m._maybe_alert(  # type: ignore[attr-defined]
+        ProbeResult(ok=False, stage="tcp", error="boom")
+    )
+    assert calls == [], "auto-restart fired despite default-off"
+
+
+@pytest.mark.asyncio
+async def test_auto_restart_fires_on_red_transition_tcp_stage(tmp_path, monkeypatch) -> None:
+    """RED transition + opt-in + tcp-stage → systemctl restart fires once."""
+    calls = []
+
+    async def fake_exec(*args, **kwargs):
+        calls.append(args)
+        return _FakeProc(returncode=0, stdout=b"")
+
+    monkeypatch.setattr(
+        "sibyl.monitoring.ibkr_connectivity.asyncio.create_subprocess_exec",
+        fake_exec,
+    )
+    notifier = MagicMock()
+    notifier.notify = AsyncMock(return_value=True)
+    m = IbkrConnectivityMonitor(
+        warning_threshold=1,
+        critical_threshold=2,
+        state_path=str(tmp_path / "s.json"),
+        notifier=notifier,
+        auto_restart_enabled=True,
+        auto_restart_unit="ibgateway.service",
+    )
+    for _ in range(2):
+        _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
+    await m._maybe_alert(  # type: ignore[attr-defined]
+        ProbeResult(ok=False, stage="tcp", error="boom")
+    )
+    assert len(calls) == 1
+    assert calls[0] == ("systemctl", "--user", "restart", "ibgateway.service")
+
+
+@pytest.mark.asyncio
+async def test_auto_restart_skipped_when_stage_is_handshake(tmp_path, monkeypatch) -> None:
+    """handshake-stage failure means gateway is up but auth/IB API is broken
+    — restarting the gateway won't fix that. Auto-restart must skip."""
+    calls = []
+
+    async def fake_exec(*args, **kwargs):
+        calls.append(args)
+        return _FakeProc()
+
+    monkeypatch.setattr(
+        "sibyl.monitoring.ibkr_connectivity.asyncio.create_subprocess_exec",
+        fake_exec,
+    )
+    notifier = MagicMock()
+    notifier.notify = AsyncMock(return_value=True)
+    m = IbkrConnectivityMonitor(
+        warning_threshold=1,
+        critical_threshold=2,
+        state_path=str(tmp_path / "s.json"),
+        notifier=notifier,
+        auto_restart_enabled=True,
+    )
+    for _ in range(2):
+        _apply(m, ProbeResult(ok=False, stage="handshake", error="auth"))
+    await m._maybe_alert(  # type: ignore[attr-defined]
+        ProbeResult(ok=False, stage="handshake", error="auth")
+    )
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_auto_restart_cooldown_blocks_second_attempt(tmp_path, monkeypatch) -> None:
+    """Within the cooldown window, a second RED transition must NOT restart."""
+    calls = []
+
+    async def fake_exec(*args, **kwargs):
+        calls.append(args)
+        return _FakeProc()
+
+    monkeypatch.setattr(
+        "sibyl.monitoring.ibkr_connectivity.asyncio.create_subprocess_exec",
+        fake_exec,
+    )
+    notifier = MagicMock()
+    notifier.notify = AsyncMock(return_value=True)
+    m = IbkrConnectivityMonitor(
+        warning_threshold=1,
+        critical_threshold=2,
+        state_path=str(tmp_path / "s.json"),
+        notifier=notifier,
+        auto_restart_enabled=True,
+        auto_restart_cooldown_s=300.0,
+    )
+    # First RED transition → fires
+    for _ in range(2):
+        _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
+    await m._maybe_alert(  # type: ignore[attr-defined]
+        ProbeResult(ok=False, stage="tcp", error="boom")
+    )
+    assert len(calls) == 1
+    # Recovery + new RED transition (within cooldown) → must NOT fire again
+    _apply(m, ProbeResult(ok=True, stage="ok", managed_accounts=["DUQ"]))
+    await m._maybe_alert(  # type: ignore[attr-defined]
+        ProbeResult(ok=True, stage="ok", managed_accounts=["DUQ"])
+    )
+    for _ in range(2):
+        _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
+    await m._maybe_alert(  # type: ignore[attr-defined]
+        ProbeResult(ok=False, stage="tcp", error="boom")
+    )
+    assert len(calls) == 1, "auto-restart fired inside cooldown window"
+
+
+@pytest.mark.asyncio
+async def test_auto_restart_subprocess_failure_does_not_crash_monitor(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    """A FileNotFoundError (no systemctl on host) or OSError must be absorbed
+    — the monitor must keep running so the next probe still drives state."""
+    import logging
+
+    async def fake_exec(*args, **kwargs):
+        raise FileNotFoundError("systemctl not on PATH")
+
+    monkeypatch.setattr(
+        "sibyl.monitoring.ibkr_connectivity.asyncio.create_subprocess_exec",
+        fake_exec,
+    )
+    notifier = MagicMock()
+    notifier.notify = AsyncMock(return_value=True)
+    m = IbkrConnectivityMonitor(
+        warning_threshold=1,
+        critical_threshold=2,
+        state_path=str(tmp_path / "s.json"),
+        notifier=notifier,
+        auto_restart_enabled=True,
+    )
+    for _ in range(2):
+        _apply(m, ProbeResult(ok=False, stage="tcp", error="boom"))
+    with caplog.at_level(logging.WARNING, logger="sibyl.monitoring.ibkr_connectivity"):
+        # Must NOT raise.
+        await m._maybe_alert(  # type: ignore[attr-defined]
+            ProbeResult(ok=False, stage="tcp", error="boom")
+        )
+    assert any("auto-restart subprocess failed" in r.message for r in caplog.records)
+
+
+def test_from_env_auto_restart_off_by_default(monkeypatch) -> None:
+    """Without IBKR_AUTO_RESTART set, the constructed monitor has auto-restart
+    disabled — protects an operator who hasn't explicitly opted in."""
+    monkeypatch.delenv("IBKR_AUTO_RESTART", raising=False)
+    m = IbkrConnectivityMonitor.from_env()
+    assert m.auto_restart_enabled is False
+
+
+def test_from_env_auto_restart_truthy_strings_enable(monkeypatch) -> None:
+    for val in ("1", "true", "True", "yes", "YES"):
+        monkeypatch.setenv("IBKR_AUTO_RESTART", val)
+        m = IbkrConnectivityMonitor.from_env()
+        assert m.auto_restart_enabled is True, f"value {val!r} should enable"
