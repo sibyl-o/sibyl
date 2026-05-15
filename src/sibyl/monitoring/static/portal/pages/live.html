@@ -657,25 +657,40 @@
       root.innerHTML = sources.map(s => {
         const name = s.label || s.name || s.source || s.path || "?";
         const age = s.age_s || s.age_seconds || 0;
-        // Use server's stale flag (computed against per-source
-        // threshold_s) and warn_threshold_s (75% of threshold)
-        // for the amber band, NOT a hardcoded 1800s. Without this
-        // a weekly-cadence source (UW Seasonality, FMP Extended)
-        // flips amber after 30min when it's totally fine.
+        // R-P2-5: prefer the server-computed `state` field (5 values:
+        // fresh / warn / stale / writer-empty / missing). Falls back to
+        // the legacy stale/warn/fresh derivation when an older server
+        // doesn't emit `state` yet — keeps the panel correct during
+        // partial deploys.
         const stale = !!s.stale;
         const warn_t = s.warn_threshold_s ?? 1800;
-        const cls = stale ? "stale" : (age > warn_t ? "warn" : "fresh");
+        const cls = s.state || (stale ? "stale" : (age > warn_t ? "warn" : "fresh"));
         const cadence = s.cadence_label
           ? `<span class="muted" style="font-size:9px;letter-spacing:0.5px">${s.cadence_label}</span>`
           : "";
-        const ageLabel = s.exists === false ? "missing" : App.fmtAge(age);
+        // For `writer-empty` show "(empty)" alongside age — the file's
+        // mtime is fresh but the contents aren't, so age alone is
+        // misleading. For `missing` keep the existing "missing" label.
+        let ageLabel;
+        if (s.exists === false || cls === "missing") {
+          ageLabel = "missing";
+        } else if (cls === "writer-empty") {
+          ageLabel = `${App.fmtAge(age)} (empty)`;
+        } else {
+          ageLabel = App.fmtAge(age);
+        }
         // Audit R-MARKET-1: responsible_unit on the title attribute so
         // hovering a stale row tells the operator which systemd unit
         // should be writing it. Saves a `grep deploy/systemd*/` round
         // when triaging "why is this red?". Falls back to "(unset)" for
         // older API responses without the field.
         const unit = s.responsible_unit || "(unset)";
-        const tooltip = `path: ${s.path || "?"}\nresponsible: ${unit}\ncadence: ${s.cadence_label || "?"}\nthreshold: ${s.threshold_s}s`;
+        let tooltip = `path: ${s.path || "?"}\nresponsible: ${unit}\ncadence: ${s.cadence_label || "?"}\nthreshold: ${s.threshold_s}s\nstate: ${cls}`;
+        if (cls === "writer-empty") {
+          tooltip += `\n\nwriter ran recently but produced 0 rows / 0 tickers.\nlikely upstream API outage — check journalctl -u ${unit}`;
+        } else if (cls === "missing") {
+          tooltip += "\n\nfile never written — first-run state or deletion.";
+        }
         return `
           <div class="heartbeat-cell ${cls}" title="${App.escapeHtml(tooltip)}">
             <span class="name">${App.escapeHtml(name)} ${cadence}</span>
