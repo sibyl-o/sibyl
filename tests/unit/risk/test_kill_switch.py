@@ -448,6 +448,123 @@ class TestKillSwitchCrashRecovery:
 
 
 # ============================================================
+# PM #6 — paper-reset re-trip loop regression
+# ============================================================
+
+
+class TestRebaseForPaperReset:
+    """Postmortem 2026-05-13 PM #6 — defensive hardening for the daily-reset path.
+
+    The reported symptom (paper traders re-tripping the kill switch
+    every 00:05 UTC) was traced in the postmortem (§Component 1, line 71)
+    to **zombie processes** from a defunct ``/opt/sibyl/current/``
+    deployment writing ``triggered=true`` back to the checkpoint files
+    that the new code was writing ``triggered=false`` to. PR #83's
+    ``zombie_check.sh`` hourly timer addresses that root cause directly.
+
+    The ``rebase_for_paper_reset`` method shipped here is **defensive
+    hardening** for the reset script. The old sequence
+    (``restore_state`` → ``update_equity`` → ``reset``) works correctly
+    today only because :meth:`update_equity` short-circuits at
+    ``kill_switch.py:265-266`` when ``_triggered=True``. That implicit
+    dependency is fragile — anyone "fixing" the early-return (e.g. to
+    re-evaluate drawdown on a more conservative threshold) would
+    immediately reintroduce the persistence bug. The atomic rebase
+    method removes the dependency.
+
+    Tests below pin the contract that the new method is fully atomic:
+    no trigger callback fires, full state lands in one transition,
+    post-rebase equity updates don't trip on the rebased peak.
+    """
+
+    def _make_tripped_ks(self) -> KillSwitch:
+        """Build a KillSwitch in the post-trip state the reset path sees.
+
+        peak=$100, current=$80 → 20% drawdown, past the 10% default
+        ``max_daily_loss_pct``. Triggered=True, ready to demonstrate
+        the rebase API on the same starting state the reset script reads
+        from disk.
+        """
+        ks = KillSwitch(initial_equity_cents=10_000)  # $100 in cents
+        ks.update_equity(8_000)  # 20% daily loss — trips on default thresholds
+        assert ks.is_triggered, "fixture precondition: ks must be tripped"
+        return ks
+
+    def test_rebase_for_paper_reset_does_not_fire_trigger(self) -> None:
+        """The fix: rebase_for_paper_reset is atomic — no callback.
+
+        Same starting state, but using the new method: zero on_trigger
+        callbacks fire because _triggered is cleared BEFORE any equity
+        comparison. The trigger path is never entered. Mirrors the audit
+        contract: paper-mode reset must not produce phantom trip events
+        in sibyl_events."""
+        from sibyl.risk.kill_switch import KillSwitchEvent
+
+        tripped = self._make_tripped_ks()
+        snap = tripped.snapshot_state()
+
+        on_trigger_calls: list[KillSwitchEvent] = []
+        new_ks = KillSwitch(
+            initial_equity_cents=8_000,
+            on_trigger=lambda evt: on_trigger_calls.append(evt),
+        )
+        new_ks.restore_state(snap)
+        # The fix: single atomic call replaces update_equity + reset.
+        new_ks.rebase_for_paper_reset(8_000, today_utc="2026-05-15")
+
+        assert len(on_trigger_calls) == 0, "rebase_for_paper_reset must not enter the trigger path"
+        assert new_ks.is_triggered is False
+
+    def test_rebase_clears_state_atomically(self) -> None:
+        """All five state fields land on the post-rebase values in one shot."""
+        ks = self._make_tripped_ks()
+        ks.rebase_for_paper_reset(12_345, today_utc="2026-05-15")
+        snap = ks.snapshot_state()
+
+        assert snap["triggered"] is False
+        assert snap["peak_equity_cents"] == 12_345
+        assert snap["current_equity_cents"] == 12_345
+        assert snap["day_start_equity_cents"] == 12_345
+        assert snap["current_day"] == "2026-05-15"
+        assert snap["consecutive_errors"] == 0
+        # Velocity history must be cleared so slow-bleed detector doesn't
+        # fire on stale data after rebase.
+        assert ks._daily_pnl_history == []  # type: ignore[attr-defined]
+
+    def test_rebase_then_normal_update_does_not_trip(self) -> None:
+        """Post-rebase, a same-equity update_equity must NOT re-trip.
+
+        The end-to-end flywheel test: rebase → trader restarts → first
+        poll cycle calls update_equity with the current equity. With the
+        old ordering bug, update_equity from the reset script would have
+        already tripped; with the fix, peak == current → drawdown 0%,
+        no trip from this path either."""
+        ks = self._make_tripped_ks()
+        ks.rebase_for_paper_reset(8_000, today_utc="2026-05-15")
+        # Simulate the trader's first post-restart poll cycle.
+        event = ks.update_equity(8_000)
+        assert event is None
+        assert ks.is_triggered is False
+
+    def test_rebase_rejects_non_positive_equity(self) -> None:
+        """Don't silently rebase to zero — operator should investigate."""
+        ks = self._make_tripped_ks()
+        with pytest.raises(ValueError, match="non-positive equity"):
+            ks.rebase_for_paper_reset(0)
+        with pytest.raises(ValueError, match="non-positive equity"):
+            ks.rebase_for_paper_reset(-1)
+
+    def test_rebase_default_today_uses_utc_today(self) -> None:
+        """No explicit today_utc → defaults to current UTC date."""
+        ks = self._make_tripped_ks()
+        ks.rebase_for_paper_reset(8_000)
+        from datetime import UTC, datetime
+
+        expected = datetime.now(UTC).strftime("%Y-%m-%d")
+        assert ks.snapshot_state()["current_day"] == expected
+
+
+# ============================================================
 # Rolling-realized-loss trigger
 # ============================================================
 

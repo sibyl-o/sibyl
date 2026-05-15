@@ -428,6 +428,75 @@ class KillSwitch:
         self._day_start_equity_cents = self._current_equity_cents
         self._daily_pnl_history.clear()
 
+    def rebase_for_paper_reset(
+        self,
+        current_equity_cents: int,
+        today_utc: str | None = None,
+    ) -> None:
+        """Atomic paper-mode rebase — clear triggered + rebaseline peak/day/etc.
+
+        Postmortem 2026-05-13 PM #6 fix. Replaces the buggy 3-call sequence
+        (``restore_state`` → ``update_equity`` → ``reset`` → manual peak
+        override in the snapshot dict) that the daily-reset script previously
+        used. That sequence could re-trip inside ``update_equity`` if the
+        restored peak was significantly higher than ``current_equity_cents``
+        (which is exactly what caused the original trip), persisting a fresh
+        trip event to PG ``sibyl_events`` via :meth:`_trigger` → ``_persist_trip``
+        BEFORE ``reset()`` then cleared in-memory ``_triggered``. The
+        operator saw the daily reset cycle land a new trip event every
+        morning even though paper traders were untripped within seconds.
+
+        This method bypasses the trigger path entirely: it clears
+        ``_triggered`` BEFORE any equity comparison happens, then atomically
+        rebases peak + current + day_start + current_day to the operator-
+        provided values. The trigger path is never entered during reset.
+
+        Use ONLY from paper-mode reset scripts. Live trading should always
+        go through the standard :meth:`update_equity` + :meth:`reset` flow
+        so trips remain operator-supervised.
+
+        Args:
+            current_equity_cents: The equity to use as the new peak / day-
+                start / current. Must be positive.
+            today_utc: Optional ISO date string (``"YYYY-MM-DD"``). Defaults
+                to ``datetime.now(UTC).strftime("%Y-%m-%d")``. Accepted as
+                a parameter so the calling reset script can pin "today"
+                from its outer loop (avoids midnight-edge skew between
+                multiple domain resets in the same invocation).
+
+        Raises:
+            ValueError: If ``current_equity_cents`` is zero or negative.
+        """
+        if current_equity_cents <= 0:
+            raise ValueError(
+                f"Cannot rebase paper trader with non-positive equity "
+                f"{current_equity_cents}¢ — deposit funds or check checkpoint."
+            )
+        was_triggered = self._triggered
+        prior_reason = self._trigger_event.reason if self._trigger_event else None
+        # Clear trigger state FIRST so no subsequent equity comparison can
+        # re-enter the trigger path.
+        self._triggered = False
+        self._trigger_event = None
+        self._consecutive_errors = 0
+        # Rebaseline equity tracking — peak=current eliminates the drawdown
+        # delta that caused the original trip.
+        self._peak_equity_cents = current_equity_cents
+        self._current_equity_cents = current_equity_cents
+        self._day_start_equity_cents = current_equity_cents
+        self._current_day = today_utc or datetime.now(UTC).strftime("%Y-%m-%d")
+        # Clear velocity history so the slow-bleed detector doesn't fire on
+        # stale PnL from before the rebase.
+        self._daily_pnl_history.clear()
+        logger.info(
+            "Kill switch rebased for paper reset (was_triggered=%s, prior=%s, "
+            "equity=$%.2f, day=%s)",
+            was_triggered,
+            prior_reason,
+            current_equity_cents / 100,
+            self._current_day,
+        )
+
     def new_trading_day(self, equity_cents: int | None = None) -> None:
         """Reset daily tracking for a new trading day.
 

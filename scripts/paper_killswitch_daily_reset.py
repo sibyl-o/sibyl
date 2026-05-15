@@ -97,21 +97,22 @@ def _reset_one(domain: str, today_utc: str) -> None:  # noqa: PLR0915
         # exactly as they were — we only mutate kill_switch + drawdown.
         tracker = PnLTracker.from_checkpoint(state_file)
         aux = tracker.auxiliary_state
-        ks_aux = aux.get("kill_switch") or {}
         dd_aux = aux.get("drawdown") or {}
 
+        # PM #6 fix: use the atomic rebase API instead of the previous
+        # 3-call sequence (restore_state → update_equity → reset → manual
+        # snapshot override). The old sequence could re-trip inside
+        # update_equity() because the restored peak was the same peak that
+        # had caused the original trip — drawdown from peak still exceeded
+        # the threshold, _trigger() fired, _persist_trip() wrote a fresh
+        # row to sibyl_events, then reset() cleared in-memory _triggered
+        # while leaving the freshly-persisted trip event in PG. Result: a
+        # phantom trip event every 00:05 UTC for every paper domain.
+        # rebase_for_paper_reset() clears triggered BEFORE any equity
+        # comparison, so the trigger path is never entered during reset.
         ks = KillSwitch(initial_equity_cents=current_equity)
-        ks.restore_state(ks_aux)
-        ks.update_equity(current_equity)  # ensure current is set on the in-memory ks
-        ks.reset()
-        # Paper-mode rebaseline: KillSwitch.reset() preserves peak per the
-        # M5 hedge-fund-drawdown convention. That's correct for live but
-        # wrong for paper — without rebaselining peak + current_day, the
-        # next equity update re-trips on the same drawdown that we just
-        # cleared, defeating the whole point of this script.
+        ks.rebase_for_paper_reset(current_equity, today_utc=today_utc)
         ks_snap = ks.snapshot_state()
-        ks_snap["peak_equity_cents"] = current_equity
-        ks_snap["current_day"] = today_utc
 
         dm = DrawdownMonitor(initial_equity_cents=current_equity)
         dm.restore_state(dd_aux)
