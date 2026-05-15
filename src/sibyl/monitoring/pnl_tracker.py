@@ -355,6 +355,41 @@ class PnLTracker:
         """Contract IDs for all open positions."""
         return {cid for cid, pos in self._positions.items() if pos.quantity > 0}
 
+    @property
+    def open_positions(self) -> list[Position]:
+        """Snapshot of currently-open positions as ``Position`` dataclasses.
+
+        Used by :class:`sibyl.execution.reconciliation.Reconciler` to compare
+        local state against the broker on each cycle. Without this, the
+        reconciler's ``_local_positions`` stays at whatever was injected at
+        construction (typically empty), the broker side reports its actual
+        positions, and every cycle emits N "Missing position" critical
+        discrepancies → kill switch trips on 3 consecutive rounds. Mirrors
+        the existing ``balance_cents`` refresh in
+        ``LiveTrader._reconcile_loop`` for the same reason.
+
+        ``avg_entry_cents`` is computed from the volume-weighted average of
+        the FIFO fills queue. The reconciler doesn't read this field today
+        (it only compares ``contract_id`` / ``side`` / ``quantity``) but
+        having it accurate keeps the snapshot useful for other consumers.
+        """
+        out: list[Position] = []
+        for cid, pos in self._positions.items():
+            if pos.quantity <= 0:
+                continue
+            total_cost = sum(price * qty for price, qty in pos.fills_fifo)
+            total_qty = sum(qty for _, qty in pos.fills_fifo)
+            avg_entry = total_cost // total_qty if total_qty > 0 else 0
+            out.append(
+                Position(
+                    contract_id=cid,
+                    side=pos.side,
+                    quantity=pos.quantity,
+                    avg_entry_cents=avg_entry,
+                )
+            )
+        return out
+
     def settle_contract(
         self,
         contract_id: str,
