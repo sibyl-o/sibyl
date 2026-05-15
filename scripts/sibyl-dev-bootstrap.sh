@@ -36,13 +36,22 @@ warn()  { printf "%s[bootstrap]%s %s\n" "${YELLOW}" "${RESET}" "$*"; }
 fail()  { printf "%s[bootstrap]%s %s\n" "${RED}"   "${RESET}" "$*" >&2; }
 done_() { printf "%s[bootstrap]%s %s\n" "${GREEN}" "${RESET}" "$*"; }
 
-# ── step 1: .env must exist ──────────────────────────────────────────
+# ── step 1: .env must exist + DB_PASSWORD must be set ───────────────
 if [ ! -f .env ]; then
     fail ".env not found"
-    fail "  cp .env.example .env  # then edit DB_PASSWORD if you want"
+    fail "  cp .env.example .env  # then edit DB_PASSWORD"
     exit 1
 fi
-say ".env present"
+# Refuse to proceed with the literal placeholder — `.env.example` ships
+# DB_PASSWORD=changeme as a "you must override" signal. If the user
+# copied without editing, the PG volume gets initialized with that
+# string and they'll hit auth failures on every subsequent run.
+if grep -qE '^DB_PASSWORD=changeme\s*$' .env; then
+    fail ".env still has the placeholder DB_PASSWORD=changeme"
+    fail "  Edit .env and pick a value (anything works for dev; PG is loopback-only)"
+    exit 1
+fi
+say ".env present + DB_PASSWORD set"
 
 # ── step 2: docker compose available ────────────────────────────────
 if ! command -v docker >/dev/null 2>&1; then

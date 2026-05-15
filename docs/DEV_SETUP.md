@@ -17,7 +17,7 @@ runs on `gmk` via systemd; this page covers the development half of the loop.
 ```bash
 git clone git@github.com:raold/sibyl.git
 cd sibyl
-cp .env.example .env       # the default DB_PASSWORD=sibyl_dev works as-is
+cp .env.example .env       # then edit DB_PASSWORD to any value before running bootstrap
 uv sync                    # install Python deps
 just dev-up                # spin up PG + alembic migrations + self-check
 ```
@@ -50,10 +50,11 @@ If any step fails, the script exits non-zero with the specific diagnosis.
 
 ## Environment variables
 
-Canonical template: `.env.example`. Copy to `.env` and edit only what you
-need. Default `DB_PASSWORD=sibyl_dev` works without modification — the
-dev PG container binds to `localhost:5433` with no external exposure, so
-this is a convenience default, not a production secret.
+Canonical template: `.env.example`. Copy to `.env` and edit `DB_PASSWORD` to
+anything before running `just dev-up` — `changeme` is intentionally a
+"you must override this" placeholder. The dev PG container binds to
+`localhost:5433` with no external exposure; any value works. Production
+(gmk) uses `/etc/sibyl/env` with real secrets, untouched by this flow.
 
 `SIBYL_TEST_MODE=1` (in `sibyl.db._load_dotenv`) bypasses `.env` injection
 into `os.environ` during tests, so default-config test fixtures don't get
@@ -124,11 +125,13 @@ healthcheck. Wait 5-10s and rerun `just dev-up` — it's idempotent.
 
 ### `password authentication failed for user "sibyl"`
 
-You have a `.env` with the old `changeme` password but the PG volume was
-created with `sibyl_dev`. Either:
+Your `.env` has a `DB_PASSWORD` that doesn't match the PG volume's
+initial password (set on first `docker compose up -d db`). Either:
 
-- Edit `.env` to set `DB_PASSWORD=sibyl_dev`, or
-- `just dev-clean && just dev-up` (destructive — wipes the dev PG volume)
+- Edit `.env` to set `DB_PASSWORD` back to whatever the PG volume was
+  initialized with, or
+- `just dev-clean && just dev-up` (destructive — wipes the dev PG volume
+  and re-initializes with the current `.env`'s `DB_PASSWORD`)
 
 ### `just` not found
 

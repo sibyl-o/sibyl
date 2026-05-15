@@ -16,7 +16,7 @@ services:
     environment:
       POSTGRES_DB: sibyl
       POSTGRES_USER: sibyl
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-sibyl_dev}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme}
     volumes:
       - sibyl-pgdata:/var/lib/postgresql/data
       # Schema init (runs once on first start, in filename order)
@@ -44,7 +44,7 @@ services:
       DB_PORT: "5432"
       DB_NAME: sibyl
       DB_USER: sibyl
-      DB_PASSWORD: ${DB_PASSWORD:-sibyl_dev}
+      DB_PASSWORD: ${DB_PASSWORD:-changeme}
     volumes:
       - ./data:/app/data
       - ./models:/app/models
@@ -66,7 +66,7 @@ services:
       db:
         condition: service_healthy
     environment:
-      PGPASSWORD: ${DB_PASSWORD:-sibyl_dev}
+      PGPASSWORD: ${DB_PASSWORD:-changeme}
     volumes:
       - ./backups:/backups
     entrypoint: /bin/sh
@@ -86,7 +86,7 @@ services:
       db:
         condition: service_healthy
     environment:
-      PGPASSWORD: ${DB_PASSWORD:-sibyl_dev}
+      PGPASSWORD: ${DB_PASSWORD:-changeme}
     volumes:
       - ./backups:/backups
     entrypoint: /bin/sh
