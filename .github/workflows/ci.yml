@@ -27,6 +27,15 @@ jobs:
   secret-scan:
     runs-on: self-hosted
     timeout-minutes: 3
+    # gitleaks-action needs read access to the repo and to PR commits.
+    # The repo-level default workflow-token permission is `read` (per
+    # repo-security audit 2026-05-15), which doesn't include pull_requests
+    # — so the action's call to /repos/.../pulls/N/commits returns 403
+    # "Resource not accessible by integration". Grant explicitly per-job
+    # to keep least-privilege everywhere else.
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
