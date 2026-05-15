@@ -1,0 +1,12 @@
+  equities: 3873 LOC, path=src/sibyl/domains/equities/extractor.py
+    feature_names() approx: 0 unique strings in body
+  crypto: 2889 LOC, path=src/sibyl/domains/crypto/features/extractor.py
+    feature_names() approx: 0 unique strings in body
+  weather: 517 LOC, path=src/sibyl/domains/weather/feature_extractor.py
+  economics: 1097 LOC, path=src/sibyl/domains/economics/features.py
+    feature_names() approx: 0 unique strings in body
+  mlb: 300 LOC, path=src/sibyl/domains/mlb/features/extractor.py
+    feature_names() approx: 0 unique strings in body
+  nhl: 265 LOC, path=src/sibyl/domains/nhl/features/extractor.py
+    feature_names() approx: 0 unique strings in body
+  nfl: 218 LOC, path=src/sibyl/domains/nfl/features/extractor.py
