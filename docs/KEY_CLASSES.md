@@ -460,6 +460,24 @@
 - `service_failure_digest.run_digest`, `extract_cause_hint`, `is_failure` (`research/service_failure_digest.py`) — SSL #5: walks sibyl-*.service units, applies 10 cause-pattern heuristics, enqueues OPS_TICKET per failed unit (idempotent via `open_units_in_queue`).
 - `architect.heartbeat.write_heartbeat`, `is_active` (`architect/heartbeat.py`) — atomic JSON marker for architect↔supervisor-watch coordination (orchestrator-active gate).
 
+## Positions Ledger (PR #19, May 2026)
+
+- `IbkrReconciler` (`src/sibyl/positions/reconcilers/ibkr.py`) — pulls live equities/options/futures positions from IBKR Gateway via `ib_async`, tags each with `asset_class` + `domain`, writes to the positions_ledger. OPT multiplier=100 fix in this PR. Smoke-tested on gmk paper account DUQ819212.
+- `PaperStateReconciler` (`src/sibyl/positions/reconcilers/paper.py`) — reads `data/paper_*_state.json` files, projects them onto the canonical positions_ledger. Bridges per-domain paper traders to the unified view used by the dashboard.
+- `AlpacaReconciler` (`src/sibyl/positions/reconcilers/alpaca.py`) — REST-pull of Alpaca paper equities into the ledger. Phase 1.4b.
+- `KalshiReconciler` (`src/sibyl/positions/reconcilers/kalshi.py`) — prediction-market positions ingest. Phase 1.4c.
+- `DriftEvaluator`, `Breach`, `DEFAULT_POLICY` (`src/sibyl/positions/drift.py`) — declarative policy of (max_drift_pct, max_age_s) per asset_class; emits Breach events on excursion.
+- `PositionsLedger` (`src/sibyl/positions/ledger.py`) — Python API for the migration-016 `positions_ledger` table. Single canonical truth across domains and brokers.
+
+## Dashboard Decision-Support (PR #69, May 2026)
+
+- `HaltContext`, `list_active_halts()`, `_REASON_TO_LAYER`, `_RECOVERY_HINTS` (`src/sibyl/monitoring/decision_support.py`) — pure functions composing kill-switch reason strings + paper-state flags + halt files into one operator-facing dataclass with recovery_checklist. Used by `/api/portal/halts/active`. Caught the 2026-05-13 "auto_halt with halted_at=null" black-hole pattern.
+
+## Freshness Pattern (PR #80/#82/#84, May 2026)
+
+- `_write_last_check_sidecar()` (`src/sibyl/domains/equities/ingestion.py`) — module-level helper. Writes `<dir>/.last_check` JSON sidecar with `{checked_at, source, universe_size, tickers_with_signals, optional global_records_seen}`. Called at the end of every event-driven sparse ingest method (11 direct + ~8 via the generic helper). Decouples "ingest verified" from "data changed" — fixes the rolling-window-API-drops-quiet-tickers pattern that surfaced via UW's `/screener/analysts` 500-row cap.
+- `DashboardDataReader.read_data_freshness()` (`src/sibyl/monitoring/ops_dashboard.py`) — extended for the sidecar pattern: `mtime = max(canary_mtime, newest_sibling_mtime, sidecar_mtime)`. Backwards-compatible (no sidecar present → ignored).
+
 ## Phase 4 — Per-Sample Streaming Residuals (May 2026)
 - `StreamingResidualLearner` (ABC, `learning/online_learners.py`) — abstract per-domain interface (`partial_fit` / `predict` / `state_dict` / `load_state_dict`). Mini-batch buffer (default N=5) flushes to per-sample updates; never raises into the live trader.
 - `RiverPassiveAggressiveLearner` (`learning/online_learners.py`) — v1 concrete using `river.linear_model.PassiveAggressiveRegressor` (no LR tuning). Uses plain-`dict` state shape rather than `river.utils.VectorDict` (private API workaround caught in CI mypy pass).
