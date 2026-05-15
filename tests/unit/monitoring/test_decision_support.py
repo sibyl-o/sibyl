@@ -120,6 +120,28 @@ class TestBuildHaltContext:
             for step in ctx.recovery_checklist
         )
 
+    def test_reconciliation_escalation_classifies_as_auto_killswitch(self):
+        """LiveTrader emits this when N consecutive recon rounds report
+        critical discrepancies (live_trader.py:1433). It's a KillSwitch
+        auto-trip — without the layer mapping it shows up as 'unknown'
+        on the halts panel."""
+        ctx = _build_halt_context(
+            strategy="paper_equities",
+            reason="reconciliation_escalation",
+            halted_at="2026-05-15T03:24:00Z",
+            age_s=120,
+            threshold=3.0,
+            current_value=3.0,
+        )
+        assert ctx.halt_type == "auto"
+        assert ctx.layer == "KillSwitch"
+        # Recovery checklist mentions reconciling against the broker, not
+        # the generic "audit trail" fallback
+        assert any(
+            "reconcil" in step.lower() or "broker" in step.lower()
+            for step in ctx.recovery_checklist
+        )
+
 
 # ─── list_active_halts ──────────────────────────────────────────────────
 

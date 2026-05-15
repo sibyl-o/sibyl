@@ -89,6 +89,7 @@ _REASON_TO_LAYER: dict[str, str] = {
     "velocity_losing_streak": "KillSwitch",
     "velocity_low_sharpe": "KillSwitch",
     "rolling_realized_loss": "KillSwitch",
+    "reconciliation_escalation": "KillSwitch",  # N consecutive critical recon rounds
     "auto_halt": "KillSwitch",  # paper-state-derived; reason text not available
     "manual": "Operator",
     "manual_halt_via_portal": "Operator",
@@ -120,6 +121,15 @@ _RECOVERY_HINTS: dict[str, list[str]] = {
         "review last 30d realized PnL by strategy",
         "consider strategy halt vs strategy retrain decision",
         "operator clear via Settings once cause addressed",
+    ],
+    "reconciliation_escalation": [
+        # Fired by LiveTrader after N (default 3) consecutive reconciliation
+        # rounds report critical discrepancies. value=consecutive_count,
+        # threshold=reconciliation_escalation_threshold.
+        "inspect ReconciliationReport for critical discrepancies (positions / balances vs broker)",
+        "reconcile local state to broker (or restate broker if local is authoritative)",
+        "verify the next reconciliation round runs clean before clearing",
+        "operator clear via Settings once a clean recon round is observed",
     ],
     "auto_halt": [
         # Fallback list — used only when the PG `sibyl_events` join fails
