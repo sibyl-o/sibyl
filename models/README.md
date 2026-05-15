@@ -7,11 +7,11 @@ Local model registry for Sibyl's prediction models. 93 registered models across 
 ```
    6 Production         ███░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   6%
    1 Shadow-Production  █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%   (equities_v8c 4-week soak vs v7)
-   3 Candidate          ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%   (equities v9 candidates auto-promoted on ratio≥1.05 vs v7)
-  35 Experimental       ████████████████░░░░░░░░░░░░░░░░░░░░░░  38%
-  48 Deprecated         ███████████████████████░░░░░░░░░░░░░░░  52%
+   4 Candidate          ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   4%   (equities v9 candidates auto-promoted on ratio≥1.05 vs v7)
+  37 Experimental       ████████████████░░░░░░░░░░░░░░░░░░░░░░  38%
+  50 Deprecated         ███████████████████████░░░░░░░░░░░░░░░  51%
   ─────────────────────────────────────────────────────────────
-  93 Total Models       7 domains, 126 MB on disk across 85 dirs
+  98 Total Models       7 domains
 ```
 
 ## Production Models

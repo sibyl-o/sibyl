@@ -1,72 +1,62 @@
-# Session Handoff — 2026-05-10 — 8-Stream Closeout (Mac sprint via PR campaign)
+# Session Handoff — 2026-05-13 → 2026-05-15 (Mac sprint)
 
-## Context
-
-Single Mac session shipping 8 reconciled-Ultraplan streams to origin (PRs #15-#21 + #23 merged; PR #26 is the docs handoff for this entry). Closes M5 (v7 IC reproducibility) and F1 (IBKR options ledger gap). Runs in parallel with a separate gmk session (the "Plan 1" implementation via OpenClaw / Telegram bot) that produced 33 unique commits on gmk's main — significant divergence to reconcile next session.
+Three-day sprint covering the 2026-05-13 multi-domain outage RCA + recovery, the dashboard freshness chain, and a structural fix for parallel Claude Code sessions.
 
 ## What landed on origin/main
 
-| PR  | Stream | Title                                                                                        |
-|-----|--------|----------------------------------------------------------------------------------------------|
-| #15 | 1A     | fix(ci): mypy `no-any-return` casts/asserts + add `sibyl[ibkr]` to dev extra                 |
-| #16 | 1B     | fix(ci): crypto MACRO_SERIES parameterized + drop NVTAdj (paid-tier 2026-05-09)              |
-| #17 | 3      | feat(economics): KXRATECUTCOUNT settler — count Fed rate cuts via DFF                        |
-| #18 | 2      | fix(festina): repair imports + `Position.asset_class` field + DEFAULT_WEIGHTS shadow         |
-| #19 | 5      | feat(ibkr): G1-G7 IbkrReconciler + parse_position_data tagging + OPT multiplier=100 + mig 016 |
-| #20 | 4      | feat(alpaca): payload-derived asset_class + IPC schema v1→v2 (Python + OCaml); subsumed #9   |
-| #21 | 6      | fix(festina): composite-stats systemd timer + 30d partial-IC backfill + migration 017        |
-| #23 | 7      | feat: v7 revalidation pipeline — registry trained_at fix + migration 018 + 3-tier gate CLI   |
-| #26 | docs   | docs(handoff): SESSION_LOG entry + gmk-revalidations-persist-fix.patch                       |
+| PR | Title | Outcome |
+|---|---|---|
+| #69 | `postmortem: 2026-05-13 multi-domain outage + integration test backbone` | Full RCA + 6 integration tests + recovery script + zombie detector. Action items P0/P1/P2 listed. |
+| #80 | `fix(dashboard): per-ticker canary AAPL.parquet → newest-sibling mtime` | Dashboard `_data_freshness` reader now uses `max(mtime in dir)` instead of AAPL specifically when canary path matches `*/AAPL.parquet`. Fixes the "rate-limit truncates ticker list, panel goes red despite ingest working" pattern. |
+| #82 | `feat(freshness): .last_check sidecar decouples ingest-verification from data freshness` | New helper `_write_last_check_sidecar(dir, source=..., ...)` writes JSON sidecar at end of event-driven ingest cycles. Dashboard reader takes `max(canary_mtime, sidecar_mtime)`. First adoption: `_ingest_uw_analysts`. |
+| #84 | `feat(freshness): extend .last_check sidecar to 11 sparse equities sources` | 10 direct sidecars + `_ingest_generic_uw_ticker` helper covers 8 more UW lanes. Source-grep test fails CI if any new sparse method skips. |
+| #91 | `feat(workflow): worktree-based parallel Claude Code sessions with branch-claim guard` | New scripts (`new-claude-session.sh`, `end-claude-session.sh`, `install-session-hook.sh`, `_session-guard.sh`) + `.gitignore` entry + CLAUDE.md section + `docs/parallel-sessions.md`. Pre-commit hook refuses commits whose branch/cwd doesn't match the worktree's `.claude-session.json` owner. |
 
-PR #9 closed (subsumed by #20). 3 new migrations (016 IBKR CHECK, 017 festina horizon, 018 model_revalidations). ~1100 LOC net across the 8 streams.
+Plus a parallel branch (`claude/2026-05-14-pm13-zombie-check-timer`) shipped PM-13 (zombie_check.sh wired as boot+hourly timer) and PM-14 (paper-trader unit ExecStartPre guards) via separate commits.
 
-## M5 strategic question CLOSED
+## 2026-05-13 outage (the trigger)
 
-Verdict: **PASS**, IC=0.1391, IR=1.0559, hit=0.8986. All three §5.1 thresholds met (≥0.111 / ≥0.84 / ≥0.85). ADR-002 stays in force.
+Single unattended-upgrades kernel reboot on 2026-05-11 04:02 EDT exposed 3+ pre-existing latent fragilities in cascade:
+1. PR #65 tightened `/etc/sibyl/env` to `0600 root:sibyl` — systemd user manager runs as uid=sibyl; 0600=owner-only-read killed 26 user units + 2 system units with `EnvironmentFile: Permission denied`.
+2. `claude` CLI + node binary missing from gmk; ~10 wrapper-dependent services (digest/synth/anomaly/lessons) cascade-failed.
+3. `ibgateway.service` had `Restart=on-failure` but IB Gateway exits cleanly status=0 once per day per IB protocol → gateway stayed dead for 9.5h with 572 consecutive probe failures.
+4. **The actual crypto-flicker root cause**: a zombie trader process (PID 2647) from a defunct `/opt/sibyl/current/` install survived the reboot, escaped systemctl's cgroup, kept writing stale `kill_switch.triggered=true` to `paper_crypto_state.json`. Plus 3 root-owned tournament zombies. `pgrep -af` revealed them; `kill -9` fixed.
 
-Two reproductions:
-- Mac fresh retrain (V1 task): `equities_v9_20260510` IC=0.1194 (within 20% tolerance; -14% on current data)
-- gmk via `--use-existing` against stored v7 model: IC=0.1391 (exact reproduction of metadata.json)
+Full RCA in `docs/postmortems/2026-05-13-multi-domain-outage.md`.
 
-**V1 retrain caveat — worth a follow-up audit.** IR dropped 30% (1.056 → 0.734) and hit rate dropped 21pp (89.9% → 71%) on the fresh retrain. 370 features pruned for high NaN — including core fundamentals (`fcf_yield`, `dividend_yield`, `book_value_per_share`, `earnings_surprise_avg`). Most likely an FMP/UW data freshness issue, not actual alpha decay.
+## Architectural artifacts added
 
-## gmk-side state after this session
+### Freshness decoupling
 
-- Migrations 016 + 017 (gmk's parallel numbering) applied
-- `revalidate-equities` smoke-tested → PASS verdict
-- Row id=1 in `model_revalidations` (authored via direct Python `from_env()` for proof; safe to keep as quarterly checkpoint)
-- `sibyl-festina-partial-ic-backfill.timer` enabled (next fire Mon 2026-05-11 00:00 EDT)
-- `sibyl-equities-revalidate.timer` enabled (next fire Wed 2026-07-01 03:07 EDT — quarterly)
-- ⚠️ gmk's `RevalidationsRepository.__init__` persist bug NOT YET PATCHED — patch ready at `.claude/handoff/2026-05-10/gmk-revalidations-persist-fix.patch`. Hook (correctly) blocked direct ssh sed.
-- ⚠️ Stream 6 composite-backfill timer missing on gmk entirely — gmk's parallel work skipped it; arrives via reconciliation with origin/main once gmk is reset/merged.
+The dashboard's `_DATA_SOURCES` panel now answers **"did the ingest run at all"** rather than **"is this specific ticker refreshed"**. Two layered fixes:
 
-## ⚠️ MAJOR DIVERGENCE — gmk vs origin
+- **PR #80** (newest-sibling): `mtime = max(s.stat().st_mtime for s in p.parent.glob("*.parquet"))` when path looks like `*/AAPL.parquet`. Catches rate-limit truncation that skips alphabetically-early tickers.
+- **PR #82/#84** (`.last_check` sidecar): every event-driven sparse ingest cycle writes `<dir>/.last_check` with `{checked_at, source, universe_size, tickers_with_signals}`. Dashboard takes `max(canary_mtime, sidecar_mtime)`. Decouples "last data change" from "last verification" — relevant for sources where individual tickers go quiet for days (analyst ratings, SEC filings, insider txns, FMP forward calendars).
 
-**gmk's main has 33 unique commits not on origin/main.** They are the OTHER session's parallel "Plan 1" implementation, run via OpenClaw / Telegram bot during the same window. Most duplicate Stream 2-7 work with different SHAs and slightly different APIs:
+### Parallel-sessions guard
 
-- gmk's `revalidate-equities` CLI vs origin's `equities revalidate`
-- gmk's `RevalidationsRepository` class vs origin's `ModelRevalidationsRepository`
-- gmk's migrations 016 (festina horizon) + 017 (revalidations) vs origin's 016 (IBKR CHECK) + 017 (festina) + 018 (revalidations)
-- gmk has `partial-ic-backfill` but no `composite-backfill`; origin has both
+The session repeatedly hit a bug: two Claude Code sessions sharing `/Users/dro/rice/sibyl/` collided on branch state, with `git commit` from session B landing on session A's branch with session A's staged files. PR #91 ships the fix:
 
-**5 commits unique to gmk that should be preserved via cherry-pick if reconciling:**
-- `cac5f760` chore(models): snapshot 4 crypto + 1 equities retrain artifacts (model JSONs)
-- `5034594a` feat(research): seed canonical baseline challenger in CryptoTournament
-- `03e65baf` feat(crypto/data): EtherscanFetcher scaffolding for free on-chain flow
-- `2f4480d1` feat(monitoring): per-domain rollup in `/api/data-freshness`
-- `4c1e91b4` feat(tournament): per-challenger model_id filter for binary scorer
+- `scripts/new-claude-session.sh <tag>` → creates `../sibyl-<tag>/` worktree on `claude/<tag>-YYYY-MM-DD`, writes `.claude-session.json`, registers in `~/.claude/plans/active-sessions.json`, installs pre-commit guard
+- `scripts/end-claude-session.sh <tag>` → pushes unpushed commits, removes worktree, deregisters
+- `scripts/_session-guard.sh` → pre-commit body checking branch/cwd/dual-claim with verbose abort messages
 
-**Reconciliation strategy options (operator decision required):**
-1. **(Recommended)** Reset gmk's main to origin/main + cherry-pick the 5 unique commits. Auto-resolves the gmk persist bug (origin's pattern is correct), auto-installs Stream 6 composite-backfill timer.
-2. Treat gmk as long-running fork; reconcile commit-by-commit. Preserves more history but multi-day work and creates ongoing drift.
+Worktrees without `.claude-session.json` are unaffected (legacy main checkout, subagent worktrees).
 
-## Operator decisions waiting for next session
+## What's NOT yet done (open follow-ups)
 
-See `TODOS.md` at repo root for the canonical list (5 items, scannable). All 5 are also captured in:
-- `~/.claude/projects/-Users-dro-rice-sibyl/memory/project_session_closeout_2026-05-10.md` (auto-memory)
-- `docs/SESSION_LOG.md` "8-Stream Closeout — 2026-05-10" entry
-- PR #26 body
+| Item | Status |
+|---|---|
+| Action item 6 from postmortem (paper-trader re-trip loop after `daily_reset_killswitch`) | Open. Real bug — script writes `triggered=false`, trader re-trips within seconds. Needs investigation of `update_equity` calls during restart. |
+| Action item 7 (KillSwitch._trigger() persists to `sibyl_events`) | Partially landed in PR audit closeout; verify all 6 placeholder audit-event types are wired. |
+| F1 IBKR ledger paper verification | Still open from 2026-05-10 followups. Curl `/api/portal/positions/ledger?account=paper:ibkr` on gmk. |
+| Sidecar adoption for crypto/onchain + crypto/fear_greed | Out of scope (single-file top-level, not per-asset). Not needed but documented. |
+| `claude /login` interactive on gmk | `~/.claude/.credentials.json` expired; lessons-daily-synth falls back to Ollama which times out on 33k-char prompts. Operator action only. |
 
-## Hooks paid for themselves
+## State of the world at handoff
 
-The `ssh sed -i` hook blocked TWO attempts to patch gmk source via SSH — once during the persist-fix attempt and once on the retry. The principled apply path (`.patch` file + `git apply`) is now the documented procedure.
+- 0 active halts on dashboard, IBKR green w/100+ consecutive successes
+- 0 stale heartbeats (sidecar wrote for uw_analysts at 2026-05-14T21:44Z)
+- Test suite: 19,287 unit + 613 integration (19,900 total)
+- 98 models in registry (6 prod / 1 shadow / 4 candidate / 37 experimental / 50 deprecated)
+- 290 deploy units (215 system-scope + 75 user-scope)

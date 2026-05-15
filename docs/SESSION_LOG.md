@@ -1191,3 +1191,46 @@ Single-day Mac session shipping 8 reconciled-Ultraplan streams to origin (PRs #1
 **Stream 8 deferred:** `Position.domain required` boundary refactor — 124+ Position constructor sites + ~108 test patches; no immediate unblocker. Ship later when a specific bug warrants.
 
 **Branch hygiene status:** 24 dangling `worktree-agent-*` branches local + 1 orphan (`feat/routine-21-settlement-health` on local + origin). Full SAFE_TO_DELETE inventory captured earlier in session. Cleanup commands ready, awaiting destructive-action sign-off.
+
+### Multi-Domain Outage RCA + Postmortem — 2026-05-13
+
+**Trigger:** Operator opened the Ops Dashboard to find econ/crypto/NHL/MLB all halted, IBKR red (572 consecutive probe failures), 18 of 28 heartbeats stale, 26 failed user units + 2 failed system units. Single kernel auto-reboot on 2026-05-11 04:02 EDT had unwound the system through cascading latent fragilities.
+
+**Root causes (4-layer cascade):**
+1. **PR #65 perm regression** — tightened `/etc/sibyl/env` to mode `0600 root:sibyl` to "secure" it for the backup-as-root path. systemd user manager runs as uid=sibyl; 0600 strips group-read → 26 user units fail with `EnvironmentFile: Permission denied` BEFORE `ExecStart` fires. 71 user + 31 system units source this env file.
+2. **claude CLI gone** — `~/.npm-global/` directory missing entirely, `node` binary uninstalled. The claude-invoke wrapper (PR #51) and ~10 dependent services (anomaly-triage, daily-digest, lessons-synth, explain-consumer, supervisor-digest) cascade-fail.
+3. **`ibgateway.service` Restart=on-failure** — IB Gateway exits cleanly (status=0/SUCCESS) once per day per IB protocol. `on-failure` excludes status=0 → gateway stays dead until manual restart. Had been down 9.5h when discovered.
+4. **Latent KillSwitch latch bug** — daily reset script writes `triggered=false` to disk + restarts trader, but trader re-trips within seconds, overwriting back to `triggered=true`. `KillSwitch.new_trading_day()` is no-op when `_triggered=True` (`kill_switch.py:418-423`); once stuck, `current_day` cannot advance. Recovery requires force-clearing.
+
+**PR #69 delivered:** `docs/postmortems/2026-05-13-multi-domain-outage.md` (TL;DR, timeline, per-component RCA, 12 action items P0-P2), `docs/postmortems/2026-05-13-outage/snapshots/` (12 JSON snapshots of every `/api/*` panel at discovery), `scripts/recover_2026-05-13_outage.sh` (idempotent surgical recovery, safe to re-run), 6 new integration tests under `tests/integration/`:
+- `dashboard/test_endpoint_smoke.py` — every `/api/*` returns 200 + valid JSON
+- `data/test_heartbeat_writer_coverage.py` — every `_DATA_SOURCES` entry has a writer
+- `risk/test_kill_switch_recovery.py` — trip → state transitions per `_REASON_TO_LAYER`
+- `broker/test_ibkr_probe_states.py` — green/yellow/red transitions + stage labels
+- `settlement/test_settlement_stream_health.py` — 21-routine SQL stalled-domain detector
+- `ops/test_env_file_readable.py` — directly catches the PR-#65 perm regression class (154 cases)
+
+**Recovery:** env perms restored → ibgateway.service patched to `Restart=always` + restarted → 26 failed user units `reset-failed` → 4 stuck halts cleared via `/api/portal/clear-killswitch` → zombie process PID 2647 (`/opt/sibyl/current/.venv/bin/sibyl`, 2d 7h uptime) killed (the real crypto-flicker source). Final state: 0 halts, IBKR green w/126+ consecutive successes, 0 failed user units, stale heartbeats 18→0.
+
+**PM-13 + PM-14 (parallel branch):** `scripts/zombie_check.sh` (boot+hourly process inventory) + 15 paper-trader unit `ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || exit 1'` guards. Belt-and-suspenders against the `/opt/sibyl/current/` zombie pattern that survived the May 11 reboot.
+
+### Dashboard Freshness Chain + Parallel-Sessions Guard — 2026-05-14 → 05-15
+
+Follow-up work surfaced by operator dashboard checks after the outage recovery. Four PRs.
+
+**PR #80** (`fix(dashboard): per-ticker canary AAPL.parquet → newest-sibling mtime`) — 4 equities heartbeat panels (Eq Prices, UW Options Flow, UW Dark Pool, UW Analysts) went red despite the equities ingest running successfully. Cause: dashboard's `_DATA_SOURCES` used `AAPL.parquet` as the per-ticker canary; FMP/UW rate-limited mid-run so only late-alphabet tickers (TOL, VTR, WMS, WRB) refreshed. Fix: when canary path matches `*/AAPL.parquet`, use `max(mtime for s in p.parent.glob("*.parquet"))` instead. Backwards-compat for single-file sources.
+
+**PR #82** (`feat(freshness): .last_check sidecar`) — `uw_analysts` still drifted past freshness threshold even after PR #80. Cause: UW's `/screener/analysts?limit=500` hard-capped at 500 rows = ~1.5d window covering ~83% of universe; tickers without recent activity (AAPL was silent 5 days at one point) drop off, ingest writes nothing for them, mtime never advances — but the parquet CONTENT is still valid. Fix: `_write_last_check_sidecar(dir, source=..., ...)` writes `.last_check` JSON at end of cycle regardless of per-ticker writes; dashboard reader takes `max(canary_mtime, sidecar_mtime)`. Decouples "last data change" (live-market) from "last verification" (event-driven sparse). First adoption: `_ingest_uw_analysts`.
+
+**PR #84** (`feat(freshness): extend .last_check sidecar to 11 sparse equities sources`) — generalized: filings, earnings, estimates, uw_insider, uw_etf_holdings, uw_insider_flow, fmp_forward_calendars, sec_8k, sec_13d, finnhub_earnings, PLUS every UW lane through `_ingest_generic_uw_ticker` (uw_inst_ownership, uw_seasonality, uw_net_premium, etc.). Source-grep test (`test_all_event_driven_ingest_methods_call_sidecar`) fails CI if a new sparse method skips the sidecar.
+
+**PR #91** (`feat(workflow): worktree-based parallel Claude Code sessions with branch-claim guard`) — multiple Claude Code sessions sharing one `/Users/dro/rice/sibyl/` checkout repeatedly clobbered each other's branches/staging during this session (commit from session B landed on session A's branch with session A's staged files attached). Adds:
+- `scripts/new-claude-session.sh <tag> [base]` — creates `../sibyl-<tag>/` worktree on `claude/<tag>-YYYY-MM-DD` branch, writes `.claude-session.json`, registers in `~/.claude/plans/active-sessions.json`, installs pre-commit guard
+- `scripts/end-claude-session.sh <tag>` — pushes unpushed commits, removes worktree, deregisters
+- `scripts/install-session-hook.sh` / `scripts/_session-guard.sh` — idempotent guard installer + pre-commit body (3-check tripwire: branch / cwd / dual-claim)
+- `.gitignore` excludes `.claude-session.json`
+- New CLAUDE.md "Parallel Claude Code Sessions" section + `docs/parallel-sessions.md` full guide
+
+Guard bypass: `git commit --no-verify` or `SIBYL_SESSION_GUARD_DISABLE=1`. Worktrees without `.claude-session.json` (legacy main checkout, subagent worktrees) are unaffected.
+
+**End-state numbers (2026-05-15):** 934 Python src + 39 R + 7 SQL + 6 Stan + 199 OCaml, 19,287 unit + 613 integration tests, 98 models in registry (6 prod / 1 shadow / 4 candidate / 37 experimental / 50 deprecated), 290 deploy units (215 system + 75 user), 19 alembic migrations, 407 research items across 22 categories.
