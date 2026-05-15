@@ -19,6 +19,17 @@
   <div class="widget-body" id="live-halts-mount"></div>
 </div>
 
+<!-- Failed sibyl-* systemd units (audit R-P2-3). Surfaces boot-time check
+     failures (sibyl-env-readable, sibyl-binary-smoketest from PR #95) +
+     any other sibyl-* unit in failed state. Hidden when none failed. -->
+<div class="widget" id="live-failed-units-widget" data-widget-id="live-failed-units" style="margin-bottom: 8px; display: none">
+  <div class="widget-header">
+    <span class="title">Failed units</span>
+    <span class="muted" id="live-failed-units-summary"></span>
+  </div>
+  <div class="widget-body" id="live-failed-units-mount"></div>
+</div>
+
 <!-- Stat strip — top row of stat cards -->
 <div class="stat-strip" id="live-stat-strip">
   <div data-stat="nav"></div>
@@ -100,6 +111,7 @@
   App.pages.live = function (root) {
     bootWorklist();
     bootHalts();
+    bootFailedUnits();
     bootStats();
     bootTraders();
     bootIPCFeeds();
@@ -109,6 +121,11 @@
     bootHeartbeats();
     bootEmbeds();
     bootRecs();
+    // Refresh failed-units every 30s — boot-time checks land in failed
+    // state quickly after a regression (chmod / missing binary), and
+    // operators want to see them without a page reload.
+    if (App.pages.live._failedUnitsTimer) clearInterval(App.pages.live._failedUnitsTimer);
+    App.pages.live._failedUnitsTimer = setInterval(bootFailedUnits, 30_000);
     // Listen to relevant WS events for visual flashes + worklist refresh.
     App.on("kill_switch_change", () => { bootGates(); bootWorklist(); bootHalts(); });
     App.on("recommendation_decided", () => { bootRecs(); bootWorklist(); });
@@ -222,6 +239,68 @@
           await bootStats();
         });
       });
+    } catch (err) {
+      mount.innerHTML = `<div class="page-error">${err}</div>`;
+      widget.style.display = "";
+    }
+  }
+
+  // Failed sibyl-* systemd units (audit R-P2-3). Surfaces boot-time
+  // check failures (sibyl-env-readable + sibyl-binary-smoketest from
+  // PR #95) plus any other sibyl-* unit in failed state. Hidden when
+  // none failed — avoids burning vertical real estate on the all-clear
+  // case. Polls every 30s from App.pages.live's setInterval.
+  async function bootFailedUnits() {
+    const widget = document.getElementById("live-failed-units-widget");
+    const mount = document.getElementById("live-failed-units-mount");
+    const summary = document.getElementById("live-failed-units-summary");
+    if (!widget || !mount) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/units/failed");
+      const units = data.units || [];
+      if (units.length === 0) {
+        widget.style.display = "none";
+        return;
+      }
+      widget.style.display = "";
+      const userScope = units.filter(u => u.scope === "user").length;
+      const systemScope = units.filter(u => u.scope === "system").length;
+      summary.textContent = `${units.length} failed · ${userScope} user · ${systemScope} system`;
+
+      const fmtAge = (s) => {
+        if (s == null) return "?";
+        if (s < 60) return s + "s";
+        if (s < 3600) return Math.floor(s / 60) + "m";
+        if (s < 86400) return Math.floor(s / 3600) + "h";
+        return Math.floor(s / 86400) + "d";
+      };
+      const resultColor = {
+        "exit-code": "#d04848",
+        "timeout": "#d4a843",
+        "signal": "#d04848",
+        "core-dump": "#d04848",
+      };
+
+      mount.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:6px;font-size:12px">
+          ${units.map(u => {
+            const color = resultColor[u.result] || "#888";
+            const exitFrag = u.exit_code != null ? ` · exit ${u.exit_code}` : "";
+            return `
+            <div style="border-left:3px solid ${color};padding:6px 8px;background:rgba(255,255,255,0.02)">
+              <div style="display:flex;align-items:center;gap:8px">
+                <strong style="color:${color}">${App.escapeHtml(u.unit)}</strong>
+                <span class="muted" style="font-size:11px">${App.escapeHtml(u.scope)}</span>
+                <span style="flex:1">${App.escapeHtml(u.description || '—')}</span>
+                <span class="muted" style="font-size:11px">${App.escapeHtml(u.result || 'failed')}${exitFrag} · ${fmtAge(u.age_s)} ago</span>
+              </div>
+              <div style="margin-top:4px;padding-left:8px;font-size:11px;color:#aaa">
+                <span class="muted">recover:</span>
+                <code>journalctl ${u.scope === "user" ? "--user " : ""}-u ${App.escapeHtml(u.unit)} --no-pager -n 30</code>
+              </div>
+            </div>`;
+          }).join("")}
+        </div>`;
     } catch (err) {
       mount.innerHTML = `<div class="page-error">${err}</div>`;
       widget.style.display = "";

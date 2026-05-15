@@ -16,9 +16,12 @@ import pytest
 
 from sibyl.monitoring import decision_support
 from sibyl.monitoring.decision_support import (
+    FailedUnit,
     HaltContext,
     _build_halt_context,
+    _parse_systemd_ts,
     list_active_halts,
+    list_failed_units,
 )
 
 
@@ -442,3 +445,103 @@ class TestHaltContextToDict:
         assert d["recovery_checklist"] == ["a", "b"]
         assert d["detail"] == {"foo": "bar"}
         assert d["exceeded_pct"] == 20.0
+
+
+# ─── Failed-units helper (audit R-P2-3) ──────────────────────────────────
+
+
+class TestFailedUnits:
+    """Boot-time check failures (PR #95) and any sibyl-* unit in the failed
+    state surface via list_failed_units(). Tests use mocked subprocess to
+    stay portable across Mac (no systemctl) and Linux CI runners (systemctl
+    present but no sibyl-* services installed)."""
+
+    def test_failed_unit_to_dict(self):
+        u = FailedUnit(
+            unit="sibyl-env-readable.service",
+            scope="user",
+            description="Assert env files readable",
+            result="exit-code",
+            exit_code=1,
+            failed_at="2026-05-15T06:48:17+00:00",
+            age_s=120,
+        )
+        d = u.to_dict()
+        assert d["unit"] == "sibyl-env-readable.service"
+        assert d["scope"] == "user"
+        assert d["result"] == "exit-code"
+        assert d["exit_code"] == 1
+        assert d["age_s"] == 120
+
+    def test_parse_systemd_ts_known_format(self):
+        # systemd ExecMainExitTimestamp format
+        dt = _parse_systemd_ts("Fri 2026-05-15 06:48:17 UTC")
+        assert dt is not None
+        assert dt.year == 2026
+        assert dt.month == 5
+        assert dt.day == 15
+        assert dt.hour == 6
+        assert dt.minute == 48
+
+    def test_parse_systemd_ts_n_a(self):
+        assert _parse_systemd_ts("n/a") is None
+        assert _parse_systemd_ts("") is None
+        assert _parse_systemd_ts(None) is None
+
+    def test_parse_systemd_ts_garbage(self):
+        # Doesn't crash on unexpected formats — returns None.
+        assert _parse_systemd_ts("totally not a date") is None
+
+    def test_list_failed_units_systemctl_missing(self, monkeypatch):
+        # On Mac (no systemctl), FileNotFoundError is raised. Helper must
+        # absorb it and return an empty list — the dashboard endpoint
+        # then renders the all-clear case (panel hidden).
+        import subprocess
+
+        def fake_run(*_args, **_kwargs):
+            raise FileNotFoundError("no systemctl on this host")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        assert list_failed_units() == []
+
+    def test_list_failed_units_filters_to_sibyl_prefix(self, monkeypatch):
+        # When systemctl reports a mix of sibyl-* and non-sibyl failed
+        # units, only the sibyl-* ones make it into the result. Keeps the
+        # dashboard panel focused on units we own.
+        import subprocess
+
+        list_units_stdout = (
+            "sibyl-env-readable.service loaded failed failed Assert env files\n"
+            "etckeeper.service loaded failed failed Etckeeper daemon\n"
+            "sibyl-binary-smoketest.service loaded failed failed Smoke test\n"
+        )
+        show_stdout = (
+            "Result=exit-code\n"
+            "ExecMainStatus=1\n"
+            "ExecMainExitTimestamp=Fri 2026-05-15 06:48:17 UTC\n"
+        )
+
+        def fake_run(cmd, **_kwargs):
+            class _R:
+                returncode = 0
+                stdout = ""
+
+            r = _R()
+            if "list-units" in cmd:
+                r.stdout = list_units_stdout
+            elif "show" in cmd:
+                r.stdout = show_stdout
+            return r
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        units = list_failed_units()
+        unit_names = {u.unit for u in units}
+        # Each scope (user + system) returns the same mock data → 2× each
+        # sibyl-* unit; etckeeper is filtered both times.
+        assert "etckeeper.service" not in unit_names
+        assert "sibyl-env-readable.service" in unit_names
+        assert "sibyl-binary-smoketest.service" in unit_names
+        for u in units:
+            assert u.result == "exit-code"
+            assert u.exit_code == 1
+            assert u.failed_at is not None
