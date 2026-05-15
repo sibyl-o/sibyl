@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from sibyl.auditing.framework import Finding, register_check
+from sibyl.auditing.framework import Finding, Severity, register_check
 from sibyl.models.registry_diff import compare_backends
 
 
@@ -149,7 +149,7 @@ def check_registry_json_pg_consistency() -> Finding:
         )
 
     live_drifts = diff.live_drifts()
-    severity = "block_deploy" if live_drifts else "warn"
+    severity: Severity = "block_deploy" if live_drifts else "warn"
     headline = live_drifts or diff.drifts
     actual_lines = [
         f"{d.model_id} [{d.domain}]: json={d.json_status!r} pg={d.pg_status!r}"
