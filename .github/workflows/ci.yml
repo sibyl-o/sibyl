@@ -43,6 +43,13 @@ jobs:
           # just the tip. shallow clones miss secrets introduced in the
           # middle of a branch and squashed away at the tip.
           fetch-depth: 0
+      - name: Clean gitleaks download cache
+        # Self-hosted runners persist /tmp between jobs, so a prior
+        # gitleaks-action run leaves /tmp/gitleaks.tmp behind and the
+        # next download fails with "Destination file path already
+        # exists". Force-clean before each run. Idempotent — `rm -f`
+        # doesn't error if the file is absent.
+        run: rm -f /tmp/gitleaks.tmp /tmp/gitleaks-*.tmp || true
       - name: gitleaks
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:

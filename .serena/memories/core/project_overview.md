@@ -43,15 +43,16 @@ Weekly Tuesday cadence, value-investing discipline:
 - **TOML config**: Cascade `/etc/sibyl/config.toml` → `~/.config/sibyl/` → `./sibyl.toml` → explicit path → `SIBYL_CONFIG` env
 - **systemd ready**: LiveTrader sd_notify watchdog, SIGTERM/SIGUSR1 handlers
 
-## Stats (as of 2026-05-09, post-IBKR-deploy sync)
-- 907 Python source files + 39 R + 4 SQL + 5 Stan + 199 OCaml (lib+test) + 219 deploy units (~123 svc + 86 timer system-scope, 5 user-scope incl. ibgateway + sibyl-ibkr-connectivity)
-- ~287K LOC src, ~288K LOC tests, 15 alembic migrations
-- 18,883 unit + 391 integration = 19,274 tests collected (CI green)
+## Stats (as of 2026-05-15, post-security-tightening sync)
+- 934 Python source files + 39 R + 7 SQL + 6 Stan + 199 OCaml (lib+test) + 292 deploy units (215 system-scope + 77 user-scope)
+- ~299K LOC src, ~298K LOC tests, 19 alembic migrations
+- 19,902 unit + 613 integration = 20,515 tests collected (CI green)
 - 6 exchanges: Kalshi (live), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR, Public.com (primary brokerage)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - 7 production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v16b (53 features, 84.49% acc, 0.934 AUC), Economics Bayesian v3 (15 features, Rhat 1.004), Equities v7 (97 features, IC=0.139, IR=1.056, LambdaRank 252d), MLB v1, NHL v1, Weather v2 (bias-corrected GFS)
 - Equities v8c SHADOW_PRODUCTION (102 features, IC=0.112, IR=1.106, residualized target, PBO=0.0; 4-week shadow soak vs v7 since 2026-04-23)
-- Research registry: 408 items across 22 categories
+- Research registry: 407 items across 22 categories (341 implemented, 65 proposed, 1 superseded)
+- Model registry: 98 total (6 prod / 1 shadow / 4 candidate / 37 experimental / 50 deprecated)
 - Migrations 004-007 add Festina tables: `festina_runs`, `festina_shadow_positions`, `festina_composite_stats`, `festina_source_stats`
 - MCP servers: public (brokerage, ~19 tools), expert-panel (Gemini/OpenAI/Codex), firecrawl, finnhub, alphavantage, massive
 - OCaml sibyl-dx: pricing/Greeks/vol arb/market making, Deribit+Alpaca+Kalshi+Polymarket exchanges (kept as Greeks library for equity options overlays per ADR-002)
