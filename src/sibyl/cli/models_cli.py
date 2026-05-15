@@ -214,3 +214,119 @@ def model_scan_impl(models_dir: str) -> None:
     for e in entries:
         console.print(f"    {e.model_id} ({e.domain}) -- {e.status}")
     console.print(f"\n[green]Registry saved to {registry._path}[/]")
+
+
+def model_feature_count_impl(
+    model_id: str,
+    *,
+    diff_against: str | None = None,
+    output_json: bool = False,
+    top: int | None = None,
+) -> None:
+    """Answer 'how many features does this model use, and which ones?'.
+
+    Closes audit finding F1: operator can't quickly compare features
+    between two model versions (e.g. equities v7 → v8c) without diffing
+    two metadata.json by hand. With ``--diff``, prints added/removed
+    columns so the answer is one command, not three.
+    """
+    import json as _json
+
+    from sibyl.models.registry import ModelRegistry
+
+    registry = ModelRegistry()
+    entry = registry.get(model_id)
+    if entry is None:
+        console.print(f"[red]Model '{model_id}' not found.[/]")
+        raise typer.Exit(1)
+
+    features = list(entry.features or [])
+
+    if diff_against is not None:
+        other = registry.get(diff_against)
+        if other is None:
+            console.print(f"[red]Model '{diff_against}' not found.[/]")
+            raise typer.Exit(1)
+
+        a, b = set(features), set(other.features or [])
+        added = sorted(b - a)  # features in `diff_against` not in `model_id`
+        removed = sorted(a - b)  # features in `model_id` not in `diff_against`
+        common = sorted(a & b)
+
+        if output_json:
+            payload = {
+                "base": {
+                    "model_id": entry.model_id,
+                    "n_features": entry.n_features,
+                    "features": features,
+                },
+                "diff_against": {
+                    "model_id": other.model_id,
+                    "n_features": other.n_features,
+                    "features": other.features or [],
+                },
+                "added": added,
+                "removed": removed,
+                "common_count": len(common),
+            }
+            print(_json.dumps(payload, indent=2))
+            return
+
+        # Human-readable table
+        console.print(
+            f"\n[bold]{entry.model_id}[/] ([cyan]{entry.n_features}[/] features) "
+            f"→ [bold]{other.model_id}[/] ([cyan]{other.n_features}[/] features)"
+        )
+        table = Table(show_header=True)
+        table.add_column("change", style="bold")
+        table.add_column("count", justify="right")
+        table.add_column("sample (first 10)")
+        table.add_row(
+            "[green]added[/]",
+            str(len(added)),
+            ", ".join(added[:10]) + (" ..." if len(added) > 10 else ""),
+        )
+        table.add_row(
+            "[red]removed[/]",
+            str(len(removed)),
+            ", ".join(removed[:10]) + (" ..." if len(removed) > 10 else ""),
+        )
+        table.add_row("[dim]common[/]", str(len(common)), "")
+        console.print(table)
+        return
+
+    # Single-model view
+    if output_json:
+        payload = {
+            "model_id": entry.model_id,
+            "domain": entry.domain,
+            "version": entry.version,
+            "status": entry.status,
+            "n_features": entry.n_features,
+            "n_features_original": entry.n_features_original,
+            "features": features,
+        }
+        print(_json.dumps(payload, indent=2))
+        return
+
+    console.print(f"\n[bold]{entry.model_id}[/] ({entry.domain} v{entry.version}, {entry.status})")
+    console.print(f"  Features: [cyan]{entry.n_features}[/]", end="")
+    if entry.n_features_original and entry.n_features_original != entry.n_features:
+        console.print(f" (pruned from {entry.n_features_original})")
+    else:
+        console.print()
+
+    if not features:
+        console.print("  [dim](feature names not recorded in registry)[/]")
+        return
+
+    if top is None or top >= len(features):
+        shown = features
+        suffix = ""
+    else:
+        shown = features[:top]
+        suffix = f" [dim](of {len(features)}; use --top 0 for all)[/]"
+
+    console.print(f"\n[bold]Feature names[/]{suffix}")
+    for name in shown:
+        console.print(f"  {name}")

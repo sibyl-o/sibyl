@@ -1797,6 +1797,40 @@ def model_scan(
     model_scan_impl(models_dir)
 
 
+@model_app.command("feature-count")
+def model_feature_count(
+    model_id: str = typer.Argument(help="Model ID (e.g. equities_v7)"),
+    diff: str | None = typer.Option(
+        None,
+        "--diff",
+        help="Compare against another model ID — prints added/removed/common",
+    ),
+    json_out: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit machine-readable JSON instead of a rich table",
+    ),
+    top: int | None = typer.Option(
+        None,
+        "--top",
+        help="Limit feature-name listing to first N (default: all). 0 = all.",
+    ),
+) -> None:
+    """Print a model's feature count + names, or diff two models' feature sets.
+
+    Closes audit F1 — "did equities lose a feature between v7 and v8c?" is
+    now `sibyl model feature-count equities_v7 --diff equities_v8c`.
+    """
+    from sibyl.cli.models_cli import model_feature_count_impl
+
+    model_feature_count_impl(
+        model_id,
+        diff_against=diff,
+        output_json=json_out,
+        top=(None if (top is None or top == 0) else top),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Lessons sub-app (cross-side knowledge store, Mac↔gmk loop)
 # ---------------------------------------------------------------------------
