@@ -31,6 +31,19 @@ TimeoutStartSec=60
 # widened to 60s in tandem to cover the longer worst-case restart.
 KillSignal=SIGINT
 TimeoutStopSec=30
+# KillMode=mixed: SIGINT to the main uvicorn process only (so it can drain
+# WS + PG cleanly), SIGKILL to the rest of the cgroup after TimeoutStopSec.
+# Default `control-group` would SIGINT every uvicorn worker simultaneously
+# and racing-shutdown leaks an occasional orphan listener on :8271 that
+# blocks the next start (observed during the 2026-05-13 dashboard restart
+# loop where the new uvicorn EADDRINUSE'd against the prior PID).
+KillMode=mixed
+# Belt-and-suspenders against the orphan-listener case: after every stop,
+# explicitly free port 8271 if anything still holds it. fuser -k = SIGKILL
+# any PID with the port open; `|| true` swallows the "no process" case
+# where the stop was clean (the common path). Absolute path keeps PATH
+# resolution off the critical-stop hot path.
+ExecStopPost=/bin/sh -c '/usr/bin/fuser -k 8271/tcp 2>/dev/null || true'
 Nice=0
 NoNewPrivileges=yes
 StandardOutput=journal
