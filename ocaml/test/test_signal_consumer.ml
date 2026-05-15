@@ -36,7 +36,7 @@ let eth_perp =
 
 let write_signals bridge (sigs : Sibyl_ipc.Message.ml_signal list) =
   let queue : Sibyl_ipc.Message.signal_queue =
-    { signals = sigs; updated_at = now_iso () }
+    { signals = sigs; updated_at = now_iso (); correlation_id = None }
   in
   let json = Sibyl_ipc.Message.yojson_of_signal_queue queue in
   let path = bridge.Sibyl_ipc.Bridge.base_dir ^/ "signals.json" in

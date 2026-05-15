@@ -39,6 +39,7 @@ let write_regime_json bridge ~direction ~probs ~vol ~updated_at ~source =
     ; realized_vol_24h = vol
     ; updated_at
     ; source
+    ; correlation_id = None
     }
   in
   let json = Sibyl_ipc.Message.yojson_of_regime_ipc regime in

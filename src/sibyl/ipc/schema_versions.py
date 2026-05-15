@@ -31,9 +31,13 @@ EXPECTED_VERSIONS: dict[str, int] = {
     # for downstream OCaml-DX consumers without inferring from the
     # instrument string. v1 payloads still parse cleanly via the
     # field-whitelist in position_ledger_from_json + dataclass default.
-    "positions": 2,
-    "halt": 1,
-    "heartbeat": 1,
+    # v3 (2026-05-15, R-P1-2): PositionLedger adds optional
+    # `correlation_id: str | None` for cross-language trace propagation.
+    # v2 payloads still parse cleanly (default None / yojson.option).
+    "positions": 3,
+    # R-P1-2 bumps: halt + heartbeat add optional `correlation_id`.
+    "halt": 2,
+    "heartbeat": 2,
     "contract_edges": 1,
     "leader_signals": 1,
     "order_request": 1,
@@ -44,6 +48,12 @@ EXPECTED_VERSIONS: dict[str, int] = {
     # from_dict() in instruments.py. OCaml-side bump pending: add `instrument`
     # to the registry record + current value in ocaml/lib/ipc/schema_versions.ml.
     "instrument": 1,
+    # Audit R-P1-2 (2026-05-15): three message types not previously tracked
+    # in the registry now opt in so version drift is visible at startup. All
+    # three add only the optional `correlation_id` field.
+    "signal_queue": 2,
+    "regime_ipc": 2,
+    "vol_regime_ipc": 2,
 }
 
 

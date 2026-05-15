@@ -33,6 +33,9 @@ type position_ledger =
   ; net_delta : float
   ; updated_at : string
   ; source : string  (** "dx" or "sibyl" *)
+  ; correlation_id : string option [@yojson.option]
+    (** Audit R-P1-2: optional trace ID for cross-language grep. Omitted
+        on legacy v2 payloads via [@yojson.option]. *)
   }
 [@@deriving yojson]
 
@@ -50,6 +53,8 @@ type ml_signal =
 type signal_queue =
   { signals : ml_signal list
   ; updated_at : string
+  ; correlation_id : string option [@yojson.option]
+    (** Audit R-P1-2: optional trace ID. *)
   }
 [@@deriving yojson]
 
@@ -59,6 +64,8 @@ type halt_state =
   ; reason : string
   ; source : string  (** "dx" or "sibyl" *)
   ; halted_at : string
+  ; correlation_id : string option [@yojson.option]
+    (** Audit R-P1-2: optional trace ID for cross-language grep. *)
   }
 [@@deriving yojson]
 
@@ -66,6 +73,8 @@ type halt_state =
 type heartbeat =
   { dx_last_seen : string option  [@yojson.option]
   ; sibyl_last_seen : string option  [@yojson.option]
+  ; correlation_id : string option  [@yojson.option]
+    (** Audit R-P1-2: optional trace ID. *)
   }
 [@@deriving yojson]
 
@@ -76,6 +85,8 @@ type regime_ipc =
   ; realized_vol_24h : float
   ; updated_at : string           (** ISO 8601 *)
   ; source : string               (** "hmm_v1", etc. *)
+  ; correlation_id : string option [@yojson.option]
+    (** Audit R-P1-2: optional trace ID. *)
   }
 [@@deriving yojson]
 
@@ -84,6 +95,8 @@ type vol_regime_ipc =
   { vol_regime : string     (** "low" | "medium" | "high" *)
   ; vol_percentile : float  (** 0.0–1.0, percentile rank *)
   ; updated_at : string     (** ISO 8601 UTC *)
+  ; correlation_id : string option [@yojson.option]
+    (** Audit R-P1-2: optional trace ID. *)
   }
 [@@deriving yojson]
 
