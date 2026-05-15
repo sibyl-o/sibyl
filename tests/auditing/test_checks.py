@@ -13,6 +13,7 @@ from sibyl.auditing.checks.config import (
     check_openclaw_auth_state,
     check_openclaw_model_primary,
 )
+from sibyl.auditing.checks.models import check_registry_json_pg_consistency
 from sibyl.auditing.checks.scripts import (
     _grep_pipeline_without_guard,
     _has_strict_directive,
@@ -251,3 +252,100 @@ class TestIpcHeartbeatCheck:
         f = check_ipc_heartbeat()
         assert f.ok is False
         assert "missing sibyl_last_seen" in f.summary
+
+
+# ─── models/registry_json_pg_consistency ─────────────────────────────────
+
+
+class TestRegistryJsonPgConsistency:
+    """Wraps :mod:`sibyl.models.registry_diff` — see test_registry_diff for
+    the matrix. These tests verify only the Finding shape the check emits.
+    """
+
+    def _patch_compare(self, monkeypatch, diff):
+        from sibyl.auditing.checks import models as models_check
+
+        monkeypatch.setattr(models_check, "compare_backends", lambda **_: diff)
+
+    def test_pg_unavailable_is_info_ok(self, monkeypatch):
+        from sibyl.models.registry_diff import RegistryDiff
+
+        self._patch_compare(
+            monkeypatch,
+            RegistryDiff(pg_available=False, json_count=98, pg_error="no host"),
+        )
+        f = check_registry_json_pg_consistency()
+        assert f.ok is True
+        assert f.severity == "info"
+        assert "PG backend unavailable" in f.summary
+
+    def test_in_sync_is_info_ok(self, monkeypatch):
+        from sibyl.models.registry_diff import RegistryDiff
+
+        self._patch_compare(
+            monkeypatch,
+            RegistryDiff(pg_available=True, json_count=98, pg_count=98, drifts=[]),
+        )
+        f = check_registry_json_pg_consistency()
+        assert f.ok is True
+        assert "in sync" in f.summary
+
+    def test_live_drift_is_block_deploy(self, monkeypatch):
+        from sibyl.models.registry_diff import ModelDrift, RegistryDiff
+
+        drift = ModelDrift(
+            model_id="economics_bayesian_v3",
+            domain="economics",
+            json_status="deprecated",
+            pg_status="production",
+        )
+        self._patch_compare(
+            monkeypatch,
+            RegistryDiff(pg_available=True, json_count=98, pg_count=98, drifts=[drift]),
+        )
+        f = check_registry_json_pg_consistency()
+        assert f.ok is False
+        assert f.severity == "block_deploy"
+        assert "economics_bayesian_v3" in f.actual
+        assert "production" in f.actual
+        assert f.detail["live_drift_count"] == 1
+        assert "migrate_json_to_pg" in f.remediation
+
+    def test_non_live_drift_is_warn(self, monkeypatch):
+        from sibyl.models.registry_diff import ModelDrift, RegistryDiff
+
+        drift = ModelDrift(
+            model_id="crypto_v9",
+            domain="crypto",
+            json_status="experimental",
+            pg_status="deprecated",
+        )
+        self._patch_compare(
+            monkeypatch,
+            RegistryDiff(pg_available=True, json_count=98, pg_count=98, drifts=[drift]),
+        )
+        f = check_registry_json_pg_consistency()
+        assert f.ok is False
+        assert f.severity == "warn"
+        assert f.detail["live_drift_count"] == 0
+
+    def test_actual_truncates_to_first_five(self, monkeypatch):
+        from sibyl.models.registry_diff import ModelDrift, RegistryDiff
+
+        drifts = [
+            ModelDrift(
+                model_id=f"model_v{i}",
+                domain="crypto",
+                json_status="experimental",
+                pg_status="deprecated",
+            )
+            for i in range(10)
+        ]
+        self._patch_compare(
+            monkeypatch,
+            RegistryDiff(pg_available=True, json_count=10, pg_count=10, drifts=drifts),
+        )
+        f = check_registry_json_pg_consistency()
+        # actual lists up to 5 lines; detail.drifts has all 10
+        assert f.actual.count("\n") <= 4
+        assert len(f.detail["drifts"]) == 10
