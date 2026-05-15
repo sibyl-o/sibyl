@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import subprocess
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -443,3 +444,155 @@ def _build_halt_context(
         recovery_checklist=list(recovery),
         detail=detail,
     )
+
+
+# ─── Failed systemd units ────────────────────────────────────────────────
+
+
+@dataclass
+class FailedUnit:
+    """A sibyl-* systemd unit in the `failed` state — what + when + why.
+
+    Audit R-P2-3. Surfaces boot-time check failures (sibyl-env-readable,
+    sibyl-binary-smoketest from PR #95) + any other sibyl-* unit in the
+    failed state on the dashboard, instead of forcing the operator to
+    `journalctl --user -u <unit>` to find out why a unit died.
+    """
+
+    unit: str  # e.g. "sibyl-architect.service"
+    scope: str  # "user" | "system"
+    description: str  # systemd Description=
+    result: str | None  # systemd Result= ("exit-code" | "timeout" | "signal" | "core-dump")
+    exit_code: int | None  # ExecMainStatus when result=exit-code
+    failed_at: str | None  # ISO timestamp from ExecMainExitTimestamp
+    age_s: int | None  # seconds since failed_at, None if unparseable
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "unit": self.unit,
+            "scope": self.scope,
+            "description": self.description,
+            "result": self.result,
+            "exit_code": self.exit_code,
+            "failed_at": self.failed_at,
+            "age_s": self.age_s,
+        }
+
+
+# systemd ExecMainExitTimestamp format: "Fri 2026-05-15 06:48:17 UTC"
+# Strip leading weekday + trailing tz to match strptime "%Y-%m-%d %H:%M:%S".
+def _parse_systemd_ts(ts_str: str | None) -> datetime | None:
+    if not ts_str or ts_str == "n/a":
+        return None
+    try:
+        # "Fri 2026-05-15 06:48:17 UTC" → "2026-05-15 06:48:17"
+        parts = ts_str.split()
+        if len(parts) < 4:
+            return None
+        date_str = f"{parts[1]} {parts[2]}"
+        return datetime.strptime(date_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+    except (ValueError, IndexError):
+        return None
+
+
+def _systemctl_show(unit: str, scope_args: list[str]) -> dict[str, str]:
+    """Read three systemd properties for a failed unit. Returns ``{}`` on
+    any subprocess failure — caller treats as "context unavailable" and
+    omits the optional fields."""
+    try:
+        res = subprocess.run(
+            [
+                "systemctl",
+                *scope_args,
+                "show",
+                unit,
+                "-p",
+                "Result",
+                "-p",
+                "ExecMainStatus",
+                "-p",
+                "ExecMainExitTimestamp",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return {}
+    if res.returncode != 0:
+        return {}
+    out: dict[str, str] = {}
+    for line in res.stdout.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            out[k] = v
+    return out
+
+
+def list_failed_units() -> list[FailedUnit]:
+    """Return all sibyl-* systemd units currently in the failed state.
+
+    Scans both ``--user`` and system scope; merges results. Filters to
+    units with the ``sibyl-`` prefix to keep noise out of the dashboard
+    (system-scope failures from unrelated services like ``etckeeper`` are
+    visible via ``systemctl --failed`` directly).
+
+    Best-effort: returns an empty list if systemctl is unavailable
+    (off-host dev), times out, or the per-scope query exits non-zero.
+    Same pattern as :func:`sibyl.auditing.checks.systemd._parse_systemctl_list_timers`.
+    """
+    failures: list[FailedUnit] = []
+    for scope, scope_args in (("user", ["--user"]), ("system", [])):
+        try:
+            res = subprocess.run(
+                [
+                    "systemctl",
+                    *scope_args,
+                    "list-units",
+                    "--failed",
+                    "--no-pager",
+                    "--no-legend",
+                    "--plain",
+                    "--type=service",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (subprocess.TimeoutExpired, FileNotFoundError):
+            continue
+        if res.returncode != 0:
+            continue
+        for line in res.stdout.splitlines():
+            if not line.strip():
+                continue
+            # systemctl --plain output: "UNIT LOAD ACTIVE SUB DESCRIPTION..."
+            # split with maxsplit=4 keeps the description (which can
+            # contain spaces) intact as the 5th field.
+            parts = line.split(None, 4)
+            if len(parts) < 5:
+                continue
+            unit = parts[0]
+            if not unit.startswith("sibyl-"):
+                continue
+            description = parts[4]
+            ctx = _systemctl_show(unit, scope_args)
+            failed_at_dt = _parse_systemd_ts(ctx.get("ExecMainExitTimestamp"))
+            age_s: int | None = None
+            if failed_at_dt is not None:
+                age_s = max(0, int((datetime.now(UTC) - failed_at_dt).total_seconds()))
+            exit_code: int | None = None
+            if ctx.get("ExecMainStatus") and ctx["ExecMainStatus"].lstrip("-").isdigit():
+                exit_code = int(ctx["ExecMainStatus"])
+            failures.append(
+                FailedUnit(
+                    unit=unit,
+                    scope=scope,
+                    description=description,
+                    result=ctx.get("Result") or None,
+                    exit_code=exit_code,
+                    failed_at=failed_at_dt.isoformat() if failed_at_dt else None,
+                    age_s=age_s,
+                )
+            )
+    return failures

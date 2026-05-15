@@ -226,6 +226,23 @@ class TestPortalDataEndpoints:
         assert isinstance(data["recommendations"], list)
         assert data["count"] == len(data["recommendations"])
 
+    def test_units_failed_endpoint_returns_shape(self, client):
+        # Audit R-P2-3. The endpoint shells out to systemctl; on a CI
+        # runner with no sibyl-* services installed we expect an empty
+        # list, but the shape must always be ``{units: [], count: N}``.
+        r = client.get("/api/portal/units/failed")
+        assert r.status_code == 200
+        data = r.json()
+        assert "count" in data
+        assert isinstance(data["units"], list)
+        assert data["count"] == len(data["units"])
+        # Each entry (if any) must have the FailedUnit shape.
+        for u in data["units"]:
+            assert "unit" in u
+            assert "scope" in u
+            assert u["scope"] in ("user", "system")
+            assert "description" in u
+
     def test_grafana_embeds_shape(self, client, monkeypatch):
         monkeypatch.setenv("SIBYL_GRAFANA_PUBLIC_URL", "https://grafana.example.com")
         r = client.get("/api/portal/grafana-embeds")

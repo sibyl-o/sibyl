@@ -2292,6 +2292,34 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             halts = []
         return {"halts": halts, "count": len(halts)}
 
+    # -- Failed sibyl-* systemd units (audit R-P2-3) ------------------------
+
+    @router.get("/api/portal/units/failed")
+    async def api_portal_units_failed(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Sibyl-* systemd units currently in the ``failed`` state.
+
+        Surfaces boot-time check failures (``sibyl-env-readable``,
+        ``sibyl-binary-smoketest`` from PR #95) and any other ``sibyl-*``
+        unit that ``systemctl --user`` or ``systemctl`` reports as failed,
+        instead of forcing the operator to ``journalctl --user`` to find
+        out a unit died. Powers the Failed-units widget on the Live page.
+
+        Returns ``{units: [...], count: N}`` where each unit has the
+        :class:`FailedUnit` shape (unit / scope / description / result /
+        exit_code / failed_at / age_s). Returns empty list when systemctl
+        is unavailable (off-host dev) or no sibyl-* unit is failed.
+        """
+        from sibyl.monitoring.decision_support import list_failed_units
+
+        try:
+            units = [u.to_dict() for u in list_failed_units()]
+        except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
+            logger.warning("units/failed read failed: %s", exc)
+            units = []
+        return {"units": units, "count": len(units)}
+
     # -- Alpha discovery observability (Wedge 2 of 2026-04-30 push) ---------
 
     @router.get("/api/portal/domain-health")
