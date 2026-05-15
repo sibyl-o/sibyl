@@ -71,11 +71,11 @@ jobs:
       # Operator can override the fixer (e.g. point at openclaw, taskflow).
       SIBYL_CI_FIXER_CMD: ${{ vars.SIBYL_CI_FIXER_CMD }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
 
-      - uses: astral-sh/setup-uv@v4
+      - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
         with:
           enable-cache: true
 
