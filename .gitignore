@@ -143,3 +143,7 @@ tools/*/uv.lock
 # LanceDB sidecar for lessons (rebuildable from PG via scripts/backfill_lessons_vector.py)
 data/lessons_vector.lance/
 .testmondata
+
+# Per-worktree session owner metadata — written by scripts/new-claude-session.sh,
+# read by the pre-commit session guard. Local to each worktree, never committed.
+.claude-session.json

@@ -78,41 +78,109 @@ _KNOWN_DOMAINS: tuple[str, ...] = tuple(
 )
 
 # Data sources to check for freshness
-_DATA_SOURCES: list[tuple[str, str, int]] = [
-    # (display_name, relative_path, stale_threshold_seconds)
+_DATA_SOURCES: list[tuple[str, str, int, str]] = [
+    # (display_name, relative_path, stale_threshold_seconds, responsible_unit)
+    #
+    # ``responsible_unit`` is the systemd unit (system or user scope) whose
+    # job is to keep this file fresh. Surfaced on the freshness panel so an
+    # operator with a stale row can `journalctl -u <unit>` directly instead
+    # of grepping deploy/systemd*/ to find the writer (audit R-MARKET-1).
+    # Use "(multi)" when several units write the path; "(none)" if there's
+    # genuinely no scheduled writer (e.g. on-demand outputs).
+    #
     # -- Crypto --
-    ("BTC OHLCV (1h)", "data/crypto/BTC_1h.parquet", 7200),
-    ("ETH OHLCV (1h)", "data/crypto/ETH_1h.parquet", 7200),
-    ("Fear & Greed", "data/crypto/fear_greed.parquet", 86400),
-    ("VIX (FRED)", "data/crypto/macro_VIXCLS.parquet", 86400),
-    ("On-chain (BTC)", "data/crypto/onchain_n-transactions.parquet", 86400),
+    ("BTC OHLCV (1h)", "data/crypto/BTC_1h.parquet", 7200, "sibyl-ingest-crypto-daily.timer"),
+    ("ETH OHLCV (1h)", "data/crypto/ETH_1h.parquet", 7200, "sibyl-ingest-crypto-daily.timer"),
+    ("Fear & Greed", "data/crypto/fear_greed.parquet", 86400, "sibyl-ingest-crypto-daily.timer"),
+    ("VIX (FRED)", "data/crypto/macro_VIXCLS.parquet", 86400, "sibyl-ingest-crypto-daily.timer"),
+    (
+        "On-chain (BTC)",
+        "data/crypto/onchain_n-transactions.parquet",
+        86400,
+        "sibyl-ingest-crypto-daily.timer",
+    ),
     # -- Equities core --
-    ("Eq Prices", "data/equities/prices/AAPL.parquet", 86400),
-    ("Eq Fundamentals", "data/equities/fundamentals/AAPL.parquet", 604800),
-    ("Eq Earnings", "data/equities/earnings/AAPL.parquet", 604800),
-    ("Eq Estimates", "data/equities/estimates/AAPL.parquet", 604800),
-    ("Eq News", "data/equities/news/AAPL.parquet", 86400),
-    ("Eq Filings", "data/equities/filings/AAPL.parquet", 604800),
+    ("Eq Prices", "data/equities/prices/AAPL.parquet", 86400, "sibyl-ingest-equities.timer"),
+    (
+        "Eq Fundamentals",
+        "data/equities/fundamentals/AAPL.parquet",
+        604800,
+        "sibyl-ingest-equities.timer",
+    ),
+    ("Eq Earnings", "data/equities/earnings/AAPL.parquet", 604800, "sibyl-ingest-equities.timer"),
+    ("Eq Estimates", "data/equities/estimates/AAPL.parquet", 604800, "sibyl-ingest-equities.timer"),
+    ("Eq News", "data/equities/news/AAPL.parquet", 86400, "sibyl-ingest-news.timer"),
+    ("Eq Filings", "data/equities/filings/AAPL.parquet", 604800, "sibyl-ingest-equities.timer"),
     # -- UW data (Unusual Whales) --
-    ("UW Dark Pool", "data/equities/dark_pool/AAPL.parquet", 86400),
-    ("UW Options Flow", "data/equities/uw_flow/AAPL.parquet", 86400),
-    ("UW Insider Txns", "data/equities/uw_insider/AAPL.parquet", 86400),
-    ("UW GEX/Greeks", "data/equities/uw_greeks/AAPL.parquet", 86400),
-    ("UW Volatility", "data/equities/uw_volatility/AAPL.parquet", 86400),
-    ("UW Shorts", "data/equities/uw_shorts/AAPL.parquet", 86400),
-    ("UW Net Premium", "data/equities/uw_net_premium/AAPL.parquet", 86400),
-    ("UW Options Vol", "data/equities/uw_options_volume/AAPL.parquet", 86400),
-    ("UW Inst Ownership", "data/equities/uw_inst_ownership/AAPL.parquet", 86400),
-    ("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400),
-    ("UW Seasonality", "data/equities/uw_seasonality/AAPL.parquet", 604800),
+    ("UW Dark Pool", "data/equities/dark_pool/AAPL.parquet", 86400, "sibyl-ingest-equities.timer"),
+    ("UW Options Flow", "data/equities/uw_flow/AAPL.parquet", 86400, "sibyl-ingest-equities.timer"),
+    (
+        "UW Insider Txns",
+        "data/equities/uw_insider/AAPL.parquet",
+        86400,
+        "sibyl-ingest-equities.timer",
+    ),
+    ("UW GEX/Greeks", "data/equities/uw_greeks/AAPL.parquet", 86400, "sibyl-ingest-equities.timer"),
+    (
+        "UW Volatility",
+        "data/equities/uw_volatility/AAPL.parquet",
+        86400,
+        "sibyl-ingest-equities.timer",
+    ),
+    ("UW Shorts", "data/equities/uw_shorts/AAPL.parquet", 86400, "sibyl-ingest-equities.timer"),
+    (
+        "UW Net Premium",
+        "data/equities/uw_net_premium/AAPL.parquet",
+        86400,
+        "sibyl-ingest-equities.timer",
+    ),
+    (
+        "UW Options Vol",
+        "data/equities/uw_options_volume/AAPL.parquet",
+        86400,
+        "sibyl-ingest-equities.timer",
+    ),
+    (
+        "UW Inst Ownership",
+        "data/equities/uw_inst_ownership/AAPL.parquet",
+        86400,
+        "sibyl-ingest-equities.timer",
+    ),
+    ("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400, "sibyl-ingest-equities.timer"),
+    (
+        "UW Seasonality",
+        "data/equities/uw_seasonality/AAPL.parquet",
+        604800,
+        "sibyl-ingest-equities.timer",
+    ),
     # -- FMP data --
-    ("FMP Cash Flow", "data/equities/cash_flow/AAPL.parquet", 604800),
-    ("FMP Value (DCF)", "data/equities/fmp_value/AAPL.parquet", 86400),
-    ("FMP Extended", "data/equities/fmp_extended/AAPL.parquet", 604800),
+    (
+        "FMP Cash Flow",
+        "data/equities/cash_flow/AAPL.parquet",
+        604800,
+        "sibyl-ingest-equities.timer",
+    ),
+    (
+        "FMP Value (DCF)",
+        "data/equities/fmp_value/AAPL.parquet",
+        86400,
+        "sibyl-ingest-equities.timer",
+    ),
+    (
+        "FMP Extended",
+        "data/equities/fmp_extended/AAPL.parquet",
+        604800,
+        "sibyl-ingest-equities.timer",
+    ),
     # -- System --
-    ("Model Registry", "models/registry.json", 604800),
-    ("Supervisor", "data/supervisor_state.json", 600),
-    ("Allocation", "data/allocation.json", 604800),
+    (
+        "Model Registry",
+        "models/registry.json",
+        604800,
+        "(multi: sibyl-train.timer, sibyl-retrain-equities.timer)",
+    ),
+    ("Supervisor", "data/supervisor_state.json", 600, "sibyl-supervisor-watch.timer"),
+    ("Allocation", "data/allocation.json", 604800, "sibyl-allocate.timer"),
 ]
 
 
@@ -132,6 +200,51 @@ def _cadence_label(threshold_s: int) -> str:
     if threshold_s <= 86400 * 1.5:
         return "daily"
     return "weekly"
+
+
+def _freshness_state(
+    *,
+    age_s: float,
+    threshold_s: int,
+    warn_threshold_s: int,
+    sidecar: dict[str, Any] | None,
+) -> str:
+    """Five-state classification for the data-freshness panel (audit R-P2-5).
+
+    Operator-facing categories:
+
+      * ``fresh``        — file age within warn band; healthy.
+      * ``warn``         — file age between warn and stale thresholds.
+      * ``stale``        — file age beyond stale threshold; writer is dead
+                           (or has been dead long enough to matter).
+      * ``writer-empty`` — file age fresh, but the most recent ``.last_check``
+                           sidecar shows the writer ran with zero rows /
+                           zero tickers-with-signals. Catches silent
+                           partial outages where the ingest cron fires
+                           but the upstream API returns nothing.
+      * ``missing``      — file does not exist at all (caller emits this
+                           directly without invoking us).
+
+    The writer-empty check inspects two sidecar fields written by
+    ``sibyl.domains.equities.ingestion._write_last_check_sidecar``:
+    ``tickers_with_signals`` and ``global_records_seen``. Both must be
+    explicitly zero (not absent) for writer-empty to fire — keeps the
+    classification backwards-compatible with sidecars that don't carry
+    counters yet.
+    """
+    if age_s > threshold_s:
+        return "stale"
+    # Writer-empty: only flag when both counters present AND both zero.
+    # Either field absent → fall through to time-based classification,
+    # so older sidecar formats don't false-positive.
+    if sidecar is not None:
+        twss = sidecar.get("tickers_with_signals")
+        grs = sidecar.get("global_records_seen")
+        if twss == 0 and grs == 0:
+            return "writer-empty"
+    if age_s > warn_threshold_s:
+        return "warn"
+    return "fresh"
 
 
 class DashboardDataReader:
@@ -1296,7 +1409,7 @@ class DashboardDataReader:
             weekly cadence" inline rather than guessing.
         """
         sources: list[dict[str, Any]] = []
-        for name, rel_path, threshold_s in _DATA_SOURCES:
+        for name, rel_path, threshold_s, responsible_unit in _DATA_SOURCES:
             p = self.project_root / rel_path
             entry: dict[str, Any] = {
                 "name": name,
@@ -1304,6 +1417,11 @@ class DashboardDataReader:
                 "threshold_s": threshold_s,
                 "warn_threshold_s": int(threshold_s * 0.75),
                 "cadence_label": _cadence_label(threshold_s),
+                # Audit R-MARKET-1: name the systemd unit responsible for
+                # writing this file so the operator can jump straight to
+                # `journalctl -u <unit>` from a stale row instead of
+                # grepping deploy/systemd*/ to find the writer.
+                "responsible_unit": responsible_unit,
             }
             if p.is_file():
                 # For per-ticker canary files (AAPL.parquet pattern), use the
@@ -1330,20 +1448,38 @@ class DashboardDataReader:
                 # rewritten. Backwards-compatible: no sidecar → just use
                 # the canary mtime, behavior unchanged.
                 last_check = p.parent / ".last_check"
+                sidecar_payload: dict[str, Any] | None = None
                 if last_check.is_file():
                     try:
                         mtime = max(mtime, last_check.stat().st_mtime)
                     except OSError:
                         pass
+                    # Audit R-P2-5: parse the sidecar contents to detect
+                    # the writer-empty state — writer ran recently but
+                    # produced zero rows / zero tickers-with-signals. A
+                    # silent partial outage that's invisible to the binary
+                    # stale/fresh check today (age_s is fresh, contents
+                    # are stale).
+                    try:
+                        sidecar_payload = json.loads(last_check.read_text())
+                    except (OSError, json.JSONDecodeError):
+                        sidecar_payload = None
                 age_s = time.time() - mtime
                 entry["exists"] = True
                 entry["age_s"] = round(age_s, 1)
                 entry["stale"] = age_s > threshold_s
                 entry["last_updated"] = datetime.fromtimestamp(mtime, tz=UTC).isoformat()
+                entry["state"] = _freshness_state(
+                    age_s=age_s,
+                    threshold_s=threshold_s,
+                    warn_threshold_s=entry["warn_threshold_s"],
+                    sidecar=sidecar_payload,
+                )
             else:
                 entry["exists"] = False
                 entry["age_s"] = None
                 entry["stale"] = True
+                entry["state"] = "missing"
             sources.append(entry)
 
         # Sort by severity so the operator scans top→bottom and sees

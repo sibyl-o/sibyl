@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Tear down a Claude Code session started by new-claude-session.sh.
+#
+# Usage:
+#   scripts/end-claude-session.sh <tag>
+#
+# What it does:
+#   1. If the worktree has uncommitted changes, abort with instructions
+#      (no auto-commit — the existing `claude-worktree-guard` subagent hook
+#      handles that for subagent worktrees; top-level sessions should be
+#      explicit about what they commit).
+#   2. Push the branch to origin if there are unpushed commits (so the
+#      work is preserved even if you trash the worktree).
+#   3. `git worktree remove` to clean up.
+#   4. Remove the session entry from ~/.claude/plans/active-sessions.json.
+#
+# The branch is NOT deleted — it's preserved in case you want to reopen
+# the session later or merge it via PR.
+set -euo pipefail
+
+tag="${1:-}"
+if [[ -z "$tag" ]]; then
+    echo "usage: end-claude-session.sh <tag>" >&2
+    exit 2
+fi
+
+script_dir=$(cd "$(dirname "$0")" && pwd -P)
+main_repo=$(cd "$script_dir/.." && pwd -P)
+parent_dir=$(dirname "$main_repo")
+repo_name=$(basename "$main_repo")
+worktree_dir="$parent_dir/${repo_name}-${tag}"
+
+registry="$HOME/.claude/plans/active-sessions.json"
+
+if [[ ! -d "$worktree_dir" ]]; then
+    echo "  worktree dir not present: $worktree_dir"
+    echo "  cleaning registry only"
+else
+    cd "$worktree_dir"
+    if ! git diff --quiet || ! git diff --cached --quiet; then
+        echo "ERROR: worktree has uncommitted changes:" >&2
+        git status --short >&2
+        echo "" >&2
+        echo "  Commit, stash, or discard first, then re-run end-claude-session.sh" >&2
+        exit 1
+    fi
+
+    # Push branch if it has unpushed commits — preserves the work
+    branch=$(git branch --show-current)
+    upstream_ok=0
+    if git rev-parse --verify "@{u}" >/dev/null 2>&1; then
+        upstream_ok=1
+    fi
+    if [[ $upstream_ok -eq 1 ]]; then
+        ahead=$(git rev-list --count '@{u}..HEAD' 2>/dev/null || echo 0)
+    else
+        ahead=$(git rev-list --count HEAD 2>/dev/null || echo 0)
+    fi
+    if [[ "$ahead" -gt 0 ]]; then
+        echo "  pushing $ahead unpushed commit(s) to origin/$branch..."
+        git push -u origin HEAD
+    fi
+
+    cd "$main_repo"
+    # `git worktree remove` refuses if the dir has untracked files. We KNOW
+    # there's at least one — .claude-session.json, written by new-claude-session.sh
+    # and gitignored. Remove it explicitly so `git worktree remove` is happy;
+    # any other untracked files surface as a real error (user should commit/discard).
+    rm -f "$worktree_dir/.claude-session.json"
+    git worktree remove "$worktree_dir"
+    echo "  ✓ worktree removed: $worktree_dir"
+    echo "  (branch $branch preserved — delete with: git branch -D $branch)"
+fi
+
+# Deregister from global registry
+if [[ -f "$registry" ]] && command -v jq >/dev/null 2>&1; then
+    tmp=$(mktemp)
+    jq --arg id "$tag" '.sessions |= map(select(.id != $id))' "$registry" > "$tmp"
+    mv "$tmp" "$registry"
+    echo "  ✓ deregistered from $registry"
+fi
+
+echo
+echo "═══ session '$tag' ended ═══"

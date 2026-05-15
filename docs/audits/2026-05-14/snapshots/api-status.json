@@ -1,0 +1,50 @@
+{
+  "total_pnl_cents": 8834236,
+  "total_pnl_dollars": 88342.36,
+  "total_trades": 955,
+  "active_positions": 277,
+  "halts": 4,
+  "paper_versions": 9,
+  "models_total": 109,
+  "models_production": 6,
+  "ipc_active": 5,
+  "ipc_stale": 1,
+  "by_domain": {
+    "weather": {
+      "pnl_cents": 0,
+      "trades": 0,
+      "positions": 0
+    },
+    "economics": {
+      "pnl_cents": 64615,
+      "trades": 320,
+      "positions": 231
+    },
+    "crypto": {
+      "pnl_cents": -59468,
+      "trades": 499,
+      "positions": 1
+    },
+    "nhl": {
+      "pnl_cents": -1357,
+      "trades": 67,
+      "positions": 3
+    },
+    "mlb": {
+      "pnl_cents": 12303,
+      "trades": 27,
+      "positions": 31
+    },
+    "equities": {
+      "pnl_cents": 8818114,
+      "trades": 28,
+      "positions": 8
+    },
+    "vrp": {
+      "pnl_cents": 29,
+      "trades": 14,
+      "positions": 3
+    }
+  },
+  "timestamp": "2026-05-14T22:01:09.898906+00:00"
+}

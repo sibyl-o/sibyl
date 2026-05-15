@@ -1,0 +1,11 @@
+{
+  "scrapers": [
+    {
+      "name": "sec_8k_recent",
+      "last_run_ts": null,
+      "output_count": 0,
+      "latest_file": null
+    }
+  ],
+  "count": 1
+}

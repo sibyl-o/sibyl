@@ -3,6 +3,18 @@
   <span class="muted" style="font-size:11px" id="festina-cadence-badge">…</span>
 </div>
 
+<!-- Audit R-FEST-1: prominent red banner when the staleness probe says
+     the last run is past its weekly + grace window. The existing Staleness
+     stat card surfaces the same condition but reads as muted muted-warn —
+     easy to miss on a busy page. A weekly cadence missing one cycle is
+     load-bearing (means autonomous learning loop is paused for the week);
+     banner makes that impossible to scroll past. Hidden when fresh. -->
+<div
+  id="festina-overdue-banner"
+  class="banner banner-warn"
+  style="display:none; margin: 4px 0 8px 0; padding: 8px 12px; background:#2e1414; border-left:3px solid #ef4444; color:#f1b0b0; font-size:12px"
+></div>
+
 <!-- Row 1: stat strip with last-run + verdict + cadence countdown -->
 <div class="stat-strip" id="festina-strip">
   <div data-stat="last-run"></div>
@@ -148,6 +160,26 @@
     const stale = data.staleness || {};
     const lastRunAt = latest.run_at;
     const runAge = lastRunAt ? (Date.now() - new Date(lastRunAt).getTime()) / 1000 : null;
+
+    // Audit R-FEST-1: red overdue banner. Show when staleness probe
+    // reports is_stale=true (last run older than configured threshold,
+    // typically 10 days = weekly cadence + 3 days grace). Hidden when
+    // fresh or when the probe itself failed (probe_error renders via
+    // the staleness stat card already; banner stays quiet to avoid
+    // crying wolf when we genuinely can't tell).
+    const banner = document.getElementById("festina-overdue-banner");
+    if (banner) {
+      if (stale.is_stale && !stale.probe_error) {
+        const ageLabel = stale.age_days != null ? `${stale.age_days.toFixed(1)} days` : "unknown duration";
+        const thresholdLabel = stale.threshold_days != null ? `${stale.threshold_days}d` : "the weekly cadence + grace window";
+        banner.innerHTML = `<strong>OVERDUE — Festina last run is ${App.escapeHtml(ageLabel)} old.</strong>
+          Threshold: ${App.escapeHtml(thresholdLabel)}. The weekly conviction composite has not refreshed; verdicts on this page are from the prior cycle. Check <code>sibyl-festina-run.timer</code> and <code>journalctl --user -u sibyl-festina-run.service</code>.`;
+        banner.style.display = "";
+      } else {
+        banner.style.display = "none";
+      }
+    }
+
     // probe_error=True must render distinctly from "fresh". Without
     // this, a DB outage on the staleness probe rendered as muted
     // "—" looking healthy when actually we couldn't verify anything.

@@ -1,0 +1,205 @@
+{
+  "events": [
+    {
+      "timestamp": "2026-05-14T21:39:32.968297+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "TTWO",
+      "bid": 23212,
+      "ask": 25324,
+      "mid": 24268.0,
+      "spread": 2112,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:39:22.470630+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "STE",
+      "bid": 19464,
+      "ask": 23213,
+      "mid": 21338.5,
+      "spread": 3749,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:39:19.087767+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "MSFT",
+      "bid": 38427,
+      "ask": 42496,
+      "mid": 40461.5,
+      "spread": 4069,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:39:18.888851+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "CPRT",
+      "bid": 3154,
+      "ask": 3426,
+      "mid": 3290.0,
+      "spread": 272,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:39:17.339027+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "POOL",
+      "bid": 16501,
+      "ask": 18594,
+      "mid": 17547.5,
+      "spread": 2093,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:38:52.948746+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "CHD",
+      "bid": 8940,
+      "ask": 10073,
+      "mid": 9506.5,
+      "spread": 1133,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:38:52.282943+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "SYK",
+      "bid": 28698,
+      "ask": 31995,
+      "mid": 30346.5,
+      "spread": 3297,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:38:51.623310+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "FDS",
+      "bid": 18863,
+      "ask": 21594,
+      "mid": 20228.5,
+      "spread": 2731,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:38:50.950967+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "AXON",
+      "bid": 37376,
+      "ask": 41260,
+      "mid": 39318.0,
+      "spread": 3884,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:38:50.282006+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "BR",
+      "bid": 13674,
+      "ask": 15207,
+      "mid": 14440.5,
+      "spread": 1533,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:08:22.994913+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "TTWO",
+      "bid": 23212,
+      "ask": 25324,
+      "mid": 24268.0,
+      "spread": 2112,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:08:21.008063+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "STE",
+      "bid": 19464,
+      "ask": 23213,
+      "mid": 21338.5,
+      "spread": 3749,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:08:18.994018+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "MSFT",
+      "bid": 38427,
+      "ask": 42496,
+      "mid": 40461.5,
+      "spread": 4069,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:08:18.325734+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "CPRT",
+      "bid": 3154,
+      "ask": 3426,
+      "mid": 3290.0,
+      "spread": 272,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:08:16.994860+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "POOL",
+      "bid": 16501,
+      "ask": 18594,
+      "mid": 17547.5,
+      "spread": 2093,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:08:15.661962+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "CDW",
+      "bid": 9711,
+      "ask": 10679,
+      "mid": 10195.0,
+      "spread": 968,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:08:14.995608+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "CMG",
+      "bid": 3050,
+      "ask": 3395,
+      "mid": 3222.5,
+      "spread": 345,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:08:14.326836+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "CHD",
+      "bid": 8940,
+      "ask": 10073,
+      "mid": 9506.5,
+      "spread": 1133,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:08:13.661201+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "SYK",
+      "bid": 28698,
+      "ask": 31995,
+      "mid": 30346.5,
+      "spread": 3297,
+      "volume": 0
+    },
+    {
+      "timestamp": "2026-05-14T21:08:12.995050+00:00",
+      "event_type": "MARKET_SNAPSHOT",
+      "contract_id": "FDS",
+      "bid": 18863,
+      "ask": 21594,
+      "mid": 20228.5,
+      "spread": 2731,
+      "volume": 0
+    }
+  ],
+  "count": 20
+}

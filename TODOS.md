@@ -4,6 +4,42 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-05-14/15 closeout (dashboard re-audit + 9-PR cascade)
+
+Captured by `docs/audits/2026-05-14/` (8-workstream audit deliverable, PR #87) + this session's 9 merged PRs (#87, #89, #90, #92, #93, #94, #98, #101, #102). All audit findings, gap matrix, and prioritized P0/P1/P2 list are in `docs/audits/2026-05-14/00-summary.md`. Plan file: `~/.claude/plans/vast-sniffing-hickey.md`.
+
+**Shipped this session** (production halt panel reading correctly, OCaml CI green again):
+- [x] P0-A halt panel `sibyl_events` join → shipped via PR #89 + #92 (case fix) + #93 (reason mapping)
+- [x] P0-B `ibgateway.service Restart=always` → shipped via PR #90
+- [x] OCaml `maintainer`/`authors` opam metadata → shipped via PR #98 (red-on-every-PR baseline gone)
+- [x] Alpha-decay time-bomb test → shipped via PR #94
+- [x] P1-A integration test fixture sweep (endpoint_smoke 12/12, settlement 2/2, IBKR 11/11) → shipped via PR #101 + #102
+- [x] P2-E `monitoring/README.md` `healthy` → `is_healthy` → shipped via PR #101
+- [x] P2-F ADR-002 audit-trail wording (Festina uses `FestinaRunRepository` + `sibyl_events`, not AuditTrail) → shipped via PR #101
+- [x] P2-G CLAUDE.md "3 of 9 audit events wired" stale claim removed (all 9 wired in PR #78) → shipped via PR #101
+
+**Operator-only (need interactive access on gmk)**:
+- [ ] **P1-E claude login on gmk** — `ssh gmk; claude login` to refresh OAuth. Unblocks `sibyl-daily-digest.service` (failing every morning since 2026-05-12 09:00 EDT).
+- [ ] **P1-F borg init on gmk** — `Repository /home/sibyl/backups/borg-repo does not exist`. Unblocks `sibyl-borg-backup.service` (Tier 4 plan from `.serena/memories/plans/2026-05-12_lets-take-a-look-magical-mountain.md`).
+
+**Medium follow-ups (each is a separate scoping pass)**:
+- [ ] **P0-C settings.html stored-XSS sweep** — `StatCard.render` writes `delta` arg via `innerHTML` unescaped (`stat-card.js:32-42`); `settings.html:178-181` passes operator-typed audit-trail `reason`. **Likely fleet-wide** — every `StatCard.render` caller across 13 pages needs the same sweep. See `docs/audits/2026-05-14/04-new-surface-cicd-settings.md` §C-4.
+- [ ] **P1-C kill-switch re-trip-on-restart loop** — the 4 latched halts (Economics/Crypto/NHL/MLB) reasserted today the same as on 2026-05-13. Reset script writes `triggered=false`, trader rewrites `triggered=true` within seconds. Zombie-process detector shipped (`7f480c8f`) but root cause unfixed. Read `scripts/paper_killswitch_daily_reset.py` vs the trader's checkpoint path for the race. Postmortem P1-6.
+- [ ] **P1-D ibgateway pre-IB-protocol-exit timer** — PR #90's `Restart=always` covers the crash path. A 30-min-before-restart timer (~03:14 UTC) would prevent probe-failure storms during the daily IB-protocol bounce. Postmortem P1-8.
+- [ ] **P1-B env split** — Separate `/etc/sibyl/env.secrets` (root-only) from `/etc/sibyl/env.config` (root:sibyl readable). Larger infra change; would have prevented the PR #65 permission cascade from the 2026-05-13 outage. Postmortem P1-5.
+
+**Backlog (not blocking; defer)**:
+- [ ] **P2-A `scripts/sync_stats.py`** — keep CLAUDE.md numeric block (file counts, test counts, unit counts) accurate. Wire to a pre-commit hook or weekly timer. Audit W6 found 8/10 dimensions stale (integration tests +56% off, OCaml files 4× off).
+- [ ] **P2-B OpenAPI spec drift** — 8 routes live but absent from `docs/api/portal_openapi.yaml`. Pre-existing baseline (not from this session's PRs). Add `scripts/check_portal_api_drift.py` as a CI gate. Audit W3.
+- [ ] **P2-C postmortem P2-9/10/11/12** — all MISSING in code. Re-prioritize after the medium follow-ups land.
+- [ ] **P2-D postmortem-action integration test coverage** — add tests for P1-5/P1-6/P1-8 once those land in code.
+
+**Pattern observations worth carrying forward** (two recurring failure modes this session surfaced):
+- [ ] **`scripts/check_test_api_drift.py` linter (P3, new finding)** — compare mocked attribute names in `tests/` against the live module's symbol table; fail when `monkeypatch.setattr(mod, "x", ...)` references a name no longer exported. Would have caught all 3 layers of IBKR test rot (kwarg → `_probe` attr → `tick()` method) in CI rather than the manual integration-run that surfaced them today.
+- [ ] **Write-path-only-fix anti-pattern audit** — every observability write should be verified to have a corresponding read path consume it. PR #71 (KillSwitch → sibyl_events) wrote but didn't connect the dashboard; PR #78 wired AuditTrail event types but the dashboard event-type filter UI doesn't exist; PR #80 fixed the freshness write but the panel wasn't re-pointed. Worth one fleet-wide sweep.
+
+---
+
 ## Open — Session 2026-05-10 closeout (8-stream PR campaign)
 
 Captured by `docs/SESSION_LOG.md` "8-Stream Closeout — 2026-05-10" + PR #26 + Serena `handoff/session_handoff.md` + auto-memory `project_session_closeout_2026-05-10.md`.

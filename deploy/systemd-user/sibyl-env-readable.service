@@ -1,0 +1,21 @@
+[Unit]
+Description=Assert every sibyl-*.service EnvironmentFile= is readable (PM #10)
+Documentation=file:/home/sibyl/sibyl/scripts/check_env_files_readable.sh
+# Run after the network is up so we don't race the systemd-user setup.
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+# Read-only filesystem scan; no env file required (deliberately — we're
+# checking THE env file's readability; loading it as our own dep would
+# defeat the purpose).
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/check_env_files_readable.sh
+StandardOutput=journal
+StandardError=journal
+# Non-zero exit → unit goes to failed state → visible via
+# `systemctl --user list-units --failed` and (post R-P2-3) the
+# Failed Units dashboard panel.
+
+[Install]
+WantedBy=default.target

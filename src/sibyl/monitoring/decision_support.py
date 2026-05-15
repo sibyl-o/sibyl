@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import subprocess
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -89,6 +90,7 @@ _REASON_TO_LAYER: dict[str, str] = {
     "velocity_losing_streak": "KillSwitch",
     "velocity_low_sharpe": "KillSwitch",
     "rolling_realized_loss": "KillSwitch",
+    "reconciliation_escalation": "KillSwitch",  # N consecutive critical recon rounds
     "auto_halt": "KillSwitch",  # paper-state-derived; reason text not available
     "manual": "Operator",
     "manual_halt_via_portal": "Operator",
@@ -121,13 +123,23 @@ _RECOVERY_HINTS: dict[str, list[str]] = {
         "consider strategy halt vs strategy retrain decision",
         "operator clear via Settings once cause addressed",
     ],
+    "reconciliation_escalation": [
+        # Fired by LiveTrader after N (default 3) consecutive reconciliation
+        # rounds report critical discrepancies. value=consecutive_count,
+        # threshold=reconciliation_escalation_threshold.
+        "inspect ReconciliationReport for critical discrepancies (positions / balances vs broker)",
+        "reconcile local state to broker (or restate broker if local is authoritative)",
+        "verify the next reconciliation round runs clean before clearing",
+        "operator clear via Settings once a clean recon round is observed",
+    ],
     "auto_halt": [
+        # Fallback list — used only when the PG `sibyl_events` join fails
+        # (PG unreachable, or no `event_type='trip'` row found for the domain).
+        # Successful joins yield a concrete reason key (e.g. "daily_loss") and
+        # route through one of the specific recovery hints above.
         "look up most recent KILL_SWITCH event in audit trail for the trigger reason",
         "review paper state for daily_loss / drawdown / consecutive_errors patterns",
-        (
-            "operator clear via Settings once cause understood — "
-            "no .halted file means reason wasn't persisted"
-        ),
+        "operator clear via Settings once cause understood",
     ],
     "manual": [
         "ack the halt — find the original /halt command in audit trail",
@@ -174,24 +186,90 @@ def _read_halt_file(path: Path) -> dict[str, Any] | None:
     return loaded if isinstance(loaded, dict) else None
 
 
+def _fetch_latest_trips_from_pg(domains: list[str]) -> dict[str, dict[str, Any]]:
+    """Return ``{domain: payload}`` for the latest ``kill_switch/trip`` row per domain.
+
+    PR #71 (`bcdc3f76`) wired ``KillSwitch._trigger`` → ``sibyl_events``
+    (channel='kill_switch', event_type='trip') with a payload containing
+    reason / value / threshold / equity / trace_id. This helper closes the
+    read-side of the 2026-05-13 halt-panel split-brain (audit W2): when a
+    paper-state file shows ``kill_switch.triggered=true`` but no
+    ``.halted`` sidecar exists, the PG row carries the durable trigger
+    reason — but ``list_active_halts`` was synthesizing ``reason="auto_halt"``
+    because it never queried the table.
+
+    Best-effort: returns an empty dict on any failure. The halts panel
+    must never 500 on a transient PG hiccup; degrade to current behaviour.
+
+    Case handling: ``sibyl_events.domain`` is the lowercase canonical key
+    (``KillSwitch._domain`` is initialized lowercase), but paper-state
+    strategy labels are Title-Cased (``Crypto`` / ``Economics`` / ``NHL``
+    / ``MLB``). Inputs are lowercased for the query; the result dict is
+    keyed by the lowercase domain. Callers normalize lookups via
+    ``strategy.lower()``. PR #89 missed this and shipped a broken join.
+    """
+    if not domains:
+        return {}
+    norm_domains = [d.lower() for d in domains]
+    try:
+        from sibyl.db import SibylDatabase
+
+        db = SibylDatabase.from_env()
+        rows = db.fetch_all(
+            """
+            SELECT DISTINCT ON (domain)
+                domain, payload, created_at
+            FROM sibyl_events
+            WHERE channel = 'kill_switch'
+              AND event_type = 'trip'
+              AND domain = ANY(%s)
+            ORDER BY domain, created_at DESC
+            """,
+            (norm_domains,),
+        )
+    except Exception as exc:
+        logger.warning("decision_support: PG trip lookup failed: %s", exc)
+        return {}
+
+    out: dict[str, dict[str, Any]] = {}
+    for domain, payload, created_at in rows:
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+        if not isinstance(payload, dict):
+            continue
+        enriched = dict(payload)
+        enriched["halted_at"] = (
+            created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at)
+        )
+        # Lowercase key to match the lowercased query input — callers
+        # do `pg_trips.get(strategy.lower())`.
+        out[str(domain).lower()] = enriched
+    return out
+
+
 def list_active_halts(
     *,
     paper_states: list[dict[str, Any]] | None = None,
 ) -> list[HaltContext]:
     """Return one :class:`HaltContext` per currently-halted strategy.
 
-    Two sources, merged with halt-file reasons taking precedence:
+    Three sources, merged with halt-file reasons taking precedence:
 
     1. ``data/kill_switches/{strategy}.halted`` files — written by
-       :func:`sibyl.monitoring.strategy_kill_switch.halt_file`. These
-       carry ``{strategy, halted_at, reason, cleared_at}`` so we get
-       a real reason string.
+       :func:`sibyl.monitoring.strategy_kill_switch.halt_file` from manual
+       halt paths. Carry ``{strategy, halted_at, reason, cleared_at}``.
     2. Paper state files (``data/paper_*_state.json``) where
-       ``kill_switch.triggered=True``. Auto-halts from the running
-       trader trip the in-memory KillSwitch but don't always write a
-       halt file, so paper_state is the only signal that the strategy
-       is currently blocked. Reason is "(unknown — auto-halt)" since
-       the paper state file doesn't persist the trigger reason.
+       ``kill_switch.triggered=True``. The in-memory ``KillSwitch.snapshot_state``
+       persists only the bool, not the reason — so this source identifies
+       *which* strategies are halted but not *why*.
+    3. PG ``sibyl_events`` rows with ``channel='kill_switch', event_type='trip'``,
+       written by ``KillSwitch._trigger`` since PR #71. Joined against
+       source 2's tripped domains to recover the durable trigger reason,
+       threshold, current value, and trace_id. The join closes the 2026-05-13
+       halt-panel split-brain (audit W2).
 
     ``paper_states`` is injected for testability; in production, callers
     pass ``DashboardDataReader.read_paper_states()`` so we don't
@@ -226,29 +304,53 @@ def list_active_halts(
             )
             seen.add(strategy)
 
-    # --- source 2: paper states (auto-halts that didn't write halt files) ---
-    for ps in paper_states or []:
-        if not ps.get("kill_switch_active"):
-            continue
-        strategy = ps.get("label") or ps.get("domain") or "?"
+    # --- source 2 + 3: paper states joined to PG trip rows ---
+    tripped: list[tuple[str, dict[str, Any]]] = [
+        ((ps.get("label") or ps.get("domain") or "?"), ps)
+        for ps in (paper_states or [])
+        if ps.get("kill_switch_active")
+    ]
+    unseen_domains = [s for s, _ in tripped if s not in seen]
+    pg_trips = _fetch_latest_trips_from_pg(unseen_domains)
+
+    for strategy, ps in tripped:
         if strategy in seen:
-            continue  # already covered by halt-file source
+            continue
 
-        # state_age_s is the file mtime — best proxy we have for
-        # "when did the trader last update its kill_switch.triggered".
-        # Not the actual trigger time but useful as an upper bound.
-        age_s = int(ps["state_age_s"]) if isinstance(ps.get("state_age_s"), (int, float)) else None
-
-        out.append(
-            _build_halt_context(
-                # paper_state has no reason field; "auto_halt" key matches
-                # the entry in _RECOVERY_HINTS so the operator gets context.
-                strategy=strategy,
-                reason="auto_halt",
-                halted_at=None,
-                age_s=age_s,
-            )
+        # Paper-state mtime is the upper-bound for trigger time when no PG row exists.
+        ps_age_s = (
+            int(ps["state_age_s"]) if isinstance(ps.get("state_age_s"), (int, float)) else None
         )
+
+        # PG stores lowercase domain; paper-state labels are Title-Cased.
+        trip = pg_trips.get(strategy.lower())
+        if trip:
+            reason = trip.get("reason") or "auto_halt"
+            halted_at = trip.get("halted_at")
+            age_s = _parse_age(halted_at, now)
+            if age_s is None:
+                age_s = ps_age_s
+            out.append(
+                _build_halt_context(
+                    strategy=strategy,
+                    reason=reason,
+                    halted_at=halted_at,
+                    age_s=age_s,
+                    threshold=trip.get("threshold"),
+                    current_value=trip.get("value"),
+                    trace_id=trip.get("trace_id"),
+                )
+            )
+        else:
+            # No PG row — fall back to the original auto_halt synthesis.
+            out.append(
+                _build_halt_context(
+                    strategy=strategy,
+                    reason="auto_halt",
+                    halted_at=None,
+                    age_s=ps_age_s,
+                )
+            )
     return out
 
 
@@ -268,6 +370,9 @@ def _build_halt_context(
     reason: str,
     halted_at: str | None,
     age_s: int | None,
+    threshold: float | None = None,
+    current_value: float | None = None,
+    trace_id: str | None = None,
 ) -> HaltContext:
     """Compose a HaltContext from the minimum-known fields.
 
@@ -276,6 +381,11 @@ def _build_halt_context(
       "manual_halt_via_portal"       → halt_type=manual (via dashboard)
       "daily_loss" | "drawdown" | …  → halt_type=auto
       Anything else                  → halt_type=unknown
+
+    ``threshold`` / ``current_value`` / ``trace_id`` are populated when the
+    halt was joined against a PG ``sibyl_events`` trip row (see
+    :func:`_fetch_latest_trips_from_pg`). ``exceeded_pct`` is derived when
+    both numerics are available.
     """
     reason_lower = reason.lower()
     if reason_lower.startswith("manual") or "via_portal" in reason_lower:
@@ -305,6 +415,20 @@ def _build_halt_context(
         if tail:
             halted_by = tail.split()[0][:32]  # first token, capped
 
+    exceeded_pct: float | None = None
+    if threshold is not None and current_value is not None:
+        try:
+            t = float(threshold)
+            v = float(current_value)
+            if t != 0:
+                exceeded_pct = 100.0 * (v / t - 1.0)
+        except (TypeError, ValueError):
+            exceeded_pct = None
+
+    detail: dict[str, Any] = {}
+    if trace_id:
+        detail["trace_id"] = trace_id
+
     return HaltContext(
         strategy=strategy,
         halted=True,
@@ -314,8 +438,161 @@ def _build_halt_context(
         halted_at=halted_at,
         age_s=age_s,
         halted_by=halted_by,
-        threshold=None,  # populated when KillSwitchEvent persistence lands
-        current_value=None,
-        exceeded_pct=None,
+        threshold=float(threshold) if threshold is not None else None,
+        current_value=float(current_value) if current_value is not None else None,
+        exceeded_pct=exceeded_pct,
         recovery_checklist=list(recovery),
+        detail=detail,
     )
+
+
+# ─── Failed systemd units ────────────────────────────────────────────────
+
+
+@dataclass
+class FailedUnit:
+    """A sibyl-* systemd unit in the `failed` state — what + when + why.
+
+    Audit R-P2-3. Surfaces boot-time check failures (sibyl-env-readable,
+    sibyl-binary-smoketest from PR #95) + any other sibyl-* unit in the
+    failed state on the dashboard, instead of forcing the operator to
+    `journalctl --user -u <unit>` to find out why a unit died.
+    """
+
+    unit: str  # e.g. "sibyl-architect.service"
+    scope: str  # "user" | "system"
+    description: str  # systemd Description=
+    result: str | None  # systemd Result= ("exit-code" | "timeout" | "signal" | "core-dump")
+    exit_code: int | None  # ExecMainStatus when result=exit-code
+    failed_at: str | None  # ISO timestamp from ExecMainExitTimestamp
+    age_s: int | None  # seconds since failed_at, None if unparseable
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "unit": self.unit,
+            "scope": self.scope,
+            "description": self.description,
+            "result": self.result,
+            "exit_code": self.exit_code,
+            "failed_at": self.failed_at,
+            "age_s": self.age_s,
+        }
+
+
+# systemd ExecMainExitTimestamp format: "Fri 2026-05-15 06:48:17 UTC"
+# Strip leading weekday + trailing tz to match strptime "%Y-%m-%d %H:%M:%S".
+def _parse_systemd_ts(ts_str: str | None) -> datetime | None:
+    if not ts_str or ts_str == "n/a":
+        return None
+    try:
+        # "Fri 2026-05-15 06:48:17 UTC" → "2026-05-15 06:48:17"
+        parts = ts_str.split()
+        if len(parts) < 4:
+            return None
+        date_str = f"{parts[1]} {parts[2]}"
+        return datetime.strptime(date_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+    except (ValueError, IndexError):
+        return None
+
+
+def _systemctl_show(unit: str, scope_args: list[str]) -> dict[str, str]:
+    """Read three systemd properties for a failed unit. Returns ``{}`` on
+    any subprocess failure — caller treats as "context unavailable" and
+    omits the optional fields."""
+    try:
+        res = subprocess.run(
+            [
+                "systemctl",
+                *scope_args,
+                "show",
+                unit,
+                "-p",
+                "Result",
+                "-p",
+                "ExecMainStatus",
+                "-p",
+                "ExecMainExitTimestamp",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return {}
+    if res.returncode != 0:
+        return {}
+    out: dict[str, str] = {}
+    for line in res.stdout.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            out[k] = v
+    return out
+
+
+def list_failed_units() -> list[FailedUnit]:
+    """Return all sibyl-* systemd units currently in the failed state.
+
+    Scans both ``--user`` and system scope; merges results. Filters to
+    units with the ``sibyl-`` prefix to keep noise out of the dashboard
+    (system-scope failures from unrelated services like ``etckeeper`` are
+    visible via ``systemctl --failed`` directly).
+
+    Best-effort: returns an empty list if systemctl is unavailable
+    (off-host dev), times out, or the per-scope query exits non-zero.
+    Same pattern as :func:`sibyl.auditing.checks.systemd._parse_systemctl_list_timers`.
+    """
+    failures: list[FailedUnit] = []
+    for scope, scope_args in (("user", ["--user"]), ("system", [])):
+        try:
+            res = subprocess.run(
+                [
+                    "systemctl",
+                    *scope_args,
+                    "list-units",
+                    "--failed",
+                    "--no-pager",
+                    "--no-legend",
+                    "--plain",
+                    "--type=service",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (subprocess.TimeoutExpired, FileNotFoundError):
+            continue
+        if res.returncode != 0:
+            continue
+        for line in res.stdout.splitlines():
+            if not line.strip():
+                continue
+            # systemctl --plain output: "UNIT LOAD ACTIVE SUB DESCRIPTION..."
+            # split with maxsplit=4 keeps the description (which can
+            # contain spaces) intact as the 5th field.
+            parts = line.split(None, 4)
+            if len(parts) < 5:
+                continue
+            unit = parts[0]
+            if not unit.startswith("sibyl-"):
+                continue
+            description = parts[4]
+            ctx = _systemctl_show(unit, scope_args)
+            failed_at_dt = _parse_systemd_ts(ctx.get("ExecMainExitTimestamp"))
+            age_s: int | None = None
+            if failed_at_dt is not None:
+                age_s = max(0, int((datetime.now(UTC) - failed_at_dt).total_seconds()))
+            exit_code: int | None = None
+            if ctx.get("ExecMainStatus") and ctx["ExecMainStatus"].lstrip("-").isdigit():
+                exit_code = int(ctx["ExecMainStatus"])
+            failures.append(
+                FailedUnit(
+                    unit=unit,
+                    scope=scope,
+                    description=description,
+                    result=ctx.get("Result") or None,
+                    exit_code=exit_code,
+                    failed_at=failed_at_dt.isoformat() if failed_at_dt else None,
+                    age_s=age_s,
+                )
+            )
+    return failures

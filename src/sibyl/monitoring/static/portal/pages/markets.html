@@ -131,11 +131,21 @@
       const age = s.age_s || 0;
       const stale = s.stale ?? false;
       const warn_t = s.warn_threshold_s ?? 1800;
-      const cls = stale ? "stale" : (age > warn_t ? "warn" : "fresh");
+      // R-P2-5: prefer server-computed `state` (fresh / warn / stale /
+      // writer-empty / missing). Falls back to legacy classification when
+      // an older server doesn't emit `state`.
+      const cls = s.state || (stale ? "stale" : (age > warn_t ? "warn" : "fresh"));
       const cadence = s.cadence_label
         ? `<span class="muted" style="font-size:9px;letter-spacing:0.5px"> ${s.cadence_label}</span>`
         : "";
-      const ageLabel = s.exists === false ? "missing" : App.fmtAge(age);
+      let ageLabel;
+      if (s.exists === false || cls === "missing") {
+        ageLabel = "missing";
+      } else if (cls === "writer-empty") {
+        ageLabel = `${App.fmtAge(age)} (empty)`;
+      } else {
+        ageLabel = App.fmtAge(age);
+      }
       return `<div class="heartbeat-cell ${cls}">
         <span class="name">${App.escapeHtml(name)}${cadence}</span>
         <span class="age">${ageLabel}</span>

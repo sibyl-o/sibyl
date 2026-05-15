@@ -193,7 +193,12 @@ class TestEndToEnd:
     def test_dry_run_does_not_publish(self, tmp_path: Path, monkeypatch, capsys):
         captured, teardown = _setup_capture()
         try:
-            now = datetime(2026, 4, 30, tzinfo=UTC)
+            # Clock-relative anchor so the fixture's "recent" rows stay
+            # inside the watcher's 30-day window regardless of when CI runs.
+            # Was hardcoded to 2026-04-30; the watcher uses datetime.now(UTC)
+            # internally, so rows drifted out of the recent window over time
+            # (28 < 30 min_observations, test silently skipped → 0 publishes).
+            now = datetime.now(UTC)
             rows = (
                 # baseline period: 40 high-IC rows
                 [
@@ -243,7 +248,12 @@ class TestEndToEnd:
     def test_publishes_when_decay_real(self, tmp_path: Path, monkeypatch):
         captured, teardown = _setup_capture()
         try:
-            now = datetime(2026, 4, 30, tzinfo=UTC)
+            # Clock-relative anchor so the fixture's "recent" rows stay
+            # inside the watcher's 30-day window regardless of when CI runs.
+            # Was hardcoded to 2026-04-30; the watcher uses datetime.now(UTC)
+            # internally, so rows drifted out of the recent window over time
+            # (28 < 30 min_observations, test silently skipped → 0 publishes).
+            now = datetime.now(UTC)
             rows = [
                 _row(
                     settled_at=now - timedelta(days=40 + i % 20),

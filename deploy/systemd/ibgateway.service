@@ -23,7 +23,11 @@ Environment=JAVA_PATH=%h/.local/share/i4j_jres/Oda-jK0QgTEmVssfllLP/17.0.16.0.10
 # Xvfb stays in the same cgroup, so systemd cleans it up on stop.
 ExecStart=/usr/bin/bash -c "/usr/bin/Xvfb :99 -screen 0 1280x800x24 -nolisten tcp -ac >/tmp/xvfb-99.log 2>&1 & sleep 2 && exec %h/ibc/gatewaystart.sh -inline"
 
-Restart=on-failure
+# Restart=always (not on-failure): IB Gateway exits cleanly (status=0) once
+# per day per IB protocol's mandatory daily restart. on-failure skips
+# status=0 exits, so the gateway would stay dead until manual restart.
+# Confirmed root cause of the 2026-05-13 9.5h IBKR outage (postmortem P0-3).
+Restart=always
 RestartSec=15
 TimeoutStartSec=180
 KillMode=control-group

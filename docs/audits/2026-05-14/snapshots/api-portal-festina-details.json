@@ -1,0 +1,228 @@
+{
+  "latest": {
+    "run_id": 10,
+    "run_at": "2026-05-12T13:04:25.642377+00:00",
+    "config_hash": "10f3aa864fa81c29",
+    "n_tickers": 304,
+    "n_sources": 4,
+    "has_override": false,
+    "override_count": 0,
+    "notes": "weekly-systemd"
+  },
+  "staleness": {
+    "is_stale": false,
+    "probe_error": false,
+    "message": "Festina run 2d 8h ago (fresh)",
+    "age_days": 2.37,
+    "threshold_days": 10.0
+  },
+  "verdict_distribution": {
+    "HOLD": 43,
+    "TRIM": 137,
+    "EXIT": 64,
+    "WATCH": 60
+  },
+  "top_holds": [
+    {
+      "ticker": "RMD",
+      "composite": 0.4063903857708018,
+      "acceleration": 0.997155723497717
+    },
+    {
+      "ticker": "TJX",
+      "composite": 0.3748098523816827,
+      "acceleration": 0.1715077473216288
+    },
+    {
+      "ticker": "CPRT",
+      "composite": 0.35179180083973666,
+      "acceleration": 0.6524329507341076
+    },
+    {
+      "ticker": "MSFT",
+      "composite": 0.3258604105155704,
+      "acceleration": 0.8368198929217513
+    },
+    {
+      "ticker": "CTAS",
+      "composite": 0.31728309831553997,
+      "acceleration": 0.7684170477114837
+    },
+    {
+      "ticker": "MLM",
+      "composite": 0.26656567096341155,
+      "acceleration": 0.8423965986698827
+    },
+    {
+      "ticker": "DRI",
+      "composite": 0.2636903800795084,
+      "acceleration": 0.34798047038345964
+    },
+    {
+      "ticker": "AXON",
+      "composite": 0.24630408018708044,
+      "acceleration": 0.8480817096577672
+    },
+    {
+      "ticker": "SYK",
+      "composite": 0.2395387582105196,
+      "acceleration": 0.5319661395115608
+    },
+    {
+      "ticker": "NVR",
+      "composite": 0.23838377911621245,
+      "acceleration": 0.6995170065439681
+    }
+  ],
+  "top_exits": [
+    {
+      "ticker": "XEL",
+      "composite": -0.4316819992968851,
+      "acceleration": -0.4468753927153281
+    },
+    {
+      "ticker": "DAL",
+      "composite": -0.4237128449407155,
+      "acceleration": -0.3965020320866916
+    },
+    {
+      "ticker": "CTRA",
+      "composite": -0.4072601006698643,
+      "acceleration": -0.2690804100621548
+    },
+    {
+      "ticker": "DELL",
+      "composite": -0.4013561996180159,
+      "acceleration": -0.5394655989970595
+    },
+    {
+      "ticker": "ON",
+      "composite": -0.39818413822654203,
+      "acceleration": -0.013102149009382558
+    },
+    {
+      "ticker": "TER",
+      "composite": -0.39533554045655533,
+      "acceleration": 0.06064270516975158
+    },
+    {
+      "ticker": "FDX",
+      "composite": -0.36908626810785544,
+      "acceleration": -0.2068748607993174
+    },
+    {
+      "ticker": "NUE",
+      "composite": -0.3683243855695694,
+      "acceleration": -0.18401903128202748
+    },
+    {
+      "ticker": "HWM",
+      "composite": -0.36016795091120024,
+      "acceleration": -0.10565674890604246
+    },
+    {
+      "ticker": "QCOM",
+      "composite": -0.3482867549902426,
+      "acceleration": -0.35576230254508906
+    }
+  ],
+  "source_stats": [],
+  "composite_trend": [],
+  "configured_weights": [],
+  "next_cadence_utc": "2026-05-19T13:00:00+00:00",
+  "next_cadence_in_seconds": 399530,
+  "override_rate_30d": 0.0,
+  "top_movers": [
+    {
+      "ticker": "CHRW",
+      "composite_now": -0.2538774411162253,
+      "composite_prev": 0.1745871107177991,
+      "delta": -0.4284645518340244,
+      "verdict_now": "EXIT",
+      "verdict_prev": "HOLD",
+      "verdict_changed": true
+    },
+    {
+      "ticker": "WAT",
+      "composite_now": -0.13270275962498704,
+      "composite_prev": 0.2436518979389344,
+      "delta": -0.37635465756392145,
+      "verdict_now": "TRIM",
+      "verdict_prev": "HOLD",
+      "verdict_changed": true
+    },
+    {
+      "ticker": "MNST",
+      "composite_now": -0.2881739572689288,
+      "composite_prev": 0.07646983394747595,
+      "delta": -0.3646437912164048,
+      "verdict_now": "EXIT",
+      "verdict_prev": "WATCH",
+      "verdict_changed": true
+    },
+    {
+      "ticker": "HUM",
+      "composite_now": -0.27436268828178634,
+      "composite_prev": 0.08862978274243581,
+      "delta": -0.36299247102422216,
+      "verdict_now": "EXIT",
+      "verdict_prev": "WATCH",
+      "verdict_changed": true
+    },
+    {
+      "ticker": "CMG",
+      "composite_now": -0.08936609673418143,
+      "composite_prev": 0.2673363966102229,
+      "delta": -0.35670249334440435,
+      "verdict_now": "TRIM",
+      "verdict_prev": "HOLD",
+      "verdict_changed": true
+    },
+    {
+      "ticker": "ALL",
+      "composite_now": -0.3284969161305522,
+      "composite_prev": 0.012220485110242776,
+      "delta": -0.34071740124079497,
+      "verdict_now": "EXIT",
+      "verdict_prev": "WATCH",
+      "verdict_changed": true
+    },
+    {
+      "ticker": "VRSK",
+      "composite_now": 0.027678981419601706,
+      "composite_prev": 0.35613208006506636,
+      "delta": -0.3284530986454647,
+      "verdict_now": "WATCH",
+      "verdict_prev": "HOLD",
+      "verdict_changed": true
+    },
+    {
+      "ticker": "FOXA",
+      "composite_now": 0.10701460675379368,
+      "composite_prev": 0.4245730901659594,
+      "delta": -0.31755848341216575,
+      "verdict_now": "HOLD",
+      "verdict_prev": "HOLD",
+      "verdict_changed": false
+    },
+    {
+      "ticker": "FTNT",
+      "composite_now": -0.18139099184459231,
+      "composite_prev": 0.11650897535754108,
+      "delta": -0.2978999672021334,
+      "verdict_now": "TRIM",
+      "verdict_prev": "HOLD",
+      "verdict_changed": true
+    },
+    {
+      "ticker": "SHW",
+      "composite_now": -0.01540322982116091,
+      "composite_prev": 0.2789828794456525,
+      "delta": -0.2943861092668134,
+      "verdict_now": "WATCH",
+      "verdict_prev": "HOLD",
+      "verdict_changed": true
+    }
+  ],
+  "prev_run_id": 9
+}

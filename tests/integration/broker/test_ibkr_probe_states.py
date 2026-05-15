@@ -45,9 +45,13 @@ def monitor(probe_state_path: Path):
         host="127.0.0.1",
         port=4002,
         state_path=probe_state_path,
-        green_at_consecutive_successes=1,
-        yellow_at_consecutive_failures=3,
-        red_at_consecutive_failures=10,
+        # Constructor kwargs were renamed in IbkrConnectivityMonitor:
+        #   yellow_at_consecutive_failures → warning_threshold
+        #   red_at_consecutive_failures    → critical_threshold
+        # The `green_at_consecutive_successes` knob no longer exists —
+        # any successful probe transitions to green.
+        warning_threshold=3,
+        critical_threshold=10,
     )
 
 
@@ -55,11 +59,51 @@ def _read_state(path: Path) -> dict:
     return json.loads(path.read_text())
 
 
+# Test helpers wrap the current IbkrConnectivityMonitor API:
+#   * mocks of `probe_once` (was `_probe`), returning ProbeResult dataclass
+#     instances instead of (ok, stage_or_error_str, accounts, elapsed_ms) tuples
+#   * `_run_cycle` replicates the inner-loop body of
+#     IbkrConnectivityMonitor.run_forever() so the test can drive cycles
+#     deterministically without invoking the infinite loop:
+#         result = await probe_once()
+#         _update_status(result)
+#         _write_state()
+#         (_maybe_alert is skipped — webhook firing is its own concern)
+
+
+def _success_result(*, accounts: tuple[str, ...] = ("DUQ12345",), elapsed_ms: float = 5.0):
+    from sibyl.monitoring.ibkr_connectivity import ProbeResult
+
+    return ProbeResult(
+        ok=True,
+        stage="ok",
+        managed_accounts=list(accounts),
+        elapsed_ms=elapsed_ms,
+    )
+
+
+def _failure_result(*, stage: str, error: str, elapsed_ms: float = 0.3):
+    from sibyl.monitoring.ibkr_connectivity import ProbeResult
+
+    return ProbeResult(
+        ok=False,
+        stage=stage,
+        error=error,
+        elapsed_ms=elapsed_ms,
+    )
+
+
+async def _run_cycle(monitor, probe_result) -> None:
+    """Run one probe-status-write cycle (the body of run_forever's loop)."""
+    monitor.probe_once = AsyncMock(return_value=probe_result)
+    result = await monitor.probe_once()
+    monitor._update_status(result)  # noqa: SLF001
+    monitor._write_state()  # noqa: SLF001
+
+
 def test_green_after_one_success(monitor, probe_state_path: Path) -> None:
     """One successful probe → state=green, consecutive_successes>=1."""
-    # Mock the probe to return success
-    monitor._probe = AsyncMock(return_value=(True, "ok", ["DUQ12345"], 5.0))  # noqa: SLF001
-    asyncio.run(monitor.tick())
+    asyncio.run(_run_cycle(monitor, _success_result()))
     state = _read_state(probe_state_path)
     assert state["state"] == "green"
     assert state["consecutive_successes"] >= 1
@@ -72,9 +116,9 @@ def test_green_after_one_success(monitor, probe_state_path: Path) -> None:
     [
         (1, "green"),  # still green at 1 failure
         (2, "green"),
-        (3, "yellow"),  # tip into yellow at 3
+        (3, "yellow"),  # tip into yellow at 3 (warning_threshold)
         (9, "yellow"),
-        (10, "red"),  # tip into red at 10
+        (10, "red"),  # tip into red at 10 (critical_threshold)
         (20, "red"),
     ],
 )
@@ -86,15 +130,16 @@ def test_consecutive_failure_thresholds(
 ) -> None:
     """state transitions green→yellow at 3 failures, yellow→red at 10."""
     # Prime with a green state
-    monitor._probe = AsyncMock(return_value=(True, "ok", ["DUQ1"], 5.0))  # noqa: SLF001
-    asyncio.run(monitor.tick())
+    asyncio.run(_run_cycle(monitor, _success_result(accounts=("DUQ1",))))
 
-    # Then n_failures failed probes
-    monitor._probe = AsyncMock(  # noqa: SLF001
-        return_value=(False, "tcp: ConnectionRefusedError: [Errno 111]", [], 0.5)
-    )
+    # Then n_failures failed probes (all TCP, doesn't matter which stage for thresholds)
     for _ in range(n_failures):
-        asyncio.run(monitor.tick())
+        asyncio.run(
+            _run_cycle(
+                monitor,
+                _failure_result(stage="tcp", error="ConnectionRefusedError: [Errno 111]"),
+            )
+        )
 
     state = _read_state(probe_state_path)
     assert state["state"] == expected_state, (
@@ -104,38 +149,37 @@ def test_consecutive_failure_thresholds(
 
 
 @pytest.mark.parametrize(
-    "error_msg,expected_stage_in_error",
+    "stage,error_text,expected_stage_in_error",
     [
-        ("tcp: ConnectionRefusedError: [Errno 111]", "tcp"),
-        ("handshake: asyncio.TimeoutError", "handshake"),
-        ("accounts: managedAccounts() returned []", "accounts"),
+        ("tcp", "ConnectionRefusedError: [Errno 111]", "tcp"),
+        ("handshake", "asyncio.TimeoutError", "handshake"),
+        ("accounts", "managedAccounts() returned []", "accounts"),
     ],
 )
 def test_failure_preserves_stage_label(
     monitor,
     probe_state_path: Path,
-    error_msg: str,
+    stage: str,
+    error_text: str,
     expected_stage_in_error: str,
 ) -> None:
     """The state file's `last_error` field encodes which probe stage failed.
 
     This is how operators distinguish the four IBKR-red modes from §3
     of the postmortem. If the stage label gets lost, we'd be guessing.
+    _update_status concatenates `{stage}: {error}` into `last_error`.
     """
-    monitor._probe = AsyncMock(return_value=(False, error_msg, [], 0.3))  # noqa: SLF001
-    asyncio.run(monitor.tick())
+    asyncio.run(_run_cycle(monitor, _failure_result(stage=stage, error=error_text)))
     state = _read_state(probe_state_path)
-    assert state["last_error"] == error_msg
+    assert state["last_error"] == f"{stage}: {error_text}"
     assert expected_stage_in_error in state["last_error"]
 
 
 def test_recovery_clears_consecutive_failures(monitor, probe_state_path: Path) -> None:
     """One successful probe after failures resets consecutive_failures to 0."""
-    monitor._probe = AsyncMock(return_value=(False, "tcp: refused", [], 0.3))  # noqa: SLF001
     for _ in range(5):
-        asyncio.run(monitor.tick())
-    monitor._probe = AsyncMock(return_value=(True, "ok", ["DUQ1"], 5.0))  # noqa: SLF001
-    asyncio.run(monitor.tick())
+        asyncio.run(_run_cycle(monitor, _failure_result(stage="tcp", error="refused")))
+    asyncio.run(_run_cycle(monitor, _success_result(accounts=("DUQ1",))))
     state = _read_state(probe_state_path)
     assert state["consecutive_failures"] == 0
     assert state["state"] == "green"

@@ -1,0 +1,19 @@
+[Unit]
+Description=Assert all binaries sibyl services depend on are present + working (PM #11)
+Documentation=file:/home/sibyl/sibyl/scripts/check_required_binaries.sh
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/check_required_binaries.sh
+# Bounded by the 10s-per-binary timeout in the script, but cap the
+# whole thing at 2 min in case the runner does something weird.
+TimeoutStartSec=120
+StandardOutput=journal
+StandardError=journal
+# Failed state surfaces via systemctl --user list-units --failed
+# and (post R-P2-3) the Failed Units dashboard panel.
+
+[Install]
+WantedBy=default.target

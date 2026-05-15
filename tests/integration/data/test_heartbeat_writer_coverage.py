@@ -96,7 +96,7 @@ def test_data_source_has_writer(source: tuple[str, str, int], corpus: str) -> No
     stale forever because nothing writes it. Fail with the path so
     the developer knows which writer to add.
     """
-    name, rel_path, threshold_s = source
+    name, rel_path, threshold_s, _responsible_unit = source
 
     if rel_path in corpus:
         return
@@ -148,7 +148,7 @@ def test_data_sources_threshold_sane() -> None:
     Catches typos (threshold=0, threshold=86400000 = 1000 days) that
     silently disable the freshness check or set it to fire forever.
     """
-    for name, path, threshold_s in _data_sources():
+    for name, path, threshold_s, _responsible_unit in _data_sources():
         assert 60 <= threshold_s <= 86400 * 30, (
             f"{name} ({path}) threshold_s={threshold_s} outside sane range "
             "[60s, 30 days] — likely typo"

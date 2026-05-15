@@ -79,7 +79,7 @@ As of 2026-05-13 (audit R-P1-1), `SettlementEvent` carries `trace_id` and `PgEve
 
 ### Health Monitoring
 
-`TradeLogger` tracks I/O failures via `_MonitoredRotatingHandler`. The `healthy` property returns False when recent write failures exceed a threshold, signaling the LiveTrader to raise an alert.
+`TradeLogger` tracks I/O failures via `_MonitoredRotatingHandler`. The `is_healthy` property returns False when recent write failures exceed a threshold, signaling the LiveTrader to raise an alert.
 
 ### Configuration (`TradeLoggerConfig`)
 

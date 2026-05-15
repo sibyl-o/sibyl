@@ -1,0 +1,107 @@
+{
+  "kill_switch_active": true,
+  "kill_switches": [
+    {
+      "domain": "weather",
+      "label": "weather_v2",
+      "active": false,
+      "source": "paper_state"
+    },
+    {
+      "domain": "economics",
+      "label": "Economics",
+      "active": false,
+      "source": "paper_state"
+    },
+    {
+      "domain": "economics",
+      "label": "Econ MM",
+      "active": false,
+      "source": "paper_state"
+    },
+    {
+      "domain": "crypto",
+      "label": "Crypto",
+      "active": false,
+      "source": "paper_state"
+    },
+    {
+      "domain": "nhl",
+      "label": "NHL",
+      "active": false,
+      "source": "paper_state"
+    },
+    {
+      "domain": "mlb",
+      "label": "MLB",
+      "active": false,
+      "source": "paper_state"
+    },
+    {
+      "domain": "equities",
+      "label": "Equities",
+      "active": false,
+      "source": "paper_state"
+    },
+    {
+      "domain": "weather",
+      "label": "Weather FX",
+      "active": false,
+      "source": "paper_state"
+    },
+    {
+      "domain": "vrp",
+      "label": "VRP Harvest",
+      "active": false,
+      "source": "paper_state"
+    },
+    {
+      "domain": "Economics",
+      "label": "Economics",
+      "active": true,
+      "source": "paper_state",
+      "reason": "auto_halt",
+      "halted_at": null,
+      "age_s": 26
+    },
+    {
+      "domain": "Crypto",
+      "label": "Crypto",
+      "active": true,
+      "source": "paper_state",
+      "reason": "auto_halt",
+      "halted_at": null,
+      "age_s": 34
+    },
+    {
+      "domain": "NHL",
+      "label": "NHL",
+      "active": true,
+      "source": "paper_state",
+      "reason": "auto_halt",
+      "halted_at": null,
+      "age_s": 12
+    },
+    {
+      "domain": "MLB",
+      "label": "MLB",
+      "active": true,
+      "source": "paper_state",
+      "reason": "auto_halt",
+      "halted_at": null,
+      "age_s": 44
+    }
+  ],
+  "total_open_positions": 277,
+  "ipc_active": 5,
+  "ipc_stale": 1,
+  "active_versions": [
+    "Economics",
+    "Econ MM",
+    "Crypto",
+    "NHL",
+    "MLB",
+    "Equities",
+    "VRP Harvest"
+  ]
+}
