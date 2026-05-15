@@ -9,6 +9,10 @@
 
 (license ISC)
 
+(maintainers "dro <doldham@gmail.com>")
+
+(authors "dro <doldham@gmail.com>")
+
 (package
  (name sibyl_dx)
  (synopsis "Derivatives trading system for Sibyl")
