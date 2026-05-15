@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from sibyl.markets.base import Position
 from sibyl.trading.signal import Signal
@@ -98,6 +99,8 @@ class PositionLimitChecker:
         correlation_groups: dict[str, str] | None = None,
         group_resolver: Callable[[str], str | None] | None = None,
         sector_map: dict[str, str] | None = None,
+        event_bus: Any | None = None,
+        domain: str | None = None,
     ):
         """
         Args:
@@ -111,12 +114,22 @@ class PositionLimitChecker:
                 when the static correlation_groups dict has no entry.
             sector_map: Optional mapping of contract_id/ticker → GICS sector.
                 Used for sector concentration limits in equities.
+            event_bus: Optional ``PgEventBus`` for audit R-RISK-1 — when a
+                signal is rejected, the gate name + layer + reason land in
+                ``sibyl_events`` on ``channel="risk_breach"``. Mirrors the
+                KillSwitch persistence pattern. Optional so production code
+                that hasn't migrated yet keeps working unchanged.
+            domain: Domain label for the published event (``equities``,
+                ``crypto``, ...). Optional; falls through to event row
+                ``domain=NULL`` when omitted.
         """
         self.bankroll_cents = bankroll_cents
         self.config = config or LimitConfig()
         self.correlation_groups = correlation_groups or {}
         self.group_resolver = group_resolver
         self.sector_map = sector_map or {}
+        self._event_bus = event_bus
+        self._domain = domain
 
     def _resolve_group(self, contract_id: str) -> str | None:
         """Resolve the correlation group for a contract ID.
@@ -165,31 +178,37 @@ class PositionLimitChecker:
         # Layer 1: Single position size
         result = self._check_single_position(signal, positions)
         if not result.approved:
+            self._publish_breach(signal, result)
             return result
 
         # Layer 2: Total exposure
         result = self._check_total_exposure(signal, positions)
         if not result.approved:
+            self._publish_breach(signal, result)
             return result
 
         # Layer 3: Correlation group
         result = self._check_correlation_group(signal, positions)
         if not result.approved:
+            self._publish_breach(signal, result)
             return result
 
         # Layer 4: Sector concentration
         result = self._check_sector_concentration(signal, positions)
         if not result.approved:
+            self._publish_breach(signal, result)
             return result
 
         # Layer 4b: Expiry concentration (expert panel 2026-04-05)
         result = self._check_expiry_concentration(signal, positions)
         if not result.approved:
+            self._publish_breach(signal, result)
             return result
 
         # Layer 5: Cash reserve
         result = self._check_cash_reserve(signal, positions)
         if not result.approved:
+            self._publish_breach(signal, result)
             return result
 
         return LimitCheckResult(
@@ -199,6 +218,36 @@ class PositionLimitChecker:
             reduced=signal.quantity != original_qty,
             layer="all_passed",
         )
+
+    def _publish_breach(self, signal: Signal, result: LimitCheckResult) -> None:
+        """Publish a position-limits trip to ``sibyl_events`` (audit R-RISK-1).
+
+        Called from :meth:`check` when a layer rejects a signal. Best-effort —
+        any exception inside the bus call is swallowed by ``publish_risk_breach``
+        itself so a degraded PG can't break the trade-decision hot path.
+        """
+        if self._event_bus is None:
+            return
+        try:
+            trace_id = None
+            meta = signal.metadata or {}
+            if isinstance(meta, dict):
+                tid = meta.get("trace_id")
+                if isinstance(tid, str) and tid:
+                    trace_id = tid
+            self._event_bus.publish_risk_breach(
+                gate="position_limits",
+                layer=result.layer,
+                reason=result.reason or "rejected",
+                contract_id=getattr(signal, "contract_id", None),
+                domain=self._domain,
+                trace_id=trace_id,
+            )
+        except Exception:  # noqa: BLE001 — must never crash the risk path
+            logger.warning(
+                "PositionLimits: publish_risk_breach failed",
+                exc_info=True,
+            )
 
     def _check_sector_concentration(
         self, signal: Signal, positions: list[Position]

@@ -203,6 +203,49 @@ class PgEventBus:
             payload["trace_id"] = trace_id
         self._persist_event("kill_switch", "trip", domain, payload)
 
+    def publish_risk_breach(
+        self,
+        *,
+        gate: str,
+        layer: str,
+        reason: str,
+        contract_id: str | None = None,
+        value: float | None = None,
+        threshold: float | None = None,
+        domain: str | None = None,
+        trace_id: str | None = None,
+    ) -> None:
+        """Persist a non-killswitch risk-gate trip to ``sibyl_events``.
+
+        Closes audit R-RISK-1. The kill-switch trip already lands here via
+        :meth:`publish_kill_switch`; the lower-tier gates (PositionLimits,
+        CVaRGate) silently rejected signals with no cross-process trace.
+        Subscribers + replayers see these on ``channel="risk_breach"`` with
+        an ``event_type`` of the gate name (``position_limits``, ``cvar``).
+
+        Operator value: when "why didn't this contract fill?" needs an
+        answer in journald or the dashboard, the audit trail now points
+        at the specific gate + layer instead of the operator having to
+        cross-reference signal IDs against trader logs.
+
+        Best-effort: any DB write failure is swallowed by ``_persist_event``
+        so a degraded PG can't break the trade-decision hot path.
+        """
+        payload: dict[str, Any] = {
+            "gate": gate,
+            "layer": layer,
+            "reason": reason,
+        }
+        if contract_id is not None:
+            payload["contract_id"] = contract_id
+        if value is not None:
+            payload["value"] = value
+        if threshold is not None:
+            payload["threshold"] = threshold
+        if trace_id:
+            payload["trace_id"] = trace_id
+        self._persist_event("risk_breach", gate, domain, payload)
+
     # ── Cross-domain cache ────────────────────────────────────────
 
     def get_cached_signal(
