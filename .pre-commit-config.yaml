@@ -17,3 +17,13 @@ repos:
         entry: uv run ruff format --check
         language: system
         types: [python]
+
+  # Secret scanning — locally blocks the `git commit` of credentials before
+  # they hit GitHub. The CI workflow in `.github/workflows/ci.yml` runs the
+  # same check on every PR as a defense-in-depth backstop for contributors
+  # who haven't installed pre-commit. Replaces GitHub's GHAS-gated secret
+  # scanning push protection (not available on private repos at Free tier).
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks

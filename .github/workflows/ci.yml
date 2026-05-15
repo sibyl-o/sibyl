@@ -19,6 +19,29 @@ on:
 # expand beyond a single ubuntu/python target.
 
 jobs:
+  # Secret scanning — defense-in-depth replacement for GHAS-gated
+  # secret scanning push protection (not available on private repos
+  # at Free tier). Pre-commit hook (.pre-commit-config.yaml) blocks
+  # local commits; this job catches anything that bypassed pre-commit
+  # (contributor without the hook installed, --no-verify push, etc).
+  secret-scan:
+    runs-on: self-hosted
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          # gitleaks needs full history to scan all commits in the PR, not
+          # just the tip. shallow clones miss secrets introduced in the
+          # middle of a branch and squashed away at the tip.
+          fetch-depth: 0
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        env:
+          # GITLEAKS_LICENSE is the org/enterprise license key — not
+          # required for individual private repos under their free quota
+          # (1k commits/month), which is well above our PR throughput.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   lint:
     runs-on: self-hosted
     timeout-minutes: 5
