@@ -5,7 +5,17 @@ _See AGENTS.md for the read/write protocol._
 
 ## Persistent context
 
-(empty — fill in over time)
+- **Stale auto-issue gotcha (2026-05-15)**: GH issue #49 was filed by the
+  cloud-side validator `trig_01KEfLNnJx6wupJwp76D7nFu` looking for
+  `models/equities_v8_levers_2026-05-02/metadata.json`. The retrain ran on
+  gmk 2026-05-02 (PID 3151939) and degraded all 3 metrics, but the artifact
+  was never committed — the forensic doc at
+  `docs/audits/equities_v8_levers_forensic.md` had the numbers, the registry
+  did not. Resolved by persisting a metadata-only stub (no model binary)
+  and registering as `experimental`. Going forward: when a forensic doc says
+  "register as experimental", actually run the registry write — `_auto_register_model`
+  only fires inside the training CLI, so a manual run on gmk needs a follow-up
+  `sibyl model scan` + status edit, or the validator will keep re-firing.
 
 ## Lessons learned
 

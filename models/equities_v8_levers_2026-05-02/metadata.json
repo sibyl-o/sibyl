@@ -1,0 +1,23 @@
+{
+  "domain": "equities",
+  "model_type": "lambdarank",
+  "mode": "cross_sectional",
+  "target_horizon_days": 21,
+  "metrics": {
+    "rank_ic": 0.1094,
+    "rank_ic_ir": 0.8037,
+    "hit_rate": 0.8311,
+    "monotonicity": 0.7,
+    "pbo": 0.0,
+    "pbo_gate_passed": true,
+    "residualize_target": true,
+    "rank_normalize": true,
+    "use_meta_features": true
+  },
+  "trained_at": "2026-05-02T17:14:00+00:00",
+  "training_pid_gmk": 3151939,
+  "gate_verdict": "auto_reject",
+  "gate_reason": "IC ratio 0.787 < 0.95 (v7 baseline 0.1391)",
+  "forensic_doc": "docs/audits/equities_v8_levers_forensic.md",
+  "notes": "3-lever stack experiment; degraded all 3 primary metrics vs v7. Stub artifact only - no model binary persisted. See forensic doc for full analysis and one-at-a-time ablation results (v8d, v8f) in models/equities_v8_ablation.json."
+}
