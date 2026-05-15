@@ -1,0 +1,76 @@
+# Sibyl dev-side just recipes.
+#
+# Goal: one-command onboarding + day-to-day Mac dev. Production runs on gmk
+# via systemd; these targets are for the development half of the loop.
+# See docs/DEV_SETUP.md for the full first-time setup walkthrough.
+#
+# Usage:
+#   just                  # list recipes
+#   just dev-up           # spin up PG + apply migrations
+#   just dev-status       # show what's running
+#   just test             # unit test suite
+#   just dev-sync-prod    # rsync state from gmk
+#   just dev-down         # stop containers (preserve volume)
+#   just dev-clean        # nuke containers AND volume (destructive)
+
+set shell := ["bash", "-uc"]
+set dotenv-load := false
+
+# Default: list recipes
+default:
+    @just --list
+
+# First-time + idempotent: bring up PG, wait healthy, apply migrations.
+dev-up:
+    @./scripts/sibyl-dev-bootstrap.sh
+
+# Show what dev services are running.
+dev-status:
+    @echo "── docker-compose state ──"
+    @docker compose ps 2>/dev/null || echo "  (docker not running)"
+    @echo
+    @echo "── registry consistency ──"
+    @SIBYL_TEST_MODE=1 uv run python scripts/check_registry_consistency.py --json 2>/dev/null \
+        | jq -r '"  active backend: \(.active_backend)\n  pg available:   \(.pg_available)\n  json count:     \(.json_count)\n  pg count:       \(.pg_count)\n  drift count:    \(.drift_count)"' \
+        || echo "  (check_registry_consistency.py not available)"
+    @echo
+    @echo "── last gmk sync ──"
+    @if [ -f .gmk-sync/.last_dev_sync ]; then \
+        echo "  $(cat .gmk-sync/.last_dev_sync)"; \
+    else \
+        echo "  never (run: just dev-sync-prod)"; \
+    fi
+
+# Pull canonical state from gmk (one-way, read-only): festina ledger, claude
+# routine logs, paper-state sidecars, model artifacts. Stops at .gmk-sync/.
+dev-sync-prod:
+    @./scripts/sync_from_gmk.sh
+    @date -u +"%Y-%m-%dT%H:%M:%SZ" > .gmk-sync/.last_dev_sync
+    @echo "  ✓ .gmk-sync/.last_dev_sync updated"
+
+# Stop dev services without nuking the PG volume.
+dev-down:
+    docker compose down
+
+# DESTRUCTIVE: stop services AND delete the PG volume. Re-running dev-up
+# will recreate the schema from scratch.
+dev-clean:
+    docker compose down -v
+
+# Unit-test default (excludes integration).
+test:
+    uv run pytest tests/ -q
+
+# Full test suite (unit + integration). Requires PG up.
+test-all:
+    uv run pytest tests/ -o "addopts=" -q
+
+# Lint + format gate. Mirrors CI.
+check:
+    uv run ruff check src/ tests/
+    uv run ruff format --check src/ tests/
+
+# Auto-apply formatting + safe lint fixes.
+fix:
+    uv run ruff format src/ tests/
+    uv run ruff check --fix src/ tests/
