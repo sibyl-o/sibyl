@@ -1,0 +1,323 @@
+{
+  "audit_run_id": "ad700906-b9cc-42c4-b522-ceb75acedc52",
+  "started_at": "2026-05-15T10:53:23.159231+00:00",
+  "completed_at": "2026-05-15T10:53:25.560298+00:00",
+  "git_sha": "c0f8ebf0ddace0bbda98e45bc7dbed941c7ebde2",
+  "surface_filter": null,
+  "totals": {
+    "ok": 22,
+    "info": 0,
+    "warn": 4,
+    "block_deploy": 2
+  },
+  "findings": [
+    {
+      "surface": "config/openclaw.json",
+      "check_id": "openclaw_model_primary",
+      "severity": "info",
+      "ok": true,
+      "summary": "openclaw.json not present (likely running off-host)",
+      "expected": "file at /home/sibyl/.openclaw/openclaw.json",
+      "actual": "missing",
+      "detail": {},
+      "remediation": "run audit on gmk where OpenClaw is installed"
+    },
+    {
+      "surface": "config/openclaw.json",
+      "check_id": "openclaw_auth_state_not_disabled",
+      "severity": "info",
+      "ok": true,
+      "summary": "auth-state.json not present (off-host or fresh OpenClaw)",
+      "expected": "file at /home/sibyl/.openclaw/agents/main/agent/auth-state.json",
+      "actual": "missing",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "dashboard/endpoints",
+      "check_id": "all_panes_endpoint_200",
+      "severity": "info",
+      "ok": true,
+      "summary": "auth env (SIBYL_DASHBOARD_TOKEN + key) not set; skipping",
+      "expected": "",
+      "actual": "",
+      "detail": {},
+      "remediation": "run audit on gmk where /etc/sibyl/env is sourced"
+    },
+    {
+      "surface": "dashboard/depends_on_broken_surface",
+      "check_id": "no_pane_depends_on_recent_warn",
+      "severity": "info",
+      "ok": true,
+      "summary": "no recent pipeline-audit failures; all panes assumed clean",
+      "expected": "",
+      "actual": "",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "dashboard/consistency",
+      "check_id": "header_halts_match_worklist",
+      "severity": "info",
+      "ok": true,
+      "summary": "auth env not set; skipping",
+      "expected": "",
+      "actual": "",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "db/pg_disk",
+      "check_id": "pg_database_size",
+      "severity": "warn",
+      "ok": false,
+      "summary": "sibyl.db import failed: ModuleNotFoundError",
+      "expected": "",
+      "actual": "No module named 'psycopg2'",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "db/duckdb_staleness",
+      "check_id": "duckdb_max_age",
+      "severity": "info",
+      "ok": true,
+      "summary": "no *.duckdb in data \u2014 DuckDB analytics not in use here",
+      "expected": "",
+      "actual": "",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "research/queue_deadlock",
+      "check_id": "research_queue_no_long_claimed",
+      "severity": "warn",
+      "ok": false,
+      "summary": "sibyl.db import failed: ModuleNotFoundError",
+      "expected": "",
+      "actual": "No module named 'psycopg2'",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "audit_trail/rotation",
+      "check_id": "audit_trail_size_within_bounds",
+      "severity": "info",
+      "ok": true,
+      "summary": "audit trail not at data/audit/trading_audit.jsonl (probably off-host)",
+      "expected": "",
+      "actual": "",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "models/registry_consistency",
+      "check_id": "registry_artifacts_match",
+      "severity": "info",
+      "ok": true,
+      "summary": "all 7 production/shadow models have artifacts on disk",
+      "expected": "",
+      "actual": "",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "chat_actions/queue",
+      "check_id": "chat_actions_pg_reachable",
+      "severity": "warn",
+      "ok": false,
+      "summary": "sibyl.db import failed: ModuleNotFoundError",
+      "expected": "",
+      "actual": "No module named 'psycopg2'",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "lessons/store",
+      "check_id": "lessons_store_round_trip",
+      "severity": "block_deploy",
+      "ok": false,
+      "summary": "LessonsStore import failed: ModuleNotFoundError",
+      "expected": "",
+      "actual": "No module named 'psycopg2'",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "ipc/heartbeat",
+      "check_id": "ipc_heartbeat_freshness",
+      "severity": "info",
+      "ok": true,
+      "summary": "heartbeat.json not present at /tmp/sibyl-dx/heartbeat.json (off-host or DX not running)",
+      "expected": "",
+      "actual": "missing file",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "mcp/server",
+      "check_id": "mcp_tools_enumerate",
+      "severity": "block_deploy",
+      "ok": false,
+      "summary": "sibyl.mcp.server import failed: ModuleNotFoundError",
+      "expected": "",
+      "actual": "No module named 'mcp'",
+      "detail": {},
+      "remediation": "investigate the import failure \u2014 agents can't read sibyl state"
+    },
+    {
+      "surface": "pg/listen_notify",
+      "check_id": "chat_actions_channel_listening",
+      "severity": "warn",
+      "ok": false,
+      "summary": "sibyl.db import failed: ModuleNotFoundError",
+      "expected": "",
+      "actual": "No module named 'psycopg2'",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "cron/consumer",
+      "check_id": "chatops_consumer_recent_log",
+      "severity": "info",
+      "ok": true,
+      "summary": "/home/sibyl/claude-routines/logs not present (off-host)",
+      "expected": "",
+      "actual": "",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "monitoring/heartbeat",
+      "check_id": "process_health_no_stale",
+      "severity": "info",
+      "ok": true,
+      "summary": "all 0 sibyl-* services healthy",
+      "expected": "",
+      "actual": "",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "monitoring/anomaly_ratelimit",
+      "check_id": "anomaly_subscriber_ratelimit_persisted",
+      "severity": "info",
+      "ok": true,
+      "summary": "anomaly subscriber appears to persist rate-limit state (heuristic match)",
+      "expected": "",
+      "actual": "",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "cron/alerts",
+      "check_id": "alert_scripts_bash_n.sibyl_alert_ipc_stale.sh",
+      "severity": "info",
+      "ok": true,
+      "summary": "sibyl_alert_ipc_stale.sh bash -n clean",
+      "expected": "",
+      "actual": "parsed ok",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "cron/alerts",
+      "check_id": "alert_scripts_bash_n.sibyl_alert_killswitch.sh",
+      "severity": "info",
+      "ok": true,
+      "summary": "sibyl_alert_killswitch.sh bash -n clean",
+      "expected": "",
+      "actual": "parsed ok",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "cron/alerts",
+      "check_id": "alert_scripts_bash_n.sibyl_alert_process_watchdog.sh",
+      "severity": "info",
+      "ok": true,
+      "summary": "sibyl_alert_process_watchdog.sh bash -n clean",
+      "expected": "",
+      "actual": "parsed ok",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "cron/alerts",
+      "check_id": "alert_scripts_strict_directive.sibyl_alert_ipc_stale.sh",
+      "severity": "info",
+      "ok": true,
+      "summary": "sibyl_alert_ipc_stale.sh has strict mode",
+      "expected": "",
+      "actual": "",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "cron/alerts",
+      "check_id": "alert_scripts_strict_directive.sibyl_alert_killswitch.sh",
+      "severity": "info",
+      "ok": true,
+      "summary": "sibyl_alert_killswitch.sh has strict mode",
+      "expected": "",
+      "actual": "",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "cron/alerts",
+      "check_id": "alert_scripts_strict_directive.sibyl_alert_process_watchdog.sh",
+      "severity": "info",
+      "ok": true,
+      "summary": "sibyl_alert_process_watchdog.sh has strict mode",
+      "expected": "",
+      "actual": "",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "cron/alerts",
+      "check_id": "alert_scripts_grep_pipeline_guard.sibyl_alert_ipc_stale.sh",
+      "severity": "info",
+      "ok": true,
+      "summary": "sibyl_alert_ipc_stale.sh no unguarded grep pipelines",
+      "expected": "",
+      "actual": "",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "cron/alerts",
+      "check_id": "alert_scripts_grep_pipeline_guard.sibyl_alert_killswitch.sh",
+      "severity": "info",
+      "ok": true,
+      "summary": "sibyl_alert_killswitch.sh no unguarded grep pipelines",
+      "expected": "",
+      "actual": "",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "cron/alerts",
+      "check_id": "alert_scripts_grep_pipeline_guard.sibyl_alert_process_watchdog.sh",
+      "severity": "info",
+      "ok": true,
+      "summary": "sibyl_alert_process_watchdog.sh no unguarded grep pipelines",
+      "expected": "",
+      "actual": "",
+      "detail": {},
+      "remediation": ""
+    },
+    {
+      "surface": "systemd/timer_drift",
+      "check_id": "sibyl_timers_recent",
+      "severity": "info",
+      "ok": true,
+      "summary": "systemctl --user list-timers unavailable (off-host or no systemd)",
+      "expected": "",
+      "actual": "",
+      "detail": {},
+      "remediation": ""
+    }
+  ]
+}

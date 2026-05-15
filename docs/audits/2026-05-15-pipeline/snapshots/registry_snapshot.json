@@ -1,0 +1,118 @@
+{
+  "total": 98,
+  "by_status": {
+    "experimental": 37,
+    "deprecated": 50,
+    "production": 6,
+    "shadow_production": 1,
+    "candidate": 4
+  },
+  "by_domain": {
+    "crypto": {
+      "count": 37,
+      "statuses": {
+        "experimental": 16,
+        "deprecated": 20,
+        "production": 1
+      }
+    },
+    "economics": {
+      "count": 3,
+      "statuses": {
+        "deprecated": 3
+      }
+    },
+    "equities": {
+      "count": 46,
+      "statuses": {
+        "deprecated": 26,
+        "experimental": 14,
+        "production": 1,
+        "shadow_production": 1,
+        "candidate": 4
+      }
+    },
+    "mlb": {
+      "count": 4,
+      "statuses": {
+        "experimental": 3,
+        "production": 1
+      }
+    },
+    "nfl": {
+      "count": 3,
+      "statuses": {
+        "experimental": 1,
+        "production": 1,
+        "deprecated": 1
+      }
+    },
+    "nhl": {
+      "count": 3,
+      "statuses": {
+        "experimental": 2,
+        "production": 1
+      }
+    },
+    "weather": {
+      "count": 2,
+      "statuses": {
+        "experimental": 1,
+        "production": 1
+      }
+    }
+  },
+  "production": [
+    {
+      "id": "crypto_v16b",
+      "domain": "crypto",
+      "version": 0,
+      "trained_at": "2026-05-10T18:44:51.510421+00:00",
+      "n_features": 53
+    },
+    {
+      "id": "equities_v7",
+      "domain": "equities",
+      "version": 7,
+      "trained_at": "2026-04-12T15:51:15.839990+00:00",
+      "n_features": 97
+    },
+    {
+      "id": "mlb_v1",
+      "domain": "mlb",
+      "version": 1,
+      "trained_at": "2026-05-10T18:44:51.681819+00:00",
+      "n_features": 53
+    },
+    {
+      "id": "nfl_v3",
+      "domain": "nfl",
+      "version": 3,
+      "trained_at": "2026-05-10T18:44:51.717314+00:00",
+      "n_features": 418
+    },
+    {
+      "id": "nhl_v1",
+      "domain": "nhl",
+      "version": 1,
+      "trained_at": "2026-05-10T18:44:51.734834+00:00",
+      "n_features": 54
+    },
+    {
+      "id": "weather_v2",
+      "domain": "weather",
+      "version": 2,
+      "trained_at": "2026-05-10T18:44:51.754886+00:00",
+      "n_features": 34
+    }
+  ],
+  "shadow_production": [
+    {
+      "id": "equities_v8c",
+      "domain": "equities",
+      "version": 0,
+      "trained_at": "2026-04-13T23:13:55.395890+00:00",
+      "n_features": 102
+    }
+  ]
+}

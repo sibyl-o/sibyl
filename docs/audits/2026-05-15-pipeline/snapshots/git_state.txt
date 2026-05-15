@@ -1,0 +1,25 @@
+c0f8ebf0ddace0bbda98e45bc7dbed941c7ebde2
+?? docs/audits/2026-05-15-pipeline/
+---WORKTREES---
+/home/user/sibyl  c0f8ebf [claude/pipeline-audit-Ih2OL]
+---RECENT---
+c0f8ebf fix(dashboard): map reconciliation_escalation halt reason (#93)
+8f8a5be feat(workflow): worktree-based parallel Claude Code sessions with branch-claim guard (#91)
+9710051 fix(dashboard): lowercase domain for sibyl_events trip lookup (#89 follow-up) (#92)
+efae390 fix(dashboard): join sibyl_events trip rows in halts panel (#89)
+2742805 fix(ibkr): ibgateway Restart=always for IB daily clean exit (#90)
+bd64535 feat(dashboard): festina_run_overdue red banner (R-FEST-1) (#85)
+f51f5b9 feat(dashboard): extend .last_check sidecar + responsible_unit annotation (R-MARKET-1) (#84)
+5b023c6 feat(freshness): .last_check sidecar decouples ingest-verification from data freshness (#82)
+516d4f5 feat(risk): per-(contract,layer) signal rejection cooldown + economics Kelly tune (#81)
+77124a1 fix(dashboard): per-ticker canary AAPL.parquet → newest-sibling mtime (#80)
+6bf71ea test: kill 2 CI flakes — ws_reboot timing + auth _key_table pollution (#79)
+fae482c deploy(ci): persist 8-runner gmk pool to deploy/ + bootstrap script (#77)
+e74e11d feat(audit): wire AuditTrail onto LiveTrader + nightly rotation timer (#78)
+d9762cf docs: fix audit-flagged drift in CLAUDE.md + monitoring/README.md (#76)
+4369645 docs(ui): remove R-LIVE-1 risk-gates banner — wiring verified end-to-end on gmk (#75)
+f9e5ff1 feat(risk): thread event_bus + audit_trail + domain → KillSwitch via RiskManager (#73)
+87493ee ci(cache): scope venv/mypy/pytest cache keys per-runner (#74)
+e161c6b fix(ingest): single asyncio.run for crypto ohlcv/ohlcv_5m, all 4 assets (#72)
+bcdc3f7 feat(traceability): wire KillSwitch trips + settlement trace_id into the event substrate (#71)
+44107d3 fix(ops): tier-1 fixes for 2026-05-13 silent-failures (#70)
