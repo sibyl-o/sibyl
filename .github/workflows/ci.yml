@@ -83,6 +83,14 @@ jobs:
       - run: uv sync --extra dev
       - run: uv run ruff check src/
       - run: uv run ruff format --check src/ tests/
+      # OpenAPI spec drift gate (ADR-006 C10). Compares
+      # docs/api/portal_openapi.yaml against what the live FastAPI app
+      # actually exposes via app.openapi(). Exits 1 on REMOVED endpoints
+      # (declared but not in code — broken doc) or ADDED endpoints
+      # (code but not declared — invisible-to-the-world surface).
+      # CHANGED (signature drift) emits a warning but doesn't fail unless
+      # --strict-changed is passed.
+      - run: uv run python scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard --strict-added
 
   typecheck:
     runs-on: self-hosted
