@@ -27,9 +27,9 @@ Each item sized **XS / S / M / L** (≤30 min · ≤2h · ≤1d · >1d). Each ge
 | 14 | Settlement → /ws/live bridge for fill events | wire `PgEventBus` settlement subscriber → `bus.publish_sync` | **S** | C3 from 2026-05-02 audit, still partially open |
 | 15 | OCaml-side IPC writers for vol_term / vrp / stress_headroom | `ocaml/lib/trading/live_surface.ml:write_to_ipc` (does not exist) | **L** | FE1 in `06-festina-equities.md`, ADR-002 Bucket #15 |
 | 16 | Futures paper service wired | `deploy/systemd*/sibyl-paper-futures.service` + `configs/paper_futures.toml` + `cli/factory.py` registration | **M** | FE2 in `06-festina-equities.md`, ADR-003 Phase 1 unblocker |
-| 17 | Atomic halt write (mirror `clear_halt`) | `risk/strategy_kill_switch.py:144` | **XS** | C4 from 2026-05-02 audit |
+| ~~17~~ | ~~Atomic halt write (mirror `clear_halt`)~~ | ~~`risk/strategy_kill_switch.py:144`~~ | ~~**XS**~~ | ~~C4 from 2026-05-02 audit~~ — **CLOSED** by prior work at `monitoring/strategy_kill_switch.py:152-155` (audit-doc lookup pointed at wrong path); regression test added in PR-D1 |
 | 18 | Pane manifest ↔ FastAPI route drift check | `scripts/check_panes_against_routes.py` | **S** | DB6 in `08-dashboard.md` |
-| 19 | `TRADE` kind audit | `chat_ops/actions.py:42` | **XS** | OC1 in `09-openclaw-chatops.md` — find any caller; deprecate or document |
+| ~~19~~ | ~~`TRADE` kind audit~~ | ~~`chat_ops/actions.py:42`~~ | ~~**XS**~~ | ~~OC1 in `09-openclaw-chatops.md` — find any caller; deprecate or document~~ — **CLOSED** by PR-D1: TRADE has an active producer at `execution/trade_approval.py:159-164` (`TradeApprovalGate.check`) for live-order approval gating; audit was wrong. Producer/consumer documented in `chat_ops/actions.py` `VALID_KINDS` comment; regression tests added |
 | 20 | StatCard XSS fix | `static/portal/components/stat-card.js:32-42` | **S** | DB2 in `08-dashboard.md`, 2026-05-14 PR #87 finding #3 |
 | 21 | Weather in `.last_check` sweep | `weather/market_scanner.py` + freshness config | **S** | D2 in `02-data-layer.md` |
 | 22 | `feature_schema.json` per model | `domains/base.py` + each `trainer.py` | **M** | F3 in `03-feature-extraction.md` — catches predict-time schema drift |
