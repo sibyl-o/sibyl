@@ -131,6 +131,71 @@ class TestPositionUpdate:
 
 
 # ============================================================
+# open_positions snapshot (for Reconciler refresh — P1-C)
+# ============================================================
+
+
+class TestOpenPositionsSnapshot:
+    """The Reconciler reads ``tracker.open_positions`` every cycle to compare
+    against broker truth. Without this property yielding the actual positions
+    the trader holds, every reconciliation reports N "Missing position"
+    critical discrepancies and 3+ rounds trip the kill switch.
+    Regression for P1-C (2026-05-15)."""
+
+    def test_returns_empty_when_no_positions(self):
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        assert tracker.open_positions == []
+
+    def test_yields_one_position_after_buy(self):
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KXNFL-KC", Side.YES, 60, 10)
+        out = tracker.open_positions
+        assert len(out) == 1
+        p = out[0]
+        assert p.contract_id == "KXNFL-KC"
+        assert p.side == Side.YES
+        assert p.quantity == 10
+        assert p.avg_entry_cents == 60
+
+    def test_volume_weighted_avg_entry_for_two_buys(self):
+        """Two buys at different prices → VWAP-style avg entry."""
+        tracker = PnLTracker(initial_equity_cents=1_000_000)
+        tracker.record_fill("BTC", Side.YES, 50, 100)  # 5000¢ basis
+        tracker.record_fill("BTC", Side.YES, 70, 100)  # 7000¢ basis → 12000/200 = 60
+        out = tracker.open_positions
+        assert len(out) == 1
+        assert out[0].quantity == 200
+        assert out[0].avg_entry_cents == 60
+
+    def test_closed_position_excluded(self):
+        """Fully-closed positions don't appear (quantity goes to 0)."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 60, 10)
+        tracker.record_fill("KC", Side.NO, 30, 10)  # closes the long
+        assert tracker.open_positions == []
+
+    def test_multiple_contracts_all_yielded(self):
+        tracker = PnLTracker(initial_equity_cents=1_000_000)
+        tracker.record_fill("KC", Side.YES, 60, 10)
+        tracker.record_fill("LAR", Side.NO, 45, 20)
+        tracker.record_fill("DET", Side.YES, 55, 30)
+        out = tracker.open_positions
+        cids = sorted(p.contract_id for p in out)
+        assert cids == ["DET", "KC", "LAR"]
+
+    def test_returned_positions_have_correct_dataclass_fields(self):
+        """Reconciler._check_positions reads ``contract_id``, ``side``,
+        ``quantity`` — those must be addressable + correctly typed."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("X", Side.NO, 42, 5)
+        p = tracker.open_positions[0]
+        # These attribute accesses are exactly what Reconciler does
+        assert isinstance(p.contract_id, str) and p.contract_id == "X"
+        assert isinstance(p.side, Side) and p.side == Side.NO
+        assert isinstance(p.quantity, int) and p.quantity == 5
+
+
+# ============================================================
 # Internal unrealized P&L (update_unrealized_from_market)
 # ============================================================
 

@@ -134,6 +134,37 @@ class TestPositionDiscrepancies:
         assert report.critical_count == 1
         assert "Missing" in report.discrepancies[0].description
 
+    async def test_update_local_state_refreshes_positions(self):
+        """``update_local_state(positions=...)`` is the wiring point the
+        LiveTrader reconciliation loop uses to push the trader's current
+        positions into the reconciler before each cycle. Without this,
+        ``_local_positions`` stays at construction-time injection (often
+        empty), every broker position emits "Missing position" critical,
+        and 3 consecutive rounds trip the kill switch.
+
+        Regression for P1-C (2026-05-15): pins the contract that
+        ``update_local_state(positions=non_empty_list)`` is respected by
+        ``_check_positions`` on the very next ``run()``.
+        """
+        positions = [_position("C-1", Side.YES, 10), _position("C-2", Side.NO, 5)]
+        client = _mock_client(positions=positions)
+
+        # Constructed with EMPTY local positions (simulates LiveTrader at start)
+        recon = Reconciler(client, local_positions=[])
+
+        # First run: stale empty local → 2 missing-position criticals
+        report1 = await recon.run()
+        assert report1.critical_count == 2
+        assert all("Missing" in d.description for d in report1.discrepancies)
+
+        # LiveTrader pushes fresh positions in (the fix landing in P1-C)
+        recon.update_local_state(positions=positions)
+
+        # Second run: local now matches broker → clean
+        report2 = await recon.run()
+        assert report2.clean
+        assert report2.critical_count == 0
+
     async def test_quantity_mismatch_small(self):
         """Small quantity mismatch → warning."""
         exchange_pos = [_position("C-1", Side.YES, 12)]

@@ -1392,10 +1392,19 @@ class LiveTrader:
                     # cash, not the bankroll frozen at startup. Without
                     # this every reconciliation reports a stale-vs-live
                     # mismatch and three in a row trip the kill switch.
+                    #
+                    # Positions get the same refresh treatment as of P1-C
+                    # (2026-05-15): without `positions=...`, the
+                    # reconciler's ``_local_positions`` is empty,
+                    # ``_check_positions`` sees every broker position as
+                    # "Missing position" critical, and the same 3-round
+                    # trip pattern fires. Symmetric fix to the balance
+                    # refresh above.
                     if hasattr(self._reconciler, "update_local_state"):
                         try:
                             self._reconciler.update_local_state(
                                 balance_cents=self._pnl_tracker.summary().get("cash_cents"),
+                                positions=self._pnl_tracker.open_positions,
                             )
                         except Exception:
                             logger.debug(
