@@ -197,3 +197,4 @@ jobs:
       - run: uv sync --extra dev --extra dashboard
       - name: pytest (${{ matrix.shard }})
         run: uv run pytest ${{ matrix.paths }} -q -n 2 -m 'not integration'
+# Comment to trigger CI re-run on 2026-05-16T14:55:18Z
