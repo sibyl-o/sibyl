@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sibyl.domains.weather.parser import WeatherContractParser
+from sibyl.monitoring.freshness_sidecar import write_last_check_sidecar
 
 if TYPE_CHECKING:
     from sibyl.domains.base import ContractMetadata
@@ -129,6 +131,16 @@ class WeatherMarketScanner:
             summary.events_searched,
             summary.markets_found,
             summary.markets_parsed,
+        )
+        # Mark this ingest cycle as fresh — see audit D2 / Phase B #21.
+        # Weather has no dedicated ingest timer; sidecar lets the freshness
+        # panel credit a healthy scan even when no per-market data lands.
+        write_last_check_sidecar(
+            Path("data/weather"),
+            source="kalshi_scanner",
+            universe_size=summary.events_searched,
+            tickers_with_signals=summary.markets_parsed,
+            global_records_seen=summary.markets_found,
         )
         return summary
 

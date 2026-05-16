@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from sibyl.domains.weather.contract_generator import (
@@ -29,6 +30,7 @@ from sibyl.domains.weather.contract_generator import (
     generate_paper_contracts,
 )
 from sibyl.domains.weather.parser import WeatherContractParser
+from sibyl.monitoring.freshness_sidecar import write_last_check_sidecar
 
 if TYPE_CHECKING:
     from sibyl.domains.base import ContractMetadata
@@ -215,5 +217,12 @@ class ForecastExWeatherScanner:
             "ForecastEx weather scan: %d candidates, %d live-validated",
             summary.candidates_generated,
             summary.live_validated,
+        )
+        # Mark this ingest cycle as fresh — see audit D2 / Phase B #21.
+        write_last_check_sidecar(
+            Path("data/weather"),
+            source="forecastex_scanner",
+            universe_size=summary.candidates_generated,
+            tickers_with_signals=summary.live_validated,
         )
         return summary
