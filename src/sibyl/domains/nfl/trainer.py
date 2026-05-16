@@ -749,11 +749,20 @@ class NFLModelTrainer:
         construction. Catch the case earlier and raise a clear error
         that names the affected split + label.
         """
-        # Pre-fit guard — applies only to classifier models that have
-        # the `classes_` attribute exposed by sklearn-style estimators.
-        from xgboost import XGBClassifier
+        # Pre-fit guard — applies only to classifier models. Use a
+        # duck-type check (class name + estimator_type) instead of
+        # isinstance(model, XGBClassifier): tests sometimes patch
+        # `sys.modules["xgboost"] = MagicMock()` (see
+        # test_trainer_venn_abers.py), which makes the imported
+        # XGBClassifier a MagicMock — not a type — and isinstance()
+        # raises TypeError before we even reach the guard logic.
+        # Duck-typing on attribute strings dodges the mock entirely.
+        is_classifier = (
+            type(model).__name__.endswith("Classifier")
+            or getattr(model, "_estimator_type", "") == "classifier"
+        )
 
-        if isinstance(model, XGBClassifier):
+        if is_classifier:
             y_tr_classes = pd.Series(y_tr).nunique()
             y_v_classes = pd.Series(y_v).nunique()
             if y_tr_classes < 2:
