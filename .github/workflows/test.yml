@@ -45,7 +45,17 @@ jobs:
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@e32b06a3e831ff2fbc6f08cf35be2085e3918014 # v3
         with:
-          ocaml-compiler: "5.1"
+          # Pin to 5.2.0 — `ocaml-compiler: "5.1"` resolves to the latest
+          # 5.1.x, and 5.1.1 keeps getting yanked from opam intermittently.
+          # When the per-runner cache misses (which any first run with a
+          # new cache key does — e.g. after PR #118's `--` separator fix
+          # or any fresh runner), setup-ocaml falls through to a live
+          # opam install and breaks with `ocaml-base-compiler.5.1.1:
+          # no longer available`. 5.2.0 has been stable on opam for
+          # months and the project's `ocaml/sibyl_dx.opam` requires only
+          # `ocaml >= 5.1` so 5.2.0 is forward-compatible. Same pin
+          # PR #88 proposed before the registry transiently recovered.
+          ocaml-compiler: "5.2.0"
           opam-repositories: |
             default: https://opam.ocaml.org
           # Per-runner cache prefix. Same reason as the venv cache fix —
