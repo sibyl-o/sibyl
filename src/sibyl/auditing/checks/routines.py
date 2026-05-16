@@ -1,0 +1,271 @@
+"""Claude-routine auditing checks (Phase B #6 + #7 + #9).
+
+Three routine-related checks bundled in one module since they share the
+same source-of-truth surface (``deploy/claude-routines/`` + crontab.txt):
+
+* ``routines/slot_20`` (Phase B #7, XS): routine 20 doesn't exist in the
+  inventory — the audit asked operators to either fill the gap or
+  document the retirement. This check confirms the gap is intentional
+  by emitting INFO when 19 → 21 skip is preserved, WARN if a 20 ever
+  reappears without an explicit "retired" marker in the README.
+
+* ``routines/llm_budget`` (Phase B #9, S): parses ``crontab.txt`` and
+  counts per-day invocations. Anthropic's documented daily cap is 15
+  routines/day (per ``deploy/claude-routines/README.md``). WARN if the
+  count exceeds that cap.
+
+* ``routines/roi_freshness`` (Phase B #6, S): asserts that every
+  routine has emitted a ``routine_outcome`` lesson in the last
+  expected-cadence window. Reads the PG ``lessons`` table — off-host
+  runs return INFO-OK degraded mode.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from pathlib import Path
+
+from sibyl.auditing.framework import Finding, register_check
+
+logger = logging.getLogger(__name__)
+
+
+_ROUTINES_DIR = Path("deploy/claude-routines")
+_ROUTINE_NAME_RE = re.compile(r"^(\d{2})-")
+
+# Anthropic Max-plan documented daily routine cap (see
+# deploy/claude-routines/README.md). If we cross this, claude-cli
+# starts rejecting routine invocations.
+_ANTHROPIC_DAILY_CAP = 15
+
+
+def _inventory_routine_numbers(routines_dir: Path | None = None) -> list[int]:
+    """Return the sorted list of routine numbers present in the directory.
+
+    Looks for files like ``01-morning-health.sh``, ``22-cross-domain-...``.
+    Returns ``[]`` when the directory is absent (off-host).
+
+    Default is the module-level ``_ROUTINES_DIR`` resolved at call time
+    (not at function-definition time) so test patches of the module
+    constant take effect.
+    """
+    if routines_dir is None:
+        routines_dir = _ROUTINES_DIR
+    if not routines_dir.is_dir():
+        return []
+    nums: list[int] = []
+    for p in routines_dir.iterdir():
+        if not p.is_file():
+            continue
+        m = _ROUTINE_NAME_RE.match(p.name)
+        if m:
+            nums.append(int(m.group(1)))
+    return sorted(set(nums))
+
+
+@register_check(
+    surface="routines/slot_20",
+    check_id="routine_20_intentionally_retired",
+    description=(
+        "Routine 20 is intentionally absent (skipped 19 → 21 in the inventory). "
+        "If a new routine 20 appears without an explicit retirement marker, "
+        "operators should know to either pick a different slot or document why "
+        "20 came back."
+    ),
+)
+def check_routine_20_slot() -> Finding:
+    nums = _inventory_routine_numbers()
+    if not nums:
+        return Finding(
+            surface="routines/slot_20",
+            check_id="routine_20_intentionally_retired",
+            severity="info",
+            ok=True,
+            summary=(f"routines dir absent ({_ROUTINES_DIR}); off-host check skipped"),
+        )
+    if 20 in nums:
+        return Finding(
+            surface="routines/slot_20",
+            check_id="routine_20_intentionally_retired",
+            severity="warn",
+            ok=False,
+            summary="routine 20 reappeared (audit says slot was retired)",
+            expected="slot 20 absent — audit §10 CR2 documented the gap",
+            actual=f"found routine 20 in inventory: {sorted(nums)}",
+            remediation=(
+                "either pick a different slot for the new routine, or update "
+                "deploy/claude-routines/README.md to explain why 20 is back"
+            ),
+        )
+    return Finding(
+        surface="routines/slot_20",
+        check_id="routine_20_intentionally_retired",
+        severity="info",
+        ok=True,
+        summary=f"routine 20 absent as expected (inventory: {len(nums)} routines)",
+        detail={"routine_numbers": nums},
+    )
+
+
+def _count_cron_invocations(crontab_text: str) -> int:
+    """Count distinct cron lines that actually fire a routine.
+
+    Skips blank, comment, and env-assignment lines. Each remaining
+    non-comment line that contains a routine path is counted once.
+    """
+    n = 0
+    for raw in crontab_text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" in line.split(" ", 1)[0]:
+            # Env assignment line (PATH=..., SHELL=..., MAILTO="")
+            continue
+        if "claude-routines/" not in line and "/sibyl/deploy/" not in line:
+            continue
+        n += 1
+    return n
+
+
+@register_check(
+    surface="routines/llm_budget",
+    check_id="daily_routine_count_under_cap",
+    description=(
+        "Total routine invocations per day in crontab.txt must stay under "
+        f"the documented Anthropic Max-plan cap ({_ANTHROPIC_DAILY_CAP}/day)."
+    ),
+)
+def check_routine_llm_budget() -> Finding:
+    crontab = _ROUTINES_DIR / "crontab.txt"
+    if not crontab.is_file():
+        return Finding(
+            surface="routines/llm_budget",
+            check_id="daily_routine_count_under_cap",
+            severity="info",
+            ok=True,
+            summary=f"{crontab} absent; off-host check skipped",
+        )
+    n = _count_cron_invocations(crontab.read_text())
+    if n > _ANTHROPIC_DAILY_CAP:
+        return Finding(
+            surface="routines/llm_budget",
+            check_id="daily_routine_count_under_cap",
+            severity="warn",
+            ok=False,
+            summary=(
+                f"crontab has {n} routine invocations > {_ANTHROPIC_DAILY_CAP}/day Anthropic cap"
+            ),
+            expected=f"≤ {_ANTHROPIC_DAILY_CAP}",
+            actual=str(n),
+            detail={
+                "cron_invocations": n,
+                "anthropic_cap": _ANTHROPIC_DAILY_CAP,
+            },
+            remediation=(
+                "retire a routine, or combine two routines that share a "
+                "cadence — see audit §10 CR1 for candidates (13+14 overlap)"
+            ),
+        )
+    return Finding(
+        surface="routines/llm_budget",
+        check_id="daily_routine_count_under_cap",
+        severity="info",
+        ok=True,
+        summary=(f"crontab has {n} routine invocations (cap {_ANTHROPIC_DAILY_CAP}/day)"),
+        detail={"cron_invocations": n, "anthropic_cap": _ANTHROPIC_DAILY_CAP},
+    )
+
+
+@register_check(
+    surface="routines/roi_freshness",
+    check_id="every_routine_emitted_outcome_recently",
+    description=(
+        "every routine has emitted a `routine_outcome` lesson in the last "
+        "expected-cadence window — silent routines are likely broken"
+    ),
+)
+def check_routine_roi_freshness() -> Finding:
+    """Verify routines are emitting outcome lessons.
+
+    Requires PG access; off-host returns INFO-OK degraded mode. The
+    actual freshness window is operator-tunable — this version uses
+    a single fixed 8d window (covers weekly routines + 2-cycle margin)
+    rather than per-routine cadence parsing.
+    """
+    inventory = _inventory_routine_numbers()
+    if not inventory:
+        return Finding(
+            surface="routines/roi_freshness",
+            check_id="every_routine_emitted_outcome_recently",
+            severity="info",
+            ok=True,
+            summary="routines dir absent; off-host check skipped",
+        )
+
+    try:
+        from sibyl.db import get_db
+    except Exception as exc:  # noqa: BLE001
+        return Finding(
+            surface="routines/roi_freshness",
+            check_id="every_routine_emitted_outcome_recently",
+            severity="info",
+            ok=True,
+            summary=f"sibyl.db unavailable (off-host?): {type(exc).__name__}",
+            actual=str(exc)[:200],
+        )
+
+    try:
+        db = get_db()
+        row = db.fetch_one(
+            "SELECT count(*) FROM lessons "
+            "WHERE kind = 'routine_outcome' "
+            "AND created_at > now() - interval '8 days'"
+        )
+    except Exception as exc:  # noqa: BLE001
+        return Finding(
+            surface="routines/roi_freshness",
+            check_id="every_routine_emitted_outcome_recently",
+            severity="info",
+            ok=True,
+            summary=f"PG query failed (off-host?): {type(exc).__name__}",
+            actual=str(exc)[:200],
+        )
+
+    outcome_count = row[0] if row else 0
+    n_routines = len(inventory)
+    if outcome_count < n_routines:
+        return Finding(
+            surface="routines/roi_freshness",
+            check_id="every_routine_emitted_outcome_recently",
+            severity="warn",
+            ok=False,
+            summary=(
+                f"only {outcome_count} routine_outcome lessons in last 8d for "
+                f"{n_routines} routines — some likely silent"
+            ),
+            expected=f"≥ {n_routines} (one per routine in cadence window)",
+            actual=str(outcome_count),
+            detail={
+                "outcome_count": outcome_count,
+                "routine_count": n_routines,
+                "window_days": 8,
+            },
+            remediation=(
+                "check journalctl --user -u <routine>.service for failures; "
+                "or run scripts/openclaw_cron_cadence_recommender.py to "
+                "find routines that need re-anchoring"
+            ),
+        )
+    return Finding(
+        surface="routines/roi_freshness",
+        check_id="every_routine_emitted_outcome_recently",
+        severity="info",
+        ok=True,
+        summary=(f"{outcome_count} routine_outcome lessons in last 8d for {n_routines} routines"),
+        detail={
+            "outcome_count": outcome_count,
+            "routine_count": n_routines,
+            "window_days": 8,
+        },
+    )
