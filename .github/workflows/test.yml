@@ -61,6 +61,28 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
+      # Per-runner OPAMROOT. The 8 gh-runners on gmk (gmk-nucbox-{1..8})
+      # all share /home/sibyl/, which means by default they all use
+      # ~/.opam as the opam root. opam tracks every local switch path
+      # in that shared root's config — so when runner-A runs the
+      # setup-ocaml@v3 cleanup phase (`opam clean --all-switches`),
+      # it tries to clean switches whose _opam/ dirs belong to runners
+      # B, C, D. Once any of those workspaces have been GC'd, the cleanup
+      # errors with:
+      #   [ERROR] The selected switch /home/sibyl/gh-runner-4/_work/sibyl/sibyl
+      #   is not installed.
+      # → ocaml job goes red even though no real opam state is broken.
+      # Fix: each runner gets its own OPAMROOT keyed by runner.name. opam
+      # state is now fully partitioned across the pool; cleanup only
+      # touches the local runner's switches.
+      #
+      # `runner.*` context is NOT available in job-level `env:` (per GH
+      # Actions docs) — only in step-level expressions — so we set the
+      # env via $GITHUB_ENV from a step. All subsequent steps in the
+      # job inherit OPAMROOT.
+      - name: Configure OPAMROOT (per-runner partition)
+        run: echo "OPAMROOT=/home/sibyl/.opam-${{ runner.name }}" >> "$GITHUB_ENV"
+
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@e32b06a3e831ff2fbc6f08cf35be2085e3918014 # v3
         with:
