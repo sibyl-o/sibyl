@@ -3,8 +3,30 @@ name: Test
 on:
   push:
     branches: [main]
+    # Skip doc-only changes — they don't affect lint, OCaml, or config.
+    # Audit 2026-05-16. Same list as ci.yml.
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'data/audit_findings_*.md'
+      - '.serena/**'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'data/audit_findings_*.md'
+      - '.serena/**'
+
+# Least-privilege default. No job in this workflow elevates today.
+permissions:
+  contents: read
+
+# Cancel in-flight runs on the same branch when a new commit lands.
+# See ci.yml for the rationale.
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint:
@@ -12,19 +34,55 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      # Defend against /tmp leftover bug class + $GITHUB_ENV bleed
+      # between jobs on self-hosted runners. See action.yml for full
+      # context.
+      - uses: ./.github/actions/clean-runner-tmp
+      # Per-runner UV_CACHE_DIR — mirrors the OPAMROOT pattern in the
+      # ocaml job. uv's global cache at ~/.cache/uv is shared across
+      # the 8 runners on gmk; cross-runner writes can corrupt the
+      # wheel cache. Per-runner partition prevents collisions.
+      - name: Configure UV_CACHE_DIR (per-runner partition)
+        run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
 
       - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
         with:
           enable-cache: true
 
+      - name: Cache .venv
+        id: venv-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .venv
+          # Per-runner key — same fix as PR #88 (venv shebangs hardcode
+          # the populating runner's _work path). `--` separator after
+          # `runner.name` enforced by scripts/check-cache-keys.sh.
+          key: venv-${{ runner.os }}-${{ runner.name }}--dev-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          restore-keys: |
+            venv-${{ runner.os }}-${{ runner.name }}--dev-
+
       - name: Install dependencies
-        run: uv sync --extra dev
+        # Skip when the cache hit — the venv is already populated
+        # bit-for-bit. uv sync still does work on hit (resolve + verify);
+        # the guard cuts ~10s per job on no-op runs.
+        #
+        # `--extra dashboard` pulls in fastapi/uvicorn so the OpenAPI
+        # drift gate below can import sibyl.monitoring.ops_dashboard.
+        if: steps.venv-cache.outputs.cache-hit != 'true'
+        run: uv sync --extra dev --extra dashboard
 
       - name: Ruff check
         run: uv run ruff check src/ tests/
 
       - name: Ruff format check
         run: uv run ruff format --check src/ tests/
+
+      - name: OpenAPI spec drift gate (ADR-006 C10)
+        # Compares docs/api/portal_openapi.yaml against what the live
+        # FastAPI app actually exposes via app.openapi(). --strict-added
+        # so a route added without an OpenAPI entry fails CI. CHANGED
+        # (signature drift) emits a warning but doesn't fail.
+        run: uv run python scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard --strict-added
 
   # NOTE: The integration `test` job that spun up a postgres:15 service
   # container was removed because the self-hosted runner's sibyl user
@@ -41,6 +99,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/clean-runner-tmp
 
       # Per-runner OPAMROOT. The 8 gh-runners on gmk (gmk-nucbox-{1..8})
       # all share /home/sibyl/, which means by default they all use
@@ -67,17 +126,15 @@ jobs:
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@e32b06a3e831ff2fbc6f08cf35be2085e3918014 # v3
         with:
-          # Pin to 5.2.0 — `ocaml-compiler: "5.1"` resolves to the latest
-          # 5.1.x, and 5.1.1 keeps getting yanked from opam intermittently.
-          # When the per-runner cache misses (which any first run with a
-          # new cache key does — e.g. after PR #118's `--` separator fix
-          # or any fresh runner), setup-ocaml falls through to a live
-          # opam install and breaks with `ocaml-base-compiler.5.1.1:
-          # no longer available`. 5.2.0 has been stable on opam for
-          # months and the project's `ocaml/sibyl_dx.opam` requires only
-          # `ocaml >= 5.1` so 5.2.0 is forward-compatible. Same pin
-          # PR #88 proposed before the registry transiently recovered.
-          ocaml-compiler: "5.2.0"
+          # Pin to 5.3.0 — opam's compiler yank cadence forces version
+          # bumps every couple weeks. History on this line:
+          #   - "5.1" (latest 5.1.x) → 5.1.1 yanked → PR #88
+          #   - "5.2.0" → also yanked 2026-05-16 → this commit
+          #   - "5.3.0" → newest available; project requires ocaml >= 5.1
+          # When the bump becomes necessary again, also delete the
+          # opam + dune-build caches via `gh api ... DELETE` so the
+          # next run repopulates against the new compiler.
+          ocaml-compiler: "5.3.0"
           opam-repositories: |
             default: https://opam.ocaml.org
           # Per-runner cache prefix. Same reason as the venv cache fix —
@@ -88,6 +145,7 @@ jobs:
           cache-prefix: v3-${{ runner.name }}
 
       - name: Cache opam switch
+        id: opam-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: _opam
@@ -108,6 +166,7 @@ jobs:
       # from scratch (~60s on this runner). Keyed on the union of all
       # ml/mli files so a no-op test push gets a near-instant build.
       - name: Cache dune _build
+        id: dune-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ocaml/_build
@@ -117,6 +176,10 @@ jobs:
             dune-build-${{ runner.os }}-${{ runner.name }}--
 
       - name: Install dependencies
+        # Skip the live opam install when the switch cache hit — the
+        # _opam dir is already fully populated. Saves ~3-5 min on
+        # no-op pushes.
+        if: steps.opam-cache.outputs.cache-hit != 'true'
         working-directory: ocaml
         run: opam install . --deps-only --with-test -y
 
@@ -136,12 +199,25 @@ jobs:
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/clean-runner-tmp
+      - name: Configure UV_CACHE_DIR (per-runner partition)
+        run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
 
       - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
         with:
           enable-cache: true
 
+      - name: Cache .venv
+        id: venv-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-${{ runner.name }}--dev-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          restore-keys: |
+            venv-${{ runner.os }}-${{ runner.name }}--dev-
+
       - name: Install dependencies
+        if: steps.venv-cache.outputs.cache-hit != 'true'
         run: uv sync --extra dev
 
       - name: Validate configs
