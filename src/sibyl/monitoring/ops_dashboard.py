@@ -172,6 +172,14 @@ _DATA_SOURCES: list[tuple[str, str, int, str]] = [
         604800,
         "sibyl-ingest-equities.timer",
     ),
+    # -- Weather (Phase B #21 / audit D2) --
+    # Weather has no dedicated ingest timer — scans run inside the paper-trader
+    # loop on-demand. The `.last_check` sidecars are written by
+    # `weather/market_scanner.py:scan` and `weather/forecastex_scanner.py:scan`
+    # via `monitoring.freshness_sidecar.write_last_check_sidecar`. Threshold
+    # is 1d: if neither scanner has fired in 24h, the weather paper trader
+    # is likely down.
+    ("Weather scanner", "data/weather/.last_check", 86400, "(scanner-driven: paper-weather)"),
     # -- System --
     (
         "Model Registry",

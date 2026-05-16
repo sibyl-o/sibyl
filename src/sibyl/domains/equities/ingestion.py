@@ -17,7 +17,6 @@ CLI:
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import math
 import os
@@ -29,6 +28,7 @@ import pandas as pd
 
 from sibyl.domains.equities.data.store import EquityDataStore
 from sibyl.domains.equities.data.universe import EquityUniverse
+from sibyl.monitoring.freshness_sidecar import write_last_check_sidecar
 
 logger = logging.getLogger(__name__)
 
@@ -119,50 +119,12 @@ _FRED_SERIES = [
 ]
 
 
-def _write_last_check_sidecar(
-    dir_path: Path,
-    *,
-    source: str,
-    universe_size: int,
-    tickers_with_signals: int,
-    global_records_seen: int | None = None,
-) -> None:
-    """Write a ``.last_check`` JSON sidecar marking "ingest ran, no exceptions".
-
-    Companion to the per-ticker parquet writes. Event-driven sparse data
-    sources (analyst ratings, SEC filings, insider txns) often have
-    individual tickers go silent for days or weeks — the per-ticker
-    parquet's mtime drifts past the dashboard's freshness threshold even
-    when the underlying ingest is healthy and the cached data is still
-    correct.
-
-    The dashboard's ``_data_freshness`` reader takes
-    ``max(canary_mtime, sidecar_mtime)``, so any ingest cycle that
-    completes without exception counts toward freshness regardless of
-    whether new per-ticker data landed. See PR following the
-    2026-05-13 outage RCA for the discovery + design notes.
-
-    Best-effort: catches OSError so a sidecar write failure cannot break
-    an otherwise-successful ingest.
-    """
-    try:
-        dir_path.mkdir(parents=True, exist_ok=True)
-        payload: dict[str, Any] = {
-            "checked_at": datetime.now(UTC).isoformat(),
-            "source": source,
-            "universe_size": universe_size,
-            "tickers_with_signals": tickers_with_signals,
-        }
-        if global_records_seen is not None:
-            payload["global_records_seen"] = global_records_seen
-        (dir_path / ".last_check").write_text(json.dumps(payload, indent=2))
-    except OSError as exc:
-        logger.warning(
-            "Failed to write .last_check sidecar for %s in %s: %s",
-            source,
-            dir_path,
-            exc,
-        )
+# `_write_last_check_sidecar` (formerly defined here) extracted to
+# `sibyl.monitoring.freshness_sidecar.write_last_check_sidecar` so non-equity
+# domains (e.g. weather) can use the same pattern. Local alias kept so the
+# 7 existing call sites below don't have to change. New callers should import
+# `write_last_check_sidecar` directly from `sibyl.monitoring.freshness_sidecar`.
+_write_last_check_sidecar = write_last_check_sidecar
 
 
 class EquityIngestion:
