@@ -24,7 +24,7 @@ Each item sized **XS / S / M / L** (≤30 min · ≤2h · ≤1d · >1d). Each ge
 | 11 | JSON↔PG registry consistency script | `scripts/check_registry_consistency.py` | **S** | T1 in `04-model-training.md` — economics models all deprecated in JSON, paper-econ running. |
 | 12 | `scripts/sync_stats.py` to keep CLAUDE.md "Stats" line in sync | `scripts/sync_stats.py` + Stop hook | **S** | T2 in `04-model-training.md`, 2026-05-14 audit F5 |
 | 13 | Per-domain `paper_soak_progress` panel | `monitoring/portal_routes.py` + `static/portal/pages/...` | **M** | D2 in `07-domains.md` — operator can't see ADR-004 §7 progress |
-| 14 | Settlement → /ws/live bridge for fill events | wire `PgEventBus` settlement subscriber → `bus.publish_sync` | **S** | C3 from 2026-05-02 audit, still partially open |
+| ~~14~~ | ~~Settlement → /ws/live bridge for fill events~~ | ~~wire `PgEventBus` settlement subscriber → `bus.publish_sync`~~ | ~~**S**~~ | ~~C3 from 2026-05-02 audit, still partially open~~ — **CLOSED** by prior work at `monitoring/ops_dashboard.py:1689` (`SettlementToLiveBridge` implements SettlementSubscriber → `live_bus.publish_sync`); regression test added in PR-E4 |
 | 15 | OCaml-side IPC writers for vol_term / vrp / stress_headroom | `ocaml/lib/trading/live_surface.ml:write_to_ipc` (does not exist) | **L** | FE1 in `06-festina-equities.md`, ADR-002 Bucket #15 |
 | 16 | Futures paper service wired | `deploy/systemd*/sibyl-paper-futures.service` + `configs/paper_futures.toml` + `cli/factory.py` registration | **M** | FE2 in `06-festina-equities.md`, ADR-003 Phase 1 unblocker |
 | ~~17~~ | ~~Atomic halt write (mirror `clear_halt`)~~ | ~~`risk/strategy_kill_switch.py:144`~~ | ~~**XS**~~ | ~~C4 from 2026-05-02 audit~~ — **CLOSED** by prior work at `monitoring/strategy_kill_switch.py:152-155` (audit-doc lookup pointed at wrong path); regression test added in PR-D1 |
@@ -34,7 +34,7 @@ Each item sized **XS / S / M / L** (≤30 min · ≤2h · ≤1d · >1d). Each ge
 | 21 | Weather in `.last_check` sweep | `weather/market_scanner.py` + freshness config | **S** | D2 in `02-data-layer.md` |
 | 22 | `feature_schema.json` per model | `domains/base.py` + each `trainer.py` | **M** | F3 in `03-feature-extraction.md` — catches predict-time schema drift |
 | 23 | `sibyl equities feature-count --model <id>` CLI | `cli/equities_cli.py` | **XS** | F1 in `03-feature-extraction.md` |
-| 24 | Grafana proxy FastAPI auth | `monitoring/portal_routes.py` Grafana mount | **S** | C2 from 2026-05-02 audit |
+| ~~24~~ | ~~Grafana proxy FastAPI auth~~ | ~~`monitoring/portal_routes.py` Grafana mount~~ | ~~**S**~~ | ~~C2 from 2026-05-02 audit~~ — **CLOSED** by prior work at `monitoring/portal_grafana_proxy.py:244-291` (HTTP + WS routes both gate on `Role.ANALYST`, accept api_key via header/query/cookie); regression test added in PR-E4 |
 | 25 | `@app.on_event` → `lifespan` migration | `monitoring/ops_dashboard.py:2441/2475/2501/2532` | **S** | H5 from 2026-05-02 audit |
 
 ## Strategic items (separate planning, not single-PR)
