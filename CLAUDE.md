@@ -272,6 +272,8 @@ Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx
 
 ## Local Development Services
 
+**First-time Mac setup:** see [`docs/DEV_SETUP.md`](docs/DEV_SETUP.md). Short version: `cp .env.example .env && just dev-up`. The bootstrap script (`scripts/sibyl-dev-bootstrap.sh`) is idempotent — re-running is safe. `just` lists all dev recipes.
+
 The Ops Dashboard runs as a systemd user service on the dev machine:
 
 | Service | Unit | Port | Status |
