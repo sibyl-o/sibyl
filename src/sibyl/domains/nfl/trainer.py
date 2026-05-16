@@ -739,7 +739,46 @@ class NFLModelTrainer:
         *,
         sample_weight: np.ndarray | None = None,
     ) -> None:
-        """Try fitting with early stopping; fall back to plain fit on failure."""
+        """Try fitting with early stopping; fall back to plain fit on failure.
+
+        Pre-fit guard for classifier models (audit B2 / PR 3): XGBoost
+        raises an opaque ``Invalid classes inferred from unique values
+        of y. Expected: [0], got [1]`` when y_tr or y_v has only one
+        class — the message points at no upstream cause and the same
+        error fires from inside ``model.fit`` deep in the C++ tree
+        construction. Catch the case earlier and raise a clear error
+        that names the affected split + label.
+        """
+        # Pre-fit guard — applies only to classifier models. Use a
+        # duck-type check (class name + estimator_type) instead of
+        # isinstance(model, XGBClassifier): tests sometimes patch
+        # `sys.modules["xgboost"] = MagicMock()` (see
+        # test_trainer_venn_abers.py), which makes the imported
+        # XGBClassifier a MagicMock — not a type — and isinstance()
+        # raises TypeError before we even reach the guard logic.
+        # Duck-typing on attribute strings dodges the mock entirely.
+        is_classifier = (
+            type(model).__name__.endswith("Classifier")
+            or getattr(model, "_estimator_type", "") == "classifier"
+        )
+
+        if is_classifier:
+            y_tr_classes = pd.Series(y_tr).nunique()
+            y_v_classes = pd.Series(y_v).nunique()
+            if y_tr_classes < 2:
+                raise RuntimeError(
+                    f"{label}: y_train has {y_tr_classes} unique classes — "
+                    f"XGBClassifier requires >=2. Check the upstream split "
+                    f"(temporal carve-out + early-stopping carve-out can both "
+                    f"produce single-class folds on small datasets)."
+                )
+            if y_v_classes < 2:
+                raise RuntimeError(
+                    f"{label}: y_eval has {y_v_classes} unique classes — "
+                    f"XGBClassifier eval_set requires >=2. Same upstream "
+                    f"check as y_train."
+                )
+
         try:
             model.fit(
                 X_tr,

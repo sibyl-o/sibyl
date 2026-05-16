@@ -108,9 +108,24 @@ class TestPassthrough:
         sibyl.claude_cli (always importable). The equivalent failure
         mode is the CLI subprocess erroring out. Validator must still
         APPROVE the signal rather than block trading on a local issue.
+
+        Audit B3 / PR 3 2026-05-16: previously this test let
+        ``validator.validate(...)`` spawn the real ``claude`` CLI
+        subprocess, which would hang in CI for the 30s pytest-timeout
+        when claude tried to verify auth. Mock the ``messages.create``
+        call to raise the API error directly — exact same APPROVE-on-
+        local-failure contract, without the 30s flake window.
         """
         config = ClaudeValidatorConfig(enabled=True, api_key="sk-ant-test")
         validator = ClaudeSignalValidator(config)
+
+        # Force the API error path without invoking the real subprocess.
+        # `_client` is the sibyl.claude_cli.Anthropic instance built in
+        # __init__; messages.create is what `validate` calls.
+        validator._client = MagicMock()
+        validator._client.messages.create.side_effect = RuntimeError(
+            "simulated api_error: claude CLI subprocess timed out"
+        )
 
         result = validator.validate(_make_signal())
         # Passthrough semantics preserved: any local failure (disabled,
