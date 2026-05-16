@@ -9,10 +9,22 @@ from sibyl.auditing.checks import (  # noqa: F401
     config,
     dashboard,
     data,
+    festina,
+    flywheel,
     models,
     runtime,
     scripts,
     systemd,
 )
 
-__all__ = ["config", "dashboard", "data", "models", "runtime", "scripts", "systemd"]
+__all__ = [
+    "config",
+    "dashboard",
+    "data",
+    "festina",
+    "flywheel",
+    "models",
+    "runtime",
+    "scripts",
+    "systemd",
+]
