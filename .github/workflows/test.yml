@@ -39,25 +39,6 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 20
 
-    # Per-runner OPAMROOT. The 8 gh-runners on gmk (gmk-nucbox-{1..8})
-    # all share /home/sibyl/, which means by default they all use
-    # ~/.opam as the opam root. opam tracks every local switch path
-    # in that shared root's config — so when runner-A runs the
-    # setup-ocaml@v3 cleanup phase (`opam clean --all-switches`),
-    # it tries to clean switches whose _opam/ dirs belong to runners
-    # B, C, D. Once any of those workspaces have been GC'd, the cleanup
-    # errors with:
-    #   [ERROR] The selected switch /home/sibyl/gh-runner-4/_work/sibyl/sibyl
-    #   is not installed.
-    # → ocaml job goes red even though no real opam state is broken.
-    # Fix: each runner gets its own OPAMROOT keyed by runner.name. opam
-    # state is now fully partitioned across the pool; cleanup only
-    # touches the local runner's switches. The cache-prefix below
-    # already scopes the action's internal cache to the runner; this
-    # is purely about the on-disk opam root.
-    env:
-      OPAMROOT: /home/sibyl/.opam-${{ runner.name }}
-
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
