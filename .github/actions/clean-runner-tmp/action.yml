@@ -1,0 +1,47 @@
+name: 'Clean runner /tmp + reset GITHUB_ENV'
+description: >
+  Defends against /tmp leftover bug class on self-hosted runners.
+  Self-hosted runners persist /tmp + /var/tmp + $GITHUB_ENV between
+  jobs; leftover files from prior runs break the next install
+  (gitleaks `Destination file path already exists`, uv lockfile,
+  pytest tmp dirs, sibyl-dx IPC files). Also resets $GITHUB_ENV so
+  env-var exports from a prior job on the same runner don't bleed in.
+  Idempotent + always-succeeds (`|| true`) so a missing file is fine.
+
+  Convention: invoke as step 1 of every job, immediately after
+  `actions/checkout`.
+
+  Audit 2026-05-16, PR #109 (gitleaks /tmp).
+
+runs:
+  using: composite
+  steps:
+    - name: Clean runner /tmp + reset GITHUB_ENV
+      shell: bash
+      # Single shell block — `set -uo pipefail` minus `-e` so a missing
+      # file (the common case) doesn't abort the step. Each `rm -f`
+      # tolerates `No such file` and exits 0.
+      run: |
+        set -uo pipefail
+        # gitleaks-action's mid-install leftover (PR #109) — the SPECIFIC
+        # bug class that motivated this composite. Wipe only the named
+        # download artifacts, not the whole gitleaks dir.
+        rm -f /tmp/gitleaks*.tmp /tmp/gitleaks-*.tar.gz 2>/dev/null || true
+        # uv lockfile leftover from a killed sync (named files only)
+        rm -f /tmp/uv-*.lock /tmp/uv-*.cache 2>/dev/null || true
+        # DELIBERATELY NOT WIPED (would break concurrent shards / mid-run
+        # tests on self-hosted runners):
+        #   - /tmp/pytest-of-sibyl/    — pytest-xdist workers use this
+        #     live; wiping mid-job triggers FileNotFoundError in the
+        #     pytest_asyncio session fixture. Pytest self-cleans (keeps
+        #     last 3 runs by default), so accumulation is bounded.
+        #   - /tmp/sibyl-dx/           — only present if a local trader
+        #     test legitimately uses it; not a CI byproduct to clean.
+        #
+        # Reset $GITHUB_ENV so any leaked env-var exports from a prior
+        # job on the same runner (e.g. OPAMROOT, UV_CACHE_DIR from a
+        # killed step) start fresh for this one.
+        if [ -n "${GITHUB_ENV:-}" ] && [ -f "$GITHUB_ENV" ]; then
+            : > "$GITHUB_ENV"
+        fi
+        echo "clean-runner-tmp: done"

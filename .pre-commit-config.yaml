@@ -17,6 +17,24 @@ repos:
         entry: uv run ruff format --check
         language: system
         types: [python]
+      # CI cache-key prefix-match lint (audit 2026-05-16). Catches the
+      # `restore-keys: foo-${{ runner.name }}-` bug class that bit PRs
+      # #74, #88, #118, #120. Same script CI runs in the workflow-lint
+      # job — local hook gives sub-second feedback before push.
+      - id: check-cache-keys
+        name: CI cache-key prefix-match lint
+        entry: bash scripts/check-cache-keys.sh
+        language: system
+        files: '^\.github/(workflows|actions)/.*\.ya?ml$'
+        pass_filenames: false
+      # Action pin lint. Fails on any third-party `uses:` that isn't
+      # SHA-pinned. Convention: `uses: org/repo@<40-char-SHA> # v<N>`.
+      - id: check-action-pins
+        name: GitHub Actions SHA-pin lint
+        entry: bash scripts/check-action-pins.sh
+        language: system
+        files: '^\.github/(workflows|actions)/.*\.ya?ml$'
+        pass_filenames: false
 
   # Secret scanning — locally blocks the `git commit` of credentials before
   # they hit GitHub. The CI workflow in `.github/workflows/ci.yml` runs the

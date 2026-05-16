@@ -34,12 +34,38 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      # Defend against /tmp leftover bug class + $GITHUB_ENV bleed
+      # between jobs on self-hosted runners. See action.yml for full
+      # context.
+      - uses: ./.github/actions/clean-runner-tmp
+      # Per-runner UV_CACHE_DIR — mirrors the OPAMROOT pattern in the
+      # ocaml job. uv's global cache at ~/.cache/uv is shared across
+      # the 8 runners on gmk; cross-runner writes can corrupt the
+      # wheel cache. Per-runner partition prevents collisions.
+      - name: Configure UV_CACHE_DIR (per-runner partition)
+        run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
 
       - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
         with:
           enable-cache: true
 
+      - name: Cache .venv
+        id: venv-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .venv
+          # Per-runner key — same fix as PR #88 (venv shebangs hardcode
+          # the populating runner's _work path). `--` separator after
+          # `runner.name` enforced by scripts/check-cache-keys.sh.
+          key: venv-${{ runner.os }}-${{ runner.name }}--dev-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          restore-keys: |
+            venv-${{ runner.os }}-${{ runner.name }}--dev-
+
       - name: Install dependencies
+        # Skip when the cache hit — the venv is already populated
+        # bit-for-bit. uv sync still does work on hit (resolve + verify);
+        # the guard cuts ~10s per job on no-op runs.
+        if: steps.venv-cache.outputs.cache-hit != 'true'
         run: uv sync --extra dev
 
       - name: Ruff check
@@ -63,6 +89,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/clean-runner-tmp
 
       # Per-runner OPAMROOT. The 8 gh-runners on gmk (gmk-nucbox-{1..8})
       # all share /home/sibyl/, which means by default they all use
@@ -108,6 +135,7 @@ jobs:
           cache-prefix: v3-${{ runner.name }}
 
       - name: Cache opam switch
+        id: opam-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: _opam
@@ -128,6 +156,7 @@ jobs:
       # from scratch (~60s on this runner). Keyed on the union of all
       # ml/mli files so a no-op test push gets a near-instant build.
       - name: Cache dune _build
+        id: dune-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ocaml/_build
@@ -137,6 +166,10 @@ jobs:
             dune-build-${{ runner.os }}-${{ runner.name }}--
 
       - name: Install dependencies
+        # Skip the live opam install when the switch cache hit — the
+        # _opam dir is already fully populated. Saves ~3-5 min on
+        # no-op pushes.
+        if: steps.opam-cache.outputs.cache-hit != 'true'
         working-directory: ocaml
         run: opam install . --deps-only --with-test -y
 
@@ -156,12 +189,25 @@ jobs:
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/clean-runner-tmp
+      - name: Configure UV_CACHE_DIR (per-runner partition)
+        run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
 
       - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
         with:
           enable-cache: true
 
+      - name: Cache .venv
+        id: venv-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-${{ runner.name }}--dev-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          restore-keys: |
+            venv-${{ runner.os }}-${{ runner.name }}--dev-
+
       - name: Install dependencies
+        if: steps.venv-cache.outputs.cache-hit != 'true'
         run: uv sync --extra dev
 
       - name: Validate configs
