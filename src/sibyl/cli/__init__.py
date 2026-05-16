@@ -1607,6 +1607,109 @@ def queue_cancel(
     queue_cancel_impl(ticket_id)
 
 
+# ---------------------------------------------------------------------------
+# Dispatch sub-app — multi-agent task fan-out queue (migration 019)
+# ---------------------------------------------------------------------------
+dispatch_app = typer.Typer(
+    help="Multi-agent dispatch_tasks: enqueue, claim, complete, fail, list, stats"
+)
+app.add_typer(dispatch_app, name="dispatch")
+
+
+@dispatch_app.command("enqueue")
+def dispatch_enqueue(
+    brief: str = typer.Option(..., "--brief", help="Self-contained sub-task brief (prompt body)"),
+    payload_json: str | None = typer.Option(
+        None,
+        "--payload",
+        help="Optional JSON object with extra task context (base branch, hints, ...)",
+    ),
+    priority: int = typer.Option(5, help="Priority (higher = sooner; default 5)"),
+    parent_session: str | None = typer.Option(
+        None, "--parent-session", help="Override dispatcher session id (default: host:pid:user)"
+    ),
+) -> None:
+    """Enqueue a new dispatch task."""
+    from sibyl.cli.dispatch_cli import dispatch_enqueue_impl
+
+    dispatch_enqueue_impl(brief, payload_json, priority, parent_session)
+
+
+@dispatch_app.command("claim")
+def dispatch_claim(
+    json_out: bool = typer.Option(True, "--json/--no-json", help="Output JSON to stdout"),
+) -> None:
+    """Atomically claim the next queued task. Exit 99 if queue is empty."""
+    from sibyl.cli.dispatch_cli import dispatch_claim_impl
+
+    dispatch_claim_impl(json_out)
+
+
+@dispatch_app.command("complete")
+def dispatch_complete(
+    dispatch_id: int = typer.Argument(help="Dispatch ID to mark completed"),
+    outcome_json: str = typer.Option(..., "--outcome", help="JSON object with structured outcome"),
+    pr_url: str | None = typer.Option(None, "--pr-url", help="Pull request URL for the result"),
+    evidence_uri: str | None = typer.Option(
+        None, "--evidence", help="Optional pointer to evidence (path, git:branch@sha)"
+    ),
+) -> None:
+    """Mark a dispatch task completed."""
+    from sibyl.cli.dispatch_cli import dispatch_complete_impl
+
+    dispatch_complete_impl(dispatch_id, outcome_json, pr_url, evidence_uri)
+
+
+@dispatch_app.command("fail")
+def dispatch_fail(
+    dispatch_id: int = typer.Argument(help="Dispatch ID to mark failed"),
+    error_message: str = typer.Option(..., "--error", help="Error message"),
+    retry: bool = typer.Option(
+        False, "--retry", help="Requeue with retry_count+1 instead of terminal failure"
+    ),
+) -> None:
+    """Mark a dispatch task failed (or requeue with retry counter)."""
+    from sibyl.cli.dispatch_cli import dispatch_fail_impl
+
+    dispatch_fail_impl(dispatch_id, error_message, retry)
+
+
+@dispatch_app.command("cancel")
+def dispatch_cancel(
+    dispatch_id: int = typer.Argument(help="Dispatch ID to cancel"),
+) -> None:
+    """Cancel a dispatch task (terminal)."""
+    from sibyl.cli.dispatch_cli import dispatch_cancel_impl
+
+    dispatch_cancel_impl(dispatch_id)
+
+
+@dispatch_app.command("list")
+def dispatch_list(
+    status: str | None = typer.Option(None, help="Filter by status"),
+    parent_session: str | None = typer.Option(
+        None, "--parent-session", help="Filter by parent_session id"
+    ),
+    limit: int = typer.Option(50, help="Max rows to return"),
+    json_out: bool = typer.Option(False, "--json", help="Output JSON instead of table"),
+) -> None:
+    """List recent dispatch tasks."""
+    from sibyl.cli.dispatch_cli import dispatch_list_impl
+
+    dispatch_list_impl(status, parent_session, limit, json_out)
+
+
+@dispatch_app.command("stats")
+def dispatch_stats(
+    window_hours: int = typer.Option(168, help="Time window (hours, default 168 = 7d)"),
+    json_out: bool = typer.Option(False, "--json", help="Output JSON instead of table"),
+) -> None:
+    """Counts per status over the time window."""
+    from sibyl.cli.dispatch_cli import dispatch_stats_impl
+
+    dispatch_stats_impl(window_hours, json_out)
+
+
 intake_app = typer.Typer(help="Voice / photo intake: classify and queue research tickets.")
 research_app.add_typer(intake_app, name="intake")
 

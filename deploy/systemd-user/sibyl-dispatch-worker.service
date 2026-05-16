@@ -1,0 +1,17 @@
+[Unit]
+Description=Sibyl dispatch_tasks worker (claim -> claude -> push -> open PR)
+After=network-online.target sibyl-dashboard.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+# Opt-in: flip to "1" once you want the worker live. Default 0 so a stray
+# daemon-reload doesn't quietly start creating PRs.
+Environment=SIBYL_DISPATCH_WORKER=0
+Environment=PATH=/home/sibyl/.nvm/versions/node/v24.15.0/bin:/home/sibyl/sibyl/.venv/bin:/home/sibyl/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/dispatch_worker.py --max-tasks 1
+TimeoutStartSec=1800
+# Exit 2 = "queue empty, no-op" (worker-level signal, not a failure).
+SuccessExitStatus=2

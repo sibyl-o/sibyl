@@ -1,0 +1,79 @@
+"""Entry point for the dispatch_tasks worker (Pattern C, migration 019).
+
+Wires :func:`sibyl.dispatch.worker.run_once` to a CLI + a systemd unit.
+Opt-in via env var ``SIBYL_DISPATCH_WORKER=1`` (set in the unit's
+``Environment=``) so a misconfigured drop doesn't trigger PR creation.
+
+Mirrors :mod:`scripts.explain_consumer` — oneshot, env-gated,
+max-tasks, dry-run, exit codes.
+
+Exit codes
+----------
+  0 — at least one task processed to terminal status (completed/failed)
+  2 — queue was empty; nothing to do (systemd SuccessExitStatus=2)
+  3 — worker disabled (``SIBYL_DISPATCH_WORKER`` != 1 and no ``--force``)
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+
+
+def _parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser()
+    p.add_argument(
+        "--max-tasks",
+        type=int,
+        default=1,
+        help="Max tasks to claim in this invocation (default 1).",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Claim a task, log the brief, then fail(retry=True) instead of "
+        "invoking claude. Proves the loop without burning tokens.",
+    )
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="Ignore SIBYL_DISPATCH_WORKER=1 gate (for manual testing).",
+    )
+    return p.parse_args()
+
+
+def main() -> int:
+    args = _parse_args()
+    logging.basicConfig(
+        level=os.environ.get("SIBYL_LOG_LEVEL", "INFO"),
+        format="[%(levelname)s] %(message)s",
+    )
+    if not args.force and os.environ.get("SIBYL_DISPATCH_WORKER", "0") != "1":
+        print(
+            "dispatch-worker disabled (set SIBYL_DISPATCH_WORKER=1 to enable)",
+            file=sys.stderr,
+        )
+        return 3
+
+    from sibyl.dispatch.worker import run_once
+
+    processed = 0
+    for _ in range(max(1, args.max_tasks)):
+        result = run_once(dry_run=args.dry_run)
+        if result is None:
+            break
+        processed += 1
+        print(
+            f"dispatch_id={result.dispatch_id} status={result.status} "
+            f"pr_url={result.pr_url or '-'} error={result.error or '-'}"
+        )
+
+    if processed == 0:
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

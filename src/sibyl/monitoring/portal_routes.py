@@ -1269,6 +1269,29 @@ def _chat_action_to_dict(action: Any) -> dict[str, Any]:
     }
 
 
+def _dispatch_task_to_dict(task: Any) -> dict[str, Any]:
+    """Serialize a DispatchTask dataclass to a JSON-safe dict."""
+    return {
+        "dispatch_id": task.dispatch_id,
+        "parent_session": task.parent_session,
+        "worker_session": task.worker_session,
+        "subtask_brief": task.subtask_brief,
+        "payload": task.payload,
+        "status": task.status,
+        "priority": task.priority,
+        "retry_count": task.retry_count,
+        "pr_url": task.pr_url,
+        "outcome": task.outcome,
+        "evidence_uri": task.evidence_uri,
+        "error_message": task.error_message,
+        "created_at": task.created_at.isoformat() if task.created_at is not None else None,
+        "claimed_at": task.claimed_at.isoformat() if task.claimed_at is not None else None,
+        "completed_at": (
+            task.completed_at.isoformat() if task.completed_at is not None else None
+        ),
+    }
+
+
 def _list_intake_dir(
     directory: Path,
     *,
@@ -2548,6 +2571,56 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         except Exception as exc:  # noqa: BLE001
             logger.exception("chatops resolve failed")
             return {"ok": False, "error": _safe_error(exc)}
+
+    # -- Dispatch tasks surface (migration 019, Pattern C) ------------------
+
+    @router.get("/api/portal/dispatch/list")
+    async def api_dispatch_list(
+        status: str | None = Query(default=None),
+        parent_session: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=500),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Return dispatch_tasks rows, optionally filtered by status / parent.
+
+        Mirrors the chat_actions endpoint shape so the dashboard can use
+        a uniform fetcher.
+        """
+        try:
+            from sibyl.dispatch.queue import VALID_STATUSES, DispatchQueue
+
+            if status is not None and status not in VALID_STATUSES:
+                raise HTTPException(status_code=400, detail=f"invalid status: {status}")
+            rows = DispatchQueue().list_tasks(
+                status=status, parent_session=parent_session, limit=limit
+            )
+            return {
+                "tasks": [_dispatch_task_to_dict(t) for t in rows],
+                "count": len(rows),
+                "status": status,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("dispatch list read failed")
+            return {"tasks": [], "count": 0, "error": _safe_error(exc)}
+
+    @router.get("/api/portal/dispatch/stats")
+    async def api_dispatch_stats(
+        window_hours: int = Query(default=168, ge=1, le=720),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Counts per status over the time window."""
+        try:
+            from sibyl.dispatch.queue import DispatchQueue
+
+            return {
+                "window_hours": window_hours,
+                "counts": DispatchQueue().stats(window_hours=window_hours),
+            }
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("dispatch stats read failed")
+            return {"counts": {}, "error": _safe_error(exc)}
 
     @router.get("/api/portal/chatops/intake/voice")
     async def api_chatops_voice_intake(

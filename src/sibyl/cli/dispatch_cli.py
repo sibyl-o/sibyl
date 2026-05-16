@@ -1,0 +1,196 @@
+"""Dispatch sub-app command implementations (`sibyl dispatch ...`).
+
+Backs the multi-agent task fan-out queue (migration 019). Same shape
+as :mod:`sibyl.cli.research_cli` for the queue_* commands.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+console = Console()
+
+
+def _default_parent_session() -> str:
+    """Stable parent_session id for CLI invocations.
+
+    Matches the worker-id convention: ``<host>:<pid>:<routine_or_user>``.
+    """
+    import os
+    import socket
+
+    host = socket.gethostname()
+    pid = os.getpid()
+    actor = os.environ.get("ROUTINE") or os.environ.get("USER") or "cli"
+    return f"{host}:{pid}:{actor}"
+
+
+def dispatch_enqueue_impl(
+    brief: str,
+    payload_json: str | None,
+    priority: int,
+    parent_session: str | None,
+) -> None:
+    """sibyl dispatch enqueue --brief "..." [--payload JSON] [--priority N]."""
+    from sibyl.dispatch.queue import DispatchQueue
+
+    payload: dict | None = None
+    if payload_json:
+        try:
+            payload = json.loads(payload_json)
+        except json.JSONDecodeError as e:
+            console.print(f"[red]invalid JSON payload:[/] {e}")
+            raise typer.Exit(2)
+        if not isinstance(payload, dict):
+            console.print("[red]payload must be a JSON object[/]")
+            raise typer.Exit(2)
+
+    parent = parent_session or _default_parent_session()
+    dispatch_id = DispatchQueue().enqueue(
+        parent_session=parent,
+        subtask_brief=brief,
+        payload=payload,
+        priority=priority,
+    )
+    console.print(
+        f"[green]enqueued dispatch {dispatch_id}[/] parent={parent} priority={priority}"
+    )
+
+
+def dispatch_claim_impl(json_out: bool) -> None:
+    """sibyl dispatch claim [--json].
+
+    Exits 0 with claimed-task JSON on stdout. Exits 99 (no-content) when
+    the queue is empty — shell scripts use this to short-circuit cleanly.
+    """
+    from sibyl.dispatch.queue import DispatchQueue
+
+    task = DispatchQueue().claim_next()
+    if task is None:
+        if json_out:
+            print(json.dumps({"empty": True}))
+        else:
+            console.print("[yellow]no queued dispatch tasks[/]")
+        raise typer.Exit(99)
+    payload = asdict(task)
+    for k in ("created_at", "claimed_at", "completed_at"):
+        if payload.get(k) is not None:
+            payload[k] = payload[k].isoformat()
+    if json_out:
+        print(json.dumps(payload, default=str))
+    else:
+        console.print(
+            f"[green]claimed dispatch {task.dispatch_id}[/] parent={task.parent_session}"
+        )
+        console.print(f"  brief:  {task.subtask_brief}")
+        console.print(f"  worker: {task.worker_session}")
+
+
+def dispatch_complete_impl(
+    dispatch_id: int,
+    outcome_json: str,
+    pr_url: str | None,
+    evidence_uri: str | None,
+) -> None:
+    """sibyl dispatch complete <id> --outcome JSON [--pr-url URL] [--evidence URI]."""
+    from sibyl.dispatch.queue import DispatchQueue
+
+    try:
+        outcome = json.loads(outcome_json)
+    except json.JSONDecodeError as e:
+        console.print(f"[red]invalid JSON outcome:[/] {e}")
+        raise typer.Exit(2)
+    if not isinstance(outcome, dict):
+        console.print("[red]outcome must be a JSON object[/]")
+        raise typer.Exit(2)
+    DispatchQueue().complete(
+        dispatch_id, outcome=outcome, pr_url=pr_url, evidence_uri=evidence_uri
+    )
+    console.print(f"[green]completed dispatch {dispatch_id}[/]")
+
+
+def dispatch_fail_impl(dispatch_id: int, error_message: str, retry: bool) -> None:
+    """sibyl dispatch fail <id> --error MSG [--retry]."""
+    from sibyl.dispatch.queue import DispatchQueue
+
+    DispatchQueue().fail(dispatch_id, error_message, retry=retry)
+    label = "retried" if retry else "failed"
+    console.print(f"[yellow]{label} dispatch {dispatch_id}[/]: {error_message}")
+
+
+def dispatch_cancel_impl(dispatch_id: int) -> None:
+    """sibyl dispatch cancel <id>."""
+    from sibyl.dispatch.queue import DispatchQueue
+
+    DispatchQueue().cancel(dispatch_id)
+    console.print(f"[yellow]cancelled dispatch {dispatch_id}[/]")
+
+
+def dispatch_list_impl(
+    status: str | None,
+    parent_session: str | None,
+    limit: int,
+    json_out: bool,
+) -> None:
+    """sibyl dispatch list [--status S] [--parent-session ID] [--limit N] [--json]."""
+    from sibyl.dispatch.queue import DispatchQueue
+
+    tasks = DispatchQueue().list_tasks(
+        status=status, parent_session=parent_session, limit=limit
+    )
+    if json_out:
+        rows = []
+        for t in tasks:
+            r = asdict(t)
+            for k in ("created_at", "claimed_at", "completed_at"):
+                if r.get(k) is not None:
+                    r[k] = r[k].isoformat()
+            rows.append(r)
+        print(json.dumps(rows, default=str))
+        return
+    if not tasks:
+        console.print(
+            f"[yellow]no dispatch tasks matching status={status} parent={parent_session}[/]"
+        )
+        return
+    table = Table(title=f"Dispatch Tasks (last {len(tasks)})")
+    table.add_column("ID", justify="right", style="cyan")
+    table.add_column("Parent")
+    table.add_column("Status", style="bold")
+    table.add_column("Priority", justify="right")
+    table.add_column("Created")
+    table.add_column("PR URL")
+    for t in tasks:
+        table.add_row(
+            str(t.dispatch_id),
+            (t.parent_session or "-")[:24],
+            t.status,
+            str(t.priority),
+            t.created_at.strftime("%Y-%m-%d %H:%M") if t.created_at else "",
+            (t.pr_url or "-")[:48],
+        )
+    console.print(table)
+
+
+def dispatch_stats_impl(window_hours: int, json_out: bool) -> None:
+    """sibyl dispatch stats [--window-hours N]."""
+    from sibyl.dispatch.queue import DispatchQueue
+
+    s = DispatchQueue().stats(window_hours=window_hours)
+    if json_out:
+        print(json.dumps(s))
+        return
+    if not s:
+        console.print(f"[yellow]no dispatch tasks in last {window_hours}h[/]")
+        return
+    table = Table(title=f"Dispatch Stats — last {window_hours}h")
+    table.add_column("Status", style="cyan")
+    table.add_column("Count", justify="right")
+    for status, count in sorted(s.items()):
+        table.add_row(status, str(count))
+    console.print(table)
