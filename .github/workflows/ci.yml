@@ -110,10 +110,22 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .mypy_cache
-          key: mypy-${{ runner.os }}-${{ runner.name }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}-${{ github.sha }}
+          # Double-hyphen separator after runner.name — same fix as
+          # PR #88 (venv cache) and PR #118 (opam/dune-build caches).
+          # Without it, the second restore-keys fallback
+          # `mypy-Linux-gmk-nucbox-` prefix-matches
+          # `mypy-Linux-gmk-nucbox-2-...` when the job lands on the
+          # unnumbered `gmk-nucbox` runner, restoring cross-runner
+          # mypy state. The first fallback
+          # `mypy-Linux-gmk-nucbox-{hash}-` was already safe (the hash
+          # byte differs from `2`), but the second tier was vulnerable.
+          # .mypy_cache is more forgiving than .venv / _opam (no
+          # absolute-path symlinks), but the prefix is identical and
+          # worth scoping per-runner for consistency + correctness.
+          key: mypy-${{ runner.os }}-${{ runner.name }}--${{ hashFiles('uv.lock', 'pyproject.toml') }}-${{ github.sha }}
           restore-keys: |
-            mypy-${{ runner.os }}-${{ runner.name }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}-
-            mypy-${{ runner.os }}-${{ runner.name }}-
+            mypy-${{ runner.os }}-${{ runner.name }}--${{ hashFiles('uv.lock', 'pyproject.toml') }}-
+            mypy-${{ runner.os }}-${{ runner.name }}--
       - run: uv sync --extra dev
       - run: uv run mypy src/sibyl/ --ignore-missing-imports
 
