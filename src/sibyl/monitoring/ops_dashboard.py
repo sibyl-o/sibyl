@@ -1802,6 +1802,37 @@ def create_app(project_root: Path | None = None) -> Any:
                 "ChatActionsListener startup failed", exc_info=True
             )
 
+        # Cross-process dispatch_tasks fan-out (PG LISTEN). Migration 019
+        # adds a trigger that pg_notify('dispatch_tasks_changed') on every
+        # dispatch_tasks INSERT/UPDATE. Worker-driven status transitions
+        # (claim → in_progress → completed) reach the dashboard via this
+        # listener; without it, the only path is polling.
+        try:
+            import asyncio
+
+            from sibyl.db import SibylDatabaseConfig
+            from sibyl.dispatch.notify_listener import DispatchTasksListener
+            from sibyl.dispatch.notify_listener import set_listener as set_dispatch_listener
+            from sibyl.monitoring.portal_routes import get_event_bus
+
+            bus = get_event_bus()
+            loop = asyncio.get_running_loop()
+            password = SibylDatabaseConfig.from_env().password
+            dispatch_listener = DispatchTasksListener(
+                on_event=bus.publish_sync,
+                loop=loop,
+                password=password or None,
+            )
+            if dispatch_listener.start():
+                set_dispatch_listener(dispatch_listener)
+                logging.getLogger("sibyl.dashboard").info(
+                    "DispatchTasksListener started (cross-process fan-out enabled)"
+                )
+        except Exception:  # noqa: BLE001 — never block app startup on this
+            logging.getLogger("sibyl.dashboard").warning(
+                "DispatchTasksListener startup failed", exc_info=True
+            )
+
         # Anomaly → ticket auto-producer (self-improving flywheel). Subscribes
         # an AnomalyToTicketSubscriber to the in-process PgEventBus so settlement
         # losses (and, when wired, drift / flash crash / alpha decay / regime

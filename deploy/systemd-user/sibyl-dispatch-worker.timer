@@ -1,0 +1,11 @@
+[Unit]
+Description=Sibyl dispatch_tasks worker timer (every 2 min)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+RandomizedDelaySec=30s
+Unit=sibyl-dispatch-worker.service
+
+[Install]
+WantedBy=timers.target
