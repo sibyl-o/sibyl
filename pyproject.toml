@@ -112,6 +112,15 @@ dev = [
     # that benefit from selective reruns; bare local ``pytest`` is
     # unaffected.
     "pytest-testmon>=2.1",
+    # Audit B3 / PR 3 (2026-05-16) — block network calls in unit tests.
+    # Unit tests that hit the network are de-facto integration tests
+    # and turn into flake sources (claude CLI hang, anthropic SDK
+    # connect timeout, etc.). With pytest-socket installed and
+    # `--disable-socket --allow-unix-socket` in pytest config, any unit
+    # test that opens a TCP socket fails fast with a clear error.
+    # Integration tests (-m integration) bypass via the addopts split
+    # already in place.
+    "pytest-socket>=0.7",
     "hypothesis>=6.100",
     "ruff>=0.8",
     "mypy>=1.13",
@@ -132,11 +141,18 @@ packages = ["src/sibyl"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-addopts = "-m 'not integration' -n 4 --dist worksteal"
+# `--disable-socket --allow-unix-socket`: audit B3 / PR 3 (2026-05-16).
+# Unit tests that try to open a TCP socket fail fast — prevents network
+# flakes (claude CLI hang, anthropic SDK timeout) from masquerading as
+# test failures. Integration tests bypass via `-m integration` (already
+# in `addopts`) + the `enable_socket` marker if a specific unit test
+# legitimately needs network.
+addopts = "-m 'not integration' -n 4 --dist worksteal --disable-socket --allow-unix-socket"
 timeout = 30
 markers = [
     "integration: requires devdb01 PostgreSQL (deselect with '-m not integration')",
     "slow: trainer tests that fit XGBoost models (skip with '-m not slow')",
+    "enable_socket: opt this unit test back in to real network access (rare; integration tests use -m integration instead)",
 ]
 
 [tool.ruff]

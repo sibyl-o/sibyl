@@ -82,6 +82,7 @@ def test_connectivity_status_to_dict_roundtrips() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.enable_socket  # tests use 127.0.0.1 — opts out of --disable-socket
 async def test_probe_tcp_unreachable_marks_tcp_stage(tmp_path) -> None:
     monitor = IbkrConnectivityMonitor(
         host="127.0.0.1",
@@ -96,6 +97,7 @@ async def test_probe_tcp_unreachable_marks_tcp_stage(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.enable_socket
 async def test_probe_tcp_ok_then_ib_async_failure(tmp_path, monkeypatch) -> None:
     port = _free_port()
     server = await _start_dummy_listener(port)
@@ -118,6 +120,7 @@ async def test_probe_tcp_ok_then_ib_async_failure(tmp_path, monkeypatch) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.enable_socket
 async def test_probe_full_success(tmp_path, monkeypatch) -> None:
     port = _free_port()
     server = await _start_dummy_listener(port)
@@ -140,6 +143,7 @@ async def test_probe_full_success(tmp_path, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.enable_socket
 async def test_probe_handshake_ok_but_no_accounts(tmp_path, monkeypatch) -> None:
     """A logged-out gateway returns empty managedAccounts — must alert."""
     port = _free_port()

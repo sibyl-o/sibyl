@@ -152,15 +152,25 @@ class TestTrainPipeline:
 
     def test_train_produces_5_artifacts(self, mock_db, tmp_path):
         """Train with synthetic data, verify 5 files saved."""
-        # Create synthetic games. Seed + force both home_win classes in
-        # the val set (last 5 games) — without this, the unseeded RNG
-        # could randomly produce a single-class y vector and XGBoost
-        # raises "Invalid classes inferred from unique values of y"
-        # at fit time. Same guard pattern as test_train_returns_metrics.
+        # Create synthetic games. The XGBoost flake comes from the
+        # trainer's internal early-stopping split: train=15 games
+        # carves into core=5 + es=10. The val set has 5 games.
+        # ALL THREE splits (core / es / val) must have >=2 home_win
+        # classes — otherwise XGBClassifier rejects with
+        #   "Invalid classes inferred from unique values of y"
+        # Force balance in each split deterministically. PR 3 audit
+        # 2026-05-16: the prior fixture only forced val balance.
         n_games = 20
         rng_scores = np.random.RandomState(7)
         home_scores = rng_scores.randint(14, 35, n_games)
         away_scores = rng_scores.randint(14, 35, n_games)
+        # core split (indices 0-4): force at least 1 home_win + 1 away_win
+        away_scores[0] = home_scores[0] - 3  # home wins
+        away_scores[1] = home_scores[1] + 3  # away wins
+        # es split (indices 5-14): same
+        away_scores[5] = home_scores[5] - 3
+        away_scores[6] = home_scores[6] + 3
+        # val split (indices 15-19): same (last 5 = 2024 season)
         away_scores[-1] = home_scores[-1] + 3  # at least one away win in val
         away_scores[-2] = home_scores[-2] - 3  # at least one home win in val
         games_df = pd.DataFrame(
@@ -225,7 +235,14 @@ class TestTrainPipeline:
         rng_scores = np.random.RandomState(123)
         home_scores = rng_scores.randint(14, 35, n_games)
         away_scores = rng_scores.randint(14, 35, n_games)
-        # Ensure both classes present in val set (last 5 games)
+        # See test_train_produces_5_artifacts for full rationale:
+        # force class balance in EACH of the trainer's internal splits
+        # (core=indices 0-4, es=5-14, val=15-19) so XGBClassifier never
+        # sees a single-class y vector.
+        away_scores[0] = home_scores[0] - 3
+        away_scores[1] = home_scores[1] + 3
+        away_scores[5] = home_scores[5] - 3
+        away_scores[6] = home_scores[6] + 3
         away_scores[-1] = home_scores[-1] + 3  # force at least one away win
         away_scores[-2] = home_scores[-2] - 3  # force at least one home win
         games_df = pd.DataFrame(
