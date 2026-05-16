@@ -19,6 +19,22 @@ on:
 # expand beyond a single ubuntu/python target.
 
 jobs:
+  # Workflow lint — defends against the bug classes we keep hitting:
+  #   - cache-key prefix-match (PRs #74, #88, #118, #120)
+  #   - unpinned action references (no precedent yet, but trivial to enforce)
+  # Both scripts also wired into .pre-commit-config.yaml so contributors
+  # catch the bugs locally before pushing.
+  workflow-lint:
+    runs-on: self-hosted
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/clean-runner-tmp
+      - name: check-cache-keys
+        run: bash scripts/check-cache-keys.sh .github/workflows
+      - name: check-action-pins
+        run: bash scripts/check-action-pins.sh .github/workflows
+
   # Secret scanning — defense-in-depth replacement for GHAS-gated
   # secret scanning push protection (not available on private repos
   # at Free tier). Pre-commit hook (.pre-commit-config.yaml) blocks
@@ -43,13 +59,11 @@ jobs:
           # just the tip. shallow clones miss secrets introduced in the
           # middle of a branch and squashed away at the tip.
           fetch-depth: 0
-      - name: Clean gitleaks download cache
-        # Self-hosted runners persist /tmp between jobs, so a prior
-        # gitleaks-action run leaves /tmp/gitleaks.tmp behind and the
-        # next download fails with "Destination file path already
-        # exists". Force-clean before each run. Idempotent — `rm -f`
-        # doesn't error if the file is absent.
-        run: rm -f /tmp/gitleaks.tmp /tmp/gitleaks-*.tmp || true
+      # Composite action replaces the bespoke `Clean gitleaks download
+      # cache` step — same effect (rm -f /tmp/gitleaks*.tmp), plus wipes
+      # uv/pytest/sibyl-dx leftover + resets $GITHUB_ENV. See
+      # .github/actions/clean-runner-tmp/action.yml.
+      - uses: ./.github/actions/clean-runner-tmp
       - name: gitleaks
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
@@ -89,44 +103,34 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/clean-runner-tmp
+      - name: Configure UV_CACHE_DIR (per-runner partition)
+        run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
         with:
           enable-cache: true
       - name: Cache .venv
+        id: venv-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .venv
-          # Cache key includes runner.name because actions/cache restores
-          # .venv with hardcoded shebangs/paths from the runner that
-          # populated it. With a multi-runner pool (gmk-nucbox-{1..8}),
-          # cross-runner restore breaks `uv run pytest` with
-          # "Failed to spawn pytest: No such file or directory" because
-          # the venv's bin/pytest shebang points at a different runner's
-          # _work dir. Per-runner caches keep ~30s install savings.
-          key: venv-${{ runner.os }}-${{ runner.name }}-dev-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          # Per-runner key (PR #88). `--` separator after `runner.name`
+          # enforced by scripts/check-cache-keys.sh.
+          key: venv-${{ runner.os }}-${{ runner.name }}--dev-${{ hashFiles('uv.lock', 'pyproject.toml') }}
           restore-keys: |
-            venv-${{ runner.os }}-${{ runner.name }}-dev-
+            venv-${{ runner.os }}-${{ runner.name }}--dev-
       - name: Cache mypy
+        id: mypy-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .mypy_cache
-          # Double-hyphen separator after runner.name — same fix as
-          # PR #88 (venv cache) and PR #118 (opam/dune-build caches).
-          # Without it, the second restore-keys fallback
-          # `mypy-Linux-gmk-nucbox-` prefix-matches
-          # `mypy-Linux-gmk-nucbox-2-...` when the job lands on the
-          # unnumbered `gmk-nucbox` runner, restoring cross-runner
-          # mypy state. The first fallback
-          # `mypy-Linux-gmk-nucbox-{hash}-` was already safe (the hash
-          # byte differs from `2`), but the second tier was vulnerable.
-          # .mypy_cache is more forgiving than .venv / _opam (no
-          # absolute-path symlinks), but the prefix is identical and
-          # worth scoping per-runner for consistency + correctness.
           key: mypy-${{ runner.os }}-${{ runner.name }}--${{ hashFiles('uv.lock', 'pyproject.toml') }}-${{ github.sha }}
           restore-keys: |
             mypy-${{ runner.os }}-${{ runner.name }}--${{ hashFiles('uv.lock', 'pyproject.toml') }}-
             mypy-${{ runner.os }}-${{ runner.name }}--
-      - run: uv sync --extra dev
+      - name: Install dependencies
+        if: steps.venv-cache.outputs.cache-hit != 'true'
+        run: uv sync --extra dev
       - run: uv run mypy src/sibyl/ --ignore-missing-imports
 
   # Phase L.25 — sharded test matrix.
@@ -168,24 +172,31 @@ jobs:
       SIBYL_TEST_MODE: '1'
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/clean-runner-tmp
+      - name: Configure UV_CACHE_DIR (per-runner partition)
+        run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
         with:
           enable-cache: true
       - name: Cache .venv (with dashboard extra)
+        id: venv-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .venv
-          # See lint job for why runner.name is in the cache key.
-          key: venv-${{ runner.os }}-${{ runner.name }}-dev-dashboard-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          # Per-runner key + `--` separator (PR #118 convention).
+          key: venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-${{ hashFiles('uv.lock', 'pyproject.toml') }}
           restore-keys: |
-            venv-${{ runner.os }}-${{ runner.name }}-dev-dashboard-
+            venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-
       - name: Cache pytest (per-shard)
+        id: pytest-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .pytest_cache
-          key: pytest-${{ runner.os }}-${{ runner.name }}-${{ matrix.shard }}-${{ github.sha }}
+          key: pytest-${{ runner.os }}-${{ runner.name }}--${{ matrix.shard }}-${{ github.sha }}
           restore-keys: |
-            pytest-${{ runner.os }}-${{ runner.name }}-${{ matrix.shard }}-
-      - run: uv sync --extra dev --extra dashboard
+            pytest-${{ runner.os }}-${{ runner.name }}--${{ matrix.shard }}-
+      - name: Install dependencies
+        if: steps.venv-cache.outputs.cache-hit != 'true'
+        run: uv sync --extra dev --extra dashboard
       - name: pytest (${{ matrix.shard }})
         run: uv run pytest ${{ matrix.paths }} -q -n 2 -m 'not integration'
