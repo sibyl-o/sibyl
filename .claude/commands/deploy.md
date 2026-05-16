@@ -31,10 +31,26 @@ The `git stash` preserves runtime data changes (parquet files, etc.) that should
 ### 3. Install dependencies
 
 ```bash
-ssh sibyl@192.168.1.5 'cd /home/sibyl/sibyl && export PATH="$HOME/.local/bin:$PATH" && uv sync --extra dashboard'
+ssh sibyl@192.168.1.5 'cd /home/sibyl/sibyl && export PATH="$HOME/.local/bin:$PATH" && uv sync --extra prod'
 ```
 
-The `--extra dashboard` ensures uvicorn/fastapi are installed for the ops dashboard.
+Use `--extra prod` — the single source of truth for the production
+extras bundle (defined in `pyproject.toml` and referenced verbatim by
+`/etc/sibyl/deploy.conf`'s `EXTRAS=(--extra prod)` array, which the
+post-receive git hook reads).
+
+**Why not `--extra dashboard`** (which earlier versions of this skill
+used): `uv sync` is **subtractive** — packages outside the listed
+extras get **removed**. Syncing dashboard-only strips `mcp` (the MCP
+SDK used by `sibyl-mcp` for the openclaw bridge + the 8 AM ET
+`sibyl-daily-digest` telegram), `psycopg2-binary` (used by
+`sibyl/db.py` even from the dashboard process), and ~30 others.
+Discovered the hard way on 2026-05-15 when this skill silently broke
+the openclaw-healthcheck + daily-digest services.
+
+`prod` already bundles `dashboard` (the bundle is
+`sibyl[claude,nfl,mlb,fomc-nlp,dashboard,crypto-ml,deep,ibkr,public,db,duckdb,rl,serving,rag,prefect,ops,openclaw]`),
+so this gives a strict superset of what the old command did.
 
 ### 4. Restart services
 
