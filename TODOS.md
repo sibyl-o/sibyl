@@ -4,6 +4,37 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-05-16 (v0.3 → v0.4 → v1.0 release prep, Phases A-D)
+
+User asked "current release is at 0.3. what do we need to do to get to 1.0 check gh". Answer landed as a 7-PR push + the v0.4.0 release tag + ADR-006 v1.0 GA criteria.
+
+Plan: `~/.claude/plans/vast-sniffing-hickey.md` (0.3 → 0.4 → 1.0, with 12 mechanical acceptance criteria for 1.0).
+Auto-memory: `feedback_branch_switch_hook_collision.md` (recovery pattern when the harness's branch-switch hook clobbers uncommitted work, now elevated as the load-bearing discipline for parallel sessions).
+
+**Shipped this session (7 PRs + 1 release):**
+- [x] **Phase A — versioning hygiene** → PR #132. `pyproject.toml` 0.1.0→0.4.0-dev (closes the 3-month stale-version lie), new `CHANGELOG.md` (Keep-a-Changelog format, v0.2/v0.3 backfilled), new `docs/RELEASE.md` (process doc).
+- [x] **Phase B1 — v0.4.0 cut** → PR #134 + signed tag `v0.4.0` + [GH release](https://github.com/raold/sibyl/releases/tag/v0.4.0). Captures 1,915 commits from v0.3.0→HEAD (~3 months, +1.7M lines): 7th domain (Equities + Festina ADR-002), 4 new exchanges, OCaml DX engine (199 files), autonomous learning ADR-005, multi-domain fanout ADR-004, futures overlay ADR-003, ChatOps × Portal, production hardening from 2026-05-13 outage.
+- [x] **Phase B2 — `scripts/release.sh`** → PR #135. Idempotent automated release pipeline: validate version arg → bump pyproject → promote CHANGELOG [Unreleased]→[X.Y.Z] → commit → sign tag (Yubikey) → push → `gh release create`. Closes 1.0 criterion C9.
+- [x] **Phase D — ADR-006 v1.0 GA criteria** → PR #137. 12 mechanical acceptance criteria (C1-C12) with verification commands. No vibes-based "1.0 by July" — twelve gates.
+- [x] **Phase D — P1-8 ibgateway pre-restart timer** → PR #136. Daily 03:14 UTC controlled restart, 30min before IB's mandatory clean exit at 03:44 UTC.
+- [x] **Phase D — OpenAPI spec drift fix (C10)** → PR #140. 12 missing routes documented + 6 signature drifts fixed + `scripts/check_portal_api_drift.py --strict-added` wired into CI lint (test.yml).
+- [x] **Phase D — P0-C settings.html stored-XSS sweep (C2)** → PR #141. `StatCard.render` now escapes all caller-supplied opts; safeClassName allowlist for `valueClass`. ~50 callers protected for free.
+
+**Remaining for v1.0** (calendar-time or operator-decision; no more code work needed for these):
+- [ ] **C4 + C5 — 30-day soak window** — clock started 2026-05-16. v0.4.0 must run on gmk without P0/P1 incident through ~2026-06-15. Any P0/P1 → reset counter.
+- [ ] **C8 — GitHub Pro ($4/mo)** — required for rulesets → enforce signed commits + required CI checks + force-push protection on `main`. Or operator waiver documented in this file. **Same item as the 2026-05-15 security-audit entry below.**
+- [ ] **C11 — `uv run pytest tests/integration/`** must pass on devdb01. Needs devdb01 PostgreSQL access; not runnable from Mac alone. Verify before cutting v1.0.0.
+- [ ] **C12 — product evidence** — ≥1 paper-trading domain promoted to `shadow_production` status (currently Equities v8c is in shadow soak since 2026-04-23; counts if status === shadow_production at v1.0 cut time).
+- [ ] **Phase E — v1.0.0 cut** — after C1-C12 all pass, run `scripts/release.sh v1.0.0` per ADR-006. Bump CHANGELOG, sign tag, GH release. ETA earliest 2026-06-15.
+
+**Deferred to v1.1 (per ADR-006 §"Out of scope for v1.0")**:
+- [ ] **P1-B env split** — `/etc/sibyl/env.secrets` + `env.config`. Larger infra change; would have prevented the PR #65 permission cascade from 2026-05-13. **Postmortem P1-5.** Defer unless an incident warrants.
+
+**Pattern observation worth one more session**:
+- [ ] **Write-path-only-fix anti-pattern audit** — recurred FOUR times (PR #71/#78/#80/this-session-#123). A `scripts/check_observability_pairs.py` linter — verify every write to `sibyl_events` or `audit_trail` has a corresponding read path in `portal_routes.py` or `ops_dashboard.py` — would close this systemically. Listed in ADR-006 §"Revisit triggers" as a candidate C13 for v1.1 readiness.
+
+---
+
 ## Open — Session 2026-05-15 PM (repo security tightening)
 
 5-item GitHub-repo security audit prompted by "anything we need to tighten security of the repo itself on gh? im using pgp and yubikey for commits". Auto-memory: `feedback_github_security_tier_gating.md` (records the API-silent-no-op gotcha I learned the hard way).
@@ -54,14 +85,14 @@ Captured by `docs/audits/2026-05-14/` (8-workstream audit deliverable, PR #87) +
 - [ ] **P1-F borg init on gmk** — `Repository /home/sibyl/backups/borg-repo does not exist`. Unblocks `sibyl-borg-backup.service` (Tier 4 plan from `.serena/memories/plans/2026-05-12_lets-take-a-look-magical-mountain.md`).
 
 **Medium follow-ups (each is a separate scoping pass)**:
-- [ ] **P0-C settings.html stored-XSS sweep** — `StatCard.render` writes `delta` arg via `innerHTML` unescaped (`stat-card.js:32-42`); `settings.html:178-181` passes operator-typed audit-trail `reason`. **Likely fleet-wide** — every `StatCard.render` caller across 13 pages needs the same sweep. See `docs/audits/2026-05-14/04-new-surface-cicd-settings.md` §C-4.
-- [ ] **P1-C kill-switch re-trip-on-restart loop** — the 4 latched halts (Economics/Crypto/NHL/MLB) reasserted today the same as on 2026-05-13. Reset script writes `triggered=false`, trader rewrites `triggered=true` within seconds. Zombie-process detector shipped (`7f480c8f`) but root cause unfixed. Read `scripts/paper_killswitch_daily_reset.py` vs the trader's checkpoint path for the race. Postmortem P1-6.
-- [ ] **P1-D ibgateway pre-IB-protocol-exit timer** — PR #90's `Restart=always` covers the crash path. A 30-min-before-restart timer (~03:14 UTC) would prevent probe-failure storms during the daily IB-protocol bounce. Postmortem P1-8.
-- [ ] **P1-B env split** — Separate `/etc/sibyl/env.secrets` (root-only) from `/etc/sibyl/env.config` (root:sibyl readable). Larger infra change; would have prevented the PR #65 permission cascade from the 2026-05-13 outage. Postmortem P1-5.
+- [x] **P0-C settings.html stored-XSS sweep** — escape `delta`/`title`/`value`/`subtitle` in `StatCard.render` via shared `escapeText()`, plus `safeClassName()` allowlist for `valueClass`. All ~50 StatCard callers across 13 pages protected automatically. → shipped via PR #141 (2026-05-16)
+- [x] **P1-C kill-switch re-trip-on-restart loop** — NOT actually a reset-script race. Real cause: LiveTrader's reconciliation loop refreshed BALANCE but not POSITIONS, so every cycle reported N "Missing position" critical discrepancies → 3-round trip. Fix: `tracker.open_positions` property + `update_local_state(positions=...)`. → shipped via PR #123 (2026-05-15)
+- [x] **P1-D ibgateway pre-IB-protocol-exit timer** — new `sibyl-ibgateway-pre-restart.service` + `.timer` @ 03:14 UTC daily. Controlled restart 30min before IB's daily clean exit. → shipped via PR #136 (2026-05-16)
+- [ ] **P1-B env split** — Separate `/etc/sibyl/env.secrets` (root-only) from `/etc/sibyl/env.config` (root:sibyl readable). Larger infra change; would have prevented the PR #65 permission cascade from the 2026-05-13 outage. Postmortem P1-5. **Deferred to v1.1** per plan (LARGE — 71+ systemd EnvironmentFile= refs + boot validator + operator coord on gmk).
 
 **Backlog (not blocking; defer)**:
-- [ ] **P2-A `scripts/sync_stats.py`** — keep CLAUDE.md numeric block (file counts, test counts, unit counts) accurate. Wire to a pre-commit hook or weekly timer. Audit W6 found 8/10 dimensions stale (integration tests +56% off, OCaml files 4× off).
-- [ ] **P2-B OpenAPI spec drift** — 8 routes live but absent from `docs/api/portal_openapi.yaml`. Pre-existing baseline (not from this session's PRs). Add `scripts/check_portal_api_drift.py` as a CI gate. Audit W3.
+- [x] **P2-A `scripts/sync_stats.py`** — keep CLAUDE.md numeric block accurate. → shipped (a parallel session added this; visible at `scripts/sync_stats.py`).
+- [x] **P2-B OpenAPI spec drift** — 8 (now 12) routes live but absent from `docs/api/portal_openapi.yaml`. All 12 routes now documented + 6 signature drifts fixed; `scripts/check_portal_api_drift.py --strict-added` wired into CI lint job. → shipped via PR #140 (2026-05-16)
 - [ ] **P2-C postmortem P2-9/10/11/12** — all MISSING in code. Re-prioritize after the medium follow-ups land.
 - [ ] **P2-D postmortem-action integration test coverage** — add tests for P1-5/P1-6/P1-8 once those land in code.
 
