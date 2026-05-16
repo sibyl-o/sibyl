@@ -610,3 +610,117 @@ def check_anomaly_ratelimit_persisted() -> Finding:
             "restart doesn't reset the 50/day cap"
         ),
     )
+
+
+# ── Sports dedup direct-caller guard (Phase B #10) ──────────────────
+
+# Sports market scanners (NHL/MLB/NFL) emit Kalshi contracts as pairs
+# (one YES per team). The canonical dedup point is contract_generator.py
+# which merges pairs into single events per the kalshi-betting rule. If
+# anything calls scanner.scan() directly outside contract_generator.py,
+# it bypasses the dedup and would re-introduce the 2026-04-16
+# correlated-bet trap.
+
+_SPORTS_SCANNER_MODULES: tuple[str, ...] = (
+    "sibyl.domains.nhl.market_scanner",
+    "sibyl.domains.mlb.market_scanner",
+    "sibyl.domains.nfl.market_scanner",
+)
+
+
+def _grep_sports_scanner_callers(
+    root_dir: Path | None = None,
+) -> list[tuple[Path, int, str]]:
+    """Find files outside contract_generator.py that import a sports
+    market_scanner module. Returns ``[(path, line_no, line_text), ...]``.
+
+    ``root_dir`` defaults to ``Path("src/sibyl")`` so production runs
+    walk the repo. Tests can pass an explicit fake-src directory.
+    """
+    root = root_dir if root_dir is not None else Path("src/sibyl")
+    if not root.is_dir():
+        return []
+    hits: list[tuple[Path, int, str]] = []
+    # Match the dotted Python-import form, not the file-system path.
+    targets = list(_SPORTS_SCANNER_MODULES)
+    # Skip files whose role is legitimate-by-definition:
+    #   - contract_generator.py: the canonical dedup point
+    #   - market_scanner.py: the scanner module itself
+    #   - __init__.py: re-export shims (no behavior, just symbol forwarding)
+    #   - anything under cli/: operator-initiated CLI tools (user accepts
+    #     the dedup-bypass risk by typing the command)
+    legitimate_names = {"contract_generator.py", "market_scanner.py", "__init__.py"}
+    for py in root.rglob("*.py"):
+        if py.name in legitimate_names:
+            continue
+        if "cli" in py.parts:
+            continue
+        try:
+            text = py.read_text()
+        except OSError:
+            continue
+        for i, line in enumerate(text.splitlines(), start=1):
+            stripped = line.lstrip()
+            if stripped.startswith("#"):
+                continue
+            for target in targets:
+                if target not in line:
+                    continue
+                if "import" not in line and "from" not in line:
+                    continue
+                # Heuristic: imports of the *MarketScanner CLASS are
+                # potential dedup-bypass; imports of *ScanResult /
+                # *Summary / other types are safe (no .scan() call
+                # surface). Match "import <Name>MarketScanner" or
+                # bare module import (no `import X` clause).
+                imports_scanner_class = (
+                    "MarketScanner" in line
+                    or stripped.startswith("from")
+                    and " import " not in line
+                )
+                if imports_scanner_class:
+                    hits.append((py, i, line.strip()))
+                break
+    return hits
+
+
+@register_check(
+    surface="runtime/sports_dedup_guard",
+    check_id="no_direct_sports_scanner_callers",
+    description=(
+        "no module outside contract_generator.py imports a sports "
+        "(NHL/MLB/NFL) market_scanner module — bypasses the kalshi "
+        "correlated-bet dedup and would re-introduce the 2026-04-16 trap"
+    ),
+)
+def check_sports_dedup_direct_callers() -> Finding:
+    hits = _grep_sports_scanner_callers()
+    if not hits:
+        return Finding(
+            surface="runtime/sports_dedup_guard",
+            check_id="no_direct_sports_scanner_callers",
+            severity="info",
+            ok=True,
+            summary=("no direct sports-scanner callers outside contract_generator.py"),
+        )
+    actual_lines = [f"{p}:{ln} — {txt[:80]}" for p, ln, txt in hits[:5]]
+    return Finding(
+        surface="runtime/sports_dedup_guard",
+        check_id="no_direct_sports_scanner_callers",
+        severity="warn",
+        ok=False,
+        summary=(
+            f"{len(hits)} direct sports-scanner caller(s) found outside contract_generator.py"
+        ),
+        expected="only contract_generator.py imports sports market_scanner",
+        actual="\n".join(actual_lines),
+        detail={
+            "hit_count": len(hits),
+            "hits": [{"file": str(p), "line": ln, "text": txt[:200]} for p, ln, txt in hits],
+        },
+        remediation=(
+            "route the call through the domain's contract_generator.py so "
+            "the kalshi correlated-bet dedup applies (see .claude/rules/"
+            "kalshi-betting.md for the trap pattern)"
+        ),
+    )

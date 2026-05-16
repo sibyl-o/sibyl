@@ -6,24 +6,32 @@ then iterates over what's registered.
 """
 
 from sibyl.auditing.checks import (  # noqa: F401
+    anomaly,
+    chat_ops,
     config,
     dashboard,
     data,
+    domains,
     festina,
     flywheel,
     models,
+    routines,
     runtime,
     scripts,
     systemd,
 )
 
 __all__ = [
+    "anomaly",
+    "chat_ops",
     "config",
     "dashboard",
     "data",
+    "domains",
     "festina",
     "flywheel",
     "models",
+    "routines",
     "runtime",
     "scripts",
     "systemd",

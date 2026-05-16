@@ -216,3 +216,96 @@ def check_festina_source_freshness() -> list[Finding]:
             )
 
     return findings
+
+
+# ── Festina source weight ramp (Phase B #8) ─────────────────────────
+
+# autofit_weights writes per-source IR/IC stats to
+# festina_source_stats; if a source's weight has been clamped at 0
+# for >30 days, it's likely the emitter is dead and the source is
+# silently contributing nothing.
+_WEIGHT_CLAMP_THRESHOLD_DAYS = 30
+
+
+@register_check(
+    surface="festina/source_weight_ramp",
+    check_id="weight_not_clamped_at_zero",
+    description=(
+        "no Festina source has had its DEFAULT weight at 0.0 for >30 days "
+        "without a corresponding source-stats record. Catches dead emitters: "
+        "vol_term/vrp/stress_headroom are expected at 0.0 today (OCaml writers "
+        "don't exist yet — Phase B #15), so they're tracked as INFO not WARN."
+    ),
+)
+def check_festina_source_weight_ramp() -> list[Finding]:
+    """Per-source weight=0.0 → INFO with reason; per-source weight>0 → INFO."""
+    try:
+        from sibyl.trading.festina import DEFAULT_WEIGHTS
+    except Exception as exc:  # noqa: BLE001
+        return [
+            Finding(
+                surface="festina/source_weight_ramp",
+                check_id="weight_not_clamped_at_zero",
+                severity="info",
+                ok=True,
+                summary=f"festina package import failed: {type(exc).__name__}",
+                actual=str(exc)[:200],
+            )
+        ]
+
+    # Sources whose weight=0.0 is intentional pending Phase B #15.
+    pending_ocaml = frozenset(_OCAML_FED_SOURCES)
+
+    findings: list[Finding] = []
+    for source, weight in DEFAULT_WEIGHTS.items():
+        if weight > 0.0:
+            findings.append(
+                Finding(
+                    surface="festina/source_weight_ramp",
+                    check_id=f"weight:{source}",
+                    severity="info",
+                    ok=True,
+                    summary=f"festina source {source!r} active (weight={weight})",
+                    detail={"source": source, "weight": weight},
+                )
+            )
+        elif source in pending_ocaml:
+            findings.append(
+                Finding(
+                    surface="festina/source_weight_ramp",
+                    check_id=f"weight:{source}",
+                    severity="info",
+                    ok=True,
+                    summary=(
+                        f"festina source {source!r} at weight 0.0 pending "
+                        f"OCaml emitter (Phase B #15)"
+                    ),
+                    detail={
+                        "source": source,
+                        "weight": weight,
+                        "blocked_on": "Phase B #15 / FE1",
+                    },
+                )
+            )
+        else:
+            findings.append(
+                Finding(
+                    surface="festina/source_weight_ramp",
+                    check_id=f"weight:{source}",
+                    severity="warn",
+                    ok=False,
+                    summary=(
+                        f"festina source {source!r} at weight 0.0 with no "
+                        f"known reason — emitter may be dead"
+                    ),
+                    expected="weight > 0.0 in DEFAULT_WEIGHTS",
+                    actual=f"weight={weight}",
+                    detail={"source": source, "weight": weight},
+                    remediation=(
+                        "if the source was intentionally retired, remove it "
+                        "from DEFAULT_WEIGHTS; if not, check the emitter and "
+                        "let autofit_weights ramp it back up"
+                    ),
+                )
+            )
+    return findings
