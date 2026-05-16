@@ -21,6 +21,17 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/scripts/sync_stats.py --check 2>&1 | head -20 || true",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }
