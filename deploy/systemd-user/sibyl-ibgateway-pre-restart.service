@@ -1,0 +1,30 @@
+[Unit]
+Description=Sibyl ibgateway controlled pre-restart (avoids IB daily clean-exit storm)
+Documentation=https://github.com/raold/sibyl/blob/main/docs/postmortems/2026-05-13-multi-domain-outage.md
+# Only run if the gateway is currently up. If it's already down for
+# another reason, this timer should no-op rather than start it.
+After=ibgateway.service
+Requires=ibgateway.service
+
+[Service]
+Type=oneshot
+# Why this exists: IB Gateway exits cleanly (status=0/SUCCESS) every day
+# at ~03:44 UTC as part of IB's mandatory daily restart protocol.
+# PR #90's `Restart=always` covers the crash case (status≠0) but the
+# clean exit at 03:44 still produces a small storm of connection-refused
+# errors for any trader actively talking to TWS API in that window:
+# the systemd auto-restart takes ~15s and ib_async clients see TCP RST
+# before they reconnect on the connectivity-probe loop.
+#
+# This unit pre-empts the storm by triggering a CONTROLLED restart at
+# 03:14 UTC (30 min before IB's clean-exit window). IbkrConnectivityMonitor's
+# yellow_at=3 / red_at=10 thresholds (audit 2026-05-14 W7) absorb the
+# 15-30s gap without operator paging.
+#
+# Postmortem P1-8 close.
+ExecStart=/usr/bin/systemctl --user restart ibgateway.service
+TimeoutStartSec=60
+
+# Re-running on failure would compound the very storm we're trying to
+# avoid — better to no-op and let the next day's timer try again.
+RemainAfterExit=no
