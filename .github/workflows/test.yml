@@ -65,14 +65,24 @@ jobs:
         # Skip when the cache hit — the venv is already populated
         # bit-for-bit. uv sync still does work on hit (resolve + verify);
         # the guard cuts ~10s per job on no-op runs.
+        #
+        # `--extra dashboard` pulls in fastapi/uvicorn so the OpenAPI
+        # drift gate below can import sibyl.monitoring.ops_dashboard.
         if: steps.venv-cache.outputs.cache-hit != 'true'
-        run: uv sync --extra dev
+        run: uv sync --extra dev --extra dashboard
 
       - name: Ruff check
         run: uv run ruff check src/ tests/
 
       - name: Ruff format check
         run: uv run ruff format --check src/ tests/
+
+      - name: OpenAPI spec drift gate (ADR-006 C10)
+        # Compares docs/api/portal_openapi.yaml against what the live
+        # FastAPI app actually exposes via app.openapi(). --strict-added
+        # so a route added without an OpenAPI entry fails CI. CHANGED
+        # (signature drift) emits a warning but doesn't fail.
+        run: uv run python scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard --strict-added
 
   # NOTE: The integration `test` job that spun up a postgres:15 service
   # container was removed because the self-hosted runner's sibyl user

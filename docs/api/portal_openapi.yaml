@@ -2780,3 +2780,238 @@ paths:
           description: WebSocket upgrade accepted
         '4401':
           description: Auth failed (close code, not HTTP)
+
+  # ── Routes added 2026-05-16 to close OpenAPI drift (audit W3 / ADR-006 C10).
+  # 12 routes drifted in ahead of the spec; documenting minimal shape so the
+  # `scripts/check_portal_api_drift.py` gate exits 0. Schemas left as generic
+  # JSON objects rather than fabricating refs that would falsify the contract;
+  # subsequent PRs should tighten each one with a real `$ref` as the panel
+  # consumer surfaces a concrete payload type.
+
+  /api/broker/ibkr/status:
+    get:
+      tags: [broker]
+      summary: IBKR Gateway connectivity probe snapshot
+      description: |
+        Reads `/tmp/sibyl-ibkr-connectivity.json` (written by
+        `IbkrConnectivityMonitor`, see `src/sibyl/monitoring/ibkr_connectivity.py`).
+        Returns the green/yellow/red state, consecutive_successes/failures,
+        last_probe_at, last_error, managed_accounts.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/festina/revalidations:
+    get:
+      tags: [festina]
+      summary: Recent Festina model revalidation rows
+      description: |
+        Reads from `model_revalidations` PG table (populated by
+        `scripts/festina-revalidate`). Returns per-cycle DSR / IC / hit-rate /
+        Pass-Fail verdict for each tracked model.
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, default: 50 }
+          required: false
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/cicd:
+    get:
+      tags: [portal]
+      summary: CI/CD pipeline summary (recent workflow runs)
+      description: |
+        Powers `pages/cicd.html`. Surfaces recent GitHub Actions workflow
+        runs (status, duration, branch, commit) via the GitHub REST API
+        (auth via `GITHUB_PAT_*` env vars).
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/dispatch/list:
+    get:
+      tags: [portal]
+      summary: Anomaly dispatch queue snapshot
+      description: |
+        Lists pending anomaly-to-ticket dispatch entries from the research
+        queue. Read-only mirror of the `anomaly_dispatch` PG table.
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, default: 100 }
+          required: false
+        - in: query
+          name: parent_session
+          schema: { type: string }
+          required: false
+        - in: query
+          name: status
+          schema: { type: string }
+          required: false
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/dispatch/stats:
+    get:
+      tags: [portal]
+      summary: Anomaly dispatch aggregate stats
+      description: |
+        Counts by status (pending / claimed / completed / failed) and by
+        domain over a configurable window. Powers the dispatch-pane widget.
+      parameters:
+        - in: query
+          name: window_hours
+          schema: { type: integer, default: 24 }
+          required: false
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/handler-errors:
+    get:
+      tags: [portal]
+      summary: Per-section dashboard handler error rates (R-P2-4)
+      description: |
+        Snapshots the `handler_errors_total` Prometheus counter window
+        (default 1h) grouped by section. Used by the failure-class widget
+        landed in PR #118.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/listener-health:
+    get:
+      tags: [portal]
+      summary: PG LISTEN/NOTIFY listener heartbeat
+      description: |
+        Reports the LISTEN/NOTIFY consumer's last-event-received timestamp.
+        Surfaces silent-failure mode where the listener disconnected but
+        the supervisor didn't restart it.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/opportunities/snapshot:
+    get:
+      tags: [portal]
+      summary: Cached Kalshi opportunities snapshot (NHL/MLB/NFL scanner)
+      description: |
+        Returns the most recent multi-domain scanner output (Kalshi
+        binary contracts) so the dashboard doesn't re-fan-out to each
+        domain's `market_scanner.py` on every refresh.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/opportunities/refresh:
+    post:
+      tags: [portal]
+      summary: Re-run the multi-domain opportunities scanner on-demand
+      description: |
+        Operator-triggered scanner refresh. Returns the same shape as the
+        GET snapshot endpoint after running the scan. Synchronous; 5-30s
+        depending on enabled domains. Optional `?domain=` filter scopes
+        to a single domain instead of all-fanout.
+      security:
+        - APIKeyHeader: []
+      parameters:
+        - in: query
+          name: domain
+          schema: { type: string }
+          required: false
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/positions/ledger:
+    get:
+      tags: [portal]
+      summary: Position ledger (local vs broker reconciliation view)
+      description: |
+        Reads from the `positions_ledger` PG table written by domain
+        reconcilers. Optional `?account=`, `?domain=`, `?open_only=`
+        filters. Drives the operator-facing reconciliation view.
+      parameters:
+        - in: query
+          name: account
+          schema: { type: string }
+          required: false
+        - in: query
+          name: domain
+          schema: { type: string }
+          required: false
+        - in: query
+          name: open_only
+          schema: { type: boolean, default: true }
+          required: false
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/risk/series:
+    get:
+      tags: [portal]
+      summary: Risk-gate trip-rate time series
+      description: |
+        Surfaces per-layer trip-rate over a window from the
+        `sibyl_events` table (channel='kill_switch' OR channel matching
+        other risk layers). Powers the dashboard's risk-trends panel.
+      parameters:
+        - in: query
+          name: days
+          schema: { type: integer, default: 7 }
+          required: false
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/units/failed:
+    get:
+      tags: [portal]
+      summary: Currently-failed systemd units (gmk)
+      description: |
+        Lightweight wrapper around `systemctl --failed` output, both system
+        and user scopes. Powers the Failed Units panel on the Live page
+        (R-P2-3, PR #97).
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
