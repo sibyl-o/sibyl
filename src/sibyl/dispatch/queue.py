@@ -24,9 +24,7 @@ from sibyl.db import get_db
 
 logger = logging.getLogger(__name__)
 
-VALID_STATUSES = frozenset(
-    {"queued", "claimed", "in_progress", "completed", "failed", "cancelled"}
-)
+VALID_STATUSES = frozenset({"queued", "claimed", "in_progress", "completed", "failed", "cancelled"})
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
 
@@ -62,9 +60,7 @@ class DispatchTask:
             priority=row[6],
             retry_count=row[7],
             pr_url=row[8],
-            outcome=(
-                row[9] if row[9] is None or isinstance(row[9], dict) else json.loads(row[9])
-            ),
+            outcome=(row[9] if row[9] is None or isinstance(row[9], dict) else json.loads(row[9])),
             evidence_uri=row[10],
             error_message=row[11],
             created_at=row[12],
@@ -191,9 +187,7 @@ class DispatchQueue:
                     f"dispatch {dispatch_id} not in claimable state "
                     "(already completed or cancelled?)"
                 )
-            logger.info(
-                "completed dispatch %d pr_url=%s", dispatch_id, pr_url or "(none)"
-            )
+            logger.info("completed dispatch %d pr_url=%s", dispatch_id, pr_url or "(none)")
 
     def fail(
         self,
@@ -260,8 +254,7 @@ class DispatchQueue:
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         with self._db.get_connection() as conn, conn.cursor() as cur:
             cur.execute(
-                f"SELECT {_COLUMNS} FROM dispatch_tasks {where} "
-                "ORDER BY created_at DESC LIMIT %s",
+                f"SELECT {_COLUMNS} FROM dispatch_tasks {where} ORDER BY created_at DESC LIMIT %s",
                 (*params, limit),
             )
             return [DispatchTask.from_row(r) for r in cur.fetchall()]

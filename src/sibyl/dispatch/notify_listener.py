@@ -134,9 +134,7 @@ class DispatchTasksListener:
                 self._poll_once()
             except Exception:  # noqa: BLE001
                 if not self._stop_event.is_set():
-                    logger.warning(
-                        "DispatchTasksListener: poll error, reconnecting", exc_info=True
-                    )
+                    logger.warning("DispatchTasksListener: poll error, reconnecting", exc_info=True)
                 try:
                     if self._conn is not None:
                         self._conn.close()
@@ -163,9 +161,7 @@ class DispatchTasksListener:
         try:
             data = json.loads(payload_str)
         except json.JSONDecodeError:
-            logger.warning(
-                "DispatchTasksListener: malformed payload: %r", payload_str[:200]
-            )
+            logger.warning("DispatchTasksListener: malformed payload: %r", payload_str[:200])
             return
         if not isinstance(data, dict) or "dispatch_id" not in data:
             logger.warning("DispatchTasksListener: unexpected payload shape: %r", data)

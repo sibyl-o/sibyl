@@ -1286,9 +1286,7 @@ def _dispatch_task_to_dict(task: Any) -> dict[str, Any]:
         "error_message": task.error_message,
         "created_at": task.created_at.isoformat() if task.created_at is not None else None,
         "claimed_at": task.claimed_at.isoformat() if task.claimed_at is not None else None,
-        "completed_at": (
-            task.completed_at.isoformat() if task.completed_at is not None else None
-        ),
+        "completed_at": (task.completed_at.isoformat() if task.completed_at is not None else None),
     }
 
 

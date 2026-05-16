@@ -158,9 +158,7 @@ def _execute(
         pr_url=pr_url,
         evidence_uri=f"git:{branch}@{sha}",
     )
-    logger.info(
-        "dispatch %d completed: %s (%d files)", task.dispatch_id, pr_url, n_files
-    )
+    logger.info("dispatch %d completed: %s (%d files)", task.dispatch_id, pr_url, n_files)
     return WorkerResult(task.dispatch_id, "completed", pr_url=pr_url)
 
 
@@ -190,9 +188,7 @@ def _make_worktree(repo_root: Path, tag: str) -> Path:
     # path directly from the convention rather than parsing stdout.
     worktree = repo_root.parent / f"{repo_root.name}-{tag}"
     if not worktree.is_dir():
-        raise RuntimeError(
-            f"worktree not created at {worktree}; helper stdout:\n{result.stdout}"
-        )
+        raise RuntimeError(f"worktree not created at {worktree}; helper stdout:\n{result.stdout}")
     return worktree
 
 

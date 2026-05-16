@@ -118,9 +118,7 @@ class TestTaskDeserialization:
         assert t.outcome is None
 
     def test_from_row_dict_outcome(self) -> None:
-        t = DispatchTask.from_row(
-            _task_row(outcome={"summary": "ok"}, status="completed")
-        )
+        t = DispatchTask.from_row(_task_row(outcome={"summary": "ok"}, status="completed"))
         assert t.outcome == {"summary": "ok"}
 
     def test_pr_url_populated(self) -> None:
@@ -151,9 +149,7 @@ class TestEnqueue:
         with patch("sibyl.dispatch.queue.get_db", return_value=mock_db):
             q = DispatchQueue()
             with pytest.raises(TypeError, match="payload must be dict"):
-                q.enqueue(
-                    parent_session="p", subtask_brief="x", payload=["not a dict"]
-                )  # type: ignore[arg-type]
+                q.enqueue(parent_session="p", subtask_brief="x", payload=["not a dict"])  # type: ignore[arg-type]
 
     def test_enqueue_returns_dispatch_id(self, fake_db) -> None:
         mock_db, mock_cursor = fake_db

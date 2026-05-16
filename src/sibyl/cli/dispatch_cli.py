@@ -57,9 +57,7 @@ def dispatch_enqueue_impl(
         payload=payload,
         priority=priority,
     )
-    console.print(
-        f"[green]enqueued dispatch {dispatch_id}[/] parent={parent} priority={priority}"
-    )
+    console.print(f"[green]enqueued dispatch {dispatch_id}[/] parent={parent} priority={priority}")
 
 
 def dispatch_claim_impl(json_out: bool) -> None:
@@ -84,9 +82,7 @@ def dispatch_claim_impl(json_out: bool) -> None:
     if json_out:
         print(json.dumps(payload, default=str))
     else:
-        console.print(
-            f"[green]claimed dispatch {task.dispatch_id}[/] parent={task.parent_session}"
-        )
+        console.print(f"[green]claimed dispatch {task.dispatch_id}[/] parent={task.parent_session}")
         console.print(f"  brief:  {task.subtask_brief}")
         console.print(f"  worker: {task.worker_session}")
 
@@ -108,9 +104,7 @@ def dispatch_complete_impl(
     if not isinstance(outcome, dict):
         console.print("[red]outcome must be a JSON object[/]")
         raise typer.Exit(2)
-    DispatchQueue().complete(
-        dispatch_id, outcome=outcome, pr_url=pr_url, evidence_uri=evidence_uri
-    )
+    DispatchQueue().complete(dispatch_id, outcome=outcome, pr_url=pr_url, evidence_uri=evidence_uri)
     console.print(f"[green]completed dispatch {dispatch_id}[/]")
 
 
@@ -140,9 +134,7 @@ def dispatch_list_impl(
     """sibyl dispatch list [--status S] [--parent-session ID] [--limit N] [--json]."""
     from sibyl.dispatch.queue import DispatchQueue
 
-    tasks = DispatchQueue().list_tasks(
-        status=status, parent_session=parent_session, limit=limit
-    )
+    tasks = DispatchQueue().list_tasks(status=status, parent_session=parent_session, limit=limit)
     if json_out:
         rows = []
         for t in tasks:

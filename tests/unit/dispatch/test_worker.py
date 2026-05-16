@@ -16,9 +16,7 @@ from sibyl.dispatch.queue import DispatchTask
 from sibyl.dispatch.worker import MAX_RETRIES, WorkerResult, run_once
 
 
-def _task(
-    dispatch_id: int = 1, retry_count: int = 0, brief: str = "do thing"
-) -> DispatchTask:
+def _task(dispatch_id: int = 1, retry_count: int = 0, brief: str = "do thing") -> DispatchTask:
     return DispatchTask(
         dispatch_id=dispatch_id,
         parent_session="parent:1",
@@ -86,9 +84,7 @@ class TestRunOnce:
         mock_queue.claim_next.return_value = _task()
         with (
             patch("sibyl.dispatch.worker._require_binary"),
-            patch(
-                "sibyl.dispatch.worker._make_worktree", return_value=tmp_path / "wt"
-            ),
+            patch("sibyl.dispatch.worker._make_worktree", return_value=tmp_path / "wt"),
             patch("sibyl.dispatch.worker._run_claude", return_value=0),
             patch("sibyl.dispatch.worker._has_branch_changes", return_value=False),
         ):
@@ -104,9 +100,7 @@ class TestRunOnce:
         mock_queue.claim_next.return_value = _task(retry_count=0)
         with (
             patch("sibyl.dispatch.worker._require_binary"),
-            patch(
-                "sibyl.dispatch.worker._make_worktree", return_value=tmp_path / "wt"
-            ),
+            patch("sibyl.dispatch.worker._make_worktree", return_value=tmp_path / "wt"),
             patch("sibyl.dispatch.worker._run_claude", return_value=1),
         ):
             result = run_once(repo_root=tmp_path)
@@ -115,15 +109,11 @@ class TestRunOnce:
         mock_queue.fail.assert_called_once()
         assert mock_queue.fail.call_args.kwargs.get("retry") is True
 
-    def test_claude_nonzero_at_max_retries_marks_failed(
-        self, mock_queue, tmp_path
-    ) -> None:
+    def test_claude_nonzero_at_max_retries_marks_failed(self, mock_queue, tmp_path) -> None:
         mock_queue.claim_next.return_value = _task(retry_count=MAX_RETRIES)
         with (
             patch("sibyl.dispatch.worker._require_binary"),
-            patch(
-                "sibyl.dispatch.worker._make_worktree", return_value=tmp_path / "wt"
-            ),
+            patch("sibyl.dispatch.worker._make_worktree", return_value=tmp_path / "wt"),
             patch("sibyl.dispatch.worker._run_claude", return_value=1),
         ):
             result = run_once(repo_root=tmp_path)
@@ -134,9 +124,7 @@ class TestRunOnce:
 
 class TestWorkerResult:
     def test_dataclass_fields(self) -> None:
-        r = WorkerResult(
-            dispatch_id=7, status="completed", pr_url="https://x", error=None
-        )
+        r = WorkerResult(dispatch_id=7, status="completed", pr_url="https://x", error=None)
         assert r.dispatch_id == 7
         assert r.status == "completed"
         assert r.pr_url == "https://x"
