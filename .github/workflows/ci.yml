@@ -2,8 +2,35 @@ name: CI
 on:
   push:
     branches: [main]
+    # Skip doc-only changes — they don't affect runtime, lint, or types.
+    # Audit 2026-05-16: saves ~6 runs/week of doc-only commits.
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'data/audit_findings_*.md'
+      - '.serena/**'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'data/audit_findings_*.md'
+      - '.serena/**'
+
+# Least-privilege default. Per-job `permissions:` blocks elevate as needed
+# (today: `secret-scan` needs `pull-requests: read` for gitleaks-action's
+# PR commit walk). All other jobs are strictly read-only.
+permissions:
+  contents: read
+
+# Cancel any in-flight runs of this workflow on the same branch when a
+# new commit lands — push-storms (e.g. rapid fixup commits) no longer
+# burn 3× CI time on stale tips. The merge-queue path (main pushes) is
+# also fine: `cancel-in-progress: true` on main only cancels older main
+# runs, never cross-ref cancellation.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 # Phase L.24 — caching strategy:
 #   - actions/cache for ``.venv`` keyed on uv.lock hash. uv-sync resolves
@@ -58,31 +85,9 @@ jobs:
           # (1k commits/month), which is well above our PR throughput.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  lint:
-    runs-on: self-hosted
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
-        with:
-          enable-cache: true
-      - name: Cache .venv
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .venv
-          # Cache key includes runner.name because actions/cache restores
-          # .venv with hardcoded shebangs/paths from the runner that
-          # populated it. With a multi-runner pool (gmk-nucbox-{1..8}),
-          # cross-runner restore breaks `uv run pytest` with
-          # "Failed to spawn pytest: No such file or directory" because
-          # the venv's bin/pytest shebang points at a different runner's
-          # _work dir. Per-runner caches keep ~30s install savings.
-          key: venv-${{ runner.os }}-${{ runner.name }}-dev-${{ hashFiles('uv.lock', 'pyproject.toml') }}
-          restore-keys: |
-            venv-${{ runner.os }}-${{ runner.name }}-dev-
-      - run: uv sync --extra dev
-      - run: uv run ruff check src/
-      - run: uv run ruff format --check src/ tests/
+  # `lint:` job moved to test.yml — it already runs the broader `src/ tests/`
+  # variant. Audit 2026-05-16 found we were running ruff twice per push
+  # against subtly different paths; consolidated to one source of truth.
 
   typecheck:
     runs-on: self-hosted
