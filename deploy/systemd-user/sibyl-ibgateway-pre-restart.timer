@@ -1,0 +1,25 @@
+[Unit]
+Description=Daily controlled ibgateway pre-restart (30 min before IB protocol's clean exit)
+Documentation=https://github.com/raold/sibyl/blob/main/docs/postmortems/2026-05-13-multi-domain-outage.md
+
+[Timer]
+# IB Gateway's mandatory daily exit is ~03:44 UTC. Restart 30 min ahead
+# under our control. Why not closer to 03:44? Connection-probe transitions
+# settle in 60-90s; a 30-min buffer guarantees full GREEN by the time IB
+# would have exited, and gives the connectivity webhook time to clear
+# any YELLOW state before operator paging would normally fire (audit
+# 2026-05-14 W7 thresholds: YELLOW at 3 consecutive failures = ~3 min).
+OnCalendar=*-*-* 03:14:00 UTC
+
+# Persistent=true so a missed fire (host down at 03:14) runs at next
+# boot. This is the same protection used by sibyl-festina-execute.timer
+# (audit 2026-05-12 P1-7 boot-race fix).
+Persistent=true
+
+# Randomize within a 60s window to avoid hammering IB's NAT if multiple
+# Sibyl deployments ever run side-by-side (currently only gmk, but
+# defense in depth costs nothing).
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
