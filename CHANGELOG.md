@@ -17,9 +17,184 @@ single source of truth going forward.
 
 ## [Unreleased]
 
-The v0.3.0 → HEAD work, finalized at v0.4.0. See `docs/RELEASE.md` for the
-release process and `/Users/dro/.claude/plans/vast-sniffing-hickey.md` for
-the 0.3 → 0.4 → 1.0 plan.
+Future work. See `docs/RELEASE.md` for the release process and
+`~/.claude/plans/vast-sniffing-hickey.md` for the path to v1.0.
+
+---
+
+## [0.4.0] — 2026-05-16
+
+**Theme:** 6-domain paper-trading system → 7-domain autonomous trading
+platform with Festina equity-investing as canonical production strategy,
+multi-domain fanout, OCaml derivatives engine, and full production
+hardening after the 2026-05-13 multi-domain outage.
+
+**1,915 commits, 12,236 files changed, +1.7M / -252K lines** across ~3 months.
+
+### By the numbers
+
+| | v0.3.0 | v0.4.0 | Δ |
+|---|---|---|---|
+| Domains | 6 | 7 (+Equities) | +1 |
+| Exchanges | 2 (Kalshi, Polymarket) | 6 (+Alpaca, Kraken, IBKR, Public.com) | +4 |
+| Python source files | 227 | 946 | +719 |
+| OCaml lib+test files | 0 | 199 | +199 |
+| R / SQL / Stan files | 39 / 3 / 5 | 39 / 7 / 6 | +0 / +4 / +1 |
+| Source LOC | ~61K | ~302K | +241K |
+| Test LOC | ~60K | ~301K | +241K |
+| Unit tests collected | 4,081 | 19,902 | +15,821 |
+| Integration tests | 58 | 613 | +555 |
+| Risk layers | 6 | 7 (+PredictionQualityGate) | +1 |
+| Alembic migrations | 7 | 19 | +12 |
+| Deploy systemd units | 8 | 294 | +286 |
+| ADRs | 1 | 5 | +4 |
+| Models in registry | 8 | 99 | +91 |
+| Audit-trail event types | 0 | 9 | +9 |
+| Trained production models | 2 | 7 | +5 |
+| Research items | 38 | 407 | +369 |
+
+### Added — Equities (7th domain) + Festina operating mode (ADR-002)
+
+The canonical production strategy as of v0.4.0:
+
+- **Equities v7** — LightGBM LambdaRank cross-sectional ranker, 252-day horizon, 97/497 features, **Rank IC=0.139, IR=1.056**. Frozen for production; `LiveTrader(mode='production')` reads only v7.
+- **Festina operating mode** (ADR-002) — Weekly Tuesday cadence, conviction composite over 6 weighted signal sources (accumulation 0.37, dark pool 0.16, analyst 0.16, options flow 0.13, fundamentals 0.13, insider 0.12), shadow portfolio for execution-alpha measurement, HOLD/WATCH/TRIM/EXIT interactive gate. Implementation: `src/sibyl/trading/festina/` subpackage with ConvictionComposite, ConvictionAllocator (SLSQP), plan_orders, FestinaRunRepository, FestinaShadowPortfolio.
+- **Equities v8c shadow soak** — 102 features, IC=0.112, IR=1.106, 4-week paper validation against v7 (since 2026-04-23). Cannot auto-promote to live; requires operator `/promote_from_shadow` + full 6-metric gate.
+- **20 UW API endpoints + 19 FMP endpoints** wired (institutional, ETF, insider, dark pool, options flow, analyst signals)
+- **ValuePortfolioBuilder** + walk-forward backtester + factor-timing + ownership-signal modules
+- **Claude LLM analyst** integration
+
+### Added — Multi-domain fanout (ADR-004)
+
+All 7 domains run autonomous paper-trading flywheels. Per-domain promotion gradient: paper → shadow is autonomous, shadow → live requires operator approval + 4-week soak + 100+ settlement events + manual reconciliation.
+
+### Added — Autonomous learning loop (ADR-005)
+
+Settlement events drive: settlement → anomaly → research_queue → tournament → leaderboard → auto-promote-to-shadow, all without daily operator supervision. Only live capital allocation requires `/promote_from_shadow`.
+
+- `SettlementBus` → `PgEventBus` (PG-persisted, LISTEN/NOTIFY cross-process delivery, 200-event startup replay)
+- `AnomalyToTicketSubscriber` — turns settlement losses / drift / flash-crash / alpha decay into research_queue tickets
+- `EquityTournament` with walk-forward IC scoring
+- `weekly_lessons_synthesis` (Sun 12:00 UTC) — auto-enqueues HYPOTHESIS tickets
+- `LessonsStore` — cross-side mac↔gmk knowledge store (migration 011)
+
+### Added — Futures overlay (ADR-003)
+
+ES/MES on IBKR with TSMOM + beta overlay, phased rollout. `PortfolioOrchestrator` allocates at `futures_share=0.30` default alongside Festina at `equity_share=0.70`.
+
+### Added — Exchanges (Alpaca, Kraken, IBKR, Public.com)
+
+- **Alpaca** — API key auth, REST client, fractional shares, paper mode, options chain/snapshot/order
+- **Kraken** — HMAC-SHA512 nonce auth, public/private rate limiting
+- **IBKR** — Socket auth to IB Gateway, equities/CME futures/ForecastEx, bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk under Xvfb, IbkrConnectivityMonitor with GREEN/YELLOW/RED hysteresis
+- **Public.com** — Primary brokerage, commission-free, SDK-wrapped via `publicdotcom-py`, equities/options/crypto/ETF/bonds
+
+### Added — OCaml DX engine
+
+199 files, 1,131 tests across 82 suites. Derivatives pricing + Greeks + edge harvesting + execution algorithms; runs alongside Python via file-based IPC at `/tmp/sibyl-dx/`.
+
+- **Pricing**: Black-Scholes, SVI, SABR, Heston, Rough Heston
+- **Strategies**: delta hedge, deep hedger (Bühler et al. 2019 NN policy + analytical fallback), vol arb, Avellaneda-Stoikov market maker, edge harvester (IPC-fed contract edges), arb executor (cross-exchange Kalshi↔Polymarket), copy trader (Polymarket wallet mimicry)
+- **Exchange**: Deribit REST+WS+HMAC, Alpaca REST, Kalshi REST, Polymarket CLOB REST
+- **Risk hierarchy**: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → MarginGate
+- **Flash crash**: Composite CUSUM+VPIN+spread blow-out detector, auto-trips kill switch with 600s cooldown
+- **Regime**: Two-axis (direction × volatility) state, 3×3 multiplier adapter, IPC-primary with native fallback
+
+### Added — ChatOps × Portal integration
+
+- **chat_actions** PG-backed action queue (5 kinds × 5 statuses, atomic SQL guard)
+- 5 Telegram approval flows (HALT/STATUS/GATE/PROMOTE/TRADE)
+- voice/photo intake → research_queue
+- Playwright scrapers
+- 8-endpoint portal under `/api/portal/chatops/*`
+- Bloomberg-density `chatops.html` (4-pane, /ws/live live updates)
+- Migration 010: PG LISTEN/NOTIFY for cross-process state-change fan-out
+- **OpenClaw**: Telegram bot @sibyl_gmk_bot routes to claude CLI (Max plan)
+
+### Added — Risk hierarchy expansions
+
+6 → 7 layers: PredictionQualityGate sits as a pre-signal quality chokepoint (data freshness, feature completeness, dead zone, expert health). Plus `should_trade` fail-closed, kill switch vol scaling + velocity trigger + sibyl_events persistence, settlement bus retry + cross-process trace_id, IPC staleness hardening, scale-factor caps, group Kelly hard cap, order-gateway circuit breakers, heartbeat dead-man's switch.
+
+### Added — 9-type audit trail + trace_id propagation
+
+- `AuditTrail` — Append-only `data/audit/trading_audit.jsonl`, fsync per write, 9 event types (SIGNAL, RISK_CHECK, ORDER_SENT, ORDER_FILL, ORDER_REJECTED, SETTLEMENT, KILL_SWITCH, OPERATOR_OVERRIDE, MARKET_SNAPSHOT), all wired into LiveTrader
+- Trace-ID propagation: LiveTrader binds UUID per poll cycle → re-binds on fill callback → structlog `merge_contextvars` → TradeLogger auto-injects → `PgEventBus._serialize_settlement` carries trace_id through PG seam (closes audit R-P1-1)
+- `LogQueryEngine` — DuckDB `read_json_auto()` over JSONL, predicate pushdown, `sibyl logs trace <id>` CLI
+
+### Added — Production infrastructure
+
+- **gmk NucBox** deployment: 294 deploy units (215 system + 79 user)
+- **IBKR Gateway** end-to-end: bare-metal IB Gateway 10.45 + IBC 3.23.0 under Xvfb (no Sway needed); IbkrConnectivityMonitor with 60s TCP+ib_async+accounts probe + webhook + dashboard card
+- **8-runner gh-runner pool** for self-hosted CI
+- **Borgbackup** to TrueNAS via Tailscale (Tier 4 hardening)
+- **Cloudflare Tunnel** for sibyl.oldham.io dashboard access
+- **Ops dashboard** at port 8271 with two-layer Bearer+X-API-Key auth, 13 section pages, 21+ `/api/*` endpoints
+- **Structured webhooks** — 8 event types
+- **Daily reconciliation** at 6 AM ET
+- **5-domain Bayesian experts** (R/Stan integration)
+
+### Hardening — 2026-05-13 multi-domain outage RCA
+
+Unattended kernel-upgrade reboot exposed 3 latent fragilities (env-file 0640→0600 perm regression, missing claude/node binaries, ibgateway clean-exit bypassing Restart=on-failure). Postmortem at `docs/postmortems/2026-05-13-multi-domain-outage.md` with 14 action items P0-P2. 6 new integration test files act as executable audit:
+
+- `tests/integration/dashboard/test_endpoint_smoke.py`
+- `tests/integration/data/test_heartbeat_writer_coverage.py`
+- `tests/integration/risk/test_kill_switch_recovery.py`
+- `tests/integration/broker/test_ibkr_probe_states.py`
+- `tests/integration/settlement/test_settlement_stream_health.py`
+- `tests/integration/ops/test_env_file_readable.py`
+
+### Hardening — 2026-05-14 dashboard re-audit + 12 follow-up PRs
+
+8-workstream multi-agent audit at `docs/audits/2026-05-14/`. 12 PRs closing P0/P1 items in 12 hours:
+
+- **#87** audit deliverable; **#89 / #92 / #93** halt panel `sibyl_events` join cascade (fixed the "4 latched halts, reason=auto_halt, halted_at=null" production symptom); **#90** ibgateway Restart=always; **#94** alpha-decay time-bomb test fix; **#98** OCaml opam metadata (CI red-on-every-PR for 1+ week → green); **#101 / #102** audit cleanup + IBKR test API-drift rewrite; **#103** TODOS session entry; **#108 / #109 / #111** repo security (dep CVE bumps, Actions SHA pins, gitleaks); **#123** reconciler positions refresh (P1-C — the actual cause of daily halt re-trips since 2026-05-11)
+
+### Security
+
+- 5 HIGH dependabot advisories closed: urllib3 2.7.0, python-multipart 0.0.28, mako 1.3.12
+- GitHub Actions SHA-pinned (21 `uses:` lines across 3 workflows)
+- gitleaks pre-commit hook + CI gate (replacement for GHAS-gated secret scanning push protection)
+- Settings: `delete_branch_on_merge=true`, squash-only merging
+
+### Models — Equities v7 production + 4 candidates
+
+- **Crypto v16b** (53 ft, 84.49% acc, 0.934 AUC)
+- **NFL v3** (418 ft, 61.8% acc)
+- **Equities v7** (97 ft, IC=0.139, IR=1.056, LightGBM LambdaRank 252d) — canonical production
+- **Equities v8c shadow** (102 ft, IC=0.112, 4-week soak since 2026-04-23)
+- **Economics Bayesian v3** (15 ft, Rhat 1.004)
+- **MLB v1, NHL v1** (+ NHLFuturesModel for Cup/conference/division via Elo + 10k MC bracket)
+- **Weather v2** (bias-corrected GFS, 42 features, 31 ensemble members)
+
+99 total registry: 6 prod / 1 shadow / 4 candidate / 37 experimental / 51 deprecated. Retention policy at `models/CLEANUP_POLICY.md`.
+
+### Documentation
+
+- 5 ADRs (001 exception discipline, 002 Festina, 003 futures overlay, 004 multi-domain fanout, 005 autonomous learning)
+- 2 audit deliverables (`docs/audits/2026-05-02/`, `docs/audits/2026-05-14/`)
+- 1 outage postmortem (`docs/postmortems/2026-05-13-multi-domain-outage.md`)
+- `TODOS.md` — append-only operator-visible todo list
+- `docs/RELEASE.md` — release process (this release's process)
+- `CHANGELOG.md` — this file
+- `~/.claude/plans/vast-sniffing-hickey.md` — 0.3 → 0.4 → 1.0 path
+
+### Deferred to v1.0 or later
+
+Per the v1.0 acceptance criteria in `~/.claude/plans/vast-sniffing-hickey.md`:
+
+- P0-C `settings.html` stored-XSS sweep (likely fleet-wide via `StatCard.render`)
+- P1-5 `/etc/sibyl/env` split into env.secrets + env.config
+- P1-8 ibgateway pre-IB-protocol-exit timer (PR #90's `Restart=always` covers the crash path only)
+- ADR-006 v1.0 GA readiness criteria document
+- Branch protection on `main` (requires GitHub Pro, operator decision)
+- OpenAPI spec drift fix (8 routes missing from `docs/api/portal_openapi.yaml`)
+- Soak window: 30+ days on gmk without P0/P1 incident
+
+### Operator follow-ups (gmk)
+
+- `ssh gmk; claude login` to refresh OAuth (unblocks `sibyl-daily-digest.service`)
+- `borg init` on gmk (unblocks `sibyl-borg-backup.service`)
 
 ---
 
