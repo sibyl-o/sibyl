@@ -39,6 +39,24 @@ EventHook = Callable[[dict[str, Any]], None]
 
 logger = logging.getLogger(__name__)
 
+# Producers + consumers for each kind (audit-doc closure for OC1 / Phase B #19;
+# the 2026-05-15 pipeline audit incorrectly flagged TRADE as having "no obvious
+# production caller" — see PR-D1 for verification). When adding a new kind,
+# extend this comment so the next audit doesn't repeat the mistake:
+#
+#   HALT      producer: cli/kill_switch_cli.py + risk/halt_consumer.py
+#             consumer: risk/halt_consumer.py + monitoring/strategy_kill_switch.py
+#   GATE      producer: trading/festina/gate_chat.py:request_gate_actions
+#             consumer: Festina gate before order placement
+#   TRADE     producer: execution/trade_approval.py:TradeApprovalGate.check (lines 74-125)
+#             consumer: cli/chatops_cli.py resolve + execution/trade_approval gate
+#             tests:    tests/unit/execution/test_trade_approval.py
+#                       tests/unit/chat_ops/test_actions.py (session_cumulative_notional)
+#                       tests/unit/chat_ops/test_trade_kind_active.py (PR-D1 regression)
+#   PROMOTE   producer: research/tournament.py:auto_promote_eligible
+#             consumer: cli/lessons_cli.py emit + model registry mutate
+#   DEPRECATE producer: research/tournament.py:auto_promote_eligible (24h rollback)
+#             consumer: model registry mutate
 VALID_KINDS = frozenset({"HALT", "GATE", "TRADE", "PROMOTE", "DEPRECATE"})
 VALID_STATUSES = frozenset({"pending", "confirmed", "denied", "expired", "consumed"})
 TERMINAL_STATUSES = frozenset({"denied", "expired", "consumed"})
