@@ -7,7 +7,29 @@
 # on CRAN. tidyverse pulls in dplyr automatically (so installing tidyverse
 # alone covers both).
 #
-# Usage (from Mac):
+# PREREQUISITE — system libs (one-time per host, needs sudo):
+#
+#   sudo apt-get install -y \
+#     libuv1-dev cmake pandoc \
+#     libfontconfig1-dev libfreetype-dev libx11-dev \
+#     libharfbuzz-dev libfribidi-dev libtiff-dev libjpeg-dev
+#
+# Found the hard way 2026-05-17:
+#   libuv1-dev          → required by `fs` (which is a Depends of tidyverse)
+#   cmake               → fallback for `fs` if libuv-dev not present
+#   pandoc              → required by `knitr`/`rmarkdown`/`reprex`
+#   libfontconfig1-dev  → required by `systemfonts`
+#   libfreetype-dev     → required by `textshaping`, `ragg`
+#                         (Debian trixie+ name; older releases use libfreetype6-dev)
+#   libx11-dev          → required by `clipr`
+#   libharfbuzz-dev     → required by `textshaping` (hb-ft.h)
+#   libfribidi-dev      → required by `textshaping` (companion to harfbuzz)
+#   libtiff-dev libjpeg-dev → required by `ragg` for raster output
+#
+# Without these system libs the R install will get partway through and
+# fail mid-batch — leaving the renv library in a half-installed state.
+#
+# Usage (from Mac, after the apt prereqs are in place):
 #   ssh gmk bash -s < scripts/install_gmk_r_deps.sh
 #
 # Or run directly on gmk:
@@ -40,7 +62,7 @@ for (p in pkgs_to_install) {
   if (requireNamespace(p, quietly = TRUE)) {
     cat(sprintf("✓ %-12s installed (%s)\n", p, packageVersion(p)))
   } else {
-    cat(sprintf("✗ %-12s FAILED to install — check system libs (libxml2, libssl, libfontconfig, libharfbuzz)\n", p))
+    cat(sprintf("✗ %-12s FAILED — see script header for required system libs (sudo apt install)\n", p))
     quit(status = 1)
   }
 }
