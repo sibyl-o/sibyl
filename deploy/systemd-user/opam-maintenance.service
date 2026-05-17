@@ -1,0 +1,23 @@
+[Unit]
+Description=Weekly opam maintenance — admin check + clean unused switches
+Documentation=https://opam.ocaml.org/doc/man/opam-admin-check.html
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl
+Environment=OPAMROOT=/home/sibyl/.opam
+# `opam admin check` reports repo integrity; `opam clean --unused-repositories
+# --logs --download-cache --switch all` reclaims disk space without
+# breaking active switches. Tolerate non-zero from `admin check` —
+# repo drift is an alert, not a failure.
+ExecStart=/bin/bash -c '/usr/bin/opam admin check 2>&1 || true; /usr/bin/opam clean --unused-repositories --logs --download-cache --switch all'
+TimeoutStartSec=600
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/.opam
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

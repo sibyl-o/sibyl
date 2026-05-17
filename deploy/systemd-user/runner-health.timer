@@ -1,0 +1,12 @@
+[Unit]
+Description=Weekly runner disk/cache health probe (Sun 05:00 UTC)
+Documentation=file:/home/sibyl/sibyl/scripts/runner_disk_check.sh
+
+[Timer]
+# Weekly — disk fill-up is slow; daily would just be noise.
+OnCalendar=Sun *-*-* 05:00:00 UTC
+Persistent=true
+AccuracySec=10min
+
+[Install]
+WantedBy=timers.target
