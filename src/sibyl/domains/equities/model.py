@@ -91,6 +91,13 @@ class EquitiesPredictionModel(PredictionModel):
         self._use_dl_stacker: bool = bool(use_dl_stacker)
         self._dl_experts: dict[str, Any] = {}
         self._dl_stacker: EquitiesDLStacker | None = None
+        # Phase B #22 / audit F3: predict-time drift guard. Populated by
+        # ``load()`` via ``read_feature_schema(model_dir)`` — None for legacy
+        # model directories that pre-date the per-trainer schema wiring.
+        self._feature_schema: Any | None = None
+        # Don't re-warn on identical drift on every predict call — surface
+        # the schema mismatch once per (model_dir, frozenset(diff)) instance.
+        self._schema_warn_seen: set[str] = set()
 
     def load(self) -> None:
         """Load XGBoost model artifacts from model_dir.
@@ -243,6 +250,17 @@ class EquitiesPredictionModel(PredictionModel):
             # Validate feature schema against loaded model
             if self._feature_names:
                 _validate_feature_schema(self._classifier, self._feature_names, "Equities")
+
+            # Load per-model feature_schema.json (predict-time drift guard).
+            # Best-effort: missing file → ``None`` (legacy models pre-PR #150
+            # ship without it); the predict-time validator no-ops in that case.
+            try:
+                from sibyl.models.feature_schema import read_feature_schema
+
+                self._feature_schema = read_feature_schema(model_path)
+            except Exception:  # noqa: BLE001
+                logger.debug("read_feature_schema failed for %s", model_path, exc_info=True)
+                self._feature_schema = None
 
             self._loaded = True
             logger.info(
@@ -476,6 +494,25 @@ class EquitiesPredictionModel(PredictionModel):
 
         if not extracted:
             return {"probability": 0.5, "confidence": 0.0}
+
+        # Phase B #22 / audit F3: predict-time feature_schema drift guard.
+        # Soft-fail (warn, continue) — schema validation is observability,
+        # not a fill-blocker; PredictionQualityGate is the hard chokepoint.
+        # De-duped per (mismatch-fingerprint) so a persistent drift logs once.
+        if self._feature_schema is not None:
+            from sibyl.models.feature_schema import FeatureSchemaError
+
+            try:
+                self._feature_schema.validate(features)
+            except FeatureSchemaError as exc:
+                fingerprint = str(exc)
+                if fingerprint not in self._schema_warn_seen:
+                    self._schema_warn_seen.add(fingerprint)
+                    logger.warning(
+                        "feature_schema drift in equities model %s: %s",
+                        self._model_dir,
+                        exc,
+                    )
 
         # Build feature vector in correct order
         feature_cols = self._feature_names or []

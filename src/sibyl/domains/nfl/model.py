@@ -70,6 +70,9 @@ class NFLPredictionModel(PredictionModel):
         self._ensemble_win_prob: list[Any] = []
         self._bayesian_expert: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
+        # Phase B #22 / audit F3: predict-time drift guard. Populated by load().
+        self._feature_schema: Any | None = None
+        self._schema_warn_seen: set[str] = set()
 
     def set_week(self, season: int, week: int) -> None:
         """Set the current season/week for feature extraction."""
@@ -169,6 +172,15 @@ class NFLPredictionModel(PredictionModel):
             # Validate feature schema against loaded model
             _validate_feature_schema(self._win_prob_model, self._feature_names, "NFL win_prob")
 
+            # Load per-model feature_schema.json (predict-time drift guard).
+            try:
+                from sibyl.models.feature_schema import read_feature_schema
+
+                self._feature_schema = read_feature_schema(model_path)
+            except Exception:  # noqa: BLE001
+                logger.debug("read_feature_schema failed for %s", model_path, exc_info=True)
+                self._feature_schema = None
+
             self._loaded = True
             logger.info(
                 "Loaded NFL models from %s (%d features, spread_std=%.1f, total_std=%.1f)",
@@ -217,6 +229,23 @@ class NFLPredictionModel(PredictionModel):
 
             # Extract features via orchestrator
             features = self._get_features(home_team, away_team, season, week)
+
+            # Phase B #22 / audit F3: predict-time feature_schema drift guard.
+            # Soft-fail (warn, continue) — schema validation is observability.
+            if self._feature_schema is not None and features:
+                from sibyl.models.feature_schema import FeatureSchemaError
+
+                try:
+                    self._feature_schema.validate(features)
+                except FeatureSchemaError as exc:
+                    fingerprint = str(exc)
+                    if fingerprint not in self._schema_warn_seen:
+                        self._schema_warn_seen.add(fingerprint)
+                        logger.warning(
+                            "feature_schema drift in NFL model %s: %s",
+                            self._model_dir or "<default>",
+                            exc,
+                        )
 
             # Build feature vector in training order
             feature_cols = self._feature_names or []

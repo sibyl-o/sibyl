@@ -798,6 +798,26 @@ class MLBModelTrainer:
         with open(self.output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2, default=str)
 
+        # feature_schema.json — predict-time drift guard (Phase B #22, audit F3).
+        # MLB extractors emit None for sparse signals (rookie pitcher Glicko,
+        # missing Statcast data) so nullable=True.
+        from sibyl.models.feature_schema import (
+            FeatureSchema,
+            FeatureSpec,
+            write_feature_schema,
+        )
+
+        write_feature_schema(
+            self.output_dir,
+            FeatureSchema(
+                model_id=self.output_dir.name,
+                model_version="1",
+                features=[
+                    FeatureSpec(name=n, dtype="float", nullable=True) for n in pruned_features
+                ],
+            ),
+        )
+
         logger.info(
             "Training complete: spread_mae=%.2f, total_mae=%.2f, win_acc=%.1f%%, saved to %s",
             metrics["spread_mae"],

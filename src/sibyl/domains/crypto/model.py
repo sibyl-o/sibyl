@@ -348,6 +348,11 @@ class CryptoPredictionModel(PredictionModel):
         self._feature_history: deque[dict[str, float]] = deque(maxlen=30)
         self._last_features: dict[str, float] = {}  # Cached for feature health checks
         self.calibration_tracker: BayesianCalibrationTracker | None = None
+        # Phase B #22 / audit F3: predict-time drift guard. Populated by
+        # ``load()`` via ``read_feature_schema(model_dir)`` — None for legacy
+        # model directories that pre-date the per-trainer schema wiring.
+        self._feature_schema: Any | None = None
+        self._schema_warn_seen: set[str] = set()
 
     def load(self) -> None:
         """Load XGBoost model if available, otherwise use BS baseline."""
@@ -614,6 +619,21 @@ class CryptoPredictionModel(PredictionModel):
                     self._model_dir,
                     len(self._feature_names),
                 )
+
+                # Load per-model feature_schema.json (predict-time drift guard).
+                # Best-effort: missing file → None (legacy models pre-PR #150).
+                try:
+                    from sibyl.models.feature_schema import read_feature_schema
+
+                    self._feature_schema = read_feature_schema(Path(self._model_dir))
+                except Exception:  # noqa: BLE001
+                    logger.debug(
+                        "read_feature_schema failed for %s",
+                        self._model_dir,
+                        exc_info=True,
+                    )
+                    self._feature_schema = None
+
                 self._loaded = True
                 return
 
@@ -1036,6 +1056,25 @@ class CryptoPredictionModel(PredictionModel):
                 kol_signals=context.get("kol_signals"),
                 kalshi_market=context.get("kalshi_market"),
             )
+
+        # Phase B #22 / audit F3: predict-time feature_schema drift guard.
+        # Soft-fail (warn, continue) — schema validation is observability,
+        # not a fill-blocker. De-duped per (mismatch-fingerprint) so a
+        # persistent drift logs once per (model_dir, missing-key-set).
+        if self._feature_schema is not None and features:
+            from sibyl.models.feature_schema import FeatureSchemaError
+
+            try:
+                self._feature_schema.validate(features)
+            except FeatureSchemaError as exc:
+                fingerprint = str(exc)
+                if fingerprint not in self._schema_warn_seen:
+                    self._schema_warn_seen.add(fingerprint)
+                    logger.warning(
+                        "feature_schema drift in crypto model %s: %s",
+                        self._model_dir,
+                        exc,
+                    )
 
         # NeuralRegime inference (inject into features dict, NOT into XGBoost)
         if self._neural_regime is not None:
