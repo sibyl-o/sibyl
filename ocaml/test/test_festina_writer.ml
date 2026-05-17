@@ -147,10 +147,145 @@ let test_term_structure_sign () =
       true
       Float.(s.front_minus_back_iv > 0.0)
 
+(* ── VRP tests ─────────────────────────────────────────────────────── *)
+
+let fake_contract ~strike ~(market_iv : float) ~(fitted_iv : float)
+  : Sibyl_trading.Live_surface.contract_zscore
+  =
+  { occ_symbol = sprintf "AAPL260508C%08d" (int_of_float (strike *. 1000.0))
+  ; strike
+  ; expiry = "2026-05-08"
+  ; contract_type = "call"
+  ; market_iv
+  ; fitted_iv
+  ; zscore = 0.0
+  ; bid = 1.0
+  ; ask = 1.2
+  ; delta = 0.5
+  }
+
+let surface_with_contracts ~underlying ~contracts =
+  let svi_params : Sibyl_pricing.Vol_surface.params =
+    { a = 0.04; b = 0.1; rho = -0.2; m = 0.0; sigma = 0.3 }
+  in
+  let open Sibyl_trading.Live_surface in
+  { underlying
+  ; spot = 200.0
+  ; svi_params = Some svi_params
+  ; n_points = List.length contracts
+  ; fit_mse = 1e-4
+  ; contracts
+  }
+
+let test_vrp_payload_sign_when_market_overpriced () =
+  (* market_iv > fitted_iv on average → OCaml emits negative
+     realized_minus_implied_vol (mean(fitted - market) < 0). Python
+     adapter then negates → positive output → bullish for short-vol. *)
+  let surface =
+    surface_with_contracts
+      ~underlying:"AAPL"
+      ~contracts:
+        [ fake_contract ~strike:200.0 ~market_iv:0.30 ~fitted_iv:0.25
+        ; fake_contract ~strike:210.0 ~market_iv:0.32 ~fitted_iv:0.27
+        ]
+  in
+  match Sibyl_trading.Festina_writer.vrp_score_of_surface surface with
+  | None -> Alcotest.fail "expected Some VRP score with non-empty contracts"
+  | Some s ->
+    Alcotest.(check bool)
+      "market overpriced → OCaml emits negative (Python flips to bullish)"
+      true
+      Float.(s.realized_minus_implied_vol < 0.0)
+
+let test_vrp_drops_no_contracts () =
+  let surface = fake_surface ~underlying:"AAPL" ~spot:200.0 ~a:0.04 in
+  Alcotest.(check bool)
+    "surface with no contracts returns None"
+    true
+    (Option.is_none
+       (Sibyl_trading.Festina_writer.vrp_score_of_surface surface))
+
+let test_write_vrp_round_trip () =
+  let bridge = make_bridge () in
+  let surfaces =
+    [ surface_with_contracts
+        ~underlying:"AAPL"
+        ~contracts:
+          [ fake_contract ~strike:200.0 ~market_iv:0.30 ~fitted_iv:0.25 ]
+    ]
+  in
+  (match Sibyl_trading.Festina_writer.write_vrp bridge surfaces with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail (sprintf "write_vrp failed: %s" e));
+  let path = Sibyl_ipc.Bridge.path_of bridge "vrp.json" in
+  Alcotest.(check bool) "vrp.json exists" true (Sys_unix.file_exists_exn path);
+  let content = In_channel.read_all path in
+  let json = Yojson.Safe.from_string content in
+  match json with
+  | `Assoc top ->
+    let source = List.Assoc.find_exn ~equal:String.equal top "source" in
+    Alcotest.(check string)
+      "vrp source field"
+      "vrp"
+      (match source with
+       | `String s -> s
+       | _ -> "")
+  | _ -> Alcotest.fail "vrp json root wrong shape"
+
+(* ── Stress-headroom tests ─────────────────────────────────────────── *)
+
+let test_stress_headroom_sign_equity_skew () =
+  (* Typical equity skew: rho < 0 (puts richer than calls) → left wing
+     b*(1-rho) is steep → tail_headroom = -b*(1-rho) negative → bearish.
+     Default fixture has rho = -0.2, b = 0.1 → headroom = -0.12. *)
+  let surface = fake_surface ~underlying:"AAPL" ~spot:200.0 ~a:0.04 in
+  match Sibyl_trading.Festina_writer.stress_headroom_score_of_surface surface with
+  | None -> Alcotest.fail "expected Some headroom"
+  | Some s ->
+    Alcotest.(check bool)
+      "equity skew → negative headroom (more tail risk than baseline)"
+      true
+      Float.(s.tail_headroom < 0.0)
+
+let test_stress_headroom_dropped_uncalibrated () =
+  let surface = fake_surface_uncalibrated ~underlying:"FAILED" in
+  Alcotest.(check bool)
+    "uncalibrated surface returns None"
+    true
+    (Option.is_none
+       (Sibyl_trading.Festina_writer.stress_headroom_score_of_surface surface))
+
+let test_write_stress_headroom_round_trip () =
+  let bridge = make_bridge () in
+  let surfaces = [ fake_surface ~underlying:"AAPL" ~spot:200.0 ~a:0.04 ] in
+  (match Sibyl_trading.Festina_writer.write_stress_headroom bridge surfaces with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail (sprintf "write_stress_headroom failed: %s" e));
+  let path = Sibyl_ipc.Bridge.path_of bridge "stress_headroom.json" in
+  Alcotest.(check bool) "file exists" true (Sys_unix.file_exists_exn path)
+
+(* ── write_all driver test ─────────────────────────────────────────── *)
+
+let test_write_all_emits_three_files () =
+  let bridge = make_bridge () in
+  let surfaces =
+    [ surface_with_contracts
+        ~underlying:"AAPL"
+        ~contracts:
+          [ fake_contract ~strike:200.0 ~market_iv:0.30 ~fitted_iv:0.25 ]
+    ]
+  in
+  (match Sibyl_trading.Festina_writer.write_all bridge surfaces with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail (sprintf "write_all failed: %s" e));
+  List.iter [ "vol_term.json"; "vrp.json"; "stress_headroom.json" ] ~f:(fun name ->
+    let path = Sibyl_ipc.Bridge.path_of bridge name in
+    Alcotest.(check bool) (name ^ " exists") true (Sys_unix.file_exists_exn path))
+
 let () =
   Alcotest.run
     "festina_writer"
-    [ ( "payload"
+    [ ( "vol_term"
       , [ Alcotest.test_case "json shape matches Python contract" `Quick test_payload_json_shape
         ; Alcotest.test_case "uncalibrated dropped" `Quick test_uncalibrated_dropped
         ; Alcotest.test_case "write round-trips through atomic write" `Quick
@@ -159,5 +294,27 @@ let () =
             "term-structure sign: front > back for default SVI"
             `Quick
             test_term_structure_sign
+        ] )
+    ; ( "vrp"
+      , [ Alcotest.test_case
+            "market overpriced → OCaml emits negative (Python flips to bullish)"
+            `Quick
+            test_vrp_payload_sign_when_market_overpriced
+        ; Alcotest.test_case "no contracts → None" `Quick test_vrp_drops_no_contracts
+        ; Alcotest.test_case "write round-trip" `Quick test_write_vrp_round_trip
+        ] )
+    ; ( "stress_headroom"
+      , [ Alcotest.test_case "equity skew → negative headroom" `Quick
+            test_stress_headroom_sign_equity_skew
+        ; Alcotest.test_case "uncalibrated dropped" `Quick
+            test_stress_headroom_dropped_uncalibrated
+        ; Alcotest.test_case "write round-trip" `Quick
+            test_write_stress_headroom_round_trip
+        ] )
+    ; ( "write_all"
+      , [ Alcotest.test_case
+            "emits all three artifacts"
+            `Quick
+            test_write_all_emits_three_files
         ] )
     ]

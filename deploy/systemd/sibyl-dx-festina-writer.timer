@@ -1,0 +1,17 @@
+[Unit]
+Description=Sibyl-DX Festina source writer — daily 22:15 ET
+# 22:15 ET = 21:15 Central. Fires 15 minutes before
+# sibyl-festina-ocaml-scoring.timer (21:30 Central / 22:30 ET) so that
+# the Python consumer always reads fresh IPC artifacts. Matches the
+# upstream UW timer pattern (UW at 22:00 ET → OCaml writer at 22:15 ET
+# → Python scoring at 22:30 ET).
+
+[Timer]
+OnCalendar=*-*-* 21:15:00
+Timezone=America/Chicago
+Persistent=true
+RandomizedDelaySec=300
+Unit=sibyl-dx-festina-writer.service
+
+[Install]
+WantedBy=timers.target

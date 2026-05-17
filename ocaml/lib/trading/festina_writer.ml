@@ -124,3 +124,185 @@ let write_vol_term
   let content = Yojson.Safe.pretty_to_string json ^ "\n" in
   let path = Sibyl_ipc.Bridge.path_of bridge "vol_term.json" in
   Sibyl_ipc.Bridge.atomic_write ~path ~content
+
+(* ── VRP (variance risk premium) ────────────────────────────────────── *)
+
+(** Per-ticker payload for the [vrp] source. The field name matches what
+    [_vrp_primary] in score_ocaml_festina_cli.py reads. *)
+type vrp_score = { realized_minus_implied_vol : float }
+
+type vrp_payload =
+  { as_of : string
+  ; source : string
+  ; scores : (string * vrp_score) list
+  }
+
+let vrp_score_to_json (s : vrp_score) : Yojson.Safe.t =
+  `Assoc [ "realized_minus_implied_vol", `Float s.realized_minus_implied_vol ]
+
+let vrp_payload_to_json (p : vrp_payload) : Yojson.Safe.t =
+  let scores_obj =
+    `Assoc (List.map p.scores ~f:(fun (k, v) -> k, vrp_score_to_json v))
+  in
+  `Assoc
+    [ "as_of", `String p.as_of
+    ; "source", `String p.source
+    ; "scores", scores_obj
+    ]
+
+(** [vrp_score_of_surface s]:
+
+    PROXY ONLY. True variance risk premium is realized minus implied vol
+    over a rolling window, which requires a spot-history series. OCaml
+    doesn't have that today. As a fit-residual proxy, we use the average
+    mispricing across all calibrated contracts:
+
+        proxy = mean(fitted_iv - market_iv)
+
+    Sign mapping after Python adapter:
+    - market_iv > fitted_iv → mispricing negative in OCaml → Python
+      negates → positive output → bullish for short-vol carry (market
+      is overpaying for vol, vol-sellers earn the premium). ✓
+    - market_iv < fitted_iv → mispricing positive → Python negates →
+      negative output → bearish. ✓
+
+    Replace with a true realized-vol-based VRP once a spot-history feed
+    is wired into the OCaml live-surface job. *)
+let vrp_score_of_surface (surface : Live_surface.underlying_surface)
+  : vrp_score option
+  =
+  match surface.contracts with
+  | [] -> None
+  | contracts ->
+    let diffs =
+      List.filter_map contracts ~f:(fun c ->
+        if Float.(c.market_iv <= 0.0 || c.fitted_iv <= 0.0)
+        then None
+        else Some (c.fitted_iv -. c.market_iv))
+    in
+    if List.is_empty diffs
+    then None
+    else (
+      let mean =
+        List.fold diffs ~init:0.0 ~f:( +. ) /. Float.of_int (List.length diffs)
+      in
+      Some { realized_minus_implied_vol = mean })
+
+let compute_vrp_payload (surfaces : Live_surface.underlying_surface list)
+  : vrp_payload
+  =
+  let scores =
+    List.filter_map surfaces ~f:(fun s ->
+      match vrp_score_of_surface s with
+      | Some score -> Some (s.underlying, score)
+      | None -> None)
+  in
+  { as_of = now_iso (); source = "vrp"; scores }
+
+let write_vrp
+      (bridge : Sibyl_ipc.Bridge.t)
+      (surfaces : Live_surface.underlying_surface list)
+  : (unit, string) Result.t
+  =
+  let payload = compute_vrp_payload surfaces in
+  let json = vrp_payload_to_json payload in
+  let content = Yojson.Safe.pretty_to_string json ^ "\n" in
+  let path = Sibyl_ipc.Bridge.path_of bridge "vrp.json" in
+  Sibyl_ipc.Bridge.atomic_write ~path ~content
+
+(* ── Stress headroom (tail-risk budget) ─────────────────────────────── *)
+
+type stress_headroom_score = { tail_headroom : float }
+
+type stress_headroom_payload =
+  { as_of : string
+  ; source : string
+  ; scores : (string * stress_headroom_score) list
+  }
+
+let stress_headroom_score_to_json (s : stress_headroom_score) : Yojson.Safe.t =
+  `Assoc [ "tail_headroom", `Float s.tail_headroom ]
+
+let stress_headroom_payload_to_json (p : stress_headroom_payload) : Yojson.Safe.t =
+  let scores_obj =
+    `Assoc
+      (List.map p.scores ~f:(fun (k, v) -> k, stress_headroom_score_to_json v))
+  in
+  `Assoc
+    [ "as_of", `String p.as_of
+    ; "source", `String p.source
+    ; "scores", scores_obj
+    ]
+
+(** [stress_headroom_score_of_surface s]:
+
+    PROXY ONLY. True stress headroom would compare the SVI/Heston tail
+    against a historical baseline (e.g. mean tail-loss over the last
+    year). OCaml doesn't have a tail simulator wired in yet, so we use
+    the SVI left-wing slope as a faster proxy:
+
+        left_wing_slope  = b * (1 - rho)   (steep left tail = high)
+        right_wing_slope = b * (1 + rho)   (steep right tail = high)
+        tail_headroom    = -(left_wing_slope) = -b * (1 - rho)
+
+    Sign mapping (Python adapter does NOT negate this source):
+    - rho < 0 (typical equity skew, left-skewed surface) and b large:
+      left wing steep, tail_headroom negative → bearish (more tail risk
+      than baseline). ✓
+    - rho ≈ 0, b small: shallow wings → tail_headroom near zero →
+      neutral. ✓
+
+    Replace with a real Heston/Rough-Heston tail comparison once that
+    simulator is wired in.
+
+    Returns [None] when the surface didn't calibrate. *)
+let stress_headroom_score_of_surface (surface : Live_surface.underlying_surface)
+  : stress_headroom_score option
+  =
+  match surface.svi_params with
+  | None -> None
+  | Some p -> Some { tail_headroom = -.(p.b *. (1.0 -. p.rho)) }
+
+let compute_stress_headroom_payload
+      (surfaces : Live_surface.underlying_surface list)
+  : stress_headroom_payload
+  =
+  let scores =
+    List.filter_map surfaces ~f:(fun s ->
+      match stress_headroom_score_of_surface s with
+      | Some score -> Some (s.underlying, score)
+      | None -> None)
+  in
+  { as_of = now_iso (); source = "stress_headroom"; scores }
+
+let write_stress_headroom
+      (bridge : Sibyl_ipc.Bridge.t)
+      (surfaces : Live_surface.underlying_surface list)
+  : (unit, string) Result.t
+  =
+  let payload = compute_stress_headroom_payload surfaces in
+  let json = stress_headroom_payload_to_json payload in
+  let content = Yojson.Safe.pretty_to_string json ^ "\n" in
+  let path = Sibyl_ipc.Bridge.path_of bridge "stress_headroom.json" in
+  Sibyl_ipc.Bridge.atomic_write ~path ~content
+
+(* ── Write-all driver ───────────────────────────────────────────────── *)
+
+(** Write all three Festina source artifacts in a single pass. Returns
+    [Ok ()] only if every writer succeeded; on first error returns
+    [Error msg] without rolling back already-written artifacts (atomic
+    writes are per-file; cross-file atomicity isn't a contract the
+    Python adapters expect). *)
+let write_all
+      ?(tte_front_days = 30.0)
+      ?(tte_back_days = 90.0)
+      (bridge : Sibyl_ipc.Bridge.t)
+      (surfaces : Live_surface.underlying_surface list)
+  : (unit, string) Result.t
+  =
+  match write_vol_term ~tte_front_days ~tte_back_days bridge surfaces with
+  | Error e -> Error e
+  | Ok () ->
+    (match write_vrp bridge surfaces with
+     | Error e -> Error e
+     | Ok () -> write_stress_headroom bridge surfaces)

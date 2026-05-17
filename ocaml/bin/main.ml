@@ -1657,6 +1657,96 @@ let paper_alpaca_command =
            let%bind () = Sibyl_exchange.Alpaca_client.disconnect alpaca_conn in
            return (Ok ())))
 
+(* ── festina-write subcommand ─────────────────── *)
+
+(** Approximate per-underlying spot price as the median strike of the
+    chain. Works well when the chain spans a symmetric ±X% band around
+    spot (typical for liquid US equity option chains). For thin chains
+    or one-sided strike distributions this is a coarse estimate — the
+    operator should hand-set spot_prices via a wire-on IPC feed once
+    that lands. *)
+let approximate_spot_from_chain
+      (ticker : Sibyl_ipc.Message.options_chain_ticker)
+  : float
+  =
+  let strikes = List.map ticker.contracts ~f:(fun c -> c.strike) in
+  let sorted =
+    List.filter strikes ~f:(fun s -> Float.(s > 0.0))
+    |> List.sort ~compare:Float.compare
+  in
+  let n = List.length sorted in
+  if n = 0
+  then 0.0
+  else if n mod 2 = 1
+  then List.nth_exn sorted (n / 2)
+  else (
+    let a = List.nth_exn sorted ((n / 2) - 1) in
+    let b = List.nth_exn sorted (n / 2) in
+    (a +. b) /. 2.0)
+
+let festina_write_command =
+  Command.basic
+    ~summary:
+      "Calibrate live SVI surface and emit Festina source artifacts \
+       (vol_term.json / vrp.json / stress_headroom.json) to the IPC dir"
+    (let%map_open.Command ipc_base =
+       flag
+         "-ipc-base"
+         (optional_with_default "/tmp/sibyl-dx" string)
+         ~doc:"PATH IPC base dir (default: /tmp/sibyl-dx)"
+     and tte_front_days =
+       flag
+         "-tte-front-days"
+         (optional_with_default 30.0 float)
+         ~doc:"FLOAT Front-month TTE in days (default: 30)"
+     and tte_back_days =
+       flag
+         "-tte-back-days"
+         (optional_with_default 90.0 float)
+         ~doc:"FLOAT Back-month TTE in days (default: 90)"
+     in
+     fun () ->
+       let bridge = Sibyl_ipc.Bridge.create ~base_dir:ipc_base () in
+       match Sibyl_ipc.Bridge.read_options_chain bridge with
+       | Error e ->
+         eprintf "festina-write: failed to read options_chain.json: %s\n" e;
+         exit 2
+       | Ok None ->
+         eprintf
+           "festina-write: no options_chain.json at %s — nothing to write.\n"
+           ipc_base;
+         exit 1
+       | Ok (Some chain) ->
+         (* Derive a spot price per underlying from the median strike of
+            its chain. This is a coarse proxy and the calibrate_underlying
+            function will silently drop tickers whose spot looks broken. *)
+         let spot_prices = Hashtbl.create (module String) in
+         List.iter chain.tickers ~f:(fun t ->
+           let spot = approximate_spot_from_chain t in
+           Hashtbl.set spot_prices ~key:t.underlying ~data:spot);
+         let surfaces =
+           Sibyl_trading.Live_surface.calibrate_all ~bridge ~spot_prices
+         in
+         printf
+           "festina-write: calibrated %d underlyings from %d total in chain\n"
+           (List.length surfaces)
+           (List.length chain.tickers);
+         match
+           Sibyl_trading.Festina_writer.write_all
+             ~tte_front_days
+             ~tte_back_days
+             bridge
+             surfaces
+         with
+         | Ok () ->
+           printf
+             "festina-write: wrote vol_term.json + vrp.json + \
+              stress_headroom.json to %s\n"
+             ipc_base
+         | Error e ->
+           eprintf "festina-write: writer failed: %s\n" e;
+           exit 1)
+
 (* ── Main ────────────────────────────────────── *)
 
 let command =
@@ -1670,6 +1760,7 @@ let command =
     ; "live", live_command
     ; "status", status_command
     ; "backtest", backtest_command
+    ; "festina-write", festina_write_command
     ]
 
 let () = Command_unix.run ~version:"0.3.0" command

@@ -1,0 +1,31 @@
+[Unit]
+Description=Sibyl-DX OCaml Festina source writer (vol_term + vrp + stress_headroom)
+After=network-online.target
+Wants=network-online.target
+# Run this BEFORE sibyl-festina-ocaml-scoring.service consumes the
+# artifacts. The Python consumer fires at 22:30 ET; this writer fires
+# at 22:15 ET to give the OCaml CLI 15 minutes for chain re-read +
+# SVI calibration + atomic-write of three IPC artifacts.
+Before=sibyl-festina-ocaml-scoring.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl/ocaml
+# IPC dir must exist; otherwise Bridge.create will mkdir it but we
+# pre-create defensively to avoid a race with parallel writers.
+ExecStartPre=/usr/bin/mkdir -p /tmp/sibyl-dx
+ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
+    festina-write \
+    -ipc-base /tmp/sibyl-dx \
+    -tte-front-days 30.0 \
+    -tte-back-days 90.0
+TimeoutStartSec=600
+MemoryMax=1G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-dx-festina-writer
+
+[Install]
+WantedBy=default.target
