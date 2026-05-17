@@ -74,3 +74,19 @@ check:
 fix:
     uv run ruff format src/ tests/
     uv run ruff check --fix src/ tests/
+
+# Local mirror of CI gates — run before `git push` to catch reds in ~2 min
+# instead of waiting ~25 min for ci.yml + test.yml. Composes `check` (ruff)
+# with mypy/pytest scoped to the branch's diff vs origin/main, plus the same
+# config-validate + OpenAPI drift gates CI enforces.
+pre-push: check
+    ./scripts/mypy_changed.sh
+    ./scripts/pytest_changed.sh
+    uv run sibyl config validate --strict
+    uv run python scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard --strict-added
+
+# Sweep ~/.claude/plans/active-sessions.json of dead worktree entries. Dry-run
+# by default — append --apply to mutate, --prune-stale-branches to also drop
+# the matching local claude/* branches (origin copies preserved).
+session-gc *ARGS:
+    ./scripts/gc-claude-sessions.sh {{ARGS}}

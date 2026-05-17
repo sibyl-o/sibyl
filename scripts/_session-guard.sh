@@ -32,11 +32,17 @@ if [[ ! -f "$session_file" ]]; then
     exit 0
 fi
 
-# Need jq for safe JSON parsing
+# Need jq for safe JSON parsing. Refuse the commit loudly rather than silently
+# noop — silent skip is exactly how the 2026-05-14 bug-class slips through.
 if ! command -v jq >/dev/null 2>&1; then
-    echo "session-guard: jq not installed — skipping checks" >&2
-    echo "session-guard: install jq (brew install jq) to enable the guard" >&2
-    exit 0
+    echo "" >&2
+    echo "═══════════════════════════════════════════════════════════════" >&2
+    echo "  SESSION-GUARD ABORT: jq not installed" >&2
+    echo "═══════════════════════════════════════════════════════════════" >&2
+    echo "  install: brew install jq" >&2
+    echo "  bypass:  git commit --no-verify  (or SIBYL_SESSION_GUARD_DISABLE=1)" >&2
+    echo "═══════════════════════════════════════════════════════════════" >&2
+    exit 1
 fi
 
 session_id=$(jq -r '.id' "$session_file")

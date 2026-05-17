@@ -72,8 +72,18 @@ if ! git show-ref --verify --quiet "refs/heads/$base" && \
 fi
 
 if ! command -v jq >/dev/null 2>&1; then
-    echo "WARNING: jq not installed — pre-commit guard will be inert" >&2
-    echo "         install with: brew install jq" >&2
+    echo "ERROR: jq not installed — pre-commit guard requires it" >&2
+    echo "       install with: brew install jq" >&2
+    exit 1
+fi
+
+# VIRTUAL_ENV leaks across worktrees (see feedback_uv_run_worktree_venv_leak.md):
+# if the calling shell has the main checkout's .venv activated, `uv run pytest`
+# inside the new worktree picks up the wrong pytest binary. Warn loudly.
+if [[ -n "${VIRTUAL_ENV:-}" ]]; then
+    echo "WARNING: VIRTUAL_ENV is set: $VIRTUAL_ENV" >&2
+    echo "         Run 'unset VIRTUAL_ENV' before 'cd $worktree_dir'" >&2
+    echo "         or 'uv run pytest' in the worktree will use the wrong .venv." >&2
 fi
 
 echo "═══ new claude session: $session_id ═══"
@@ -81,9 +91,21 @@ echo "  worktree: $worktree_dir"
 echo "  branch:   $branch_name (off $base)"
 echo
 
+# Enable per-worktree config so `git config --worktree` works below. Idempotent
+# (no-op if already true). Affects only this main repo, not other clones.
+git config --local extensions.worktreeConfig true
+
 # Create worktree on a fresh branch
 git worktree add -b "$branch_name" "$worktree_dir" "$base"
 echo "  ✓ worktree created"
+
+# Disable commit/tag signing in this worktree only. Yubikey touch is per-signature
+# and not cacheable, which blocks AFK Claude commits. The user's main checkout
+# keeps commit.gpgsign=true; signing happens at merge time (squash-merge UI signs
+# with GitHub's verified key, or `git rebase --signoff` before fast-forward).
+git -C "$worktree_dir" config --worktree commit.gpgsign false
+git -C "$worktree_dir" config --worktree tag.gpgsign false
+echo "  ✓ commit signing disabled (claude/* worktree convention — re-sign at merge)"
 
 # Write per-worktree session metadata
 created_at=$(date -Iseconds)
@@ -121,10 +143,15 @@ fi
 echo
 echo "═══════════════════════════════════════════════════════════════"
 echo "  next steps:"
+echo "    unset VIRTUAL_ENV               # avoid parent-shell .venv leak"
 echo "    cd $worktree_dir"
-echo "    # (optional) uv sync   — if you need a dev env"
+echo "    uv sync --extra dev             # seed worktree-local .venv"
 echo "    claude"
 echo
+echo "  before pushing:"
+echo "    just pre-push                   # local mirror of CI gates"
+echo
 echo "  when done:"
-echo "    scripts/end-claude-session.sh $tag"
+echo "    scripts/end-claude-session.sh $tag         # remove worktree"
+echo "    scripts/end-claude-session.sh $tag --pr    # also open draft PR"
 echo "═══════════════════════════════════════════════════════════════"
