@@ -4,6 +4,23 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-05-17 PM (audit-flagged hygiene B/C/D/E/A)
+
+User triaged the 5 not-in-flight audit findings from morning's Session 4 closeout (PR #161). Plan: do B, C, E; retrain for D; plan A.
+
+**Shipped / advanced this session**:
+- [x] **B — Clear gmk openclaw disabled profile** — zeroed `usageStats["anthropic:claude-cli"]` in `/home/sibyl/.openclaw/agents/main/agent/auth-state.json` (backup at `/tmp/auth-state.bak-*`); restarted `openclaw-gateway.service`; verified via `sibyl audit pipeline --surface config/openclaw` → info "no auth profiles in disabled state". Block_deploy cleared. (operator-side, no code PR)
+- [x] **C — `sibyl-equities-rebalance.timer` diagnosis** — timer fires `*-*-01 14:35` (monthly-on-1st), last fire 2026-05-01 ON SCHEDULE, next 2026-06-01. The "dead 16d" warn is a false positive from `_timer_interval_seconds` not recognising the `*-*-DD` monthly pattern. Fix bundled with item E in another session (see below). (diagnosis only; fix deferred)
+- [x] **D — Economics retrain (in progress, MCMC sampling on gmk)** — root cause of the `domains/ingestion_to_model_wiring` warn was that R env on gmk was missing `cmdstanr` AND `arrow`. Installed both via `renv::restore()` (cmdstanr=0.9.0.9000, arrow=23.0.1.1 via `LIBARROW_BINARY=true TMPDIR=/home/sibyl/tmp-r-build`). `cmdstan::install_cmdstan(cores=8)` compiled cmdstan-2.38.0 in ~7 min. Retrain `sibyl train economics --bayesian` now running 4-chain MCMC against `train_economics_v3.R` (PID 3340414, log /tmp/sibyl_train_economics.log). Will publish new candidate model on success.
+- [x] **A — JSON↔PG model registry reconciliation plan** → `docs/plans/2026-05-17_json_pg_registry_reconciliation.md`. Diagnosis: PG `model_registry` table has **0 rows**; all 100 audit drifts are `only_in_json` (incl. all 6 prod + 1 shadow_production). Recommended path: Option 1 (PG as SOT, run `migrate_json_to_pg.py`, flip `SIBYL_REGISTRY_BACKEND=pg`, daily JSON snapshot timer). Substrate already exists. ~half-day of work distributed across 8 sub-tasks (A1-A8 in the plan doc).
+
+**Deferred / in another session**:
+- [ ] **E — `routines/llm_budget` check semantics fix** + **C-fix (monthly cadence)** — both touch `auditing/checks/`. A separate `routine-budget` session (registered in `active-sessions.json`) is already working on E. The monthly-cadence fix for `_timer_interval_seconds` should ride along on that PR — adds one regex line (`r"\*-\*-\d{2}\s+\d"` → 30 days). When the routine-budget PR opens, comment on it asking for the systemd-check addition.
+
+**Open audit-flagged items from this session** (none new — A-E above cover them).
+
+---
+
 ## Open — Session 2026-05-16 (v0.3 → v0.4 → v1.0 release prep, Phases A-D)
 
 User asked "current release is at 0.3. what do we need to do to get to 1.0 check gh". Answer landed as a 7-PR push + the v0.4.0 release tag + ADR-006 v1.0 GA criteria.
