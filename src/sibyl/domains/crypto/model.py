@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,6 +24,7 @@ from typing import Any
 import numpy as np
 
 from sibyl.domains.base import ContractMetadata, PredictionModel
+from sibyl.domains.crypto.feature_history import FeatureHistoryBuffer
 from sibyl.learning.calibration import BayesianCalibrationTracker
 from sibyl.log_config import log_timing
 
@@ -345,7 +345,11 @@ class CryptoPredictionModel(PredictionModel):
         self._dx_bridge: Any = None  # Optional DXBridge for regime export to OCaml
         self._target_mode: str = "outcome"  # "outcome", "edge_residual", "edge_class"
         self._feature_mismatch_fatal: bool = False  # Set True in load() if unresolvable
-        self._feature_history: deque[dict[str, float]] = deque(maxlen=30)
+        # Feature accumulator for DL sequence experts. Behavior is
+        # byte-identical to the previous bare deque(maxlen=30): the
+        # buffer is a thin OOP wrapper that shares its implementation
+        # with the v17 cohort shadow runner (Phase 3b).
+        self._feature_history: FeatureHistoryBuffer = FeatureHistoryBuffer(maxlen=30)
         self._last_features: dict[str, float] = {}  # Cached for feature health checks
         self.calibration_tracker: BayesianCalibrationTracker | None = None
         # Phase B #22 / audit F3: predict-time drift guard. Populated by
@@ -707,12 +711,12 @@ class CryptoPredictionModel(PredictionModel):
         predict_single().
         """
         # Priority 1: build from accumulated feature history
-        if len(self._feature_history) >= lookback:
-            rows = [
-                [fh.get(f, float("nan")) for f in self._feature_names]
-                for fh in list(self._feature_history)[-lookback:]
-            ]
-            return np.array(rows, dtype=np.float32)
+        seq = self._feature_history.build_sequence(
+            feature_names=self._feature_names,
+            lookback=lookback,
+        )
+        if seq is not None:
+            return seq
 
         # Priority 2: context-provided sequence (from plugin)
         ctx_seq = context.get("_feature_sequence")
