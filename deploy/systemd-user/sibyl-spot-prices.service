@@ -1,0 +1,25 @@
+[Unit]
+Description=Sibyl spot-price IPC feed (Alpaca → /tmp/sibyl-dx/spot_prices.json)
+Documentation=file:/home/sibyl/sibyl/scripts/spot_prices_service.py
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+# Polls Alpaca's free /v2/stocks/quotes/latest at 30s cadence and writes
+# {ticker: spot_price} JSON for the OCaml festina-write CLI to consume
+# (replaces the median-strike approximation in PR #162). Necessary for
+# both BS-inversion IV and any future paid-Greeks path — both need a
+# real spot. Universe is union of configs/festina_universe.txt +
+# tickers present in options_chain.json at startup.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/spot_prices_service.py
+Restart=always
+RestartSec=30
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Install]
+WantedBy=default.target
