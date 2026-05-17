@@ -1,0 +1,310 @@
+"""Per-domain paper-soak progress report.
+
+ADR-004 promotes each domain from paper to live via a gradient gate; the
+operator-visible criteria (per the operating notes the ADR points at) are:
+
+* **4-week clock**     — at least 28 days since the domain's paper soak began.
+* **100+ events**      — at least 100 settlement events landed in
+  ``sibyl_events`` (``channel='settlement'``) during the soak window.
+* **Reconciliation**   — a clean recent reconciliation against exchange truth.
+* **Approval**         — an explicit operator ``/promote_from_shadow`` (chat
+  action) for the domain.
+
+Operators need a single view that shows each of those four gates per domain.
+Without it, ADR-004 §7 progress is invisible — there's no way to know which
+domain is approaching readiness without poking at three separate tools.
+
+This module computes the report. The portal endpoint
+``/api/portal/paper_soak`` (and per-domain ``/api/portal/paper_soak/{domain}``)
+in :mod:`sibyl.monitoring.portal_routes` consumes it.
+
+Design notes
+------------
+* Soak start = the earliest ``registered_at`` of any model with status
+  ``shadow_production`` or ``production`` for that domain. If none exists,
+  the domain isn't in soak yet (``status='not_in_soak'``).
+* Settlement count is pulled from ``sibyl_events`` directly so we don't
+  depend on the lessons store.
+* Reconciliation status is currently a stub (``unknown``) — reconcilers do
+  not yet publish a centralized verdict event. This module is structured so
+  the field can fill in later without breaking the public shape.
+* Approval status reads ``chat_actions`` for the most recent
+  ``kind='PROMOTION_APPROVAL'`` row resolved for the domain (or ``None`` if
+  no chat-actions infra is wired).
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+
+# Same canonical seven from stagnation_scorecard, plus the futures lane that
+# ADR-003 / item 3 in the plan will register.
+DEFAULT_DOMAINS: tuple[str, ...] = (
+    "equities",
+    "crypto",
+    "nfl",
+    "mlb",
+    "nhl",
+    "weather",
+    "economics",
+    "futures",
+)
+
+# Gate thresholds — change them here if the operating policy shifts. Both
+# scalars are referenced by name in the dashboard pane so the front-end can
+# display "47 / 100 events" without hardcoding the cap.
+SOAK_DAYS_TARGET = 28
+SOAK_EVENTS_TARGET = 100
+
+
+@dataclass(frozen=True)
+class PaperSoakReport:
+    """Per-domain soak progress rollup. Stable shape across the linter."""
+
+    domain: str
+    status: str  # 'not_in_soak' | 'in_progress' | 'ready' | 'live' | 'unknown'
+
+    soak_start: str | None  # ISO 8601 UTC, or None if not in soak yet
+    days_elapsed: int | None
+    days_target: int
+
+    settlement_events: int
+    events_target: int
+
+    reconciliation_status: str  # 'ok' | 'stale' | 'unknown'
+    approval_status: str  # 'approved' | 'pending' | 'not_required' | 'unknown'
+
+    gate_verdict: str  # 'READY' | 'WAITING' | 'NOT_IN_SOAK' | 'LIVE'
+    blockers: list[str]
+
+
+def _days_between(start: datetime, now: datetime) -> int:
+    return max(0, (now - start).days)
+
+
+def _verdict(
+    *,
+    in_soak: bool,
+    is_live: bool,
+    days_elapsed: int | None,
+    settlement_events: int,
+    reconciliation: str,
+    approval: str,
+) -> tuple[str, list[str]]:
+    """Compute the gate verdict + blockers list."""
+    if is_live:
+        return "LIVE", []
+    if not in_soak:
+        return "NOT_IN_SOAK", ["no shadow_production/production model registered"]
+    blockers: list[str] = []
+    if days_elapsed is None or days_elapsed < SOAK_DAYS_TARGET:
+        remaining = SOAK_DAYS_TARGET - (days_elapsed or 0)
+        blockers.append(f"clock: {remaining} day(s) remaining of {SOAK_DAYS_TARGET}")
+    if settlement_events < SOAK_EVENTS_TARGET:
+        blockers.append(
+            f"events: {settlement_events} / {SOAK_EVENTS_TARGET}",
+        )
+    if reconciliation == "stale":
+        blockers.append("reconciliation: stale")
+    if approval == "pending":
+        blockers.append("approval: pending operator /promote_from_shadow")
+    return ("READY", []) if not blockers else ("WAITING", blockers)
+
+
+def _soak_start_from_registry(domain: str, registry: Any) -> tuple[datetime | None, bool]:
+    """Pull soak start (earliest registered_at) + ``is_live`` for ``domain``.
+
+    Returns ``(None, False)`` when the registry has no entry whose status is
+    one of ``shadow_production`` / ``production`` for the domain.
+    """
+    try:
+        entries = registry.list(domain=domain)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("paper_soak: registry list failed for %s: %s", domain, exc)
+        return None, False
+
+    soak_entries: list[Any] = []
+    is_live = False
+    for entry in entries:
+        status = getattr(entry, "status", None)
+        if status == "production":
+            is_live = True
+            soak_entries.append(entry)
+        elif status == "shadow_production":
+            soak_entries.append(entry)
+
+    if not soak_entries:
+        return None, False
+
+    earliest: datetime | None = None
+    for entry in soak_entries:
+        raw = getattr(entry, "registered_at", None) or getattr(entry, "trained_at", None)
+        if not raw:
+            continue
+        try:
+            ts = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            continue
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=UTC)
+        if earliest is None or ts < earliest:
+            earliest = ts
+    return earliest, is_live
+
+
+def _settlement_count(domain: str, since: datetime, db: Any) -> int:
+    """Count settlement events for ``domain`` since ``since``.
+
+    Returns 0 on any DB error — soak progress is observability, never a
+    blocker for the dashboard render.
+    """
+    if db is None:
+        return 0
+    try:
+        rows = db.query(
+            "SELECT count(*) FROM sibyl_events "
+            "WHERE channel = 'settlement' AND domain = %s AND created_at >= %s",
+            (domain, since),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("paper_soak: settlement count failed for %s: %s", domain, exc)
+        return 0
+    if not rows:
+        return 0
+    first = rows[0]
+    if isinstance(first, dict):
+        # First column of the row, whatever it's named.
+        return int(next(iter(first.values()), 0) or 0)
+    return int(first[0] or 0)
+
+
+def _approval_status(domain: str, db: Any) -> str:
+    """Most recent resolved PROMOTION_APPROVAL for the domain, or ``'pending'``."""
+    if db is None:
+        return "unknown"
+    try:
+        rows = db.query(
+            "SELECT status FROM chat_actions "
+            "WHERE kind = 'PROMOTION_APPROVAL' "
+            "AND payload ->> 'domain' = %s "
+            "ORDER BY created_at DESC LIMIT 1",
+            (domain,),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("paper_soak: approval lookup failed for %s: %s", domain, exc)
+        return "unknown"
+    if not rows:
+        return "pending"
+    first = rows[0]
+    val = first.get("status") if isinstance(first, dict) else first[0]
+    if val == "resolved":
+        return "approved"
+    return "pending"
+
+
+class PaperSoakProgress:
+    """Compute per-domain paper-soak progress reports.
+
+    Args:
+        registry: ModelRegistry to read shadow/production registrations from.
+            Falls back to lazy ``ModelRegistry()`` construction.
+        db: SibylDatabase for sibyl_events + chat_actions reads. Falls back
+            to lazy ``SibylDatabase.from_env()`` construction. Pass an
+            in-memory stub for tests.
+        domains: Domains to report on. Defaults to :data:`DEFAULT_DOMAINS`.
+        now: Reference timestamp (injectable for testing).
+    """
+
+    def __init__(
+        self,
+        registry: Any | None = None,
+        db: Any | None = None,
+        *,
+        domains: tuple[str, ...] = DEFAULT_DOMAINS,
+        now: datetime | None = None,
+    ) -> None:
+        if registry is None:
+            from sibyl.models.registry import ModelRegistry  # local import
+
+            registry = ModelRegistry()
+        if db is None:
+            try:
+                from sibyl.db import SibylDatabase  # local import
+
+                db = SibylDatabase.from_env()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("paper_soak: db unavailable: %s", exc)
+                db = None
+        self._registry = registry
+        self._db = db
+        self._domains = domains
+        self._now = now or datetime.now(tz=UTC)
+
+    def report_one(self, domain: str) -> PaperSoakReport:
+        soak_start, is_live = _soak_start_from_registry(domain, self._registry)
+        in_soak = soak_start is not None
+
+        days_elapsed: int | None = None
+        settlement_events = 0
+        if in_soak:
+            assert soak_start is not None  # for mypy
+            days_elapsed = _days_between(soak_start, self._now)
+            settlement_events = _settlement_count(domain, soak_start, self._db)
+
+        approval = _approval_status(domain, self._db) if in_soak else "not_required"
+        reconciliation = "unknown"  # see module docstring
+
+        status: str
+        if is_live:
+            status = "live"
+        elif not in_soak:
+            status = "not_in_soak"
+        else:
+            status = "in_progress"
+
+        verdict, blockers = _verdict(
+            in_soak=in_soak,
+            is_live=is_live,
+            days_elapsed=days_elapsed,
+            settlement_events=settlement_events,
+            reconciliation=reconciliation,
+            approval=approval,
+        )
+        if verdict == "READY":
+            status = "ready"
+
+        return PaperSoakReport(
+            domain=domain,
+            status=status,
+            soak_start=soak_start.isoformat() if soak_start else None,
+            days_elapsed=days_elapsed,
+            days_target=SOAK_DAYS_TARGET,
+            settlement_events=settlement_events,
+            events_target=SOAK_EVENTS_TARGET,
+            reconciliation_status=reconciliation,
+            approval_status=approval,
+            gate_verdict=verdict,
+            blockers=blockers,
+        )
+
+    def report_all(self) -> list[PaperSoakReport]:
+        return [self.report_one(d) for d in self._domains]
+
+    @staticmethod
+    def to_dict(report: PaperSoakReport) -> dict[str, Any]:
+        return asdict(report)
+
+
+__all__ = [
+    "DEFAULT_DOMAINS",
+    "PaperSoakProgress",
+    "PaperSoakReport",
+    "SOAK_DAYS_TARGET",
+    "SOAK_EVENTS_TARGET",
+]

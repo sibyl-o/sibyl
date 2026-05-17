@@ -35,6 +35,34 @@ repos:
         language: system
         files: '^\.github/(workflows|actions)/.*\.ya?ml$'
         pass_filenames: false
+      # Observability-pairs lint. Catches the recurring write-path-only-fix
+      # bug class (PRs #71/#78/#80/#123) where an observability table is
+      # inserted into but never read by any operator-facing surface.
+      - id: check-observability-pairs
+        name: Observability write/read pair lint
+        entry: uv run python scripts/check_observability_pairs.py
+        language: system
+        files: '^(src/|scripts/check_observability_pairs\.py$)'
+        pass_filenames: false
+      # Test-time API drift lint. Catches monkeypatch.setattr targets that
+      # no longer exist on the module (the 3-layer IBKR test-rot pattern
+      # — kwarg → _probe → tick()). Module imports run; failures show as
+      # UNIMPORTABLE rather than blocking.
+      - id: check-test-api-drift
+        name: Test-time API drift lint
+        entry: uv run python scripts/check_test_api_drift.py
+        language: system
+        files: '^(tests/|src/|scripts/check_test_api_drift\.py$)'
+        pass_filenames: false
+      # Pane → route drift lint. Catches /api/... URLs in portal JS/HTML
+      # that don't match any route in docs/api/portal_openapi.yaml — the
+      # pane would silently 404 or render empty in production.
+      - id: check-panes-against-routes
+        name: Pane → FastAPI route drift lint
+        entry: uv run python scripts/check_panes_against_routes.py
+        language: system
+        files: '^(src/sibyl/monitoring/static/portal/|docs/api/portal_openapi\.yaml|scripts/check_panes_against_routes\.py$)'
+        pass_filenames: false
 
   # Secret scanning — locally blocks the `git commit` of credentials before
   # they hit GitHub. The CI workflow in `.github/workflows/ci.yml` runs the

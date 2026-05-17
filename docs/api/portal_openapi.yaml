@@ -764,6 +764,53 @@ components:
         error:
           type: string
 
+    PaperSoakReport:
+      type: object
+      properties:
+        domain:
+          type: string
+        status:
+          type: string
+          enum: [not_in_soak, in_progress, ready, live, unknown]
+        soak_start:
+          type: string
+          nullable: true
+          description: ISO 8601 UTC timestamp when soak began (earliest shadow/production registration).
+        days_elapsed:
+          type: integer
+          nullable: true
+        days_target:
+          type: integer
+        settlement_events:
+          type: integer
+        events_target:
+          type: integer
+        reconciliation_status:
+          type: string
+          enum: [ok, stale, unknown]
+        approval_status:
+          type: string
+          enum: [approved, pending, not_required, unknown]
+        gate_verdict:
+          type: string
+          enum: [READY, WAITING, NOT_IN_SOAK, LIVE]
+        blockers:
+          type: array
+          items:
+            type: string
+
+    PaperSoakAllResponse:
+      type: object
+      properties:
+        domains:
+          type: array
+          items:
+            $ref: '#/components/schemas/PaperSoakReport'
+        count:
+          type: integer
+        error:
+          type: string
+
     RiskGatesResponse:
       type: object
       properties:
@@ -1859,6 +1906,41 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AlphaFunnelResponse'
+
+  /api/portal/paper_soak:
+    get:
+      tags: [risk]
+      summary: Per-domain paper-soak progress (ADR-004 promotion gate)
+      description: |
+        For each plugin domain, reports position along the four ADR-004
+        gates: 4-week clock, 100+ settlement events, reconciliation,
+        operator approval. Soft-fails to `{domains: [], error: ...}`.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaperSoakAllResponse'
+
+  /api/portal/paper_soak/{domain}:
+    get:
+      tags: [risk]
+      summary: Single-domain paper-soak progress detail
+      parameters:
+        - in: path
+          name: domain
+          required: true
+          schema:
+            type: string
+          description: Domain name (equities, crypto, nfl, mlb, nhl, weather, economics, futures).
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaperSoakReport'
 
   /api/portal/worklist:
     get:

@@ -1,0 +1,114 @@
+<div class="page-title">
+  Paper-Soak Progress · <span id="paper-soak-ready-count" class="badge">…</span> ready ·
+  <span id="paper-soak-waiting-count" class="badge">…</span> waiting ·
+  <span class="muted">ADR-004 promotion gate · 60s refresh</span>
+</div>
+
+<div class="grid cols-12">
+  <div class="span-12">
+    <div class="widget" data-widget-id="paper-soak-board">
+      <div class="widget-header">
+        <span class="title">Per-domain ADR-004 promotion gate</span>
+        <span class="muted">28d clock · 100+ events · reconciliation · operator approval</span>
+      </div>
+      <div class="widget-body" id="paper-soak-mount"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets || {};
+  const state = { pollTimer: null };
+
+  function verdictClass(v) {
+    if (v === "READY") return "badge good";
+    if (v === "LIVE") return "badge good";
+    if (v === "WAITING") return "badge warn";
+    if (v === "NOT_IN_SOAK") return "badge muted";
+    return "badge";
+  }
+
+  function progressCell(n, target) {
+    const num = n == null ? 0 : n;
+    const tgt = target || 1;
+    const pct = Math.min(100, Math.round((num / tgt) * 100));
+    // Inline bar with the numeric label overlaid — easier to scan than just
+    // "47 / 100" by itself.
+    const cls = pct >= 100 ? "good" : (pct >= 50 ? "warn" : "bad");
+    return `<div class="bar-wrap" title="${num} / ${tgt}">
+              <div class="bar-fill bar-${cls}" style="width:${pct}%"></div>
+              <span class="bar-label">${num} / ${tgt}</span>
+            </div>`;
+  }
+
+  async function loadSoak() {
+    const root = document.getElementById("paper-soak-mount");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/paper_soak");
+      const rows = (data.domains || []).map(d => ({
+        domain: d.domain,
+        status: d.status,
+        verdict: d.gate_verdict,
+        clock: progressCell(d.days_elapsed, d.days_target),
+        events: progressCell(d.settlement_events, d.events_target),
+        reconciliation: d.reconciliation_status,
+        approval: d.approval_status,
+        blockers: (d.blockers || []).join("; ") || "—",
+        _verdict_class: verdictClass(d.gate_verdict),
+      }));
+      W.DenseTable.render(root, {
+        pageSize: 12,
+        search: false,
+        columns: [
+          { key: "domain",        label: "Domain" },
+          { key: "verdict",       label: "Verdict",
+            render: r => `<span class="${r._verdict_class}">${App.escapeHtml(r.verdict)}</span>` },
+          { key: "clock",         label: "Clock (28d)",
+            render: r => r.clock },
+          { key: "events",        label: "Settlement (100)",
+            render: r => r.events },
+          { key: "reconciliation", label: "Reconciliation" },
+          { key: "approval",      label: "Approval" },
+          { key: "blockers",      label: "Blockers" },
+        ],
+        rows,
+      });
+      const readyCount = rows.filter(r => r.verdict === "READY" || r.verdict === "LIVE").length;
+      const waitingCount = rows.filter(r => r.verdict === "WAITING").length;
+      const rc = document.getElementById("paper-soak-ready-count");
+      const wc = document.getElementById("paper-soak-waiting-count");
+      if (rc) {
+        rc.textContent = String(readyCount);
+        rc.className = "badge " + (readyCount > 0 ? "good" : "muted");
+      }
+      if (wc) {
+        wc.textContent = String(waitingCount);
+        wc.className = "badge " + (waitingCount > 0 ? "warn" : "muted");
+      }
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">paper_soak load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
+
+  function startPolling() {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(() => {
+      if (!document.getElementById("paper-soak-mount")) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+        return;
+      }
+      loadSoak();
+    }, 60000);
+  }
+
+  App.pages = App.pages || {};
+  App.pages["paper-soak"] = function () {
+    loadSoak();
+    startPolling();
+  };
+})();
+</script>

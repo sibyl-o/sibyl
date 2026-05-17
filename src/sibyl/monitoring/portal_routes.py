@@ -2448,6 +2448,46 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "error": _safe_error(exc),
             }
 
+    @router.get("/api/portal/paper_soak")
+    async def api_portal_paper_soak_all(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-domain paper-soak progress against the ADR-004 promotion gate.
+
+        Reports each domain's position along the four gates: 4-week clock,
+        100+ settlement events, reconciliation status, and operator approval.
+        Companion to ``/api/portal/paper_soak/{domain}`` for single-domain
+        detail; both share the :class:`PaperSoakReport` shape.
+
+        Soft-fails to ``{domains: [], error: "..."}`` so the dashboard pane
+        renders "no data" rather than 500-ing.
+        """
+        try:
+            from sibyl.monitoring.paper_soak import PaperSoakProgress
+
+            soak = PaperSoakProgress()
+            reports = [PaperSoakProgress.to_dict(r) for r in soak.report_all()]
+            return {"domains": reports, "count": len(reports)}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("paper_soak read failed: %s", exc)
+            return {"domains": [], "count": 0, "error": _safe_error(exc)}
+
+    @router.get("/api/portal/paper_soak/{domain}")
+    async def api_portal_paper_soak_one(
+        domain: str,
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Single-domain paper-soak progress detail."""
+        try:
+            from sibyl.monitoring.paper_soak import PaperSoakProgress
+
+            soak = PaperSoakProgress()
+            report = soak.report_one(domain)
+            return PaperSoakProgress.to_dict(report)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("paper_soak detail failed for %s: %s", domain, exc)
+            return {"domain": domain, "error": _safe_error(exc)}
+
     # -- Hover-card popover data --------------------------------------------
 
     @router.get("/api/portal/hover-card")
