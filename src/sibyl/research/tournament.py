@@ -61,6 +61,13 @@ class ChallengerSpec:
     source_ticket_id: int | None = None  # HYPOTHESIS ticket that spawned this
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     notes: str = ""
+    # Per-challenger inference path (plan item #2). When set, the binary
+    # scorer only consumes validator_outcome rows whose ``model_id``
+    # matches this string — so each challenger scores its *own*
+    # predictions instead of every prediction in the domain. Leaving it
+    # None preserves the legacy "all-outcomes" behavior used by baseline
+    # specs from ``seed_tournament_challengers.py``.
+    model_id_filter: str | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -927,8 +934,17 @@ def score_round_for_binary_challenger(
     window_days: int = 30,
     outcomes_path: str = "data/validator_outcomes.jsonl",
     cohort_label: str = "",
+    model_id_filter: str | None = None,
 ) -> RoundResult:
-    """Compute one tournament round for a crypto challenger.
+    """Compute one tournament round for a binary-outcome challenger.
+
+    When ``model_id_filter`` is set, only validator-outcome rows whose
+    ``model_id`` matches the filter contribute to the Brier score —
+    each challenger scores its own predictions, not the union of every
+    model that produced a signal in the domain. Leaving the filter None
+    preserves the legacy "all-outcomes" behavior used by baseline specs
+    (``seed_tournament_challengers.py``); per-challenger inference
+    seeds (``seed_crypto_v17_cohort.py``) pass the filter through.
 
     Methodology:
       1. Read ``validator_outcomes.jsonl`` (populated by
@@ -992,6 +1008,8 @@ def score_round_for_binary_challenger(
                 continue
             if (row.get("domain") or "") != domain:
                 continue
+            if model_id_filter is not None and row.get("model_id") != model_id_filter:
+                continue
             settled_at = row.get("settled_at") or ""
             try:
                 settled_ts = datetime.fromisoformat(settled_at)
@@ -1018,7 +1036,8 @@ def score_round_for_binary_challenger(
     else:
         brier = sse / n
         ic = 1.0 - brier
-        notes = f"domain={domain} window={window_days}d brier={brier:.4f}"
+        filter_note = f" model_id={model_id_filter}" if model_id_filter else ""
+        notes = f"domain={domain} window={window_days}d brier={brier:.4f}{filter_note}"
     logger.info(
         "%s tournament round: challenger=%s as_of=%s n_obs=%d ic=%s",
         domain,
@@ -1045,19 +1064,23 @@ def score_round_for_crypto_challenger(
     window_days: int = 30,
     outcomes_path: str = "data/validator_outcomes.jsonl",
     cohort_label: str = "",
+    model_id_filter: str | None = None,
 ) -> RoundResult:
     """Backward-compat alias for :func:`score_round_for_binary_challenger`.
 
     Stage 3b shipped this name; Stage 3d generalized the body. Existing
     tests + the registry's crypto scorer-adapter still reference the
     old name, so this thin wrapper preserves both call sites without
-    requiring a rename across the codebase.
+    requiring a rename across the codebase. The ``model_id_filter``
+    passthrough was added with plan item #2 so the v17 cohort can
+    seed challengers via either entry point.
     """
     return score_round_for_binary_challenger(
         challenger_name=challenger_name,
         as_of=as_of,
         domain="crypto",
         window_days=window_days,
+        model_id_filter=model_id_filter,
         outcomes_path=outcomes_path,
         cohort_label=cohort_label,
     )

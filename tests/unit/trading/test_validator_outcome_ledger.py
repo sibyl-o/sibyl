@@ -108,6 +108,25 @@ class TestRecordDecision:
         record_decision(_signal(), _result(), decisions_path=ledger)
         assert ledger.exists()
 
+    def test_model_id_from_signal_metadata(self, tmp_path: Path):
+        # Plan item #2: signals that set metadata["model_id"] surface it
+        # in the decision-row snapshot so the eventual outcome row carries
+        # the tag for the tournament's per-challenger filter.
+        ledger = tmp_path / "decisions.jsonl"
+        sig = _signal()
+        sig.metadata["model_id"] = "crypto_tft_v17"
+        record_decision(sig, _result(), decisions_path=ledger)
+        row = json.loads(ledger.read_text().strip())
+        assert row["signal"]["model_id"] == "crypto_tft_v17"
+
+    def test_model_id_absent_yields_none(self, tmp_path: Path):
+        # Legacy strategies (no model_id in metadata) leave the snapshot
+        # field as None so downstream consumers can skip cleanly.
+        ledger = tmp_path / "decisions.jsonl"
+        record_decision(_signal(), _result(), decisions_path=ledger)
+        row = json.loads(ledger.read_text().strip())
+        assert row["signal"]["model_id"] is None
+
 
 class TestValidatorOutcomeRecorder:
     def test_emits_outcome_on_settlement_match(self, tmp_path: Path):
@@ -129,6 +148,40 @@ class TestValidatorOutcomeRecorder:
         assert row["outcome_correct"] is True  # side=yes + outcome=True
         assert row["realized_pnl_cents"] == 350
         assert row["domain"] == "nfl"
+
+    def test_outcome_row_carries_model_id(self, tmp_path: Path):
+        # Plan item #2: outcome rows expose model_id at the top level so
+        # tournament scorers can filter cheaply without nested access.
+        decisions = tmp_path / "decisions.jsonl"
+        outcomes = tmp_path / "outcomes.jsonl"
+        sig = _signal()
+        sig.metadata["model_id"] = "crypto_kan_v17"
+        record_decision(sig, _result(), decisions_path=decisions)
+
+        recorder = ValidatorOutcomeRecorder(
+            decisions_path=decisions,
+            outcomes_path=outcomes,
+        )
+        recorder.on_settlement(_settlement())
+
+        rows = load_outcomes(outcomes)
+        assert len(rows) == 1
+        assert rows[0]["model_id"] == "crypto_kan_v17"
+
+    def test_outcome_row_model_id_none_for_legacy(self, tmp_path: Path):
+        decisions = tmp_path / "decisions.jsonl"
+        outcomes = tmp_path / "outcomes.jsonl"
+        record_decision(_signal(), _result(), decisions_path=decisions)
+
+        recorder = ValidatorOutcomeRecorder(
+            decisions_path=decisions,
+            outcomes_path=outcomes,
+        )
+        recorder.on_settlement(_settlement())
+
+        rows = load_outcomes(outcomes)
+        assert len(rows) == 1
+        assert rows[0]["model_id"] is None
 
     def test_no_match_no_write(self, tmp_path: Path):
         decisions = tmp_path / "decisions.jsonl"
