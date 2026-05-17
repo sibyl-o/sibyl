@@ -112,8 +112,35 @@ def check_chat_actions_pg() -> Finding:
     description="LessonsStore.write + read-back probe",
 )
 def check_lessons_round_trip() -> Finding:
+    # Off-host (CI, dev laptop) lacks PG + may lack psycopg2.
+    # `psycopg2` not installed → optional extras absent, not a prod break.
+    # PG unreachable / no creds → off-host or pre-bootstrap, not a prod break.
+    # `SIBYL_AUDIT_ENFORCE_PROD=1` (set in /etc/sibyl/env on gmk) re-enables
+    # the strict block_deploy behaviour for the production audit run.
+    enforce_prod = os.environ.get("SIBYL_AUDIT_ENFORCE_PROD") == "1"
+    nonprod_sev: str = "info"
     try:
         from sibyl.learning.lessons import LessonsStore
+    except ModuleNotFoundError as exc:
+        # Optional third-party dep (psycopg2-binary) missing — env doesn't
+        # have the `nfl`/`prod` extras. Not a prod-break.
+        if "psycopg2" in str(exc) and not enforce_prod:
+            return Finding(
+                surface="lessons/store",
+                check_id="lessons_store_round_trip",
+                severity=nonprod_sev,
+                ok=True,
+                summary="psycopg2 not installed in this env (off-host or missing extras)",
+                actual=str(exc)[:200],
+            )
+        return Finding(
+            surface="lessons/store",
+            check_id="lessons_store_round_trip",
+            severity="block_deploy" if enforce_prod else "warn",
+            ok=False,
+            summary=f"LessonsStore import failed: {type(exc).__name__}",
+            actual=str(exc)[:200],
+        )
     except Exception as exc:
         return Finding(
             surface="lessons/store",
@@ -126,14 +153,24 @@ def check_lessons_round_trip() -> Finding:
     try:
         store = LessonsStore()
     except Exception as exc:
+        # PG unreachable or DB_PASSWORD unset is typical off-host. Only
+        # gate-block when explicitly running the production audit profile.
+        sev = "block_deploy" if enforce_prod else nonprod_sev
+        ok_when_nonprod = not enforce_prod
         return Finding(
             surface="lessons/store",
             check_id="lessons_store_round_trip",
-            severity="block_deploy",
-            ok=False,
-            summary=f"LessonsStore() init failed: {type(exc).__name__}",
+            severity=sev,
+            ok=ok_when_nonprod,
+            summary=(
+                f"LessonsStore() init failed: {type(exc).__name__}"
+                if enforce_prod
+                else "LessonsStore() init failed (off-host: PG unreachable)"
+            ),
             actual=str(exc)[:300],
-            remediation="verify PG up + lessons table exists (migration 011)",
+            remediation=(
+                "verify PG up + lessons table exists (migration 011)" if enforce_prod else ""
+            ),
         )
 
     probe_summary = f"audit-probe-{int(time.time())}"
@@ -149,7 +186,7 @@ def check_lessons_round_trip() -> Finding:
         return Finding(
             surface="lessons/store",
             check_id="lessons_store_round_trip",
-            severity="block_deploy",
+            severity="block_deploy" if enforce_prod else "warn",
             ok=False,
             summary=f"LessonsStore.write failed: {type(exc).__name__}",
             actual=str(exc)[:300],
@@ -290,8 +327,31 @@ def check_ipc_heartbeat() -> Finding:
     description="MCP server module imports + exposes the expected tool count",
 )
 def check_mcp_tools() -> Finding:
+    # `mcp` package lives in the `openclaw` extra — absent in dev/CI envs.
+    # SIBYL_AUDIT_ENFORCE_PROD=1 (set in /etc/sibyl/env on gmk) re-enables
+    # strict block_deploy for the production audit run.
+    enforce_prod = os.environ.get("SIBYL_AUDIT_ENFORCE_PROD") == "1"
     try:
         from sibyl.mcp import server as mcp_server  # noqa: F401
+    except ModuleNotFoundError as exc:
+        if "mcp" in str(exc) and not enforce_prod:
+            return Finding(
+                surface="mcp/server",
+                check_id="mcp_tools_enumerate",
+                severity="info",
+                ok=True,
+                summary="mcp package not installed in this env (off-host or missing extras)",
+                actual=str(exc)[:200],
+            )
+        return Finding(
+            surface="mcp/server",
+            check_id="mcp_tools_enumerate",
+            severity="block_deploy" if enforce_prod else "warn",
+            ok=False,
+            summary=f"sibyl.mcp.server import failed: {type(exc).__name__}",
+            actual=str(exc)[:300],
+            remediation="investigate the import failure — agents can't read sibyl state",
+        )
     except Exception as exc:
         return Finding(
             surface="mcp/server",

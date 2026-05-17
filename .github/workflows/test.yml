@@ -236,3 +236,24 @@ jobs:
         # /etc/sibyl/deploy.conf if present (deploy host), otherwise
         # validates only the pyproject side from CI.
         run: bash scripts/check-deploy-extras.sh
+
+      - name: Sibyl audit pipeline gate (Phase B #14)
+        # Promotes `sibyl audit pipeline` from runnable to required-green
+        # on `pull_request`. The 36+ checks under src/sibyl/auditing/checks/
+        # catch a long tail of code/config drift (anomaly dedup, chat_ops
+        # queue, config presence, dashboard wiring, festina source
+        # freshness, flywheel tournament liveness, model registry
+        # consistency, routines budget, runtime guards, systemd timers).
+        #
+        # CI runs without SIBYL_AUDIT_ENFORCE_PROD=1, so the two
+        # production-only checks (`lessons_store_round_trip`,
+        # `mcp_tools_enumerate`) self-skip with `info` when their
+        # optional extras (`mcp` from `openclaw`, PG from `nfl`) aren't
+        # reachable. gmk's /etc/sibyl/env sets ENFORCE_PROD=1 so the
+        # pre-flight `sibyl audit pipeline` there still gates on import.
+        #
+        # `--no-write-lessons` keeps the lessons table clean in CI.
+        # Default `--fail-on-block-deploy` exits non-zero only on
+        # block_deploy findings; WARN findings (host-state artifacts,
+        # tournament leaderboards, etc.) don't fail CI.
+        run: uv run sibyl audit pipeline --no-write-lessons
