@@ -1,62 +1,88 @@
-# Session Handoff — 2026-05-13 → 2026-05-15 (Mac sprint)
+# Session Handoff — 2026-05-16/17 (Phase B §E closeout)
 
-Three-day sprint covering the 2026-05-13 multi-domain outage RCA + recovery, the dashboard freshness chain, and a structural fix for parallel Claude Code sessions.
+Tail end of the §E PR-bucket cycle from the post-audit Phase B work. Two new PRs opened (#150 PR-E5, #153 PR-E6), one lint fix pushed. The §E bucket (PR-E1 through PR-E6) is now fully shipped.
 
-## What landed on origin/main
+Prior handoff (2026-05-13 → 2026-05-15 Mac sprint, multi-domain outage RCA + freshness chain + parallel-sessions guard) is archived at `handoff/session_handoff_2026-05-13_to_15.md`.
 
-| PR | Title | Outcome |
+## What landed / is open
+
+| PR | Status | Title |
 |---|---|---|
-| #69 | `postmortem: 2026-05-13 multi-domain outage + integration test backbone` | Full RCA + 6 integration tests + recovery script + zombie detector. Action items P0/P1/P2 listed. |
-| #80 | `fix(dashboard): per-ticker canary AAPL.parquet → newest-sibling mtime` | Dashboard `_data_freshness` reader now uses `max(mtime in dir)` instead of AAPL specifically when canary path matches `*/AAPL.parquet`. Fixes the "rate-limit truncates ticker list, panel goes red despite ingest working" pattern. |
-| #82 | `feat(freshness): .last_check sidecar decouples ingest-verification from data freshness` | New helper `_write_last_check_sidecar(dir, source=..., ...)` writes JSON sidecar at end of event-driven ingest cycles. Dashboard reader takes `max(canary_mtime, sidecar_mtime)`. First adoption: `_ingest_uw_analysts`. |
-| #84 | `feat(freshness): extend .last_check sidecar to 11 sparse equities sources` | 10 direct sidecars + `_ingest_generic_uw_ticker` helper covers 8 more UW lanes. Source-grep test fails CI if any new sparse method skips. |
-| #91 | `feat(workflow): worktree-based parallel Claude Code sessions with branch-claim guard` | New scripts (`new-claude-session.sh`, `end-claude-session.sh`, `install-session-hook.sh`, `_session-guard.sh`) + `.gitignore` entry + CLAUDE.md section + `docs/parallel-sessions.md`. Pre-commit hook refuses commits whose branch/cwd doesn't match the worktree's `.claude-session.json` owner. |
+| #150 | OPEN (CI pending, lint-fix pushed) | feat(models): feature_schema.json substrate (Phase B #22, audit F3) |
+| #153 | OPEN (CI pending at handoff) | feat(futures): paper service wired (Phase B #16, ADR-003 Phase 1) |
 
-Plus a parallel branch (`claude/2026-05-14-pm13-zombie-check-timer`) shipped PM-13 (zombie_check.sh wired as boot+hourly timer) and PM-14 (paper-trader unit ExecStartPre guards) via separate commits.
+Both PRs follow the substrate-first pattern that worked for the rest of the bucket — ship the contract + glue, defer per-domain/per-fetcher work to follow-ups. Detailed scope is in each PR body and at auto-memory `~/.claude/projects/-Users-dro-rice-sibyl/memory/project_2026-05-16_phase_b_e5_e6.md`.
 
-## 2026-05-13 outage (the trigger)
+## Architecture additions
 
-Single unattended-upgrades kernel reboot on 2026-05-11 04:02 EDT exposed 3+ pre-existing latent fragilities in cascade:
-1. PR #65 tightened `/etc/sibyl/env` to `0600 root:sibyl` — systemd user manager runs as uid=sibyl; 0600=owner-only-read killed 26 user units + 2 system units with `EnvironmentFile: Permission denied`.
-2. `claude` CLI + node binary missing from gmk; ~10 wrapper-dependent services (digest/synth/anomaly/lessons) cascade-failed.
-3. `ibgateway.service` had `Restart=on-failure` but IB Gateway exits cleanly status=0 once per day per IB protocol → gateway stayed dead for 9.5h with 572 consecutive probe failures.
-4. **The actual crypto-flicker root cause**: a zombie trader process (PID 2647) from a defunct `/opt/sibyl/current/` install survived the reboot, escaped systemctl's cgroup, kept writing stale `kill_switch.triggered=true` to `paper_crypto_state.json`. Plus 3 root-owned tournament zombies. `pgrep -af` revealed them; `kill -9` fixed.
+### `sibyl.models.feature_schema` (#150)
 
-Full RCA in `docs/postmortems/2026-05-13-multi-domain-outage.md`.
+Module describing the input contract for any `PredictionModel.predict()` call:
 
-## Architectural artifacts added
+- `FeatureSpec(name, dtype, nullable)` — single-feature contract
+- `FeatureSchema(model_id, model_version, features, schema_version, written_at)` — full contract with `validate(inputs: dict)` raising `FeatureSchemaError` on missing/unknown/None-for-non-nullable/NaN-for-non-nullable
+- `write_feature_schema(model_dir, schema)` — atomic via `.tmp` + `Path.replace()`
+- `read_feature_schema(model_dir) -> FeatureSchema | None` — None when absent (graceful for pre-PR models); raises only when JSON is malformed
 
-### Freshness decoupling
+Dtype is intentionally NOT validated at `predict()` time — pandas/numpy boundary handles dtype coercion better than per-key isinstance checks. The dtype field exists so a static CI check can compare trainer-emitted vs predictor-expected schemas without touching runtime.
 
-The dashboard's `_DATA_SOURCES` panel now answers **"did the ingest run at all"** rather than **"is this specific ticker refreshed"**. Two layered fixes:
+Catches the silent schema-drift class that hit crypto pre-PR `ee5187de` (4 plugin-context keys missing → 8 features silently NaN'd → degraded model with no escalation). Today's only defense is `PredictionQualityGate` which fires AFTER the bad prediction; this gives a fail-closed boundary check.
 
-- **PR #80** (newest-sibling): `mtime = max(s.stat().st_mtime for s in p.parent.glob("*.parquet"))` when path looks like `*/AAPL.parquet`. Catches rate-limit truncation that skips alphabetically-early tickers.
-- **PR #82/#84** (`.last_check` sidecar): every event-driven sparse ingest cycle writes `<dir>/.last_check` with `{checked_at, source, universe_size, tickers_with_signals}`. Dashboard takes `max(canary_mtime, sidecar_mtime)`. Decouples "last data change" from "last verification" — relevant for sources where individual tickers go quiet for days (analyst ratings, SEC filings, insider txns, FMP forward calendars).
+### Futures strategy wiring (#153)
 
-### Parallel-sessions guard
+`FuturesStrategyConfig` in `sibyl.config.schema` + loader.py wiring + `create_strategy("futures", ...)` in `sibyl.cli.factory` returning a `TSMOMStrategy` from the TOML `[strategy.futures]` block.
 
-The session repeatedly hit a bug: two Claude Code sessions sharing `/Users/dro/rice/sibyl/` collided on branch state, with `git commit` from session B landing on session A's branch with session A's staged files. PR #91 ships the fix:
+- Config knobs: `enabled_roots`, `lookback_observations` (252 = MoP 2012), `target_vol_annualized` (10%), `max_leverage_per_family`, `max_contracts_per_family`, `base_capital_cents`, `min_signal_magnitude`, `rebalance_cooldown_seconds`, `series_source` ("none" | "parquet"), `beta_hedge_enabled` (no-op today), `beta_hedge_underlying`, `beta_hedge_target_beta`.
+- `series_source = "none"` (default) is **boot-smoke mode**: TSMOM has no fetcher → emits no signals → systemd unit deploys "alive but inert" before the parquet pipeline lands. Pattern worth re-using for any future strategy whose data dependency hasn't shipped yet.
+- `parquet_series_fetcher.build_parquet_series_fetcher(base_dir)` reads `<ROOT>_continuous.parquet`, returns None when missing, sorts date-ascending.
+- `configs/paper_futures.toml` + `deploy/systemd-user/sibyl-paper-futures.service` (mirrors `sibyl-paper-equities.service`).
 
-- `scripts/new-claude-session.sh <tag>` → creates `../sibyl-<tag>/` worktree on `claude/<tag>-YYYY-MM-DD`, writes `.claude-session.json`, registers in `~/.claude/plans/active-sessions.json`, installs pre-commit guard
-- `scripts/end-claude-session.sh <tag>` → pushes unpushed commits, removes worktree, deregisters
-- `scripts/_session-guard.sh` → pre-commit body checking branch/cwd/dual-claim with verbose abort messages
+## Lint gotcha worth carrying forward
 
-Worktrees without `.claude-session.json` are unaffected (legacy main checkout, subagent worktrees).
+PR #150's first push failed CI lint (ruff I001 import sort) on `tests/unit/models/test_feature_schema.py` even though local `ruff check` passed pre-commit. Root cause: the file was lost during a harness branch-flip mid-session and recreated by hand from conversation context — losing the import block's exact ruff-normalized form.
 
-## What's NOT yet done (open follow-ups)
+**Lesson**: regenerated files need a full re-lint, not a trust-the-context lint. Always run BOTH `uv run ruff check src/ tests/` and `uv run ruff format --check src/ tests/` against the actual branch's working tree before push, especially after any harness recovery. The fix was a 1-line commit; the cost was one CI cycle.
 
-| Item | Status |
+## Open follow-ups created by this session
+
+| Item | Notes |
 |---|---|
-| Action item 6 from postmortem (paper-trader re-trip loop after `daily_reset_killswitch`) | Open. Real bug — script writes `triggered=false`, trader re-trips within seconds. Needs investigation of `update_equity` calls during restart. |
-| Action item 7 (KillSwitch._trigger() persists to `sibyl_events`) | Partially landed in PR audit closeout; verify all 6 placeholder audit-event types are wired. |
-| F1 IBKR ledger paper verification | Still open from 2026-05-10 followups. Curl `/api/portal/positions/ledger?account=paper:ibkr` on gmk. |
-| Sidecar adoption for crypto/onchain + crypto/fear_greed | Out of scope (single-file top-level, not per-asset). Not needed but documented. |
-| `claude /login` interactive on gmk | `~/.claude/.credentials.json` expired; lessons-daily-synth falls back to Ollama which times out on 33k-char prompts. Operator action only. |
+| Per-trainer `feature_schema.json` emission | 7 follow-up PRs. Each domain's trainer writes the schema alongside `metadata.json`; each predictor reads + validates at `predict()` startup. Start with crypto — was the original audit F3 trigger. |
+| Parquet continuous-series builder | `scripts/build_continuous_series.py` walks IBKR historical-bar parquet → `data/futures/<ROOT>_continuous.parquet`. Flip `series_source = "parquet"` in config when this lands. |
+| `EquityIndexBetaHedge` ensemble wiring | Config knob `beta_hedge_enabled` exists but no-ops. Needs ensemble composition: TSMOM emits long/short notional → BetaHedge subtracts SPY beta. |
+| `futures` domain plugin | `create_domain_plugin("futures", ...)` routing futures contract IDs to a `FuturesPredictionModel`. Not required for TSMOM (signal-only). |
+| Phase B #13/#15/#26 | Deferred strategic items. See auto-memory `project_phase_b_deferred_strategic.md`. |
+| Phase B #27-#30 | Operator-only / strategic stance. Skip on planning rounds. See auto-memory `project_phase_b_operator_only_items.md`. |
 
-## State of the world at handoff
+## Parallel-session open PRs (not from this session)
 
-- 0 active halts on dashboard, IBKR green w/100+ consecutive successes
-- 0 stale heartbeats (sidecar wrote for uw_analysts at 2026-05-14T21:44Z)
-- Test suite: 19,287 unit + 613 integration (19,900 total)
-- 98 models in registry (6 prod / 1 shadow / 4 candidate / 37 experimental / 50 deprecated)
-- 290 deploy units (215 system-scope + 75 user-scope)
+| PR | Title |
+|---|---|
+| #149 | ci: integration tests in CI (PR 4 of CI hardening sprint) |
+| #151 | chore(domains): migrate NFL/NHL R-ingestion defaults 5544/devdb01 → 5433/sibyl |
+| #152 | ci+deploy: nightly + operational hygiene (PR 5 of CI hardening sprint) |
+
+These are from a parallel session (cloud ultraplan / ChatOps lane). Don't touch — let that session merge them on its own cadence.
+
+## Branch hygiene
+
+Local feature branches from prior PR cycles still present. Mine: `feat/feature-schema-json` (#150), `feat/futures-paper-service` (#153). Other ~15 branches are from merged §A-§E PRs and other sessions — safe to delete once upstreams are gone, but no destructive cleanup attempted this session per project rules.
+
+`git stash list` empty. No uncommitted work. Currently on `main` at origin/main.
+
+## Reading order for next session
+
+1. `TODOS.md` "Open — Session 2026-05-16/17 (Phase B §E closeout — PR-E5 + PR-E6)" — punch list with backlinks.
+2. Auto-memory `project_2026-05-16_phase_b_e5_e6.md` — design rationale + lint-gotcha.
+3. Auto-memory `project_phase_b_deferred_strategic.md` + `project_phase_b_operator_only_items.md` — what's left + what to skip.
+4. PR bodies #150 and #153 — full design notes + per-PR follow-up roadmap.
+
+## Next planning round
+
+§E is closed. The natural next sessions:
+
+- **Per-trainer `feature_schema.json` emission** — crypto first (original F3 trigger). Each trainer is small (one extra `write_feature_schema()` call + a predictor-side read at startup). Bundle 2-3 domains per PR.
+- **Phase B #15 OCaml IPC writers** — check `gh pr list` first for any in-flight OCaml work from the parallel session before scoping.
+- **Phase B #26 per-domain tournament runners** — 4-week project, needs its own scope round.
+
+Phase B punch list is past the substrate-batchable phase. Remaining items are domain-specific or strategic; bundling stops paying.
