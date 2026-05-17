@@ -1,0 +1,27 @@
+[Unit]
+Description=Sibyl crypto v17 cohort shadow trader
+# Runs alongside (not inside) sibyl-paper-crypto.service so a cohort
+# crash never poisons production. Per ADR-005 + the v17 cohort training
+# plan, the cohort writes shadow_record rows to validator_decisions.jsonl
+# that the existing ValidatorOutcomeRecorder joins on settlement —
+# tournament leaderboard then attributes per-architecture Brier scores.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+# Zombie guard (postmortem 2026-05-13 #14) — same pattern as
+# sibyl-paper-crypto.service.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/run_crypto_v17_cohort_shadow.py --config /etc/sibyl/paper-crypto-v17-cohort.toml --data-dir data/crypto
+# Cohort is shadow-only — never gates orders. Restart-on-failure with
+# the same throttling envelope production uses.
+Restart=always
+RestartSec=30
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Install]
+WantedBy=default.target
