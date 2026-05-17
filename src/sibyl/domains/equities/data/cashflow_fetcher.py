@@ -6,6 +6,18 @@ changes are the highest-signal fundamental features for value investing.
 
 Endpoint: GET /cash-flow-statement?symbol={ticker}&period=annual&limit=5
 
+Why `period=annual` (durable answer — fix `8ab57970`, audit item Phase B
+#12, closed 2026-05-17): FMP's `/stable/` route gates `period=quarter` to
+the Premium tier on cashflow + ratios + key-metrics endpoints. The
+2026-05-10 v9 retrain regressed (IR -30%, hit -21pp, 370 features pruned
+to 0) because every quarterly fundamentals call returned 403 → silently
+filled NaN → Boruta pruned the entire fundamentals block. Switching to
+annual restored coverage; the fmpfix retrain (`equities_v9_20260510_fmpfix`)
+came back at rank_ic 0.207 / IR 1.44 / hit 98.65% — the canonical numbers
+that v9 should hit. Annual is the durable answer: free-tier-stable, AND
+year-over-year is the correct cadence for value-investing factors (an
+extra month of quarterly noise doesn't move 252d-horizon ranks).
+
 Usage:
     fetcher = CashFlowFetcher()
     stmts = await fetcher.fetch("AAPL")
