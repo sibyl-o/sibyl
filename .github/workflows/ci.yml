@@ -205,4 +205,92 @@ jobs:
         run: uv sync --extra dev --extra dashboard
       - name: pytest (${{ matrix.shard }})
         run: uv run pytest ${{ matrix.paths }} -q -n 2 -m 'not integration'
-# Comment to trigger CI re-run on 2026-05-16T14:55:18Z
+
+  # Integration tests (PR-only gate, ~615 tests as of 2026-05-16).
+  #
+  # Runs only on `pull_request` — main pushes skip this job because
+  # the same PR that landed on main already ran it. Opt out per-PR
+  # by including `[skip-int]` in the PR title (matches the existing
+  # `[skip ci]` convention).
+  #
+  # Postgres service container: timescaledb image to match prod
+  # (configs/docker-compose.yml). Self-hosted runners run on the
+  # bare host, so the service binds to a runner-assigned port on
+  # 0.0.0.0 — reference via `job.services.postgres.ports['5432']`.
+  # Sibyl reads DB_* env vars (see `NFLDatabaseConfig.from_env`),
+  # so we set those for the pytest invocation.
+  #
+  # Schema bootstrap: `uv run alembic upgrade head` is the same path
+  # `sibyl db migrate` takes. Tests that legitimately need devdb01
+  # data will still skip via the `db` fixture's SELECT-1 probe
+  # (tests/integration/conftest.py).
+  #
+  # `-o "addopts=…"` REPLACES the project's default addopts (which
+  # carry `--disable-socket`). Integration tests need real network
+  # to talk to the postgres TCP socket, so we drop the guard here.
+  integration:
+    runs-on: self-hosted
+    timeout-minutes: 30
+    if: |
+      github.event_name == 'pull_request'
+      && !contains(github.event.pull_request.title, '[skip-int]')
+    services:
+      postgres:
+        image: timescale/timescaledb:latest-pg16
+        env:
+          POSTGRES_USER: sibyl
+          POSTGRES_PASSWORD: sibyl
+          POSTGRES_DB: sibyl
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U sibyl"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      SIBYL_TEST_MODE: '1'
+      DB_HOST: localhost
+      DB_NAME: sibyl
+      DB_USER: sibyl
+      DB_PASSWORD: sibyl
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/clean-runner-tmp
+      - name: Configure UV_CACHE_DIR (per-runner partition)
+        run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
+        with:
+          enable-cache: true
+      - name: Cache .venv (with dashboard + db extras)
+        id: venv-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-db-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          restore-keys: |
+            venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-db-
+      - name: Install dependencies
+        if: steps.venv-cache.outputs.cache-hit != 'true'
+        run: uv sync --extra dev --extra dashboard --extra db
+      - name: Export DB_PORT from service mapping
+        run: echo "DB_PORT=${{ job.services.postgres.ports['5432'] }}" >> "$GITHUB_ENV"
+      - name: Wait for postgres
+        run: |
+          for i in $(seq 1 30); do
+            if pg_isready -h localhost -p "$DB_PORT" -U sibyl >/dev/null 2>&1; then
+              echo "postgres ready after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "postgres failed to become ready" >&2
+          exit 1
+      - name: Apply schema (alembic upgrade head)
+        run: uv run alembic upgrade head
+      - name: pytest -m integration
+        # `-o addopts=…` replaces the default `--disable-socket` so the
+        # postgres TCP fixture isn't blocked; `--maxfail=10` keeps the
+        # job from running 600 more tests after the first cascading
+        # schema mismatch.
+        run: uv run pytest tests/integration -m integration -o "addopts=-n 2 --maxfail=10" --tb=short

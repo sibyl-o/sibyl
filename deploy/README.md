@@ -265,6 +265,26 @@ The script is idempotent — skips runners whose directory already exists. Servi
 
 `.github/workflows/ci.yml` and `test.yml` scope `actions/cache@v4` keys per-runner via `runner.name`. **Do not undo this** — without it, runner N restoring runner 1's `.venv` cache breaks `uv run pytest` because `.venv/bin/pytest` shebangs reference runner 1's `_work` path. Same pattern for opam (`cache-prefix: v3-${{ runner.name }}`) and dune `_build`. See PR #74.
 
+### Runner prerequisites
+
+The `integration:` job in `ci.yml` uses `services: postgres:` (a sibling docker container managed by the runner). The `sibyl` user must be in the `docker` group on each runner host, OR the runner service must launch with supplementary group 115 (`docker`) in its execution environment.
+
+Verify on a fresh runner enrollment:
+
+```bash
+# Effective groups on the runner process (not just `id sibyl`):
+sudo cat /proc/$(systemctl --user show gh-runner.service -p MainPID --value)/status | grep Groups
+# 115 must be in the list. If missing:
+sudo usermod -aG docker sibyl
+for n in '' -2 -3 -4 -5 -6 -7 -8; do systemctl --user restart "gh-runner${n}.service"; done
+```
+
+Smoke test from the runner's working dir:
+
+```bash
+sudo -u sibyl bash -c "cd /home/sibyl/gh-runner/_work && docker run --rm hello-world"
+```
+
 ---
 
 ## Self-hosted services (GMK NucBox)
