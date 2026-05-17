@@ -113,14 +113,18 @@ def test_llm_budget_info_when_under_cap(tmp_path: Path) -> None:
     with patch("sibyl.auditing.checks.routines._ROUTINES_DIR", routines_dir):
         f = check_routine_llm_budget()
     assert f.ok is True
-    assert f.detail["cron_invocations"] == 2
+    # Both lines fire daily (dow=*) so max-fires-per-day = 2.
+    assert f.detail["max_fires_per_day"] == 2
+    assert f.detail["cron_lines_total"] == 2
 
 
 def test_llm_budget_warn_when_over_cap(tmp_path: Path) -> None:
     routines_dir = tmp_path / "r"
     routines_dir.mkdir()
+    # All these lines fire every day (* in the dow field), so a per-day
+    # count of cap+5 over-fires the budget.
     lines = [
-        f"0 {i} * * * /home/sibyl/sibyl/deploy/claude-routines/{i:02d}-x.sh"
+        f"0 {i % 24} * * * /home/sibyl/sibyl/deploy/claude-routines/{i:02d}-x.sh"
         for i in range(_ANTHROPIC_DAILY_CAP + 5)
     ]
     (routines_dir / "crontab.txt").write_text("\n".join(lines) + "\n")
@@ -128,7 +132,30 @@ def test_llm_budget_warn_when_over_cap(tmp_path: Path) -> None:
         f = check_routine_llm_budget()
     assert f.ok is False
     assert f.severity == "warn"
-    assert f.detail["cron_invocations"] > _ANTHROPIC_DAILY_CAP
+    assert f.detail["max_fires_per_day"] > _ANTHROPIC_DAILY_CAP
+
+
+def test_llm_budget_ok_when_weekly_routines_spread_across_days(
+    tmp_path: Path,
+) -> None:
+    """Regression: cron lines spread across distinct weekdays only burn one
+    slot per day, so the budget is satisfied even though the cron-line
+    count is over the cap. This is the semantic fix for the v17-cohort
+    audit run that reported 23 lines as a violation while the busiest
+    day was actually only 12-14 fires."""
+    routines_dir = tmp_path / "r"
+    routines_dir.mkdir()
+    # 21 cron lines, 3 per weekday — never more than 3/day.
+    lines = []
+    for i in range(21):
+        dow = i % 7  # cycles 0..6
+        lines.append(f"0 {i % 24} * * {dow} /home/sibyl/sibyl/deploy/claude-routines/r{i:02d}-x.sh")
+    (routines_dir / "crontab.txt").write_text("\n".join(lines) + "\n")
+    with patch("sibyl.auditing.checks.routines._ROUTINES_DIR", routines_dir):
+        f = check_routine_llm_budget()
+    assert f.ok is True
+    assert f.detail["max_fires_per_day"] == 3
+    assert f.detail["cron_lines_total"] == 21
 
 
 # ── Live-repo regression ───────────────────────────────────────────
@@ -145,4 +172,4 @@ def test_live_slot_20_check_runs() -> None:
 def test_live_llm_budget_check_runs() -> None:
     """Smoke against live crontab.txt."""
     f = check_routine_llm_budget()
-    assert "cron_invocations" in f.detail or "off-host" in f.summary
+    assert "max_fires_per_day" in f.detail or "off-host" in f.summary
