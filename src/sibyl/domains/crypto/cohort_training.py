@@ -299,6 +299,9 @@ def train_and_register(
     # Train hyperparams sidecar — useful for the dashboard's "what was
     # this model trained with" pane and for the v17 calibration step
     # in Phase 2 that needs to know lookback to build inference seqs.
+    # Bind trained_at locally so the ModelEntry call below sees a `str`
+    # (mypy widens the sidecar value type to Collection[str] otherwise).
+    trained_at = datetime.now(UTC).isoformat()
     sidecar = {
         "architecture": architecture,
         "trainer_class": spec.trainer_class,
@@ -306,7 +309,7 @@ def train_and_register(
         "feature_cols": list(feature_cols),
         "label_col": label_col,
         "train_kwargs": kwargs,
-        "trained_at": datetime.now(UTC).isoformat(),
+        "trained_at": trained_at,
     }
     (target_dir / "train_meta.json").write_text(json.dumps(sidecar, indent=2))
 
@@ -320,7 +323,7 @@ def train_and_register(
         version=17,
         path=str(target_dir.parent),
         status="experimental",
-        trained_at=sidecar["trained_at"],
+        trained_at=trained_at,
         registered_at=datetime.now(UTC).isoformat(),
         n_features=len(feature_cols),
         features=list(feature_cols),
