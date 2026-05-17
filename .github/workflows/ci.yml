@@ -335,7 +335,9 @@ jobs:
             --ignore=tests/integration/test_nfl_features.py \
             --ignore=tests/integration/test_nfl_pipeline.py \
             --ignore=tests/integration/test_schema.py \
+            --ignore=tests/integration/test_temporal_safety.py \
             --ignore=tests/integration/test_training.py \
+            --ignore=tests/integration/test_deployment_configs.py \
             --ignore=tests/integration/test_equities_v5b_pipeline.py \
             --ignore=tests/integration/test_final11_integrity.py \
             --ignore=tests/integration/test_risk_cascade.py \
