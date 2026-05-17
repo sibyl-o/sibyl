@@ -20,6 +20,14 @@ Auto-memory: `feedback_branch_switch_hook_collision.md` (recovery pattern when t
 - [x] **Phase D — OpenAPI spec drift fix (C10)** → PR #140. 12 missing routes documented + 6 signature drifts fixed + `scripts/check_portal_api_drift.py --strict-added` wired into CI lint (test.yml).
 - [x] **Phase D — P0-C settings.html stored-XSS sweep (C2)** → PR #141. `StatCard.render` now escapes all caller-supplied opts; safeClassName allowlist for `valueClass`. ~50 callers protected for free.
 
+**Wrap pass 2026-05-16 PM (operator items + bookkeeping)**:
+- [x] **P1-E + P1-F closed** (above — claude CLI verified working, borg repo initialized on gmk).
+- [x] **Branch hygiene confirmed clean** (no worktree-agent-* branches anywhere).
+- [x] **C4 verified holding** — zero `kill_switch_trip` events on gmk since PR #123 merged 2026-05-15 02:34Z (via `journalctl --since 2026-05-15`). C4 counter is genuinely accumulating, not a leaderboard lie.
+- [x] **v8c soak status** — day 23/28 (started 2026-04-23, 4-week target ends ~2026-05-21). IC=0.1115 vs v7=0.1391 (80% of baseline, still inside the "tracking" band per ADR-002 §5). Two v9 candidates (`v9_20260428` IC=0.151, `v9_20260430` IC=0.173) sit `candidate` status awaiting full 6-metric gate.
+- [x] **Festina cadence healthy** — `sibyl-festina-v7-bootstrap.timer` last fired 2026-05-12 03:09, next 2026-05-18 22:03 (weekly cadence intact). Daily backfill/UW-scoring/partial-IC/cohort timers all green.
+- [x] **R-ingestion port cleanup** (#5 from this wrap pass) — 14 NFL/NHL R-script + db.py defaults migrated from legacy `localhost:5544/devdb01` → `localhost:5433/sibyl` (matches Mac dev Docker container `sibyl-db-1`, `.env.example` truth). NFL/NHL READMEs updated. Hardcoded train_nhl.R + train_nfl.R now env-overridable. Cosmetic-only on gmk (env vars override on prod), but unblocks NFL R-ingestion on Mac dev without env exports.
+
 **Remaining for v1.0** (calendar-time or operator-decision; no more code work needed for these):
 - [ ] **C4 + C5 — 30-day soak window** — clock started 2026-05-16. v0.4.0 must run on gmk without P0/P1 incident through ~2026-06-15. Any P0/P1 → reset counter.
 - [ ] **C8 — GitHub Pro ($4/mo)** — required for rulesets → enforce signed commits + required CI checks + force-push protection on `main`. Or operator waiver documented in this file. **Same item as the 2026-05-15 security-audit entry below.**
@@ -81,8 +89,8 @@ Captured by `docs/audits/2026-05-14/` (8-workstream audit deliverable, PR #87) +
 - [x] P2-G CLAUDE.md "3 of 9 audit events wired" stale claim removed (all 9 wired in PR #78) → shipped via PR #101
 
 **Operator-only (need interactive access on gmk)**:
-- [ ] **P1-E claude login on gmk** — `ssh gmk; claude login` to refresh OAuth. Unblocks `sibyl-daily-digest.service` (failing every morning since 2026-05-12 09:00 EDT).
-- [ ] **P1-F borg init on gmk** — `Repository /home/sibyl/backups/borg-repo does not exist`. Unblocks `sibyl-borg-backup.service` (Tier 4 plan from `.serena/memories/plans/2026-05-12_lets-take-a-look-magical-mountain.md`).
+- [x] **P1-E claude login on gmk** — verified working 2026-05-16: `~/.local/bin/claude` (login-shell PATH), `~/.claude/.credentials.json` updated 2026-05-16 10:19, `sibyl-daily-digest.service` ran cleanly at 09:01:10 EDT (`[daily-digest] ok`). Was already closed; earlier "command not found" was non-login-shell PATH only.
+- [x] **P1-F borg init on gmk** — initialized `/home/sibyl/backups/borg-repo --encryption=none` (matches `BORG_UNENCRYPTED=1` in `/etc/sibyl/borg.env`) on 2026-05-16; one-shot `systemctl start sibyl-borg-backup.service` succeeded: 51,290 files, 2.05 GB → 1.08 GB dedup in 39s. Daily 03:30 timer unblocked. Closes DR gap that was active since 2026-05-13.
 
 **Medium follow-ups (each is a separate scoping pass)**:
 - [x] **P0-C settings.html stored-XSS sweep** — escape `delta`/`title`/`value`/`subtitle` in `StatCard.render` via shared `escapeText()`, plus `safeClassName()` allowlist for `valueClass`. All ~50 StatCard callers across 13 pages protected automatically. → shipped via PR #141 (2026-05-16)
@@ -109,7 +117,7 @@ Captured by `docs/SESSION_LOG.md` "8-Stream Closeout — 2026-05-10" + PR #26 + 
 - [ ] **gmk reconciliation strategy** — gmk's main has 33 unique commits parallel to origin/main from the OTHER session ("Plan 1" via OpenClaw / Telegram bot). Recommended: reset gmk's main to origin/main + cherry-pick 5 unique-non-duplicate commits (`cac5f760` model artifacts, `5034594a` CryptoTournament baseline, `03e65baf` EtherscanFetcher, `2f4480d1` per-domain freshness rollup, `4c1e91b4` per-challenger model_id filter). Auto-resolves the persist bug + installs Stream 6 composite-backfill timer.
 - [ ] **Apply `gmk-revalidations-persist-fix.patch`** standalone if you opt against full reconciliation. File at `.claude/handoff/2026-05-10/gmk-revalidations-persist-fix.patch`. End-to-end validated 2026-05-10 19:26 UTC by writing row id=1 to gmk's `model_revalidations`.
 - [ ] **Stream 8 go/no-go** — `Position.domain required` boundary refactor (124+ Position constructor sites + ~108 test patches). The reconciled plan called it OPTIONAL. Defer until a specific bug warrants the tightening, OR ship as a discrete day-of-work refactor.
-- [ ] **Branch hygiene cleanup** — 24 dangling `worktree-agent-*` branches (local) + 1 orphan `feat/routine-21-settlement-health` (local + origin). Full SAFE_TO_DELETE inventory captured in earlier session. Cleanup commands ready, awaits destructive-action sign-off.
+- [x] **Branch hygiene cleanup** — verified 2026-05-16: zero `worktree-agent-*` branches remain on local OR origin (`git branch -a | grep -c worktree-agent- = 0`). Already cleaned by an intermediate session. No further action.
 - [ ] **V1 retrain drift audit** — fresh equities_v9_20260510 retrain showed IR -30% (1.056 → 0.734) and hit -21pp (89.9% → 71%) vs v7 baseline, plus 370 features pruned for high NaN including core fundamentals (`fcf_yield`, `dividend_yield`, `book_value_per_share`, `earnings_surprise_avg`). Most likely FMP/UW data freshness issue, not actual alpha decay. Worth a separate investigation.
 
 ---

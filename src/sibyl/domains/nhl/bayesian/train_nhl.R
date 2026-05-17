@@ -10,9 +10,9 @@
 # where the average game has ~5.5 total goals.
 #
 # Data sources:
-#   - nhl_games         (PostgreSQL localhost:5544/devdb01)
-#   - nhl_goalie_stats  (PostgreSQL localhost:5544/devdb01)
-#   - nhl_skater_stats  (PostgreSQL localhost:5544/devdb01)
+#   - nhl_games         (PostgreSQL localhost:5433/sibyl, override via DB_PORT/DB_NAME)
+#   - nhl_goalie_stats  (PostgreSQL localhost:5433/sibyl, override via DB_PORT/DB_NAME)
+#   - nhl_skater_stats  (PostgreSQL localhost:5433/sibyl, override via DB_PORT/DB_NAME)
 #
 # Usage:
 #   Rscript train_nhl.R --output models/nhl_v2/bayesian
@@ -74,10 +74,10 @@ load_nhl_data <- function() {
   }
   con <- dbConnect(
     Postgres(),
-    host = "localhost",
-    port = 5544,
-    dbname = "devdb01",
-    user = "dro",
+    host = Sys.getenv("DB_HOST", "localhost"),
+    port = as.integer(Sys.getenv("DB_PORT", "5433")),
+    dbname = Sys.getenv("DB_NAME", "sibyl"),
+    user = Sys.getenv("DB_USER", "sibyl"),
     password = db_password
   )
   on.exit(dbDisconnect(con))
