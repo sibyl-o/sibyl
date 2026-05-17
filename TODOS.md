@@ -21,6 +21,36 @@ User triaged the 5 not-in-flight audit findings from morning's Session 4 closeou
 
 ---
 
+## Open — Session 2026-05-17 (v17 cohort substrate landed)
+
+Plan: `.serena/memories/plans/2026-05-17_v17-cohort-training.md` + `2026-05-17_make-sure-we-re-on-functional-manatee.md` (Session B). Runbook: `docs/runbooks/v17_cohort_deploy.md`.
+
+The v17 cohort gives the tournament leaderboard real per-architecture Brier-skill numbers — until this session there were `ChallengerSpec`s registered (PR #158) but no models attached. Seven PRs ship the full substrate from "tournament can filter by model_id" to "5 architectures shadow-run in production and feed validator_outcomes.jsonl with their own predictions."
+
+**Shipped this session (7 PRs)**:
+- [x] **PR #158 — tournament `model_id_filter` substrate** — `ChallengerSpec.model_id_filter` + `score_round_for_binary_challenger(model_id_filter=...)` + `ValidatorOutcomeRecorder` lifts `model_id` from `signal.metadata` to top-level outcome row + 5-member crypto cohort seed script. (Originally Session B of the 2026-05-17 plan; also includes PG dedup for `AnomalyToTicketSubscriber` and migration-chain linearization 015→016→017→018→019→020.)
+- [x] **PR #168 — `FeatureHistoryBuffer` refactor** — extracted from `CryptoPredictionModel._feature_history` so production + cohort share one accumulator class. Drop-in replacement; behavior byte-identical.
+- [x] **PR #163 — Phase 1: training driver** — `cohort_training.train_and_register(architecture, sample_df, ...)` dispatcher via `ARCH_SPEC` dict + `scripts/train_crypto_v17_cohort.py` CLI with `--dry-run`/`--overwrite`/`--json`.
+- [x] **PR #164 — Phase 2: SingleExpertPredictor** — loads exactly one architecture from `models/<id>/<subdir>/`, reads `train_meta.json` sidecar for architecture detection, exposes `predict()` returning `SingleExpertPrediction` with `metadata["model_id"]` stamped.
+- [x] **PR #166 — Phase 3a: CohortShadowRunner** — orchestrates 5 `SingleExpertPredictor` instances per contract, writes 5 `shadow_record` rows to `validator_decisions.jsonl` tagged with each model_id. Per-predictor failure isolated.
+- [x] **PR #169 — Phase 3b: daemon + systemd unit** — `CohortShadowDaemon.cycle()` runs the loop (spot → contracts → extract → buffer → sequences → runner), `scripts/run_crypto_v17_cohort_shadow.py` CLI entrypoint, `deploy/systemd-user/sibyl-paper-crypto-v17-cohort.service` unit.
+- [x] **PR #173 — Phase 4: integration test** — `tests/integration/test_v17_cohort_end_to_end.py` trains 5 real PyTorch models with tiny hyperparams, drives 8 daemon cycles over 5 synthetic contracts, settles them, scores the tournament, asserts each cohort member has a real Brier-skill number. Runs in ~12s on CPU; auto-marked `-m integration`.
+
+**Open — operator follow-ups (covered by `docs/runbooks/v17_cohort_deploy.md`)**:
+- [ ] **Train the 5 cohort models on gmk** — ~7.5 hours wall-clock on gmk CPU (or ~90 min × 5 on M4 GPU). Runbook Step 3 — uses `scripts/train_crypto_v17_cohort.py` against real `data/crypto/` parquet. Per the plan's compute budget, KAN forced to CPU on ROCm; WaveNet flaky on ROCm so use gmk CPU for it too.
+- [ ] **Seed tournament challengers on gmk** — `scripts/seed_crypto_v17_cohort.py` (cheap; idempotent). Runbook Step 2.
+- [ ] **Deploy systemd unit on gmk** — `cp /etc/sibyl/paper-crypto-v17-cohort.toml + systemctl --user enable --now`. Runbook Step 4.
+- [ ] **First leaderboard review (~7 days after deploy)** — after ~30 settled contracts per cohort member, run `scripts/tournament_round.py --domain crypto` + `scripts/tournament_rank.py --domain crypto`. Runbook Step 6. Watch for the four diagnostic shapes (one dominant, all clustered, one degenerate, none recording).
+- [ ] **4-week consecutive-lead streak watch** — auto-promote gate fires when `mean_ic >= 0.77` + `consecutive_lead_rounds >= 4` + `deflated_sharpe >= 0.6`. No operator action while the gate accumulates.
+- [ ] **`/promote_from_shadow <model_id>` after auto-promote** — once a cohort member graduates to `shadow_production`, the 4-week paper soak + 100+ settlement events + manual reconciliation per ADR-004 §7 unlocks `/promote_from_shadow` for live routing. ETA earliest ~Q3 2026 given current paper-crypto settlement volume.
+
+**Open — Phase 3c / future enhancements (none blocking)**:
+- [ ] **Full feature parity with production** — Phase 3b's daemon passes the extractor's required positional args only (`prices`, `metadata`, `as_of`); the optional context (funding rates, IV, macro, fear/greed, options chain, etc.) defaults to None. Production trains with these inputs, so the cohort's per-cycle features may be a subset. Plan §Risks #3 documents the mitigation if/when leaderboard numbers look biased: thread the optional-context kwargs through the daemon. Not a substrate gap; an inference-quality lever.
+- [ ] **Cohort-vs-production cross-comparison on the leaderboard** — current tournament differentiates the 5 v17 cohort members but doesn't directly compare against production `crypto_v16b`. Plan §Risks #1 mentions Platt/Beta calibration; the symmetric concern is "does any cohort member actually beat the production ensemble?" Adding a baseline ChallengerSpec for `crypto_v16b` is the smallest path; the seed script already does this for the baseline.
+- [ ] **Add Brier-skill calibration step** — DL models output uncalibrated probabilities standalone; production absorbs miscalibration via its stacker. If standalone cohort Brier scores look systematically off (low across the board), add a one-shot Platt calibration pass after each training run. Plan §Risks #1. ~50 LOC per architecture.
+
+---
+
 ## Open — Session 2026-05-16 (v0.3 → v0.4 → v1.0 release prep, Phases A-D)
 
 User asked "current release is at 0.3. what do we need to do to get to 1.0 check gh". Answer landed as a 7-PR push + the v0.4.0 release tag + ADR-006 v1.0 GA criteria.
