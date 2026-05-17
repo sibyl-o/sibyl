@@ -222,6 +222,10 @@ class WeatherPredictionModel(PredictionModel):
         # Learned precipitation parameters (sigma_ln per season/type)
         self._precip_params: dict[str, float] = {}
 
+        # Phase B #22 / audit F3: predict-time drift guard.
+        self._feature_schema: Any | None = None
+        self._schema_warn_seen: set[str] = set()
+
         # Seasonal XGBoost/CDF blend weights: override defaults per season.
         # Winter: XGBoost more dominant (temperature inversion patterns).
         # Summer: CDF competitive (simpler high-pressure forecast skill).
@@ -303,6 +307,15 @@ class WeatherPredictionModel(PredictionModel):
 
                 self._beta_cal = BetaCalibrator.load(beta_path)
 
+            # Load per-model feature_schema.json (predict-time drift guard).
+            try:
+                from sibyl.models.feature_schema import read_feature_schema
+
+                self._feature_schema = read_feature_schema(model_path)
+            except Exception:  # noqa: BLE001
+                logger.debug("read_feature_schema failed for %s", model_path, exc_info=True)
+                self._feature_schema = None
+
             logger.info(
                 "Loaded weather XGBoost from %s (%d features)",
                 xgb_path,
@@ -312,6 +325,7 @@ class WeatherPredictionModel(PredictionModel):
             logger.warning("Failed to load weather XGBoost model", exc_info=True)
             self._xgb_model = None
             self._xgb_features = None
+            self._feature_schema = None
 
     def _load_bayesian_expert(self) -> None:
         """Load Bayesian expert from model_dir/bayesian/ if available."""
@@ -591,6 +605,22 @@ class WeatherPredictionModel(PredictionModel):
             ecmwf=context.get("ecmwf"),
             hrrr=context.get("hrrr"),
         )
+
+        # Phase B #22 / audit F3: predict-time feature_schema drift guard.
+        if self._feature_schema is not None and features:
+            from sibyl.models.feature_schema import FeatureSchemaError
+
+            try:
+                self._feature_schema.validate(features)
+            except FeatureSchemaError as exc:
+                fingerprint = str(exc)
+                if fingerprint not in self._schema_warn_seen:
+                    self._schema_warn_seen.add(fingerprint)
+                    logger.warning(
+                        "feature_schema drift in weather model %s: %s",
+                        self._model_dir,
+                        exc,
+                    )
 
         import numpy as np
 

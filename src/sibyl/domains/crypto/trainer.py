@@ -1967,6 +1967,26 @@ class CryptoModelTrainer:
         features_path = self._output_dir / "features.json"
         features_path.write_text(json.dumps(feature_names, indent=2))
 
+        # feature_schema.json — predict-time drift guard (Phase B #22, audit F3).
+        # Crypto extractors emit None for sparse signals (funding rates on small
+        # caps, on-chain whale data on quiet windows) so nullable=True is the
+        # correct policy. The schema check catches STRUCTURAL drift — a feature
+        # name missing from the predictor's output dict — which is the exact
+        # bug class that hit pre-`ee5187de` (4 plugin-context keys missing →
+        # 8 features silently NaN'd).
+        from sibyl.models.feature_schema import (
+            FeatureSchema,
+            FeatureSpec,
+            write_feature_schema,
+        )
+
+        schema = FeatureSchema(
+            model_id=self._output_dir.name,
+            model_version="1",
+            features=[FeatureSpec(name=n, dtype="float", nullable=True) for n in feature_names],
+        )
+        write_feature_schema(self._output_dir, schema)
+
         # Save metrics
         metrics_path = self._output_dir / "metrics.json"
         metrics_path.write_text(json.dumps(metrics, indent=2, default=str))

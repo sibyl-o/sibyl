@@ -97,6 +97,9 @@ class NHLPredictionModel(PredictionModel):
         # Pre-2026-04-19 futures returned a 0.5 uniform fallback.
         self._futures_model: Any = None
         self._futures_load_failed: bool = False
+        # Phase B #22 / audit F3: predict-time drift guard.
+        self._feature_schema: Any | None = None
+        self._schema_warn_seen: set[str] = set()
 
     def load(self) -> None:
         """Load XGBoost model artifacts from model_dir.
@@ -202,6 +205,15 @@ class NHLPredictionModel(PredictionModel):
             if self._feature_names:
                 _validate_feature_schema(self._win_prob_model, self._feature_names, "NHL win_prob")
 
+            # Load per-model feature_schema.json (predict-time drift guard).
+            try:
+                from sibyl.models.feature_schema import read_feature_schema
+
+                self._feature_schema = read_feature_schema(model_path)
+            except Exception:  # noqa: BLE001
+                logger.debug("read_feature_schema failed for %s", model_path, exc_info=True)
+                self._feature_schema = None
+
             self._loaded = True
             logger.info(
                 "Loaded NHL models from %s (%d features, puck_std=%.1f, total_std=%.1f)",
@@ -265,6 +277,23 @@ class NHLPredictionModel(PredictionModel):
         if extracted:
             try:
                 features = self._extract_features(game, context)
+
+                # Phase B #22 / audit F3: predict-time feature_schema drift guard.
+                if self._feature_schema is not None and features:
+                    from sibyl.models.feature_schema import FeatureSchemaError
+
+                    try:
+                        self._feature_schema.validate(features)
+                    except FeatureSchemaError as exc:
+                        fingerprint = str(exc)
+                        if fingerprint not in self._schema_warn_seen:
+                            self._schema_warn_seen.add(fingerprint)
+                            logger.warning(
+                                "feature_schema drift in NHL model %s: %s",
+                                self._model_dir,
+                                exc,
+                            )
+
                 feature_cols = self._feature_names or []
                 X = np.array(
                     [[features.get(col, float("nan")) for col in feature_cols]],

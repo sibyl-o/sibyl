@@ -698,6 +698,26 @@ class WeatherModelTrainer:
         with open(self._output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2)
 
+        # feature_schema.json — predict-time drift guard (Phase B #22, audit F3).
+        # Weather features are sparse by nature — GFS-Ensemble members drop out,
+        # bias-correction caches miss cities — so nullable=True is the natural
+        # policy here. The check still catches structural drift (missing feature
+        # NAMES) which is the bug class we care about.
+        from sibyl.models.feature_schema import (
+            FeatureSchema,
+            FeatureSpec,
+            write_feature_schema,
+        )
+
+        write_feature_schema(
+            self._output_dir,
+            FeatureSchema(
+                model_id=self._output_dir.name,
+                model_version="2",
+                features=[FeatureSpec(name=n, dtype="float", nullable=True) for n in feature_names],
+            ),
+        )
+
         # Learned precip sigma
         precip_params = self._fit_precip_sigma(observations)
         if precip_params:

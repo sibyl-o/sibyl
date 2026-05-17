@@ -2507,7 +2507,28 @@ class EquitiesModelTrainer:
         with open(self.output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2, default=str)
 
-        n_artifacts = 5 + int(venn_abers is not None) + int(beta_cal is not None)
+        # feature_schema.json — predict-time drift guard (Phase B #22, audit F3).
+        # Equities trainer post-prunes features (Boruta + NaN threshold), so the
+        # `feature_names` list reflects the actual contract the predictor needs.
+        # nullable=True: extractors always emit every key but legitimately
+        # produce None for sparse signals (LLM analysis on quiet tickers,
+        # insider data on small caps, etc.). The schema check catches
+        # structural drift — a feature NAME missing from the predictor's
+        # output dict — not value-level sparsity.
+        from sibyl.models.feature_schema import (
+            FeatureSchema,
+            FeatureSpec,
+            write_feature_schema,
+        )
+
+        schema = FeatureSchema(
+            model_id=self.output_dir.name,
+            model_version=str(self.config.target_horizon_days),
+            features=[FeatureSpec(name=n, dtype="float", nullable=True) for n in feature_names],
+        )
+        write_feature_schema(self.output_dir, schema)
+
+        n_artifacts = 6 + int(venn_abers is not None) + int(beta_cal is not None)
         logger.info("Saved %d artifacts to %s", n_artifacts, self.output_dir)
 
     @staticmethod
