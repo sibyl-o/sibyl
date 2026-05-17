@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterable
 from pathlib import Path
 
 from sibyl.auditing.framework import Finding, register_check
@@ -181,6 +182,11 @@ def _parse_dow_field(field: str) -> set[int]:
             hi = _resolve(hi_s)
             if lo is None or hi is None:
                 return {0, 1, 2, 3, 4, 5, 6}
+            # `rng` is range in the simple case + list[int] for wrap-around;
+            # `out.update(...)` accepts either, but mypy infers from the
+            # first branch and rejects the second without a widening
+            # annotation. (Inherited typecheck failure from PR #170.)
+            rng: Iterable[int]
             if lo <= hi:
                 rng = range(lo, hi + 1, step)
             else:
