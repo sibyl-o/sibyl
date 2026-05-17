@@ -90,6 +90,24 @@ jobs:
         # (signature drift) emits a warning but doesn't fail.
         run: uv run python scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard --strict-added
 
+      - name: Observability write/read pair lint
+        # Fails on the recurring write-path-only-fix bug class
+        # (PRs #71/#78/#80/#123) where an observability table gains an
+        # insert but never gains a corresponding read. See
+        # scripts/check_observability_pairs.py for the table allowlist.
+        run: uv run python scripts/check_observability_pairs.py
+
+      - name: Test-time API drift lint
+        # Catches monkeypatch.setattr targets that no longer exist on
+        # the module — the 3-layer IBKR test-rot pattern (kwarg → _probe
+        # → tick()). UNIMPORTABLE entries are surfaced but don't block.
+        run: uv run python scripts/check_test_api_drift.py
+
+      - name: Pane → FastAPI route drift lint
+        # Catches /api/... URLs in portal JS/HTML that don't match any
+        # declared route — the pane silently 404s in production.
+        run: uv run python scripts/check_panes_against_routes.py
+
   # NOTE: The integration `test` job that spun up a postgres:15 service
   # container was removed because the self-hosted runner's sibyl user
   # isn't in the docker group on gmk-nucbox — the workflow setup fails
