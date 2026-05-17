@@ -286,14 +286,19 @@ jobs:
           done
           echo "postgres failed to become ready" >&2
           exit 1
-      - name: Apply schema (alembic upgrade head)
+      - name: Apply schema (alembic upgrade heads)
         # alembic.ini lives at migrations/alembic.ini with
         # `script_location = .`, which alembic resolves against cwd —
         # so we cd into migrations/ before invoking. `uv run` (which
         # picks up the project's .venv) still resolves from the parent
         # repo root via UV_PROJECT_ENVIRONMENT / pyproject discovery.
+        #
+        # `heads` (plural) because the migration tree has multiple
+        # branch tips — `head` (singular) errors out on a branched
+        # tree. This applies all heads, which is the right semantic
+        # for a fresh test database.
         working-directory: migrations
-        run: uv run --project .. alembic upgrade head
+        run: uv run --project .. alembic upgrade heads
       - name: pytest -m integration
         # `-o addopts=…` replaces the default `--disable-socket` so the
         # postgres TCP fixture isn't blocked; `--maxfail=10` keeps the
