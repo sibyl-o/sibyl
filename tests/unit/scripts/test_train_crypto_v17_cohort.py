@@ -1,0 +1,250 @@
+"""Tests for scripts/train_crypto_v17_cohort.py — v17 Phase 1b.
+
+Cover the CLI plumbing layer (arg parsing, dispatch order, idempotency,
+dry-run, JSON summary). Heavy sample-generation + trainer machinery is
+mocked — those layers have their own tests.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pandas as pd
+import pytest
+
+from sibyl.models.registry import ModelEntry, ModelRegistry
+
+
+def _load_module():
+    """Import scripts/train_crypto_v17_cohort.py without packaging it."""
+    repo_root = Path(__file__).resolve().parents[3]
+    spec = importlib.util.spec_from_file_location(
+        "train_crypto_v17_cohort",
+        repo_root / "scripts" / "train_crypto_v17_cohort.py",
+    )
+    assert spec and spec.loader, "could not locate train_crypto_v17_cohort.py"
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def driver():
+    return _load_module()
+
+
+@pytest.fixture
+def registry(tmp_path: Path) -> ModelRegistry:
+    return ModelRegistry(path=tmp_path / "registry.json")
+
+
+@pytest.fixture
+def sample_df() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "as_of": pd.date_range("2026-01-01", periods=4, freq="h", tz="UTC"),
+            "label": [0, 1, 0, 1],
+            "feat_a": [0.0, 0.1, 0.2, 0.3],
+        }
+    )
+
+
+def _patch_train_and_register(driver, monkeypatch):
+    """Replace driver.train_and_register so tests don't hit real trainers."""
+    calls: list[dict] = []
+
+    def fake(*, architecture, model_id, registry, **kw):
+        entry = ModelEntry(
+            model_id=model_id,
+            domain="crypto",
+            version=17,
+            path=f"models/{model_id}",
+            status="experimental",
+            trained_at="2026-05-17T00:00:00+00:00",
+            registered_at="2026-05-17T00:00:00+00:00",
+            n_features=1,
+            features=["feat_a"],
+            hyperparams=kw.get("train_kwargs") or {},
+        )
+        registry.register(entry)
+        calls.append({"architecture": architecture, "model_id": model_id, **kw})
+        return entry
+
+    monkeypatch.setattr(driver, "train_and_register", fake)
+    return calls
+
+
+class TestRunCohort:
+    def test_dispatches_one_call_per_arch(self, driver, sample_df, registry, tmp_path, monkeypatch):
+        calls = _patch_train_and_register(driver, monkeypatch)
+        results = driver.run_cohort(
+            architectures=["tft", "mamba", "wavenet"],
+            sample_df=sample_df,
+            feature_cols=["feat_a"],
+            output_root=tmp_path,
+            registry=registry,
+            train_kwargs={},
+            overwrite=False,
+            cohort_version="v17",
+            dry_run=False,
+        )
+        assert [c["architecture"] for c in calls] == ["tft", "mamba", "wavenet"]
+        assert all(r["status"] == "trained" for r in results)
+
+    def test_dry_run_does_not_train(self, driver, sample_df, registry, tmp_path, monkeypatch):
+        calls = _patch_train_and_register(driver, monkeypatch)
+        results = driver.run_cohort(
+            architectures=["tft", "mamba"],
+            sample_df=sample_df,
+            feature_cols=["feat_a"],
+            output_root=tmp_path,
+            registry=registry,
+            train_kwargs={},
+            overwrite=False,
+            cohort_version="v17",
+            dry_run=True,
+        )
+        assert calls == []
+        assert all(r["status"] == "would-train" for r in results)
+
+    def test_skips_already_registered(self, driver, sample_df, registry, tmp_path, monkeypatch):
+        # Pre-register one arch
+        registry.register(
+            ModelEntry(
+                model_id="crypto_tft_v17",
+                domain="crypto",
+                version=17,
+                path="models/crypto_tft_v17",
+                status="experimental",
+                trained_at="2026-05-01T00:00:00+00:00",
+                registered_at="2026-05-01T00:00:00+00:00",
+                n_features=1,
+            )
+        )
+        calls = _patch_train_and_register(driver, monkeypatch)
+        results = driver.run_cohort(
+            architectures=["tft", "mamba"],
+            sample_df=sample_df,
+            feature_cols=["feat_a"],
+            output_root=tmp_path,
+            registry=registry,
+            train_kwargs={},
+            overwrite=False,
+            cohort_version="v17",
+            dry_run=False,
+        )
+        # Only mamba was trained.
+        assert [c["architecture"] for c in calls] == ["mamba"]
+        statuses = {r["architecture"]: r["status"] for r in results}
+        assert statuses == {"tft": "already-trained", "mamba": "trained"}
+
+    def test_overwrite_forces_retrain(self, driver, sample_df, registry, tmp_path, monkeypatch):
+        registry.register(
+            ModelEntry(
+                model_id="crypto_tft_v17",
+                domain="crypto",
+                version=17,
+                path="models/crypto_tft_v17",
+                status="experimental",
+                trained_at="2026-05-01T00:00:00+00:00",
+                registered_at="2026-05-01T00:00:00+00:00",
+                n_features=1,
+            )
+        )
+        calls = _patch_train_and_register(driver, monkeypatch)
+        driver.run_cohort(
+            architectures=["tft"],
+            sample_df=sample_df,
+            feature_cols=["feat_a"],
+            output_root=tmp_path,
+            registry=registry,
+            train_kwargs={},
+            overwrite=True,
+            cohort_version="v17",
+            dry_run=False,
+        )
+        assert len(calls) == 1
+        assert calls[0]["overwrite"] is True
+
+    def test_train_kwargs_passed_through(self, driver, sample_df, registry, tmp_path, monkeypatch):
+        calls = _patch_train_and_register(driver, monkeypatch)
+        driver.run_cohort(
+            architectures=["tft"],
+            sample_df=sample_df,
+            feature_cols=["feat_a"],
+            output_root=tmp_path,
+            registry=registry,
+            train_kwargs={"n_epochs": 99, "lookback": 7},
+            overwrite=False,
+            cohort_version="v17",
+            dry_run=False,
+        )
+        assert calls[0]["train_kwargs"] == {"n_epochs": 99, "lookback": 7}
+
+    def test_cohort_version_override(self, driver, sample_df, registry, tmp_path, monkeypatch):
+        calls = _patch_train_and_register(driver, monkeypatch)
+        driver.run_cohort(
+            architectures=["tft"],
+            sample_df=sample_df,
+            feature_cols=["feat_a"],
+            output_root=tmp_path,
+            registry=registry,
+            train_kwargs={},
+            overwrite=False,
+            cohort_version="v18",
+            dry_run=False,
+        )
+        assert calls[0]["model_id"] == "crypto_tft_v18"
+
+
+class TestArgParse:
+    def test_default_architectures_is_all_five(self, driver):
+        parser = driver._build_parser()
+        args = parser.parse_args([])
+        # CLI doesn't populate the default — that happens in main(). But
+        # the choices list MUST cover all 5.
+        choices = parser._actions[[a.dest for a in parser._actions].index("arch")].choices
+        assert set(choices) == {"tft", "mamba", "itransformer", "kan", "wavenet"}
+        # No --arch flag → args.arch is None (driver fills default in main).
+        assert args.arch is None
+
+    def test_repeated_arch_flags(self, driver):
+        args = driver._build_parser().parse_args(["--arch", "tft", "--arch", "mamba"])
+        assert args.arch == ["tft", "mamba"]
+
+    def test_invalid_arch_rejected(self, driver):
+        with pytest.raises(SystemExit):
+            driver._build_parser().parse_args(["--arch", "not_a_real_arch"])
+
+    def test_train_kwarg_overrides(self, driver):
+        args = driver._build_parser().parse_args(
+            ["--n-epochs", "42", "--lookback", "60", "--batch-size", "16"]
+        )
+        kwargs = driver._build_train_kwargs(args)
+        assert kwargs == {"n_epochs": 42, "lookback": 60, "batch_size": 16}
+
+    def test_train_kwargs_empty_when_unset(self, driver):
+        args = driver._build_parser().parse_args([])
+        assert driver._build_train_kwargs(args) == {}
+
+
+class TestMain:
+    def test_dry_run_skips_sample_load(self, driver, registry, tmp_path, monkeypatch):
+        # Patch out _build_samples — dry-run should NOT call it.
+        mock_build = MagicMock(side_effect=RuntimeError("should not be called"))
+        monkeypatch.setattr(driver, "_build_samples", mock_build)
+
+        # Use a tmp registry path so main() doesn't touch the real one.
+        rc = driver.main(
+            [
+                "--dry-run",
+                "--registry-path",
+                str(tmp_path / "registry.json"),
+                "--output-root",
+                str(tmp_path),
+            ]
+        )
+        assert rc == 0
+        mock_build.assert_not_called()

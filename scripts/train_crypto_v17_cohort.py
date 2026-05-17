@@ -1,0 +1,362 @@
+"""Train the v17 crypto cohort end-to-end.
+
+Phase 1b of the v17 cohort training plan (
+``.serena/memories/plans/2026-05-17_v17-cohort-training.md``).
+
+Loads crypto training samples via the standard pipeline
+(``sibyl.domains.crypto.data.store.CryptoDataStore`` +
+``sibyl.domains.crypto.features.extractor.CryptoFeatureExtractor`` +
+``sibyl.domains.crypto.training.sample_generation.generate_samples``),
+then dispatches to
+``sibyl.domains.crypto.cohort_training.train_and_register`` once per
+architecture in ``--arch``. Output: trained models under
+``--output-root/<model_id>/<arch_subdir>/`` and a registry entry per
+architecture with ``status=experimental``.
+
+Idempotent: re-running skips already-registered architectures unless
+``--overwrite`` is passed. Use ``--dry-run`` to print the plan without
+loading data or training.
+
+Usage
+-----
+
+.. code-block:: bash
+
+    # All 5 architectures, default data + hyperparams
+    uv run python scripts/train_crypto_v17_cohort.py
+
+    # One arch with overridden epochs
+    uv run python scripts/train_crypto_v17_cohort.py \\
+        --arch tft --n-epochs 60
+
+    # Print plan only
+    uv run python scripts/train_crypto_v17_cohort.py --dry-run
+
+    # Force retrain (e.g. after sample-gen change)
+    uv run python scripts/train_crypto_v17_cohort.py --arch mamba --overwrite
+
+The matching ``scripts/seed_crypto_v17_cohort.py`` (PR #158) registers
+the tournament ChallengerSpecs whose ``model_id_filter`` lines up with
+the model_ids this script writes. Run order: seed first (cheap, just
+spec rows), then train (this script, slow). Either order is safe — a
+seeded but un-trained challenger just shows ``n=0`` on the leaderboard
+until training lands.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from pathlib import Path
+from typing import Any
+
+from sibyl.domains.crypto.cohort_training import (
+    SUPPORTED_ARCHITECTURES,
+    default_model_id,
+    train_and_register,
+)
+from sibyl.models.registry import ModelEntry, ModelRegistry
+
+logger = logging.getLogger(__name__)
+
+
+# Sample-generation defaults — kept conservative so a fresh run on a
+# small data dir produces a useful frame quickly. Operators can widen
+# these via CLI flags after first verifying the cohort wiring end-to-end.
+DEFAULT_ASSETS: tuple[str, ...] = ("BTC", "ETH")
+DEFAULT_STRIKE_PCTS: tuple[float, ...] = (0.95, 1.00, 1.05)
+DEFAULT_EXPIRY_DAYS: tuple[int, ...] = (1, 7, 30)
+DEFAULT_INTERVAL: str = "1h"
+
+
+def _build_samples(
+    *,
+    data_dir: Path,
+    interval: str,
+    assets: list[str],
+    strike_pcts: list[float],
+    expiry_days: list[int],
+) -> tuple[Any, list[str]]:
+    """Build the labeled samples DataFrame + feature column list.
+
+    Imported lazily because the crypto data/extractor stack pulls in
+    pandas+pyarrow chains that we don't want eagerly loaded on a
+    ``--dry-run`` invocation.
+    """
+    from sibyl.domains.crypto.data.store import CryptoDataStore
+    from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+    from sibyl.domains.crypto.training.sample_generation import generate_samples
+
+    store = CryptoDataStore(str(data_dir))
+    extractor = CryptoFeatureExtractor(store)
+    samples = generate_samples(
+        store=store,
+        extractor=extractor,
+        interval=interval,
+        assets=assets,
+        strike_pcts=strike_pcts,
+        expiry_days=expiry_days,
+    )
+    if samples.empty:
+        raise RuntimeError(
+            f"sample_generation returned 0 rows from {data_dir} "
+            f"(interval={interval}, assets={assets}). "
+            "Verify the data dir has parquet files and try a wider expiry/strike grid."
+        )
+
+    # Start with every feature the extractor declares — same baseline as
+    # the parent trainer. Drop the columns we know aren't features
+    # (label, timestamp, contract metadata that's already encoded in the
+    # feature set as moneyness/tte_days).
+    declared = list(extractor.feature_names())
+    available = [c for c in declared if c in samples.columns]
+    if not available:
+        raise RuntimeError(
+            "feature extractor declared no overlap with samples columns — "
+            "samples schema may have drifted, abort before training."
+        )
+    return samples, available
+
+
+def _build_train_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    """Translate CLI flags into trainer kwargs.
+
+    Only flags the user explicitly set are passed through; the helper
+    layer (`cohort_training._build_train_kwargs`) then merges these
+    over per-arch defaults from ARCH_SPEC.
+    """
+    kwargs: dict[str, Any] = {}
+    if args.n_epochs is not None:
+        kwargs["n_epochs"] = args.n_epochs
+    if args.lookback is not None:
+        kwargs["lookback"] = args.lookback
+    if args.batch_size is not None:
+        kwargs["batch_size"] = args.batch_size
+    return kwargs
+
+
+def run_cohort(
+    *,
+    architectures: list[str],
+    sample_df: Any,
+    feature_cols: list[str],
+    output_root: Path,
+    registry: ModelRegistry,
+    train_kwargs: dict[str, Any],
+    overwrite: bool,
+    cohort_version: str,
+    dry_run: bool,
+) -> list[dict[str, Any]]:
+    """Train each architecture. Returns one result dict per arch.
+
+    Decoupled from CLI for tests: pass a stub registry + a pre-built
+    samples DataFrame and verify the dispatch pattern without running
+    real training.
+    """
+    results: list[dict[str, Any]] = []
+    for arch in architectures:
+        model_id = default_model_id(arch, cohort_version=cohort_version)
+        existing = registry.get(model_id)
+        if existing is not None and not overwrite:
+            results.append(
+                {
+                    "architecture": arch,
+                    "model_id": model_id,
+                    "status": "already-trained",
+                    "path": existing.path,
+                }
+            )
+            logger.info("skip:%s already registered as %s", arch, model_id)
+            continue
+        if dry_run:
+            results.append(
+                {
+                    "architecture": arch,
+                    "model_id": model_id,
+                    "status": "would-train",
+                    "path": str(output_root / model_id),
+                }
+            )
+            logger.info("dry-run:%s would train → %s", arch, model_id)
+            continue
+        entry: ModelEntry = train_and_register(
+            architecture=arch,
+            sample_df=sample_df,
+            feature_cols=feature_cols,
+            model_id=model_id,
+            output_root=output_root,
+            registry=registry,
+            train_kwargs=train_kwargs,
+            overwrite=overwrite,
+        )
+        results.append(
+            {
+                "architecture": arch,
+                "model_id": entry.model_id,
+                "status": "trained",
+                "path": entry.path,
+                "n_features": entry.n_features,
+            }
+        )
+    return results
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    p.add_argument(
+        "--arch",
+        action="append",
+        choices=sorted(SUPPORTED_ARCHITECTURES),
+        help="Architecture to train (repeatable). Default: all 5.",
+    )
+    p.add_argument(
+        "--cohort-version",
+        default="v17",
+        help="Cohort version tag (default: v17). Bump for v18 cohort runs.",
+    )
+    p.add_argument(
+        "--data-dir",
+        default="data/crypto",
+        help="Path to the crypto data parquet root (default: data/crypto).",
+    )
+    p.add_argument(
+        "--output-root",
+        default="models",
+        help="Parent dir for trained model dirs (default: models).",
+    )
+    p.add_argument(
+        "--registry-path",
+        default="models/registry.json",
+        help="Path to the JSON model registry (default: models/registry.json).",
+    )
+    p.add_argument("--interval", default=DEFAULT_INTERVAL, help="Bar interval (default: 1h).")
+    p.add_argument(
+        "--asset",
+        action="append",
+        help=f"Asset to include (repeatable). Default: {list(DEFAULT_ASSETS)}.",
+    )
+    p.add_argument(
+        "--strike-pct",
+        action="append",
+        type=float,
+        help=(
+            f"Strike percentage to label against (repeatable). "
+            f"Default: {list(DEFAULT_STRIKE_PCTS)}."
+        ),
+    )
+    p.add_argument(
+        "--expiry-days",
+        action="append",
+        type=int,
+        help=(f"Expiry horizon in days (repeatable). Default: {list(DEFAULT_EXPIRY_DAYS)}."),
+    )
+    p.add_argument(
+        "--n-epochs",
+        type=int,
+        default=None,
+        help="Override trainer n_epochs (default: per-arch from ARCH_SPEC).",
+    )
+    p.add_argument(
+        "--lookback",
+        type=int,
+        default=None,
+        help="Override trainer lookback (default: per-arch from ARCH_SPEC).",
+    )
+    p.add_argument(
+        "--batch-size",
+        type=int,
+        default=None,
+        help="Override trainer batch_size (default: per-arch from ARCH_SPEC).",
+    )
+    p.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Force retrain even if a model_id is already registered.",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print plan; do not load data or train.",
+    )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit one JSON summary line as the final stdout line (routine consumption).",
+    )
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    args = _build_parser().parse_args(argv)
+
+    architectures = args.arch if args.arch else sorted(SUPPORTED_ARCHITECTURES)
+    assets = args.asset if args.asset else list(DEFAULT_ASSETS)
+    strike_pcts = args.strike_pct if args.strike_pct else list(DEFAULT_STRIKE_PCTS)
+    expiry_days = args.expiry_days if args.expiry_days else list(DEFAULT_EXPIRY_DAYS)
+
+    output_root = Path(args.output_root)
+    registry = ModelRegistry(path=args.registry_path)
+
+    if args.dry_run:
+        # Skip data load + extractor build entirely on dry-run; the plan
+        # is just "which architectures would train, to which model_id".
+        sample_df = None
+        feature_cols: list[str] = []
+    else:
+        logger.info(
+            "loading samples: data_dir=%s interval=%s assets=%s strike_pcts=%s expiry_days=%s",
+            args.data_dir,
+            args.interval,
+            assets,
+            strike_pcts,
+            expiry_days,
+        )
+        sample_df, feature_cols = _build_samples(
+            data_dir=Path(args.data_dir),
+            interval=args.interval,
+            assets=assets,
+            strike_pcts=strike_pcts,
+            expiry_days=expiry_days,
+        )
+        logger.info("samples: n_rows=%d n_features=%d", len(sample_df), len(feature_cols))
+
+    results = run_cohort(
+        architectures=architectures,
+        sample_df=sample_df,
+        feature_cols=feature_cols,
+        output_root=output_root,
+        registry=registry,
+        train_kwargs=_build_train_kwargs(args),
+        overwrite=args.overwrite,
+        cohort_version=args.cohort_version,
+        dry_run=args.dry_run,
+    )
+
+    for r in results:
+        print(f"{r['status']}:{r['architecture']}={r['model_id']}")
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "dry_run": args.dry_run,
+                    "overwrite": args.overwrite,
+                    "cohort_version": args.cohort_version,
+                    "architectures": architectures,
+                    "n_trained": sum(1 for r in results if r["status"] == "trained"),
+                    "n_skipped": sum(1 for r in results if r["status"] == "already-trained"),
+                    "n_would_train": sum(1 for r in results if r["status"] == "would-train"),
+                    "results": results,
+                }
+            )
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
