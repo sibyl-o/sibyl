@@ -1717,13 +1717,34 @@ let festina_write_command =
            ipc_base;
          exit 1
        | Ok (Some chain) ->
-         (* Derive a spot price per underlying from the median strike of
-            its chain. This is a coarse proxy and the calibrate_underlying
-            function will silently drop tickers whose spot looks broken. *)
+         (* Prefer the Python-side `spot_prices.json` IPC feed (free
+            Alpaca equity quotes via scripts/spot_prices_service.py).
+            Fall back to the median-strike approximation only when the
+            ticker isn't present in the feed. *)
+         let real_spots = Sibyl_ipc.Bridge.read_spot_prices bridge in
+         let real_spots_table = Hashtbl.create (module String) in
+         List.iter real_spots ~f:(fun (t, p) ->
+           Hashtbl.set real_spots_table ~key:t ~data:p);
+         printf
+           "festina-write: loaded %d spot prices from spot_prices.json\n"
+           (Hashtbl.length real_spots_table);
          let spot_prices = Hashtbl.create (module String) in
+         let fallbacks = ref 0 in
          List.iter chain.tickers ~f:(fun t ->
-           let spot = approximate_spot_from_chain t in
+           let spot =
+             match Hashtbl.find real_spots_table t.underlying with
+             | Some p -> p
+             | None ->
+               incr fallbacks;
+               approximate_spot_from_chain t
+           in
            Hashtbl.set spot_prices ~key:t.underlying ~data:spot);
+         if !fallbacks > 0
+         then
+           printf
+             "festina-write: %d underlying(s) fell back to median-strike \
+              spot (no real quote)\n"
+             !fallbacks;
          let surfaces =
            Sibyl_trading.Live_surface.calibrate_all ~bridge ~spot_prices
          in

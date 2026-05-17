@@ -1,0 +1,27 @@
+[Unit]
+Description=Sibyl spot-prices IPC feed (free Alpaca equity quotes → /tmp/sibyl-dx/spot_prices.json)
+After=network-online.target
+Wants=network-online.target
+# Feeds the OCaml Festina writer (sibyl-dx-festina-writer.service) — must
+# be running before that fires at 21:15 CT. As a long-running service
+# with Restart=always, this is normally already up.
+Before=sibyl-dx-festina-writer.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStartPre=/usr/bin/mkdir -p /tmp/sibyl-dx
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/spot_prices_service.py --interval 300
+Restart=always
+RestartSec=30
+StartLimitIntervalSec=600
+StartLimitBurst=5
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-spot-prices
+
+[Install]
+WantedBy=default.target
