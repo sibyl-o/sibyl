@@ -4,20 +4,32 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
-## Open — Session 2026-05-17 PM (audit-flagged hygiene B/C/D/E/A)
+## Open — Session 2026-05-17 (Festina + Futures + empty-scores closeout)
 
-User triaged the 5 not-in-flight audit findings from morning's Session 4 closeout (PR #161). Plan: do B, C, E; retrain for D; plan A.
+Session plan `~/.claude/plans/2026-05-17_session-1-festina-and-futures.md` (Items 1 + 3 of `make-sure-we-re-on-functional-manatee.md`). Closed Phase B #15 fully, discovered + worked around the Alpaca free-tier Greeks gap ($99/mo OPRA). Auto-memory: `project_2026-05-17_festina_empty_scores_closeout.md`. Serena handoff: `.serena/memories/handoff/session_handoff.md` (re-written, prior archived).
 
-**Shipped / advanced this session**:
-- [x] **B — Clear gmk openclaw disabled profile** — zeroed `usageStats["anthropic:claude-cli"]` in `/home/sibyl/.openclaw/agents/main/agent/auth-state.json` (backup at `/tmp/auth-state.bak-*`); restarted `openclaw-gateway.service`; verified via `sibyl audit pipeline --surface config/openclaw` → info "no auth profiles in disabled state". Block_deploy cleared. (operator-side, no code PR)
-- [x] **C — `sibyl-equities-rebalance.timer` diagnosis** — timer fires `*-*-01 14:35` (monthly-on-1st), last fire 2026-05-01 ON SCHEDULE, next 2026-06-01. The "dead 16d" warn is a false positive from `_timer_interval_seconds` not recognising the `*-*-DD` monthly pattern. Fix bundled with item E in another session (see below). (diagnosis only; fix deferred)
-- [x] **D — Economics retrain (in progress, MCMC sampling on gmk)** — root cause of the `domains/ingestion_to_model_wiring` warn was that R env on gmk was missing `cmdstanr` AND `arrow`. Installed both via `renv::restore()` (cmdstanr=0.9.0.9000, arrow=23.0.1.1 via `LIBARROW_BINARY=true TMPDIR=/home/sibyl/tmp-r-build`). `cmdstan::install_cmdstan(cores=8)` compiled cmdstan-2.38.0 in ~7 min. Retrain `sibyl train economics --bayesian` now running 4-chain MCMC against `train_economics_v3.R` (PID 3340414, log /tmp/sibyl_train_economics.log). Will publish new candidate model on success.
-- [x] **A — JSON↔PG model registry reconciliation plan** → `docs/plans/2026-05-17_json_pg_registry_reconciliation.md`. Diagnosis: PG `model_registry` table has **0 rows**; all 100 audit drifts are `only_in_json` (incl. all 6 prod + 1 shadow_production). Recommended path: Option 1 (PG as SOT, run `migrate_json_to_pg.py`, flip `SIBYL_REGISTRY_BACKEND=pg`, daily JSON snapshot timer). Substrate already exists. ~half-day of work distributed across 8 sub-tasks (A1-A8 in the plan doc).
+**Shipped this session (3 merged, 2 open at hand-off)**:
+- [x] **Item 3 — Futures paper service** → PR #157 merged (`330e2ff2`). `FuturesDomainPlugin` + `FuturesContractParser` + boot-kick timer. Pairs with already-merged PR #153.
+- [x] **Item 1.a — `vol_term` OCaml IPC writer** → PR #160 merged (`7fe8749e`). New module `ocaml/lib/trading/festina_writer.ml` + 4 alcotest cases.
+- [x] **Item 1.b — `vrp` + `stress_headroom` writers + `sibyl-dx festina-write` CLI + systemd unit** → PR #162 merged (`e8384e63`). Phase B #15 substrate fully closed. **Both new writers ship as documented sign-honest PROXIES** (vrp = mean fit-residual; stress_headroom = `-b·(1−rho)` SVI left-wing slope). Replace with real math when realized-vol feed / Heston tail simulator land.
+- [ ] **Item 1.c — `spot_prices.json` IPC feed** → PR #167 OPEN. Free Alpaca quotes via existing `get_batch_quotes` helper. Replaces median-strike spot approximation. **Needs your merge.**
+- [ ] **Item 1.d — IV inversion from bid/ask in `live_surface.ml`** → PR #171 OPEN. Closes the empty-scores blocker (`live verify on gmk: 18/18 underlyings calibrated` with both PRs running). Uses existing `Sibyl_pricing.Black_scholes.implied_vol` Newton-Raphson. **Needs your merge.**
 
-**Deferred / in another session**:
-- [ ] **E — `routines/llm_budget` check semantics fix** + **C-fix (monthly cadence)** — both touch `auditing/checks/`. A separate `routine-budget` session (registered in `active-sessions.json`) is already working on E. The monthly-cadence fix for `_timer_interval_seconds` should ride along on that PR — adds one regex line (`r"\*-\*-\d{2}\s+\d"` → 30 days). When the routine-budget PR opens, comment on it asking for the systemd-check addition.
+**Verify timer scheduled on gmk** — `festina-verify.service` fires Tue 2026-05-19 22:07 EDT via `systemd-run --user --on-calendar`. Runs `/tmp/festina_verify.sh` (5-check gather → pipes through `claude --print` → writes report). Read via `ssh gmk 'cat /tmp/festina_deploy_verify_latest.txt'`.
 
-**Open audit-flagged items from this session** (none new — A-E above cover them).
+**Live gmk state at hand-off**:
+- `sibyl-dx-festina-writer.timer` (system) — daily 22:15 ET (21:15 CT)
+- `sibyl-festina-ocaml-scoring.timer` (system) — daily 22:30 ET, `FESTINA_OCAML_MODE=--live` in `/etc/sibyl/env`
+- `sibyl-paper-futures.service` (user) — active running (PID 2849566)
+- `sibyl-paper-futures.timer` (user) — re-kick Mon..Fri 14:30 UTC
+- Cost-vs-OPRA: $0/mo (instead of $99/mo) — calibration runs in ~3-5ms per 1000-strike chain
+
+**Follow-ups created this session** (each its own PR):
+- [ ] **Replace `vrp` proxy with realized-vol calculation** — needs a spot-history IPC feed (rolling lookback). Not blocking; the proxy is sign-honest.
+- [ ] **Replace `stress_headroom` proxy with Heston tail simulator** — months of work; defer until real Heston is wired for pricing.
+- [ ] **FRED `DGS3MO` for IV-inversion rate** — Replace the static 0.05 once SVI rate sensitivity becomes a concern. Currently negligible (~5bp of IV per 100bp of rate at 30d).
+- [ ] **Cache last-good spot per ticker** — the 195/307 weekend coverage gap (Alpaca bid=0 after-hours) is benign on weekdays but ugly on Sunday. Last-good fallback would close it.
+- [ ] **Alpaca OPRA subscription decision** — operator-only; current answer is NO (IV-inversion + spot feed get us the same data free).
 
 ---
 

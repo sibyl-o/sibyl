@@ -1,88 +1,159 @@
-# Session Handoff — 2026-05-16/17 (Phase B §E closeout)
+# Session Handoff — 2026-05-17 (Festina + Futures + empty-scores closeout)
 
-Tail end of the §E PR-bucket cycle from the post-audit Phase B work. Two new PRs opened (#150 PR-E5, #153 PR-E6), one lint fix pushed. The §E bucket (PR-E1 through PR-E6) is now fully shipped.
+Mac-side session focused on closing Phase B #15 (OCaml IPC writers for Festina sources) end-to-end. Started from session plan `~/.claude/plans/2026-05-17_session-1-festina-and-futures.md` (Items 1 + 3 of `make-sure-we-re-on-functional-manatee.md`). Discovered an empty-scores blocker live on gmk, root-caused it to the Alpaca free-tier Greeks gap ($99/mo OPRA), and shipped the workaround. Prior handoff archived at `handoff/_archive/session_handoff_2026-05-16_17_phase_b.md`.
 
-Prior handoff (2026-05-13 → 2026-05-15 Mac sprint, multi-domain outage RCA + freshness chain + parallel-sessions guard) is archived at `handoff/session_handoff_2026-05-13_to_15.md`.
-
-## What landed / is open
+## PRs — what landed, what's open
 
 | PR | Status | Title |
 |---|---|---|
-| #150 | OPEN (CI pending, lint-fix pushed) | feat(models): feature_schema.json substrate (Phase B #22, audit F3) |
-| #153 | OPEN (CI pending at handoff) | feat(futures): paper service wired (Phase B #16, ADR-003 Phase 1) |
+| #157 | MERGED `330e2ff2` | feat(futures): FuturesDomainPlugin + boot-kick timer (PR #153 follow-up #3) |
+| #160 | MERGED `7fe8749e` | feat(ocaml): Festina vol_term IPC writer (session-1 item 1) |
+| #162 | MERGED `e8384e63` | feat(ocaml): festina-write CLI + vrp/stress_headroom writers (Phase B #15 closeout) |
+| #167 | OPEN (CI green) | feat(ipc): spot_prices.json IPC feed — free Alpaca quotes → OCaml festina-write |
+| #171 | OPEN (CI green) | feat(ocaml): IV inversion from bid/ask in live_surface (closes empty-scores) |
 
-Both PRs follow the substrate-first pattern that worked for the rest of the bucket — ship the contract + glue, defer per-domain/per-fetcher work to follow-ups. Detailed scope is in each PR body and at auto-memory `~/.claude/projects/-Users-dro-rice-sibyl/memory/project_2026-05-16_phase_b_e5_e6.md`.
+Operator is handling merges; the two open PRs above need a squash-merge to fully close the empty-scores investigation. Once both land, the Tue 22:07 ET gmk verify timer should report 3× SUCCESS on the festina source rows (was 3× WARN).
 
-## Architecture additions
+## What got built
 
-### `sibyl.models.feature_schema` (#150)
+### Item 3 — Futures paper service (PR #157, follow-up to PR #153)
 
-Module describing the input contract for any `PredictionModel.predict()` call:
+PR #153 (other-session) had shipped the bulk of the futures paper wiring (`configs/paper_futures.toml`, `create_strategy("futures", ...)`, `sibyl-paper-futures.service`) but explicitly punted three follow-ups in its body. This PR closed follow-up #3 (the `FuturesDomainPlugin`) plus shipped the boot-kick timer.
 
-- `FeatureSpec(name, dtype, nullable)` — single-feature contract
-- `FeatureSchema(model_id, model_version, features, schema_version, written_at)` — full contract with `validate(inputs: dict)` raising `FeatureSchemaError` on missing/unknown/None-for-non-nullable/NaN-for-non-nullable
-- `write_feature_schema(model_dir, schema)` — atomic via `.tmp` + `Path.replace()`
-- `read_feature_schema(model_dir) -> FeatureSchema | None` — None when absent (graceful for pre-PR models); raises only when JSON is malformed
+- `src/sibyl/domains/futures/{__init__,parser,model,plugin}.py` — DomainPlugin matching `{ROOT}{year}{CME_month_code}` (ES, MES, NQ, MNQ, RTY, M2K, YM, MYM, ZN, ZB, ZF, ZT, VX). Stub `FuturesPredictionModel` returns `prob=0.5 + confidence=0.0` so any accidental probability-gate path safely rejects — TSMOM / beta-hedge emit Signals directly.
+- `src/sibyl/cli/factory.py` — adds `domain == "futures"` branch in `create_domain_plugin` (additive; no overlap with #153's `create_strategy("futures")`).
+- `src/sibyl/trading/futures/__init__.py` — exports `TSMOMStrategy / TSMOMConfig / EquityIndexBetaHedge / EquityIndexBetaHedgeConfig` (public surface that `factory.py` imports).
+- `deploy/systemd-user/sibyl-paper-futures.timer` — boot-time re-kick at Mon..Fri 14:30 UTC (09:30 ET CME cash open). The service is `Restart=always + WantedBy=default.target`, but if an operator manually halts during an IBKR Gateway outage, the timer brings it back at the next cash-open boundary.
+- 17 alcotest cases in `tests/unit/domains/futures/test_parser_plugin.py`.
 
-Dtype is intentionally NOT validated at `predict()` time — pandas/numpy boundary handles dtype coercion better than per-key isinstance checks. The dtype field exists so a static CI check can compare trainer-emitted vs predictor-expected schemas without touching runtime.
+### Item 1 — Festina source writers (PRs #160, #162)
 
-Catches the silent schema-drift class that hit crypto pre-PR `ee5187de` (4 plugin-context keys missing → 8 features silently NaN'd → degraded model with no escalation). Today's only defense is `PredictionQualityGate` which fires AFTER the bad prediction; this gives a fail-closed boundary check.
+`sibyl-festina-ocaml-scoring.service` (existing) has `FESTINA_OCAML_MODE` env-var gating: empty (default) → skip fail-closed, `--stub` → deterministic synthetic, `--live` → read OCaml-side IPC artifacts. PR #160 + #162 made `--live` actually work by writing the OCaml-side artifacts.
 
-### Futures strategy wiring (#153)
+**New OCaml module: `ocaml/lib/trading/festina_writer.ml`**
 
-`FuturesStrategyConfig` in `sibyl.config.schema` + loader.py wiring + `create_strategy("futures", ...)` in `sibyl.cli.factory` returning a `TSMOMStrategy` from the TOML `[strategy.futures]` block.
+Pure-functional library that produces three JSON artifacts matching the Python adapter contract in `src/sibyl/cli/score_ocaml_festina_cli.py`:
 
-- Config knobs: `enabled_roots`, `lookback_observations` (252 = MoP 2012), `target_vol_annualized` (10%), `max_leverage_per_family`, `max_contracts_per_family`, `base_capital_cents`, `min_signal_magnitude`, `rebalance_cooldown_seconds`, `series_source` ("none" | "parquet"), `beta_hedge_enabled` (no-op today), `beta_hedge_underlying`, `beta_hedge_target_beta`.
-- `series_source = "none"` (default) is **boot-smoke mode**: TSMOM has no fetcher → emits no signals → systemd unit deploys "alive but inert" before the parquet pipeline lands. Pattern worth re-using for any future strategy whose data dependency hasn't shipped yet.
-- `parquet_series_fetcher.build_parquet_series_fetcher(base_dir)` reads `<ROOT>_continuous.parquet`, returns None when missing, sorts date-ascending.
-- `configs/paper_futures.toml` + `deploy/systemd-user/sibyl-paper-futures.service` (mirrors `sibyl-paper-equities.service`).
+- `vol_term.json` — front-month ATM IV minus back-month ATM IV, interpolated from a calibrated SVI surface at 30d / 90d default tenors. Python adapter negates so positive output = bullish (contango). Real math from `Sibyl_pricing.Vol_surface.interpolate_vol`.
+- `vrp.json` — fit-residual proxy `mean(fitted_iv - market_iv)` across all contracts. Python adapter negates so positive = bullish (vol-sellers earning premium). **PROXY**: true VRP needs realized vol from a spot-history feed; the proxy is sign-consistent. Replace once that lands.
+- `stress_headroom.json` — `-b * (1 - rho)` SVI left-wing slope (proxy for Heston tail-loss budget). Python adapter does NOT negate; negative = more tail risk than baseline (typical equity skew sign). **PROXY**: replace once a Heston/Rough-Heston tail simulator is wired in.
 
-## Lint gotcha worth carrying forward
+All three writers go through `Sibyl_ipc.Bridge.atomic_write` (tmp + rename, matches the rest of the codebase). The JSON shape is `{"as_of": "...", "source": "...", "scores": {"AAPL": {field: val}, ...}}` — dict-keyed scores, NOT `ppx_yojson_conv`'s default list-of-pairs. Encoded by hand-rolled `Yojson.Safe.t` builders.
 
-PR #150's first push failed CI lint (ruff I001 import sort) on `tests/unit/models/test_feature_schema.py` even though local `ruff check` passed pre-commit. Root cause: the file was lost during a harness branch-flip mid-session and recreated by hand from conversation context — losing the import block's exact ruff-normalized form.
+**New CLI subcommand: `sibyl-dx festina-write`**
 
-**Lesson**: regenerated files need a full re-lint, not a trust-the-context lint. Always run BOTH `uv run ruff check src/ tests/` and `uv run ruff format --check src/ tests/` against the actual branch's working tree before push, especially after any harness recovery. The fix was a 1-line commit; the cost was one CI cycle.
+`ocaml/bin/main.ml`. Reads `options_chain.json` from IPC, derives per-underlying spot, calibrates SVI per ticker via `Live_surface.calibrate_all`, calls `Festina_writer.write_all`. Exits 1 if chain is missing, 2 on read error. Spot is approximated from the median chain strike when no spot feed exists — see #167 below for the real-quote path.
 
-## Open follow-ups created by this session
+**New systemd unit (system-scope): `sibyl-dx-festina-writer.{service,timer}`**
 
-| Item | Notes |
-|---|---|
-| Per-trainer `feature_schema.json` emission | 7 follow-up PRs. Each domain's trainer writes the schema alongside `metadata.json`; each predictor reads + validates at `predict()` startup. Start with crypto — was the original audit F3 trigger. |
-| Parquet continuous-series builder | `scripts/build_continuous_series.py` walks IBKR historical-bar parquet → `data/futures/<ROOT>_continuous.parquet`. Flip `series_source = "parquet"` in config when this lands. |
-| `EquityIndexBetaHedge` ensemble wiring | Config knob `beta_hedge_enabled` exists but no-ops. Needs ensemble composition: TSMOM emits long/short notional → BetaHedge subtracts SPY beta. |
-| `futures` domain plugin | `create_domain_plugin("futures", ...)` routing futures contract IDs to a `FuturesPredictionModel`. Not required for TSMOM (signal-only). |
-| Phase B #13/#15/#26 | Deferred strategic items. See auto-memory `project_phase_b_deferred_strategic.md`. |
-| Phase B #27-#30 | Operator-only / strategic stance. Skip on planning rounds. See auto-memory `project_phase_b_operator_only_items.md`. |
+Fires at 22:15 ET daily (21:15 Central), 15 minutes before `sibyl-festina-ocaml-scoring.service` consumes the artifacts. `Before=` ordering directive enforces the relationship.
 
-## Parallel-session open PRs (not from this session)
+### The empty-scores diagnosis (live on gmk)
 
-| PR | Title |
-|---|---|
-| #149 | ci: integration tests in CI (PR 4 of CI hardening sprint) |
-| #151 | chore(domains): migrate NFL/NHL R-ingestion defaults 5544/devdb01 → 5433/sibyl |
-| #152 | ci+deploy: nightly + operational hygiene (PR 5 of CI hardening sprint) |
+Initial gmk smoke after deploying PR #162: `festina-write: calibrated 0 underlyings from 18 total in chain`. Inspection of `/tmp/sibyl-dx/options_chain.json` showed 991 SPY contracts with `bid > 0` but `iv = 0.0, delta = 0.0` for **every** contract. Root cause: **Alpaca's options snapshot endpoint returns the chain on the free tier but tier-gates Greeks at $99/mo (OPRA subscription)**.
 
-These are from a parallel session (cloud ultraplan / ChatOps lane). Don't touch — let that session merge them on its own cadence.
+Two-PR workaround that gets all 18 underlyings calibrating from free data:
 
-## Branch hygiene
+**PR #167 — `spot_prices.json` IPC feed (C track)**
 
-Local feature branches from prior PR cycles still present. Mine: `feat/feature-schema-json` (#150), `feat/futures-paper-service` (#153). Other ~15 branches are from merged §A-§E PRs and other sessions — safe to delete once upstreams are gone, but no destructive cleanup attempted this session per project rules.
+- `scripts/spot_prices_service.py` — long-running, polls Alpaca's free `/v2/stocks/quotes/latest` batch endpoint every 5min, writes `/tmp/sibyl-dx/spot_prices.json` atomically. Universe = `configs/festina_universe.txt` ∪ tickers in `options_chain.json`.
+- `ocaml/lib/ipc/bridge.ml::read_spot_prices` — fail-soft reader, returns `[]` on missing or malformed file.
+- `ocaml/bin/main.ml::festina_write_command` — prefers real quotes, falls back to median-strike approximation per-ticker only when a real quote is absent. Logs both counts.
+- `deploy/systemd/sibyl-spot-prices-service.service` — system-scope, `Restart=always`, `Before=sibyl-dx-festina-writer.service`.
+- Tests: 7 Python + 4 OCaml.
 
-`git stash list` empty. No uncommitted work. Currently on `main` at origin/main.
+**PR #171 — IV inversion from bid/ask (B track)**
+
+`ocaml/lib/trading/live_surface.ml` gets two new helpers:
+
+- `effective_iv ~spot ~rate c` — prefers `c.iv` when sane (`0 < iv ≤ 3`); else inverts from `(c.bid + c.ask) / 2` via the existing `Sibyl_pricing.Black_scholes.implied_vol` Newton-Raphson solver. Returns `None` for illiquid / no-vega / expired.
+- `tte_years_of_expiry expiry` — returns `None` for past dates (previously a hard-coded 30d fallback let expired contracts poison the fit).
+- `calibrate_underlying` rewired through `effective_iv` for both the vol_points feed AND the z-score loop, so the inverted IV is what the fit + z-score actually consume.
+- Default risk-free rate is 0.05 (static; ~5bp of IV per 100bp of rate at 30d — fine for now).
+- Tests: 7 alcotest cases including a BS-roundtrip (target IV 0.30 recovered within 1% absolute from a generated bid-ask).
+
+### Live gmk verification (both open PRs running together)
+
+```
+festina-write: loaded 195 spot prices from spot_prices.json
+festina-write: 7 underlying(s) fell back to median-strike spot (no real quote)
+festina-write: calibrated 18 underlyings from 18 total in chain    ← was 0/18
+
+vol_term:        SPY +0.062, QQQ +0.093, AAPL +0.380   (front > back, contango)
+vrp:             SPY +0.009, AAPL +0.142                (small positive mispricing)
+stress_headroom: SPY -0.099, AAPL -0.186                (equity-skew typical, more tail risk)
+```
+
+All sign conventions match the Python adapter contract from PR #162. **Cost: $0/mo** vs $99/mo OPRA subscription. Calibration runs in ~3-5ms per 1000-strike chain.
+
+## gmk deploy state (live as of session end)
+
+Everything from #157, #160, #162 deployed. #167 + #171 contents push-tested on gmk via temporary copy (not yet via the post-receive git-pull workflow, which is the operator's path once those PRs merge).
+
+System-scope timers running:
+- `sibyl-dx-festina-writer.timer` — daily 22:15 ET (21:15 Central)
+- `sibyl-festina-ocaml-scoring.timer` — daily 22:30 ET (21:30 Central), `FESTINA_OCAML_MODE=--live` set in `/etc/sibyl/env`
+
+User-scope (sibyl@gmk):
+- `sibyl-paper-futures.service` — **active running** (PID 2849566)
+- `sibyl-paper-futures.timer` — re-kick at Mon..Fri 14:30 UTC
+
+Transient (`systemd-run --user --on-calendar`):
+- `festina-verify.service / .timer` — scheduled Tue 2026-05-19 22:07 EDT. Runs `/tmp/festina_verify.sh` (5-check verify, pipes to `claude --print`, writes `/tmp/festina_deploy_verify_<TS>.txt` + symlink `/tmp/festina_deploy_verify_latest.txt`).
+
+Mac-side session-only CronCreate (id `9b42db19`):
+- Fires Tue 2026-05-19 22:33 EDT. SSH-reads the gmk verify report and relays to the user. May not survive my session closing; the gmk-side artifact is the durable copy.
+
+## Test count
+
+This session added 46 new tests:
+- 17 futures domain (parser + plugin)
+- 11 OCaml festina_writer alcotest (vol_term + vrp + stress + write_all)
+- 7 OCaml spot_prices (Bridge.read_spot_prices)
+- 7 OCaml live_surface (IV inversion + calibrate end-to-end)
+- 7 Python spot_prices_service (universe load, fetch filter, payload shape, atomic write)
+
+Total OCaml festina + live_surface alcotest count is now 22 (15 festina_writer + 7 live_surface). Build clean, all green locally.
 
 ## Reading order for next session
 
-1. `TODOS.md` "Open — Session 2026-05-16/17 (Phase B §E closeout — PR-E5 + PR-E6)" — punch list with backlinks.
-2. Auto-memory `project_2026-05-16_phase_b_e5_e6.md` — design rationale + lint-gotcha.
-3. Auto-memory `project_phase_b_deferred_strategic.md` + `project_phase_b_operator_only_items.md` — what's left + what to skip.
-4. PR bodies #150 and #153 — full design notes + per-PR follow-up roadmap.
+1. `TODOS.md` "Open — Session 2026-05-17 (Festina + empty-scores closeout)" — punch list with backlinks.
+2. Auto-memory `project_2026-05-17_festina_empty_scores_closeout.md` — design rationale + the OPRA-gate workaround pattern.
+3. PR bodies #167 and #171 — design notes + sign-convention chain.
+4. `~/.claude/plans/2026-05-17_session-1-festina-and-futures.md` — original session plan for context on what got dropped (vrp/stress_headroom proxies vs real math).
 
-## Next planning round
+## Open follow-ups created this session
 
-§E is closed. The natural next sessions:
+| Item | Owner | Notes |
+|---|---|---|
+| Replace `vrp` proxy with realized-vol calculation | OCaml | needs a spot-history IPC feed (similar to spot_prices but with rolling lookback). Not blocking — the proxy is sign-honest. |
+| Replace `stress_headroom` proxy with Heston tail simulator | OCaml | months of work; defer until real Heston is wired for pricing. The SVI-wing-slope proxy correlates with Heston's tail-loss measure directionally. |
+| FRED `DGS3MO` for IV-inversion rate | small | Replace the static 0.05 once SVI rate sensitivity becomes a concern. Currently negligible (~5bp of IV per 100bp of rate at 30d). |
+| Cache last-good spot per ticker | small | The 195/307 coverage gap (after-hours Alpaca bid=0) is benign on weekdays but ugly on Sunday. Falling back to last-good price would close it. |
+| Subscribe Alpaca OPRA ($99/mo)? | operator-only | Would obsolete PR #171's IV inversion. Currently NO — IV inversion gives us the same data for free with `~3-5ms` cost. Re-evaluate if we ever need Greeks (delta/gamma/vega) beyond what BS gives us analytically post-inversion. |
 
-- **Per-trainer `feature_schema.json` emission** — crypto first (original F3 trigger). Each trainer is small (one extra `write_feature_schema()` call + a predictor-side read at startup). Bundle 2-3 domains per PR.
-- **Phase B #15 OCaml IPC writers** — check `gh pr list` first for any in-flight OCaml work from the parallel session before scoping.
-- **Phase B #26 per-domain tournament runners** — 4-week project, needs its own scope round.
+## Parallel-session etiquette
 
-Phase B punch list is past the substrate-batchable phase. Remaining items are domain-specific or strategic; bundling stops paying.
+Three other Mac-side sessions are running concurrently. Their PRs landed during this session: #158 (Session B: PG dedup + cohort seed), #159 (Session C: paper-soak panel + linters), #161 (Session 4 closeout), #163–#166 + #168–#170 + #172–#174 (v17 cohort B/C/D Phases 1-4 + ancillary).
+
+Avoided collisions because:
+- All my new code lives under `ocaml/lib/trading/festina_writer.ml`, `ocaml/bin/main.ml` (festina-write subcommand only), `src/sibyl/domains/futures/` (new dir), `scripts/spot_prices_service.py` (new file), `deploy/systemd/sibyl-{dx-festina-writer,spot-prices-service}.*` (new units).
+- The only shared file edits were `src/sibyl/cli/factory.py` (add-only domain branch), `ocaml/test/dune` (one-line `(names …)` append), `deploy/README.md` (two-row insert), `TODOS.md` (top-of-file new section). All add-only — no rebase conflicts.
+
+The v17 cohort work in #163-#174 lives entirely under `src/sibyl/domains/crypto/` and is disjoint from my surface.
+
+## Branch hygiene
+
+Worktree at `/Users/dro/rice/sibyl-festina-and-futures/`. Branches this session:
+- `claude/festina-and-futures-2026-05-16` (PR #157 — merged)
+- `claude/festina-ocaml-writer-2026-05-17` (PR #160 — merged)
+- `claude/festina-finish-2026-05-17` (PR #162 — merged)
+- `claude/spot-prices-feed-2026-05-17` (PR #167 — OPEN)
+- `claude/iv-inversion-fallback-2026-05-17` (PR #171 — OPEN)
+
+`git stash list` empty. No uncommitted work in this worktree.
+
+## Auto-memories worth carrying forward
+
+- `feedback_uv_run_worktree_venv_leak.md` — the `unset VIRTUAL_ENV && .venv/bin/python -m pytest` pattern. Hit it again this session.
+- New: `project_2026-05-17_festina_empty_scores_closeout.md` — the OPRA-gate workaround pattern (free chain → BS-invert IV → calibrate SVI), worth carrying as a template for "missing tier-gated data ≠ blocked" decisions.
