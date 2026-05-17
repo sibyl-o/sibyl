@@ -77,8 +77,10 @@ def _timer_interval_seconds(unit: str) -> int | None:
     interval in seconds.
 
     Heuristic-only — doesn't simulate the calendar grammar. Recognises:
-      - ``daily``, ``hourly``, ``weekly``, ``monthly`` keywords
+      - ``daily``, ``hourly``, ``weekly``, ``monthly``, ``yearly`` keywords
       - ``Mon``, ``Tue``, ... weekday → weekly
+      - ``*-MM-DD HH:MM`` (specific month + day) → yearly (~365d)
+      - ``*-*-DD HH:MM`` (specific day-of-month) → monthly (~30d)
       - ``*-*-* HH:MM`` → daily
       - ``*:0/N`` → N-minute interval
     Returns None if it can't tell, in which case the caller should fall
@@ -93,13 +95,28 @@ def _timer_interval_seconds(unit: str) -> int | None:
         )
     except Exception:
         return None
-    out = result.stdout
+    full = result.stdout
+    # systemctl emits `TimersCalendar={ OnCalendar=... ; next_elapse=... }`.
+    # The next_elapse half contains a literal "Mon 2026-06-01" date string
+    # that used to false-trigger the weekday/weekly branch. Extract just the
+    # OnCalendar value so date words can't poison cadence inference.
+    m_oncal = re.search(r"OnCalendar=([^;}]+)", full)
+    out = m_oncal.group(1) if m_oncal else full
     lower = out.lower()
     if "weekly" in lower or any(
         d in lower for d in ("mon ", "tue ", "wed ", "thu ", "fri ", "sat ", "sun ")
     ):
         return 7 * 86400
-    if "monthly" in lower:
+    # `*-MM-DD HH:MM` — yearly (e.g. `*-01-01 00:00` for a New Year timer).
+    # Must come BEFORE monthly so `*-*-DD` doesn't shadow `*-MM-DD`.
+    if "yearly" in lower or re.search(r"\*-\d{2}-\d{2}\s+\d", out):
+        return 365 * 86400
+    # `*-*-DD HH:MM` — monthly-on-Nth (e.g. equities-rebalance fires
+    # `*-*-01 14:35`). MUST come BEFORE the daily ``\*-\*-\*`` check so
+    # the daily regex doesn't shadow it. Without this branch, monthly
+    # timers fell through to ``interval_s = None`` and the caller's
+    # blanket 2-day rule false-positive'd them after 3+ days.
+    if "monthly" in lower or re.search(r"\*-\*-\d{2}\s+\d", out):
         return 30 * 86400
     if "daily" in lower or re.search(r"\*-\*-\*\s+\d", out):
         return 86400

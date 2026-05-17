@@ -95,6 +95,12 @@ class TestOpenclawAuthState:
             )
         )
         monkeypatch.setenv("SIBYL_AUDIT_AUTH_STATE_PATH", str(p))
+        # Strict prod severity: matches gmk's /etc/sibyl/env which sets this.
+        # Without ENFORCE_PROD=1 the check downgrades to `warn` per PR #156
+        # (gmk-nucbox CI runners share /home/sibyl/ with prod, so the audit
+        # check would otherwise block_deploy every PR on whatever prod
+        # auth-state happens to be).
+        monkeypatch.setenv("SIBYL_AUDIT_ENFORCE_PROD", "1")
         f = check_openclaw_auth_state()
         assert f.ok is False
         assert f.severity == "block_deploy"
