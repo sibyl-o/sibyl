@@ -287,10 +287,13 @@ jobs:
           echo "postgres failed to become ready" >&2
           exit 1
       - name: Apply schema (alembic upgrade head)
-        # alembic.ini lives at migrations/alembic.ini, not repo root —
-        # so the bare `alembic upgrade head` invocation fails with
-        # "No 'script_location' key found in configuration".
-        run: uv run alembic -c migrations/alembic.ini upgrade head
+        # alembic.ini lives at migrations/alembic.ini with
+        # `script_location = .`, which alembic resolves against cwd —
+        # so we cd into migrations/ before invoking. `uv run` (which
+        # picks up the project's .venv) still resolves from the parent
+        # repo root via UV_PROJECT_ENVIRONMENT / pyproject discovery.
+        working-directory: migrations
+        run: uv run --project .. alembic upgrade head
       - name: pytest -m integration
         # `-o addopts=…` replaces the default `--disable-socket` so the
         # postgres TCP fixture isn't blocked; `--maxfail=10` keeps the
