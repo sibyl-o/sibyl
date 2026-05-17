@@ -1,0 +1,48 @@
+# Sibyl — Futures Paper Trading Config (ADR-003 Phase 1)
+# Usage: uv run sibyl run --paper --config configs/paper_futures.toml --strategy futures --exchange ibkr
+#
+# Substrate-level config — `series_source = "none"` means TSMOM emits no
+# signals until the parquet pipeline at data/futures/<ROOT>_continuous.parquet
+# is online (follow-up PR). The systemd unit can boot today and stay alive
+# without trading, which is the unblock for ADR-003 Phase 1.
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 10_000_000     # $100,000 paper bankroll
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.20
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.50
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+
+[strategy.futures]
+enabled = true
+enabled_roots = ["ES", "MES", "ZN", "ZB", "VX"]
+lookback_observations = 252
+target_vol_annualized = 0.10
+max_leverage_per_family = 2.0
+max_contracts_per_family = 10
+base_capital_cents = 10_000_000
+min_signal_magnitude = 0.02
+rebalance_cooldown_seconds = 2332800   # 27 days (~monthly)
+beta_hedge_enabled = false
+beta_hedge_underlying = "SPY"
+beta_hedge_target_beta = 0.0
+series_source = "none"                  # "parquet" once data/futures/*.parquet exists
+
+[monitoring]
+log_trades = true
+log_dir = ""
+
+[trader]
+mode = "paper"
+domain = "futures"
+# Exchange comes from the CLI flag (--exchange ibkr) — TraderConfig
+# doesn't carry an exchange field, so embedding it here trips
+# `--strict` validation.
+poll_interval_seconds = 86400.0         # Monthly rebalance — daily wakeups suffice
+paper_spread_cents = 1
+paper_slippage_cents = 1

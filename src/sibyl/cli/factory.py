@@ -881,10 +881,49 @@ def create_strategy(
             ),
         )
 
+    if name == "futures":
+        # ADR-003 Phase 1 futures overlay. Substrate-only wiring: returns
+        # a TSMOMStrategy configured from `config.strategies.futures` with
+        # a no-op series_fetcher when `series_source == "none"` (signals
+        # won't fire until the parquet fetcher follow-up lands).
+        from sibyl.markets.futures_registry import FuturesContractRegistry
+        from sibyl.trading.futures.tsmom_strategy import TSMOMConfig, TSMOMStrategy
+
+        fut_cfg = config.strategies.futures
+        tsmom_cfg = TSMOMConfig(
+            lookback_observations=fut_cfg.lookback_observations,
+            target_vol_annualized=fut_cfg.target_vol_annualized,
+            max_leverage_per_family=fut_cfg.max_leverage_per_family,
+            max_contracts_per_family=fut_cfg.max_contracts_per_family,
+            base_capital_cents=fut_cfg.base_capital_cents,
+            min_signal_magnitude=fut_cfg.min_signal_magnitude,
+            enabled_roots=tuple(fut_cfg.enabled_roots),
+            rebalance_cooldown_seconds=fut_cfg.rebalance_cooldown_seconds,
+        )
+
+        series_fetcher: Any | None
+        if fut_cfg.series_source == "parquet":
+            from sibyl.trading.futures.parquet_series_fetcher import (
+                build_parquet_series_fetcher,
+            )
+
+            series_fetcher = build_parquet_series_fetcher(Path("data/futures"))
+        else:
+            # Boot-smoke mode: no fetcher; TSMOM.generate_signals will
+            # return [] for any family without state. Lets the systemd
+            # unit start cleanly before the data pipeline is online.
+            series_fetcher = None
+
+        return TSMOMStrategy(
+            config=tsmom_cfg,
+            registry=FuturesContractRegistry(),
+            series_fetcher=series_fetcher,
+        )
+
     raise ValueError(
         f"Unknown strategy: {name!r}. "
         "Valid: directional, market_maker, arbitrage, stat_arb, hybrid, "
-        "longshot_fader, mean_reversion, ensemble"
+        "longshot_fader, mean_reversion, ensemble, futures"
     )
 
 

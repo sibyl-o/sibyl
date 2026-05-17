@@ -417,6 +417,41 @@ class MeanReversionStrategyConfig:
 
 
 @dataclass
+class FuturesStrategyConfig:
+    """Futures-overlay strategy parameters (TSMOM + equity-index beta hedge).
+
+    Maps to ``[strategy.futures]`` in TOML. Used by
+    ``create_strategy("futures", ...)`` in ``cli/factory.py`` to instantiate
+    a :class:`sibyl.trading.futures.tsmom_strategy.TSMOMStrategy` for paper
+    trading. The beta-hedge overlay is opt-in via ``beta_hedge_enabled``.
+
+    Phase 1 of ADR-003. Defaults track Moskowitz-Ooi-Pedersen (2012).
+    """
+
+    enabled: bool = False  # Off by default — opt-in
+    enabled_roots: list[str] = field(
+        default_factory=lambda: ["ES", "MES", "ZN", "ZB", "VX"],
+    )
+    lookback_observations: int = 252
+    target_vol_annualized: float = 0.10
+    max_leverage_per_family: float = 2.0
+    max_contracts_per_family: int = 10
+    base_capital_cents: int = 10_000_000
+    min_signal_magnitude: float = 0.02
+    rebalance_cooldown_seconds: int = 86_400 * 27  # ~monthly
+    # Beta-hedge overlay knobs (consumed by EquityIndexBetaHedge when
+    # wired in a follow-up PR — currently no-op).
+    beta_hedge_enabled: bool = False
+    beta_hedge_underlying: str = "SPY"
+    beta_hedge_target_beta: float = 0.0
+    # Source for the continuous-series fetcher. "parquet" reads
+    # ``data/futures/<root>_continuous.parquet`` (per-family); "none"
+    # disables fetching (strategy emits no signals — useful for boot
+    # smoke-testing before the parquet pipeline exists).
+    series_source: str = "none"
+
+
+@dataclass
 class StrategyConfigs:
     """All strategy configurations."""
 
@@ -437,6 +472,7 @@ class StrategyConfigs:
     mean_reversion: MeanReversionStrategyConfig = field(
         default_factory=MeanReversionStrategyConfig,
     )
+    futures: FuturesStrategyConfig = field(default_factory=FuturesStrategyConfig)
 
 
 @dataclass
