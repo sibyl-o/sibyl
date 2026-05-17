@@ -436,6 +436,41 @@ let read_options_chain t =
     ~path:(path_of t "options_chain.json")
     ~of_yojson:Message.options_chain_queue_of_yojson
 
+(* ── Spot prices (Python writes, OCaml reads) ── *)
+
+(** Read [spot_prices.json] (Python writes via
+    `scripts/spot_prices_service.py`) and return a `(string * float)
+    list` of underlying → spot price (dollars).
+
+    Schema (matches scripts/spot_prices_service.py's
+    [build_payload]):
+        { "as_of": "...", "source": "...",
+          "prices": { "AAPL": 248.50, ... } }
+
+    Returns [Ok []] when the file is missing or malformed so callers
+    can fall back gracefully without crashing the writer. *)
+let read_spot_prices (t : t) : (string * float) list =
+  let path = path_of t "spot_prices.json" in
+  if not (Sys_unix.file_exists_exn path)
+  then []
+  else
+    try
+      let content = In_channel.read_all path in
+      let json = Yojson.Safe.from_string content in
+      match json with
+      | `Assoc top ->
+        (match List.Assoc.find ~equal:String.equal top "prices" with
+         | Some (`Assoc kvs) ->
+           List.filter_map kvs ~f:(fun (ticker, v) ->
+             match v with
+             | `Float f when Float.(f > 0.0) -> Some (ticker, f)
+             | `Int i when i > 0 -> Some (ticker, Float.of_int i)
+             | _ -> None)
+         | _ -> [])
+      | _ -> []
+    with
+    | _ -> []
+
 (* ── Festina conviction (Python writes, OCaml reads) ── *)
 
 (** Read Festina's HOLD/WATCH conviction set.  Returns Ok None if the file

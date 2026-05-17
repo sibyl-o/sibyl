@@ -264,6 +264,57 @@ let test_write_stress_headroom_round_trip () =
   let path = Sibyl_ipc.Bridge.path_of bridge "stress_headroom.json" in
   Alcotest.(check bool) "file exists" true (Sys_unix.file_exists_exn path)
 
+(* ── Bridge.read_spot_prices tests ─────────────────────────────────── *)
+
+let write_spot_prices_file (base_dir : string) (prices : (string * float) list) =
+  let body =
+    `Assoc
+      [ "as_of", `String "2026-05-17T20:00:00.000Z"
+      ; "source", `String "alpaca"
+      ; "prices", `Assoc (List.map prices ~f:(fun (k, v) -> k, `Float v))
+      ]
+  in
+  let path = base_dir ^/ "spot_prices.json" in
+  Out_channel.write_all path ~data:(Yojson.Safe.pretty_to_string body)
+
+let test_read_spot_prices_happy_path () =
+  let bridge = make_bridge () in
+  write_spot_prices_file bridge.base_dir
+    [ "AAPL", 248.50; "MSFT", 430.12; "NVDA", 115.25 ];
+  let result = Sibyl_ipc.Bridge.read_spot_prices bridge in
+  Alcotest.(check int) "3 prices loaded" 3 (List.length result);
+  let aapl = List.Assoc.find_exn ~equal:String.equal result "AAPL" in
+  Alcotest.(check (float 0.001)) "AAPL price" 248.50 aapl
+
+let test_read_spot_prices_missing_file_returns_empty () =
+  let bridge = make_bridge () in
+  let result = Sibyl_ipc.Bridge.read_spot_prices bridge in
+  Alcotest.(check int) "empty list when file missing" 0 (List.length result)
+
+let test_read_spot_prices_drops_zero_or_negative () =
+  let bridge = make_bridge () in
+  write_spot_prices_file bridge.base_dir
+    [ "AAPL", 248.50; "ZERO", 0.0; "NEG", -1.0; "MSFT", 430.12 ];
+  let result = Sibyl_ipc.Bridge.read_spot_prices bridge in
+  Alcotest.(check int) "drops ZERO + NEG" 2 (List.length result);
+  let tickers = List.map result ~f:fst in
+  Alcotest.(check bool)
+    "no ZERO"
+    false
+    (List.mem tickers "ZERO" ~equal:String.equal);
+  Alcotest.(check bool)
+    "no NEG"
+    false
+    (List.mem tickers "NEG" ~equal:String.equal)
+
+let test_read_spot_prices_malformed_returns_empty () =
+  let bridge = make_bridge () in
+  Out_channel.write_all
+    (bridge.base_dir ^/ "spot_prices.json")
+    ~data:"not valid json";
+  let result = Sibyl_ipc.Bridge.read_spot_prices bridge in
+  Alcotest.(check int) "empty list on malformed json" 0 (List.length result)
+
 (* ── write_all driver test ─────────────────────────────────────────── *)
 
 let test_write_all_emits_three_files () =
@@ -310,6 +361,16 @@ let () =
             test_stress_headroom_dropped_uncalibrated
         ; Alcotest.test_case "write round-trip" `Quick
             test_write_stress_headroom_round_trip
+        ] )
+    ; ( "spot_prices"
+      , [ Alcotest.test_case "happy path: 3 prices loaded" `Quick
+            test_read_spot_prices_happy_path
+        ; Alcotest.test_case "missing file → empty" `Quick
+            test_read_spot_prices_missing_file_returns_empty
+        ; Alcotest.test_case "drops zero/negative prices" `Quick
+            test_read_spot_prices_drops_zero_or_negative
+        ; Alcotest.test_case "malformed json → empty (fail-soft)" `Quick
+            test_read_spot_prices_malformed_returns_empty
         ] )
     ; ( "write_all"
       , [ Alcotest.test_case
