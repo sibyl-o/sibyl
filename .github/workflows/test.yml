@@ -132,15 +132,16 @@ jobs:
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@e32b06a3e831ff2fbc6f08cf35be2085e3918014 # v3
         with:
-          # Pin to 5.3.0 — opam's compiler yank cadence forces version
+          # Pin to 5.4.1 — opam's compiler yank cadence forces version
           # bumps every couple weeks. History on this line:
           #   - "5.1" (latest 5.1.x) → 5.1.1 yanked → PR #88
-          #   - "5.2.0" → also yanked 2026-05-16 → this commit
-          #   - "5.3.0" → newest available; project requires ocaml >= 5.1
+          #   - "5.2.0" → yanked 2026-05-16 → PR #120
+          #   - "5.3.0" → yanked 2026-05-17 → this commit (PR #151 hit it)
+          #   - "5.4.1" → newest stable release; project requires ocaml >= 5.1
           # When the bump becomes necessary again, also delete the
           # opam + dune-build caches via `gh api ... DELETE` so the
           # next run repopulates against the new compiler.
-          ocaml-compiler: "5.3.0"
+          ocaml-compiler: "5.4.1"
           opam-repositories: |
             default: https://opam.ocaml.org
           # Per-runner cache prefix. Same reason as the venv cache fix —
