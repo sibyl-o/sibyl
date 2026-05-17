@@ -4,6 +4,35 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-05-16/17 (Phase B §E closeout — PR-E5 + PR-E6)
+
+Continuation of the §E bucket from `~/.claude/plans/yes-read-everything-in-smooth-babbage.md`. Auto-memory: `project_2026-05-16_phase_b_e5_e6.md`.
+
+**Shipped this session (2 new PRs opened, 1 lint fix)**:
+- [x] **PR-E5: feature_schema.json substrate (Phase B #22, audit F3)** → PR #150 open. `src/sibyl/models/feature_schema.py` + 26 tests. Atomic write via `.tmp` + `Path.replace()`. Predict-time validate raises on missing/unknown/None-for-non-nullable; dtype validation deferred to a static CI gate. Lint fix pushed (ruff I001 import sort that local check missed after a branch-flip-and-rewrite — see auto-memory note).
+- [x] **PR-E6: Futures paper service wired (Phase B #16, audit FE2 / ADR-003 Phase 1)** → PR #153 open. `FuturesStrategyConfig` + `create_strategy("futures", ...)` + `configs/paper_futures.toml` + `deploy/systemd-user/sibyl-paper-futures.service` + parquet series fetcher + 15 tests. Defaults to `series_source = "none"` boot-smoke mode so systemd unit can deploy "alive but inert" before the parquet pipeline lands.
+
+**§E bucket status**: fully shipped. PR-E1 (#148), PR-E2 (#133), PR-E3 (#138), PR-E4 (#146), PR-E5 (#150), PR-E6 (#153). Plus prior §D verify-only batch (#126/#127/#129).
+
+**Open follow-ups created by this session** (not blocking; each is its own PR):
+- [ ] **Per-trainer `feature_schema.json` emission** — 7 follow-up PRs (equities/crypto/nfl/mlb/nhl/weather/economics). Each trainer writes the schema alongside `metadata.json`; each predictor reads + validates at `predict()` startup. Graceful for pre-PR models (read returns None → warn).
+- [ ] **Parquet continuous-series builder for futures** — `scripts/build_continuous_series.py` walks IBKR `OptionsDataWriter` / historical-bar parquet → emits `data/futures/<ROOT>_continuous.parquet`. Flip `series_source = "parquet"` in `configs/paper_futures.toml` when this lands; gmk operator runs `systemctl --user enable --now sibyl-paper-futures.service`.
+- [ ] **EquityIndexBetaHedge wiring** — config knob `beta_hedge_enabled` exists but no-ops today. Needs ensemble-style composition in `create_strategy("futures", ...)`: TSMOM emits long/short notional → BetaHedge subtracts SPY beta.
+- [ ] **"futures" domain plugin** — separate from strategy wiring. `create_domain_plugin("futures", ...)` would route futures contract IDs to a `FuturesPredictionModel`. Not required for TSMOM (signal-generator-only); needed for downstream prediction-quality-gate symmetry.
+
+**Deferred (per `project_phase_b_deferred_strategic.md` auto-memory)**:
+- [ ] **Phase B #13** — Per-domain `paper_soak_progress` panel (M, dashboard). Needs its own design discussion (per-domain settlement count? PnL? days elapsed?).
+- [ ] **Phase B #15** — OCaml IPC writers for `vol_term` / `vrp` / `stress_headroom` (L). Likely in flight via parallel session.
+- [ ] **Phase B #26** — Per-domain tournament runners (strategic L, was crypto-first). Substrate exists via `tournament_registry._FACTORIES`; what's missing is per-challenger inference + baseline seeding per domain.
+
+**Operator-only (per `project_phase_b_operator_only_items.md` auto-memory)** — skip on future planning rounds:
+- [ ] #27 routine consolidation (quarterly operator review, next ~2026-08)
+- [ ] #28 Mac OpenClaw pairing (`npm i -g openclaw && openclaw devices pair ...`)
+- [ ] #29 gmk worktree cleanup (`scripts/end-claude-session.sh <tag>`)
+- [ ] #30 PG-backed dedup state for AnomalyToTicketSubscriber (explicit strategic stance: fresh-start is a feature)
+
+---
+
 ## Open — Session 2026-05-16 (v0.3 → v0.4 → v1.0 release prep, Phases A-D)
 
 User asked "current release is at 0.3. what do we need to do to get to 1.0 check gh". Answer landed as a 7-PR push + the v0.4.0 release tag + ADR-006 v1.0 GA criteria.
