@@ -34,20 +34,6 @@ When reporting, please include:
    and commit hashes help.
 4. **Suggested mitigation** if you have one (optional).
 
-## Response Expectations
-
-This is a single-maintainer project. The honest timeline:
-
-| Stage | Target |
-|---|---|
-| Acknowledgement | **within 72 hours** of report |
-| Initial assessment + severity | **within 7 days** |
-| Fix or written status update | **every 14 days** until resolved |
-| Public disclosure (if/when repo goes public) | coordinated; default 90 days post-fix |
-
-If you don't hear back in 72 hours, please re-send — assume the first message
-was lost rather than ignored.
-
 ## Scope
 
 In-scope targets:
@@ -76,22 +62,6 @@ Highest-priority areas (please look here first):
   could exfiltrate secrets or influence trading decisions.
 - **Supply chain**: `pyproject.toml`, `uv.lock`, `deploy.conf`, `.github/workflows/`
   action pinning.
-
-Out of scope:
-
-- **Third-party services we depend on** — vulnerabilities in Kalshi, IBKR,
-  Public.com, Polymarket, Kraken, Alpaca, Polygon, FMP, UW, Anthropic,
-  OpenAI, Cloudflare, GitHub themselves. Report those to the vendor; if it
-  affects our usage pattern, *also* let us know so we can mitigate.
-- **Social engineering** of the maintainer or any contributor.
-- **Denial of service** via traffic floods or resource exhaustion against
-  the public dashboard. The dashboard is a single-tenant tool; rate limits
-  are intentionally loose.
-- **Automated scanner output** without manual triage (please confirm the
-  finding is real before reporting).
-- **Physical access** to the gmk box or the maintainer's Yubikey.
-- **Best-practice nits** without a concrete attack path (e.g. "you should
-  use library X instead of Y"). Open a regular issue or PR for those.
 
 ## Supported Versions
 
@@ -122,10 +92,6 @@ Coordinated disclosure. Default flow:
    under `docs/postmortems/` and a memory entry under
    `~/.claude/projects/-Users-dro-rice-sibyl/memory/`.
 
-We do not currently run a bug bounty. If a report leads to a security-positive
-change, we'll add the reporter (with permission) to the acknowledgments section
-below.
-
 ## Related Hardening
 
 For context on the security posture this policy backstops:
@@ -144,11 +110,3 @@ For context on the security posture this policy backstops:
   config at `/etc/sibyl/env`, mode `0640` (see PR #69).
 - **Kill-switch persistence**: vol-scaled trigger + velocity gate + audit
   log to `sibyl_events` (R-P0-1, PR #71).
-
-## Acknowledgments
-
-_None yet._
-
-When the first valid report lands, this section gets populated as:
-
-> - `@username` — <description of finding>, <date>
