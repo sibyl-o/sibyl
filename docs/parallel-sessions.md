@@ -247,6 +247,30 @@ just session-gc --apply --prune-stale-branches # also drop local branches
 `--prune-stale-branches` only deletes *local* branches; the `origin/claude/...`
 copies stay (they're the only durable record of the work).
 
+## Branch lifecycle
+
+The intended steady state is **N worktrees = N concurrent sessions = N branches**.
+Everything else is dead weight. The scripts now enforce that:
+
+| State | Local worktree | Local branch | Remote branch |
+|---|---|---|---|
+| Actively coding | exists | exists | exists |
+| `end-claude-session.sh <tag>` done | removed | **removed** (was preserved before 2026-05-17) | exists, pending PR |
+| PR merged on GitHub | — | — | **auto-removed** (`delete_branch_on_merge` enabled) |
+
+`end-claude-session.sh` deletes the local branch by default after a successful
+push — the work is on origin, the local ref is dead weight. Pass `--keep-branch`
+if you need to reopen the same session later without re-cloning.
+
+The remote branch stays alive only as long as its PR is open. The Sibyl repo
+has GitHub's "Automatically delete head branches" enabled (verify with
+`gh api repos/raold/sibyl --jq .delete_branch_on_merge` → `true`), so merging
+a PR auto-removes the `origin/claude/...` ref.
+
+To sweep stale *local* mirrors of `origin/*` refs that GitHub has already
+removed, run `just dev-status` (which now invokes `git fetch --prune origin`)
+or `git fetch --prune origin` directly.
+
 ## See also
 
 - `CLAUDE.md` → "Parallel Claude Code Sessions" section for the

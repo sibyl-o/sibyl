@@ -34,6 +34,9 @@ dev-status:
         | jq -r '"  active backend: \(.active_backend)\n  pg available:   \(.pg_available)\n  json count:     \(.json_count)\n  pg count:       \(.pg_count)\n  drift count:    \(.drift_count)"' \
         || echo "  (check_registry_consistency.py not available)"
     @echo
+    @echo "── stale origin/ refs ──"
+    @git fetch --prune origin 2>&1 | grep -E '^ - \[' || echo "  none"
+    @echo
     @echo "── last gmk sync ──"
     @if [ -f .gmk-sync/.last_dev_sync ]; then \
         echo "  $(cat .gmk-sync/.last_dev_sync)"; \

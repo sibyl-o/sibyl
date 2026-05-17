@@ -317,7 +317,7 @@ Multiple concurrent Claude Code sessions on this machine share ONE git checkout 
 | Command | Purpose |
 |---|---|
 | `scripts/new-claude-session.sh <tag> [base]` | Create `../sibyl-<tag>/` worktree on `claude/<tag>-YYYY-MM-DD` branch (off `main` by default). Installs the per-worktree pre-commit guard. **Sets `commit.gpgsign=false` per-worktree** so AFK Claude commits don't hang on Yubikey touch. Registers in `~/.claude/plans/active-sessions.json`. |
-| `scripts/end-claude-session.sh <tag> [--pr]` | Push unpushed commits, remove the worktree, deregister. Branch is preserved. With `--pr`, also opens a draft PR via `gh pr create`. |
+| `scripts/end-claude-session.sh <tag> [--pr] [--keep-branch]` | Push unpushed commits, remove the worktree, **delete the local branch** (work stays on origin), deregister. `--pr` opens a draft PR via `gh pr create`. `--keep-branch` skips the local-branch delete. Remote branch is auto-deleted by GitHub when its PR merges (`delete_branch_on_merge` enabled). |
 | `scripts/install-session-hook.sh [path]` | Re-install the pre-commit guard into an existing worktree (run after guard logic changes). |
 | `just pre-push` | Local mirror of CI gates: ruff check/format, mypy + pytest on the branch's diff vs `origin/main`, config validate, OpenAPI drift. ~2 min vs ~25 min waiting for CI. |
 | `just session-gc [-- --apply]` | Sweep `~/.claude/plans/active-sessions.json` of dead worktree entries (terminal crash, manual `rm`). Dry-run by default; pass `-- --apply` to mutate, `-- --apply --prune-stale-branches` to also drop matching local branches. |
