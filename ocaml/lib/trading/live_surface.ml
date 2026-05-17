@@ -33,65 +33,169 @@ and contract_zscore =
   ; delta : float
   }
 
+(** Default risk-free rate used when inverting IV from mid-price. The
+    SVI fit is insensitive to small rate errors (~5bp in IV per 1pt of
+    rate at 30d), so a static 5% constant is fine for now. Promote to
+    a config / FRED-fetched DGS3MO value later if needed. *)
+let default_rate = 0.05
+
+(** Compute time-to-expiry in years from an ISO date string. Returns
+    [None] when the date can't be parsed or is in the past. *)
+let tte_years_of_expiry (expiry : string) : float option =
+  match (try Some (Date.of_string expiry) with _ -> None) with
+  | Some d ->
+    let today = Date.today ~zone:Time_float.Zone.utc in
+    let days = Date.diff d today in
+    if days <= 0 then None
+    else Some (Float.of_int days /. 365.0)
+  | None -> None
+
+(** Best-effort IV per chain contract.
+
+    Prefers the contract's published [c.iv] when it looks sane (0 < iv ≤ 3).
+    Otherwise inverts IV from the mid bid-ask using Black-Scholes
+    Newton-Raphson — this is the path that lets the free Alpaca options
+    chain (Greeks tier-gated, $99/mo for OPRA) drive the SVI surface
+    on a paper-trading deployment.
+
+    Returns [None] when:
+    - The contract is illiquid (no bid, or mid is zero)
+    - Spot or TTE is non-positive
+    - BS inversion failed to converge (very deep OTM, no vega)
+    - Inverted IV lies outside the (0, 3] sanity band
+
+    Cost: the inversion is ~50-100 iterations of BS pricing per
+    contract; for a 1000-strike SPY chain that's ~3-5ms total. *)
+let effective_iv
+    ~(spot : float)
+    ~(rate : float)
+    (c : Sibyl_ipc.Message.options_chain_contract)
+  : float option
+  =
+  if Float.(spot <= 0.0)
+  then None
+  else if Float.(c.iv > 0.0 && c.iv <= 3.0)
+  then Some c.iv
+  else if Float.(c.bid <= 0.0 || c.ask <= 0.0)
+  then None
+  else (
+    let mid = (c.bid +. c.ask) /. 2.0 in
+    if Float.(mid <= 0.0)
+    then None
+    else (
+      match tte_years_of_expiry c.expiry with
+      | None -> None
+      | Some tte ->
+        let option_type =
+          match String.lowercase c.contract_type with
+          | "call" -> Sibyl_contract.Instrument.Call
+          | "put" -> Sibyl_contract.Instrument.Put
+          | _ -> Sibyl_contract.Instrument.Call  (* defensive default *)
+        in
+        (match
+           Sibyl_pricing.Black_scholes.implied_vol
+             ~spot
+             ~strike:c.strike
+             ~tte
+             ~rate
+             ~option_type
+             ~market_price:mid
+             ()
+         with
+         | Some iv when Float.(iv > 0.0 && iv <= 3.0) -> Some iv
+         | _ -> None)))
+
 (** Calibrate SVI surface from live chain data for a single underlying. *)
 let calibrate_underlying
     ~(underlying : string)
     ~(spot : float)
     ~(contracts : Sibyl_ipc.Message.options_chain_contract list)
   : underlying_surface =
-  (* Convert chain contracts to vol_points *)
-  let vol_points =
+  let rate = default_rate in
+  (* Convert chain contracts to vol_points, using the effective IV
+     (published value when available, BS-inverted from mid otherwise). *)
+  let with_iv =
     List.filter_map contracts ~f:(fun c ->
-      if Float.(c.iv <= 0.0 || c.iv > 3.0) then None  (* filter bad IV *)
-      else if Float.(c.bid <= 0.0) then None             (* illiquid *)
-      else if Float.(spot <= 0.0) then None
-      else
-        let log_m = Float.log (c.strike /. spot) in
-        (* Approximate TTE from expiry string *)
-        let tte = match (try Some (Date.of_string c.expiry) with _ -> None) with
-          | Some d ->
-            let today = Date.today ~zone:Time_float.Zone.utc in
-            let days = Date.diff d today in
-            Float.of_int (Int.max 1 days) /. 365.0
-          | None -> 30.0 /. 365.0  (* fallback 30 days *)
-        in
-        Some Sibyl_pricing.Vol_surface.{ strike = c.strike; tte_years = tte;
-                           iv = c.iv; log_moneyness = log_m }
-    )
+      match effective_iv ~spot ~rate c with
+      | Some iv -> Some (c, iv)
+      | None -> None)
+  in
+  let vol_points =
+    List.filter_map with_iv ~f:(fun (c, iv) ->
+      if Float.(c.bid <= 0.0 || spot <= 0.0) then None
+      else (
+        match tte_years_of_expiry c.expiry with
+        | None ->
+          (* Match previous behavior: 30-day fallback when expiry unparseable.
+             This shouldn't fire in practice because [effective_iv] already
+             rejects unparseable expiries, but keep the safety net. *)
+          let log_m = Float.log (c.strike /. spot) in
+          Some
+            Sibyl_pricing.Vol_surface.
+              { strike = c.strike
+              ; tte_years = 30.0 /. 365.0
+              ; iv
+              ; log_moneyness = log_m
+              }
+        | Some tte ->
+          let log_m = Float.log (c.strike /. spot) in
+          Some
+            Sibyl_pricing.Vol_surface.
+              { strike = c.strike; tte_years = tte; iv; log_moneyness = log_m }))
   in
   match Sibyl_pricing.Vol_surface.fit_with_diagnostics vol_points ~spot with
   | None ->
-    { underlying; spot; svi_params = None; n_points = List.length vol_points;
-      fit_mse = Float.infinity; contracts = [] }
+    { underlying
+    ; spot
+    ; svi_params = None
+    ; n_points = List.length vol_points
+    ; fit_mse = Float.infinity
+    ; contracts = []
+    }
   | Some (params, diag) ->
-    (* Compute z-scores: how far each contract's IV is from the fitted surface *)
+    (* Compute z-scores: how far each contract's IV is from the fitted surface.
+       Use the same [effective_iv] path so the z-score uses the BS-inverted
+       value when the chain didn't have a published IV. *)
     let std = Float.sqrt diag.mse in
     let scored =
-      List.filter_map contracts ~f:(fun c ->
-        if Float.(c.iv <= 0.0 || c.bid <= 0.0 || spot <= 0.0) then None
-        else
+      List.filter_map with_iv ~f:(fun (c, iv) ->
+        if Float.(c.bid <= 0.0 || spot <= 0.0)
+        then None
+        else (
           let log_m = Float.log (c.strike /. spot) in
-          let tte = match (try Some (Date.of_string c.expiry) with _ -> None) with
-            | Some d ->
-              let days = Date.diff d (Date.today ~zone:Time_float.Zone.utc) in
-              Float.of_int (Int.max 1 days) /. 365.0
+          let tte =
+            match tte_years_of_expiry c.expiry with
+            | Some t -> t
             | None -> 30.0 /. 365.0
           in
-          match Sibyl_pricing.Vol_surface.interpolate_vol params ~log_moneyness:log_m ~tte with
+          match
+            Sibyl_pricing.Vol_surface.interpolate_vol params ~log_moneyness:log_m ~tte
+          with
           | None -> None
           | Some fitted_iv ->
-            let z = if Float.(std > 1e-8)
-              then (c.iv -. fitted_iv) /. std
-              else 0.0 in
-            Some { occ_symbol = c.occ_symbol; strike = c.strike;
-                   expiry = c.expiry; contract_type = c.contract_type;
-                   market_iv = c.iv; fitted_iv; zscore = z;
-                   bid = c.bid; ask = c.ask; delta = c.delta }
-      )
+            let z =
+              if Float.(std > 1e-8) then (iv -. fitted_iv) /. std else 0.0
+            in
+            Some
+              { occ_symbol = c.occ_symbol
+              ; strike = c.strike
+              ; expiry = c.expiry
+              ; contract_type = c.contract_type
+              ; market_iv = iv
+              ; fitted_iv
+              ; zscore = z
+              ; bid = c.bid
+              ; ask = c.ask
+              ; delta = c.delta
+              }))
     in
-    { underlying; spot; svi_params = Some params;
-      n_points = List.length vol_points; fit_mse = diag.mse;
-      contracts = scored }
+    { underlying
+    ; spot
+    ; svi_params = Some params
+    ; n_points = List.length vol_points
+    ; fit_mse = diag.mse
+    ; contracts = scored
+    }
 
 (** Calibrate surfaces for all underlyings in the options chain. *)
 let calibrate_all
