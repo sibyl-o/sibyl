@@ -93,6 +93,8 @@ All bootstraps:
 | `sibyl-equities-v8c-paper.service` | notify | always-on | Equities v8c A/B soak (residualized target) |
 | `sibyl-paper-weather.service` | notify | always-on | Weather paper trading |
 | `sibyl-paper-vrp.service` | notify | always-on | VRP harvest paper trading |
+| `sibyl-paper-futures.service` | simple | always-on | CME futures paper trader (TSMOM overlay, ADR-003 Phase 1). Shipped in PR #153. |
+| `sibyl-paper-futures.timer` | timer | `Mon..Fri 14:30 UTC` | Re-kicks the futures trader at 09:30 ET cash-open if it's been stopped. |
 | **Derivatives (OCaml)** | | | |
 | `sibyl-dx-live.service` | notify | always-on | OCaml derivatives engine (live) |
 | `sibyl-dx-paper.service` | notify | always-on | OCaml derivatives engine (paper) |

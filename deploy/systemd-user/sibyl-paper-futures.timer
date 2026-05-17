@@ -1,0 +1,19 @@
+[Unit]
+Description=Boot-time kick for the Sibyl futures paper trader
+# The trader service is Restart=always + WantedBy=default.target, so it
+# starts on user-manager boot regardless of this timer. The timer exists
+# as a defensive re-kick: if the service has been stopped (e.g. operator
+# manually halted it during an IBKR Gateway outage), the timer brings it
+# back up at the next CME cash-open boundary.
+
+[Timer]
+# 09:30 ET ≈ 14:30 UTC (ES regular cash session open). Persistent=true
+# fires the unit on user-manager boot if the scheduled time was missed
+# while the manager was down — matches sibyl-equities-paper.timer
+# pattern (9:45 ET equity open).
+OnCalendar=Mon..Fri *-*-* 14:30:00
+Persistent=true
+Unit=sibyl-paper-futures.service
+
+[Install]
+WantedBy=timers.target
