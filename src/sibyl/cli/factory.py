@@ -419,8 +419,20 @@ def create_domain_plugin(
             equities_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
         return equities_plugin
 
+    if domain == "futures":
+        from sibyl.domains.futures.plugin import FuturesDomainPlugin
+
+        domain_cfg = config.domains.get("futures")
+        futures_plugin = FuturesDomainPlugin(
+            model_dir=domain_cfg.model_dir if domain_cfg else "",
+        )
+        if domain_cfg:
+            futures_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+        return futures_plugin
+
     raise ValueError(
-        f"Unknown domain: {domain!r}. Valid: nfl, crypto, economics, mlb, nhl, weather, equities"
+        f"Unknown domain: {domain!r}. "
+        "Valid: nfl, crypto, economics, mlb, nhl, weather, equities, futures"
     )
 
 
