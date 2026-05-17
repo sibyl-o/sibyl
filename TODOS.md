@@ -4,6 +4,30 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-05-17 (Session 4 of parallel plan + audit-flagged hygiene)
+
+Continuation of `~/.claude/plans/make-sure-we-re-on-functional-manatee.md` Session 4. Shipped items 5, 6 (already merged before session), 12, 14, 15, 16, 17 (operator-side verified). Open items below were flagged by today's gmk audit-pipeline run.
+
+**Shipped this session**:
+- [x] **Session 4 items 12 + 14** → PR #156 merged. CI gate + V1 retrain drift closeout (see `Closed` section below).
+- [x] **Session 4 item 15** — gmk audit pipeline run with `SIBYL_AUDIT_ENFORCE_PROD=1`. Captured by today's run: 57 ok / 0 info / 15 warn / 2 block_deploy. Most WARNs gated on OTHER session items (1, 2, 4). New surfaced items below.
+- [x] **Session 4 item 16** — borg + daily-digest re-verified. Both working end-to-end as of 2026-05-17. (Original verification was 2026-05-16; today's run confirmed.)
+- [x] **Session 4 item 17** — gmk reconciliation via fast-forward. 28-commit gap closed; `sync_user_units.sh` installed 7 new timers; `uv sync --extra prod --frozen` removed 2 stale packages. gmk HEAD = `cdaf36e3` matches origin/main.
+
+**Surfaced by today's gmk audit pipeline run (`SIBYL_AUDIT_ENFORCE_PROD=1`)**:
+- [ ] **`models/registry_json_pg_consistency` block_deploy — 99 model(s) disagree across JSON/PG, 7 touch production/shadow.** This is the durable consequence of running with `SIBYL_REGISTRY_BACKEND` unset on gmk (defaults to JSON). The autopilot writes to JSON; some legacy code paths read PG. A reconciliation pass (one-shot script) + a decision on which backend is canonical (per ADR-005, PG is intended SOT, but JSON has been operational reality). Until decided, the block_deploy will recur every audit run on gmk.
+- [ ] **`systemd/timer_drift` warn — `sibyl-equities-rebalance.timer` last fired 2026-05-01 (16 days ago).** Weekly cadence (Fri target) but missed last 2 cycles. Either re-cadence the timer (check unit's `OnCalendar=`), confirm the equities-rebalance routine has a working consumer, or document expected lull period.
+- [ ] **`domains/ingestion_to_model_wiring` warn — `economics`: no live model in registry.** Status not in `['candidate', 'production', 'shadow_production']`. Per ADR-004 §7 promotion gate, economics needs operator `/promote_from_shadow` or an autopilot retrain to publish a candidate.
+- [ ] **`flywheel/tournament_liveness` warn — `tournament:crypto` leaderboard missing.** Same root cause as Session 2 plan item 2 (Crypto v17 cohort registration). Will close when that lands.
+- [ ] **`festina/source_artifacts` 9× warn.** Same root cause as Session 1 plan item 1 (OCaml IPC writers for `vol_term`/`vrp`/`stress_headroom`) + Session 2 item 2 (cohort registration). Will close when those land.
+
+**Item 20 pre-work captured 2026-05-17** (defer actual cuts to ~2026-08 quarterly review per `project_phase_b_operator_only_items.md`):
+- Lessons-ROI by routine source (last 30d): `positions-reconcile` 1684, `anomaly_subscriber` 288, `pipeline_audit` 85, `tournament` 60, `kill_switch` 38, `explain-consumer` 22, `weekly_synthesizer` 14, `pipeline_audit_probe` 12, `daily-memory-sync` 9, `recurring-detector` 5.
+- Routines writing **zero lessons over 30 days**: `01-morning-health`, `02-pre-festina-check`, `03-post-execute-review`, `04-eod-pnl`, `05-weekly-meta-review`, `06-online-learning-eval`, `07-research-audit`, `08-research-hypothesis`, `09-research-tournament`, `10-research-producer` (all 3 modes), `11-research-digest`, `17-auto-deprecate-lessons`, `18-pnl-truth-daily`, `19-zombie-trader-sweep`, `21-settlement-stream-health`, `22-cross-domain-tournament-digest`. Note: "zero lessons" ≠ "zero ROI" — many emit Telegram alerts or other side-channel outputs. The August review should weight by claude-budget consumption × operator-perceived value, not just lessons count.
+- Audit `routines/llm_budget` line-count metric (23 > 15 cap) over-counts: 12-chatops-consumer fires 1440×/day but is shell-only; the cap is about claude-CLI invocations per day, not crontab line count. The check's threshold semantics need a follow-up (count claude-bearing routines, not all lines).
+
+---
+
 ## Open — Session 2026-05-16/17 (Phase B §E closeout — PR-E5 + PR-E6)
 
 Continuation of the §E bucket from `~/.claude/plans/yes-read-everything-in-smooth-babbage.md`. Auto-memory: `project_2026-05-16_phase_b_e5_e6.md`.
@@ -143,8 +167,7 @@ Captured by `docs/audits/2026-05-14/` (8-workstream audit deliverable, PR #87) +
 
 Captured by `docs/SESSION_LOG.md` "8-Stream Closeout — 2026-05-10" + PR #26 + Serena `handoff/session_handoff.md` + auto-memory `project_session_closeout_2026-05-10.md`.
 
-- [ ] **gmk reconciliation strategy** — gmk's main has 33 unique commits parallel to origin/main from the OTHER session ("Plan 1" via OpenClaw / Telegram bot). Recommended: reset gmk's main to origin/main + cherry-pick 5 unique-non-duplicate commits (`cac5f760` model artifacts, `5034594a` CryptoTournament baseline, `03e65baf` EtherscanFetcher, `2f4480d1` per-domain freshness rollup, `4c1e91b4` per-challenger model_id filter). Auto-resolves the persist bug + installs Stream 6 composite-backfill timer.
-- [ ] **Apply `gmk-revalidations-persist-fix.patch`** standalone if you opt against full reconciliation. File at `.claude/handoff/2026-05-10/gmk-revalidations-persist-fix.patch`. End-to-end validated 2026-05-10 19:26 UTC by writing row id=1 to gmk's `model_revalidations`.
+- [x] **gmk reconciliation** — verified 2026-05-17: divergence had resolved organically (gmk 0-ahead, 28-behind origin/main). Fast-forward applied: `git pull --ff-only` + `bash scripts/sync_user_units.sh` (24 unit files installed/updated incl. 7 new timers: opam-maintenance, runner-health, runner-work-cleanup, runner-zombie-check, sibyl-dispatch-worker, sibyl-ibgateway-pre-restart, sibyl-zombie-check) + `uv sync --extra prod --frozen`. Local `models/registry.json` diff (4 experimental crypto autopilot snapshots) backed up to `/tmp/registry.json.gmk-backup-20260517T164020Z` before reset — discarded because each model has its own `metadata.json` and the autopilot re-registers on next training cycle. gmk now at `cdaf36e3` (matches origin/main incl. PR #156). The `gmk-revalidations-persist-fix.patch` is no longer needed (organic resolution superseded it). → shipped via Session 4 operator-side, item 17.
 - [ ] **Stream 8 go/no-go** — `Position.domain required` boundary refactor (124+ Position constructor sites + ~108 test patches). The reconciled plan called it OPTIONAL. Defer until a specific bug warrants the tightening, OR ship as a discrete day-of-work refactor.
 - [x] **Branch hygiene cleanup** — verified 2026-05-16: zero `worktree-agent-*` branches remain on local OR origin (`git branch -a | grep -c worktree-agent- = 0`). Already cleaned by an intermediate session. No further action.
 - [x] **V1 retrain drift audit** — root cause: FMP `/stable/` route Premium-gates `period=quarter` on cashflow / ratios / key-metrics endpoints; the 2026-05-10 v9 retrain ate silent 403s → NaN-filled fundamentals → Boruta pruned 370 features. Fix `8ab57970 fix(ingest): FMP fundamentals to period=annual` flipped the ratios + key-metrics + cashflow callers to `annual`. The fmpfix retrain (`equities_v9_20260510_fmpfix`) restored canonical metrics: rank_ic 0.207 (+49% vs v7), IR 1.44 (+36% vs v7 1.056), hit 98.65%, long_short_return 19.0%, 78/542 features kept after Boruta. **Durable answer**: `period=annual` is the right cadence for 252d-horizon value factors — quarterly noise doesn't move the ranks, and annual is free-tier-stable. Auto-promote posture preserved (`status=candidate` in registry, eligible for `shadow_production` after gmk-side metric replay). Two `_ingest_growth` sites at `ingestion.py:672` + `ingestion.py:1313` still pass `period="quarter"` but the fmpfix retrain proved they're not load-bearing — leave for a follow-up that confirms via FMP support whether `financial-growth` is free-tier-quarterly. Documented in `cashflow_fetcher.py` module docstring. → shipped via PR (item 12 of session-4 plan, 2026-05-17)
