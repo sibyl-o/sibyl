@@ -22,7 +22,7 @@ Continuation of the §E bucket from `~/.claude/plans/yes-read-everything-in-smoo
 
 **Deferred (per `project_phase_b_deferred_strategic.md` auto-memory)**:
 - [ ] **Phase B #13** — Per-domain `paper_soak_progress` panel (M, dashboard). Needs its own design discussion (per-domain settlement count? PnL? days elapsed?).
-- [ ] **Phase B #15** — OCaml IPC writers for `vol_term` / `vrp` / `stress_headroom` (L). Likely in flight via parallel session.
+- [~] **Phase B #15** — OCaml IPC writers for `vol_term` / `vrp` / `stress_headroom` (L). `vol_term` half shipped via PR #160 (`festina_writer.ml` + 4 alcotest cases). Remaining: `vrp` writer (needs realized-vol calculator wired into the live-surface job), `stress_headroom` writer (needs Heston/Rough-Heston tail simulator), and the timer flip from `--stub` to `--live` once a `sibyl-dx festina-write-vol-term` binary subcommand is added.
 - [ ] **Phase B #26** — Per-domain tournament runners (strategic L, was crypto-first). Substrate exists via `tournament_registry._FACTORIES`; what's missing is per-challenger inference + baseline seeding per domain.
 
 **Operator-only (per `project_phase_b_operator_only_items.md` auto-memory)** — skip on future planning rounds:
