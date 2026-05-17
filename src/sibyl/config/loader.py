@@ -46,6 +46,7 @@ from sibyl.config.schema import (
     ExecutionMLConfig,
     ExecutionQualityConfig,
     ExecutionTimingConfig,
+    FuturesStrategyConfig,
     HawkesConfig,
     IBKRExchangeConfig,
     KalshiExchangeConfig,
@@ -346,6 +347,9 @@ def _build_config(raw: dict[str, Any], *, strict: bool = False) -> SibylConfig:
             MeanReversionStrategyConfig,
             strat_raw.get("mean_reversion", {}),
             strict=strict,
+        ),
+        futures=_build_dataclass(
+            FuturesStrategyConfig, strat_raw.get("futures", {}), strict=strict
         ),
     )
 
