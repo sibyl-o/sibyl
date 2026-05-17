@@ -109,7 +109,18 @@ def record_decision(
 
 
 def _signal_snapshot(signal: Signal) -> dict[str, Any]:
-    """Capture the join-relevant signal fields (no Side enum leak)."""
+    """Capture the join-relevant signal fields (no Side enum leak).
+
+    ``model_id`` is sourced from ``signal.metadata`` — strategies that
+    set ``metadata["model_id"]`` per prediction give the tournament's
+    per-challenger inference filter (plan item #2) something to scope
+    against. Absent on legacy strategies; in that case the snapshot's
+    ``model_id`` stays None and the outcome row's top-level
+    ``model_id`` is None too, so the all-outcomes baseline still
+    consumes the row but model-id-filtered challengers don't.
+    """
+    metadata = getattr(signal, "metadata", None) or {}
+    raw_model_id = metadata.get("model_id")
     return {
         "side": str(signal.side),
         "quantity": int(getattr(signal, "quantity", 0)),
@@ -118,6 +129,7 @@ def _signal_snapshot(signal: Signal) -> dict[str, Any]:
         "model_prob": float(getattr(signal, "model_prob", 0.0)),
         "confidence": float(getattr(signal, "confidence", 0.0)),
         "strategy": str(getattr(signal, "strategy", "")),
+        "model_id": str(raw_model_id) if raw_model_id is not None else None,
     }
 
 
@@ -205,6 +217,11 @@ class ValidatorOutcomeRecorder:
             else str(event.settled_at),
             "contract_id": event.contract_id,
             "domain": event.domain,
+            # Top-level model_id so tournament scorers can scope rows
+            # to one challenger's predictions cheaply (plan item #2).
+            # Sourced from the signal snapshot; None for legacy
+            # strategies that don't populate metadata["model_id"].
+            "model_id": signal.get("model_id"),
             "decision": decision.get("decision"),
             "decision_confidence": decision.get("confidence"),
             "decision_reasoning": decision.get("reasoning"),

@@ -16,10 +16,18 @@ Closed loop the subscriber participates in:
     4. Surviving decisions hit ``ResearchQueue.enqueue(...)`` and are
        logged to the audit trail with ``actor='auto:anomaly_subscriber'``.
 
-The dedup + rate-limit state is in-memory; restarting the dashboard
-clears it. That's a feature, not a bug — a fresh start re-evaluates
-recent anomalies against a clean budget. Production volume is low
-enough (<50/day cap) that lost dedup is cheap.
+Dedup + rate-limit state is **PG-backed** via the ``anomaly_dedup``
+table (migration 020 / plan item #15); each subscriber instance also
+keeps an in-memory copy as a fallback for environments where PG is
+unavailable (CI without a database, the JSON-file legacy mode). The
+PG layer is what gives cross-process consistency: the dashboard and
+any concurrent OpenClaw routine share the same dedup truth instead of
+each operating on a private JSON copy.
+
+If PG is unreachable, the subscriber transparently falls back to the
+in-memory + JSON-sidecar path it shipped with before; degraded mode
+is fine because the per-day volume is low enough (<50/day cap) and a
+duplicate ticket is cheaper than a missed anomaly.
 
 Other anomaly publishers wired via :meth:`AnomalyToTicketSubscriber.handle`,
 sharing the same dedup/rate-limit budget:
@@ -39,6 +47,7 @@ from collections import deque
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sibyl.learning.anomaly_dedup_store import PgDedupStore
 from sibyl.learning.anomaly_router import (
     DEFAULT_DAILY_CAP,
     RouteDecision,
@@ -88,6 +97,7 @@ class AnomalyToTicketSubscriber:
         audit: Any | None = None,
         daily_cap: int = DEFAULT_DAILY_CAP,
         state_path: str | None = None,
+        dedup_store: PgDedupStore | None = None,
     ) -> None:
         self._queue = queue
         self._audit = audit
@@ -108,6 +118,14 @@ class AnomalyToTicketSubscriber:
         # of 50 tickets after recovery (audit white-space, 2026-04-30).
         self._state_path = state_path or self._DEFAULT_STATE_PATH
         self._load_state()
+
+        # PG-backed dedup substrate (plan item #15). Default-constructed
+        # store resolves SibylDatabase lazily on first query, so this is
+        # safe to instantiate in test contexts where PG isn't running.
+        # Tests can inject a mock store via the ``dedup_store`` kwarg.
+        self._dedup_store: PgDedupStore | None = (
+            dedup_store if dedup_store is not None else PgDedupStore()
+        )
 
     # ── SettlementSubscriber Protocol implementation ────────────────
 
@@ -140,8 +158,8 @@ class AnomalyToTicketSubscriber:
         if self._is_rate_limited(now):
             self.rate_limited_count += 1
             logger.warning(
-                "anomaly rate-limited (%d/%d in 24h)",
-                len(self._rate_window),
+                "anomaly rate-limited (~%d/%d in 24h)",
+                self._rate_window_count_for_log(),
                 self._daily_cap,
             )
             return None
@@ -151,7 +169,19 @@ class AnomalyToTicketSubscriber:
             self._dedup[decision.dedup_key] = now
             self._rate_window.append(now)
             self.dispatched_count += 1
-            self._save_state()  # persist rate-window across restarts
+            self._save_state()  # persist counters + fallback state
+            # PG-backed record — cross-process consistency. Failure is
+            # silent: in-memory + JSON sidecar still recorded the enqueue
+            # above, so a flapping PG never blocks the path.
+            if self._dedup_store is not None:
+                self._dedup_store.record(
+                    key=decision.dedup_key,
+                    ticket_id=ticket_id,
+                    kind=decision.kind,
+                    origin=str(decision.payload.get("origin") or ""),
+                    payload=decision.payload,
+                    now=now,
+                )
             logger.info(
                 "anomaly→ticket: kind=%s dedup_key=%s ticket_id=%d",
                 decision.kind,
@@ -223,6 +253,17 @@ class AnomalyToTicketSubscriber:
     # ── Internal ────────────────────────────────────────────────────
 
     def _is_deduped(self, key: str, now: datetime) -> bool:
+        # PG is the cross-process source of truth when reachable; a
+        # positive answer from PG short-circuits the in-memory check.
+        # PG None (unavailable) → fall through to the in-memory window.
+        if self._dedup_store is not None:
+            pg_answer = self._dedup_store.is_recently_seen(key, self._DEDUP_WINDOW_S)
+            if pg_answer is True:
+                return True
+            # pg_answer is False (definite "no") or None (unavailable).
+            # In both cases we still consult the in-memory dict: if PG
+            # said False, in-memory agrees because every successful
+            # enqueue writes to both; if PG was None we *must* fall back.
         last = self._dedup.get(key)
         if last is None:
             return False
@@ -232,11 +273,30 @@ class AnomalyToTicketSubscriber:
         return True
 
     def _is_rate_limited(self, now: datetime) -> bool:
+        # PG count is authoritative across processes; in-memory is the
+        # fallback for the "PG down" path and also stays current so
+        # ``rate_limited_count`` / log messages keep meaningful numbers.
         cutoff = now - timedelta(seconds=self._RATE_WINDOW_S)
-        # Drop expired entries from the front.
         while self._rate_window and self._rate_window[0] < cutoff:
             self._rate_window.popleft()
+        if self._dedup_store is not None:
+            pg_count = self._dedup_store.count_in_window(self._RATE_WINDOW_S)
+            if pg_count is not None:
+                return pg_count >= self._daily_cap
         return len(self._rate_window) >= self._daily_cap
+
+    def _rate_window_count_for_log(self) -> int:
+        """Best-effort recent-enqueue count for log messages.
+
+        Uses PG when available so the warning reflects the cross-process
+        count operators actually care about; falls back to the in-memory
+        deque length when PG is unreachable.
+        """
+        if self._dedup_store is not None:
+            pg_count = self._dedup_store.count_in_window(self._RATE_WINDOW_S)
+            if pg_count is not None:
+                return pg_count
+        return len(self._rate_window)
 
     def _enqueue(self, decision: RouteDecision) -> int | None:
         if self._queue is None:

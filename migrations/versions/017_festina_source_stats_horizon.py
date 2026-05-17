@@ -1,12 +1,14 @@
 """Festina source-stats — add horizon_days column for partial-IC snapshots.
 
 Revision ID: 017
-Revises: 015
+Revises: 016
 Create Date: 2026-05-10
 
-NOTE: chains directly off 015 (skipping the 016 slot reserved for
-Stream 5) so this PR is mergeable independently. If Stream 5 lands
-first and uses 016, rebase this revision's `down_revision` to "016".
+Originally branched directly off 015 alongside 016, which created a
+multi-head chain rejected by `alembic upgrade head`. Reparented onto
+016 on 2026-05-17 as part of the merge-heads cleanup; the operations
+in 016 (positions_ledger CHECK) and 017 (festina_source_stats columns)
+touch disjoint tables, so order is immaterial for any deployed DB.
 
 The original `festina_source_stats` (migration 007) keyed snapshots solely
 on `source` because the methodology doc fixed the forward-return horizon
@@ -38,7 +40,7 @@ from __future__ import annotations
 from alembic import op
 
 revision: str = "017"
-down_revision: str | None = "015"
+down_revision: str | None = "016"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 

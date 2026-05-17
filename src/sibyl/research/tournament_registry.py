@@ -94,6 +94,10 @@ def _make_binary_scorer(domain: str) -> ScorerAdapter:
         challenger_name = str(payload.get("challenger_name") or "")
         window_days = int(payload.get("window_days") or 30)
         outcomes_path = str(payload.get("outcomes_path") or "data/validator_outcomes.jsonl")
+        # Per-challenger inference filter (plan item #2). Baselines from
+        # seed_tournament_challengers.py leave this absent → all-outcomes
+        # scoring. v17-cohort seeds set it to scope rows to each model.
+        model_id_filter = payload.get("model_id_filter")
         return score_round_for_binary_challenger(
             challenger_name=challenger_name,
             as_of=as_of,
@@ -101,6 +105,7 @@ def _make_binary_scorer(domain: str) -> ScorerAdapter:
             window_days=window_days,
             outcomes_path=outcomes_path,
             cohort_label=str(payload.get("cohort_label") or ""),
+            model_id_filter=str(model_id_filter) if model_id_filter else None,
         )
 
     _adapter.__name__ = f"_{domain}_scorer"
