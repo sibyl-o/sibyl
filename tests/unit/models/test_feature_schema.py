@@ -19,7 +19,6 @@ from sibyl.models.feature_schema import (
     write_feature_schema,
 )
 
-
 # ── FeatureSpec validation ────────────────────────────────────────
 
 
