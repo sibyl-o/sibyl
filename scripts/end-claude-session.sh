@@ -18,9 +18,42 @@
 # the session later or merge it via PR.
 set -euo pipefail
 
-tag="${1:-}"
+tag=""
+open_pr=0
+keep_branch=0
+for arg in "$@"; do
+    case "$arg" in
+        --pr) open_pr=1 ;;
+        --keep-branch) keep_branch=1 ;;
+        -h|--help)
+            echo "usage: end-claude-session.sh <tag> [--pr] [--keep-branch]"
+            echo "  --pr            open a draft PR via gh after pushing"
+            echo "  --keep-branch   skip the post-push local branch delete"
+            echo ""
+            echo "By default, the local branch is deleted after a successful push"
+            echo "(the work is preserved on origin). Pass --keep-branch to keep it"
+            echo "around for fast re-checkout. The remote branch stays alive until"
+            echo "its PR merges; with 'delete_branch_on_merge' enabled on the"
+            echo "GitHub repo, the remote ref is auto-removed at merge time."
+            exit 0
+            ;;
+        --*)
+            echo "unknown flag: $arg" >&2
+            exit 2
+            ;;
+        *)
+            if [[ -z "$tag" ]]; then
+                tag="$arg"
+            else
+                echo "unexpected positional arg: $arg" >&2
+                exit 2
+            fi
+            ;;
+    esac
+done
+
 if [[ -z "$tag" ]]; then
-    echo "usage: end-claude-session.sh <tag>" >&2
+    echo "usage: end-claude-session.sh <tag> [--pr] [--keep-branch]" >&2
     exit 2
 fi
 
@@ -56,9 +89,35 @@ else
     else
         ahead=$(git rev-list --count HEAD 2>/dev/null || echo 0)
     fi
+    # Track whether origin has every local commit — only then is local-branch
+    # deletion safe (the work is durable on origin).
+    branch_safe_to_delete=0
     if [[ "$ahead" -gt 0 ]]; then
         echo "  pushing $ahead unpushed commit(s) to origin/$branch..."
         git push -u origin HEAD
+        branch_safe_to_delete=1
+    elif [[ $upstream_ok -eq 1 ]]; then
+        # No unpushed commits and upstream is set ⇒ origin is at-or-ahead.
+        branch_safe_to_delete=1
+    fi
+
+    # Optional: open a draft PR. Skip if no commits ahead of main, or if a PR
+    # already exists for this branch (gh exits non-zero — caught and reported).
+    if [[ $open_pr -eq 1 ]]; then
+        if ! command -v gh >/dev/null 2>&1; then
+            echo "  WARNING: --pr requested but gh not on PATH; skipping" >&2
+        else
+            commits_vs_main=$(git rev-list --count "origin/main..HEAD" 2>/dev/null || echo 0)
+            if [[ "$commits_vs_main" -eq 0 ]]; then
+                echo "  --pr: no commits ahead of origin/main; skipping PR"
+            else
+                pr_body=$(git log "origin/main..HEAD" --pretty='- %s')
+                echo "  opening draft PR for $branch..."
+                if ! gh pr create --draft --title "$tag" --body "$pr_body" 2>&1; then
+                    echo "  WARNING: gh pr create failed (perhaps a PR already exists)" >&2
+                fi
+            fi
+        fi
     fi
 
     cd "$main_repo"
@@ -69,7 +128,18 @@ else
     rm -f "$worktree_dir/.claude-session.json"
     git worktree remove "$worktree_dir"
     echo "  ✓ worktree removed: $worktree_dir"
-    echo "  (branch $branch preserved — delete with: git branch -D $branch)"
+
+    # Delete the local branch unless asked to keep it. The work is on origin
+    # (we just verified or pushed it), so the local ref is dead weight.
+    if [[ $keep_branch -eq 1 ]]; then
+        echo "  --keep-branch: local branch '$branch' preserved"
+    elif [[ $branch_safe_to_delete -eq 1 ]]; then
+        git branch -D "$branch" >/dev/null
+        echo "  ✓ local branch '$branch' deleted (still on origin until PR merges)"
+    else
+        echo "  WARNING: branch '$branch' has no upstream — keeping local ref" >&2
+        echo "           push it manually or pass --keep-branch to silence this" >&2
+    fi
 fi
 
 # Deregister from global registry

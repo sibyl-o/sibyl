@@ -186,6 +186,91 @@ $ cd /Users/dro/rice/sibyl-featurename
 $ vim foo.py && git commit -am "..."
 ```
 
+## Commit signing in `claude/*` worktrees
+
+`scripts/new-claude-session.sh` now sets `commit.gpgsign=false` *per worktree*
+(via `git config --worktree`, gated by `extensions.worktreeConfig=true` on the
+main repo). Rationale: the user's signing key is on a Yubikey that requires a
+physical touch per signature — uncacheable. When Claude commits unattended,
+the touch never arrives and the commit hangs in `pinentry-mac`.
+
+What this means:
+
+- Commits made *inside* a `claude/<tag>` worktree are unsigned (visible in
+  GitHub's "Verified" column on each commit).
+- Commits made in the main checkout (`/Users/dro/rice/sibyl`) **still sign**
+  normally — the user's global `commit.gpgsign=true` is unchanged.
+- Re-sign happens at merge time: GitHub squash-merge signs with its own
+  verified key, or run `git rebase --signoff origin/main` locally before
+  fast-forwarding.
+
+To verify a fresh worktree picked up the config:
+
+```bash
+git -C ../sibyl-<tag> config --worktree commit.gpgsign   # expect: false
+```
+
+## Pre-push gate (`just pre-push`)
+
+`justfile` ships a `pre-push` recipe that mirrors the gates CI runs. It
+composes the existing `check` recipe (`ruff check` + `ruff format --check`)
+with new helpers scoped to the branch's diff vs `origin/main`:
+
+| Step | Script | Scope |
+|---|---|---|
+| ruff lint + format check | `just check` | full tree (same as CI) |
+| mypy | `scripts/mypy_changed.sh` | `src/sibyl/**/*.py` changed vs `origin/main` |
+| pytest | `scripts/pytest_changed.sh` | `tests/unit/<pkg>/` for each changed package |
+| config validate | `uv run sibyl config validate --strict` | always |
+| OpenAPI drift | `scripts/check_portal_api_drift.py --strict-added` | always |
+
+`mypy_changed.sh` and `pytest_changed.sh` exit 0 with a notice when no
+relevant files changed, so the recipe stays fast (~5–60s on a small diff).
+Set `BASE_REF=origin/main` (default) to control the diff base.
+
+Run it before every `git push` — typical loop ~2 minutes, vs. ~25 minutes
+waiting for CI to tell you the same thing.
+
+## Stale-session GC (`just session-gc`)
+
+When a worktree dies outside `end-claude-session.sh` (terminal crash, manual
+`rm -rf`, reboot), its entry lingers in `~/.claude/plans/active-sessions.json`
+and the dual-claim check then falsely fires on the next session reusing that
+tag.
+
+```bash
+just session-gc                                # dry-run; list stale entries
+just session-gc --apply                        # remove from registry
+just session-gc --apply --prune-stale-branches # also drop local branches
+```
+
+`--prune-stale-branches` only deletes *local* branches; the `origin/claude/...`
+copies stay (they're the only durable record of the work).
+
+## Branch lifecycle
+
+The intended steady state is **N worktrees = N concurrent sessions = N branches**.
+Everything else is dead weight. The scripts now enforce that:
+
+| State | Local worktree | Local branch | Remote branch |
+|---|---|---|---|
+| Actively coding | exists | exists | exists |
+| `end-claude-session.sh <tag>` done | removed | **removed** (was preserved before 2026-05-17) | exists, pending PR |
+| PR merged on GitHub | — | — | **auto-removed** (`delete_branch_on_merge` enabled) |
+
+`end-claude-session.sh` deletes the local branch by default after a successful
+push — the work is on origin, the local ref is dead weight. Pass `--keep-branch`
+if you need to reopen the same session later without re-cloning.
+
+The remote branch stays alive only as long as its PR is open. The Sibyl repo
+has GitHub's "Automatically delete head branches" enabled (verify with
+`gh api repos/raold/sibyl --jq .delete_branch_on_merge` → `true`), so merging
+a PR auto-removes the `origin/claude/...` ref.
+
+To sweep stale *local* mirrors of `origin/*` refs that GitHub has already
+removed, run `just dev-status` (which now invokes `git fetch --prune origin`)
+or `git fetch --prune origin` directly.
+
 ## See also
 
 - `CLAUDE.md` → "Parallel Claude Code Sessions" section for the
