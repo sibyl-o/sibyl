@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly opam admin check + cache cleanup (Sun 06:00 UTC)
+Documentation=https://opam.ocaml.org/doc/man/opam-clean.html
+
+[Timer]
+OnCalendar=Sun *-*-* 06:00:00 UTC
+Persistent=true
+AccuracySec=15min
+
+[Install]
+WantedBy=timers.target

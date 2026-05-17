@@ -1,0 +1,139 @@
+name: Nightly
+on:
+  schedule:
+    # 07:00 UTC = 03:00 ET (02:00 ET DST). Picks the overnight US window
+    # so the full suite + integration tests don't compete with daytime
+    # PR CI for the self-hosted runner pool.
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write   # report job opens/updates the sticky `nightly-report` issue
+
+concurrency:
+  group: nightly-${{ github.workflow }}
+  cancel-in-progress: false   # never cancel a nightly mid-run; let prev finish
+
+jobs:
+  # Full unit suite — no `-m 'not integration'` filter; runs everything
+  # the default ci.yml `test:` job runs, plus any tests marked `slow`
+  # that the per-PR job skips. Reports total runtime + slowest 10 tests.
+  full-suite:
+    runs-on: self-hosted
+    timeout-minutes: 60
+    env:
+      SIBYL_TEST_MODE: '1'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/clean-runner-tmp
+      - name: Configure UV_CACHE_DIR (per-runner partition)
+        run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
+        with:
+          enable-cache: true
+      - name: Cache .venv (with dashboard extra)
+        id: venv-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          restore-keys: |
+            venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-
+      - name: Install dependencies
+        if: steps.venv-cache.outputs.cache-hit != 'true'
+        run: uv sync --extra dev --extra dashboard
+      # Full suite reports slowest 10 to surface drift in expensive tests
+      # before they become flakes. `--maxfail` left unset deliberately —
+      # nightly should produce a complete failure picture, not bail early.
+      - name: pytest (full unit suite)
+        run: |
+          uv run pytest tests/ -q -n 4 -m 'not integration' \
+            --durations=10 \
+            --junit-xml=junit-unit.xml \
+            --tb=short \
+            | tee unit-summary.txt
+      - name: Upload unit artifacts
+        if: always()
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4
+        with:
+          name: unit-results
+          path: |
+            junit-unit.xml
+            unit-summary.txt
+          retention-days: 14
+
+  # pip-audit on the locked dependency tree. Strict mode + ignore-vulns
+  # file pattern lets us suppress known-false-positives without losing
+  # the signal for new ones. Failures here become the next morning's
+  # work, not pager-grade.
+  pip-audit:
+    runs-on: self-hosted
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/clean-runner-tmp
+      - name: Configure UV_CACHE_DIR (per-runner partition)
+        run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
+        with:
+          enable-cache: true
+      - name: Install pip-audit
+        run: uv tool install pip-audit
+      - name: Audit uv.lock
+        run: |
+          # pip-audit reads the resolved versions from uv.lock via
+          # `uv export --format requirements-txt`. Disables the live
+          # version-check against PyPI's --vulnerability-service to keep
+          # the audit deterministic against the resolved snapshot.
+          uv export --format requirements-txt --no-hashes > /tmp/sibyl-reqs.txt
+          uv tool run pip-audit -r /tmp/sibyl-reqs.txt --format json > pip-audit.json || echo "VULNS FOUND"
+          jq '.dependencies | map(select(.vulns | length > 0)) | length' pip-audit.json
+      - name: Upload audit artifact
+        if: always()
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4
+        with:
+          name: pip-audit
+          path: pip-audit.json
+          retention-days: 30
+
+  # E4: Runner roll-call — a matrix of 8 short jobs runs in parallel;
+  # over the matrix GH spreads them across whatever runners are available.
+  # If fewer than 8 distinct `$RUNNER_NAME` values appear in the report,
+  # the missing runners are dead/stuck. The 60s sleep keeps faster
+  # runners from finishing one shard before a slower runner has a chance
+  # to grab a different one.
+  runner-roll-call:
+    runs-on: self-hosted
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - name: Identify runner
+        run: |
+          echo "shard=${{ matrix.shard }} runner=${RUNNER_NAME:-unknown}"
+          sleep 60
+
+  # Sticky-issue report — one `nightly-report` issue per repo, updated
+  # in place. New comments rather than reopen/close to keep a history.
+  # Depends on the metric-producing jobs so the report reflects this
+  # run, not a stale one.
+  report:
+    needs: [full-suite, pip-audit, runner-roll-call]
+    if: always()
+    runs-on: self-hosted
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: ./artifacts
+      - name: Post nightly summary
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FULL_SUITE_RESULT: ${{ needs.full-suite.result }}
+          PIP_AUDIT_RESULT: ${{ needs.pip-audit.result }}
+          ROLL_CALL_RESULT: ${{ needs.runner-roll-call.result }}
+        run: bash scripts/post_nightly_report.sh

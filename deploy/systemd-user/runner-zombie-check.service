@@ -1,0 +1,19 @@
+[Unit]
+Description=Zombie paper-trader sweep (2026-05-13 outage RCA mitigation)
+Documentation=file:/home/sibyl/sibyl/scripts/zombie_check.sh
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=-/etc/sibyl/env
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/zombie_check.sh
+TimeoutStartSec=60
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=/
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

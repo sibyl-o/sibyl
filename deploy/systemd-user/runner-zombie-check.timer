@@ -1,0 +1,15 @@
+[Unit]
+Description=Every-6h zombie paper-trader sweep
+Documentation=file:/home/sibyl/sibyl/scripts/zombie_check.sh
+
+[Timer]
+# 6h cadence — frequent enough to catch a post-reboot zombie within an
+# overnight window; infrequent enough to avoid log spam. Boot-trigger
+# (OnBootSec) catches the exact 2026-05-11 zombie-creation pattern.
+OnBootSec=10min
+OnUnitActiveSec=6h
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

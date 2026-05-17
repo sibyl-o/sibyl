@@ -1,0 +1,14 @@
+[Unit]
+Description=Weekly stale _work/ cleanup (Sun 05:15 UTC)
+Documentation=file:/home/sibyl/sibyl/scripts/runner_work_cleanup.sh
+
+[Timer]
+# Right after the weekly disk-health probe so the cleanup acts on the
+# fresh utilization snapshot — useful when the report+cleanup happen
+# in the same maintenance window.
+OnCalendar=Sun *-*-* 05:15:00 UTC
+Persistent=true
+AccuracySec=10min
+
+[Install]
+WantedBy=timers.target

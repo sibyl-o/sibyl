@@ -1,0 +1,19 @@
+[Unit]
+Description=Runner disk/cache health probe + webhook on >80% utilization
+Documentation=file:/home/sibyl/sibyl/scripts/runner_disk_check.sh
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=-/etc/sibyl/env
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/runner_disk_check.sh
+TimeoutStartSec=120
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=/
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,19 @@
+[Unit]
+Description=Weekly cleanup of stale gh-runner _work/ subdirs (>14d)
+Documentation=file:/home/sibyl/sibyl/scripts/runner_work_cleanup.sh
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=-/etc/sibyl/env
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/runner_work_cleanup.sh
+TimeoutStartSec=300
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

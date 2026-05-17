@@ -23,6 +23,38 @@ while read -r oldrev newrev refname; do
     fi
 done
 
+# F5 (audit 2026-05-16): refuse to deploy commits whose CI did not pass.
+# Background: the 2026-05-13 outage chain (kernel reboot → broken services)
+# would have been caught one cycle earlier by a CI-green gate, since the
+# /etc/sibyl/env perms regression (PR #65) had passing CI on a different
+# code surface but broke the runtime on this host. Pre-deploy gate forces
+# whoever pushes red main to consciously override.
+#
+# Override: `FORCE_DEPLOY=1 git push prod main`. Skip gate entirely when
+# `gh` CLI is unavailable (e.g. deploy.conf-only environments without
+# GH auth) — gate's job is to protect against accidental red deploys, not
+# to be load-bearing infrastructure.
+if command -v gh >/dev/null 2>&1; then
+    ci_conclusion=$(gh run list \
+        --repo raold/sibyl \
+        --branch main \
+        --commit "$newrev" \
+        --limit 1 \
+        --json conclusion \
+        --jq '.[0].conclusion' 2>/dev/null || echo "")
+    if [ -z "$ci_conclusion" ]; then
+        log "WARN: no CI run found for $newrev — proceeding (CI may still be pending)"
+    elif [ "$ci_conclusion" = "success" ]; then
+        log "CI green for $newrev — proceeding"
+    elif [ "${FORCE_DEPLOY:-}" = "1" ]; then
+        log "CI conclusion=$ci_conclusion for $newrev — FORCE_DEPLOY=1, proceeding anyway"
+    else
+        fail "REFUSING TO DEPLOY: CI conclusion=$ci_conclusion for $newrev. Override with FORCE_DEPLOY=1"
+    fi
+else
+    log "WARN: gh CLI not available — skipping CI-green gate"
+fi
+
 TIMESTAMP=$(date '+%Y%m%d-%H%M%S')
 RELEASE_DIR="$RELEASES_DIR/$TIMESTAMP"
 PREV_RELEASE=$(readlink -f "$CURRENT_LINK" 2>/dev/null || echo "")
