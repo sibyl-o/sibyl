@@ -181,13 +181,18 @@ def _train_bayesian(
 
     posterior = json.loads(posterior_path.read_text())
     diagnostics = posterior.get("diagnostics", {})
-    max_rhat = diagnostics.get("max_rhat", float("inf"))
-    min_ess = diagnostics.get("min_ess_bulk", 0)
+    # cmdstanr's $diagnostic_summary() exports rhat_max / ess_bulk_min
+    # (the today shape); some legacy R wrappers use max_rhat /
+    # min_ess_bulk. Accept both. Mirrors the fallback in
+    # sibyl.learning.bayesian_expert.
+    max_rhat = diagnostics.get("rhat_max", diagnostics.get("max_rhat", float("inf")))
+    min_ess = diagnostics.get("ess_bulk_min", diagnostics.get("min_ess_bulk", 0))
     n_draws = posterior.get("n_draws", 0)
     n_features = len(posterior.get("feature_names", []))
 
     # Validate convergence
-    if max_rhat > 1.01:
+    converged = max_rhat <= 1.01
+    if not converged:
         console.print(f"[red]Convergence check FAILED: max Rhat = {max_rhat:.4f} > 1.01[/]")
         console.print("[red]Model may not have converged. Inspect diagnostics.[/]")
     else:
@@ -203,6 +208,21 @@ def _train_bayesian(
     table.add_row("Features", str(n_features))
     table.add_row("Output", out)
     console.print(table)
+
+    # Auto-register Bayesian models so the `domains/ingestion_to_model_wiring`
+    # audit can see a fresh artifact. Bayesian output layout is
+    # `models/<model_id>/bayesian/posterior.json`; the registry scanner
+    # at `_scan_bayesian_model()` reads this when pointed at the
+    # `<model_id>` parent dir. The XGBoost trainer paths register via
+    # `_auto_register_model(output_dir, ...)`, but `output_dir` there is
+    # the model-id dir; here we pass `Path(out).parent` to align.
+    #
+    # Skip registration when the model didn't converge — the artifact
+    # exists but isn't safe to scan as `experimental`.
+    if converged:
+        _auto_register_model(
+            str(Path(out).parent), domain, {"max_rhat": max_rhat, "min_ess": min_ess}
+        )
 
 
 def _generate_weather_test_csv(path: str) -> None:

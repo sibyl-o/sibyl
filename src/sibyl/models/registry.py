@@ -69,6 +69,15 @@ class ModelEntry:
 VALID_STATUSES = {
     "production",
     "shadow_production",
+    # `candidate` is the autopilot's auto-promotion step between
+    # `experimental` and `shadow_production` — passed initial gates,
+    # awaiting 4-week shadow soak (ADR-005 §3, ADR-004 §7). The
+    # `domains/ingestion_to_model_wiring` audit + multiple registry.json
+    # entries (e.g. equities_v9_20260510_fmpfix) treat it as a valid
+    # status. Without it here, `sibyl model promote --to-status candidate`
+    # raised ValueError while autopilot writes via direct register() were
+    # silently bypassing this check.
+    "candidate",
     "staging",
     "deprecated",
     "experimental",

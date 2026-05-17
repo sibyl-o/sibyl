@@ -137,6 +137,17 @@ class TestRegistryOperations:
         reg.promote("crypto_v5", "staging")
         assert reg.get("crypto_v5").status == "staging"
 
+    def test_promote_to_candidate(self, tmp_path):
+        """`candidate` is the autopilot's auto-promote step between
+        experimental and shadow_production. Was missing from VALID_STATUSES
+        despite multiple registry.json entries using it + the audit's
+        `domains/ingestion_to_model_wiring` check requiring it."""
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry("crypto_v5", status="experimental"))
+
+        reg.promote("crypto_v5", "candidate")
+        assert reg.get("crypto_v5").status == "candidate"
+
     def test_deprecate(self, tmp_path):
         reg = ModelRegistry(path=tmp_path / "registry.json")
         reg.register(_make_entry("crypto_v5", status="production"))
