@@ -185,10 +185,18 @@ def check_openclaw_auth_state() -> Finding:
             disabled.append({"profile": profile_name, "until": until, "reason": reason})
 
     if disabled:
+        # gmk-nucbox CI runners share /home/sibyl/ with the production
+        # OpenClaw daemon, so the prod auth-state.json is visible from
+        # within `_work/sibyl/sibyl`. Without SIBYL_AUDIT_ENFORCE_PROD=1
+        # this would block every PR on whatever the production state
+        # happens to be, which is host-state leakage into CI. gmk's
+        # /etc/sibyl/env sets ENFORCE_PROD=1 so the pre-flight audit on
+        # the production box still gates on it.
+        enforce_prod = os.environ.get("SIBYL_AUDIT_ENFORCE_PROD") == "1"
         return Finding(
             surface="config/openclaw.json",
             check_id="openclaw_auth_state_not_disabled",
-            severity="block_deploy",
+            severity="block_deploy" if enforce_prod else "warn",
             ok=False,
             summary=f"{len(disabled)} auth profile(s) auto-disabled",
             expected="no profiles with disabledUntil set",

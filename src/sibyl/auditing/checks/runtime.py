@@ -13,9 +13,11 @@ import os
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from sibyl.auditing.framework import Finding, register_check
+
+Severity = Literal["block_deploy", "warn", "info"]
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +120,7 @@ def check_lessons_round_trip() -> Finding:
     # `SIBYL_AUDIT_ENFORCE_PROD=1` (set in /etc/sibyl/env on gmk) re-enables
     # the strict block_deploy behaviour for the production audit run.
     enforce_prod = os.environ.get("SIBYL_AUDIT_ENFORCE_PROD") == "1"
-    nonprod_sev: str = "info"
+    nonprod_sev: Severity = "info"
     try:
         from sibyl.learning.lessons import LessonsStore
     except ModuleNotFoundError as exc:
@@ -155,7 +157,7 @@ def check_lessons_round_trip() -> Finding:
     except Exception as exc:
         # PG unreachable or DB_PASSWORD unset is typical off-host. Only
         # gate-block when explicitly running the production audit profile.
-        sev = "block_deploy" if enforce_prod else nonprod_sev
+        sev: Severity = "block_deploy" if enforce_prod else nonprod_sev
         ok_when_nonprod = not enforce_prod
         return Finding(
             surface="lessons/store",
