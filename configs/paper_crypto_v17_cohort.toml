@@ -1,0 +1,72 @@
+# Sibyl — v17 cohort shadow-trader config (Phase 3a substrate).
+#
+# Declares the 5 deep-learning architectures that run in shadow
+# alongside the production crypto paper trader and feed
+# validator_decisions.jsonl so the per-challenger tournament
+# leaderboard (PR #158) attributes outcomes correctly.
+#
+# This config is consumed by Phase 3b's CLI driver (TBD) — Phase 3a
+# ships only the schema + the CohortShadowRunner that the driver
+# instantiates. Until 3b lands, this file documents the intended
+# wiring; loading it does nothing on its own.
+#
+# Status: SUBSTRATE ONLY. Do not install a systemd unit pointing at
+# this config yet — the driver entrypoint doesn't exist. The matching
+# scripts/seed_crypto_v17_cohort.py (PR #158) registers the tournament
+# ChallengerSpecs whose model_id_filter values must equal the
+# `model_id` strings below.
+
+cohort_version = "v17"
+domain = "crypto"
+
+# Where the runner appends shadow_record rows. ValidatorOutcomeRecorder
+# (already wired into LiveTrader for production crypto paper) will join
+# these against settlement events and produce per-model_id outcome rows
+# that the tournament's binary scorer consumes.
+decisions_path = "data/validator_decisions.jsonl"
+
+# Models root — the runner constructs SingleExpertPredictor(model_id=...)
+# which loads from <models_root>/<model_id>/<subdir>/. Must contain the
+# trained-and-registered artifacts produced by Phase 1's
+# scripts/train_crypto_v17_cohort.py.
+models_root = "models"
+
+# How often the runner emits a shadow row per active contract. Matches
+# the production crypto paper trader's prediction cache TTL so the
+# cohort sees the same contract states.
+cycle_seconds = 60
+
+# Synthetic-signal defaults — Phase 3b's driver passes these per
+# contract to CohortShadowRunner.record_contract.base_signal. Cohort
+# rows never reach an executor, so these don't gate any orders; they
+# only populate the snapshot fields in validator_decisions.jsonl.
+[base_signal]
+side = "yes"
+quantity = 0                 # zero — cohort never sizes orders
+price_cents = 0              # populated from market quote at runtime
+edge_cents = 0               # populated at runtime; cohort doesn't trade
+confidence = 0.5             # neutral; runner overrides with prob if absent
+meta_prob = 1.0
+
+# One entry per cohort member. ``model_id`` must match the convention
+# from Phase 1 (crypto_<arch>_v17) so the tournament's
+# ChallengerSpec.model_id_filter from PR #158 lines up.
+[[predictors]]
+model_id = "crypto_tft_v17"
+architecture = "tft"
+
+[[predictors]]
+model_id = "crypto_mamba_v17"
+architecture = "mamba"
+
+[[predictors]]
+model_id = "crypto_itransformer_v17"
+architecture = "itransformer"
+
+[[predictors]]
+model_id = "crypto_kan_v17"
+architecture = "kan"
+
+[[predictors]]
+model_id = "crypto_wavenet_v17"
+architecture = "wavenet"
