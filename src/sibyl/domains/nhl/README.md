@@ -66,7 +66,7 @@ Futures patterns checked in specificity order: conference > division > Stanley C
 
 ## Database Schema (5 tables)
 
-PostgreSQL on localhost:5544/devdb01, ingested via Python (NHL Stats API).
+PostgreSQL on localhost:5433/sibyl (docker `sibyl-db-1`, override via `DB_PORT`/`DB_NAME`), ingested via Python (NHL Stats API).
 
 | Table | Source | Key Columns |
 |-------|--------|-------------|

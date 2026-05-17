@@ -58,8 +58,8 @@ cat("Ingesting ESPN QBR for seasons:", paste(seasons, collapse = ", "), "\n")
 con <- dbConnect(
   RPostgres::Postgres(),
   host     = Sys.getenv("DB_HOST", "localhost"),
-  port     = as.integer(Sys.getenv("DB_PORT", "5544")),
-  dbname   = Sys.getenv("DB_NAME", "devdb01"),
+  port     = as.integer(Sys.getenv("DB_PORT", "5433")),
+  dbname   = Sys.getenv("DB_NAME", "sibyl"),
   user     = Sys.getenv("DB_USER", "dro"),
   password = {
     p <- Sys.getenv("DB_PASSWORD", "")

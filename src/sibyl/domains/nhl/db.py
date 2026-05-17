@@ -6,7 +6,7 @@ standings, rosters, skater stats, and goalie stats.
 Usage:
     from sibyl.domains.nhl.db import NHLDatabase
 
-    db = NHLDatabase({"host": "localhost", "port": 5544, "dbname": "devdb01"})
+    db = NHLDatabase({"host": "localhost", "port": 5433, "dbname": "sibyl"})
     df = db.fetch_dataframe("SELECT * FROM nhl_games WHERE season = %s", (2026,))
     db.close()
 """
@@ -52,7 +52,7 @@ class NHLDatabase:
 
     Args:
         config: Dict with optional keys: host, port, dbname, user, password.
-            Any omitted keys fall back to the defaults (localhost:5544/devdb01).
+            Any omitted keys fall back to the defaults (localhost:5433/sibyl, or DB_* env vars).
     """
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:

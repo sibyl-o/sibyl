@@ -7,8 +7,8 @@
 #
 # Environment variables:
 #   DB_HOST     (default: localhost)
-#   DB_PORT     (default: 5544)
-#   DB_NAME     (default: devdb01)
+#   DB_PORT     (default: 5433)
+#   DB_NAME     (default: sibyl)
 #   DB_USER     (default: dro)
 #   DB_PASSWORD (required, no default)
 
@@ -62,8 +62,8 @@ cat("Ingesting play-by-play for seasons:", paste(seasons, collapse = ", "), "\n"
 con <- dbConnect(
   RPostgres::Postgres(),
   host     = Sys.getenv("DB_HOST", "localhost"),
-  port     = as.integer(Sys.getenv("DB_PORT", "5544")),
-  dbname   = Sys.getenv("DB_NAME", "devdb01"),
+  port     = as.integer(Sys.getenv("DB_PORT", "5433")),
+  dbname   = Sys.getenv("DB_NAME", "sibyl"),
   user     = Sys.getenv("DB_USER", "dro"),
   password = {
     p <- Sys.getenv("DB_PASSWORD", "")

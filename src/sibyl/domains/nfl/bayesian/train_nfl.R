@@ -2,7 +2,7 @@
 # train_nfl.R — Train NFL hierarchical Bayesian model via brms
 #
 # Model: win ~ (1|home_team) + (1|away_team) + spread_diff + rest_days + injury_load
-# Data:  PostgreSQL games table (localhost:5544, database devdb01)
+# Data:  PostgreSQL games table (localhost:5433/sibyl, override via DB_HOST/DB_PORT/DB_NAME)
 # Output: posterior draws exported via export_posterior.R
 #
 # Requirements:
@@ -37,9 +37,9 @@ if (nchar(pg_user) == 0 || nchar(pg_pass) == 0) {
 
 con <- dbConnect(
   Postgres(),
-  dbname   = "devdb01",
-  host     = "localhost",
-  port     = 5544,
+  dbname   = Sys.getenv("DB_NAME", "sibyl"),
+  host     = Sys.getenv("DB_HOST", "localhost"),
+  port     = as.integer(Sys.getenv("DB_PORT", "5433")),
   user     = pg_user,
   password = pg_pass
 )

@@ -70,7 +70,7 @@ All sub-extractors use `_safe_merge()` -- a failed extractor produces NaN featur
 
 ## Database Schema (19 tables + 1 view)
 
-PostgreSQL on localhost:5544/devdb01, ingested via R scripts (nflfastR/nflreadr).
+PostgreSQL on localhost:5433/sibyl (docker `sibyl-db-1`, override via `DB_PORT`/`DB_NAME`), ingested via R scripts (nflfastR/nflreadr).
 
 | Table | Source | Key Columns |
 |-------|--------|-------------|
