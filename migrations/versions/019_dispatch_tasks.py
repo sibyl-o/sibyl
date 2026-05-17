@@ -16,9 +16,10 @@ Lifecycle:
     queued → claimed → in_progress → (completed | failed)
                                     ↘ cancelled (manual)
 
-NB: migrations 016, 017, and 018 are all pending PRs branched off 015.
-``down_revision="018"`` picks the highest-numbered one for a linear chain;
-if the merge order changes, rebase to whichever sibling lands last.
+``down_revision="018"`` chains off the linearized 016→017→018 sequence.
+Originally 016/017/018 each branched off 015 (creating a three-head
+chain rejected by ``alembic upgrade head``); 017 and 018 were reparented
+on 2026-05-17 so the full sequence is 015→016→017→018→019.
 """
 
 from __future__ import annotations

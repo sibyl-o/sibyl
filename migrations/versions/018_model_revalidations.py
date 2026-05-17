@@ -1,7 +1,7 @@
 """Model revalidation verdicts (Stream 7b — closes M5 from PR #14).
 
 Revision ID: 018
-Revises: 015
+Revises: 017
 Create Date: 2026-05-10
 
 ADR-002 §5.1 names the equities-v7 revalidation gate but Sibyl had no
@@ -15,9 +15,12 @@ alongside source/composite stats; the operator runbook expects a HALT
 row to coincide with ``/tmp/sibyl-dx/halt.json`` being written by the
 CLI.
 
-Migration numbering note: chains off 015 because 016 (Stream 5 / PR #19)
-and 017 (Stream 6 / PR #21) are reserved but unmerged at the time this
-branch was cut. If they land first, rebase ``down_revision`` accordingly.
+Originally branched off 015 alongside 016 and 017, creating a three-head
+chain rejected by `alembic upgrade head`. Reparented onto 017 on
+2026-05-17 as part of the merge-heads cleanup. The operations in
+016/017/018 touch disjoint tables (positions_ledger CHECK / festina
+horizon column / model_revalidations table) so order is immaterial for
+any deployed DB.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from __future__ import annotations
 from alembic import op
 
 revision: str = "018"
-down_revision: str | None = "015"
+down_revision: str | None = "017"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
