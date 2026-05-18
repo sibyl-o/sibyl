@@ -16,4 +16,3 @@
 - 2026-05-13 1606Z — [`lets-take-a-look-happy-alpaca`](2026-05-13_lets-take-a-look-happy-alpaca.md) — Logging & Traceability Reconciliation Audit
 - 2026-05-14 2149Z — [`lets-take-a-look-happy-alpaca`](2026-05-14_lets-take-a-look-happy-alpaca.md) — Post-audit work queue (4 directions, ~17 items)
 - 2026-05-17 — [`v17-cohort-training`](2026-05-17_v17-cohort-training.md) — Plan — Train the v17 crypto cohort (TFT/Mamba/iTransformer/KAN/WaveNet)
-- 2026-05-18 — [`v17-stack-comprehensive-fix-plan`](2026-05-18_v17-stack-comprehensive-fix-plan.md) — Fix every issue surfaced during the v17 cohort merge + deploy session (20 items across 9 phases, nothing deferred)
