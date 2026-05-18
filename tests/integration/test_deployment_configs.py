@@ -103,7 +103,8 @@ class TestModelRegistry:
         with open(path) as f:
             registry = json.load(f)
         prod_models = [
-            k for k, v in registry.items()
+            k
+            for k, v in registry.items()
             if isinstance(v, dict)
             and v.get("domain") == "equities"
             and v.get("status") == "production"
