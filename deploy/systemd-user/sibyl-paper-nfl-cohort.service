@@ -1,0 +1,29 @@
+[Unit]
+Description=Sibyl NFL cohort shadow trader
+# Runs alongside (not inside) sibyl-paper-nfl.service so a cohort
+# crash never poisons production. Mirrors sibyl-paper-crypto-v17-cohort
+# from PR #173. Per ADR-005 + W5.1 of the 2026-05-18 roadmap, the
+# cohort writes shadow_record rows to validator_decisions.jsonl that
+# the existing ValidatorOutcomeRecorder joins on settlement — the
+# tournament leaderboard then attributes per-cohort-member Brier
+# scores.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+# Zombie guard (postmortem 2026-05-13 #14) — same pattern as
+# sibyl-paper-nfl.service.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/run_nfl_cohort_shadow.py --config /etc/sibyl/paper-nfl-cohort.toml
+# Cohort is shadow-only — never gates orders. Restart-on-failure with
+# the same throttling envelope production uses.
+Restart=always
+RestartSec=30
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Install]
+WantedBy=default.target
