@@ -4,6 +4,30 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-05-18 (activation-over-construction roadmap)
+
+Session plan `~/.claude/plans/lets-look-at-the-inherited-raven.md`. 3 PRs merged today (#183 W1 /tomorrow operator decision surface, #184 W3 anomaly publisher PgEventBus mirror, #185 W4 SIBYL_REGIME_CONDITIONAL_COV env flag). W2-prereq diagnosis surfaced the festina substrate gaps below.
+
+**Shipped this session**:
+- [x] **W1** — `/tomorrow` page + composer endpoint → PR #183 merged.
+- [x] **W3** — drift / regime / alpha_decay mirror to PgEventBus + audit checks → PR #184 merged.
+- [x] **W4** — `SIBYL_REGIME_CONDITIONAL_COV` env-flagged forward-looking covariance → PR #185 merged.
+
+**W2-prereq findings (festina substrate gaps)**:
+- [ ] **Install `sibyl-festina-backfill.service`/`.timer` on gmk** — unit exists in `deploy/systemd/` but `systemctl status` returns "Unit not found". Without it, the Tue 02:00 CT autofit backfill never fires and `festina_source_stats` stays empty forever. Manual install: `sudo cp deploy/systemd/sibyl-festina-backfill.{service,timer} /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now sibyl-festina-backfill.timer`.
+- [x] **Wire vol_term/vrp/stress_headroom CLI args into `sibyl-festina-run.service`** — the OCaml IPC producers write fresh artifacts daily but the weekly run never read them. Fixed in this PR.
+- [ ] **Producer missing for `accumulation` source** — `data/festina/accumulation.json` does not exist on gmk. DEFAULT_WEIGHTS still has it at 0.20 (highest non-v7 weight). No scoring service, no CLI writer. Drop to 0.0 OR ship the producer.
+- [ ] **Producer missing for `analyst` source** — same shape (`data/festina/analyst.json` absent). Weight 0.13.
+- [ ] **Producer missing for `fundamentals` source** — same shape. Weight 0.11.
+- [ ] **Stale Python source ingest** — `dark_pool.json` / `insider.json` / `options_flow.json` last written 2026-04-22 (26 days stale) on gmk. FileBackedSource reads stale files without a freshness gate. Investigate why `sibyl-festina-uw-scoring.service` hasn't fired since then.
+
+**W2 (weight bump) blocked until W2-prereq lands real measured IC**:
+- [ ] **Bump `vol_term` from 0.0 → 0.05** once `festina_source_stats` shows `mean_ic > 0 ∧ n_observations >= 30` at `horizon_days=90`. File: `src/sibyl/trading/festina/__init__.py:82-84`.
+
+**Next: W5.1 (NFL cohort parity with crypto v17)** — operator chose investment over pause for sports per the 2026-05-18 plan.
+
+---
+
 ## Open — Session 2026-05-17 (Festina + Futures + empty-scores closeout)
 
 Session plan `~/.claude/plans/2026-05-17_session-1-festina-and-futures.md` (Items 1 + 3 of `make-sure-we-re-on-functional-manatee.md`). Closed Phase B #15 fully, discovered + worked around the Alpaca free-tier Greeks gap ($99/mo OPRA). Auto-memory: `project_2026-05-17_festina_empty_scores_closeout.md`. Serena handoff: `.serena/memories/handoff/session_handoff.md` (re-written, prior archived).
