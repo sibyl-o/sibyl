@@ -163,9 +163,20 @@ class TestIncompatibleFlagDetection:
 class TestValidConstants:
     """Verify the valid option constants contain expected values."""
 
-    def test_domains_include_all_seven(self):
-        assert len(VALID_DOMAINS) == 7
-        for d in ("nfl", "crypto", "economics", "mlb", "nhl", "weather", "equities"):
+    def test_domains_include_all_eight(self):
+        # 7 prediction-market + 1 futures (ADR-003 Phase 1). The
+        # original test pinned 7 and broke when "futures" was added.
+        assert len(VALID_DOMAINS) == 8
+        for d in (
+            "nfl",
+            "crypto",
+            "economics",
+            "mlb",
+            "nhl",
+            "weather",
+            "equities",
+            "futures",
+        ):
             assert d in VALID_DOMAINS
 
     def test_exchanges_include_all_seven(self):
@@ -173,8 +184,10 @@ class TestValidConstants:
         for e in ("kalshi", "polymarket", "alpaca", "kraken", "ibkr", "public", "paper"):
             assert e in VALID_EXCHANGES
 
-    def test_strategies_include_all_ten(self):
-        assert len(VALID_STRATEGIES) == 10
+    def test_strategies_include_all_eleven(self):
+        # 10 prediction-market + 1 TSMOM futures (ADR-003 Phase 1).
+        # The original pin of 10 broke when "futures" was added.
+        assert len(VALID_STRATEGIES) == 11
         for s in (
             "directional",
             "market_maker",
@@ -186,5 +199,6 @@ class TestValidConstants:
             "mean_reversion",
             "microarb",
             "vrp_harvest",
+            "futures",
         ):
             assert s in VALID_STRATEGIES
