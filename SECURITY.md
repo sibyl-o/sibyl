@@ -69,12 +69,6 @@ Sibyl deploys continuously from `main` to gmk via the `post-receive` hook in
 `/opt/sibyl/repo.git` (with a CI-green gate, smoke-test fence, and atomic
 symlink swap — see `deploy/post-receive`). Only `main` is supported.
 
-| Branch | Supported |
-| --- | --- |
-| `main` | ✅ (running on gmk; receives fixes) |
-| `claude/*` (feature branches) | ❌ (in-flight; not deployed) |
-| Any tagged release | ❌ (no formal releases yet; see ADRs for milestones) |
-
 If you found a vulnerability in a commit older than `main@HEAD`, please test
 against `main` first — the fix may already be in-flight or shipped.
 
