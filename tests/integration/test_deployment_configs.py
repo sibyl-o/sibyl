@@ -89,15 +89,40 @@ class TestPaperEquitiesAlpacaConfig:
 
 @pytest.mark.integration
 class TestModelRegistry:
-    """Validate model registry state."""
+    """Validate model registry state.
 
-    def test_v6_registered_production(self):
+    Per ADR-002 + CLAUDE.md, ``equities_v7`` is the canonical production
+    model since 2026-05-10; v6 was demoted to ``deprecated``. This class
+    was updated 2026-05-18 (A1c) to reflect that.
+    """
+
+    def test_production_model_registered(self):
+        """Some equities model must carry status="production" — version-agnostic."""
         path = Path("models/registry.json")
         assert path.exists()
         with open(path) as f:
             registry = json.load(f)
-        assert "equities_v6" in registry
-        assert registry["equities_v6"]["status"] == "production"
+        prod_models = [
+            k for k, v in registry.items()
+            if isinstance(v, dict)
+            and v.get("domain") == "equities"
+            and v.get("status") == "production"
+        ]
+        assert len(prod_models) >= 1, (
+            "No equities model has status=production. ADR-002 requires "
+            "a canonical primary; check models/registry.json."
+        )
+
+    def test_v7_is_production(self):
+        """Pin v7 specifically (it's the model name baked into configs + ADR-002)."""
+        path = Path("models/registry.json")
+        with open(path) as f:
+            registry = json.load(f)
+        assert "equities_v7" in registry, "v7 missing from registry"
+        assert registry["equities_v7"]["status"] == "production", (
+            f"Expected v7 production; got {registry['equities_v7']['status']}. "
+            "If v8c (or later) has been promoted, update CLAUDE.md + ADR-002 first."
+        )
 
     def test_v5a_registered(self):
         path = Path("models/registry.json")
