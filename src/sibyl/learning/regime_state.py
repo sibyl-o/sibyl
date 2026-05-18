@@ -81,3 +81,39 @@ class RegimeState:
 
     # Earnings season intensity (v8: fraction of S&P 500 reporting soon)
     earnings_season_intensity: float | None = None  # 0-1, >0.3 = peak season
+
+    def regime_probabilities(self) -> dict[int, float] | None:
+        """Return the bull/neutral/bear regime probability vector.
+
+        Used by ``PortfolioOrchestrator`` when ``SIBYL_REGIME_CONDITIONAL_COV``
+        is enabled to weight per-regime covariance matrices into a
+        forward-looking covariance (Ang & Bekaert 2002).
+
+        Returns a ``dict[int, float]`` keyed ``{0: bull, 1: neutral,
+        2: bear}`` summing to 1.0, or ``None`` if no HMM posterior is
+        available. Convention matches ``RegimeAdaptiveCovariance.
+        adjust_state_conditional`` and the HMM detector's state ordering
+        (state index 0 = lowest mean return = bear in fit-time, then
+        mapped to semantic 0=bull / 2=bear by ``HMMRegimeDetector``).
+
+        Implementation: derives neutral as ``max(0, 1 - bull - bear)``
+        so callers don't need a third explicit field. If both bull and
+        bear probs are missing, returns None.
+        """
+        if self.hmm_bull_prob is None and self.hmm_bear_prob is None:
+            return None
+        bull = float(self.hmm_bull_prob or 0.0)
+        bear = float(self.hmm_bear_prob or 0.0)
+        # Clamp to [0, 1] in case the upstream HMM emits a near-1 prob
+        # that floating-point drifts above 1.0.
+        bull = max(0.0, min(1.0, bull))
+        bear = max(0.0, min(1.0, bear))
+        neutral = max(0.0, 1.0 - bull - bear)
+        total = bull + neutral + bear
+        if total <= 0.0:
+            return None
+        return {
+            0: bull / total,
+            1: neutral / total,
+            2: bear / total,
+        }

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -407,9 +408,34 @@ class PortfolioOrchestrator:
     ) -> np.ndarray | None:
         """Compute regime-adjusted covariance from a pre-built RegimeState.
 
+        Two modes, gated by the ``SIBYL_REGIME_CONDITIONAL_COV`` env
+        var:
+
+          * Default (env unset or "false"): character-based shrinkage
+            via ``RegimeAdaptiveCovariance.adjust(cov, character)`` —
+            shrinks off-diagonals toward identity per the
+            ``SHRINKAGE`` map keyed on calm/trending/volatile/crisis.
+
+          * Env "true" (W4 of 2026-05-18): forward-looking
+            probability-weighted covariance via
+            ``adjust_state_conditional``. Fits an HMM on the equal-
+            weighted portfolio log-returns to obtain (a) a per-row
+            regime label series for registering per-regime covariance
+            matrices, and (b) the current posterior probabilities. On
+            any HMM failure, falls back to the character-based path so
+            this is fail-safe even when the flag is on.
+
         Returns None (no override) when RegimeState or character is not
-        available, making the integration fully backward-compatible.
+        available and the conditional path is disabled, making the
+        integration fully backward-compatible.
         """
+        if os.getenv("SIBYL_REGIME_CONDITIONAL_COV", "false").lower() == "true":
+            adjusted = self._adjust_state_conditional(returns, regime_state)
+            if adjusted is not None:
+                return adjusted
+            # Fall through to character-based if conditional path could
+            # not produce a result (HMM failure, missing posterior, etc.)
+
         character = regime_state.character if regime_state else None
         if character is None or character == "calm":
             return None
@@ -422,6 +448,122 @@ class PortfolioOrchestrator:
             RegimeAdaptiveCovariance.SHRINKAGE.get(character, 0.0) * 100,
         )
         return adjusted
+
+    def _adjust_state_conditional(
+        self,
+        returns: pd.DataFrame,
+        regime_state: RegimeState | None,
+    ) -> np.ndarray | None:
+        """Forward-looking regime-weighted covariance via HMM (W4).
+
+        Fits a 3-state Gaussian HMM on the equal-weighted portfolio
+        log-returns, registers per-regime covariance matrices estimated
+        from the per-row labels, then returns the posterior-weighted
+        average. Mirror of the path described in the 2026-05-18
+        roadmap.
+
+        Returns:
+            Adjusted covariance, or ``None`` on any failure (caller
+            falls back to character-based shrinkage).
+        """
+        try:
+            from sibyl.learning.hmm_regime import HMMRegimeDetector
+        except Exception:
+            logger.debug("HMM import failed", exc_info=True)
+            return None
+
+        if len(returns) < 60:
+            # HMM needs enough history for 3-state fit to be meaningful.
+            return None
+
+        try:
+            portfolio_returns = returns.mean(axis=1).to_numpy(dtype=float)
+            # Reconstruct a price series for HMMRegimeDetector.predict /
+            # internal fit (expects close prices). We use cumulative
+            # log-returns starting from 1.0.
+            log_returns = portfolio_returns
+            # Use plain Gaussian HMM on the (return, rolling_vol) feature
+            # pair the detector internally constructs from prices, so we
+            # build prices from cumulative product of (1 + r).
+            prices = np.cumprod(1.0 + portfolio_returns)
+            if not np.all(np.isfinite(prices)) or prices.min() <= 0:
+                return None
+
+            detector = HMMRegimeDetector(n_states=3, random_state=42)
+            detector.fit(prices)
+
+            # Build the per-row regime label series. Reuse the detector's
+            # internal feature shape: log_returns + rolling_vol.
+            rolling_vol = np.array(
+                [
+                    float(np.std(log_returns[max(0, i - 6) : i + 1]) * np.sqrt(252))
+                    for i in range(len(log_returns))
+                ]
+            )
+            X = np.column_stack([log_returns, rolling_vol])
+
+            if detector._model is None or detector._state_order is None:
+                return None
+
+            raw_labels = detector._model.predict(X)
+            # Map raw HMM state index → semantic regime (0=bull, 1=neutral, 2=bear)
+            state_order = detector._state_order
+            # state_order is ascending by mean return; bull = highest, bear = lowest.
+            # Build mapping: raw_state_idx → semantic_idx
+            semantic_map = {raw: 2 - rank for rank, raw in enumerate(state_order)}
+            regime_labels = np.array([semantic_map.get(int(s), 1) for s in raw_labels], dtype=int)
+
+            # Align labels with returns rows (X is len-1 vs returns; pad).
+            if len(regime_labels) < len(returns):
+                pad_value = int(regime_labels[0]) if len(regime_labels) > 0 else 1
+                regime_labels = np.concatenate(
+                    [np.full(len(returns) - len(regime_labels), pad_value), regime_labels]
+                )
+            elif len(regime_labels) > len(returns):
+                regime_labels = regime_labels[-len(returns) :]
+
+            # Estimate per-regime covariance matrices.
+            rac = RegimeAdaptiveCovariance()
+            rac.register_regime_covariances(
+                returns.to_numpy(dtype=float),
+                regime_labels,
+                n_regimes=3,
+            )
+            if not rac._regime_covs:
+                return None
+
+            # Get current posterior. Prefer the regime_state's probs if
+            # populated; otherwise derive from the HMM's last posterior.
+            probs = regime_state.regime_probabilities() if regime_state else None
+            if probs is None:
+                last_post = detector._model.predict_proba(X)[-1]
+                bull_idx = state_order[-1]
+                bear_idx = state_order[0]
+                bull_prob = float(last_post[bull_idx])
+                bear_prob = float(last_post[bear_idx])
+                neutral_prob = max(0.0, 1.0 - bull_prob - bear_prob)
+            else:
+                bull_prob = probs[0]
+                neutral_prob = probs[1]
+                bear_prob = probs[2]
+
+            base_cov = returns.cov().values
+            adjusted = rac.adjust_state_conditional(
+                base_cov,
+                bull_prob=bull_prob,
+                neutral_prob=neutral_prob,
+                bear_prob=bear_prob,
+            )
+            logger.info(
+                "Regime-conditional covariance: P(bull)=%.2f P(neutral)=%.2f P(bear)=%.2f",
+                bull_prob,
+                neutral_prob,
+                bear_prob,
+            )
+            return np.asarray(adjusted)
+        except Exception:
+            logger.debug("regime-conditional covariance failed", exc_info=True)
+            return None
 
     def _compute_regime_covariance(self, returns: pd.DataFrame) -> np.ndarray | None:
         """Compute regime-adjusted covariance if character info is available.
