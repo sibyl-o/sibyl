@@ -5,9 +5,11 @@ open! Core
 (* ── Helpers ─────────────────────────────────── *)
 
 let tmp_base () =
-  let dir = sprintf "/tmp/sibyl_dx_test_ipc_%d" (Random.int 100000) in
-  Core_unix.mkdir_p dir;
-  dir
+  (* mkdtemp guarantees a fresh, atomic path. Previous Random.int scheme
+     collided with stale /tmp dirs from earlier CI runs on the same
+     gh-runner — test_*_corrupt's malformed JSON would be seen by
+     test_*_missing's "read returns None" assertion, flaking the suite. *)
+  Core_unix.mkdtemp "/tmp/sibyl_dx_test_ipc_"
 
 let make_bridge () =
   let base_dir = tmp_base () in
