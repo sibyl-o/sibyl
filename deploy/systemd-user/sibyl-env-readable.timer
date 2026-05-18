@@ -1,0 +1,15 @@
+[Unit]
+Description=Periodically re-check /etc/sibyl/env readability (A5, v1.0 GA)
+Documentation=file:/home/sibyl/sibyl/scripts/check_env_files_readable.sh
+# The boot-time `sibyl-env-readable.service` (oneshot, WantedBy=default.target)
+# only fires once at startup. A mid-day `chmod 0600 /etc/sibyl/env` would be
+# invisible until next reboot. This timer re-runs the check every 6h so PR-#65-
+# class drift surfaces within a quarter-day window.
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=6h
+Unit=sibyl-env-readable.service
+
+[Install]
+WantedBy=timers.target

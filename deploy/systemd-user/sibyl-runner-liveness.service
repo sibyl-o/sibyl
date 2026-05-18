@@ -1,0 +1,19 @@
+[Unit]
+Description=gh-runner liveness probe (A7) — writes data/runner_health.json
+Documentation=file:/home/sibyl/sibyl/scripts/runner_liveness.sh
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+# Pull TELEGRAM_* from /etc/sibyl/env for the optional alert path.
+# Optional (leading `-`) — probe still writes the JSON even without alert
+# credentials.
+EnvironmentFile=-/etc/sibyl/env
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/runner_liveness.sh
+TimeoutStartSec=60
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

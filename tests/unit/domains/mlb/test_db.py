@@ -16,7 +16,11 @@ import pytest
 from sibyl.domains.mlb.db import MLBDatabase
 
 
+@pytest.mark.serial
 class TestConstruction:
+    """Reads `_DEFAULTS` baked at import from env vars; vulnerable to env
+    mutation under xdist worksteal. See docs/plans/test-ordering-flakiness.md."""
+
     def test_default_config(self) -> None:
         db = MLBDatabase()
         # Module-level _DEFAULTS are baked at import time. Compare against

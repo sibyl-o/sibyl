@@ -84,6 +84,35 @@ asyncio.run(g())
 # Recent failures by service.
 RECENT_FAILS=$(journalctl --user --since="-24 hours" --no-pager 2>&1 | grep -iE "error|exception|traceback|watchdog|oom" 2>/dev/null | grep -oE "sibyl-[a-z-]+" 2>/dev/null | sort | uniq -c | sort -rn | head -5 | sed 's/^/  /' || echo "  (none)")
 
+# Env-file readability (A5). The boot service + 6h timer (sibyl-env-readable)
+# catch PR-#65-class perms drift on /etc/sibyl/env. We surface the result here
+# so a daily glance confirms the guard is alive. "ok" / "failed" / "missing".
+ENV_READABLE=$(systemctl --user is-active sibyl-env-readable.service 2>/dev/null || echo "?")
+case "$ENV_READABLE" in
+    active)   ENV_READABLE_STATUS="ok ($(stat -c '%a %U:%G' /etc/sibyl/env 2>/dev/null || echo 'stat?'))" ;;
+    failed)   ENV_READABLE_STATUS="FAILED — env file perms drifted; run: stat /etc/sibyl/env" ;;
+    inactive) ENV_READABLE_STATUS="inactive (not yet fired since boot — wait for timer)" ;;
+    *)        ENV_READABLE_STATUS="unknown ($ENV_READABLE) — service not installed?" ;;
+esac
+
+# LLM budget snapshot (A8). Reads data/llm_budget.json via the tracker
+# so the daily Slack post tells the operator how much monthly budget is
+# left. Flag BUDGET_WARN if monthly spend is >=80% of monthly limit.
+LLM_BUDGET=$( {
+    uv run python -c "
+from sibyl.llm_budget import LLMBudgetConfig, LLMBudgetTracker
+r = LLMBudgetTracker(LLMBudgetConfig()).usage_report()
+m_used = r.get('monthly_spent_usd') or 0.0
+m_lim  = r.get('monthly_limit_usd') or 0.0
+pct    = (m_used / m_lim * 100) if m_lim > 0 else 0.0
+t_used = r.get('total_spent_usd') or 0.0
+t_lim  = r.get('total_budget_usd') or 0.0
+print(f'monthly=\${m_used:.2f}/\${m_lim:.0f} ({pct:.0f}%) lifetime=\${t_used:.2f}/\${t_lim:.0f}')
+" 2>&1
+} || echo "(probe failed)")
+LLM_BUDGET_PCT=$(echo "$LLM_BUDGET" | grep -oE '\([0-9]+%\)' | tr -d '()%' | head -1)
+LLM_BUDGET_PCT=${LLM_BUDGET_PCT:-0}
+
 # ─── Compose report ───────────────────────────────────────────────────────
 REPORT=$(cat <<EOF
 Sibyl morning check — $DATE
@@ -94,6 +123,8 @@ Festina:       $FESTINA_LATEST
 Artifacts:     ${ART_AGE_H}h since last refresh
 DB:            revision $DB_REV (head=007)
 Alpaca paper:  $ALPACA
+Env file:      $ENV_READABLE_STATUS
+LLM budget:    $LLM_BUDGET
 Top 24h errors by service:
 $RECENT_FAILS
 EOF
@@ -108,6 +139,8 @@ FLAGGED=$(
     [ "$TIMER_FAILS" -gt 0 ] && echo "TIMER_FAILS"
     [ "$DB_REV" != "007" ] && echo "DB_BEHIND"
     awk -v a="$ART_AGE_H" 'BEGIN{if (a+0 > 30) print "STALE_ARTIFACTS"}'
+    [ "$ENV_READABLE" = "failed" ] && echo "ENV_PERMS_DRIFT"
+    [ "$LLM_BUDGET_PCT" -ge 80 ] 2>/dev/null && echo "LLM_BUDGET_WARN"
     echo ""
 )
 

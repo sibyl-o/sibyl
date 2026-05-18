@@ -2452,6 +2452,76 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "error": _safe_error(exc),
             }
 
+    @router.get("/api/portal/budget")
+    async def api_portal_budget(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """LLM API budget snapshot (A8, v1.0 GA).
+
+        Returns ``LLMBudgetTracker.usage_report()`` for the shared
+        ``data/llm_budget.json`` state file — the same file every
+        ``LLMBudgetTracker(LLMBudgetConfig())`` instance reads from. The
+        tracker already exposes module breakdown + per-window remaining,
+        so this endpoint is a thin pass-through.
+
+        Operator's /tomorrow tile reads ``percent_monthly`` for the bar;
+        webhook alert (in ``alert_manager``) fires at >=80%.
+        """
+        try:
+            from sibyl.llm_budget import LLMBudgetConfig, LLMBudgetTracker
+
+            tracker = LLMBudgetTracker(LLMBudgetConfig())
+            report = tracker.usage_report()
+            # Convenience derived fields for the dashboard tile.
+            monthly_limit = report.get("monthly_limit_usd") or 0.0
+            monthly_spent = report.get("monthly_spent_usd") or 0.0
+            report["percent_monthly"] = (
+                round(monthly_spent / monthly_limit * 100, 1) if monthly_limit > 0 else 0.0
+            )
+            return report
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("budget endpoint read failed: %s", exc)
+            return {"error": _safe_error(exc), "percent_monthly": 0.0}
+
+    @router.get("/api/portal/runners")
+    async def api_portal_runners(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """gh-runner pool liveness (A7, v1.0 GA).
+
+        Reads the JSON written by ``scripts/runner_liveness.sh`` (driven by
+        ``sibyl-runner-liveness.timer`` every 5min). Reports per-runner
+        active/failed state + the rollup. Soft-fails to a placeholder shape
+        if the file is missing or stale — degraded observability is fine,
+        500-ing the endpoint is not.
+        """
+        try:
+            import json
+
+            path = project_root / "data" / "runner_health.json"
+            if not path.exists():
+                return {
+                    "ts": None,
+                    "runners": [],
+                    "active_count": 0,
+                    "total": 0,
+                    "error": (
+                        "data/runner_health.json missing — is "
+                        "sibyl-runner-liveness.timer installed?"
+                    ),
+                }
+            data: dict[str, Any] = json.loads(path.read_text())
+            return data
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("runners endpoint read failed: %s", exc)
+            return {
+                "ts": None,
+                "runners": [],
+                "active_count": 0,
+                "total": 0,
+                "error": _safe_error(exc),
+            }
+
     @router.get("/api/portal/paper_soak")
     async def api_portal_paper_soak_all(
         _role: Role = require_role(Role.ANALYST),

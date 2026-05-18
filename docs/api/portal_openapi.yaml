@@ -1907,6 +1907,43 @@ paths:
               schema:
                 $ref: '#/components/schemas/AlphaFunnelResponse'
 
+  /api/portal/budget:
+    get:
+      tags: [observability]
+      summary: LLM spend snapshot (A8, v1.0 GA)
+      description: |
+        Returns the current LLM-budget tracker snapshot: monthly limit,
+        spend-to-date, percent used. Soft-fails to a placeholder shape
+        when llm_budget.py isn't installed. Powers the /tomorrow
+        "LLM budget / month" tile and webhooks at >=80%.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
+  /api/portal/runners:
+    get:
+      tags: [observability]
+      summary: gh-runner liveness grid (A7, v1.0 GA)
+      description: |
+        Reads data/runner_health.json (written by sibyl-runner-liveness.timer)
+        and returns per-runner active/failed state plus the active_count /
+        total rollup. Soft-fails to {runners: [], active_count: 0, total: 0,
+        error: ...} when the file is missing or stale. Powers the /tomorrow
+        runner-grid panel.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
   /api/portal/paper_soak:
     get:
       tags: [risk]
