@@ -1,5 +1,21 @@
 # Plan: Eliminate test-ordering flakiness in CI
 
+> **Status (2026-05-18):** H1 + H2 + H3 implemented as A11 in
+> `here-is-a-draft-zesty-sparrow.md`. Specifics:
+> - **H1**: `pytest-randomly>=3.15` was already in dev deps (`pyproject.toml:107`);
+>   it prints the seed on every run so failures stay reproducible.
+> - **H2**: Both `test:` (unit, sharded) and `integration:` jobs in `ci.yml`
+>   now run two passes — `-m 'not serial'` under `-n 2` xdist, then
+>   `-m 'serial' -n 0` single-worker. Exit-code 5 (no serial tests in a
+>   shard) is tolerated.
+> - **H3**: `serial` marker registered in `pyproject.toml:156`. NHL/MLB
+>   `TestConstruction` classes (the two called out in this plan) carry
+>   `@pytest.mark.serial`. Add the marker to any future test that reads
+>   process-level state baked at import.
+>
+> Acceptance gate (5 consecutive clean CI runs across random seeds) is
+> validated post-merge.
+
 ## Problem statement
 
 Two tests reproducibly pass when run in isolation but fail when run as
