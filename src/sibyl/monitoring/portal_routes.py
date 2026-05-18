@@ -86,6 +86,10 @@ PAGES = {
     "festina": "festina.html",
     "sports": "sports.html",
     "alpha-health": "alpha-health.html",
+    # /tomorrow — operator decision surface (W1 of 2026-05-18 roadmap):
+    # aggregator over opportunities + festina + halts + promotion-queue
+    # + autonomous activity. Answers "what would I trade tomorrow?".
+    "tomorrow": "tomorrow.html",
     # CI/CD panel slotted between Synthesis (architect) and Settings.
     # Surfaces the self-hosted GitHub Actions runner state via Grafana
     # iframes (workflow runs from grafana-github-datasource + log tail
@@ -3612,6 +3616,197 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "domains": {},
                 "error": _safe_error(exc),
             }
+
+    # -- /tomorrow operator decision surface (W1 of 2026-05-18 roadmap) ----
+    #
+    # Single composer that fans in the endpoints an operator needs to
+    # answer "what would I trade tomorrow morning with real money?". Every
+    # sub-section is best-effort: a failure in any one degrades that
+    # section to an ``error`` string while the rest of the page still
+    # renders. The HTML page at ``static/portal/pages/tomorrow.html``
+    # consumes this single response.
+
+    @router.get("/api/portal/tomorrow")
+    async def api_portal_tomorrow(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Composer that aggregates the operator decision surface.
+
+        Sections:
+          * ``opportunities`` — cross-domain Kalshi candidates per sport
+            from the in-process cache (no refresh trigger).
+          * ``festina`` — latest equities composite run (verdict counts,
+            staleness, next-cadence countdown) via reader.read_festina().
+          * ``domain_health`` — per-domain stagnation scorecard.
+          * ``alpha_funnel`` — candidate→production stage counts (7d).
+          * ``halts`` — active halts joined to ``sibyl_events`` via
+            decision_support.list_active_halts().
+          * ``promotion_queue`` — every ``candidate`` model from the
+            registry scored against ``promotion_gate.decide()`` to surface
+            which are close to (or already pass) the shadow gate.
+          * ``autonomous_activity`` — last 7d of ``auto_promotion`` /
+            ``auto_deprecation`` lesson rows for visibility into what the
+            autopilot has done without operator action.
+
+        Every sub-section that fails sets an ``error`` key inside its own
+        dict and is logged; the response never 500s.
+        """
+        result: dict[str, Any] = {
+            "generated_at": datetime.now(UTC).isoformat(),
+            "opportunities": None,
+            "festina": None,
+            "domain_health": None,
+            "alpha_funnel": None,
+            "halts": None,
+            "promotion_queue": None,
+            "autonomous_activity": None,
+        }
+
+        # 1. Cross-domain Kalshi opportunities (sports, weather, econ).
+        try:
+            from sibyl.monitoring.opportunities_endpoint import get_cache
+
+            snap = await get_cache().get_or_load()
+            result["opportunities"] = snap.to_dict()
+        except Exception as exc:  # noqa: BLE001 — soft-fail
+            logger.warning("tomorrow: opportunities read failed: %s", exc)
+            result["opportunities"] = {
+                "domains": {},
+                "error": _safe_error(exc),
+            }
+
+        # 2. Festina latest run (equities composite).
+        try:
+            base = reader.read_festina()
+            result["festina"] = {
+                "latest": base.get("latest"),
+                "staleness": base.get("staleness"),
+                "override_rate_30d": base.get("override_rate_30d"),
+            }
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("tomorrow: festina read failed: %s", exc)
+            result["festina"] = {"error": _safe_error(exc)}
+
+        # 3. Per-domain stagnation scorecard.
+        try:
+            from sibyl.monitoring.stagnation_scorecard import StagnationScorecard
+
+            scorer = StagnationScorecard()
+            domains_list = [scorer.to_dict(r) for r in scorer.score_all()]
+            result["domain_health"] = {
+                "domains": domains_list,
+                "count": len(domains_list),
+            }
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("tomorrow: domain-health read failed: %s", exc)
+            result["domain_health"] = {
+                "domains": [],
+                "count": 0,
+                "error": _safe_error(exc),
+            }
+
+        # 4. Alpha-discovery funnel (7d).
+        try:
+            from sibyl.monitoring.alpha_funnel import AlphaFunnel
+
+            funnel = AlphaFunnel()
+            result["alpha_funnel"] = funnel.to_dict(funnel.report())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("tomorrow: alpha-funnel read failed: %s", exc)
+            result["alpha_funnel"] = {
+                "stages": [],
+                "error": _safe_error(exc),
+            }
+
+        # 5. Active halts.
+        try:
+            from sibyl.monitoring.decision_support import list_active_halts
+
+            paper_states = reader.read_paper_states()
+            halts_list = [c.to_dict() for c in list_active_halts(paper_states=paper_states)]
+            result["halts"] = {"halts": halts_list, "count": len(halts_list)}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("tomorrow: halts read failed: %s", exc)
+            result["halts"] = {
+                "halts": [],
+                "count": 0,
+                "error": _safe_error(exc),
+            }
+
+        # 6. Promotion queue — every candidate scored against the gate.
+        try:
+            from sibyl.autopilot.promotion_gate import decide as gate_decide
+            from sibyl.autopilot.retrain_loop import AutopilotConfig
+            from sibyl.models.registry import ModelRegistry
+
+            registry = ModelRegistry()
+            candidates = registry.list_all(status="candidate")
+            config = AutopilotConfig()  # all defaults — min_improvement_pct=0.05
+            queue: list[dict[str, Any]] = []
+            for cand in candidates:
+                prod = registry.get_production(cand.domain)
+                prod_metrics = prod.metrics if prod is not None else None
+                cand_metrics = cand.metrics
+                try:
+                    decision = gate_decide(prod_metrics, cand_metrics, config)
+                except Exception as exc:  # noqa: BLE001 — per-candidate isolation
+                    logger.warning("tomorrow: gate decide failed for %s: %s", cand.model_id, exc)
+                    queue.append(
+                        {
+                            "model_id": cand.model_id,
+                            "domain": cand.domain,
+                            "version": cand.version,
+                            "production_id": prod.model_id if prod else None,
+                            "decision": "ERROR",
+                            "reason": _safe_error(exc),
+                            "deltas": {},
+                        }
+                    )
+                    continue
+                queue.append(
+                    {
+                        "model_id": cand.model_id,
+                        "domain": cand.domain,
+                        "version": cand.version,
+                        "production_id": prod.model_id if prod else None,
+                        "decision": "PROMOTE" if decision.promote else "WAIT",
+                        "reason": decision.reason,
+                        "deltas": decision.per_metric_deltas,
+                    }
+                )
+            # Sort: promotable first, then by domain
+            queue.sort(key=lambda q: (0 if q["decision"] == "PROMOTE" else 1, q["domain"]))
+            result["promotion_queue"] = {"candidates": queue, "count": len(queue)}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("tomorrow: promotion queue read failed: %s", exc)
+            result["promotion_queue"] = {
+                "candidates": [],
+                "count": 0,
+                "error": _safe_error(exc),
+            }
+
+        # 7. Autonomous activity — auto_promotion / auto_deprecation last 7d.
+        try:
+            from sibyl.learning.lessons import LessonsStore
+
+            lessons = LessonsStore().list_recent(
+                kinds=["auto_promotion", "auto_deprecation"],
+                days=7,
+                limit=50,
+            )
+            result["autonomous_activity"] = {
+                "lessons": [le.to_dict() for le in lessons],
+                "count": len(lessons),
+            }
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("tomorrow: autonomous activity read failed: %s", exc)
+            result["autonomous_activity"] = {
+                "lessons": [],
+                "count": 0,
+                "error": _safe_error(exc),
+            }
+
+        return result
 
     return router
 

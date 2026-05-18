@@ -1,0 +1,394 @@
+<div class="page-title">
+  Tomorrow · Operator Decision Surface
+  <span class="muted" style="font-size:11px" id="tomorrow-generated-badge">…</span>
+</div>
+
+<!-- W1 of 2026-05-18 roadmap. Single composer over /api/portal/tomorrow.
+     Answers "what would I trade tomorrow morning with real money?" in
+     one page. Each card degrades to an error stripe rather than blanking
+     the whole page when its sub-section fails. -->
+
+<!-- Hero strip: at-a-glance counters -->
+<div class="stat-strip" id="tomorrow-strip">
+  <div data-stat="opportunities">
+    <div class="stat-label">Domain candidates</div>
+    <div class="stat-value" id="tomorrow-stat-opps">…</div>
+  </div>
+  <div data-stat="festina-staleness">
+    <div class="stat-label">Festina staleness</div>
+    <div class="stat-value" id="tomorrow-stat-festina">…</div>
+  </div>
+  <div data-stat="halts">
+    <div class="stat-label">Active halts</div>
+    <div class="stat-value" id="tomorrow-stat-halts">…</div>
+  </div>
+  <div data-stat="promotion-ready">
+    <div class="stat-label">Promote-ready</div>
+    <div class="stat-value" id="tomorrow-stat-promote">…</div>
+  </div>
+  <div data-stat="autonomous">
+    <div class="stat-label">Autonomous · 7d</div>
+    <div class="stat-value" id="tomorrow-stat-autonomous">…</div>
+  </div>
+</div>
+
+<!-- Row 1: per-domain candidate cards (7 domains) -->
+<div class="grid cols-12">
+  <div class="span-12">
+    <div class="widget" data-widget-id="tomorrow-domains">
+      <div class="widget-header">
+        <span class="title">Domain candidates · per-domain trades teed up for next session</span>
+        <span class="muted">opportunities snapshot · 600s cache</span>
+      </div>
+      <div class="widget-body" id="tomorrow-domains-mount"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Row 2: Festina equities composite + promotion queue -->
+<div class="grid cols-12">
+  <div class="span-6">
+    <div class="widget" data-widget-id="tomorrow-festina">
+      <div class="widget-header">
+        <span class="title">Festina · Equities composite (ADR-002)</span>
+        <span class="muted">latest run + cadence</span>
+      </div>
+      <div class="widget-body" id="tomorrow-festina-mount"></div>
+    </div>
+  </div>
+  <div class="span-6">
+    <div class="widget" data-widget-id="tomorrow-promotion">
+      <div class="widget-header">
+        <span class="title">Promotion queue · candidates vs shadow gate</span>
+        <span class="muted">promotion_gate.decide() + overfitting gate</span>
+      </div>
+      <div class="widget-body" id="tomorrow-promotion-mount"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Row 3: Active halts + autonomous activity -->
+<div class="grid cols-12">
+  <div class="span-6">
+    <div class="widget" data-widget-id="tomorrow-halts">
+      <div class="widget-header">
+        <span class="title">Active halts · what blocks tomorrow</span>
+        <span class="muted">decision_support.list_active_halts + sibyl_events</span>
+      </div>
+      <div class="widget-body" id="tomorrow-halts-mount"></div>
+    </div>
+  </div>
+  <div class="span-6">
+    <div class="widget" data-widget-id="tomorrow-autonomous">
+      <div class="widget-header">
+        <span class="title">Autonomous activity · 7d</span>
+        <span class="muted">auto_promotion + auto_deprecation lessons</span>
+      </div>
+      <div class="widget-body" id="tomorrow-autonomous-mount"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets || {};
+  const state = { pollTimer: null, lastPayload: null };
+
+  // ── Single fetch · single composer ─────────────────────────────────
+
+  async function loadAll() {
+    try {
+      const data = await App.fetchJSON("/api/portal/tomorrow");
+      state.lastPayload = data;
+      renderBadge(data);
+      renderStrip(data);
+      renderDomains(data);
+      renderFestina(data);
+      renderPromotion(data);
+      renderHalts(data);
+      renderAutonomous(data);
+    } catch (err) {
+      const msg = App.escapeHtml(err.message || String(err));
+      ["tomorrow-domains-mount", "tomorrow-festina-mount", "tomorrow-promotion-mount",
+       "tomorrow-halts-mount", "tomorrow-autonomous-mount"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = `<div class="page-error">/tomorrow fetch failed: ${msg}</div>`;
+      });
+    }
+  }
+
+  // ── Renderers ──────────────────────────────────────────────────────
+
+  function renderBadge(data) {
+    const badge = document.getElementById("tomorrow-generated-badge");
+    if (badge && data.generated_at) {
+      badge.textContent = `generated ${fmtAge(data.generated_at)} ago`;
+    }
+  }
+
+  function renderStrip(data) {
+    // Domain candidates: sum across opportunities.domains
+    const opps = data.opportunities || {};
+    let oppCount = 0;
+    if (opps.domains && typeof opps.domains === "object") {
+      for (const k of Object.keys(opps.domains)) {
+        const d = opps.domains[k] || {};
+        if (Array.isArray(d.opportunities)) oppCount += d.opportunities.length;
+        else if (typeof d.count === "number") oppCount += d.count;
+      }
+    }
+    setStat("tomorrow-stat-opps", oppCount);
+
+    // Festina staleness — read seconds since last run
+    const fest = data.festina || {};
+    const st = fest.staleness || {};
+    if (st.age_seconds != null) {
+      setStat("tomorrow-stat-festina", fmtDur(st.age_seconds));
+    } else if (fest.error) {
+      setStat("tomorrow-stat-festina", "—");
+    } else {
+      setStat("tomorrow-stat-festina", "no run");
+    }
+
+    // Halts
+    setStat("tomorrow-stat-halts", (data.halts && data.halts.count) || 0);
+    const haltsEl = document.getElementById("tomorrow-stat-halts");
+    if (haltsEl) {
+      const c = (data.halts && data.halts.count) || 0;
+      haltsEl.classList.toggle("bad", c > 0);
+    }
+
+    // Promotion ready
+    const pq = data.promotion_queue || {};
+    const promoCount = (pq.candidates || []).filter(c => c.decision === "PROMOTE").length;
+    setStat("tomorrow-stat-promote", `${promoCount} / ${pq.count || 0}`);
+
+    // Autonomous activity count
+    setStat("tomorrow-stat-autonomous", (data.autonomous_activity && data.autonomous_activity.count) || 0);
+  }
+
+  function renderDomains(data) {
+    const root = document.getElementById("tomorrow-domains-mount");
+    if (!root) return;
+    const opps = data.opportunities || {};
+    const dh = (data.domain_health && data.domain_health.domains) || [];
+    const healthByDomain = {};
+    for (const d of dh) {
+      if (d && d.domain) healthByDomain[d.domain] = d;
+    }
+    const domains = ["equities", "crypto", "economics", "weather", "nfl", "mlb", "nhl"];
+    const rows = domains.map(name => {
+      const d = (opps.domains && opps.domains[name]) || {};
+      const oppsCount = Array.isArray(d.opportunities) ? d.opportunities.length
+        : (typeof d.count === "number" ? d.count : 0);
+      const topEdge = Array.isArray(d.opportunities) && d.opportunities.length > 0
+        ? d.opportunities[0]
+        : null;
+      const health = healthByDomain[name] || {};
+      return {
+        domain: name,
+        candidates: oppsCount,
+        top: topEdge ? (topEdge.ticker || topEdge.contract_id || topEdge.event || "—") : "—",
+        top_edge_cents: topEdge ? (topEdge.edge_cents ?? topEdge.edge ?? "—") : "—",
+        severity: health.severity || "—",
+        model_age: health.model_age_days == null ? "—" : `${health.model_age_days}d`,
+        promotions_7d: health.n_auto_promotions_7d ?? "—",
+        anomalies_7d: health.n_anomalies_7d ?? "—",
+        _severity_class: severityClass(health.severity),
+      };
+    });
+    W.DenseTable.render(root, {
+      pageSize: 10,
+      search: false,
+      columns: [
+        { key: "domain", label: "Domain" },
+        { key: "candidates", label: "Candidates", num: true },
+        { key: "top", label: "Top contract" },
+        { key: "top_edge_cents", label: "Edge¢", num: true },
+        { key: "severity", label: "Health",
+          render: r => `<span class="${r._severity_class}">${App.escapeHtml(r.severity)}</span>` },
+        { key: "model_age", label: "Model age" },
+        { key: "promotions_7d", label: "Prom 7d", num: true },
+        { key: "anomalies_7d", label: "Anom 7d", num: true },
+      ],
+      rows,
+    });
+  }
+
+  function renderFestina(data) {
+    const root = document.getElementById("tomorrow-festina-mount");
+    if (!root) return;
+    const f = data.festina || {};
+    if (f.error) {
+      root.innerHTML = `<div class="page-error">festina: ${App.escapeHtml(f.error)}</div>`;
+      return;
+    }
+    const latest = f.latest || {};
+    const st = f.staleness || {};
+    const html = `
+      <div class="kv-grid">
+        <div><span class="muted">Last run:</span> ${App.escapeHtml(latest.run_id || "—")}</div>
+        <div><span class="muted">At:</span> ${App.escapeHtml(latest.created_at || "—")}</div>
+        <div><span class="muted">Tickers:</span> ${latest.n_positions ?? "—"}</div>
+        <div><span class="muted">Staleness:</span> ${st.age_seconds == null ? "—" : fmtDur(st.age_seconds)}
+          ${st.is_stale ? '<span class="badge bad">STALE</span>' : '<span class="badge good">fresh</span>'}</div>
+        <div><span class="muted">Override rate 30d:</span> ${
+          f.override_rate_30d == null ? "—" : (f.override_rate_30d * 100).toFixed(1) + "%"
+        }</div>
+      </div>
+    `;
+    root.innerHTML = html;
+  }
+
+  function renderPromotion(data) {
+    const root = document.getElementById("tomorrow-promotion-mount");
+    if (!root) return;
+    const pq = data.promotion_queue || {};
+    if (pq.error) {
+      root.innerHTML = `<div class="page-error">promotion queue: ${App.escapeHtml(pq.error)}</div>`;
+      return;
+    }
+    const rows = (pq.candidates || []).map(c => ({
+      model_id: c.model_id,
+      domain: c.domain,
+      decision: c.decision,
+      reason: c.reason,
+      _decision_class: c.decision === "PROMOTE" ? "badge good"
+                     : c.decision === "ERROR" ? "badge bad" : "badge warn",
+    }));
+    if (rows.length === 0) {
+      root.innerHTML = `<div class="muted" style="padding:8px">No candidate models pending review.</div>`;
+      return;
+    }
+    W.DenseTable.render(root, {
+      pageSize: 10,
+      search: false,
+      columns: [
+        { key: "domain", label: "Domain" },
+        { key: "model_id", label: "Candidate" },
+        { key: "decision", label: "Verdict",
+          render: r => `<span class="${r._decision_class}">${App.escapeHtml(r.decision)}</span>` },
+        { key: "reason", label: "Why" },
+      ],
+      rows,
+    });
+  }
+
+  function renderHalts(data) {
+    const root = document.getElementById("tomorrow-halts-mount");
+    if (!root) return;
+    const h = data.halts || {};
+    if (h.error) {
+      root.innerHTML = `<div class="page-error">halts: ${App.escapeHtml(h.error)}</div>`;
+      return;
+    }
+    const rows = (h.halts || []).map(c => ({
+      strategy: c.strategy || "—",
+      layer: c.layer || c.halt_type || "—",
+      reason: c.reason || "—",
+      age: c.age_s == null ? "—" : fmtDur(c.age_s),
+      recovery: Array.isArray(c.recovery_checklist) ? c.recovery_checklist.join(" · ") : (c.recovery_checklist || "—"),
+    }));
+    if (rows.length === 0) {
+      root.innerHTML = `<div class="muted" style="padding:8px">No active halts. Tomorrow is unblocked.</div>`;
+      return;
+    }
+    W.DenseTable.render(root, {
+      pageSize: 10,
+      search: false,
+      columns: [
+        { key: "strategy", label: "Strategy" },
+        { key: "layer", label: "Layer" },
+        { key: "reason", label: "Reason" },
+        { key: "age", label: "Age" },
+        { key: "recovery", label: "Recovery" },
+      ],
+      rows,
+    });
+  }
+
+  function renderAutonomous(data) {
+    const root = document.getElementById("tomorrow-autonomous-mount");
+    if (!root) return;
+    const aa = data.autonomous_activity || {};
+    if (aa.error) {
+      root.innerHTML = `<div class="page-error">autonomous: ${App.escapeHtml(aa.error)}</div>`;
+      return;
+    }
+    const rows = (aa.lessons || []).map(le => ({
+      at: le.created_at || "—",
+      kind: le.kind,
+      domain: le.domain || "—",
+      source: le.source || "—",
+      summary: le.summary || "—",
+    }));
+    if (rows.length === 0) {
+      root.innerHTML = `<div class="muted" style="padding:8px">No autonomous activity in last 7d.</div>`;
+      return;
+    }
+    W.DenseTable.render(root, {
+      pageSize: 10,
+      search: false,
+      columns: [
+        { key: "at", label: "When" },
+        { key: "kind", label: "Kind" },
+        { key: "domain", label: "Domain" },
+        { key: "source", label: "By" },
+        { key: "summary", label: "Summary" },
+      ],
+      rows,
+    });
+  }
+
+  // ── Helpers ────────────────────────────────────────────────────────
+
+  function setStat(id, value) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
+  }
+
+  function severityClass(s) {
+    if (s === "red") return "badge bad";
+    if (s === "yellow") return "badge warn";
+    if (s === "green") return "badge good";
+    return "badge";
+  }
+
+  function fmtDur(seconds) {
+    if (seconds == null || isNaN(seconds)) return "—";
+    const s = Math.floor(seconds);
+    if (s < 60) return `${s}s`;
+    if (s < 3600) return `${Math.floor(s / 60)}m`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h`;
+    return `${Math.floor(s / 86400)}d`;
+  }
+
+  function fmtAge(iso) {
+    try {
+      const t = new Date(iso);
+      return fmtDur((Date.now() - t.getTime()) / 1000);
+    } catch (e) { return "—"; }
+  }
+
+  function startPolling() {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(() => {
+      if (!document.getElementById("tomorrow-domains-mount")) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+        return;
+      }
+      loadAll();
+    }, 30000);
+  }
+
+  // ── Entry point ────────────────────────────────────────────────────
+
+  App.pages = App.pages || {};
+  App.pages["tomorrow"] = function () {
+    loadAll();
+    startPolling();
+  };
+})();
+</script>

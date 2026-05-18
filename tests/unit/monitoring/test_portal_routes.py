@@ -90,6 +90,7 @@ class TestShellAndPages:
     @pytest.mark.parametrize(
         "page",
         [
+            "tomorrow",
             "live",
             "strategies",
             "risk",

@@ -3012,6 +3012,29 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
 
+  /api/portal/tomorrow:
+    get:
+      tags: [portal]
+      summary: Operator decision surface (W1 of 2026-05-18 roadmap)
+      description: |
+        Composer that aggregates the seven sub-endpoints an operator
+        needs to answer "what would I trade tomorrow morning with real
+        money?". Sections: `opportunities` (cross-domain Kalshi
+        candidates), `festina` (equities composite + staleness),
+        `domain_health` (per-domain stagnation scorecard), `alpha_funnel`
+        (candidate→production stage counts, 7d), `halts` (active halts
+        joined to sibyl_events), `promotion_queue` (every candidate
+        scored against the shadow-promotion gate), `autonomous_activity`
+        (auto_promotion / auto_deprecation lessons from last 7d). Every
+        sub-section soft-fails to an `error` key without taking the
+        whole response down.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
   /api/portal/opportunities/refresh:
     post:
       tags: [portal]
