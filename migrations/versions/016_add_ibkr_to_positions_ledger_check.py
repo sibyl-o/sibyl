@@ -48,6 +48,9 @@ _NEW_CONSTRAINT = "positions_ledger_broker_check"
 
 
 def upgrade() -> None:
+    # SAFETY: DROP + re-ADD CHECK constraint is the only way to widen the
+    # broker allowlist in PostgreSQL. No data loss — CHECK constraints
+    # don't carry data; only the predicate changes (adds 'ibkr').
     op.execute(f"ALTER TABLE positions_ledger DROP CONSTRAINT IF EXISTS {_OLD_CONSTRAINT}")
     op.execute(
         f"""
