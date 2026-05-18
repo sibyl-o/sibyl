@@ -90,7 +90,12 @@ def _build_samples(
     from sibyl.domains.crypto.training.sample_generation import generate_samples
 
     store = CryptoDataStore(str(data_dir))
-    extractor = CryptoFeatureExtractor(store)
+    # CryptoFeatureExtractor.__init__ is kwargs-only and does NOT take a
+    # store reference (store is passed separately to generate_samples).
+    # The Phase 1 PR called this incorrectly; the dry-run path doesn't
+    # exercise it (--dry-run skips _build_samples entirely) so unit tests
+    # passed but the first real-data run crashed on gmk at 2026-05-18.
+    extractor = CryptoFeatureExtractor(interval=interval)
     samples = generate_samples(
         store=store,
         extractor=extractor,
