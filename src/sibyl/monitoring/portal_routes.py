@@ -2501,9 +2501,13 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     "runners": [],
                     "active_count": 0,
                     "total": 0,
-                    "error": "data/runner_health.json missing — is sibyl-runner-liveness.timer installed?",
+                    "error": (
+                        "data/runner_health.json missing — is "
+                        "sibyl-runner-liveness.timer installed?"
+                    ),
                 }
-            return json.loads(path.read_text())
+            data: dict[str, Any] = json.loads(path.read_text())
+            return data
         except Exception as exc:  # noqa: BLE001
             logger.warning("runners endpoint read failed: %s", exc)
             return {
