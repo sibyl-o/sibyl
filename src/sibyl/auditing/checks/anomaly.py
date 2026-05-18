@@ -144,3 +144,124 @@ def check_anomaly_publisher_coverage() -> list[Finding]:
                 )
             )
     return findings
+
+
+# ── Runtime attachment checks (W3 of 2026-05-18) ───────────────────────────
+# The publisher-coverage check above is *source-pattern*: it asserts the
+# publish call sites exist in the source tree. It can't catch the
+# silent-disable bug where:
+#   * The AnomalyToTicketSubscriber singleton is None at process start
+#     (no orchestrator called set_subscriber), or
+#   * The PgEventBus singleton is None (no orchestrator called
+#     set_pg_event_bus).
+# Either condition makes the publishers no-op silently. These runtime
+# checks emit WARN when the singletons are unattached so audit shows the
+# actual blast radius, not the source-tree shape.
+
+
+@register_check(
+    surface="flywheel/anomaly_publisher_coverage",
+    check_id="anomaly_subscriber_attached",
+    description=(
+        "AnomalyToTicketSubscriber is attached at process start — without "
+        "set_subscriber() being called, drift / regime / alpha_decay / "
+        "flash_crash publishers all no-op silently and the autonomous "
+        "loop's auto-promotion path stops compounding"
+    ),
+)
+def check_anomaly_subscriber_attached() -> list[Finding]:
+    """WARN when ``get_subscriber()`` returns None at audit time."""
+    try:
+        from sibyl.learning.anomaly_to_ticket import get_subscriber
+    except Exception as exc:  # noqa: BLE001
+        return [
+            Finding(
+                surface="flywheel/anomaly_publisher_coverage",
+                check_id="anomaly_subscriber_attached",
+                severity="warn",
+                ok=False,
+                summary="anomaly_to_ticket module unimportable",
+                actual=f"{type(exc).__name__}: {exc}"[:200],
+            )
+        ]
+    sub = get_subscriber()
+    if sub is None:
+        return [
+            Finding(
+                surface="flywheel/anomaly_publisher_coverage",
+                check_id="anomaly_subscriber_attached",
+                severity="warn",
+                ok=False,
+                summary="AnomalyToTicketSubscriber unattached",
+                expected="set_subscriber() called by an orchestrator at boot",
+                actual="get_subscriber() returned None",
+                remediation=(
+                    "wire AnomalyToTicketSubscriber.set_subscriber(...) into "
+                    "the process boot path (autopilot, retrainer, festina "
+                    "executor) — without it, publishers silently no-op"
+                ),
+            )
+        ]
+    return [
+        Finding(
+            surface="flywheel/anomaly_publisher_coverage",
+            check_id="anomaly_subscriber_attached",
+            severity="info",
+            ok=True,
+            summary="AnomalyToTicketSubscriber attached",
+        )
+    ]
+
+
+@register_check(
+    surface="flywheel/anomaly_publisher_coverage",
+    check_id="anomaly_pg_event_bus_attached",
+    description=(
+        "PgEventBus is attached at process start — without "
+        "set_pg_event_bus() being called, the W3 (2026-05-18) anomaly "
+        "mirroring to sibyl_events silently no-ops and cross-process "
+        "replayers / the audit trail miss drift / regime / alpha_decay"
+    ),
+)
+def check_anomaly_pg_event_bus_attached() -> list[Finding]:
+    """WARN when ``get_pg_event_bus()`` returns None at audit time."""
+    try:
+        from sibyl.learning.pg_event_bus import get_pg_event_bus
+    except Exception as exc:  # noqa: BLE001
+        return [
+            Finding(
+                surface="flywheel/anomaly_publisher_coverage",
+                check_id="anomaly_pg_event_bus_attached",
+                severity="warn",
+                ok=False,
+                summary="pg_event_bus module unimportable",
+                actual=f"{type(exc).__name__}: {exc}"[:200],
+            )
+        ]
+    bus = get_pg_event_bus()
+    if bus is None:
+        return [
+            Finding(
+                surface="flywheel/anomaly_publisher_coverage",
+                check_id="anomaly_pg_event_bus_attached",
+                severity="warn",
+                ok=False,
+                summary="PgEventBus unattached (anomaly mirror disabled)",
+                expected="set_pg_event_bus() called by an orchestrator at boot",
+                actual="get_pg_event_bus() returned None",
+                remediation=(
+                    "wire pg_event_bus.set_pg_event_bus(PgEventBus()) into "
+                    "the process boot path so drift / regime / alpha_decay "
+                    "anomalies land in sibyl_events for cross-process replay"
+                ),
+            )
+        ]
+    return [
+        Finding(
+            surface="flywheel/anomaly_publisher_coverage",
+            check_id="anomaly_pg_event_bus_attached",
+            severity="info",
+            ok=True,
+            summary="PgEventBus attached for anomaly mirror",
+        )
+    ]
