@@ -1,0 +1,14 @@
+[Unit]
+Description=Trigger sibyl-borg-restore-drill on the second Sunday of every month (A4)
+Documentation=file:/home/sibyl/sibyl/scripts/borg_restore_drill.sh
+
+[Timer]
+# Second Sunday of every month, 04:00 UTC.
+# Borg backup runs daily at 03:30, so 04:00 keeps the drill in a fresh
+# data window while not racing the backup itself.
+OnCalendar=Sun *-*-08..14 04:00:00 UTC
+Persistent=true
+Unit=sibyl-borg-restore-drill.service
+
+[Install]
+WantedBy=timers.target

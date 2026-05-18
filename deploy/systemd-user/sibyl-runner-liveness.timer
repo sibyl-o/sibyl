@@ -1,0 +1,12 @@
+[Unit]
+Description=Trigger sibyl-runner-liveness every 5 minutes (A7)
+
+[Timer]
+# Every 5 minutes — fast enough to alert within the 15-minute SLA but
+# slow enough to keep journal noise down.
+OnBootSec=2min
+OnUnitActiveSec=5min
+Unit=sibyl-runner-liveness.service
+
+[Install]
+WantedBy=timers.target
