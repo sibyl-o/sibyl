@@ -572,6 +572,52 @@ let test_existing_dir_tightened () =
   let st = Core_unix.lstat base_dir in
   Alcotest.(check int) "tightened to 0700" 0o700 (st.st_perm land 0o777)
 
+(* ── Spot prices (Python writes, OCaml reads) ─ *)
+
+let test_spot_prices_missing_returns_empty () =
+  let bridge = make_bridge () in
+  (* No file written → graceful empty list (so a writer that runs before
+     spot_prices_service.py boots doesn't crash, just falls back). *)
+  Alcotest.(check int) "no rows" 0 (List.length (Sibyl_ipc.Bridge.read_spot_prices bridge))
+
+let test_spot_prices_valid_round_trips () =
+  let bridge = make_bridge () in
+  let path = bridge.base_dir ^/ "spot_prices.json" in
+  let payload =
+    {|{"as_of": "2026-05-17T18:42:00.000Z", "source": "alpaca",
+       "prices": {"AAPL": 248.50, "SPY": 654.32, "MSFT": 421.10}}|}
+  in
+  Out_channel.write_all path ~data:payload;
+  let rows = Sibyl_ipc.Bridge.read_spot_prices bridge in
+  Alcotest.(check int) "3 rows" 3 (List.length rows);
+  let tbl = Hashtbl.of_alist_exn (module String) rows in
+  Alcotest.(check (float 0.001)) "AAPL" 248.50 (Hashtbl.find_exn tbl "AAPL");
+  Alcotest.(check (float 0.001)) "SPY" 654.32 (Hashtbl.find_exn tbl "SPY")
+
+let test_spot_prices_corrupt_json_returns_empty () =
+  let bridge = make_bridge () in
+  let path = bridge.base_dir ^/ "spot_prices.json" in
+  Out_channel.write_all path ~data:"{ not valid json !!!";
+  (* Same graceful-empty contract as missing — never crash the OCaml
+     writer on bad input from the Python side. *)
+  Alcotest.(check int) "no rows" 0 (List.length (Sibyl_ipc.Bridge.read_spot_prices bridge))
+
+let test_spot_prices_filters_non_positive () =
+  let bridge = make_bridge () in
+  let path = bridge.base_dir ^/ "spot_prices.json" in
+  let payload =
+    {|{"prices": {"GOOD": 100.0, "ZERO": 0.0, "NEG": -5.0, "STR": "nope", "INT_OK": 42}}|}
+  in
+  Out_channel.write_all path ~data:payload;
+  let rows = Sibyl_ipc.Bridge.read_spot_prices bridge in
+  let tbl = Hashtbl.of_alist_exn (module String) rows in
+  Alcotest.(check bool) "GOOD kept" true (Hashtbl.mem tbl "GOOD");
+  Alcotest.(check bool) "INT_OK coerced from int" true (Hashtbl.mem tbl "INT_OK");
+  Alcotest.(check (float 0.001)) "INT_OK value" 42.0 (Hashtbl.find_exn tbl "INT_OK");
+  Alcotest.(check bool) "ZERO filtered" false (Hashtbl.mem tbl "ZERO");
+  Alcotest.(check bool) "NEG filtered" false (Hashtbl.mem tbl "NEG");
+  Alcotest.(check bool) "STR filtered" false (Hashtbl.mem tbl "STR")
+
 (* ── Runner ─────────────────────────────────── *)
 
 let () =
@@ -628,5 +674,11 @@ let () =
       , [ Alcotest.test_case "symlink_rejected" `Quick test_symlink_rejected
         ; Alcotest.test_case "new_dir_0700" `Quick test_new_dir_0700
         ; Alcotest.test_case "existing_tightened" `Quick test_existing_dir_tightened
+        ] )
+    ; ( "spot_prices"
+      , [ Alcotest.test_case "missing_empty" `Quick test_spot_prices_missing_returns_empty
+        ; Alcotest.test_case "valid_round_trips" `Quick test_spot_prices_valid_round_trips
+        ; Alcotest.test_case "corrupt_empty" `Quick test_spot_prices_corrupt_json_returns_empty
+        ; Alcotest.test_case "filters_non_positive" `Quick test_spot_prices_filters_non_positive
         ] )
     ]
