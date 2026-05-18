@@ -31,7 +31,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-claude = ["anthropic>=0.40"]
+claude = ["anthropic>=0.102.0"]
 nfl = [
     "xgboost>=2.0",
     "scikit-learn>=1.3",
