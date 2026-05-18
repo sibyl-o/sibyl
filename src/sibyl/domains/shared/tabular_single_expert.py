@@ -141,8 +141,8 @@ class TabularSingleExpertPredictor:
             try:
                 meta = json.loads(meta_path.read_text())
                 kind = meta.get("model_kind")
-                if kind in ("xgboost_binary", "bayesian"):
-                    return kind
+                if kind == "xgboost_binary" or kind == "bayesian":
+                    return kind  # type: ignore[no-any-return]
             except (OSError, json.JSONDecodeError):
                 logger.debug(
                     "train_meta.json unreadable at %s — falling back to file probe",
@@ -232,7 +232,9 @@ class TabularSingleExpertPredictor:
                 "pass the domain's BayesianExpert subclass (e.g. NFLBayesianExpert)"
             )
         try:
-            expert = self._bayesian_loader_cls.load(bayesian_dir)
+            # mypy can't introspect a runtime-injected loader class; the
+            # docstring contract requires it to expose a .load classmethod.
+            expert = self._bayesian_loader_cls.load(bayesian_dir)  # type: ignore[attr-defined]
         except Exception as exc:  # noqa: BLE001
             raise TabularModelNotLoadedError(
                 f"failed to load Bayesian expert at {bayesian_dir}: {exc}"
