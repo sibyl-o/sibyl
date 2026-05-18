@@ -246,6 +246,33 @@ class PgEventBus:
             payload["trace_id"] = trace_id
         self._persist_event("risk_breach", gate, domain, payload)
 
+    def publish_anomaly(
+        self,
+        *,
+        anomaly_type: str,
+        payload: dict[str, Any],
+        domain: str | None = None,
+    ) -> None:
+        """Persist a non-risk anomaly event to ``sibyl_events``.
+
+        Mirrors ``AnomalyToTicketSubscriber.handle()`` calls. Until now
+        the in-process subscriber was the only path — if the subscriber
+        wasn't attached (silent default in many code paths) the anomaly
+        was lost. Persisting to ``sibyl_events`` makes drift /
+        regime_change / alpha_decay first-class citizens alongside
+        settlement + kill_switch + risk_breach, with the same
+        LISTEN/NOTIFY replay properties.
+
+        Subscribers + replayers see these on ``channel="anomaly"`` with
+        an ``event_type`` of the anomaly kind (``drift_detected``,
+        ``regime_change``, ``alpha_decay``).
+
+        Best-effort: any DB write failure is swallowed by
+        ``_persist_event`` so a degraded PG can't break the publisher
+        hot path. Closes W3 of the 2026-05-18 roadmap.
+        """
+        self._persist_event("anomaly", anomaly_type, domain, payload)
+
     # ── Cross-domain cache ────────────────────────────────────────
 
     def get_cached_signal(
@@ -589,3 +616,32 @@ def _deserialize_settlement(payload: dict) -> SettlementEvent:
         settled_at=settled_at,
         trace_id=payload.get("trace_id"),
     )
+
+
+# ── Module-level singleton accessor (W3 of 2026-05-18) ─────────────────────
+# Drift / regime / alpha-decay publishers need to mirror to PgEventBus
+# without each caller constructing its own (the bus owns a long-lived PG
+# connection + listener thread). Mirrors the pattern in
+# ``anomaly_to_ticket.py`` where ``set_subscriber`` is called once at
+# process start by the orchestrator. Returns None when unattached;
+# publishers must handle the None case (the subscriber path already
+# tolerates a missing subscriber the same way).
+
+_EVENT_BUS: PgEventBus | None = None
+
+
+def get_pg_event_bus() -> PgEventBus | None:
+    """Return the process-local PgEventBus singleton, or None if unattached."""
+    return _EVENT_BUS
+
+
+def set_pg_event_bus(bus: PgEventBus | None) -> None:
+    """Attach a PgEventBus instance for use by anomaly publishers."""
+    global _EVENT_BUS
+    _EVENT_BUS = bus
+
+
+def reset_pg_event_bus() -> None:
+    """Detach the singleton (test cleanup)."""
+    global _EVENT_BUS
+    _EVENT_BUS = None

@@ -228,10 +228,29 @@ def publish_decay(verdict: dict[str, Any]) -> int | None:
         "origin": "alpha_decay_watcher",
     }
     try:
-        return subscriber.handle("alpha_decay", payload)
+        ticket_id = subscriber.handle("alpha_decay", payload)
     except Exception:  # noqa: BLE001 — never break the cron caller
         logger.debug("alpha_decay publish failed for %s", domain, exc_info=True)
-        return None
+        ticket_id = None
+
+    # W3 (2026-05-18): mirror to PgEventBus so cross-process replayers
+    # and the sibyl_events audit trail see alpha decay, not just the
+    # in-process subscriber. Best-effort — None bus is the silent
+    # default in unit tests and dashboard-only deployments.
+    try:
+        from sibyl.learning.pg_event_bus import get_pg_event_bus
+
+        bus = get_pg_event_bus()
+        if bus is not None:
+            bus.publish_anomaly(
+                anomaly_type="alpha_decay",
+                payload=payload,
+                domain=domain,
+            )
+    except Exception:  # noqa: BLE001
+        logger.debug("pg event bus alpha_decay publish failed", exc_info=True)
+
+    return ticket_id
 
 
 def main() -> int:

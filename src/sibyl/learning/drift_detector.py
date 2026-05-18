@@ -112,6 +112,26 @@ class CalibrationDriftDetector:
         except Exception:
             logger.debug("anomaly publish failed", exc_info=True)
 
+        # W3 (2026-05-18): mirror to PgEventBus so cross-process replayers
+        # and the sibyl_events audit trail see drift, not just the
+        # in-process subscriber. Best-effort — None bus is the silent
+        # default in unit tests and dashboard-only deployments.
+        try:
+            from sibyl.learning.pg_event_bus import get_pg_event_bus
+        except Exception:
+            return
+        bus = get_pg_event_bus()
+        if bus is None:
+            return
+        try:
+            bus.publish_anomaly(
+                anomaly_type="drift_detected",
+                payload=payload,
+                domain=domain,
+            )
+        except Exception:
+            logger.debug("pg event bus anomaly publish failed", exc_info=True)
+
     # -- Properties -------------------------------------------------------
 
     @property

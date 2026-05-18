@@ -191,10 +191,28 @@ class RegimeTransitionPublisher:
             "origin": "regime_transition",
         }
         try:
-            return subscriber.handle("regime_change", payload)
+            ticket_id = subscriber.handle("regime_change", payload)
         except Exception:
             logger.debug("regime_change publish failed", exc_info=True)
-            return None
+            ticket_id = None
+
+        # W3 (2026-05-18): mirror to PgEventBus so cross-process replayers
+        # and the sibyl_events audit trail see regime transitions, not
+        # just the in-process subscriber. Best-effort.
+        try:
+            from sibyl.learning.pg_event_bus import get_pg_event_bus
+
+            bus = get_pg_event_bus()
+            if bus is not None:
+                bus.publish_anomaly(
+                    anomaly_type="regime_change",
+                    payload=payload,
+                    domain=domain,
+                )
+        except Exception:
+            logger.debug("pg event bus regime publish failed", exc_info=True)
+
+        return ticket_id
 
     # ── Persistence ───────────────────────────────────────────────────
 
