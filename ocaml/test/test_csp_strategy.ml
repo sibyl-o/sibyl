@@ -14,9 +14,8 @@ open! Core
 (* ── Helpers ─────────────────────────────────── *)
 
 let tmp_base () =
-  let dir = sprintf "/tmp/sibyl_dx_test_csp_%d" (Random.int 100000) in
-  Core_unix.mkdir_p dir;
-  dir
+  (* See test_ipc_bridge.ml — mkdtemp eliminates /tmp collision flake. *)
+  Core_unix.mkdtemp "/tmp/sibyl_dx_test_csp_"
 
 let now_iso () =
   let now = Time_float.now () in
