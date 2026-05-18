@@ -242,7 +242,7 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 941 Python source files + 39 R + 7 SQL + 6 Stan + 199 OCaml (lib+test) + 292 deploy units (215 in `deploy/systemd/` + 77 in `deploy/systemd-user/`), ~299K LOC src, ~298K LOC tests, 18 alembic migrations
+- 967 Python source files + 39 R + 7 SQL + 6 Stan + 202 OCaml (lib+test) + 318 deploy units (218 in `deploy/systemd/` + 100 in `deploy/systemd-user/`), ~302K LOC src, ~301K LOC tests, 19 alembic migrations
 - 19,902 unit tests + 613 integration tests collected (20,515 total), CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (primary brokerage, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities

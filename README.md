@@ -12,7 +12,9 @@ Crypto · Economics · Equities · NFL · MLB · NHL · Weather
 
 ## Architecture
 
-Sibyl is a domain-agnostic prediction market trading system supporting multiple prediction domains via a plugin system and multiple exchanges (Kalshi, Polymarket, Alpaca, Kraken, IBKR, Public.com) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing and vol-arb strategies via file-based IPC.
+Sibyl is a domain-agnostic prediction market and equity trading system supporting seven domains via a plugin architecture and six exchanges (Kalshi, Public.com, IBKR, Alpaca, Kraken, Polymarket) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing, Greeks, and vol-arb strategies via file-based IPC.
+
+As of v1.0 GA (PR #188, 2026-05-18) the canonical primary production strategy is **Equities v7** — a LightGBM LambdaRank cross-sectional ranker (252d horizon, Rank IC=0.139, IR=1.056) operated under the **Festina** discipline (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate). Six non-equity domains run autonomous paper-trading flywheels and may promote to live routing via the per-domain ADR-004 gate. See [`docs/adr/`](docs/adr/) for the strategic ADRs (002 Festina · 003 futures overlay · 004 multi-domain fan-out · 005 autonomous learning loop).
 
 ### System Overview
 
@@ -60,13 +62,13 @@ Seven domains route through a shared plugin architecture. Each domain implements
 
 | Domain | Parser Patterns | Model | Data Source |
 |--------|----------------|-------|------------|
-| NFL | `KXNFL-*`, `KXSB-*` + 8 more | XGBoost 5-seed ensemble (418 features) | nflfastR → PostgreSQL |
-| Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + Black-Scholes + DirichletStacker (197→31 features) | Binance/Deribit/FRED/CoinMetrics → Parquet |
-| Economics | `KXCPI*`, `KXGDP*`, `KXRATE*`, `KXPAY*` | Rule-based (17 FRED features) | FRED API |
-| MLB | `KXMLB-*` | XGBoost win/spread/total (~80 features) | MLB Stats API → PostgreSQL |
-| NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost win/puck_line/total (~80 features) | NHL Stats API → PostgreSQL |
-| Weather | `KXHIGH-*`, `KXLOW-*`, `KXSNOW-*` | Bias-corrected GFS ensemble (42 features, 31-member) | Open-Meteo + NWS + GFS Ensemble |
-| Equities | Stock tickers (S&P 500) | Claude LLM analyst + XGBoost outperformance (~90 features) | Polygon + FMP + SEC EDGAR → Parquet |
+| NFL | `KXNFL-*`, `KXSB-*` + 8 more | XGBoost 5-seed ensemble + Elo + MC futures simulator (v3, 418 features, 61.8% acc) | nflfastR → PostgreSQL |
+| Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + 12-expert DirichletStacker (v16b, 53/209 features, 84.5% acc, 0.934 AUC) | Binance/Deribit/FRED/CoinMetrics → Parquet |
+| Economics | `KXCPI*`, `KXGDP*`, `KXRATE*`, `KXPAY*`, `KXFEDDECISION` | Rule-based + Bayesian R/Stan (v3, 65 features from 22 FRED series, Rhat 1.004) | FRED API |
+| MLB | `KXMLB-*` | XGBoost win/spread/total + 12 sub-extractors (~151 features incl. Glicko-2/Statcast/platoon) | MLB Stats API → PostgreSQL |
+| NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost + NHLFuturesModel (Elo + 10k MC bracket for Cup/conf/div) (~80 features) | NHL Stats API → PostgreSQL |
+| Weather | `KXHIGH-*`, `KXLOW-*`, `KXSNOW-*` | Bias-corrected GFS-Ensemble (42 features, 31-member) + 6 strategies | Open-Meteo + NWS + GFS Ensemble |
+| Equities | Stock tickers (S&P 500) | **LightGBM LambdaRank** cross-sectional (v7, IC=0.139, IR=1.056, 97/434 features) + Claude LLM analyst | Polygon + FMP + SEC EDGAR + UW → Parquet |
 
 ### Exchange Abstraction
 
@@ -127,9 +129,9 @@ Seven domains route through a shared plugin architecture. Each domain implements
      EWMA vol scaling for Kelly fractions
 ```
 
-### Risk Hierarchy (6 Layers)
+### Risk Hierarchy (7 Layers)
 
-Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-closed on exception (block the trade). Layer 6 (DriftGate) fails open (scale-only, safe to skip).
+Every trade signal passes through 7 sequential layers. The pre-signal `PredictionQualityGate` (added post-2026-05-13 audit) chokepoints on data freshness, feature completeness, dead-zone signals, and expert health before the trade even reaches the kill switch. Layers 1-5 fail-closed on exception (block the trade). Layer 6 (DriftGate) fails open (scale-only, safe to skip).
 
 ```
               RISK HIERARCHY
@@ -392,8 +394,9 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
        Boruta-SHAP ──▶ Target Permute ──▶ Pruning
                          │
                          ▼
-                   31-60 features survive
-                   (v11=31 prod · v13=60 exp)
+                   v16b production = 53 features
+                   v17 cohort = TFT/Mamba/iTransformer/
+                                KAN/WaveNet single-experts
 ```
 
 ### Regime Detection
@@ -486,14 +489,15 @@ The OCaml engine runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`). Py
 
 | Metric | Value |
 |--------|-------|
-| Source files | 87 lib + 82 test |
+| Source files | 88 lib + 83 test (199+ total .ml files) |
 | LOC | ~16K lib + ~18.5K test |
-| Tests | ~1126 across 82 suites |
+| Tests | ~1153 across 83 suites |
 | Pricing models | BS, SVI, SABR, Heston, Rough Heston |
-| Risk gates | 8 (vs Python's 6) |
-| Strategies | delta hedge, deep hedger (NN), vol arb, market maker, edge harvester, arb executor, copy trader |
-| Exchange | Deribit (REST+WS+HMAC), paper, backtest |
-| IPC | File-based `/tmp/sibyl-dx/` |
+| Risk gates | 8 (vs Python's 7) |
+| Strategies | delta hedge, deep hedger (NN), vol arb, market maker (Avellaneda-Stoikov), edge harvester, arb executor, copy trader |
+| Festina IPC writers | `vol_term` (real SVI math), `vrp` + `stress_headroom` (sign-honest proxies pending realized-vol feed + Heston tail simulator) — `sibyl-dx festina-write` |
+| Exchange | Deribit (REST+WS+HMAC), Alpaca (OCC options + equity), Kalshi (RSA-PSS), Polymarket (HMAC-SHA256), paper, backtest |
+| IPC | File-based `/tmp/sibyl-dx/` + `spot_prices.json` feed |
 
 ### Monitoring & Observability
 
@@ -531,34 +535,48 @@ configs/
 
 ### Deployment
 
-148 systemd units (91 services + 57 timers) manage ingestion, monitoring, paper trading, and live trading.
+318 systemd units (218 system-scope + 100 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
 
 ```
-deploy/systemd/
-  Ingestion ···· bulk · news · odds · MLB timers
-  Monitoring ··· health check timer (30 min)
-  Paper ········ crypto v7/v9/v11 · MLB services
-  Live ········· trader service + Debian variant
-  Training ····· scheduled retrain timer
+deploy/systemd/        (system-scope)
+  Ingestion ···· bulk · news · odds · MLB / NHL / NFL timers
+                 FRED · UW · FMP · IBKR options · spot prices
+  Monitoring ··· health check · IBKR connectivity probe (60s)
+                 env-perms drift (6h, A5 of v1.0 GA)
+  Paper ········ crypto v16b · v17 cohort · equities Festina
+                 MLB · NHL · NFL · economics · weather · futures
+  Live ········· Festina executor · DX gateway
+  Training ····· scheduled retrain + auto-promote timer
+
+deploy/systemd-user/   (user-scope, growth lane)
+  ibgateway.service           IB Gateway 10.45 + IBC 3.23.0 via Xvfb
+  sibyl-dashboard.service     ops portal on :8271
+  sibyl-festina-*.service     weekly run · backfill · scoring writers
+  sibyl-paper-<domain>        autonomous flywheels
+  gh-runner-{1..8}.service    self-hosted CI pool
 ```
 
-See `deploy/README.md` for unit descriptions and bootstrap scripts.
+See `deploy/README.md` for unit descriptions, `scripts/sync_user_units.sh`
+for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator procedures.
 
 ### Stats
 
 | Metric | Value |
 |--------|-------|
-| Python source | 914 files, ~291K LOC |
+| Python source | 967 files, ~302K LOC |
 | R scripts | 39 files |
 | SQL/Stan | 7 SQL + 6 Stan |
-| OCaml source | 199 files lib+test |
-| Unit tests | 18,967 Python + ~1131 OCaml |
-| Integration tests | 391 |
-| Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) |
-| Research items | 408 (across 22 categories) |
-| Trained models | 93 registered (6 prod incl. Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v1 + NHL v1 + Weather v2; 1 shadow Equities v8c). Retention policy: `models/CLEANUP_POLICY.md` |
-| Exchanges | Kalshi, Polymarket, Alpaca, Kraken, IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Public.com |
-| Systemd units | 264 (211 system-scope + 53 user-scope after ADR-004 fan-out + crypto-intraday timer) |
+| OCaml source | 202 files lib+test (~16K + ~18.5K LOC) |
+| Unit tests | 19,902 Python + ~1153 OCaml |
+| Integration tests | 613 |
+| Alembic migrations | 19 |
+| Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
+| Research items | 407 (across 22 categories) |
+| Trained models | 99 registered (6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v1 + NHL v1 + Weather v2; 1 shadow: Equities v8c soaking against v7 since 2026-04-23). Retention policy: `models/CLEANUP_POLICY.md` |
+| Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist) |
+| Systemd units | 318 (218 system-scope + 100 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
+| Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
+| Latest release | v0.4.0 (2026-05-16) — v1.0 GA shipped via PR #188 (2026-05-18), tag pending |
 
 See [CLAUDE.md](CLAUDE.md) for the complete module map, key classes, and implementation details.
 
@@ -708,11 +726,12 @@ sibyl version
 ## Development
 
 ```bash
-uv run pytest tests/ -q                         # Unit tests (18,967)
-uv run pytest tests/ -o "addopts=" -q            # Unit + integration (18,967 + 391)
-uv run ruff check src/ tests/                    # Lint
+uv run pytest tests/ -q                         # Unit tests (19,902)
+uv run pytest tests/ -o "addopts=" -q            # Unit + integration (19,902 + 613)
+uv run ruff check src/ tests/                    # Lint (must also pass `ruff format --check`)
 uv run mypy src/sibyl/ --ignore-missing-imports  # Type check
-cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1131)
+cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1153)
+just pre-push                                    # Local mirror of CI gates (~2 min)
 ```
 
-See [CLAUDE.md](CLAUDE.md) for the complete module map and [docs/KEY_CLASSES.md](docs/KEY_CLASSES.md) for the full class catalog.
+See [CLAUDE.md](CLAUDE.md) for the complete module map, [docs/KEY_CLASSES.md](docs/KEY_CLASSES.md) for the full class catalog, [RUNBOOK.md](RUNBOOK.md) for operations, and [TODOS.md](TODOS.md) for the active work queue.
