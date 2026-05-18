@@ -80,6 +80,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/nhl/` | XGBoost + ~80 features + 5 DB tables + futures (NHLFuturesModel: Cup/conference/division MC bracket via Elo + nhl_standings). |
 | `src/sibyl/domains/weather/` | Bias-corrected GFS-Ensemble (42 features, 31 members), 6 strategies (CycleSniper/HRRROverride/PairTrader/TailHarvester/PrecipTiming/WeatherMM), ForecastEx scanner. |
 | `src/sibyl/domains/equities/` | LightGBM LambdaRank cross-sectional ranker (252d, IC=0.139), Claude LLM analyst, 434 features (technical+fundamental+LLM+macro+SOTA value), Polygon/FMP/SEC/UW data, ValuePortfolioBuilder, walk-forward backtester, v8 alpha levers, factor-timing + ownership-signal modules. |
+| `src/sibyl/domains/futures/` | Futures domain plugin (ADR-003 Phase 1): `FuturesContractParser` matches CME `{ROOT}{year}{month-code}` (ES/MES/NQ/MNQ/RTY/M2K/YM/MYM/ZN/ZB/ZF/ZT/VX), stub `FuturesPredictionModel` (TSMOM/beta-hedge emit Signals directly, not via predict()). |
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, Glicko-2 ratings, CPCV splitter, TailGAN/VAE augmentors, MacroDataProvider, GNN/LSTM/PageRank/Hawkes ranking models, JaccardDedup. |
 | `src/sibyl/models/` | Model registry (JSON or PG via `SIBYL_REGISTRY_BACKEND`). Retention policy: `models/CLEANUP_POLICY.md`. |
 | `src/sibyl/cli/` | Typer CLI split into 15 sub-modules. Top-level: `sibyl run/train/model/research/scan/calibrate/logs/monitor/dashboard/allocate/copy/kol/rank/report-equities/freshness/backtest/walk-forward/reconcile`. |
@@ -260,10 +261,12 @@ Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx
 
 - **OCaml handles**: Pricing (BS, SVI, SABR, Heston, Rough Heston), Greeks, delta hedge, deep hedger (NN policy), vol arb, market maker (Avellaneda-Stoikov), execution (Almgren-Chriss/TWAP/VWAP)
 - **Python handles**: ML signals, domain logic, model training, deep hedge training (CVaR loss)
-- **Stats**: 87 lib files, 82 test files, ~1131 tests across 82 suites
+- **Stats**: 88 lib files, 83 test files, ~1153 tests across 83 suites
 - **Risk hierarchy**: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → MarginGate → Execute
 - **Production readiness**: Graceful shutdown (cancel orders → flatten → checkpoint → halt IPC → log), preflight connectivity checks, margin utilization gate, partial fill handling
 - **Strategies**: delta hedge, deep hedger (Bühler et al. 2019, NN policy + analytical fallback), vol arb (SVI/SABR/Heston/Rough Heston), market maker (Avellaneda-Stoikov), edge harvester (IPC-fed contract edges), arb executor (cross-exchange Kalshi↔Polymarket), copy trader (Polymarket wallet mimicry via IPC leader signals)
+- **Festina source writers** (`lib/trading/festina_writer.ml`, PR #160/#162): emit `${IPC_BASE_DIR}/{vol_term,vrp,stress_headroom}.json` from a calibrated SVI surface. `sibyl-dx festina-write` CLI subcommand drives the cycle. `vol_term` uses real SVI math at 30d/90d ATM; `vrp` + `stress_headroom` ship as **sign-honest proxies** (fit-residual mean / SVI wing-slope) until realized-vol feed and Heston tail simulator land. Wired to `sibyl-dx-festina-writer.timer` (22:15 ET daily), ordered Before `sibyl-festina-ocaml-scoring.service` (22:30 ET, Python consumer).
+- **IV inversion fallback** (`lib/trading/live_surface.ml::effective_iv`, PR #171): when chain `c.iv = 0` (free-tier Alpaca, OPRA $99/mo gated), invert from `(c.bid + c.ask) / 2` via `Black_scholes.implied_vol` Newton-Raphson. Substrate works on free data; pairs with the spot-prices feed (`scripts/spot_prices_service.py` → `spot_prices.json`).
 - **Exchange**: Deribit REST+WS+HMAC, Alpaca REST (OCC options + equity, paper/live), Kalshi REST (RSA-PSS auth), Polymarket CLOB REST (HMAC-SHA256 auth), Paper, Backtest (timeline-based)
 - **Edge pipeline**: Python `edge_scanner_service.py --arb` writes edges+arbs to IPC → OCaml reads, filters, executes
 - **Regime**: Two-axis regime state (direction from Python HMM via IPC × volatility from native rolling percentile), 3×3 multiplier adapter, IPC-primary with native fallback
