@@ -119,6 +119,7 @@ def _build_live_io():  # type: ignore[no-untyped-def]
     empty. The systemd unit's Restart=always then re-enters cycle()
     every cycle_seconds without restart-storming.
     """
+    import asyncio
     import logging
 
     log = logging.getLogger("nfl_cohort_shadow.io")
@@ -127,15 +128,21 @@ def _build_live_io():  # type: ignore[no-untyped-def]
         from sibyl.db import get_db
         from sibyl.domains.nfl.features.extractor import NFLFeatureExtractor
         from sibyl.domains.nfl.market_scanner import NFLMarketScanner
+        from sibyl.exchanges.kalshi.auth import KalshiAuth
         from sibyl.exchanges.kalshi.client import KalshiClient
 
-        client = KalshiClient.from_env()
+        # KalshiAuth.from_env() is the factory; KalshiClient takes the
+        # auth instance + optional config (the daemon doesn't care
+        # about config knobs — defaults suffice for the read-only scan).
+        auth = KalshiAuth.from_env()
+        client = KalshiClient(auth=auth)
         scanner = NFLMarketScanner(client=client)
         extractor = NFLFeatureExtractor(db=get_db())
     except Exception as exc:  # noqa: BLE001
         log.warning(
             "live IO unavailable (%s) — daemon will idle (empty contract list per cycle). "
-            "Operator: ensure KALSHI_API_KEY + DB_* env vars are set in /etc/sibyl/env.",
+            "Operator: ensure KALSHI_KEY_ID + KALSHI_PRIVATE_KEY + DB_* env vars are "
+            "set in /etc/sibyl/env.",
             exc,
         )
 
@@ -148,21 +155,38 @@ def _build_live_io():  # type: ignore[no-untyped-def]
         return _idle_scan, _idle_extract
 
     def _scan():  # type: ignore[no-untyped-def]
-        results = []
-        for r in scanner.scan_today():
-            results.append(
+        # NFLMarketScanner.scan() is async — wrap with asyncio.run for
+        # the sync daemon loop. The scanner returns a ScanSummary with
+        # .markets (list[ScanResult]); each has a .parsed
+        # ContractMetadata sidecar with home_team / away_team / season /
+        # week when the NFL parser recognized the ticker.
+        try:
+            summary = asyncio.run(scanner.scan(status="open"))
+        except Exception:  # noqa: BLE001 — daemon.cycle() also catches, but log here for visibility
+            log.exception("scan failed")
+            return []
+
+        rows: list[dict] = []
+        for m in summary.markets:
+            parsed = getattr(m, "parsed", None)
+            if parsed is None:
+                continue  # skip unparseable markets (futures, parlays)
+            rows.append(
                 {
-                    "contract_id": getattr(r, "contract_id", ""),
-                    "home_team": getattr(r, "home_team", ""),
-                    "away_team": getattr(r, "away_team", ""),
-                    "season": int(getattr(r, "season", 0)),
-                    "week": int(getattr(r, "week", 0)),
-                    "price_cents": int(getattr(r, "price_cents", 0)),
-                    "side": getattr(r, "side", "yes"),
-                    "edge_cents": int(getattr(r, "edge_cents", 0)),
+                    "contract_id": getattr(m, "ticker", ""),
+                    "home_team": getattr(parsed, "home_team", "") or "",
+                    "away_team": getattr(parsed, "away_team", "") or "",
+                    "season": int(getattr(parsed, "season", 0) or 0),
+                    "week": int(getattr(parsed, "week", 0) or 0),
+                    # Use mid of yes_bid/yes_ask as the price; YES side default.
+                    "price_cents": int(
+                        (int(getattr(m, "yes_bid", 0)) + int(getattr(m, "yes_ask", 0))) // 2
+                    ),
+                    "side": "yes",
+                    "edge_cents": 0,
                 }
             )
-        return results
+        return rows
 
     def _extract(home: str, away: str, season: int, week: int) -> dict[str, float]:
         result = extractor.extract(home, away, season, week)
