@@ -96,7 +96,7 @@ app = typer.Typer(
 console = Console()
 
 # Valid option values for CLI validation
-VALID_DOMAINS = ("nfl", "crypto", "economics", "mlb", "nhl", "weather", "equities")
+VALID_DOMAINS = ("nfl", "crypto", "economics", "mlb", "nhl", "weather", "equities", "futures")
 VALID_EXCHANGES = ("kalshi", "polymarket", "alpaca", "kraken", "ibkr", "public", "paper")
 VALID_STRATEGIES = (
     "directional",
@@ -109,6 +109,13 @@ VALID_STRATEGIES = (
     "mean_reversion",
     "microarb",
     "vrp_harvest",
+    # ADR-003 Phase 1 — TSMOM futures overlay. PR #153 wired the factory
+    # branches in cli/factory.py (create_domain_plugin + create_strategy)
+    # but missed adding "futures" here, so the CLI validator rejected
+    # `sibyl run --strategy futures --domain futures` before reaching the
+    # factory. sibyl-paper-futures.service restart-stormed 2267 times
+    # before this was caught (2026-05-18).
+    "futures",
 )
 
 
