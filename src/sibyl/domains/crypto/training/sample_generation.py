@@ -76,7 +76,28 @@ def generate_samples(
             logger.warning("No data for %s, skipping", asset)
             continue
 
-        prices = all_prices[asset]
+        # Re-load this asset's prices RIGHT BEFORE its DuckDB query.
+        # `all_prices` was populated above (line 65-69) at the start of
+        # `generate_samples`; in multi-asset training each asset's
+        # processing can take HOURS (BTC sample-gen against 54K bars
+        # was ~3h on gmk CPU). During that window, the
+        # `sibyl-ingest-crypto-intraday.timer` (every 1h45m) appends
+        # new bars to the asset's parquet. The DuckDB query below calls
+        # `engine.generate_labels_batch` which does `read_parquet(path)`
+        # again — seeing the FRESH parquet with more rows than the
+        # cached `prices` df. Result: DuckDB emits idx values past
+        # len(prices) and `prices.iloc[idx]` IndexErrors. Reproduced
+        # 2026-05-18 11:54Z when ETH sample-gen crashed at 10:50Z
+        # after BTC took 3h. Per plan
+        # .serena/memories/plans/2026-05-18_v17-stack-comprehensive-fix-plan.md
+        # Phase A1, the minimal fix is re-load + cache-refresh per
+        # asset so prices and parquet agree.
+        df = store.load(asset, interval)
+        if df.empty:
+            logger.warning("No data for %s on refresh, skipping", asset)
+            continue
+        prices = df.sort_values("timestamp").reset_index(drop=True)
+        all_prices[asset] = prices  # keep cache fresh for cross-asset lookups
         n = len(prices)
 
         # Cross-asset reference data. Pre-ADR-004 this hard-coded
