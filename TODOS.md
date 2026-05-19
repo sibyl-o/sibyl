@@ -4,6 +4,35 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-05-18/19 (v1.0 GA adjacent follow-ups — F1–F6)
+
+Companion plan `~/.claude/plans/in-a-parallel-session-dapper-tiger.md` (A1–A13 adjacent to the W1–W7 roadmap). PR #188 ("v1.0 GA: ops runbooks, monitoring, CI hardening, and backup drill") shipped A1–A12 in one merge; the 5 follow-ups below are the F-PRs that cleaned up the gaps and dead ends surfaced during that work.
+
+**Shipped this session**:
+- [x] **F1 — OCaml `tmp_base` mkdtemp** → PR #191 merged. Eliminates the `/tmp` collision flake that broke PR #188's CI cycle twice (vol_arb then positions).
+- [x] **F2 — CI workflow patch (A1 deselect-trim + A11 serial split + A12 lint)** → PR #199 (status check below).
+- [x] **F3 — A10 pip-audit nightly** → **already shipped** in `.github/workflows/nightly.yml:70-98` (PR #152). Closed without code; was a false absence in my PR #188 review.
+- [x] **F5 — `check_migration_safety.py` op.execute string-SQL coverage** → PR #210 (status check below). 11 destructive keywords × `upgrade()`-only scope; SAFETY comments added to migrations 016 + 017.
+- [x] **F6 — Branch-guard hook** → `~/.claude/hooks/sibyl-branch-guard.sh` written + 6/6 tests pass. **Operator follow-up**: paste the PreToolUse Bash matcher into `~/.claude/settings.json` (auto-mode classifier blocks self-modification). Memory + recall failed 4× for branch-switch collisions; this converts to a loud refusal.
+
+**Open — F4 (A13 PR-gated backtest, ~2-day project)**:
+- [ ] **Implement A13 — auto-backtest-on-candidate CI** — scope captured in companion plan `~/.claude/plans/in-a-parallel-session-dapper-tiger.md §A13`. 7 components:
+  1. **One-time baseline freeze** (~3h) — `sibyl backtest --model <id>` for each of 7 production models; serialize to `data/backtests/<domain>_production_baseline.json` (ic/ir/sharpe/hit_rate/max_dd + computed_at). Commit as immutable.
+  2. **Detection script** `scripts/detect_candidate_changes.py` (~2h, ~80 LOC) — parse `git diff origin/main..HEAD models/registry.json` → emit `{added, modified, domains_touched}`.
+  3. **CI backtest harness** `scripts/ci_backtest_candidate.py` (~6h, ~250 LOC) — for each touched candidate, load baseline + run backtest + diff via `autopilot.promotion_gate.decide()` + `overfitting_gate.check_overfitting()`. Emit structured JSON.
+  4. **Workflow** `.github/workflows/candidate-backtest.yml` (~2h) — triggers on `pull_request` paths-filter `models/registry.json`; runs on `gmk-nucbox` (has parquet data); 45min timeout; comments PR via `actions/github-script`.
+  5. **PR comment template** (markdown) — per-candidate verdict + delta table + gate-pass count.
+  6. **Data fixture concern** — `data/` parquet not in git; gmk-nucbox runners mount live data at `/home/sibyl/sibyl/data/`. Don't run on push to main (cost + churn) — PR-only with paths-filter.
+  7. **Edge cases** — `INCOMPATIBLE_FEATURES` / `MISSING_MODEL_ARTIFACT` / `BACKTEST_FAILED` verdicts; only the last blocks merge.
+
+  Reuse (don't reimplement): `autopilot/promotion_gate.py::decide()`, `autopilot/overfitting_gate.py::check_overfitting()`, `sibyl backtest` CLI, existing `actions/github-script` comment patterns.
+
+  Verify: open a test PR flipping `equities_v8c` `shadow_production`→`candidate` (revert before merge); CI should run + comment with deltas vs v7 baseline + GO verdict. Document the test PR pattern in `docs/runbooks/candidate-backtest-ci.md`.
+
+  Sequencing: schedule when a 2-day window is available. Don't bundle with any in-flight PR — different gh-runner load profile + needs its own review focus.
+
+---
+
 ## Open — Session 2026-05-18 (activation-over-construction roadmap)
 
 Session plan `~/.claude/plans/lets-look-at-the-inherited-raven.md`. 3 PRs merged today (#183 W1 /tomorrow operator decision surface, #184 W3 anomaly publisher PgEventBus mirror, #185 W4 SIBYL_REGIME_CONDITIONAL_COV env flag). W2-prereq diagnosis surfaced the festina substrate gaps below.
