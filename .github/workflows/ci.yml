@@ -116,7 +116,7 @@ jobs:
           enable-cache: true
       - name: Cache .venv
         id: venv-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: .venv
           # Per-runner key (PR #88). `--` separator after `runner.name`
@@ -126,7 +126,7 @@ jobs:
             venv-${{ runner.os }}-${{ runner.name }}--dev-
       - name: Cache mypy
         id: mypy-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: .mypy_cache
           key: mypy-${{ runner.os }}-${{ runner.name }}--${{ hashFiles('uv.lock', 'pyproject.toml') }}-${{ github.sha }}
@@ -185,7 +185,7 @@ jobs:
           enable-cache: true
       - name: Cache .venv (with dashboard extra)
         id: venv-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: .venv
           # Per-runner key + `--` separator (PR #118 convention).
@@ -194,7 +194,7 @@ jobs:
             venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-
       - name: Cache pytest (per-shard)
         id: pytest-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: .pytest_cache
           key: pytest-${{ runner.os }}-${{ runner.name }}--${{ matrix.shard }}-${{ github.sha }}
@@ -275,7 +275,7 @@ jobs:
           enable-cache: true
       - name: Cache .venv (with dashboard + db + crypto-ml extras)
         id: venv-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: .venv
           # `--crypto-ml` is in the install set (A1b — needed for the
