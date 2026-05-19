@@ -3,6 +3,9 @@ Description=Sibyl futures paper trader (TSMOM overlay — ADR-003 Phase 1)
 After=network-online.target
 Wants=network-online.target
 
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
 [Service]
 Type=simple
 WorkingDirectory=/home/sibyl/sibyl
@@ -11,8 +14,6 @@ ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --paper --config configs/paper_futures.toml --strategy futures --domain futures --exchange ibkr --yes
 Restart=always
 RestartSec=30
-StartLimitIntervalSec=600
-StartLimitBurst=5
 
 [Install]
 WantedBy=default.target

@@ -7,6 +7,9 @@ Description=Sibyl MLB paper trader
 After=network-online.target
 Wants=network-online.target
 
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
 [Service]
 Type=simple
 WorkingDirectory=/home/sibyl/sibyl
@@ -22,8 +25,6 @@ RestartSec=30
 # Restart-storm guard: max 5 restarts per 10 min window. If we ever
 # loop faster than that, systemd marks the unit as failed and stops
 # auto-restarting — that's a state the operator must see.
-StartLimitIntervalSec=600
-StartLimitBurst=5
 
 [Install]
 WantedBy=default.target
