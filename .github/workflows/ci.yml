@@ -204,7 +204,18 @@ jobs:
         if: steps.venv-cache.outputs.cache-hit != 'true'
         run: uv sync --extra dev --extra dashboard
       - name: pytest (${{ matrix.shard }})
-        run: uv run pytest ${{ matrix.paths }} -q -n 2 -m 'not integration'
+        # A11 H2: split serial-marked tests off the xdist worksteal lane.
+        # Tests tagged `@pytest.mark.serial` carry process-state coupling
+        # (env vars, module singletons baked at import) that xdist
+        # neighbors silently mutate. The serial pass below re-runs them
+        # with -n 0 in a single worker. The first invocation excludes
+        # them so they're not double-counted.
+        run: |
+          uv run pytest ${{ matrix.paths }} -q -n 2 -m 'not integration and not serial'
+          # Serial pass — single worker. Exit-code 5 (no tests collected
+          # for this shard) is benign; any other failure propagates.
+          uv run pytest ${{ matrix.paths }} -q -n 0 -m 'not integration and serial' || \
+              test "$?" = 5
 
   # Integration tests (PR-only gate, ~615 tests as of 2026-05-16).
   #
@@ -262,17 +273,24 @@ jobs:
       - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
         with:
           enable-cache: true
-      - name: Cache .venv (with dashboard + db extras)
+      - name: Cache .venv (with dashboard + db + crypto-ml extras)
         id: venv-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .venv
-          key: venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-db-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          # `--crypto-ml` is in the install set (A1b — needed for the
+          # equities v5b LightGBM pipeline test). Bumped the cache key
+          # suffix so we don't restore a pre-A1b cache without lightgbm.
+          key: venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-db-ml-${{ hashFiles('uv.lock', 'pyproject.toml') }}
           restore-keys: |
-            venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-db-
+            venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-db-ml-
       - name: Install dependencies
+        # `crypto-ml` provides lightgbm — needed by
+        # tests/integration/test_equities_v5b_pipeline.py (A1b). Cache key
+        # below includes "ml" to avoid colliding with the leaner ci.yml
+        # `test:` shards.
         if: steps.venv-cache.outputs.cache-hit != 'true'
-        run: uv sync --extra dev --extra dashboard --extra db
+        run: uv sync --extra dev --extra dashboard --extra db --extra crypto-ml
       - name: Export DB_PORT from service mapping
         run: echo "DB_PORT=${{ job.services.postgres.ports['5432'] }}" >> "$GITHUB_ENV"
       - name: Wait for postgres
@@ -307,9 +325,12 @@ jobs:
         # against a fresh empty postgres:
         #   1. NFL data tests — need `games` / `rosters_weekly` populated
         #      by R-side nflfastR ingest (not run in CI yet). Files:
-        #      test_futures.py, test_nfl_features.py, test_training.py.
-        #      Follow-up: stand up an `ingest:` job that runs nflfastR
-        #      against a small seed season before pytest.
+        #      test_futures.py, test_nfl_features.py, test_training.py,
+        #      test_temporal_safety.py, test_nfl_pipeline.py.
+        #      Seed script ships at scripts/ci_seed_nfl_minimal.R (A1a) —
+        #      validate against devdb01 locally, then add a `setup-r@v2`
+        #      step + `Rscript scripts/ci_seed_nfl_minimal.R` invocation
+        #      before this step and remove the --ignore lines below.
         #   2. Equities pipeline test — needs lightgbm (extras: crypto-ml,
         #      not in current install set). File: test_equities_v5b_pipeline.py.
         #      Follow-up: add `--extra crypto-ml` if equities integration
@@ -328,8 +349,22 @@ jobs:
         #      run serially or fix the fixture scope.
         #
         # ~300 passing tests remain — that's the gating set today.
+        #
+        # Job-split (A11 H2): the xdist-safe pass excludes `-m serial`
+        # tests; a follow-up serial-only step runs them with -n 0. Tests
+        # are tagged `@pytest.mark.serial` when they read process-level
+        # state (env vars, singletons) that xdist neighbors can mutate.
+        # See docs/plans/test-ordering-flakiness.md.
+        #
+        # A1 progress toward C11:
+        #   * `test_equities_v5b_pipeline.py` re-enabled — `--extra crypto-ml`
+        #     above now installs lightgbm (A1b).
+        #   * `test_deployment_configs.py` re-enabled — assertion drift
+        #     fixed: v6→v7 production model per ADR-002 (A1c).
+        # 10 ignores remain (bucket 1 NFL data + bucket 3 assertion drift
+        # + bucket 4 pytest-asyncio scope fix).
         run: |
-          uv run pytest tests/integration -m integration \
+          uv run pytest tests/integration -m "integration and not serial" \
             -o "addopts=-n 2 --maxfail=10" --tb=short \
             --ignore=tests/integration/test_futures.py \
             --ignore=tests/integration/test_nfl_features.py \
@@ -337,9 +372,18 @@ jobs:
             --ignore=tests/integration/test_schema.py \
             --ignore=tests/integration/test_temporal_safety.py \
             --ignore=tests/integration/test_training.py \
-            --ignore=tests/integration/test_deployment_configs.py \
-            --ignore=tests/integration/test_equities_v5b_pipeline.py \
             --ignore=tests/integration/test_final11_integrity.py \
             --ignore=tests/integration/test_risk_cascade.py \
             --ignore=tests/integration/risk/test_kill_switch_recovery.py \
             --ignore=tests/integration/execution/test_copy_trade_e2e.py
+
+      - name: pytest -m 'integration and serial' (single worker, A11 H2)
+        # Tests tagged @pytest.mark.serial run here with -n 0 to avoid
+        # process-state contamination from xdist neighbors. No-op until
+        # tests are tagged (today, zero integration tests carry the
+        # marker; unit-level NHL/MLB DB tests do). Adds <5s to CI even
+        # when populated.
+        run: |
+          uv run pytest tests/integration -m "integration and serial" \
+            -o "addopts=-n 0 --maxfail=10" --tb=short || \
+            test "$?" = 5  # exit-code 5 = no tests collected; benign

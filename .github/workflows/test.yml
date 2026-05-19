@@ -108,6 +108,16 @@ jobs:
         # declared route — the pane silently 404s in production.
         run: uv run python scripts/check_panes_against_routes.py
 
+      - name: Alembic destructive-migration lint (A12)
+        # Refuses `op.drop_table` / `drop_column` / `drop_index` /
+        # `drop_constraint` and `alter_column(nullable=False)` without a
+        # `# SAFETY: ...` justification within 5 lines above the call.
+        # --no-heads skips the `alembic heads` multi-head check — alembic
+        # itself isn't in this job's extras (only `dev + dashboard`).
+        # The integration job catches multi-head chains via the real
+        # migration run, so we don't lose coverage here.
+        run: uv run python scripts/check_migration_safety.py --no-heads
+
   # NOTE: The integration `test` job that spun up a postgres:15 service
   # container was removed because the self-hosted runner's sibyl user
   # isn't in the docker group on gmk-nucbox — the workflow setup fails
