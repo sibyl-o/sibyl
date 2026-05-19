@@ -46,9 +46,10 @@ depends_on: tuple[str, ...] | None = None
 
 
 def upgrade() -> None:
-    # ALTER TABLE wrapped in a single transactional block. PG handles
-    # PK swap atomically — no NOT NULL violation possible because the
-    # column ships with DEFAULT 90 applied in the same statement.
+    # SAFETY: DROP + re-ADD PRIMARY KEY constraint to widen it from
+    # (source) to (source, horizon_days). No row data is lost — only the
+    # index identity changes. The transactional block + DEFAULT 90 on
+    # horizon_days guarantee no NOT NULL violation during the swap.
     op.execute(
         "ALTER TABLE festina_source_stats DROP CONSTRAINT IF EXISTS festina_source_stats_pkey"
     )
