@@ -170,15 +170,29 @@ def _build_live_io():  # type: ignore[no-untyped-def]
         for m in summary.markets:
             parsed = getattr(m, "parsed", None)
             if parsed is None:
-                continue  # skip unparseable markets (futures, parlays)
+                continue  # parser couldn't recognize this ticker at all
+            home = getattr(parsed, "home_team", "") or ""
+            away = getattr(parsed, "away_team", "") or ""
+            season = int(getattr(parsed, "season", 0) or 0)
+            week = int(getattr(parsed, "week", 0) or 0)
+            # Skip futures + season-long markets (MVP, Super Bowl, AFC/NFC
+            # winner, division champion, prepack parlays). The NFL parser
+            # currently populates ContractMetadata with empty strings +
+            # zeros for those tickers rather than returning None, so
+            # filter here on the four game-level fields rather than
+            # relying on parser-level None — observed on gmk 2026-05-18:
+            # 231 KXNFLMVP-* rows landed in validator_decisions.jsonl
+            # before this filter, all with home="" and season=0.
+            if not home or not away or season == 0 or week == 0:
+                continue
             rows.append(
                 {
                     "contract_id": getattr(m, "ticker", ""),
-                    "home_team": getattr(parsed, "home_team", "") or "",
-                    "away_team": getattr(parsed, "away_team", "") or "",
-                    "season": int(getattr(parsed, "season", 0) or 0),
-                    "week": int(getattr(parsed, "week", 0) or 0),
-                    # Use mid of yes_bid/yes_ask as the price; YES side default.
+                    "home_team": home,
+                    "away_team": away,
+                    "season": season,
+                    "week": week,
+                    # Mid of yes_bid/yes_ask as the price; YES side default.
                     "price_cents": int(
                         (int(getattr(m, "yes_bid", 0)) + int(getattr(m, "yes_ask", 0))) // 2
                     ),
