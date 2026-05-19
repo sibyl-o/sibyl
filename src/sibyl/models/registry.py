@@ -81,6 +81,15 @@ VALID_STATUSES = {
     "staging",
     "deprecated",
     "experimental",
+    # `failed` — training crashed or metrics catastrophically bad.
+    # Per models/CLEANUP_POLICY.md, the registry entry is retained
+    # (with `description` or `metrics.failure_reason` documenting why)
+    # but the on-disk directory is deletable after 30 days by
+    # scripts/cleanup_models.py. Added by Phase B4 of plan
+    # 2026-05-18_v17-stack-comprehensive-fix-plan.md when the cleanup
+    # script's tests revealed the status was policy-documented but
+    # never enum-registered.
+    "failed",
 }
 
 
