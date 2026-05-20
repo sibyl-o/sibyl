@@ -325,7 +325,7 @@ jobs:
         # step below errors with `relation "games" does not exist`.
         # NFLDatabaseConfig.from_env() reads DB_HOST/PORT/NAME/USER/PASSWORD
         # — already set above. Idempotent (CREATE TABLE IF NOT EXISTS).
-        run: uv run sibyl db init
+        run: uv run sibyl db nfl-init
 
       - name: Setup R (for NFL minimal seed — F8)
         # gmk runners have R installed system-wide for the production
