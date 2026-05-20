@@ -56,8 +56,28 @@ CHECK2_LS=$(ls -la \
 CHECK2_VT=$(head -30 "${IPC_BASE}/vol_term.json" 2>&1)
 CHECK2_VRP=$(head -10 "${IPC_BASE}/vrp.json" 2>&1)
 CHECK2_SH=$(head -10 "${IPC_BASE}/stress_headroom.json" 2>&1)
-CHECK3=$(journalctl -u sibyl-festina-ocaml-scoring.service \
-    --since '36 hours ago' --no-pager 2>&1 | tail -80)
+# Consumer's bash -c ExecStart silently swallows stdout/stderr (unit
+# emits zero journal entries even on successful runs — verified
+# 2026-05-20 against Tue 21:33 invocation that exited 0 but produced
+# nothing in the journal). Surface two independent signals so the
+# verify report isn't misled by the empty journal:
+#   - Last execution status (Active=inactive/dead since <ts>, exit code)
+#   - Output-artifact freshness in /home/sibyl/sibyl/data/festina/
+#     (consumer-written; mtime = last successful consumer fire)
+CHECK3_STATUS=$(systemctl status sibyl-festina-ocaml-scoring.service \
+    --no-pager 2>&1 | head -10)
+CHECK3_OUTPUTS=$(ls -la \
+    /home/sibyl/sibyl/data/festina/vol_term.json \
+    /home/sibyl/sibyl/data/festina/vrp.json \
+    /home/sibyl/sibyl/data/festina/stress_headroom.json \
+    /home/sibyl/sibyl/data/festina/equities_v7.json 2>&1)
+CHECK3_JOURNAL=$(journalctl -u sibyl-festina-ocaml-scoring.service \
+    --since '36 hours ago' --no-pager 2>&1 | tail -40)
+CHECK3="${CHECK3_STATUS}
+--- consumer-written outputs (data/festina/*.json mtimes) ---
+${CHECK3_OUTPUTS}
+--- journal tail (will be empty until the consumer's logging bug is fixed) ---
+${CHECK3_JOURNAL}"
 # Futures paper trader is user-scope; readable without sudo from sibyl.
 CHECK4_STATUS=$(systemctl --user status sibyl-paper-futures.service \
     --no-pager 2>&1 | head -20)
@@ -84,7 +104,7 @@ ${CHECK2_VRP}
 --- stress_headroom.json head ---
 ${CHECK2_SH}
 
-=== Check 3: Python festina-ocaml-scoring consumer (expect FESTINA_OCAML_MODE=--live behavior, no 'skipping fail-closed' message) ===
+=== Check 3: Python festina-ocaml-scoring consumer (expect exit-0 within last 24h + output mtimes in data/festina/ fresh) ===
 ${CHECK3}
 
 === Check 4: futures paper trader still alive (expect active running, no Restart loops or IBKR errors) ===
