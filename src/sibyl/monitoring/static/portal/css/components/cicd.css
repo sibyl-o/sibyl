@@ -134,6 +134,17 @@
   text-decoration: underline;
 }
 
+/* In-flight runs (status: in_progress / queued) get a faint amber tint
+ * + a 2px left rail so the operator's eye lands on them at the top of
+ * the table. Pairs with the sort-pin-to-top behavior in cicd.html. */
+table.dense tbody tr.cicd-row-live {
+  background: rgba(255, 170, 0, 0.06);
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+table.dense tbody tr.cicd-row-live:hover {
+  background: rgba(255, 170, 0, 0.10);
+}
+
 /* ── Drill modal ───────────────────────────────────────────────────── */
 .cicd-modal-backdrop {
   position: fixed;

@@ -116,7 +116,15 @@
     return { ch: "?", cls: "muted", label: r.conclusion || r.status || "?" };
   }
 
-  App.pages.cicd = async function (root) {
+  // Auto-refresh interval — re-fetches /api/portal/cicd every 30s
+  // (matches the server-side cache TTL). Self-cleans by checking that
+  // the page's primary mount is still in the DOM on each tick; if the
+  // operator has navigated away, we stop polling instead of leaking
+  // multiple intervals as they cycle through pages.
+  const REFRESH_MS = 30_000;
+  let _cicdRefreshId = null;
+
+  async function loadAndRender() {
     let payload = null;
     try {
       payload = await App.fetchJSON("/api/portal/cicd");
@@ -128,7 +136,33 @@
     bootSparklines(payload);
     bootRunsTable(payload);
     bootLogTail(payload);
+  }
+
+  App.pages.cicd = async function (root) {
+    await loadAndRender();
     bootModal();
+
+    // Clear any previous interval (defensive — if the user re-navs to
+    // the page rapidly we'd otherwise accumulate timers).
+    if (_cicdRefreshId != null) {
+      clearInterval(_cicdRefreshId);
+      _cicdRefreshId = null;
+    }
+    _cicdRefreshId = setInterval(() => {
+      // Self-cleanup: stop polling once the operator leaves the page.
+      const stillMounted = document.getElementById("cicd-strip");
+      if (!stillMounted) {
+        clearInterval(_cicdRefreshId);
+        _cicdRefreshId = null;
+        return;
+      }
+      // Skip the refresh tick if the drill modal is open — we don't
+      // want to re-render the table out from under a row the operator
+      // is reading.
+      const modal = document.getElementById("cicd-modal-backdrop");
+      if (modal && modal.classList.contains("open")) return;
+      loadAndRender().catch(err => console.warn("cicd refresh:", err));
+    }, REFRESH_MS);
   };
 
   // ── Stat strip ───────────────────────────────────────────────────────
@@ -320,13 +354,32 @@
     const root = document.getElementById("cicd-runs-mount");
     const summary = document.getElementById("cicd-runs-summary");
     const allRuns = (p && p.recent_runs) || [];
-    const runs = allRuns.slice(0, 20);
+
+    // 2026-05-20 sort: pin in-flight runs (in_progress / queued) to the
+    // top so the operator's attention lands on what's currently
+    // executing. Within each group, preserve gh's newest-first order.
+    // Without this, a single queued CI run scrolls off the visible
+    // window as Dependabot dispatchers pile up above it.
+    const liveStatuses = new Set(["in_progress", "queued", "waiting", "pending", "requested"]);
+    const sorted = allRuns.slice().sort((a, b) => {
+      const aLive = liveStatuses.has(a.status) ? 0 : 1;
+      const bLive = liveStatuses.has(b.status) ? 0 : 1;
+      if (aLive !== bLive) return aLive - bLive;
+      // Tie-break by createdAt desc.
+      const at = new Date(a.createdAt || 0).getTime();
+      const bt = new Date(b.createdAt || 0).getTime();
+      return bt - at;
+    });
+    const runs = sorted.slice(0, 20);
     if (!runs.length) {
       root.innerHTML = `<div class="muted" style="padding:12px">No workflow runs returned. ${(p && p.errors && p.errors.length) ? `<br><span class="warn">errors:</span> ${App.escapeHtml(p.errors.join("; "))}` : "Check that <code>gh</code> CLI is authenticated."}</div>`;
       summary.textContent = "";
       return;
     }
-    summary.textContent = `${runs.length} of ${allRuns.length}`;
+    const liveCount = runs.filter(r => liveStatuses.has(r.status)).length;
+    summary.textContent = liveCount > 0
+      ? `${runs.length} of ${allRuns.length} · ${liveCount} in flight`
+      : `${runs.length} of ${allRuns.length}`;
 
     // Index by id so the click handler can fetch the full row from
     // the table-rendered runs. DenseTable handles search/pagination.
@@ -392,6 +445,18 @@
       if (!t) return;
       const id = t.getAttribute("data-run-id");
       if (id) openModal(parseInt(id, 10), runs.find(r => String(r.databaseId) === id));
+    });
+
+    // Tint rows of in-flight runs amber so the operator's eye lands on
+    // them even after sort/paginate. DenseTable doesn't expose a
+    // per-row class hook; walk the rendered <tr>s by data-run-id.
+    const liveIds = new Set(
+      runs.filter(r => liveStatuses.has(r.status)).map(r => String(r.databaseId))
+    );
+    root.querySelectorAll("[data-run-id]").forEach(el => {
+      if (!liveIds.has(el.getAttribute("data-run-id"))) return;
+      const tr = el.closest("tr");
+      if (tr) tr.classList.add("cicd-row-live");
     });
 
     // Lazy-fetch failed-row excerpts so the table renders fast, then

@@ -52,7 +52,14 @@
     const headRow = root.querySelector("thead tr");
     columns.forEach((col, i) => {
       const th = document.createElement("th");
-      th.textContent = col.label || col.key;
+      // 2026-05-20 fix: honor explicit empty-string labels for cosmetic
+      // columns (glyph col, action buttons, GitHub-link arrows). The
+      // previous `col.label || col.key` fallback rendered the key
+      // ("_glyph", "databaseId", "details", "actions") as the header
+      // whenever label="" — six pages across the portal were silently
+      // broken until this came up on /cicd. Falling through to `key`
+      // still works when `label` is undefined.
+      th.textContent = col.label != null ? col.label : col.key;
       if (col.num) th.classList.add("num");
       th.addEventListener("click", () => {
         if (sortKey === col.key) sortDir = sortDir === 1 ? -1 : 1;
