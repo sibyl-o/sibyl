@@ -10,8 +10,14 @@
 #   cmdstanr::install_cmdstan()
 #
 # Usage:
-#   Rscript train_nfl.R [output_dir]
+#   Rscript train_nfl.R [output_dir] [--decay-half-life YEARS]
 #   Rscript train_nfl.R models/nfl_v3/bayesian
+#   Rscript train_nfl.R models/nfl_bayesian_v3/bayesian --decay-half-life 1.5
+#   Rscript train_nfl.R models/nfl_bayesian_v3/bayesian --decay-half-life Inf
+#
+# Exponential decay weights older seasons less heavily. Default 1.5 yr
+# half-life matches the FiveThirtyEight NFL Elo y-to-y carryover (~67%
+# weight to prior season). Pass Inf for uniform weighting.
 
 suppressPackageStartupMessages({
   library(brms)
@@ -22,10 +28,26 @@ suppressPackageStartupMessages({
 # -- Configuration -------------------------------------------------------------
 
 args <- commandArgs(trailingOnly = TRUE)
-output_dir <- if (length(args) >= 1) args[1] else "models/nfl_bayesian_v1/bayesian"
+output_dir <- if (length(args) >= 1 && !startsWith(args[1], "--")) {
+  args[1]
+} else {
+  "models/nfl_bayesian_v1/bayesian"
+}
 dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 
+# Parse --decay-half-life YEARS. Default 1.5y matches NFL Elo y-to-y
+# carryover; Inf disables decay (uniform weighting across seasons).
+decay_half_life <- 1.5
+for (i in seq_along(args)) {
+  if (args[i] == "--decay-half-life" && i < length(args)) {
+    val <- args[i + 1]
+    decay_half_life <- if (val %in% c("Inf", "inf")) Inf else as.numeric(val)
+  }
+}
+
 cat("Output directory:", output_dir, "\n")
+cat(sprintf("Decay half-life: %s seasons\n",
+    if (is.infinite(decay_half_life)) "Inf (uniform)" else format(decay_half_life)))
 
 # -- Database Connection -------------------------------------------------------
 
@@ -96,6 +118,24 @@ df$spread_diff_z <- scale(df$spread_diff)[, 1]
 df$rest_days_z   <- scale(df$rest_days)[, 1]
 df$injury_load_z <- scale(df$injury_load)[, 1]
 
+# Per-observation exponential decay weights. The current season gets
+# weight 1.0; older seasons decay as 0.5^((current - season) / half_life).
+# Effective when training on multi-season backfills (post-2010 sweep)
+# so the team random effects reflect *recent* rosters + coaching staffs
+# rather than averaging across 15+ years of structural shifts.
+current_season <- max(df$season)
+if (is.infinite(decay_half_life)) {
+  df$decay_weight <- 1.0
+} else {
+  df$decay_weight <- 0.5 ^ ((current_season - df$season) / decay_half_life)
+}
+# Diagnostic preview: per-season weight + effective sample size
+season_weights <- aggregate(decay_weight ~ season, data = df, FUN = mean)
+cat("Per-season decay weights (top 5):\n")
+print(tail(season_weights[order(season_weights$season), ], 5))
+cat(sprintf("Effective sample size: %.0f of %d observations\n",
+    sum(df$decay_weight), nrow(df)))
+
 # Store scaling params for export
 scaling <- list(
   spread_diff_mean = mean(df$spread_diff, na.rm = TRUE),
@@ -122,7 +162,7 @@ cat(sprintf("Scaling params: spread_diff(%.2f, %.2f), rest_days(%.2f, %.2f), inj
 cat("Fitting brms model...\n")
 
 fit <- brm(
-  win ~ spread_diff_z + rest_days_z + injury_load_z +
+  win | weights(decay_weight) ~ spread_diff_z + rest_days_z + injury_load_z +
         (1 | home_team) + (1 | away_team),
   data    = df,
   family  = bernoulli(link = "logit"),
