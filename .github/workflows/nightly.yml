@@ -55,7 +55,7 @@ jobs:
             | tee unit-summary.txt
       - name: Upload unit artifacts
         if: always()
-        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
         with:
           name: unit-results
           path: |
@@ -91,7 +91,7 @@ jobs:
           jq '.dependencies | map(select(.vulns | length > 0)) | length' pip-audit.json
       - name: Upload audit artifact
         if: always()
-        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
         with:
           name: pip-audit
           path: pip-audit.json
