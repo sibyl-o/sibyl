@@ -11,11 +11,13 @@ User=sibyl
 Group=sibyl
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-# /var/log/sibyl/ must be writable by sibyl. The directory is created
-# defensively by the script, but pre-creating + chown'ing here avoids
-# the first run failing on a fresh deploy.
-ExecStartPre=/usr/bin/mkdir -p /var/log/sibyl
-ExecStartPre=/bin/chown sibyl:sibyl /var/log/sibyl
+# /var/log/sibyl/ must be writable by sibyl. /var/log/ itself is
+# root-owned so sibyl can't mkdir there directly. The `+` prefix runs
+# the command as root regardless of User=, keeping the principle of
+# least privilege for the main ExecStart while letting the dir setup
+# elevate. systemd ignores already-existing dirs without erroring.
+ExecStartPre=+/usr/bin/mkdir -p /var/log/sibyl
+ExecStartPre=+/bin/chown sibyl:sibyl /var/log/sibyl
 ExecStart=/bin/bash /home/sibyl/sibyl/scripts/festina_deploy_verify.sh
 TimeoutStartSec=300
 MemoryMax=512M
