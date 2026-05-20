@@ -44,7 +44,10 @@ cd "$REPO"
 
 # --- gather check data ----------------------------------------------------
 
-CHECK1=$(sudo journalctl -u sibyl-dx-festina-writer.service \
+# systemd-journal group membership lets sibyl read system-scope unit
+# journals without sudo (sudo doesn't work here because the verify
+# unit runs with NoNewPrivileges=yes for security).
+CHECK1=$(journalctl -u sibyl-dx-festina-writer.service \
     --since '36 hours ago' --no-pager 2>&1 | tail -80)
 CHECK2_LS=$(ls -la \
     "${IPC_BASE}/vol_term.json" \
@@ -53,7 +56,7 @@ CHECK2_LS=$(ls -la \
 CHECK2_VT=$(head -30 "${IPC_BASE}/vol_term.json" 2>&1)
 CHECK2_VRP=$(head -10 "${IPC_BASE}/vrp.json" 2>&1)
 CHECK2_SH=$(head -10 "${IPC_BASE}/stress_headroom.json" 2>&1)
-CHECK3=$(sudo journalctl -u sibyl-festina-ocaml-scoring.service \
+CHECK3=$(journalctl -u sibyl-festina-ocaml-scoring.service \
     --since '36 hours ago' --no-pager 2>&1 | tail -80)
 # Futures paper trader is user-scope; readable without sudo from sibyl.
 CHECK4_STATUS=$(systemctl --user status sibyl-paper-futures.service \
