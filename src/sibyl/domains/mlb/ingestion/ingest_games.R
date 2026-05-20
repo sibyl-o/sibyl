@@ -194,6 +194,21 @@ for (yr in seasons) {
                 n_filled, nrow(games_df), n_filled / nrow(games_df) * 100))
   }
 
+  # Final defensive dedup on game_id — the earlier `distinct(game_pk, ...)`
+  # runs BEFORE the starter_map merge; if starter_map contains duplicate
+  # game_ids (observed for historical seasons via the MLB API's
+  # postseason / doubleheader continuation rows), the merge balloons rows
+  # back up and the COPY hits an intra-batch PK violation. Backfill of
+  # 2010-2021 surfaced this 2026-05-19; the production current-season
+  # path never hit it because regular-season MLB API doesn't emit those
+  # collisions.
+  n_before_dedup <- nrow(games_df)
+  games_df <- games_df[!duplicated(games_df$game_id), ]
+  if (nrow(games_df) < n_before_dedup) {
+    cat(sprintf("  Defensive dedup: %d → %d rows (dropped %d game_id duplicates)\n",
+                n_before_dedup, nrow(games_df), n_before_dedup - nrow(games_df)))
+  }
+
   dbBegin(con)
   tryCatch({
     dbExecute(con, sprintf("DELETE FROM mlb_games WHERE season = %d", yr))
