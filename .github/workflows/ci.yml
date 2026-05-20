@@ -318,6 +318,15 @@ jobs:
         working-directory: migrations
         run: uv run --project .. alembic upgrade heads
 
+      - name: Apply NFL schema (games/rosters_weekly/plays/... — F8)
+        # The NFL ingestion tree's DDL lives in
+        # src/sibyl/domains/nfl/ingestion/schema.sql (not alembic) and
+        # is applied via `sibyl db init`. Without this, the NFL seed
+        # step below errors with `relation "games" does not exist`.
+        # NFLDatabaseConfig.from_env() reads DB_HOST/PORT/NAME/USER/PASSWORD
+        # — already set above. Idempotent (CREATE TABLE IF NOT EXISTS).
+        run: uv run sibyl db init
+
       - name: Setup R (for NFL minimal seed — F8)
         # gmk runners have R installed system-wide for the production
         # nflfastR ingestion. setup-r@v2 is idempotent: cached install
