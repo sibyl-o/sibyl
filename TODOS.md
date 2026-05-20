@@ -4,6 +4,18 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-05-18 (post-v17-merge audit)
+
+Source: `.serena/memories/plans/2026-05-18_v17-stack-comprehensive-fix-plan.md`. Issues surfaced when the v17 cohort training run died at OOM after 7 hours and the post-mortem audit found 20 items across 9 phases. Phases A-F + E shipped; H tracking what's left or worth highlighting going forward.
+
+- [ ] **[51] Cohort-training OOM hardening** — 2026-05-19 v17 cohort training peaked at 54 GB + 37 GB swap and was killed by systemd at the 30 GB MemoryMax cap on the retry. Root cause: `872k samples × 24-lookback × 214 features × float32 ≈ 17.9 GB` for the input tensor alone, multiplied 3-4× by torch DataLoader buffers + activations. Two structural fixes: (a) add `--max-samples` flag to `scripts/train_crypto_v17_cohort.py` so capped re-runs don't need `--asset/--strike-pct/--expiry-days` workarounds; (b) per-arch transient `systemd-run --user --unit=v17-train-<arch>.service --property=MemoryMax=30G` so OOM in one arch doesn't kill the queue. Documented in `docs/runbooks/v17_cohort_deploy.md` Step 3 but the flag work is still TODO.
+- [x] **[A1] TOCTOU race in `_generate_samples_duckdb`** — fixed PR #201. BTC sample-gen took 3h, ETH parquet grew mid-run, DuckDB returned idx > len(cached prices) → IndexError. Fix: per-asset re-load right before DuckDB query in `sibyl/domains/crypto/training/sample_generation.py`.
+- [x] **[B3 / B4 / B5] Autopilot lifecycle 3-gap fix** — shipped PR #214. (B3) crypto retrain `scripts/retrain_crypto_on_freshness.sh` now stage+commit+push as `sibyl-bot` after a successful retrain (mirrors equities Stage 4). (B4) `scripts/cleanup_models.py` enforces `models/CLEANUP_POLICY.md` retention via `sibyl-cleanup-models.timer` (daily 04:00 UTC). (B5) `.gitignore` excludes `models/crypto_2026*` + `models/equities_v9_2026*` autopilot intermediates.
+- [x] **[C6 / C7] OCaml IPC schema_versions `instrument` field + systemd `StartLimitIntervalSec` placement** — shipped PR #213.
+- [x] **[D8 / D9] economics retrain stash extraction + drop** — shipped (commit on main).
+- [x] **[E10 / E11 / E12] Cohort 3c enhancements** — shipped PR #223. E10 wires `data_store` into `CohortShadowDaemon._extract_features` for full extractor parity. E11 adds the `crypto_v16b_baseline` ChallengerSpec so the leaderboard auto-answers "does cohort beat production?". E12 adds per-arch beta calibration: `train_and_register` now 80/20-splits, fits `BetaCalibrator` on the held-out tail, and `SingleExpertPredictor` applies `transform()` after `predict_single`.
+- [x] **[F13 / F14] CI flake hardening** — shipped PR #217. F13 forces home_win class balance in `_setup_synthetic_training` (the missed sibling helper from PR 3 audit 2026-05-16). F14 relocates `OPAMTMP` + `TMPDIR` to `/home/sibyl/opam-tmp-${runner.name}` so concurrent opam fetches don't blow the 2.7 GB tmpfs.
+
 ## Open — 2026-05-19 backlog (next areas of improvement)
 
 Source: `~/.claude/plans/check-our-recent-git-humming-mitten.md` (per-area landscape + Tier-4 acceleration pass after operator pushback "these deferred items are the most intellectually exciting, why aren't they prioritized?"). Five next-five items below; rest captured for the next planning round.
