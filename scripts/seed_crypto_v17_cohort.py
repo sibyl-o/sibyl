@@ -58,6 +58,18 @@ DOMAIN: Final[str] = "crypto"
 PARENT_MODEL_ID: Final[str] = "crypto_v16b"
 COHORT_VERSION: Final[str] = "v17"
 
+# Baseline challenger name + the model_id it filters on. The
+# production paper trader already tags signals with
+# ``metadata["model_id"] == "crypto_v16b"`` (the canonical v16b
+# production model), so registering this ChallengerSpec auto-populates
+# the leaderboard from the existing decision stream — no new producer
+# wiring required. Lets operators answer "does any cohort member beat
+# production?" directly from a single Tournament.compute_leaderboard
+# call. Plan item E11 from
+# .serena/memories/plans/2026-05-18_v17-stack-comprehensive-fix-plan.md.
+BASELINE_NAME: Final[str] = "crypto_v16b_baseline"
+BASELINE_MODEL_ID: Final[str] = "crypto_v16b"
+
 # (architecture-name, trainer-module-stem, one-line rationale)
 # Order matches ADR-005's "5 differentiated experts" call. Names are
 # the canonical model_id strings each trainer must register against
@@ -117,6 +129,39 @@ def _spec_for(architecture: str, rationale: str) -> ChallengerSpec:
     )
 
 
+def _baseline_spec() -> ChallengerSpec:
+    """Build the baseline ChallengerSpec for production-comparison.
+
+    Filter on the production v16b model_id; the paper trader already
+    tags signals with this id, so the baseline line on the leaderboard
+    auto-populates from existing decisions.
+    """
+    return ChallengerSpec(
+        name=BASELINE_NAME,
+        parent_model_id=PARENT_MODEL_ID,
+        model_id_filter=BASELINE_MODEL_ID,
+        notes=(
+            "Production baseline (crypto_v16b). Scored against the same "
+            "validator-outcome rows the paper trader already produces; no "
+            "separate producer wiring needed. The leaderboard answer to "
+            "'does any v17 cohort member beat production?' is this line "
+            "vs. the 5 architecture lines. Plan item E11."
+        ),
+    )
+
+
+def seed_baseline(*, dry_run: bool = False) -> str:
+    """Seed the production-baseline challenger. Returns one-line status."""
+    spec = _baseline_spec()
+    tournament = get_tournament(DOMAIN)
+    if spec.name in tournament.state.challengers:
+        return f"already-seeded:baseline={spec.name}"
+    if dry_run:
+        return f"would-seed:baseline={spec.name}@{tournament.state_path}"
+    tournament.register_challenger(spec)
+    return f"seeded:baseline={spec.name}@{tournament.state_path}"
+
+
 def seed_architecture(architecture: str, rationale: str, *, dry_run: bool = False) -> str:
     """Seed one cohort member. Returns a one-line status string."""
     spec = _spec_for(architecture, rationale)
@@ -129,9 +174,13 @@ def seed_architecture(architecture: str, rationale: str, *, dry_run: bool = Fals
     return f"seeded:{architecture}={spec.name}@{tournament.state_path}"
 
 
-def seed_all(architectures: list[str], *, dry_run: bool = False) -> list[str]:
+def seed_all(
+    architectures: list[str], *, dry_run: bool = False, include_baseline: bool = True
+) -> list[str]:
     by_arch = {arch: (arch, rationale) for arch, _trainer, rationale in COHORT}
     results: list[str] = []
+    if include_baseline:
+        results.append(seed_baseline(dry_run=dry_run))
     for arch in architectures:
         if arch not in by_arch:
             results.append(f"skip:{arch}=unknown_architecture")
@@ -152,6 +201,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--dry-run", action="store_true", help="Report what would happen; no writes.")
     p.add_argument(
+        "--no-baseline",
+        action="store_true",
+        help=(
+            "Skip seeding the production-baseline challenger "
+            f"({BASELINE_NAME!s} filtering on model_id={BASELINE_MODEL_ID!r}). "
+            "Default seeds it so 'beats production?' is answerable on day one."
+        ),
+    )
+    p.add_argument(
         "--json",
         action="store_true",
         help="Emit one JSON summary line as the final stdout line (routine consumption).",
@@ -164,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
 
     architectures = args.architecture if args.architecture else [a for a, _t, _r in COHORT]
-    results = seed_all(architectures, dry_run=args.dry_run)
+    results = seed_all(architectures, dry_run=args.dry_run, include_baseline=not args.no_baseline)
     for r in results:
         print(r)
 
