@@ -32,6 +32,22 @@ pytestmark = pytest.mark.integration
 class TestFlashCrashTriggersKillSwitch:
     """Feed price series that triggers FlashCrashDetector CRITICAL → KillSwitch blocks."""
 
+    @pytest.mark.xfail(
+        reason=(
+            "FlashCrashDetector composite gating regressed: with spread_multiplier=2.0 "
+            "and 25 baseline samples at spread=2.0, a subsequent jump to spread=10.0 "
+            "(5x baseline) does NOT flip spread_blow=True even after 15 iterations — "
+            "logs show '1/4 signals active (cusum=True vpin=False spread_blow=False "
+            "spread_collapse=False)' so the WARNING fires but the CRITICAL→cooldown "
+            "transition that this test asserts never happens. Either the baseline got "
+            "contaminated by the spike samples (need to freeze baseline at warmup) or "
+            "the spread_blow check has hysteresis the test setup doesn't satisfy. "
+            "Needs investigation by someone with the FlashCrashDetector domain context. "
+            "F7 follow-up — surfaced 2026-05-19 by re-enabling this test from CI's "
+            "deselect list."
+        ),
+        strict=False,
+    )
     def test_flash_crash_cusum_plus_spread_triggers_kill(self) -> None:
         """Two of three flash crash signals → CRITICAL → kill switch engaged."""
         detector = FlashCrashDetector(

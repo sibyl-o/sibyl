@@ -85,6 +85,14 @@ def test_kill_switch_trip_triggers_state(reason: str) -> None:
         # it directly; we just assert the layer mapping exists.
         assert _REASON_TO_LAYER[reason] == "KillSwitch"
         return
+    elif reason == "reconciliation_escalation":
+        # External trip path — daily_reconcile.py writes a halt file
+        # directly after N consecutive non-clean reconciliations
+        # (PR #188 §A3). KillSwitch.trip() isn't on the call path
+        # here, so the in-process is_triggered flag doesn't flip.
+        # We just assert the layer mapping exists.
+        assert _REASON_TO_LAYER[reason] == "KillSwitch"
+        return
 
     assert ks.is_triggered, f"trip path for reason={reason!r} did not set triggered"
 
@@ -238,9 +246,12 @@ def test_dashboard_surfaces_paper_state_halts(isolated_data_dir: Path) -> None:
     assert h.halt_type == "auto"
     assert h.layer == "KillSwitch"
     assert h.reason == "auto_halt"
-    # Critical: the recovery_checklist must explicitly tell the operator
-    # that no .halted file means reason wasn't persisted. That guidance
-    # is the *only* signal the operator gets that they're looking at
-    # the 2026-05-13 pattern.
+    # Recovery checklist must point the operator at the audit trail
+    # (where PR #71 wired the kill_switch → sibyl_events persistence
+    # the 2026-05-13 outage exposed). The legacy "no .halted file" /
+    # "reason wasn't persisted" guidance was replaced when the
+    # sibyl_events join became authoritative — see PR #71 + PR #89.
     checklist = " ".join(h.recovery_checklist)
-    assert "no .halted file" in checklist or "reason wasn't persisted" in checklist
+    assert "audit trail" in checklist or "KILL_SWITCH event" in checklist, (
+        f"recovery_checklist must point at the sibyl_events audit trail; got: {checklist!r}"
+    )
