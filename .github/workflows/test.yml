@@ -33,7 +33,7 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       # Defend against /tmp leftover bug class + $GITHUB_ENV bleed
       # between jobs on self-hosted runners. See action.yml for full
       # context.
@@ -132,7 +132,7 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/clean-runner-tmp
 
       # Per-runner OPAMROOT. The 8 gh-runners on gmk (gmk-nucbox-{1..8})
@@ -248,7 +248,7 @@ jobs:
       SIBYL_TEST_MODE: "1"
 
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/clean-runner-tmp
       - name: Configure UV_CACHE_DIR (per-runner partition)
         run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
