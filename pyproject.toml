@@ -96,7 +96,7 @@ ops = [
     # PromQL whitelist + query plumbing for the Phase D NLQ agent.
     "prometheus-api-client>=0.7.2",
 ]
-serving = ["grpcio>=1.60", "grpcio-tools>=1.60", "protobuf>=4.25"]
+serving = ["grpcio>=1.80.0", "grpcio-tools>=1.60", "protobuf>=4.25"]
 rag = ["faiss-cpu>=1.7", "sentence-transformers>=2.2"]
 prod = [
     # Single source of truth for production extras on NucBox.
