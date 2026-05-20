@@ -41,20 +41,28 @@
 </div>
 
 <div class="grid cols-12" style="margin-top: 8px">
-  <div class="span-8 widget" data-widget-id="cicd-recent-runs">
+  <div class="span-12 widget" data-widget-id="cicd-recent-runs">
     <div class="widget-header">
       <span class="title">Recent workflow runs</span>
       <span class="muted" id="cicd-runs-summary"></span>
     </div>
     <div class="widget-body" id="cicd-runs-mount"></div>
   </div>
-  <div class="span-4 widget" data-widget-id="cicd-log-tail">
+</div>
+
+<!-- 2026-05-20 layout: log tail moved to its own full-width row at the
+     bottom. The previous span-4 placement crammed each log line to ~38
+     chars before wrapping, which made the [timestamp INFO Module] prefix
+     dominate while the actual message got truncated. Full-width keeps
+     the prefix + message + stack on one line each. -->
+<div class="grid cols-12" style="margin-top: 8px">
+  <div class="span-12 widget" data-widget-id="cicd-log-tail">
     <div class="widget-header">
       <span class="title">Runner log tail</span>
       <span class="muted" id="cicd-log-summary"></span>
     </div>
     <div class="widget-body">
-      <pre id="cicd-log-mount" style="font-size: 11px; line-height: 1.35; max-height: 320px; overflow-y: auto; margin: 0;"></pre>
+      <pre id="cicd-log-mount" style="font-size: 11px; line-height: 1.4; max-height: 360px; overflow: auto; margin: 0; white-space: pre;"></pre>
     </div>
   </div>
 </div>
@@ -124,12 +132,19 @@
   };
 
   // ── Stat strip ───────────────────────────────────────────────────────
+  // Fail-closed semantics (2026-05-20 fix): when `gh run list` itself
+  // errors out, `recent_runs` is [] which the naive counts read as
+  // "0 fails / all green". That's dangerously misleading — a broken
+  // gh CLI doesn't mean CI is healthy. Detect the failure mode and
+  // surface "?" with the error reason instead.
   function bootStrip(p) {
     const strip = document.getElementById("cicd-strip");
     strip.innerHTML = ["green", "runs24h", "fail24h", "pool"].map(k =>
       `<div data-stat="${k}"></div>`).join("");
 
     const runs = (p && p.recent_runs) || [];
+    const errors = (p && p.errors) || [];
+    const ghListFailed = errors.some(e => /^gh run list:/.test(e));
     const day = Date.now() - 24 * 3600 * 1000;
     const last24 = runs.filter(r => new Date(r.createdAt).getTime() >= day);
     const fail24 = last24.filter(r => r.conclusion === "failure" || r.conclusion === "cancelled" || r.conclusion === "timed_out");
@@ -143,7 +158,11 @@
       r.conclusion !== "skipped" &&
       (r.status === "completed" || r.status === "in_progress"));
     let greenValue, greenCls, greenSub;
-    if (!mainCandidate) {
+    if (ghListFailed) {
+      greenValue = "?";
+      greenCls = "warn";
+      greenSub = "fetch failed";
+    } else if (!mainCandidate) {
       greenValue = "—";
       greenCls = "muted";
       greenSub = "no recent main runs";
@@ -169,16 +188,25 @@
 
     W.StatCard.render(strip.querySelector("[data-stat=runs24h]"), {
       title: "Runs (24h)",
-      value: last24.length.toString(),
-      valueClass: "muted",
-      subtitle: `${runs.length} in window`,
+      value: ghListFailed ? "?" : last24.length.toString(),
+      valueClass: ghListFailed ? "warn" : "muted",
+      subtitle: ghListFailed ? "no data" : `${runs.length} in window`,
     });
 
+    let failCls, failSub;
+    if (ghListFailed) {
+      failCls = "warn"; failSub = "no data";
+    } else if (fail24.length === 0) {
+      failCls = "pos"; failSub = last24.length > 0 ? "all green" : "no runs";
+    } else {
+      failCls = fail24.length < 3 ? "warn" : "neg";
+      failSub = `${fail24.length}/${last24.length} red`;
+    }
     W.StatCard.render(strip.querySelector("[data-stat=fail24h]"), {
       title: "Fails (24h)",
-      value: fail24.length.toString(),
-      valueClass: fail24.length === 0 ? "pos" : fail24.length < 3 ? "warn" : "neg",
-      subtitle: fail24.length === 0 ? "all green" : `${fail24.length}/${last24.length} red`,
+      value: ghListFailed ? "?" : fail24.length.toString(),
+      valueClass: failCls,
+      subtitle: failSub,
     });
 
     const pool = (p && p.runner_pool) || { runners: [], active_count: 0, total: 0 };
@@ -189,7 +217,7 @@
       title: "Runner pool",
       value: total === 0 ? "—" : `${active}/${total} up`,
       valueClass: poolCls,
-      subtitle: total === 0 ? "no runner_health.json yet" : "gmk · /home/sibyl/gh-runner/",
+      subtitle: total === 0 ? "liveness timer not running" : "gmk · /home/sibyl/gh-runner/",
     });
   }
 
