@@ -821,16 +821,25 @@ async def _read_cicd_payload(project_root: Path | None = None) -> dict[str, Any]
     # because gh stores its own token. Never blocks the loop > 5s.
     # Pull 100 runs (server-side for sparklines/p95); frontend slices
     # to the most-recent 20 for the table.
+    #
+    # 2026-05-20 fix: `--repo raold/sibyl` is explicit so the call works
+    # regardless of the dashboard process's cwd (without it, gh's
+    # repo-detection walks .git/ from cwd and errors if it lands at a
+    # filesystem boundary). `attempt` removed from --json fields —
+    # added in gh 2.50, but gmk has 2.46 (Debian stable) and any
+    # unrecognized field errors out the whole call (rc=1).
     fields = (
         "status,conclusion,name,displayTitle,databaseId,createdAt,"
         "updatedAt,startedAt,headBranch,event,headSha,number,workflowName,"
-        "workflowDatabaseId,attempt"
+        "workflowDatabaseId"
     )
     try:
         proc = await _asyncio.create_subprocess_exec(
             "gh",
             "run",
             "list",
+            "--repo",
+            "raold/sibyl",
             "--limit",
             "100",
             "--json",
@@ -851,10 +860,13 @@ async def _read_cicd_payload(project_root: Path | None = None) -> dict[str, Any]
                 except json.JSONDecodeError as exc:
                     payload["errors"].append(f"gh run list: bad JSON ({exc})")
             else:
-                payload["errors"].append(
-                    f"gh run list: rc={proc.returncode}: "
-                    f"{err_b.decode('utf-8', errors='replace')[:200]}"
-                )
+                # Trim the "Available fields:" dump that gh emits on
+                # field errors — it's 200+ chars of noise that wraps to
+                # three lines in the widget body. Keep the first
+                # sentence and a single-line excerpt.
+                raw = err_b.decode("utf-8", errors="replace").strip()
+                first = raw.split("\n", 1)[0][:160]
+                payload["errors"].append(f"gh run list: rc={proc.returncode}: {first}")
     except FileNotFoundError:
         payload["errors"].append("gh CLI not installed")
     except Exception as exc:  # noqa: BLE001
@@ -1046,15 +1058,18 @@ async def _read_cicd_run_detail(run_id: int) -> dict[str, Any]:
         "errors": [],
     }
 
-    # 1. Job tree via `gh run view --json`.
+    # 1. Job tree via `gh run view --json`. Same `--repo` + no-`attempt`
+    # constraints as `_read_cicd_payload` (see comment there).
     try:
         proc = await _asyncio.create_subprocess_exec(
             "gh",
             "run",
             "view",
             str(run_id),
+            "--repo",
+            "raold/sibyl",
             "--json",
-            "jobs,conclusion,status,headBranch,headSha,displayTitle,name,number,attempt,"
+            "jobs,conclusion,status,headBranch,headSha,displayTitle,name,number,"
             "createdAt,updatedAt,startedAt,workflowName,event",
             stdout=_asyncio.subprocess.PIPE,
             stderr=_asyncio.subprocess.PIPE,
@@ -1137,6 +1152,8 @@ async def _read_cicd_run_detail(run_id: int) -> dict[str, Any]:
                 "run",
                 "view",
                 str(run_id),
+                "--repo",
+                "raold/sibyl",
                 "--log-failed",
                 stdout=_asyncio.subprocess.PIPE,
                 stderr=_asyncio.subprocess.DEVNULL,
@@ -2196,6 +2213,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "run",
                 "rerun",
                 str(run_id),
+                "--repo",
+                "raold/sibyl",
                 "--failed",
                 stdout=_asyncio.subprocess.PIPE,
                 stderr=_asyncio.subprocess.PIPE,
