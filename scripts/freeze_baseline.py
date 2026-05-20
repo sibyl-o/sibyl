@@ -122,6 +122,27 @@ def freeze(domain: str) -> int:
         )
         return 1
 
+    # Guard: refuse to write all-zero baselines. _run_walk_forward returns
+    # {sharpe: 0.0, hit_rate: 0.0} when WalkForwardLiveBacktester logs
+    # "No historical data loaded for backtest" (look at the workflow logs
+    # for the exact reason — most commonly the domain's data layout
+    # doesn't match _load_<domain>_data's expectations; sports + weather
+    # store in postgres, equities OHLC isn't where _load_equities_data
+    # looks, etc.). A zero baseline is WORSE than no baseline because
+    # every candidate would trivially "improve" against it.
+    nonzero_count = sum(1 for v in metrics.values() if isinstance(v, (int, float)) and v != 0.0)
+    if nonzero_count == 0:
+        print(
+            f"freeze_baseline: REFUSING to write all-zero baseline for "
+            f"{domain!r} (metrics={metrics}). _run_walk_forward likely "
+            "couldn't load this domain's historical data — F4 currently "
+            "doesn't dispatch per-domain backtesters; see F11 in TODOS.md. "
+            "Run with logging.INFO to confirm via the 'No historical data "
+            "loaded' message.",
+            file=sys.stderr,
+        )
+        return 1
+
     baseline = {
         "model_id": prod["model_id"],
         "domain": domain,
