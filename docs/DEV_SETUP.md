@@ -138,6 +138,44 @@ initial password (set on first `docker compose up -d db`). Either:
 `brew install just`. The justfile relies on bash + standard Unix tools
 present on macOS.
 
+## Claude Code branch-guard hook (optional but recommended)
+
+Sibyl has 4+ documented incidents of Claude Code commits silently landing on `main` instead of the intended feature branch when multiple sessions share the same checkout (see auto-memory `feedback_branch_switch_hook_collision.md`). The hook at `scripts/sibyl-branch-guard.sh` converts that silent failure into a hard refusal.
+
+**Install** (one time, per workstation):
+
+```bash
+# Copy the hook into your Claude Code hooks directory
+mkdir -p ~/.claude/hooks
+cp scripts/sibyl-branch-guard.sh ~/.claude/hooks/
+chmod +x ~/.claude/hooks/sibyl-branch-guard.sh
+```
+
+Then register it as a `PreToolUse:Bash` hook in `~/.claude/settings.json`. Inside the `"hooks.PreToolUse"` array, append:
+
+```json
+{
+  "matcher": "Bash",
+  "hooks": [
+    {
+      "type": "command",
+      "command": "/Users/<you>/.claude/hooks/sibyl-branch-guard.sh",
+      "timeout": 5
+    }
+  ]
+}
+```
+
+**Verify**: from the sibyl repo on `main`, ask Claude to `git commit --allow-empty -m test`. The hook should refuse with actionable guidance. Use `SIBYL_BRANCH_GUARD_DISABLE=1 git commit ...` as the escape hatch when you genuinely intend to commit to `main`.
+
+**Repo path override**: the hook checks if cwd is under `$SIBYL_REPO_PATH` (default `$HOME/rice/sibyl`). If you keep your checkout elsewhere, export `SIBYL_REPO_PATH=/path/to/your/sibyl` in your shell rc.
+
+**Skip cases handled silently** (won't get in your way):
+- Commands that aren't `git commit` (`git commit-tree` etc. don't match)
+- cwd outside `/Users/<you>/rice/sibyl/`
+- `jq` or `gh` not on PATH (degrades to warn-only)
+- Detached HEAD or non-git working tree
+
 ## Pointers
 
 - Architecture overview: `CLAUDE.md` "Architecture" + "Module Map" sections
