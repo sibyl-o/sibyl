@@ -10,6 +10,15 @@ Before=sibyl-festina-ocaml-scoring.service
 
 [Service]
 Type=oneshot
+# Run as the sibyl user — without this the unit runs as root, and the
+# OCaml IPC Bridge's strict-uid security guard refuses to use
+# /tmp/sibyl-dx because it's owned by uid 1000 (sibyl). Symptom:
+# every scheduled fire exited 1 with "IPC base_dir /tmp/sibyl-dx is
+# owned by uid 1000, expected 0", artifacts went stale, downstream
+# Python consumer fell through to stub output. Discovered during the
+# 2026-05-19 deploy-verify check.
+User=sibyl
+Group=sibyl
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl/ocaml
 # IPC dir must exist; otherwise Bridge.create will mkdir it but we

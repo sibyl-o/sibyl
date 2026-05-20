@@ -1,0 +1,28 @@
+[Unit]
+Description=Sibyl Festina daily deploy verification (writer + consumer + futures + audit)
+After=network-online.target sibyl-festina-ocaml-scoring.service
+Wants=network-online.target
+# Run AFTER the Python consumer so the freshness check sees the
+# most recent cycle's output, not yesterday's.
+
+[Service]
+Type=oneshot
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# /var/log/sibyl/ must be writable by sibyl. The directory is created
+# defensively by the script, but pre-creating + chown'ing here avoids
+# the first run failing on a fresh deploy.
+ExecStartPre=/usr/bin/mkdir -p /var/log/sibyl
+ExecStartPre=/bin/chown sibyl:sibyl /var/log/sibyl
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/festina_deploy_verify.sh
+TimeoutStartSec=300
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-festina-deploy-verify
+
+[Install]
+WantedBy=default.target

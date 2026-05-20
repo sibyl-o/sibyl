@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily verification of Festina pipeline health (22:45 ET)
+
+[Timer]
+# Fires daily at 22:45 ET — 30 minutes after the Python consumer
+# (sibyl-festina-ocaml-scoring at 22:30 ET) finishes, so the freshness
+# probe + audit pipeline both see the most recent cycle's output.
+OnCalendar=*-*-* 22:45:00 America/New_York
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
