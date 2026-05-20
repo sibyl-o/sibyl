@@ -97,6 +97,19 @@ models/*/catboost_stacker.meta.json
 models/*/dirichlet_stacker.json
 models/*/feature_availability.json
 
+# Autopilot retrain intermediates (Phase B5 of plan
+# 2026-05-18_v17-stack-comprehensive-fix-plan.md).
+# Crypto + equities autopilots produce timestamped dirs every retrain
+# cycle. After Phase B3 (commit-back) lands the dirs WILL be committed
+# via the sibyl-bot identity for the retrains that matter; this
+# pattern catches the ad-hoc intermediates that should NOT enter git.
+# The explicit !-negations preserve the 2 crypto dirs that were
+# tournament-promoted before the policy was written.
+models/crypto_2026[0-9]*_[0-9]*/
+models/equities_v9_2026[0-9]*/
+!models/crypto_20260504_1200/
+!models/crypto_20260504_1900/
+
 # Large binary files
 *.pdf
 .hypothesis/

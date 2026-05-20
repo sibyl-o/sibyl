@@ -1,0 +1,332 @@
+"""Enforce models/CLEANUP_POLICY.md retention rules.
+
+Phase B4 of plan 2026-05-18_v17-stack-comprehensive-fix-plan.md.
+
+The policy doc has existed since 2026-05-09 but no code implemented
+it — result on gmk was 78 untracked autopilot dirs + 48 deprecated
+registry entries never archived. This script + the matching daily
+systemd timer fix that.
+
+Policy (verbatim from models/CLEANUP_POLICY.md):
+
+| Status              | Retention                                              |
+|---------------------|--------------------------------------------------------|
+| production          | Permanent (no ADR — never touched here)                |
+| shadow_production   | Permanent until promoted or rejected                   |
+| candidate           | Permanent until decision (this script ignores)         |
+| experimental        | Keep last 5 per domain by training date; archive older |
+| deprecated          | Archive after 90 days to models/_archive/, retain entry|
+| failed              | Delete after 30 days, retain entry with reason         |
+
+"Archive" = move ``models/<id>/`` to ``models/_archive/<id>/`` and
+update the registry entry's ``path`` field. Registry entry stays
+visible so model lookups by historical id still return metadata.
+
+"Delete" = ``rm -rf models/<id>/``. Registry entry stays with the
+``failed`` status so the failure is still discoverable in audits.
+
+Usage::
+
+    uv run python scripts/cleanup_models.py --dry-run --json
+    uv run python scripts/cleanup_models.py            # live
+
+The systemd timer (``sibyl-cleanup-models.timer``) invokes this once
+daily at 04:00 UTC.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import shutil
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+
+# Policy constants — kept in code rather than in the markdown so the
+# numeric thresholds are testable.
+EXPERIMENTAL_KEEP_N: int = 5
+DEPRECATED_ARCHIVE_AFTER_DAYS: int = 90
+FAILED_DELETE_AFTER_DAYS: int = 30
+
+# Domains we sweep. Sourced from CLAUDE.md "7 domains" + "futures"
+# (ADR-003) + the "sector" historic experimental entry. Adding a
+# domain later is one line.
+DOMAINS: tuple[str, ...] = (
+    "crypto",
+    "equities",
+    "mlb",
+    "nfl",
+    "nhl",
+    "weather",
+    "economics",
+    "futures",
+    "sector",
+)
+
+
+def _parse_iso(s: str | None) -> datetime | None:
+    """Parse an ISO-8601 timestamp; return None if unparseable."""
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt
+    except (ValueError, TypeError):
+        return None
+
+
+def _age_days(when: datetime | None, now: datetime) -> float:
+    if when is None:
+        return float("inf")  # missing timestamp → eligible for cleanup
+    return (now - when).total_seconds() / 86400.0
+
+
+def _domain_archive_dir(repo: Path) -> Path:
+    return repo / "models" / "_archive"
+
+
+def _model_path(repo: Path, entry_path: str) -> Path:
+    """Resolve a registry entry's path string to a Path under the repo.
+
+    The registry stores paths relative to repo root in most cases but
+    occasionally absolute. Handle both.
+    """
+    p = Path(entry_path)
+    return p if p.is_absolute() else repo / p
+
+
+def _archive_one(
+    repo: Path,
+    entry: Any,
+    registry: Any,
+    *,
+    dry_run: bool,
+) -> dict[str, Any]:
+    """Move the model dir to ``models/_archive/`` and update registry path."""
+    src = _model_path(repo, entry.path)
+    archive_dir = _domain_archive_dir(repo)
+    dst = archive_dir / src.name
+
+    result = {
+        "model_id": entry.model_id,
+        "domain": entry.domain,
+        "status": entry.status,
+        "from": str(src.relative_to(repo)) if src.is_relative_to(repo) else str(src),
+        "to": f"models/_archive/{src.name}",
+        "action": "archive",
+    }
+
+    if dry_run:
+        result["dry_run"] = True
+        return result
+
+    if not src.exists():
+        # Path already missing — just update the registry pointer.
+        logger.warning("archive: source %s missing; updating registry path only", src)
+    else:
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        if dst.exists():
+            # Collision (re-running script after partial run); leave src
+            # in place and just point registry at the existing archive.
+            logger.warning(
+                "archive: dst %s already exists; leaving src + repointing registry",
+                dst,
+            )
+        else:
+            shutil.move(str(src), str(dst))
+
+    # Update registry entry's path
+    entry.path = f"models/_archive/{src.name}"
+    registry.register(entry)
+    return result
+
+
+def _delete_one(
+    repo: Path,
+    entry: Any,
+    *,
+    dry_run: bool,
+) -> dict[str, Any]:
+    """rm -rf the model directory. Keep the registry entry."""
+    src = _model_path(repo, entry.path)
+    result = {
+        "model_id": entry.model_id,
+        "domain": entry.domain,
+        "status": entry.status,
+        "path": str(src.relative_to(repo)) if src.is_relative_to(repo) else str(src),
+        "action": "delete",
+    }
+    if dry_run:
+        result["dry_run"] = True
+        return result
+    if src.exists():
+        shutil.rmtree(src)
+    return result
+
+
+def archive_aged_deprecated(
+    repo: Path,
+    registry: Any,
+    domain: str,
+    *,
+    now: datetime,
+    dry_run: bool,
+) -> list[dict[str, Any]]:
+    """Archive deprecated entries older than DEPRECATED_ARCHIVE_AFTER_DAYS."""
+    cutoff_days = DEPRECATED_ARCHIVE_AFTER_DAYS
+    results: list[dict[str, Any]] = []
+    for entry in registry.list_all(domain=domain, status="deprecated"):
+        # Skip already-archived (path already under _archive/)
+        if entry.path.startswith("models/_archive/"):
+            continue
+        when = _parse_iso(entry.trained_at) or _parse_iso(entry.registered_at)
+        if _age_days(when, now) >= cutoff_days:
+            results.append(_archive_one(repo, entry, registry, dry_run=dry_run))
+    return results
+
+
+def delete_aged_failed(
+    repo: Path,
+    registry: Any,
+    domain: str,
+    *,
+    now: datetime,
+    dry_run: bool,
+) -> list[dict[str, Any]]:
+    """Delete failed entries older than FAILED_DELETE_AFTER_DAYS."""
+    cutoff_days = FAILED_DELETE_AFTER_DAYS
+    results: list[dict[str, Any]] = []
+    for entry in registry.list_all(domain=domain, status="failed"):
+        when = _parse_iso(entry.trained_at) or _parse_iso(entry.registered_at)
+        if _age_days(when, now) >= cutoff_days:
+            results.append(_delete_one(repo, entry, dry_run=dry_run))
+    return results
+
+
+def trim_experimental(
+    repo: Path,
+    registry: Any,
+    domain: str,
+    *,
+    dry_run: bool,
+    keep_n: int = EXPERIMENTAL_KEEP_N,
+) -> list[dict[str, Any]]:
+    """Archive experimental entries beyond the last ``keep_n`` by training date.
+
+    Sort by ``trained_at`` descending; keep the first ``keep_n``;
+    archive the rest. Archive (not delete) so historical artifacts
+    remain inspectable.
+    """
+    entries = registry.list_all(domain=domain, status="experimental")
+    # Skip already-archived (path under _archive/)
+    candidates = [e for e in entries if not e.path.startswith("models/_archive/")]
+    if len(candidates) <= keep_n:
+        return []
+    # Sort by training date, newest first
+    sorted_entries = sorted(
+        candidates,
+        key=lambda e: _parse_iso(e.trained_at) or datetime.min.replace(tzinfo=UTC),
+        reverse=True,
+    )
+    to_archive = sorted_entries[keep_n:]
+    return [_archive_one(repo, e, registry, dry_run=dry_run) for e in to_archive]
+
+
+def run_cleanup(
+    repo: Path,
+    registry: Any,
+    *,
+    now: datetime,
+    dry_run: bool,
+    domains: tuple[str, ...] = DOMAINS,
+) -> dict[str, list[dict[str, Any]]]:
+    """Apply the full retention policy. Returns a per-action summary."""
+    summary: dict[str, list[dict[str, Any]]] = {
+        "archived_deprecated": [],
+        "deleted_failed": [],
+        "trimmed_experimental": [],
+    }
+    for domain in domains:
+        summary["archived_deprecated"].extend(
+            archive_aged_deprecated(repo, registry, domain, now=now, dry_run=dry_run)
+        )
+        summary["deleted_failed"].extend(
+            delete_aged_failed(repo, registry, domain, now=now, dry_run=dry_run)
+        )
+        summary["trimmed_experimental"].extend(
+            trim_experimental(repo, registry, domain, dry_run=dry_run)
+        )
+    return summary
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    p.add_argument(
+        "--repo",
+        default=".",
+        help="Repo root (default: cwd). models/ and models/_archive/ are under this.",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the plan; no filesystem or registry mutations.",
+    )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit a JSON summary as the final stdout line.",
+    )
+    p.add_argument(
+        "--domain",
+        action="append",
+        choices=list(DOMAINS),
+        help="Limit to one domain (repeatable). Default: all known domains.",
+    )
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    args = _build_parser().parse_args(argv)
+
+    from sibyl.models.registry import ModelRegistry
+
+    repo = Path(args.repo).resolve()
+    registry = ModelRegistry(path=repo / "models" / "registry.json")
+    domains = tuple(args.domain) if args.domain else DOMAINS
+
+    now = datetime.now(UTC)
+    summary = run_cleanup(repo, registry, now=now, dry_run=args.dry_run, domains=domains)
+
+    n_archived = len(summary["archived_deprecated"]) + len(summary["trimmed_experimental"])
+    n_deleted = len(summary["deleted_failed"])
+    mode = "DRY-RUN" if args.dry_run else "LIVE"
+    logger.info(
+        "%s: archived=%d deleted=%d "
+        "(deprecated_archived=%d experimental_trimmed=%d failed_deleted=%d)",
+        mode,
+        n_archived,
+        n_deleted,
+        len(summary["archived_deprecated"]),
+        len(summary["trimmed_experimental"]),
+        len(summary["deleted_failed"]),
+    )
+
+    if args.json:
+        print(json.dumps({"dry_run": args.dry_run, "summary": summary}, default=str))
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
