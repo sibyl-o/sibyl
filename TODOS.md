@@ -4,6 +4,45 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — 2026-05-19 backlog (next areas of improvement)
+
+Source: `~/.claude/plans/check-our-recent-git-humming-mitten.md` (per-area landscape + Tier-4 acceleration pass after operator pushback "these deferred items are the most intellectually exciting, why aren't they prioritized?"). Five next-five items below; rest captured for the next planning round.
+
+**Tier 1 — pull forward this week:**
+- [ ] **[E1] v8c soak verdict + v9 promotion decision** (calendar-forced — soak ends 2026-05-21). Run `uv run sibyl model show equities_v8c` after soak; apply full 6-metric ADR-002 §5 gate (IC, IR, hit, corr-vs-v7, DSR, PBO). Same call applies to `v9_20260428` (IC=0.151) and `v9_20260430` (IC=0.173) candidates. Promote-to-shadow_production or retire.
+- [ ] **[O1] W2 — OCaml→Festina shadow activation** (~2 days, pure wire-flip). Set `FESTINA_OCAML_MODE=--shadow` in `/etc/sibyl/env` on gmk, add shadow branch to `sibyl-festina-ocaml-scoring.service` (log conviction deltas without composite mutation), soak 2 weeks → bump `vol_term=0.10 / vrp=0.05 / stress_headroom=0.05` from 0.0. Files: `deploy/systemd/sibyl-festina-ocaml-scoring.service:29–36`, `src/sibyl/cli/score_ocaml.py`, `src/sibyl/trading/festina/__init__.py:82–84`.
+- [ ] **[F1] Festina substrate gaps (2026-05-18 W2-prereq follow-through)** — (a) install `sibyl-festina-backfill.{service,timer}` on gmk (unit exists in repo, not symlinked); (b) investigate why `sibyl-festina-uw-scoring.service` hasn't fired since 2026-04-22 (`dark_pool.json`/`insider.json`/`options_flow.json` are 27+ days stale, FileBackedSource reads without freshness gate); (c) decide drop-to-0.0 vs ship producers for `accumulation` (0.20), `analyst` (0.13), `fundamentals` (0.11).
+
+**Tier 4 acceleration — promoted (operator-requested, was W8 deferred):**
+- [ ] **[B1] Re-enable DirichletStacker behind safe-flag, gated on v17 Brier-skill** (~1 week setup + 2-week soak). `CryptoPredictionModel:953` disable flag → gated re-enable behind `SIBYL_STACKER_REENABLE=true`. Per-expert Brier-skill > 0 requirement from v17 tournament + Platt calibration pass per architecture (~50 LOC per arch). Auto-triggers once v17 cohort training completes. **Highest-leverage Tier-4 promotion:** unblocks ADR-005 deep hedger NN + PPO RL deferrals downstream.
+- [ ] **[O3] vrp proxy → realized-variance calculation** (~1 week). Was tagged "months of work" but PR #167 `spot_prices.json` IPC feed flipped the dependency. Add rolling-30d buffer in OCaml `ocaml/lib/trading/festina_writer.ml`, compute realized via log-return-squared sum, subtract from existing implied (already in surface fit). Replaces mean-fit-residual proxy with correct-magnitude real math; sign stays.
+
+**Tier 2 — next 2–4 weeks (captured for next planning round):**
+- [ ] **[S1] W5.1 — NFL cohort training + first leaderboard** (~2 weeks wall-clock). Already kicked off via PR #187/#189. Train 5 architectures on gmk per `docs/runbooks/v17_cohort_deploy.md` adapted for NFL. First leaderboard review at ~30 settled contracts per cohort member.
+- [ ] **[S4] Add Bayesian as 6th cohort member for NFL/MLB/NHL** (~3 days per domain, sequential to W5.1/5.2/5.3). Existing `NFLBayesianExpert`/`MLBBayesianExpert`/`NHLBayesianExpert` subclasses + Stan models already trained — wire into ChallengerSpec, zero new model architecture. Tier-4 promotion: was "subsumed by W5" but actually independent and additive.
+- [ ] **[O2] W6 — covered_call shadow soak** (~1 week setup + 4-week soak). Add `SIBYL_ADR002_SHADOW` flag at `ocaml/bin/main.ml:460`, new `sibyl-dx-paper-covered-call.service` (paper Alpaca only). Gate: IC + IR + assignment-rate + theta-collection.
+- [ ] **[E2] Equities multi-horizon shadow** (~2 weeks). Operator picks horizon: monthly (21d), quarterly (63d), or weekly (5d). Train v8-family sibling, register as `candidate`, run 4-week paper soak. Opens new alpha dimension — no live model at 30d+ other than 252d.
+- [ ] **[S2] W5.2 — MLB cohort harness** (~3 weeks). Trail W5.1 by one phase. R-ingestion port migration needed first (`localhost:5544/devdb01` → `localhost:5433/sibyl`, PR #113 follow-up).
+- [ ] **[S3] W5.3 — NHL cohort harness** (~3 weeks). Sequential to W5.2.
+- [ ] **[W7] OpenClaw step-up** (~1 week). Auto-clear stuck halts >24h with no active risk-breach signal (4 currently stuck on gmk per 2026-05-14 audit). Auto-route LOW-severity drift tickets (PSI 0.10–0.20 band) without operator gate. Files: `src/sibyl/architect/`, `src/sibyl/chat_ops/actions.py`, `src/sibyl/mcp/`.
+
+**Tier 3 — backlog (substrate exists, needs research direction):**
+- [ ] **[L1] Lessons table → consult layer for flash_crash + kill_switch incident context** (~1 week MVP). Tier-4 promotion: was "nice-to-have, gates nothing." Add `lessons_lookup(topic, limit=5)` to `src/sibyl/learning/lessons.py`. Wire into `flash_crash_detector.py` + `kill_switch.py` to pull historical context on trip. Expose via `/api/portal/lessons/lookup?topic=X`. Phase 2 (RAG embedding) deferred until volume justifies.
+- [ ] **[FU2] OCaml ES vol surface — repoint `live_surface.ml` at CME chain via IBKR feed** (~2-3 weeks). Tier-4 promotion: OCaml engine already prices SVI/SABR/Heston for crypto — repurpose, don't rebuild. Add `es_iv_surface.json` writer to `sibyl-dx-festina-writer.timer`. `PortfolioOrchestrator` consumes to bias `futures_share` when ES surface implies stress.
+- [ ] **[O4] stress_headroom → Bates jump-diffusion tail simulator** (~2-3 weeks). Tier-4 split: full Heston deferred to v1.2 (months of work), Bates = Heston + Poisson jumps as intermediate. Calibrates from same SVI surface; more honest left-tail than wing-slope alone.
+- [ ] **[EC1] Economics — commodities coverage** (~1 week feature work). Oil (WCOILBRENTEU/DCOILWTICO), gold (GOLDAMGBD228NLBM), corn/wheat FRED series + KX-prefix Kalshi contracts. Bayesian engine already handles structurally similar contracts. Operator clarification needed on contract prefixes.
+- [ ] **[FU1] Futures Phase 2 — real TSMOM** (~3 weeks). Moskowitz-Ooi-Pedersen on the 58-future basket, replace stub TSMOM + beta-hedge. ADR-003 permits. No data blocker.
+- [ ] **[WX1] Weather v3 — ensemble diversity** (~4 weeks + operator cost decision). Add ECMWF / NAM / NDFD ingestion; learned-combiner vs equal-weight blend. Requires paid weather-data subscription budget.
+- [ ] **[E3] v8 levers re-test, one-at-a-time** (~2 weeks). Per the 2026-05-02 forensic, `residualize_target + rank_normalize + use_meta_features` stacked degrade vs v7 (-21% rank_ic). CLAUDE.md mandates "ablate one-at-a-time, not stacked." This is the experiment.
+
+**Tier 5 — truly deferred (legitimate dependency chain):**
+- Full Heston tail simulator (months) — ship Bates [O4] intermediate first.
+- OCaml deep hedger NN training — ADR-005 defers until DirichletStacker re-enable + 2-week soak completes. [B1] reopens this chain.
+- PPO RL execution agent — same ADR-005 chain. Reconsider after [B1] validates new feedback loop.
+- Lessons RAG semantic embedding (Phase 2 of [L1]) — keyword lookup sufficient until volume justifies embedding.
+
+---
+
 ## Open — Session 2026-05-18/19 (v1.0 GA adjacent follow-ups — F1–F6)
 
 Companion plan `~/.claude/plans/in-a-parallel-session-dapper-tiger.md` (A1–A13 adjacent to the W1–W7 roadmap). PR #188 ("v1.0 GA: ops runbooks, monitoring, CI hardening, and backup drill") shipped A1–A12 in one merge; the 5 follow-ups below are the F-PRs that cleaned up the gaps and dead ends surfaced during that work.
