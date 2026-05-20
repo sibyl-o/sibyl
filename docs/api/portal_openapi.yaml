@@ -2958,6 +2958,47 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
 
+  /api/portal/cicd/run/{run_id}:
+    get:
+      tags: [portal]
+      summary: CI/CD workflow run detail
+      description: |
+        Per-run breakdown of a single GitHub Actions workflow run —
+        jobs, steps, durations, logs. Powers the "run detail" drawer
+        on the CI/CD dashboard pane.
+      parameters:
+        - in: path
+          name: run_id
+          schema: { type: integer }
+          required: true
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/cicd/run/{run_id}/rerun-failed:
+    post:
+      tags: [portal]
+      summary: Rerun failed jobs of a CI/CD workflow run
+      description: |
+        Trigger GitHub Actions "rerun failed jobs" for a specific run.
+        Useful for transient flakes that don't warrant a full rerun.
+      security:
+        - APIKeyHeader: []
+      parameters:
+        - in: path
+          name: run_id
+          schema: { type: integer }
+          required: true
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
   /api/portal/dispatch/list:
     get:
       tags: [portal]
