@@ -1,0 +1,193 @@
+"""CLI entry — load MLBCohortShadowDaemonConfig + run_forever.
+
+Mirrors ``scripts/run_nfl_cohort_shadow.py``. Owned by the
+``sibyl-paper-mlb-cohort.service`` systemd unit. MLBBayesianExpert
+loader is wired here so the daemon module stays domain-agnostic.
+
+Live IO assembles a per-game dict + a Kalshi-side per-contract scan;
+both stubbed to idle when env / data isn't available so the systemd
+unit's Restart=always doesn't burn restart credits.
+
+Usage::
+
+    python scripts/run_mlb_cohort_shadow.py --config /etc/sibyl/paper-mlb-cohort.toml
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from pathlib import Path
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument(
+        "--config",
+        type=Path,
+        default=Path("configs/paper_mlb_cohort.toml"),
+        help="Path to the cohort TOML config.",
+    )
+    p.add_argument(
+        "--max-cycles",
+        type=int,
+        default=None,
+        help="Bound run_forever to N cycles (testing only).",
+    )
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    logger = logging.getLogger("mlb_cohort_shadow")
+    args = _build_parser().parse_args(argv)
+
+    if not args.config.is_file():
+        logger.warning(
+            "config %s not found — exit 0 to avoid burning Restart= credits "
+            "while operator stages the file",
+            args.config,
+        )
+        return 0
+
+    from sibyl.domains.mlb.bayesian_expert import MLBBayesianExpert
+    from sibyl.domains.mlb.cohort_shadow import MLBCohortShadowRunner
+    from sibyl.domains.mlb.cohort_shadow_daemon import (
+        MLBCohortShadowDaemon,
+        MLBCohortShadowDaemonConfig,
+    )
+
+    try:
+        config = MLBCohortShadowDaemonConfig.from_toml(args.config)
+    except Exception:  # noqa: BLE001
+        logger.exception("failed to load cohort config from %s", args.config)
+        return 2
+
+    try:
+        predictors = MLBCohortShadowDaemon.build_predictors(
+            config,
+            bayesian_loader_cls=MLBBayesianExpert,
+        )
+    except FileNotFoundError as exc:
+        logger.warning("daemon load deferred: %s", exc)
+        return 0
+
+    runner = MLBCohortShadowRunner(
+        predictors=predictors,
+        decisions_path=config.decisions_path,
+    )
+
+    scan_contracts, extract_features = _build_live_io()
+
+    daemon = MLBCohortShadowDaemon(
+        runner=runner,
+        scan_contracts=scan_contracts,
+        extract_features=extract_features,
+        base_signal=dict(config.base_signal),
+        cycle_seconds=config.cycle_seconds,
+    )
+
+    logger.info(
+        "mlb cohort daemon: starting with %d predictors, cycle_seconds=%d",
+        len(runner.model_ids),
+        config.cycle_seconds,
+    )
+    daemon.run_forever(max_cycles=args.max_cycles)
+    return 0
+
+
+def _build_live_io():  # type: ignore[no-untyped-def]
+    """Construct live (scanner, extractor) callables for MLB.
+
+    Stub fallback: when upstream constructors raise (missing PG,
+    missing Kalshi key), return no-op callables that log + return
+    empty. Restart=always then re-enters cycle() every cycle_seconds
+    without restart-storming.
+    """
+    import logging
+
+    log = logging.getLogger("mlb_cohort_shadow.io")
+
+    try:
+        from sibyl.db import get_db
+        from sibyl.domains.mlb.features.extractor import MLBFeatureExtractor
+        from sibyl.domains.mlb.market_scanner import MLBMarketScanner
+        from sibyl.exchanges.kalshi.auth import KalshiAuth
+        from sibyl.exchanges.kalshi.client import KalshiClient
+
+        auth = KalshiAuth.from_env()
+        client = KalshiClient(auth=auth)
+        scanner = MLBMarketScanner(client=client)
+        extractor = MLBFeatureExtractor(db=get_db())
+    except Exception as exc:  # noqa: BLE001
+        log.warning(
+            "live IO unavailable (%s) — mlb cohort daemon will idle. "
+            "Operator: ensure KALSHI_KEY_ID + KALSHI_PRIVATE_KEY + DB_* are "
+            "set in /etc/sibyl/env.",
+            exc,
+        )
+
+        def _idle_scan():  # type: ignore[no-untyped-def]
+            return []
+
+        def _idle_extract(game: dict) -> dict[str, float]:
+            return {}
+
+        return _idle_scan, _idle_extract
+
+    import asyncio
+
+    def _scan():  # type: ignore[no-untyped-def]
+        try:
+            summary = asyncio.run(scanner.scan(status="open"))
+        except Exception:  # noqa: BLE001
+            log.exception("mlb scan failed")
+            return []
+        rows: list[dict] = []
+        for m in summary.markets:
+            parsed = getattr(m, "parsed", None)
+            if parsed is None:
+                continue
+            # Build the game-context dict MLBFeatureExtractor expects.
+            # The exact shape comes from MLB-side conventions — the
+            # extractor docstring lists `home_team`, `away_team`,
+            # `game_date`, plus optional pre-loaded DataFrames.
+            game = {
+                "home_team": getattr(parsed, "home_team", "") or "",
+                "away_team": getattr(parsed, "away_team", "") or "",
+                "game_date": getattr(parsed, "game_date", "") or "",
+                "season": int(getattr(parsed, "season", 0) or 0),
+            }
+            if not game["home_team"] or not game["away_team"] or game["season"] == 0:
+                continue  # skip futures + season-long markets
+            rows.append(
+                {
+                    "contract_id": getattr(m, "ticker", ""),
+                    "game": game,
+                    "price_cents": int(
+                        (int(getattr(m, "yes_bid", 0)) + int(getattr(m, "yes_ask", 0))) // 2
+                    ),
+                    "side": "yes",
+                    "edge_cents": 0,
+                }
+            )
+        return rows
+
+    def _extract(game: dict) -> dict[str, float]:
+        try:
+            result = extractor.extract(game)
+        except Exception:  # noqa: BLE001
+            log.debug("mlb extract failed", exc_info=True)
+            return {}
+        # Drop None values; daemon expects dict[str, float]
+        return {k: float(v) for k, v in result.items() if v is not None}
+
+    return _scan, _extract
+
+
+if __name__ == "__main__":
+    sys.exit(main())
