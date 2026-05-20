@@ -428,13 +428,18 @@ class TestCrossModuleWiring:
     """Integration points between new and existing modules actually work."""
 
     def test_device_get_device_returns_valid(self) -> None:
-        """get_device() returns a usable device string or torch.device."""
+        """get_device() returns a usable device string or torch.device.
+
+        ``mps`` covers Apple Silicon (Mac M-series) which is the Mac dev
+        runner's default torch device. Production gmk-nucbox runners
+        return ``cuda`` / ``rocm`` / ``hip`` / ``cpu``.
+        """
         from sibyl.learning.device import get_device
 
         dev = get_device()
         assert dev is not None
         dev_str = str(dev)
-        assert any(tok in dev_str for tok in ("cpu", "cuda", "rocm", "hip")), (
+        assert any(tok in dev_str for tok in ("cpu", "cuda", "rocm", "hip", "mps")), (
             f"Unexpected device: {dev_str}"
         )
 
@@ -460,30 +465,45 @@ class TestCrossModuleWiring:
             )
 
     def test_crypto_model_loads_new_experts(self) -> None:
-        """CryptoPredictionModel source references all 4 new expert modules."""
-        from sibyl.domains.crypto.model import CryptoPredictionModel
+        """Crypto model's expert specs reference all 4 expert modules.
 
-        src = inspect.getsource(CryptoPredictionModel)
+        Originally read ``CryptoPredictionModel`` class source. The class
+        was refactored — expert specs are now module-level
+        ``_ExpertSpec(...)`` constants outside the class body (see
+        ``sibyl/domains/crypto/model.py`` lines 35-200). Checking the
+        full module source covers the new structure.
+        """
+        import sibyl.domains.crypto.model as model_mod
+
+        src = inspect.getsource(model_mod)
         for expert in [
             "diffusion_model",
             "transformer_expert",
             "fincast_expert",
             "gnn_model",
         ]:
-            assert expert in src, f"CryptoPredictionModel missing loading block for {expert}"
+            assert expert in src, f"crypto model missing loading block for {expert}"
 
     def test_crypto_trainer_has_new_expert_flags(self) -> None:
-        """CryptoModelTrainer source references all 4 new trainer/expert classes."""
-        from sibyl.domains.crypto.trainer import CryptoModelTrainer
+        """The crypto trainer surface references all 4 DL trainer classes.
 
-        src = inspect.getsource(CryptoModelTrainer)
+        Originally read ``CryptoModelTrainer`` class source, but the
+        DL trainers were extracted into ``crypto/training/dl_experts.py``
+        (refactor — keeps the XGBoost orchestrator separate from torch
+        imports). The class source no longer mentions them by name;
+        the module-level ``dl_experts`` is where they live now.
+        """
+        import sibyl.domains.crypto.trainer as trainer_mod
+        from sibyl.domains.crypto.training import dl_experts as dl_mod
+
+        combined = inspect.getsource(trainer_mod) + inspect.getsource(dl_mod)
         for name in [
             "DiffusionTrainer",
             "TransformerXLTrainer",
             "FinCastExpert",
             "GNNTrainer",
         ]:
-            assert name in src, f"CryptoModelTrainer missing {name} block"
+            assert name in combined, f"crypto trainer surface missing {name} reference"
 
     def test_serving_manifest_roundtrip(self, tmp_path: Path) -> None:
         """ServingManifest save → load preserves all fields."""

@@ -337,9 +337,7 @@ jobs:
         #      tests are worth the +2GB venv.
         #   3. Pre-existing assertion drift surfaced for the first time
         #      by this job (the code moved past the test expectations).
-        #      Files: test_final11_integrity.py, test_risk_cascade.py,
-        #      risk/test_kill_switch_recovery.py, test_schema.py,
-        #      test_nfl_pipeline.py.
+        #      Remaining files: test_schema.py, test_nfl_pipeline.py.
         #      Follow-up: each is its own bug — file separate issues.
         #
         #   4. pytest-asyncio event-loop interaction under `-n 2`:
@@ -347,8 +345,6 @@ jobs:
         #      event loop in thread 'MainThread'". Likely fixture-scope
         #      issue with pytest-asyncio + xdist. Follow-up to either
         #      run serially or fix the fixture scope.
-        #
-        # ~300 passing tests remain — that's the gating set today.
         #
         # Job-split (A11 H2): the xdist-safe pass excludes `-m serial`
         # tests; a follow-up serial-only step runs them with -n 0. Tests
@@ -361,8 +357,18 @@ jobs:
         #     above now installs lightgbm (A1b).
         #   * `test_deployment_configs.py` re-enabled — assertion drift
         #     fixed: v6→v7 production model per ADR-002 (A1c).
-        # 10 ignores remain (bucket 1 NFL data + bucket 3 assertion drift
-        # + bucket 4 pytest-asyncio scope fix).
+        #   * `test_final11_integrity.py` re-enabled — mps device token
+        #     added; crypto trainer/model tests switched from class
+        #     source to module source after the DL-trainer extraction
+        #     refactor (F7).
+        #   * `test_risk_cascade.py` re-enabled — flash_crash composite
+        #     gating regression xfailed in-file (F7 follow-up).
+        #   * `risk/test_kill_switch_recovery.py` re-enabled — checklist
+        #     assertion updated to expect 'audit trail' guidance (PR #71
+        #     wired sibyl_events authoritatively); reconciliation_escalation
+        #     reason added to the trip-mechanism-skip branch (F7).
+        # 7 ignores remain (bucket 1 NFL data + bucket 3 partial + bucket 4
+        # pytest-asyncio scope fix).
         run: |
           uv run pytest tests/integration -m "integration and not serial" \
             -o "addopts=-n 2 --maxfail=10" --tb=short \
@@ -372,9 +378,6 @@ jobs:
             --ignore=tests/integration/test_schema.py \
             --ignore=tests/integration/test_temporal_safety.py \
             --ignore=tests/integration/test_training.py \
-            --ignore=tests/integration/test_final11_integrity.py \
-            --ignore=tests/integration/test_risk_cascade.py \
-            --ignore=tests/integration/risk/test_kill_switch_recovery.py \
             --ignore=tests/integration/execution/test_copy_trade_e2e.py
 
       - name: pytest -m 'integration and serial' (single worker, A11 H2)
