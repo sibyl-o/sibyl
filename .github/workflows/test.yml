@@ -145,7 +145,22 @@ jobs:
       # env via $GITHUB_ENV from a step. All subsequent steps in the
       # job inherit OPAMROOT.
       - name: Configure OPAMROOT (per-runner partition)
-        run: echo "OPAMROOT=/home/sibyl/.opam-${{ runner.name }}" >> "$GITHUB_ENV"
+        run: |
+          echo "OPAMROOT=/home/sibyl/.opam-${{ runner.name }}" >> "$GITHUB_ENV"
+          # OPAMTMP relocates opam's download/unpack scratch (default
+          # /tmp/opam-*) onto the home partition. The gh-runner /tmp is
+          # ~2.7 GB tmpfs; when 5+ PRs run the ocaml job concurrently
+          # against the 8-runner pool, parallel `opam install` fetches
+          # collide and one fails with:
+          #   OpamSolution.Fetch_fail "No space left on device"
+          # Hit 2× in this sprint (PRs #171, #173). /home has 790 GB
+          # free, so the fix is to relocate scratch off tmpfs. Per-runner
+          # path mirrors OPAMROOT to avoid the same cross-runner symlink
+          # corruption the OPAMROOT cache-prefix fix addresses above.
+          OPAMTMP_DIR="/home/sibyl/opam-tmp-${{ runner.name }}"
+          mkdir -p "$OPAMTMP_DIR"
+          echo "OPAMTMP=$OPAMTMP_DIR" >> "$GITHUB_ENV"
+          echo "TMPDIR=$OPAMTMP_DIR" >> "$GITHUB_ENV"
 
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@e32b06a3e831ff2fbc6f08cf35be2085e3918014 # v3

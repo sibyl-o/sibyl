@@ -297,7 +297,26 @@ class TestTrainPipeline:
 
 
 def _setup_synthetic_training(mock_db, n_games=30, n_features=10):
-    """Helper: configure mock_db and return (games_df, feature extractor side_effect)."""
+    """Helper: configure mock_db and return (games_df, feature extractor side_effect).
+
+    Forces home_win class balance in each of the trainer's three internal
+    10-game splits (core=0-9, es=10-19, val=20-29 when n_games=30) so
+    XGBClassifier never sees a single-class y vector. Hit 2× in
+    CI (PRs #171, #182) before this fix; see F13 in plan
+    2026-05-18_v17-stack-comprehensive-fix-plan.md.
+    """
+    home_scores = np.random.RandomState(42).randint(14, 35, n_games)
+    away_scores = np.random.RandomState(43).randint(14, 35, n_games)
+    # The trainer's split when val_season=2024 + n_games=30:
+    #   val   = last 1/3 (indices 20-29)
+    #   train = first 2/3 (indices 0-19); inside train, core = first half
+    #           (0-9), es = second half (10-19).
+    # Force >=1 home_win and >=1 away_win in EACH 10-game slice.
+    third = n_games // 3
+    for slice_start in (0, third, 2 * third):
+        # Within [slice_start, slice_start + third): force one of each.
+        away_scores[slice_start] = home_scores[slice_start] - 3  # home wins
+        away_scores[slice_start + 1] = home_scores[slice_start + 1] + 3  # away wins
     games_df = pd.DataFrame(
         {
             "game_id": [f"g{i}" for i in range(n_games)],
@@ -305,8 +324,8 @@ def _setup_synthetic_training(mock_db, n_games=30, n_features=10):
             "week": (list(range(1, 11))) * 3,
             "home_team": ["KC"] * n_games,
             "away_team": ["DEN"] * n_games,
-            "home_score": np.random.RandomState(42).randint(14, 35, n_games),
-            "away_score": np.random.RandomState(43).randint(14, 35, n_games),
+            "home_score": home_scores,
+            "away_score": away_scores,
         }
     )
     mock_db.fetch_dataframe.return_value = games_df
