@@ -1,0 +1,40 @@
+[Unit]
+Description=Monthly borg restore drill — verify backups are actually restorable (A4)
+Documentation=file:/home/sibyl/sibyl/scripts/borg_restore_drill.sh
+Documentation=file:/home/sibyl/sibyl/docs/runbooks/restore-from-backup.md
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+# System-scope service, runs as root. The borg backup unit
+# (sibyl-borg-backup.service) ALSO runs as root and writes the repo at
+# /home/sibyl/backups/borg-repo with root:root 0700 perms; the drill
+# has to match or the borg lock acquisition fails with EACCES.
+# History: F12 (2026-05-20) moved this from user-scope to system-scope
+# after the first manual drill failed with "no archives found" — the
+# user-scope drill couldn't read the root-owned repo.
+Type=oneshot
+User=root
+WorkingDirectory=/home/sibyl/sibyl
+# Borg env carries BORG_REPO + BORG_UNENCRYPTED. Required.
+EnvironmentFile=/etc/sibyl/borg.env
+# Standard /etc/sibyl/env carries SIBYL_API_KEY etc. for any sibyl CLI
+# invocation (lessons emit). Optional — drill works without it but
+# lessons emission is silently skipped.
+EnvironmentFile=-/etc/sibyl/env
+# Mirror sibyl-borg-backup.service's env so the drill talks to the same
+# repo with the same cache/config layout. BORG_UNKNOWN_UNENCRYPTED_...
+# silences the interactive "do you want to access this unknown
+# unencrypted repo?" prompt that breaks `borg list` when invoked from
+# a cache dir borg hasn't seen before.
+Environment=BORG_CONFIG_DIR=/home/sibyl/backups/borg-config
+Environment=BORG_CACHE_DIR=/home/sibyl/backups/borg-cache
+Environment=BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/borg_restore_drill.sh
+# A full drill takes 2-5 minutes; cap at 15 to catch hangs.
+TimeoutStartSec=900
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
