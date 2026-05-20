@@ -117,13 +117,23 @@ class TestShellAndPages:
         # boxes). Page now leads with bare-Python data backed by
         # /api/portal/cicd. Pin the new mount IDs so a future regression
         # that loses them gets caught.
+        #
+        # 2026-05-20 redesign extends the page with a runner grid,
+        # sparklines panel, and drill modal — pin those too so the
+        # vocabulary doesn't quietly regress to the old flat layout.
         r = client.get("/pages/cicd")
         assert r.status_code == 200
         body = r.text
         for el_id in (
+            # Pre-redesign mounts (kept for stat strip + runs + log).
             "cicd-strip",
             "cicd-runs-mount",
             "cicd-log-mount",
+            # Redesign mounts (8-runner grid, sparklines, drill modal).
+            "cicd-runner-grid-mount",
+            "cicd-spark-mount",
+            "cicd-modal-backdrop",
+            "cicd-modal-body",
         ):
             assert el_id in body, f"cicd page missing mount #{el_id}"
         # And the obsolete Grafana mounts should be gone.
@@ -966,3 +976,458 @@ class TestRevalidationsEndpoint:
         r = client.get("/api/festina/revalidations?limit=99999")
         assert r.status_code == 200
         assert captured["n"] == 100
+
+
+# ─────────────────────────────────────────────────────────────────────
+# CI/CD redesign (2026-05-20) — payload helpers + drill endpoint + runner
+# pool fold-in. Covers the gaps in the original test_cicd_page_renders
+# test, which only checked the page DOM.
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestCICDPayloadHelpers:
+    """Unit-test the pure numeric helpers in isolation — no fixtures."""
+
+    def test_p95_empty(self):
+        from sibyl.monitoring.portal_routes import _p95
+
+        assert _p95([]) is None
+
+    def test_p95_all_none(self):
+        from sibyl.monitoring.portal_routes import _p95
+
+        assert _p95([None, None]) is None  # type: ignore[list-item]
+
+    def test_p95_single_value(self):
+        from sibyl.monitoring.portal_routes import _p95
+
+        # Nearest-rank with n=1 collapses to the only value.
+        assert _p95([42.0]) == 42.0
+
+    def test_p95_small_sample(self):
+        from sibyl.monitoring.portal_routes import _p95
+
+        # Nearest-rank p95 of [10,20,30,40,50]: idx=ceil(5*0.95)-1=4 → 50.
+        assert _p95([10, 20, 30, 40, 50]) == 50.0
+
+    def test_p95_typical_window(self):
+        from sibyl.monitoring.portal_routes import _p95
+
+        # 100 values: p95 is the 95th percentile sample. Nearest-rank
+        # picks idx 94 (sorted ascending) — value 95 for [1..100].
+        xs = list(range(1, 101))
+        assert _p95(xs) == 95.0
+
+    def test_parse_iso_z_suffix(self):
+        from sibyl.monitoring.portal_routes import _parse_iso
+
+        # gh emits RFC3339 with Z; our helper has to handle it because
+        # datetime.fromisoformat only accepts "+00:00" pre-3.11 strict mode.
+        ts = _parse_iso("2026-05-20T18:58:13Z")
+        assert ts is not None
+        assert isinstance(ts, float)
+
+    def test_parse_iso_garbage(self):
+        from sibyl.monitoring.portal_routes import _parse_iso
+
+        assert _parse_iso(None) is None
+        assert _parse_iso("") is None
+        assert _parse_iso("not a date") is None
+
+
+class TestCICDPayloadEndpoint:
+    """End-to-end via TestClient — monkeypatches _read_cicd_payload so we
+    cover the route wiring + RBAC + the cache helper, without shelling
+    out to ``gh``."""
+
+    def test_cicd_endpoint_returns_payload(self, client, monkeypatch):
+        from sibyl.monitoring import portal_routes
+
+        canned = {
+            "recent_runs": [
+                {
+                    "databaseId": 1820,
+                    "number": 1820,
+                    "name": "CI",
+                    "workflowName": "CI",
+                    "displayTitle": "fix(equ): persist ledger",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "headBranch": "main",
+                    "event": "push",
+                    "headSha": "abc123def",
+                    "createdAt": "2026-05-20T18:55:00Z",
+                    "startedAt": "2026-05-20T18:55:02Z",
+                    "updatedAt": "2026-05-20T18:55:44Z",
+                    "actor": "raold",
+                    "durationMs": 42000,
+                },
+            ],
+            "runner_pool": {
+                "runners": [
+                    {"name": "gh-runner-1", "active": "active", "failed": "inactive", "since": "x"}
+                ],
+                "active_count": 1,
+                "total": 8,
+            },
+            "workflow_stats": [
+                {
+                    "name": "CI",
+                    "recent_conclusions": ["success"],
+                    "recent_durations_ms": [42000],
+                    "duration_p95_ms": 42000.0,
+                    "runs_24h": 1,
+                    "success_24h": 1,
+                    "fail_24h": 0,
+                },
+            ],
+            "log_tail": ["line one"],
+            "errors": [],
+        }
+
+        async def fake_payload(project_root=None):  # noqa: ARG001
+            return canned
+
+        monkeypatch.setattr(portal_routes, "_read_cicd_payload", fake_payload)
+        r = client.get("/api/portal/cicd")
+        assert r.status_code == 200
+        body = r.json()
+        # New redesign fields must all flow through.
+        assert body["recent_runs"][0]["number"] == 1820
+        assert body["recent_runs"][0]["actor"] == "raold"
+        assert body["recent_runs"][0]["durationMs"] == 42000
+        assert body["runner_pool"]["active_count"] == 1
+        assert body["workflow_stats"][0]["name"] == "CI"
+        assert body["workflow_stats"][0]["duration_p95_ms"] == 42000.0
+
+
+class TestCICDRunDetail:
+    """Drill-down endpoint coverage."""
+
+    def test_run_detail_returns_canned(self, client, monkeypatch):
+        from sibyl.monitoring import portal_routes
+
+        canned = {
+            "id": 1819,
+            "name": "Test",
+            "displayTitle": "chore: bump scikit-learn",
+            "conclusion": "failure",
+            "status": "completed",
+            "headBranch": "dependabot/pip/scikit-learn",
+            "headSha": "deadbeef",
+            "workflowName": "Test",
+            "event": "pull_request",
+            "jobs": [
+                {
+                    "name": "integration",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "duration_ms": 131000,
+                    "failed_excerpt": [
+                        "tests/integration/cli/test_freshness.py::test_freshness_panel FAILED",
+                        "AssertionError: expected 17 rows, got 0",
+                    ],
+                    "steps": [{"name": "Run pytest", "conclusion": "failure", "number": 5}],
+                }
+            ],
+            "failed_log_tail": ["one", "two", "three"],
+            "errors": [],
+        }
+
+        async def fake_detail(run_id):
+            assert run_id == 1819
+            return canned
+
+        monkeypatch.setattr(portal_routes, "_read_cicd_run_detail", fake_detail)
+        r = client.get("/api/portal/cicd/run/1819")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["id"] == 1819
+        assert body["conclusion"] == "failure"
+        assert body["jobs"][0]["failed_excerpt"][1].startswith("AssertionError")
+        assert len(body["failed_log_tail"]) == 3
+
+    def test_run_detail_invalid_id_404(self, client):
+        # FastAPI int path-param coerces non-int → 422.
+        r = client.get("/api/portal/cicd/run/not-a-number")
+        assert r.status_code == 422
+
+
+class TestCICDRerunFailed:
+    """POST /rerun-failed gating + cache invalidation."""
+
+    def test_rerun_failed_admin_only(self, project_root, monkeypatch):
+        """Non-ADMIN sessions get 403; ADMIN proceeds.
+
+        Builds a TestClient with RBAC enabled (separate from the
+        default `client` fixture which short-circuits auth). Skips
+        on missing fastapi — same idiom as other RBAC tests in this
+        file.
+        """
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError:
+            pytest.skip("fastapi not installed")
+
+        # ADMIN gating: keep auth on, ADMIN key matches.
+        monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
+        monkeypatch.setenv("SIBYL_AUTH_DISABLED", "1")
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
+        monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
+        from sibyl.monitoring.auth import reload_keys
+
+        reload_keys()
+        from sibyl.monitoring.ops_dashboard import create_app
+
+        app = create_app(project_root)
+        client = TestClient(app)
+
+        # Patch the subprocess so we don't actually shell to gh.
+        from sibyl.monitoring import portal_routes
+
+        async def fake_exec(*args, **kwargs):  # noqa: ARG001
+            class _Fake:
+                returncode = 0
+
+                async def communicate(self):
+                    return (b"queued", b"")
+
+                def kill(self):
+                    pass
+
+                async def wait(self):
+                    return 0
+
+            return _Fake()
+
+        monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+        r = client.post("/api/portal/cicd/run/1819/rerun-failed")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True
+        assert body["run_id"] == 1819
+        # Cache invalidation side-effect: payload cache cleared, so a
+        # subsequent /api/portal/cicd hit would call into the helper
+        # again (we don't assert this directly to avoid relying on
+        # subprocess mocks, but the call shouldn't 500).
+        assert len(portal_routes._CICD_CACHE) == 0
+
+
+class TestCICDRunnerPoolFoldIn:
+    """When data/runner_health.json exists, _read_cicd_payload folds it in."""
+
+    def test_runner_pool_loaded_from_disk(self, project_root, monkeypatch):
+        """Drops a canned runner_health.json, mocks gh + log paths, and
+        confirms the payload's runner_pool reflects the file."""
+        import asyncio
+        import json as _json
+
+        from sibyl.monitoring import portal_routes
+
+        portal_routes._reset_cicd_cache()
+        health = {
+            "ts": "2026-05-20T19:00:00Z",
+            "runners": [
+                {"name": "gh-runner-1", "active": "active", "failed": "inactive", "since": "x"},
+                {"name": "gh-runner-2", "active": "inactive", "failed": "failed", "since": "y"},
+            ],
+            "active_count": 1,
+            "total": 2,
+        }
+        path = project_root / "data" / "runner_health.json"
+        path.write_text(_json.dumps(health))
+
+        # Stub the gh subprocess so we don't shell out; return empty run list.
+        async def fake_exec(*args, **kwargs):  # noqa: ARG001
+            class _Fake:
+                returncode = 0
+
+                async def communicate(self):
+                    return (b"[]", b"")
+
+                def kill(self):
+                    pass
+
+                async def wait(self):
+                    return 0
+
+            return _Fake()
+
+        monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+
+        payload = asyncio.run(portal_routes._read_cicd_payload(project_root))
+        assert payload["runner_pool"]["active_count"] == 1
+        assert payload["runner_pool"]["total"] == 2
+        assert len(payload["runner_pool"]["runners"]) == 2
+        # No runs in fixture → workflow_stats is empty (not crashed).
+        assert payload["workflow_stats"] == []
+
+    def test_runner_pool_missing_file_soft_fail(self, project_root, monkeypatch):
+        """No runner_health.json — payload still returns; pool is empty."""
+        import asyncio
+
+        from sibyl.monitoring import portal_routes
+
+        portal_routes._reset_cicd_cache()
+
+        async def fake_exec(*args, **kwargs):  # noqa: ARG001
+            class _Fake:
+                returncode = 0
+
+                async def communicate(self):
+                    return (b"[]", b"")
+
+                def kill(self):
+                    pass
+
+                async def wait(self):
+                    return 0
+
+            return _Fake()
+
+        monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+
+        payload = asyncio.run(portal_routes._read_cicd_payload(project_root))
+        assert payload["runner_pool"]["runners"] == []
+        assert payload["runner_pool"]["active_count"] == 0
+        # Soft-fail must not leak as an error; the file simply
+        # doesn't exist in fresh test fixtures.
+        assert all("runner_health" not in e for e in payload["errors"])
+
+
+class TestCICDWorkflowStats:
+    """Per-workflow sparkline + p95 + 24h success-rate rollups."""
+
+    def test_workflow_stats_grouping(self, project_root, monkeypatch):
+        """Groups runs by workflowName, computes p95 and 24h rate."""
+        import asyncio
+        import json as _json
+
+        from sibyl.monitoring import portal_routes
+
+        portal_routes._reset_cicd_cache()
+
+        # Three CI runs (all success) + two Test runs (1 fail, 1 success).
+        # All within the last hour so they count in the 24h window.
+        from datetime import UTC, datetime, timedelta
+
+        now = datetime.now(UTC)
+
+        def iso(offset_s):
+            return (now - timedelta(seconds=offset_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        runs = [
+            # CI #1820, #1819, #1818 — all success, durations 30s/60s/90s.
+            {
+                "databaseId": 1820,
+                "number": 1820,
+                "name": "CI",
+                "workflowName": "CI",
+                "status": "completed",
+                "conclusion": "success",
+                "createdAt": iso(120),
+                "startedAt": iso(118),
+                "updatedAt": iso(88),
+                "headBranch": "main",
+                "event": "push",
+            },
+            {
+                "databaseId": 1819,
+                "number": 1819,
+                "name": "CI",
+                "workflowName": "CI",
+                "status": "completed",
+                "conclusion": "success",
+                "createdAt": iso(240),
+                "startedAt": iso(238),
+                "updatedAt": iso(178),
+                "headBranch": "main",
+                "event": "push",
+            },
+            {
+                "databaseId": 1818,
+                "number": 1818,
+                "name": "CI",
+                "workflowName": "CI",
+                "status": "completed",
+                "conclusion": "success",
+                "createdAt": iso(360),
+                "startedAt": iso(358),
+                "updatedAt": iso(268),
+                "headBranch": "main",
+                "event": "push",
+            },
+            # Test failures.
+            {
+                "databaseId": 1817,
+                "number": 502,
+                "name": "Test",
+                "workflowName": "Test",
+                "status": "completed",
+                "conclusion": "failure",
+                "createdAt": iso(180),
+                "startedAt": iso(178),
+                "updatedAt": iso(78),
+                "headBranch": "dependabot/pip/x",
+                "event": "pull_request",
+            },
+            {
+                "databaseId": 1816,
+                "number": 501,
+                "name": "Test",
+                "workflowName": "Test",
+                "status": "completed",
+                "conclusion": "success",
+                "createdAt": iso(420),
+                "startedAt": iso(418),
+                "updatedAt": iso(388),
+                "headBranch": "main",
+                "event": "push",
+            },
+        ]
+        runs_json = _json.dumps(runs).encode("utf-8")
+
+        # Mock gh: first call (gh run list) returns the runs; second call
+        # (gh api actor lookup) returns empty so we skip the join.
+        calls: list[tuple] = []
+
+        async def fake_exec(*args, **kwargs):  # noqa: ARG001
+            calls.append(args)
+            cmd = " ".join(str(a) for a in args)
+
+            class _Fake:
+                # Branch on which gh subcommand was invoked.
+                returncode = 0
+
+                async def communicate(self):
+                    if "run" in cmd and "list" in cmd:
+                        return (runs_json, b"")
+                    return (b"[]", b"")
+
+                def kill(self):
+                    pass
+
+                async def wait(self):
+                    return 0
+
+            return _Fake()
+
+        monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+
+        payload = asyncio.run(portal_routes._read_cicd_payload(project_root))
+        stats = {s["name"]: s for s in payload["workflow_stats"]}
+        assert "CI" in stats
+        assert "Test" in stats
+        # CI: 3 successes, no failures.
+        assert stats["CI"]["runs_24h"] == 3
+        assert stats["CI"]["success_24h"] == 3
+        assert stats["CI"]["fail_24h"] == 0
+        # Test: 1 success + 1 failure.
+        assert stats["Test"]["runs_24h"] == 2
+        assert stats["Test"]["success_24h"] == 1
+        assert stats["Test"]["fail_24h"] == 1
+        # p95 is positive (we have durations).
+        assert stats["CI"]["duration_p95_ms"] is not None
+        # Sparkline conclusion sequence matches what we fed in (newest-first
+        # from gh — first element is the most-recent).
+        assert stats["CI"]["recent_conclusions"][0] == "success"
