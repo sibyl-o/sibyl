@@ -8,6 +8,9 @@ Description=Sibyl crypto v17 cohort shadow trader
 After=network-online.target
 Wants=network-online.target
 
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
 [Service]
 Type=simple
 WorkingDirectory=/home/sibyl/sibyl
@@ -20,8 +23,6 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/run_crypto_v17_cohort_shado
 # the same throttling envelope production uses.
 Restart=always
 RestartSec=30
-StartLimitIntervalSec=600
-StartLimitBurst=5
 
 [Install]
 WantedBy=default.target

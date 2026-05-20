@@ -3,6 +3,9 @@ Description=Sibyl copy trader (paper mode)
 After=network-online.target
 Wants=network-online.target
 
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
 [Service]
 Type=simple
 WorkingDirectory=/home/sibyl/sibyl
@@ -11,8 +14,6 @@ ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl copy run --config /etc/sibyl/paper_copy_trader.toml
 Restart=always
 RestartSec=30
-StartLimitIntervalSec=600
-StartLimitBurst=5
 
 [Install]
 WantedBy=default.target

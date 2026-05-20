@@ -32,6 +32,18 @@ type registry =
   ; signal_queue : int             (** signal_queue *)
   ; regime_ipc : int               (** regime_ipc *)
   ; vol_regime_ipc : int           (** vol_regime_ipc *)
+  ; instrument : int               (** canonical instrument_id encoder
+                                       version. v1 (2026-05-18): initial
+                                       — Python's EXPECTED_VERSIONS had
+                                       "instrument" since the
+                                       ``Sibyl_pricing.instrument_id``
+                                       canonical encoder landed, but the
+                                       OCaml registry never tracked it,
+                                       so every Python reader logged
+                                       "IPC schema missing for
+                                       instrument" warnings at startup.
+                                       Closes Phase C6 of plan
+                                       2026-05-18_v17-stack-comprehensive-fix-plan.md. *)
   ; written_at : string
   }
 [@@deriving yojson]
@@ -65,6 +77,7 @@ let current : registry =
   ; signal_queue = 2
   ; regime_ipc = 2
   ; vol_regime_ipc = 2
+  ; instrument = 1  (* Phase C6 (2026-05-18): match Python's EXPECTED_VERSIONS *)
   ; written_at = ""  (* filled at write time *)
   }
 
