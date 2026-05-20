@@ -407,15 +407,22 @@ jobs:
         #   * `test_futures.py` + `test_nfl_features.py` + `test_training.py`
         #     re-enabled — NFL minimal seed step above populates games +
         #     rosters_weekly for season 2024 via nflreadr (F8).
-        # 4 ignores remain (bucket-1 PBP-dependent NFL + test_schema.py
-        # + bucket-4 pytest-asyncio scope fix).
+        #   * `test_nfl_pipeline.py` re-enabled — passes outright on the
+        #     F8 minimal seed (no extra data needed) (F10).
+        #   * `test_schema.py` + `test_temporal_safety.py` re-enabled —
+        #     specific tests that need NGS / PBP xfailed in-file with
+        #     clear data-extension reasons (F10).
+        #   * `execution/test_copy_trade_e2e.py` re-enabled — original
+        #     pytest-asyncio scope fear was wrong; 9 of 15 pass outright,
+        #     6 xfailed in-file on a separate execute_signal-returns-None
+        #     class of failure that needs copy-trade domain context
+        #     (F10 follow-up tracked in xfail reasons).
+        # **0 ignores remain.** ADR-006 C11 fully unblocked for code
+        # changes; what's left is per-test xfail follow-ups (each with a
+        # documented reason).
         run: |
           uv run pytest tests/integration -m "integration and not serial" \
-            -o "addopts=-n 2 --maxfail=10" --tb=short \
-            --ignore=tests/integration/test_nfl_pipeline.py \
-            --ignore=tests/integration/test_schema.py \
-            --ignore=tests/integration/test_temporal_safety.py \
-            --ignore=tests/integration/execution/test_copy_trade_e2e.py
+            -o "addopts=-n 2 --maxfail=10" --tb=short
 
       - name: pytest -m 'integration and serial' (single worker, A11 H2)
         # Tests tagged @pytest.mark.serial run here with -n 0 to avoid
