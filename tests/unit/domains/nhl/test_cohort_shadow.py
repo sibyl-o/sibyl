@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import patch
 
-
 from sibyl.domains.nhl.cohort_shadow import (
     NHLCohortRecordResult,
     NHLCohortShadowRunner,
