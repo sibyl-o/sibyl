@@ -2252,6 +2252,12 @@ def create_live_trader(
     reconciler = Reconciler(
         client,
         local_balance_cents=bankroll,
+        # AU-FOLLOWUP-2 (audit 2026-05-21): wire the adopter callback so
+        # `auto_fix=True` actually adopts missing exchange positions into
+        # PnLTracker instead of just logging a stub warning. Set
+        # `[risk] reconciliation_auto_fix = true` in the trader's TOML to
+        # enable per-cycle adoption.
+        position_adopter=pnl_tracker.adopt_position,
     )
 
     # Paper price feeds — crypto uses BS from spot, others use real Kalshi prices.
