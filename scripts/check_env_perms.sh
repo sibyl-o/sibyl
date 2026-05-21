@@ -13,11 +13,15 @@
 # boot time. This script adds the THIRD layer: a continuous invariant
 # check that fires every 5 minutes via sibyl-env-perms.timer.
 #
-# Invariants per file:
-#   /etc/sibyl/env          0640 sibyl:sibyl
-#   /etc/sibyl/borg.env     0600 root:root      (only root reads)
-#   /etc/sibyl/grafana.env  0640 grafana:grafana
-#   /etc/sibyl/forgejo.env  0640 forgejo:forgejo
+# Invariants per file (verified against gmk live state 2026-05-21 +
+# postmortem 2026-05-13 action #1):
+#   /etc/sibyl/env       0640 root:sibyl  (root writes, systemd-user
+#                                          reads as group sibyl)
+#   /etc/sibyl/borg.env  0640 root:sibyl  (same — dashboard's borg
+#                                          status panel reads it)
+#
+# Files that don't exist on this host are silently skipped — only
+# /etc/sibyl/env is required. Add new files via the CHECKS array below.
 #
 # Failure mode: emits structured JSON to data/env_perms.json and
 # returns non-zero. The systemd unit on non-zero re-fires the
@@ -41,12 +45,10 @@ mkdir -p "$OUTPUT_DIR" 2>/dev/null
 OUTPUT="$OUTPUT_DIR/env_perms.json"
 NOW=$(date -u +%FT%TZ)
 
-# (path, expected_mode_octal, expected_owner, expected_group)
+# (path:expected_mode_octal:expected_owner:expected_group)
 declare -a CHECKS=(
-    "/etc/sibyl/env:640:sibyl:sibyl"
-    "/etc/sibyl/borg.env:600:root:root"
-    "/etc/sibyl/grafana.env:640:grafana:grafana"
-    "/etc/sibyl/forgejo.env:640:forgejo:forgejo"
+    "/etc/sibyl/env:640:root:sibyl"
+    "/etc/sibyl/borg.env:640:root:sibyl"
 )
 
 violations=()
@@ -102,5 +104,5 @@ if [ "$violation_count" -gt 0 ] || [ "$missing_count" -gt 0 ]; then
     exit 1
 fi
 
-echo "env-perms: all 4 file(s) match invariants ✓" >&2
+echo "env-perms: all $((${#CHECKS[@]})) file(s) match invariants ✓" >&2
 exit 0
