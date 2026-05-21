@@ -1,0 +1,31 @@
+[Unit]
+Description=Sibyl realized-variance writer — IPC artifact for OCaml VRP source (task O3)
+After=network-online.target
+Wants=network-online.target
+# Computes 30-day annualized realized variance from
+# data/equities/prices/<TICKER>.parquet for every ticker in the Festina
+# universe. Writes to ${IPC_BASE_DIR:-/tmp/sibyl-dx}/realized_variance.json
+# which OCaml's festina_writer.ml::vrp_score_of_surface reads.
+#
+# OCaml falls back to its existing fit-residual proxy when the artifact
+# is missing or stale, so this writer is safe to fire independently.
+#
+# Timer ordering: 22:00 ET — must precede sibyl-festina-ocaml-scoring
+# (22:30 ET) so the VRP score for that night's Festina cadence is based
+# on fresh realized variance.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/realized_variance_service.py --once
+
+TimeoutStartSec=600
+MemoryMax=1G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-realized-variance-writer
+
+[Install]
+WantedBy=default.target
