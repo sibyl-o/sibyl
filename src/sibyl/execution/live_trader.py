@@ -1574,6 +1574,16 @@ class LiveTrader:
                         if self._consecutive_recon_critical >= threshold:
                             ks = self._risk_manager.kill_switch
                             if not ks.is_triggered:
+                                # Audit 2026-05-21 AU-3: bind a trace_id to
+                                # structlog contextvars so KillSwitch._persist_trip
+                                # picks it up and writes a non-null trace_id to
+                                # sibyl_events. Pre-fix: reconciliation_escalation
+                                # halts had trace_id=null in /api/portal/halts/active
+                                # while daily_loss halts had a populated trace_id.
+                                recon_trace_id = uuid.uuid4().hex[:12]
+                                structlog.contextvars.bind_contextvars(
+                                    trace_id=recon_trace_id,
+                                )
                                 logger.error(
                                     "Reconciliation: %d consecutive critical "
                                     "rounds — triggering kill switch",

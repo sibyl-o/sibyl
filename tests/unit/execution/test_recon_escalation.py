@@ -203,6 +203,43 @@ class TestReconEscalation:
         # The fix: when ks.is_triggered, _trigger() must NOT be re-called
         risk.kill_switch._trigger.assert_not_called()
 
+    async def test_trace_id_bound_before_trigger(self):
+        """Regression: audit 2026-05-21 AU-3.
+
+        recon-escalation trips must propagate a trace_id to
+        sibyl_events. Pre-fix: /api/portal/halts/active showed
+        trace_id=null for crypto+nhl reconciliation_escalation halts
+        while MLB daily_loss had a populated trace_id. The fix binds
+        a uuid trace_id to structlog contextvars before _trigger so
+        KillSwitch._persist_trip picks it up.
+        """
+        import structlog.contextvars
+
+        trader, reconciler, risk = _make_trader(threshold=2)
+        await trader.start()
+
+        report = MagicMock()
+        report.clean = False
+        report.discrepancies = [MagicMock()]
+        report.critical_count = 1
+        reconciler.run.return_value = report
+
+        # Start with no trace_id bound
+        structlog.contextvars.clear_contextvars()
+        trader._consecutive_recon_critical = 1
+
+        try:
+            await asyncio.wait_for(trader._reconciliation_loop(), timeout=0.1)
+        except (TimeoutError, Exception):
+            pass
+
+        # After the trip path runs, trace_id should be bound to contextvars
+        ctx = structlog.contextvars.get_contextvars()
+        assert "trace_id" in ctx
+        tid = ctx["trace_id"]
+        assert isinstance(tid, str)
+        assert len(tid) == 12  # uuid4.hex[:12] format
+
     async def test_no_alert_spam_after_first_trip(self):
         """Regression: audit 2026-05-21 AU-1.
 
