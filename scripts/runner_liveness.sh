@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Per-runner liveness probe (A7, v1.0 GA).
 #
-# Background: 8 gh-runner-*.service units on gmk handle CI. The existing
+# Background: 8 gh-runner*.service units on gmk handle CI (the primary
+# gh-runner.service + the gh-runner-{2..8}.service pool). The existing
 # runner-health.timer is a *disk* probe; nothing observes whether each
 # runner process is alive. If 5/8 die silently, CI continues on the
 # survivors and we only notice via slow queue times.
@@ -26,10 +27,19 @@ mkdir -p "$(dirname "$OUTPUT")"
 NOW=$(date -u +%FT%TZ)
 NOW_EPOCH=$(date +%s)
 
-# Find every gh-runner-*.service unit registered for the sibyl user.
+# Find every gh-runner*.service unit registered for the sibyl user.
+#
+# The single asterisk (no hyphen) matches BOTH:
+#   - gh-runner.service       (the bare/primary runner — no numeric suffix)
+#   - gh-runner-{2..8}.service (the numbered pool)
+# Prior glob 'gh-runner-*.service' silently excluded the bare unit so the
+# dashboard reported 7/7 active when actually 8 runners were running
+# (probe found 2026-05-20 during CI-saturation investigation; primary
+# unit was installed manually before the pool-bootstrap script wired the
+# rest, and never got renamed to fit the -N convention).
 mapfile -t UNITS < <(
     find /home/sibyl/.config/systemd/user -maxdepth 1 \
-        -name 'gh-runner-*.service' 2>/dev/null \
+        -name 'gh-runner*.service' 2>/dev/null \
         | xargs -n1 basename \
         | sort -V
 )
@@ -37,7 +47,7 @@ mapfile -t UNITS < <(
 if [ "${#UNITS[@]}" -eq 0 ]; then
     # No gh-runner units found — write an empty payload + bail.
     cat > "$OUTPUT" <<EOF
-{"ts": "$NOW", "runners": [], "active_count": 0, "total": 0, "note": "no gh-runner-*.service units found"}
+{"ts": "$NOW", "runners": [], "active_count": 0, "total": 0, "note": "no gh-runner*.service units found"}
 EOF
     exit 0
 fi
