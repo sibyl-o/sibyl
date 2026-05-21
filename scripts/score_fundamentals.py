@@ -85,7 +85,7 @@ def _composite_score(features: dict) -> float | None:
 
 
 async def _score_live(
-    tickers: list[str], concurrency: int = 4, min_interval_ms: int = 1250
+    tickers: list[str], concurrency: int = 4, min_interval_ms: int = 2000
 ) -> dict[str, float]:
     """Hit FMPValueFetcher per ticker; tolerate per-ticker failures.
 
@@ -168,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--min-interval-ms",
         type=int,
-        default=1250,
+        default=2000,
         help=(
             "Minimum delay per ticker within a semaphore slot (default 1250 ms). "
             "Each ticker triggers ~5 FMP calls; 1.25s gives 4 calls/s steady-state "

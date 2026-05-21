@@ -22,3 +22,11 @@ updates:
     labels:
       - dependencies
       - python
+    ignore:
+      # Block protobuf 7.x bumps until grpcio-tools releases a compatible
+      # version. Latest grpcio-tools (1.80.0) requires protobuf<7.0.0; uv
+      # cannot resolve the dependency graph until upstream catches up.
+      # See PR #248 / #204 for the resolution-conflict evidence.
+      # Patch + minor protobuf bumps still flow through.
+      - dependency-name: "protobuf"
+        update-types: ["version-update:semver-major"]

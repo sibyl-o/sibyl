@@ -79,7 +79,7 @@ def _revision_score(summary: dict) -> float | None:
 
 
 async def _score_live(
-    tickers: list[str], concurrency: int = 4, min_interval_ms: int = 250
+    tickers: list[str], concurrency: int = 4, min_interval_ms: int = 1000
 ) -> dict[str, float]:
     """Hit FMP price-target-summary for each ticker; tolerate per-ticker failures.
 
@@ -174,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--min-interval-ms",
         type=int,
-        default=250,
+        default=1000,
         help=(
             "Minimum delay per request within a semaphore slot (default 250 ms). "
             "Keeps the effective rate under FMP Starter's 300/min cap."
