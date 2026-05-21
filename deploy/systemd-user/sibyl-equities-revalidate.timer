@@ -1,0 +1,16 @@
+[Unit]
+Description=Sibyl quarterly Equities v7 revalidation timer
+
+[Timer]
+# Quarterly: 1st of Jan/Apr/Jul/Oct at 03:00 UTC. Runs out-of-hours so
+# the retrain doesn't compete with the daily 12:00 UTC ingest jobs.
+# Persistent=true so a missed fire (e.g. machine off) catches up on
+# next boot — important because the §5.1 doc explicitly tracks elapsed
+# time since last revalidation as a freshness signal.
+OnCalendar=*-01,04,07,10-01 03:00:00
+Persistent=true
+RandomizedDelaySec=600
+Unit=sibyl-equities-revalidate.service
+
+[Install]
+WantedBy=timers.target

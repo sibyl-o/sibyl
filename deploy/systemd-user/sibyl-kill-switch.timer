@@ -1,0 +1,12 @@
+[Unit]
+Description=Sibyl kill-switch check — every 15 min
+
+[Timer]
+# Every 15 minutes. Lightweight — reads the rec queue + writes a halt
+# file when a per-strategy DD threshold is crossed. Sends Slack alert.
+OnBootSec=10min
+OnUnitActiveSec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

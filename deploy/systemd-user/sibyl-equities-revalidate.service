@@ -1,0 +1,53 @@
+[Unit]
+Description=Sibyl quarterly Equities v7 revalidation (M5 §5.1 acceptance gate)
+After=network-online.target postgresql.service
+Wants=network-online.target
+# Quarterly retrain + acceptance-gate evaluation. Triggers
+# scripts/retrain_equities_taskflow.sh under a date-stamped tag, then
+# applies the §5.1 verdict gate (PASS: IC>=0.111 ∧ IR>=0.84 ∧
+# hit>=0.85 / WARN: 0.08<=IC<0.111 / HALT: IC<0.08). On HALT, also
+# writes /tmp/sibyl-dx/halt.json so OCaml DX refuses orders.
+#
+# Operator can also fire it ad-hoc: `systemctl --user start
+# sibyl-equities-revalidate.service` or `sibyl revalidate-equities
+# --tag adhoc_$(date +%Y%m%d)` directly.
+#
+# ADR-002 revisit threshold: rolling Rank IC < 0.08 for 2 quarters →
+# strategic pivot review. The HALT verdict here corresponds to a
+# single-cohort breach; sustained breach across two consecutive
+# quarterly fires triggers the ADR-002 revisit.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/bin/bash -c '\
+  TAG=quarterly_$(date -u +%%Y%%m%%d); \
+  echo "[equities-revalidate] starting tag=$TAG"; \
+  /home/sibyl/sibyl/.venv/bin/sibyl revalidate-equities \
+    --tag "$TAG" \
+    --horizon-days 90 \
+    --notes "quarterly autoscheduled $(date -u +%%FT%%TZ)" \
+  ; EXIT=$?; \
+  echo "[equities-revalidate] exit=$EXIT (0=PASS, 1=WARN, 2=HALT)"; \
+  if [[ -n "${SLACK_WEBHOOK_URL:-}" ]]; then \
+    case "$EXIT" in \
+      0) ICON=":white_check_mark:"; STATUS="PASS"; ;; \
+      1) ICON=":warning:"; STATUS="WARN"; ;; \
+      2) ICON=":red_circle:"; STATUS="HALT"; ;; \
+      *) ICON=":question:"; STATUS="error"; ;; \
+    esac; \
+    PAYLOAD=$(printf "{\"text\":\"%s Sibyl Equities revalidation %s on tag %s. See model_revalidations and dashboard.\"}" "$ICON" "$STATUS" "$TAG"); \
+    curl -sS -o /dev/null -X POST -H "Content-type: application/json" --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" 2>/dev/null || true; \
+  fi; \
+  exit $EXIT \
+'
+
+# Retrain stage in retrain_equities_taskflow.sh takes ~10min; gate is
+# fast. Generous timeout to absorb FRED/FMP fetcher hiccups.
+TimeoutStartSec=3600
+MemoryMax=4G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-equities-revalidate
