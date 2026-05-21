@@ -142,6 +142,16 @@ class WebhookConfig:
     fallback_path: str = "data/failed_webhooks.jsonl"
     require_https: bool = True  # Reject non-HTTPS URLs (security)
 
+    # Tier-2 audit (2026-05-21): dedup layer. The IR-agent's #1 finding
+    # was that webhooks.notify() has zero cross-call suppression — the
+    # CI-Fail-Dispatcher loop and similar self-amplifying patterns can
+    # fire the same alert dozens of times in minutes. Dedup key is
+    # (event_type, severity, hash(message[:200])) with a 5-min TTL.
+    # CRITICAL bypasses dedup so kill-switch trips always page through.
+    dedup_enabled: bool = True
+    dedup_ttl_s: float = 300.0
+    dedup_bypass_severities: frozenset[str] = frozenset({"critical"})
+
     def __post_init__(self) -> None:
         if self.require_https:
             for url in self.urls:
@@ -251,6 +261,10 @@ class WebhookNotifier:
         self.config = config or WebhookConfig()
         self._total_sent = 0
         self._total_failed = 0
+        # Tier-2 audit dedup cache: maps (event_type, severity,
+        # message_hash) → last-sent epoch. Pruned lazily on each notify().
+        self._total_deduped = 0
+        self._dedup_cache: dict[tuple[str, str, int], float] = {}
 
     # -- Factory ------------------------------------------------------------
 
@@ -326,6 +340,25 @@ class WebhookNotifier:
         sev = severity or severity_for(event_type)
         if sev not in ALL_SEVERITIES:
             sev = SEVERITY_WARNING
+
+        # Tier-2 audit (2026-05-21): dedup. Suppress identical alerts
+        # fired within `dedup_ttl_s` of each other. Catches the
+        # CI-Fail-Dispatcher / Notify-red-main feedback loop class
+        # where a single underlying problem fires the same alert
+        # dozens of times. CRITICAL severity bypasses (kill-switch +
+        # other hard-safety alerts must always page through).
+        if self.config.dedup_enabled and sev not in self.config.dedup_bypass_severities:
+            if self._is_duplicate(event_type, sev, message):
+                self._total_deduped += 1
+                logger.debug(
+                    "webhook dedup: suppressing duplicate %s/%s (within %ss)",
+                    event_type,
+                    sev,
+                    self.config.dedup_ttl_s,
+                )
+                return True
+            self._record_sent(event_type, sev, message)
+
         channel = channel_for_severity(sev)
         bot_token = os.environ.get("SLACK_BOT_TOKEN", "").strip()
         channel_send_ok = False
@@ -614,13 +647,56 @@ class WebhookNotifier:
             },
         )
 
+    # -- Dedup helpers (Tier-2 audit, 2026-05-21) ---------------------------
+
+    def _dedup_key(self, event_type: str, severity: str, message: str) -> tuple[str, str, int]:
+        """Build the dedup cache key.
+
+        Hash is over the FIRST 200 chars of message — bounds memory + makes
+        near-identical alerts (same event with slightly different timestamp
+        suffixes) collide. Full-message hash would suppress less, which
+        defeats the purpose for the dispatcher-loop class of incidents.
+        """
+        return (event_type, severity, hash(message[:200]))
+
+    def _is_duplicate(self, event_type: str, severity: str, message: str) -> bool:
+        """True iff an identical (key) was sent within dedup_ttl_s."""
+        import time as _time
+
+        now = _time.monotonic()
+        key = self._dedup_key(event_type, severity, message)
+        prev = self._dedup_cache.get(key)
+        if prev is None:
+            return False
+        if now - prev >= self.config.dedup_ttl_s:
+            return False
+        return True
+
+    def _record_sent(self, event_type: str, severity: str, message: str) -> None:
+        """Mark the (event_type, severity, message-hash) as just sent.
+
+        Also prunes stale entries (lazy GC) so the cache doesn't grow
+        unbounded across long-lived processes.
+        """
+        import time as _time
+
+        now = _time.monotonic()
+        key = self._dedup_key(event_type, severity, message)
+        self._dedup_cache[key] = now
+        cutoff = now - (self.config.dedup_ttl_s * 2)
+        stale = [k for k, t in self._dedup_cache.items() if t < cutoff]
+        for k in stale:
+            del self._dedup_cache[k]
+
     # -- Stats --------------------------------------------------------------
 
     @property
     def stats(self) -> dict[str, int]:
-        """Return send/fail counters."""
+        """Return send/fail/dedup counters."""
         return {
             "total_sent": self._total_sent,
             "total_failed": self._total_failed,
+            "total_deduped": self._total_deduped,
+            "dedup_cache_size": len(self._dedup_cache),
             "urls_configured": len(self.config.urls),
         }
