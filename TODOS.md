@@ -4,6 +4,33 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — 2026-05-20 PM (F11 — per-domain backtester dispatch for F4)
+
+F4 (`candidate-backtest.yml` workflow, PRs #229) shipped the substrate but its `_run_walk_forward` invocation only works cleanly for domains whose data layout matches the generic `WalkForwardLiveBacktester` (basically: crypto, with caveats). Verified live on gmk 2026-05-20:
+
+- **equities** — `data/equities/` has 13,896 parquet files but they're fundamentals (cash_flow/dark_pool/etc.), not OHLC. `_load_equities_data` walks them, finds no `close/price/ticker` columns, returns empty → `{sharpe: 0.0, hit_rate: 0.0}` baseline.
+- **crypto** — `RuntimeError: RiskManager refusing to start: layer(s) ['enforce_cvar_gate', 'enforce_feature_health'] disabled in config but SIBYL_RISK_OVERRIDE env var not set`. Needs the freeze script to set the override.
+- **nfl / mlb / nhl** — no `data/<domain>/` parquet at all. Data lives in postgres. `_load_<domain>_data` doesn't exist; backtester returns empty.
+- **weather** — same as sports, postgres-backed.
+- **economics** — wasn't reached but presumably the same class.
+
+PR #232 added a guard to `freeze_baseline.py` so it refuses to write all-zero baselines (a zero baseline is worse than no baseline — every candidate would trivially look like a win). Until F11 lands, the CI workflow correctly reports `NO_BASELINE` verdicts for every candidate.
+
+**F11 scope** — per-domain backtester dispatch:
+- [ ] **Equities** — wrap the existing `sibyl backtest equities --model <dir>` CLI which uses `EquitiesWalkForwardBacktester` and knows the equities data layout. Use the rank_ic/rank_ic_ir/hit_rate metric shape per `models/registry.json` for equities_v7.
+- [ ] **Crypto** — either set `SIBYL_RISK_OVERRIDE=baseline_freeze` in the harness OR use a thinner backtest path that doesn't instantiate the full RiskManager. Crypto's parquet layout (`data/crypto/<SYMBOL>_<INTERVAL>.parquet`) does match the generic loader so this is the closest to working today.
+- [ ] **Sports (nfl/mlb/nhl)** — invoke the domain-specific `NFLBacktester` / `MLBBacktester` / `NHLBacktester` which read from postgres. Different metric shape (`spread_mae/total_mae/win_accuracy/win_auc` per registry).
+- [ ] **Weather** — `WeatherBacktester` against `weather_predictions` table.
+- [ ] **Economics** — `EconomicsBacktester` against `economics_predictions` table.
+
+Each domain branch goes in a dispatch table in `freeze_baseline.py` + the matching path in `ci_backtest_candidate.py::_run_candidate_backtest` (replace the single `_run_walk_forward` call). Metric shapes vary, so `promotion_gate.decide` must handle each (it currently expects ic/sharpe/hit_rate — check that it's resilient to different keys or add a normalizer).
+
+Estimated effort: ~1 day per domain, sequenced. Crypto first (closest to working), equities second (CLI exists), then sports as one batch (shared backtester pattern), then weather + economics.
+
+Until F11 ships: F4 is **functionally inert** for production candidates — workflow runs, comments verdicts, but every verdict is `NO_BASELINE` because the freeze step refuses to write zeros.
+
+---
+
 ## Open — Session 2026-05-18 (post-v17-merge audit)
 
 Source: `.serena/memories/plans/2026-05-18_v17-stack-comprehensive-fix-plan.md`. Issues surfaced when the v17 cohort training run died at OOM after 7 hours and the post-mortem audit found 20 items across 9 phases. Phases A-F + E shipped; H tracking what's left or worth highlighting going forward.
