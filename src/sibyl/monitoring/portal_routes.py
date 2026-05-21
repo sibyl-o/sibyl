@@ -99,6 +99,14 @@ PAGES = {
     # open PRs with CI rollup, mergeable state, stacked-PR detection,
     # and a click-to-drill modal. Sits next to /cicd in the nav.
     "prs": "prs.html",
+    # Per-domain ADR-004 promotion-gate progress (4-week clock, 100+ events,
+    # reconciliation, operator approval). Pre-2026-05-21 the page existed
+    # in pages/ but was missing from this dict so the nav link 404'd.
+    "paper-soak": "paper-soak.html",
+    # Paper-book operator view (2026-05-21 audit): per-domain paper traders +
+    # positions + DX P&L + Festina shadow NAV + data-freshness matrix +
+    # activity feed. Backed by /api/portal/paper-book/* endpoints.
+    "paper-book": "paper-book.html",
     "settings": "settings.html",
 }
 
@@ -3618,6 +3626,305 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         except Exception as exc:  # noqa: BLE001
             logger.warning("paper_soak detail failed for %s: %s", domain, exc)
             return {"domain": domain, "error": _safe_error(exc)}
+
+    # -- Paper book / DX strategies / data freshness / Festina P&L ---------
+    #
+    # Backs the `paper-book.html` page added by the 2026-05-21 audit. All
+    # endpoints soft-fail to "no data" so partial outages render rather
+    # than 500-ing the page.
+
+    @router.get("/api/portal/paper-book/summary")
+    async def api_portal_paper_book_summary(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Domain strip: one row per paper trader with equity / pnl / pos count."""
+        try:
+            states = reader.read_paper_states()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("paper-book summary: read_paper_states failed: %s", exc)
+            return {"traders": [], "count": 0, "error": _safe_error(exc)}
+        traders: list[dict[str, Any]] = []
+        for s in states:
+            equity = (
+                int(s.get("initial_equity_cents") or 0)
+                + int(s.get("realized_pnl_cents") or 0)
+                + int(s.get("unrealized_pnl_cents") or 0)
+            )
+            traders.append(
+                {
+                    "label": s.get("label") or s.get("version"),
+                    "domain": s.get("domain"),
+                    "version": s.get("version"),
+                    "model_status": s.get("model_status", "unknown"),
+                    "equity_cents": equity,
+                    "realized_pnl_cents": int(s.get("realized_pnl_cents") or 0),
+                    "unrealized_pnl_cents": int(s.get("unrealized_pnl_cents") or 0),
+                    "open_positions": int(s.get("open_positions") or 0),
+                    "kill_switch_active": bool(s.get("kill_switch_active")),
+                    "last_activity_at": s.get("last_activity_at"),
+                }
+            )
+        # Stable sort by label for deterministic UI ordering.
+        traders.sort(key=lambda t: (t.get("domain") or "", t.get("label") or ""))
+        return {"traders": traders, "count": len(traders)}
+
+    @router.get("/api/portal/data-freshness")
+    async def api_portal_data_freshness(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-source data feed status: env-var present + last fetch age.
+
+        Mirrors the audit script's data-feeds table so the dashboard
+        surfaces in real-time what `scripts/audits/paper_trading_audit.py`
+        captures in the markdown snapshot.
+        """
+        import os
+        import time as _time
+        from pathlib import Path as _Path
+
+        feeds = [
+            ("FMP", "FMP_API_KEY", ["data/festina/fundamentals.json"]),
+            (
+                "UnusualWhales",
+                "UW_API_KEY",
+                [
+                    "data/festina/insider.json",
+                    "data/festina/dark_pool.json",
+                    "data/festina/options_flow.json",
+                ],
+            ),
+            (
+                "CryptoQuant",
+                "CRYPTOQUANT_API_KEY",
+                [
+                    "data/crypto/exchange_flow_btc_reserve.parquet",
+                    "data/crypto/exchange_flow_btc_inflow.parquet",
+                ],
+            ),
+            (
+                "Polygon",
+                "POLYGON_API_KEY",
+                ["data/equities/splits.parquet", "data/equities/dividends.parquet"],
+            ),
+            (
+                "FRED",
+                "FRED_API_KEY",
+                ["data/crypto/macro_vix.parquet", "data/crypto/macro_dgs10.parquet"],
+            ),
+            ("Finnhub", "FINNHUB_API_KEY", ["data/equities/earnings_calendar.parquet"]),
+            ("Alpaca IEX", "APCA_API_KEY_ID", ["data/equities/prices"]),
+            ("Kraken", "KRAKEN_API_KEY", ["data/crypto/kraken"]),
+            ("Kalshi", "KALSHI_KEY_ID", []),
+            ("Deribit", "DERIBIT_CLIENT_ID", ["/tmp/sibyl-dx/deribit_edges.json"]),
+            ("nflfastR", None, ["data/nfl"]),
+            ("Statcast (MLB)", None, ["data/mlb"]),
+        ]
+        now = _time.time()
+        results = []
+        for source, env_var, probes in feeds:
+            env_present = None if env_var is None else bool(os.environ.get(env_var))
+            newest: float | None = None
+            for p in probes:
+                cand = _Path(p) if p.startswith("/") else project_root / p
+                if cand.is_dir():
+                    for f in cand.rglob("*"):
+                        if f.is_file():
+                            try:
+                                m = f.stat().st_mtime
+                            except OSError:
+                                continue
+                            if newest is None or m > newest:
+                                newest = m
+                else:
+                    try:
+                        m = cand.stat().st_mtime
+                        if newest is None or m > newest:
+                            newest = m
+                    except OSError:
+                        continue
+            age_s = None if newest is None else (now - newest)
+            results.append(
+                {
+                    "source": source,
+                    "env_var": env_var,
+                    "env_present": env_present,
+                    "last_fetch_at": (
+                        datetime.fromtimestamp(newest, tz=UTC).isoformat() if newest else None
+                    ),
+                    "age_s": age_s,
+                    "status": (
+                        "missing"
+                        if newest is None
+                        else "stale"
+                        if age_s and age_s > 86400 * 2
+                        else "fresh"
+                    ),
+                }
+            )
+        return {"feeds": results, "count": len(results)}
+
+    @router.get("/api/portal/dx-strategies")
+    async def api_portal_dx_strategies(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-strategy DX checkpoint summary (paper books only).
+
+        Walks `data/dx_paper_*_checkpoint.json` — one per OCaml DX
+        paper strategy — and surfaces NAV / position count / age. The
+        existing /api/portfolio-greeks endpoint covers cross-strategy
+        Greeks; this answers "per-strategy P&L".
+        """
+        import time as _time
+
+        data_dir = project_root / "data"
+        if not data_dir.is_dir():
+            return {"strategies": [], "count": 0}
+        out: list[dict[str, Any]] = []
+        now = _time.time()
+        for ckpt_path in sorted(data_dir.glob("dx_paper*checkpoint.json")):
+            try:
+                age_s = now - ckpt_path.stat().st_mtime
+                blob = json.loads(ckpt_path.read_text())
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("dx-strategies: %s parse failed: %s", ckpt_path.name, exc)
+                continue
+            # OCaml DX checkpoints share a rough shape — guard on dict.
+            if not isinstance(blob, dict):
+                continue
+            positions = blob.get("positions") or []
+            nav = blob.get("nav_cents") or blob.get("balance_cents") or blob.get("equity_cents")
+            realized = blob.get("realized_pnl_cents")
+            unrealized = blob.get("unrealized_pnl_cents")
+            strategy_name = blob.get("strategy") or ckpt_path.stem.replace("dx_paper_", "").replace(
+                "_checkpoint", ""
+            )
+            out.append(
+                {
+                    "strategy": strategy_name,
+                    "checkpoint": ckpt_path.name,
+                    "nav_cents": nav,
+                    "realized_pnl_cents": realized,
+                    "unrealized_pnl_cents": unrealized,
+                    "n_positions": (len(positions) if isinstance(positions, list) else 0),
+                    "age_s": age_s,
+                }
+            )
+        return {"strategies": out, "count": len(out)}
+
+    @router.get("/api/portal/equities-horizons")
+    async def api_portal_equities_horizons(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-horizon equities paper-trader equity series.
+
+        Sources `data/equities_h<H>/paper_state.json` for each of the
+        21/42/63/84/175 horizon paper traders, plus the canonical
+        252d trader (`data/equities/paper_state.json`).
+        """
+        data_dir = project_root / "data"
+        horizons: list[dict[str, Any]] = []
+        # Probe each horizon dir + the canonical 252d location.
+        candidates = [
+            (252, data_dir / "paper_state.json"),
+            (252, data_dir / "equities" / "paper_state.json"),
+        ]
+        for h in (21, 42, 63, 84, 175):
+            candidates.append((h, data_dir / f"equities_h{h}" / "paper_state.json"))
+        seen: set[int] = set()
+        for horizon, path in candidates:
+            if horizon in seen:
+                continue
+            if not path.is_file():
+                continue
+            try:
+                blob = json.loads(path.read_text())
+            except Exception:  # noqa: BLE001
+                continue
+            history = blob.get("pnl_history") or []
+            # Compact: keep at most last 252 points (1 trading year)
+            history_compact = history[-252:] if len(history) > 252 else history
+            equity = (
+                int(blob.get("initial_equity_cents") or 0)
+                + int(blob.get("realized_pnl_cents") or 0)
+                + int(blob.get("unrealized_pnl_cents") or 0)
+            )
+            positions = blob.get("positions") or {}
+            horizons.append(
+                {
+                    "horizon_days": horizon,
+                    "equity_cents": equity,
+                    "open_positions": (len(positions) if isinstance(positions, dict) else 0),
+                    "pnl_history": history_compact,
+                }
+            )
+            seen.add(horizon)
+        horizons.sort(key=lambda r: r["horizon_days"])
+        return {"horizons": horizons, "count": len(horizons)}
+
+    @router.get("/api/portal/festina/shadow-pnl")
+    async def api_portal_festina_shadow_pnl(
+        horizon: int = Query(default=90, ge=1, le=720),
+        benchmark: str = Query(default="SPY"),
+        limit: int = Query(default=180, ge=1, le=720),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Festina synthetic NAV series — answers _is Festina profitable?_
+
+        Reads `festina_shadow_equity` (migration 022) populated by
+        `sibyl festina backfill-shadow-pnl`. Returns one point per
+        (run, horizon, benchmark) ordered by snapshot_at, plus the
+        cumulative excess P&L total for the green/red header badge.
+        """
+        try:
+            from sibyl.db import SibylDatabase
+
+            db = SibylDatabase()
+            with db.get_connection() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT run_id, snapshot_at, nav_cents, long_pnl_cents,
+                           excess_pnl_cents, n_positions
+                    FROM festina_shadow_equity
+                    WHERE horizon_days = %s AND benchmark = %s
+                    ORDER BY snapshot_at DESC
+                    LIMIT %s
+                    """,
+                    (horizon, benchmark, limit),
+                )
+                rows = cur.fetchall()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("festina shadow_pnl read failed: %s", exc)
+            return {
+                "horizon_days": horizon,
+                "benchmark": benchmark,
+                "series": [],
+                "cumulative_excess_cents": 0,
+                "profitable": None,
+                "error": _safe_error(exc),
+            }
+
+        # Re-sort ASC for chart consumption.
+        rows = list(reversed(rows))
+        series = [
+            {
+                "run_id": int(r[0]),
+                "snapshot_at": (r[1].isoformat() if hasattr(r[1], "isoformat") else str(r[1])),
+                "nav_cents": int(r[2]),
+                "long_pnl_cents": int(r[3]),
+                "excess_pnl_cents": int(r[4]),
+                "n_positions": int(r[5]),
+            }
+            for r in rows
+        ]
+        cumulative = sum(s["excess_pnl_cents"] for s in series)
+        return {
+            "horizon_days": horizon,
+            "benchmark": benchmark,
+            "series": series,
+            "cumulative_excess_cents": cumulative,
+            "profitable": (cumulative > 0) if series else None,
+            "n_rows": len(series),
+        }
 
     # -- Hover-card popover data --------------------------------------------
 

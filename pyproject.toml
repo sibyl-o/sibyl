@@ -197,6 +197,9 @@ select = ["E", "F", "I", "W", "UP", "BLE"]
 # Audit code is defensive by design: a single broken check must never abort
 # the audit run. Each catch is followed by a recorded Finding or skip.
 "src/sibyl/auditing/**/*.py" = ["BLE001"]
+# Standalone audit/probe scripts: defensive-by-design (one broken check
+# must not abort the report) + long markdown table cells.
+"scripts/audits/**/*.py" = ["BLE001", "E501"]
 "src/sibyl/backtesting/**/*.py" = ["BLE001"]
 "src/sibyl/db.py" = ["BLE001"]
 "src/sibyl/cache.py" = ["BLE001"]

@@ -635,6 +635,15 @@ def train(
         "--multi-horizon",
         help="Train 63d+126d+252d ensemble (equities)",
     ),
+    horizons: str | None = typer.Option(
+        None,
+        "--horizons",
+        help=(
+            "Equities — comma-separated trading-day horizons to train as sibling "
+            "models, e.g. '21,42,63,84,175,252'. Implies --multi-horizon and "
+            "overrides the heuristic sibling set."
+        ),
+    ),
     quality_gate: float = typer.Option(
         0.0,
         "--quality-gate",
@@ -726,6 +735,7 @@ def train(
         rank_normalize=rank_normalize,
         use_meta_features=use_meta_features,
         use_mev_features=use_mev_features,
+        horizons=horizons,
     )
 
 

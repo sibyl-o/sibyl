@@ -103,6 +103,8 @@ class TestShellAndPages:
             "alpha-health",
             "cicd",
             "prs",
+            "paper-soak",
+            "paper-book",
             "settings",
         ],
     )

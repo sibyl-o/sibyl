@@ -1,0 +1,38 @@
+# Sibyl-DX paper trading — Alpaca iron condor variant.
+#
+# Sibling of paper_alpaca_delta_hedge.toml (CSP). Uses the OCaml
+# iron_condor strategy: short OTM call spread + short OTM put spread on
+# liquid index ETFs. Premium harvesting with defined-risk wings.
+#
+# Same Alpaca paper credentials; shares /tmp/sibyl-dx/ but writes its
+# own checkpoint so per-strategy P&L is attributable on the dashboard.
+
+[exchange]
+exchange = "alpaca"
+paper_mode = true
+
+[general]
+mode = "paper"
+checkpoint_path = "data/dx_paper_alpaca_iron_condor_checkpoint.json"
+ipc_dir = "/tmp/sibyl-dx"
+# Iron condor requires high-liquidity, low-skew names. Restrict to the
+# index ETFs + the most-liquid mega-caps so wing fills are achievable.
+instruments = [
+    "SPY", "QQQ", "IWM",
+    "AAPL", "MSFT", "NVDA",
+]
+
+[strategy]
+name = "iron_condor"
+
+[risk]
+initial_balance_cents = 5000000   # $50k slice of the Alpaca paper book
+max_abs_delta = 0.30
+max_abs_gamma = 0.05
+max_abs_vega = 300.0
+max_concentration = 10.0
+max_daily_loss_pct = 0.03
+max_drawdown_pct = 0.10
+max_consecutive_errors = 10
+max_position_pct = 8.0
+max_exposure_pct = 40.0
