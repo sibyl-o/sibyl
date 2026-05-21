@@ -1598,34 +1598,30 @@ def _restore_checkpoint(
                         client.register_contract(cid, mid_price_cents=50)
 
         # Restore position state into paper client so strategy sees
-        # existing holdings (prevents duplicate signals after restart)
+        # existing holdings (prevents duplicate signals after restart).
+        # Audit 2026-05-21 AU-FOLLOWUP-3: refactored from inline
+        # private-member access to use the public
+        # PaperMarketClient.sync_positions_from_local API + the
+        # PnLTracker.open_positions property. Both return / accept the
+        # canonical Position dataclass, eliminating the duplicated
+        # avg_entry computation that lived here.
         if paper:
             from sibyl.markets.paper_client import PaperMarketClient
 
             if isinstance(client, PaperMarketClient):
-                restored_count = 0
-                for cid, pos_state in pnl_tracker._positions.items():
-                    if pos_state.quantity <= 0:
-                        continue
-                    # Compute weighted average entry price from FIFO
-                    total_cost = sum(p * q for p, q in pos_state.fills_fifo)
-                    total_qty = sum(q for _, q in pos_state.fills_fifo)
-                    avg_entry = total_cost // total_qty if total_qty > 0 else 0
-                    # Set position in paper client
-                    client._positions[cid] = Position(
-                        contract_id=cid,
-                        side=pos_state.side,
-                        quantity=pos_state.quantity,
-                        avg_entry_cents=avg_entry,
-                    )
-                    restored_count += 1
-                if restored_count:
+                local_positions = pnl_tracker.open_positions
+                client.sync_positions_from_local(local_positions)
+                if local_positions:
                     # Sync paper balance to PnL tracker's cash (the
-                    # authoritative source after checkpoint restore)
+                    # authoritative source after checkpoint restore).
+                    # Cash is touched here, not in sync_positions_from_local,
+                    # because the method's contract is "positions only" \u2014
+                    # cash is a separate concern that the factory owns at
+                    # startup. Both are reset together for consistency.
                     client._balance_cents = pnl_tracker._cash_cents
                     logger.info(
                         "Restored %d positions to paper client (balance: %d\u00a2)",
-                        restored_count,
+                        len(local_positions),
                         client._balance_cents,
                     )
     except FileNotFoundError:
