@@ -68,9 +68,19 @@ def _composite_score(features: dict) -> float | None:
     Returns None when either FCF yield or ROE is NaN/missing — preferring
     coverage gaps over a half-formed score that would bias the adapter's
     cross-sectional normalization.
+
+    Field lookup order documents the 2026-05-21 gmk-deploy discovery
+    that FMP moved fcf_yield and ROE from ``ratios-ttm`` to
+    ``key-metrics-ttm``:
+      1. ``features['fmp_*']`` — FMPValueFetcher.compute_signals path
+         (preserves the pre-move artifact format for any caller still
+         using compute_signals).
+      2. ``features['_raw']['metrics_ttm']`` — direct lookup of the new
+         FMP field names. Producer adds this raw dict so the score has
+         access to whatever compute_signals dropped on the floor.
     """
-    fcf_yield = features.get("fmp_fcf_yield_ttm")
-    roe = features.get("fmp_roe_ttm")
+    fcf_yield = _resolve_field(features, "fmp_fcf_yield_ttm", "freeCashFlowYieldTTM")
+    roe = _resolve_field(features, "fmp_roe_ttm", "returnOnEquityTTM")
     if not isinstance(fcf_yield, (int, float)) or math.isnan(float(fcf_yield)):
         return None
     if not isinstance(roe, (int, float)) or math.isnan(float(roe)):
@@ -82,6 +92,23 @@ def _composite_score(features: dict) -> float | None:
     if abs(score) > 5.0 or math.isnan(score) or math.isinf(score):
         return None
     return score
+
+
+def _resolve_field(features: dict, compute_signals_key: str, raw_key: str):
+    """Look up a field across compute_signals output AND raw FMP payload.
+
+    Compute_signals' output is the canonical source when it has the value,
+    falling back to the raw metrics_ttm dict for fields that FMP relocated
+    to /key-metrics-ttm after the pre-2026-05 ratios-ttm schema.
+    """
+    primary = features.get(compute_signals_key)
+    if isinstance(primary, (int, float)) and not math.isnan(float(primary)):
+        return primary
+    raw = features.get("_raw_metrics_ttm") or {}
+    fallback = raw.get(raw_key)
+    if isinstance(fallback, (int, float)) and not math.isnan(float(fallback)):
+        return fallback
+    return None
 
 
 async def _score_live(
@@ -119,6 +146,13 @@ async def _score_live(
         if not data:
             return
         features = FMPValueFetcher.compute_signals(data)
+        # Pass-through the raw metrics_ttm dict so _composite_score can
+        # fall back to FMP's post-2026-05 field names that compute_signals
+        # doesn't pick up. Keeps compute_signals unchanged for its other
+        # callers (the equities model trainer) — they continue to see
+        # NaN until that fetcher is also updated, but the festina source
+        # works today.
+        features["_raw_metrics_ttm"] = data.get("metrics_ttm") or {}
         score = _composite_score(features)
         if score is not None:
             scores[ticker] = score

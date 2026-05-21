@@ -59,6 +59,42 @@ class TestCompositeScore:
         assert score_fundamentals._composite_score({"fmp_roe_ttm": 0.15}) is None
         assert score_fundamentals._composite_score({}) is None
 
+    def test_fallback_to_raw_metrics_ttm(self, score_fundamentals):
+        """2026-05-21 gmk-deploy regression: FMP moved freeCashFlowYieldTTM
+        and returnOnEquityTTM from /ratios-ttm to /key-metrics-ttm.
+        compute_signals still looks in ratios so returns NaN; the
+        producer's _resolve_field falls back to features['_raw_metrics_ttm'].
+        """
+        s = score_fundamentals._composite_score(
+            {
+                # compute_signals output (now NaN post-FMP-move)
+                "fmp_fcf_yield_ttm": math.nan,
+                "fmp_roe_ttm": math.nan,
+                # Raw key-metrics-ttm dict — the post-move source
+                "_raw_metrics_ttm": {
+                    "freeCashFlowYieldTTM": 0.05,
+                    "returnOnEquityTTM": 0.20,
+                },
+            }
+        )
+        assert s == pytest.approx(0.11)
+
+    def test_compute_signals_wins_over_raw(self, score_fundamentals):
+        """When compute_signals returns a valid number, that wins over
+        the raw metrics dict — preserves the canonical source priority
+        for callers that may pre-process the values."""
+        s = score_fundamentals._composite_score(
+            {
+                "fmp_fcf_yield_ttm": 0.05,
+                "fmp_roe_ttm": 0.20,
+                "_raw_metrics_ttm": {
+                    "freeCashFlowYieldTTM": 999.0,  # ignored
+                    "returnOnEquityTTM": 999.0,
+                },
+            }
+        )
+        assert s == pytest.approx(0.11)
+
     def test_extreme_outlier_dropped(self, score_fundamentals):
         # Composite > 5.0 is a data-quality red flag (post-spinoff cap
         # structure quirks, etc.). Reject rather than poison the
