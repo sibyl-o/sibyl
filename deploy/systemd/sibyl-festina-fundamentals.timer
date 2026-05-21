@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl Festina fundamentals producer timer (#43.3)
+
+[Timer]
+# Weekly Sunday 06:00 UTC. Fundamentals have a 90-day half-life so
+# daily refreshes are wasteful — weekly catches every quarterly 10-Q
+# release that drops mid-week. Sunday morning avoids contention with
+# the daily 02:30/02:45 accumulation+analyst producers.
+OnCalendar=Sun *-*-* 06:00:00
+Persistent=true
+RandomizedDelaySec=900
+Unit=sibyl-festina-fundamentals.service
+
+[Install]
+WantedBy=timers.target

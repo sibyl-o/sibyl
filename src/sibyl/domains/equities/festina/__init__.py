@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from sibyl.domains.equities.festina.accumulation_source import AccumulationSource
 from sibyl.domains.equities.festina.analyst_source import AnalystSource
+from sibyl.domains.equities.festina.fundamentals_source import FundamentalsSource
 from sibyl.domains.equities.festina.ocaml_sources import (
     OcamlStressHeadroomSource,
     OcamlVolTermSource,
@@ -36,6 +37,7 @@ __all__ = [
     "AccumulationSource",
     "AnalystSource",
     "EquitiesV7Source",
+    "FundamentalsSource",
     "OcamlStressHeadroomSource",
     "OcamlVolTermSource",
     "OcamlVrpSource",

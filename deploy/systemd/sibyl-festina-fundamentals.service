@@ -1,0 +1,32 @@
+[Unit]
+Description=Sibyl Festina fundamentals value/quality producer (#43.3)
+After=network-online.target
+Wants=network-online.target
+
+# Fetches FMP TTM ratios per ticker, computes value+quality composite
+# (0.6 * fcf_yield_ttm + 0.4 * roe_ttm), writes data/festina/fundamentals.json.
+# Default DEFAULT_WEIGHTS["fundamentals"] = 0.11. 90-day half-life —
+# slower than any other Festina source because balance sheets only update
+# quarterly.
+
+[Service]
+Type=oneshot
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/score_fundamentals.py \
+    --universe-file configs/festina_universe.txt \
+    --out data/festina/fundamentals.json \
+    --concurrency 4
+
+# 5 FMP calls per ticker × 304 tickers / concurrency 4 = ~6 min steady-state
+# (304 × 5 = 1520 calls; at 300/min that's 5 min + headroom).
+TimeoutStartSec=900
+MemoryMax=512M
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-festina-fundamentals
+
+[Install]
+WantedBy=default.target
