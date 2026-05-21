@@ -811,6 +811,118 @@ components:
         error:
           type: string
 
+    # PR #316 — paper-book operator page (paper traders + DX + Festina shadow)
+    PaperBookSummaryResponse:
+      type: object
+      properties:
+        traders:
+          type: array
+          items:
+            type: object
+            properties:
+              label: { type: string, nullable: true }
+              domain: { type: string, nullable: true }
+              version: { type: string, nullable: true }
+              model_status: { type: string }
+              equity_cents: { type: integer }
+              realized_pnl_cents: { type: integer }
+              unrealized_pnl_cents: { type: integer }
+              open_positions: { type: integer }
+              kill_switch_active: { type: boolean }
+              last_activity_at: { type: string, nullable: true }
+        count: { type: integer }
+        error: { type: string }
+
+    DataFreshnessResponse:
+      type: object
+      properties:
+        feeds:
+          type: array
+          items:
+            type: object
+            properties:
+              source: { type: string }
+              env_var: { type: string, nullable: true }
+              env_present: { type: boolean, nullable: true }
+              last_fetch_at: { type: string, nullable: true, description: "ISO 8601 UTC" }
+              age_s: { type: number, nullable: true }
+              status:
+                type: string
+                enum: [missing, stale, fresh]
+        count: { type: integer }
+
+    DxStrategiesResponse:
+      type: object
+      properties:
+        strategies:
+          type: array
+          items:
+            type: object
+            properties:
+              strategy: { type: string }
+              checkpoint: { type: string }
+              nav_cents: { type: integer, nullable: true }
+              realized_pnl_cents: { type: integer, nullable: true }
+              unrealized_pnl_cents: { type: integer, nullable: true }
+              n_positions: { type: integer }
+              age_s: { type: number }
+        count: { type: integer }
+
+    EquitiesHorizonsResponse:
+      type: object
+      properties:
+        horizons:
+          type: array
+          items:
+            type: object
+            properties:
+              horizon_days: { type: integer }
+              equity_cents: { type: integer }
+              open_positions: { type: integer }
+              pnl_history:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+        count: { type: integer }
+
+    FestinaShadowPnLResponse:
+      type: object
+      properties:
+        horizon_days: { type: integer }
+        benchmark: { type: string }
+        series:
+          type: array
+          items:
+            type: object
+            properties:
+              run_id: { type: integer }
+              snapshot_at: { type: string }
+              nav_cents: { type: integer }
+              long_pnl_cents: { type: integer }
+              excess_pnl_cents: { type: integer }
+              n_positions: { type: integer }
+        cumulative_excess_cents: { type: integer }
+        profitable:
+          type: boolean
+          nullable: true
+        n_rows: { type: integer }
+        error: { type: string }
+
+    HealthFreshnessResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        checks:
+          type: object
+          additionalProperties: true
+          description: |
+            Per-probe nested results. Known keys: `post_boot_sanity`,
+            `env_perms`. Each value is an object with at least `overall`
+            (or `violations`) plus probe-specific counts.
+
     RiskGatesResponse:
       type: object
       properties:
@@ -1562,6 +1674,30 @@ paths:
               schema:
                 $ref: '#/components/schemas/HealthResponse'
 
+  /health/freshness:
+    get:
+      tags: [observability]
+      summary: External-watcher freshness probe (auth-exempt)
+      description: |
+        Reads `data/post_boot_sanity.json` + `data/env_perms.json`.
+        Returns 200 when all sanity checks PASS, 503 if any FAILED.
+        No sensitive data — only PASS/FAIL + count summaries. Intended
+        for off-host monitors (Cloudflare healthcheck, UptimeRobot).
+      security: []
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthFreshnessResponse'
+        '503':
+          description: degraded — at least one sanity check failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthFreshnessResponse'
+
   /metrics:
     get:
       tags: [observability]
@@ -1978,6 +2114,104 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaperSoakReport'
+
+  /api/portal/paper-book/summary:
+    get:
+      tags: [risk]
+      summary: Per-domain paper-trader strip (equity, P&L, position counts, kill-switch)
+      description: |
+        One row per paper trader from `reader.read_paper_states()`.
+        Powers the paper-book operator page (PR #316).
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaperBookSummaryResponse'
+
+  /api/portal/data-freshness:
+    get:
+      tags: [observability]
+      summary: Per-feed env-var + last-fetch-age matrix
+      description: |
+        Mirrors `scripts/audits/paper_trading_audit.py` data-feeds table.
+        Probes FMP / UnusualWhales / CryptoQuant / Polygon / FRED / Finnhub /
+        Alpaca / Kraken / Kalshi / Deribit / nflfastR / Statcast.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataFreshnessResponse'
+
+  /api/portal/dx-strategies:
+    get:
+      tags: [risk]
+      summary: Per-strategy DX checkpoint P&L (Alpaca + Deribit paper books)
+      description: |
+        Walks `data/dx_paper_*_checkpoint.json` — one per OCaml DX paper
+        strategy — and surfaces NAV / position count / age.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DxStrategiesResponse'
+
+  /api/portal/equities-horizons:
+    get:
+      tags: [risk]
+      summary: Per-horizon equities paper-trader equity series
+      description: |
+        Sources `data/equities_h<H>/paper_state.json` for the
+        21/42/63/84/175 horizon paper traders + the canonical 252d.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EquitiesHorizonsResponse'
+
+  /api/portal/festina/shadow-pnl:
+    get:
+      tags: [risk]
+      summary: Festina synthetic NAV series — is Festina profitable?
+      description: |
+        Reads `festina_shadow_equity` (migration 022) populated by
+        `sibyl festina backfill-shadow-pnl`. Returns one point per
+        (run, horizon, benchmark) ordered by snapshot_at plus cumulative
+        excess and profitability verdict.
+      parameters:
+        - in: query
+          name: horizon
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 720
+            default: 90
+        - in: query
+          name: benchmark
+          schema:
+            type: string
+            default: SPY
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 720
+            default: 180
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FestinaShadowPnLResponse'
 
   /api/portal/worklist:
     get:

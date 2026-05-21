@@ -3916,7 +3916,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             }
             for r in rows
         ]
-        cumulative = sum(s["excess_pnl_cents"] for s in series)
+        cumulative = sum(int(s["excess_pnl_cents"]) for s in series)
         return {
             "horizon_days": horizon,
             "benchmark": benchmark,

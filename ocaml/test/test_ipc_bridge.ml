@@ -579,7 +579,11 @@ let test_existing_dir_tightened () =
 let test_spot_prices_missing_returns_empty () =
   let bridge = make_bridge () in
   (* No file written → graceful empty list (so a writer that runs before
-     spot_prices_service.py boots doesn't crash, just falls back). *)
+     spot_prices_service.py boots doesn't crash, just falls back).
+     Defensive pre-unlink: gmk parallel-runner pool occasionally races
+     mkdtemp + parallel suites; ensure no file shadows this assertion. *)
+  let path = bridge.base_dir ^/ "spot_prices.json" in
+  (try Core_unix.unlink path with _ -> ());
   Alcotest.(check int) "no rows" 0 (List.length (Sibyl_ipc.Bridge.read_spot_prices bridge))
 
 let test_spot_prices_valid_round_trips () =
