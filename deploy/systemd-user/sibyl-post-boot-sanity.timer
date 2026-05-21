@@ -1,0 +1,16 @@
+[Unit]
+Description=Run post-boot-sanity at boot + every 15 minutes
+
+# Tier-2 audit (2026-05-21): the 2026-05-13 outage made it clear that a
+# one-shot post-boot oneshot isn't enough — perms can regress, claude
+# CLI can disappear from PATH, zombies can spawn during the day. Fire
+# every 15 minutes so a mid-day regression surfaces in <15min.
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=15min
+Unit=sibyl-post-boot-sanity.service
+Persistent=true
+
+[Install]
+WantedBy=timers.target
