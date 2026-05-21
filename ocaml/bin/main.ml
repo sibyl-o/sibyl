@@ -452,13 +452,29 @@ let build_trading_context
      Rationale: several options strategies (iron_condor, covered_call, vrp)
      declare conviction gates that previously received a vacuous 0.5 (fixed
      2026-04-23), so they can trade autonomously if registered. Fail-closed
-     at startup rather than hope the per-strategy gates are all sound. *)
+     at startup rather than hope the per-strategy gates are all sound.
+
+     W6 (2026-05-21): covered_call shadow soak. SIBYL_ADR002_SHADOW=true
+     adds covered_call to the allowlist without unlocking other strategies
+     and without the OVERRIDE big-hammer. A 4-week paper soak (per
+     inherited-raven W6) verifies IC > 0, assignment rate < 25%, and
+     max single-position loss < 1.5x avg theta before promoting to live. *)
   let () =
     let name = config.strategy.name in
+    let shadow_enabled =
+      match Sys.getenv "SIBYL_ADR002_SHADOW" with
+      | Some v ->
+        (match String.lowercase v with
+         | "true" | "1" | "yes" -> true
+         | _ -> false)
+      | None -> false
+    in
     let adr002_allowed =
-      List.mem ~equal:String.equal
-        [ "csp"; "cash_secured_put"; "delta_hedge"; "deep_hedger" ]
-        name
+      let base = [ "csp"; "cash_secured_put"; "delta_hedge"; "deep_hedger" ] in
+      let with_shadow =
+        if shadow_enabled then "covered_call" :: base else base
+      in
+      List.mem ~equal:String.equal with_shadow name
     in
     if not adr002_allowed then begin
       match Sys.getenv "SIBYL_ADR002_OVERRIDE" with
@@ -467,10 +483,15 @@ let build_trading_context
           name reason
       | _ ->
         eprintf "[adr002] Strategy %s is NOT on the ADR-002 production \
-                 allowlist. Set SIBYL_ADR002_OVERRIDE=<reason> to force a \
-                 run. See docs/adr/002-festina-operating-discipline.md.\n%!" name;
+                 allowlist. For covered_call shadow soak, set \
+                 SIBYL_ADR002_SHADOW=true. For other strategies, set \
+                 SIBYL_ADR002_OVERRIDE=<reason> to force a run. See \
+                 docs/adr/002-festina-operating-discipline.md.\n%!" name;
         exit 1
     end
+    else if String.equal name "covered_call" && shadow_enabled then
+      eprintf "[adr002] Strategy covered_call: shadow soak engaged (W6, \
+               4-week paper before promotion to live)\n%!"
   in
   (* Strategy dispatch *)
   let strategy, interval =
