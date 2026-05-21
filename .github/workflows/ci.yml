@@ -67,8 +67,14 @@ jobs:
   # at Free tier). Pre-commit hook (.pre-commit-config.yaml) blocks
   # local commits; this job catches anything that bypassed pre-commit
   # (contributor without the hook installed, --no-verify push, etc).
+  # Chained to workflow-lint (2026-05-20 CI saturation fix): both jobs
+  # finish in <1 min each but each holds a runner slot. The 7-runner
+  # gmk pool is CPU-bound under paper-trader + DX load; running these
+  # sequentially saves 1 concurrent slot per CI run for ~30s wall-time
+  # cost.
   secret-scan:
     runs-on: self-hosted
+    needs: workflow-lint
     timeout-minutes: 3
     # gitleaks-action needs read access to the repo and to PR commits.
     # The repo-level default workflow-token permission is `read` (per
@@ -140,17 +146,18 @@ jobs:
 
   # Phase L.25 — sharded test matrix.
   #
-  # Trade-off note: with a single self-hosted runner today, shards run
-  # SEQUENTIALLY so wall time does not improve (slightly worse, in fact,
-  # because each shard re-runs setup). Net wins: per-shard pass/fail
-  # surfaces in the GH Actions UI, fast failures don't have to wait for
-  # the whole 18k-test job to finish, and the moment a 2nd runner is
-  # added the matrix runs in parallel for free.
+  # 2026-05-20 CI saturation fix: collapsed 3 shards → 2. The 7-runner
+  # gmk pool sits behind a load avg of ~76 on 16 cores (paper traders
+  # + DX + IB Gateway compete for CPU), so a single CI run fanning out
+  # to 7 parallel jobs queued each one ~5-8 min for CPU. Two bigger
+  # shards = fewer concurrent jobs per run = more headroom for sibling
+  # workflows (Test, Dependabot) to interleave.
   #
-  # Shard split balances test volume:
-  #   - domains    — 360 test modules (crypto + equities are biggest)
-  #   - trading-ml — trading + learning + monitoring (~210 modules)
-  #   - infra      — everything else (~300 modules)
+  # Shard split (approx tests per CLAUDE.md):
+  #   - domains     — crypto+mlb+nhl+nfl+weather+equities+economics+
+  #                   futures (~3000 unit tests)
+  #   - non-domains — trading+learning+monitoring+risk+execution+
+  #                   everything else (~5000 unit tests)
   test:
     runs-on: self-hosted
     timeout-minutes: 25
@@ -160,10 +167,9 @@ jobs:
         include:
           - shard: domains
             paths: tests/unit/domains
-          - shard: trading-ml
-            paths: tests/unit/trading tests/unit/learning tests/unit/monitoring
-          - shard: infra
+          - shard: non-domains
             paths: >-
+              tests/unit/trading tests/unit/learning tests/unit/monitoring
               tests/unit/agents tests/unit/architect tests/unit/autopilot
               tests/unit/backtesting tests/unit/chat_ops tests/unit/cli
               tests/unit/compat tests/unit/config tests/unit/deploy
