@@ -16,7 +16,13 @@
 #
 # Usage:
 #   Rscript train_nhl.R --output models/nhl_v2/bayesian
-#   Rscript train_nhl.R --test  # Smoke test with synthetic data
+#   Rscript train_nhl.R --output models/nhl_bayesian_v2/bayesian --decay-half-life 2.0
+#   Rscript train_nhl.R --decay-half-life Inf            # uniform weighting
+#   Rscript train_nhl.R --test                            # smoke test (synthetic data)
+#
+# Decay weighting: per-observation `weights(decay_weight)` in the brms
+# formula. Default 2y half-life matches FiveThirtyEight NHL Elo y-to-y
+# carryover (~71% of prior season's strength). Inf disables decay.
 #
 # Dependencies:
 #   install.packages(c("brms", "posterior", "jsonlite", "DBI", "RPostgres"))
@@ -31,6 +37,9 @@ suppressPackageStartupMessages({
 args <- commandArgs(trailingOnly = TRUE)
 output_dir <- "models/nhl_v2/bayesian"
 test_mode <- FALSE
+# Default half-life 2.0 seasons — FiveThirtyEight NHL Elo y-to-y carryover.
+# Inf disables decay (uniform weighting across all seasons).
+decay_half_life <- 2.0
 
 i <- 1
 while (i <= length(args)) {
@@ -40,10 +49,17 @@ while (i <= length(args)) {
   } else if (args[i] == "--test") {
     test_mode <- TRUE
     i <- i + 1
+  } else if (args[i] == "--decay-half-life" && i < length(args)) {
+    val <- args[i + 1]
+    decay_half_life <- if (val %in% c("Inf", "inf")) Inf else as.numeric(val)
+    i <- i + 2
   } else {
     i <- i + 1
   }
 }
+
+cat(sprintf("Decay half-life: %s seasons\n",
+    if (is.infinite(decay_half_life)) "Inf (uniform)" else format(decay_half_life)))
 
 # --- Feature names (skater/team fixed effects matching NHLFeatureExtractor) ---
 # These are the core skater-derived features used as fixed effects.
@@ -307,7 +323,7 @@ build_feature_matrix <- function(nhl_data) {
   }
 
   feature_cols <- c(FEATURE_NAMES, "home_team", "away_team",
-                    "goalie_home", "goalie_away", "home_win")
+                    "goalie_home", "goalie_away", "home_win", "season")
   df <- games[, feature_cols, drop = FALSE]
 
   cat(sprintf("  Feature matrix: %d rows × %d features\n", nrow(df), length(FEATURE_NAMES)))
@@ -356,16 +372,21 @@ generate_synthetic_data <- function(n = 500) {
   df$goalie_home <- goalie_home
   df$goalie_away <- goalie_away
   df$home_win <- home_win
+  # All synthetic rows treated as current-season so decay_weight=1.0
+  df$season <- as.integer(format(Sys.Date(), "%Y"))
 
   return(df)
 }
 
 # --- Model fitting via brms ---
 fit_model <- function(df) {
-  # Build the formula: fixed effects + 4 random intercept groups
+  # Build the formula: fixed effects + 4 random intercept groups + per-obs
+  # weights(decay_weight). brms passes the weight column to Stan's
+  # `target += weight * bernoulli_logit_lpmf(...)` — equivalent to upweighting
+  # recent rows in the joint likelihood without changing n_observations.
   fixed_rhs <- paste(FEATURE_NAMES, collapse = " + ")
   formula_str <- paste0(
-    "home_win ~ ", fixed_rhs,
+    "home_win | weights(decay_weight) ~ ", fixed_rhs,
     " + (1 | home_team) + (1 | away_team)",
     " + (1 | goalie_home) + (1 | goalie_away)"
   )
@@ -438,6 +459,23 @@ cat(sprintf("  Teams: %d unique home, %d unique away\n",
 cat(sprintf("  Goalies: %d unique home, %d unique away\n",
             length(unique(df$goalie_home)), length(unique(df$goalie_away))))
 cat(sprintf("Output: %s\n\n", output_dir))
+
+# Per-observation exponential decay weights. Current season = 1.0;
+# older seasons decay as 0.5^((current - season) / half_life). Effective
+# when training on multi-season backfills so team + goalie random effects
+# reflect recent rosters rather than averaging across 15+ years of
+# league evolution.
+current_season <- max(df$season)
+if (is.infinite(decay_half_life)) {
+  df$decay_weight <- 1.0
+} else {
+  df$decay_weight <- 0.5 ^ ((current_season - df$season) / decay_half_life)
+}
+season_weights <- aggregate(decay_weight ~ season, data = df, FUN = mean)
+cat("Per-season decay weights (top 5):\n")
+print(tail(season_weights[order(season_weights$season), ], 5))
+cat(sprintf("Effective sample size: %.0f of %d observations\n",
+    sum(df$decay_weight), nrow(df)))
 
 # Fit model
 fit <- fit_model(df)

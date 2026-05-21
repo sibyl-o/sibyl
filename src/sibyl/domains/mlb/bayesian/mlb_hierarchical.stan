@@ -53,6 +53,11 @@ data {
   array[N] int<lower=1, upper=N_away_team> away_team;
   array[N] int<lower=1, upper=N_starter_home> starter_home;
   array[N] int<lower=1, upper=N_starter_away> starter_away;
+
+  // Per-observation likelihood weights (typically exponential decay
+  // 0.5^((current_season - season) / half_life)). Pass a vector of 1.0s
+  // to disable reweighting; the prior on every parameter is unaffected.
+  vector<lower=0>[N] weights;
 }
 
 parameters {
@@ -113,7 +118,11 @@ model {
 
   // --- Likelihood ---
 
-  // Construct linear predictor: global + fixed + 4 random effect groups
+  // Construct linear predictor: global + fixed + 4 random effect groups.
+  // Per-observation `weights[n]` multiplies each row's log-likelihood
+  // contribution (exponential decay across seasons by default). When all
+  // weights are 1.0 this reduces exactly to the vectorized form
+  // `y ~ bernoulli_logit(eta)`.
   {
     vector[N] eta = alpha + X * beta;
     for (n in 1:N) {
@@ -121,8 +130,8 @@ model {
               + re_away_team[away_team[n]]
               + re_starter_home[starter_home[n]]
               + re_starter_away[starter_away[n]];
+      target += weights[n] * bernoulli_logit_lpmf(y[n] | eta[n]);
     }
-    y ~ bernoulli_logit(eta);
   }
 }
 

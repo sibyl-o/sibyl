@@ -27,6 +27,17 @@
 #   Rscript train_mlb.R --output models/mlb_v3/bayesian
 #   Rscript train_mlb.R --test          # Smoke test with synthetic data
 #   Rscript train_mlb.R --seasons 2022:2025
+#   Rscript train_mlb.R --decay-half-life 3.0  # 3y half-life (MLB sabermetric default)
+#   Rscript train_mlb.R --decay-half-life Inf  # uniform weighting
+#
+# Decay weighting: per-observation exponential decay
+# 0.5^((current_season - season) / half_life) passed into Stan as a
+# `weights` vector. The Stan model upweights recent rows via
+# `target += weights[n] * bernoulli_logit_lpmf(...)`. Default 3y half-life
+# matches the MLB sabermetric tradition (Davenport / Fangraphs Marcel
+# projections weight current/prior/2-prior at 5/4/3) — much longer than
+# NFL (1.5y) or NHL (2y) because MLB's per-team sample size is ~10x
+# (162 vs 17-82 games/season).
 #
 # Dependencies:
 #   install.packages(c("cmdstanr", "posterior", "jsonlite", "DBI", "RPostgres"))
@@ -44,6 +55,9 @@ args <- commandArgs(trailingOnly = TRUE)
 output_dir <- "models/mlb_v3/bayesian"
 test_mode <- FALSE
 seasons <- 2022:as.integer(format(Sys.Date(), "%Y"))
+# Default half-life 3.0 seasons — MLB sabermetric Marcel-style weighting.
+# Inf disables decay (uniform weighting across all rows).
+decay_half_life <- 3.0
 
 i <- 1
 while (i <= length(args)) {
@@ -57,6 +71,10 @@ while (i <= length(args)) {
     parts <- strsplit(args[i + 1], ":")[[1]]
     seasons <- as.integer(parts[1]):as.integer(parts[2])
     i <- i + 2
+  } else if (args[i] == "--decay-half-life" && i < length(args)) {
+    val <- args[i + 1]
+    decay_half_life <- if (val %in% c("Inf", "inf")) Inf else as.numeric(val)
+    i <- i + 2
   } else {
     i <- i + 1
   }
@@ -64,6 +82,9 @@ while (i <= length(args)) {
 
 # Validate seasons are safe integers (prevent SQL injection)
 stopifnot(all(!is.na(as.integer(seasons))))
+
+cat(sprintf("Decay half-life: %s seasons\n",
+    if (is.infinite(decay_half_life)) "Inf (uniform)" else format(decay_half_life)))
 
 # --- Feature names for the Stan model ---
 # These are the rolling features computed from game-level boxscores.
@@ -344,6 +365,9 @@ generate_synthetic_data <- function(n = 500) {
     away_team = away_team,
     starter_home = starter_home,
     starter_away = starter_away,
+    # All synthetic rows treated as current-season so decay_weight=1.0
+    # under any finite half-life (and the test path stays deterministic).
+    season = as.integer(format(Sys.Date(), "%Y")),
     X,
     stringsAsFactors = FALSE
   )
@@ -352,7 +376,7 @@ generate_synthetic_data <- function(n = 500) {
 }
 
 # --- Prepare Stan data ---
-prepare_stan_data <- function(data) {
+prepare_stan_data <- function(data, decay_half_life = Inf) {
   # Integer-code random effect levels
   home_teams <- sort(unique(data$home_team))
   away_teams <- sort(unique(data$away_team))
@@ -372,6 +396,22 @@ prepare_stan_data <- function(data) {
 
   X_std <- sweep(sweep(X_raw, 2, X_means), 2, X_sds, "/")
 
+  # Per-observation exponential decay weights consumed by Stan's
+  # `target += weights[n] * bernoulli_logit_lpmf(...)`. With Inf half-life
+  # the weights are all 1.0 (uniform); the Stan model then reduces to the
+  # ordinary unweighted bernoulli likelihood.
+  current_season <- max(data$season)
+  if (is.infinite(decay_half_life)) {
+    weights <- rep(1.0, nrow(data))
+  } else {
+    weights <- 0.5 ^ ((current_season - data$season) / decay_half_life)
+  }
+  season_weights <- aggregate(weights, by = list(season = data$season), FUN = mean)
+  cat("Per-season decay weights (top 5):\n")
+  print(tail(season_weights[order(season_weights$season), ], 5))
+  cat(sprintf("Effective sample size: %.0f of %d observations\n",
+      sum(weights), nrow(data)))
+
   stan_data <- list(
     N = nrow(data),
     K = length(ROLLING_FEATURES),
@@ -385,6 +425,7 @@ prepare_stan_data <- function(data) {
     away_team = away_team_idx,
     starter_home = starter_home_idx,
     starter_away = starter_away_idx,
+    weights = weights,
     # Standardization metadata (for export un-standardization)
     X_means = X_means,
     X_sds = X_sds,
@@ -426,7 +467,8 @@ fit_model <- function(stan_data) {
   stan_data_list <- stan_data[c("N", "K", "N_home_team", "N_away_team",
                                  "N_starter_home", "N_starter_away",
                                  "y", "X", "home_team", "away_team",
-                                 "starter_home", "starter_away")]
+                                 "starter_home", "starter_away",
+                                 "weights")]
 
   fit <- model$sample(
     data = stan_data_list,
@@ -470,8 +512,8 @@ cat(sprintf("  Pitchers: %d home, %d away\n",
 cat(sprintf("  Features: %d rolling diffs\n", length(ROLLING_FEATURES)))
 cat(sprintf("Output: %s\n\n", output_dir))
 
-# Prepare Stan data (standardize features, integer-code levels)
-stan_data <- prepare_stan_data(data)
+# Prepare Stan data (standardize features, integer-code levels, decay weights)
+stan_data <- prepare_stan_data(data, decay_half_life = decay_half_life)
 
 # Fit model
 fit <- fit_model(stan_data)
