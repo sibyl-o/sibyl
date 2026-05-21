@@ -1,0 +1,23 @@
+[Unit]
+Description=Sibyl stale-halt scrubber (W7.1)
+After=network-online.target
+Wants=network-online.target
+
+# Hourly oneshot that clears halts older than 24h with no recent
+# sibyl_events kill_switch/risk_breach evidence. Records each clear as
+# a lessons row with kind='auto_clear' for operator audit.
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/clear_stale_halts.py
+
+TimeoutStartSec=300
+MemoryMax=256M
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-halt-scrubber
+
+[Install]
+WantedBy=default.target
