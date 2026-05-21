@@ -128,7 +128,7 @@ Source: `~/.claude/plans/check-our-recent-git-humming-mitten.md` (per-area lands
 - [ ] **[E2] Equities multi-horizon shadow** (~2 weeks). Operator picks horizon: monthly (21d), quarterly (63d), or weekly (5d). Train v8-family sibling, register as `candidate`, run 4-week paper soak. Opens new alpha dimension — no live model at 30d+ other than 252d.
 - [ ] **[S2] W5.2 — MLB cohort harness** (~3 weeks). Trail W5.1 by one phase. R-ingestion port migration needed first (`localhost:5544/devdb01` → `localhost:5433/sibyl`, PR #113 follow-up).
 - [ ] **[S3] W5.3 — NHL cohort harness** (~3 weeks). Sequential to W5.2.
-- [ ] **[W7] OpenClaw step-up** — **W7.1 (stale-halt scrubber) shipped** via PR #271 + #275 fix (`scripts/clear_stale_halts.py` + `sibyl-halt-scrubber.{service,timer}`). Remainder: W7.2 auto-route LOW-severity drift tickets (PSI 0.10–0.20 band) without operator gate. Files: `src/sibyl/architect/`, `src/sibyl/chat_ops/actions.py`, `src/sibyl/mcp/`.
+- [x] **[W7] OpenClaw step-up** — **fully shipped**: W7.1 (stale-halt scrubber) via PR #271 + #275 fix; W7.2 (auto-route LOW-severity drift tickets) via PR #335 with three-band PSI routing (LOW priority=2, MEDIUM priority=4, HIGH priority=7) — uses existing ResearchQueue priority mechanism so LOW queues behind HIGH without an explicit operator gate.
 
 **Tier 3 — backlog (substrate exists, needs research direction):**
 - [x] **[L1] Lessons consult layer** — **fully shipped**: PR #329 (kill-switch consult + `/api/portal/lessons/lookup` endpoint) + PR #333 (FlashCrashDetector consult on CRITICAL transition with two-topic dedupe + log-spam-on-persistence guard mirroring PR #300). Phase 2 RAG embedding deferred until volume justifies.
