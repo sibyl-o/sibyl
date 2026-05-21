@@ -430,6 +430,97 @@ class TestDedup:
         await n.notify("kill_switch", "halt", severity="warning")
         assert n.stats["total_deduped"] == 1  # third send not dedup'd
 
+    # ─── γ-2: chat_action hook integration ──────────────────────────
+
+    @pytest.mark.asyncio
+    async def test_chat_action_hook_called_on_warning(self):
+        """γ-2: warning severity fires the chat-action hook AFTER dedup check."""
+        calls = []
+
+        def hook(event_type, message, severity, details):
+            calls.append({"event_type": event_type, "severity": severity})
+            return 12345  # mock action_id
+
+        n = WebhookNotifier(WebhookConfig(urls=[]), chat_action_hook=hook)
+        await n.notify("model_degradation", "drift detected", severity="warning")
+        assert len(calls) == 1
+        assert calls[0]["event_type"] == "model_degradation"
+        assert calls[0]["severity"] == "warning"
+        assert n.stats["total_chat_actions"] == 1
+
+    @pytest.mark.asyncio
+    async def test_chat_action_hook_skipped_for_critical(self):
+        """γ-2: critical bypasses chat_action by default (pages directly)."""
+        calls = []
+
+        def hook(event_type, message, severity, details):
+            calls.append(severity)
+            return 1
+
+        n = WebhookNotifier(WebhookConfig(urls=[]), chat_action_hook=hook)
+        await n.notify("kill_switch", "halt", severity="critical")
+        assert calls == []
+        assert n.stats["total_chat_actions"] == 0
+
+    @pytest.mark.asyncio
+    async def test_chat_action_hook_skipped_for_info(self):
+        """γ-2: info severity is below the default chat-action threshold."""
+        calls = []
+
+        def hook(event_type, message, severity, details):
+            calls.append(severity)
+            return 1
+
+        n = WebhookNotifier(WebhookConfig(urls=[]), chat_action_hook=hook)
+        await n.notify("system", "fyi", severity="info")
+        assert calls == []
+
+    @pytest.mark.asyncio
+    async def test_chat_action_hook_failure_does_not_break_notify(self):
+        """γ-2: hook exceptions are swallowed; webhook path keeps running."""
+
+        def hook(event_type, message, severity, details):
+            raise RuntimeError("PG outage simulated")
+
+        n = WebhookNotifier(WebhookConfig(urls=[]), chat_action_hook=hook)
+        result = await n.notify("model_degradation", "drift", severity="warning")
+        assert result is True
+        assert n.stats["total_chat_actions"] == 0
+
+    @pytest.mark.asyncio
+    async def test_chat_action_dedup_also_suppresses_chat_action(self):
+        """γ-2: a deduplicated alert MUST NOT open a duplicate chat_action."""
+        calls = []
+
+        def hook(event_type, message, severity, details):
+            calls.append(severity)
+            return 1
+
+        n = WebhookNotifier(WebhookConfig(urls=[]), chat_action_hook=hook)
+        await n.notify("model_degradation", "drift", severity="warning")
+        await n.notify("model_degradation", "drift", severity="warning")
+        await n.notify("model_degradation", "drift", severity="warning")
+        assert len(calls) == 1
+        assert n.stats["total_chat_actions"] == 1
+        assert n.stats["total_deduped"] == 2
+
+    @pytest.mark.asyncio
+    async def test_chat_action_severities_override(self):
+        """γ-2: operators can extend chat_action_severities to include critical."""
+        calls = []
+
+        def hook(event_type, message, severity, details):
+            calls.append(severity)
+            return 1
+
+        cfg = WebhookConfig(
+            urls=[],
+            chat_action_severities=frozenset({"warning", "critical"}),
+        )
+        n = WebhookNotifier(cfg, chat_action_hook=hook)
+        await n.notify("kill_switch", "halt", severity="critical")
+        assert calls == ["critical"]
+
     @pytest.mark.asyncio
     async def test_lazy_prune_keeps_cache_bounded(self, monkeypatch):
         import time

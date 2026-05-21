@@ -152,6 +152,19 @@ class WebhookConfig:
     dedup_ttl_s: float = 300.0
     dedup_bypass_severities: frozenset[str] = frozenset({"critical"})
 
+    # Tier-2 audit γ-2 (2026-05-21): chat_actions integration. When a
+    # severity in `chat_action_severities` alert is NOT a duplicate,
+    # also invoke `chat_action_hook(event_type, message, severity,
+    # details)` so the chatops portal can render + the operator can
+    # ack. Default set: {"warning"}. Critical is NOT in the default
+    # set because hard-safety events page directly via the webhook
+    # channel and shouldn't queue behind ack workflow.
+    #
+    # The hook is a callable (not imported directly to avoid a
+    # circular dependency between monitoring + chat_ops). Callers wire
+    # it via `WebhookNotifier(config=..., chat_action_hook=fn)`.
+    chat_action_severities: frozenset[str] = frozenset({"warning"})
+
     def __post_init__(self) -> None:
         if self.require_https:
             for url in self.urls:
@@ -257,7 +270,12 @@ class WebhookNotifier:
     silently lost.
     """
 
-    def __init__(self, config: WebhookConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: WebhookConfig | None = None,
+        *,
+        chat_action_hook: Any = None,
+    ) -> None:
         self.config = config or WebhookConfig()
         self._total_sent = 0
         self._total_failed = 0
@@ -265,6 +283,12 @@ class WebhookNotifier:
         # message_hash) → last-sent epoch. Pruned lazily on each notify().
         self._total_deduped = 0
         self._dedup_cache: dict[tuple[str, str, int], float] = {}
+        # γ-2 hook: callable (event_type, message, severity, details) →
+        # action_id|None. Invoked AFTER the webhook fires for severities
+        # in config.chat_action_severities. Decoupled from chat_ops
+        # imports — caller wires the hook to ChatActions().request_alert.
+        self._chat_action_hook = chat_action_hook
+        self._total_chat_actions = 0
 
     # -- Factory ------------------------------------------------------------
 
@@ -358,6 +382,26 @@ class WebhookNotifier:
                 )
                 return True
             self._record_sent(event_type, sev, message)
+
+        # γ-2 audit hook (2026-05-21): persist a chat_action row so the
+        # chatops portal can render + the operator can ack. Fires only
+        # for severities in config.chat_action_severities (default
+        # {"warning"}). Critical bypasses to avoid queuing paging-grade
+        # urgency. Best-effort — hook failures never break the webhook
+        # send path below.
+        if self._chat_action_hook is not None and sev in self.config.chat_action_severities:
+            try:
+                action_id = self._chat_action_hook(event_type, message, sev, details)
+                if action_id is not None:
+                    self._total_chat_actions += 1
+                    logger.debug(
+                        "webhook + chat_action: event=%s severity=%s action_id=%s",
+                        event_type,
+                        sev,
+                        action_id,
+                    )
+            except Exception as exc:  # noqa: BLE001 — never break webhook on hook failure
+                logger.warning("chat_action_hook raised: %s", exc)
 
         channel = channel_for_severity(sev)
         bot_token = os.environ.get("SLACK_BOT_TOKEN", "").strip()
@@ -692,11 +736,12 @@ class WebhookNotifier:
 
     @property
     def stats(self) -> dict[str, int]:
-        """Return send/fail/dedup counters."""
+        """Return send/fail/dedup/chat-action counters."""
         return {
             "total_sent": self._total_sent,
             "total_failed": self._total_failed,
             "total_deduped": self._total_deduped,
+            "total_chat_actions": self._total_chat_actions,
             "dedup_cache_size": len(self._dedup_cache),
             "urls_configured": len(self.config.urls),
         }

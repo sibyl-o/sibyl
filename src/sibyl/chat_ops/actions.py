@@ -57,7 +57,14 @@ logger = logging.getLogger(__name__)
 #             consumer: cli/lessons_cli.py emit + model registry mutate
 #   DEPRECATE producer: research/tournament.py:auto_promote_eligible (24h rollback)
 #             consumer: model registry mutate
-VALID_KINDS = frozenset({"HALT", "GATE", "TRADE", "PROMOTE", "DEPRECATE"})
+# `ALERT` (added 2026-05-21 via migration 021, γ-2 from IR audit): used
+# by `WebhookNotifier` to persist severity>=warning events as ack'able
+# chat-action rows. Differs from HALT/GATE/TRADE/etc. in that operator
+# action is OPTIONAL — the alert is informational. Critical-severity
+# events bypass dedup AND continue to page via the webhook channel as
+# before (per γ-1); they're NOT routed through ALERT, since paging-grade
+# urgency shouldn't sit in a queue waiting to be ack'd.
+VALID_KINDS = frozenset({"HALT", "GATE", "TRADE", "PROMOTE", "DEPRECATE", "ALERT"})
 VALID_STATUSES = frozenset({"pending", "confirmed", "denied", "expired", "consumed"})
 TERMINAL_STATUSES = frozenset({"denied", "expired", "consumed"})
 
@@ -179,6 +186,44 @@ class ChatActions:
                 session_id or "(none)",
             )
             return int(action_id)
+
+    def request_alert(
+        self,
+        event_type: str,
+        message: str,
+        severity: str,
+        *,
+        details: dict[str, Any] | None = None,
+        expires_in_seconds: int = DEFAULT_EXPIRES_SECONDS,
+    ) -> int | None:
+        """Open an ALERT-kind chat action for a webhook-fired event.
+
+        Companion to `WebhookNotifier.notify()`: when an alert fires at
+        severity>=warning, this method persists it as an ack'able row so
+        the chatops portal can render + the operator can acknowledge.
+
+        Returns the new ``action_id`` on success; ``None`` if the
+        underlying ``request()`` failed (PG outage, dedup elsewhere) so
+        callers can swallow without breaking the original webhook path.
+
+        Tier-2 audit γ-2 (2026-05-21).
+        """
+        payload = {
+            "event_type": event_type,
+            "message": message,
+            "severity": severity,
+            "details": details or {},
+        }
+        try:
+            return self.request(
+                "ALERT",
+                payload,
+                requested_by="webhook",
+                expires_in_seconds=expires_in_seconds,
+            )
+        except Exception as exc:  # noqa: BLE001 — never break the webhook path on a chat-action failure
+            logger.warning("request_alert failed: %s", exc)
+            return None
 
     def get(self, action_id: int) -> ChatAction | None:
         with self._db.get_connection() as conn, conn.cursor() as cur:
