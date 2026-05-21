@@ -1,8 +1,0 @@
-{
-  "n_states": 3,
-  "hidden_size": 32,
-  "n_layers": 2,
-  "dropout": 0.1,
-  "seq_len": 30,
-  "fitted": true
-}

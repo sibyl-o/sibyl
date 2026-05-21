@@ -1,7 +1,0 @@
-{
-  "target_mode": "outcome",
-  "use_regressor": false,
-  "nan_filter": true,
-  "use_consensus": true,
-  "use_permutation": false
-}
