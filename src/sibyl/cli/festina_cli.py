@@ -27,6 +27,7 @@ from sibyl.domains.equities.festina import (
     AccumulationSource,
     AnalystSource,
     EquitiesV7Source,
+    FundamentalsSource,
     OcamlStressHeadroomSource,
     OcamlVolTermSource,
     OcamlVrpSource,
@@ -1414,6 +1415,8 @@ def _build_sources(
     accumulation_previous: Path | None = None,
     analyst_predictions: Path | None = None,
     analyst_previous: Path | None = None,
+    fundamentals_predictions: Path | None = None,
+    fundamentals_previous: Path | None = None,
     insider_predictions: Path | None = None,
     insider_previous: Path | None = None,
     dark_pool_predictions: Path | None = None,
@@ -1449,6 +1452,12 @@ def _build_sources(
     if analyst_predictions:
         sources.append(
             AnalystSource(analyst_predictions, previous_predictions_path=analyst_previous)
+        )
+    if fundamentals_predictions:
+        sources.append(
+            FundamentalsSource(
+                fundamentals_predictions, previous_predictions_path=fundamentals_previous
+            )
         )
     if insider_predictions:
         sources.append(
