@@ -166,3 +166,4 @@ data/unit_drift.json
 data/env_perms.json
 data/post_boot_sanity.json
 data/disk_health.json
+data/unit_scope_audit.json
