@@ -2057,6 +2057,22 @@ paths:
               schema:
                 $ref: '#/components/schemas/SupervisorState'
 
+  /health/freshness:
+    get:
+      tags: [observability]
+      summary: External-watcher health probe (no auth gate)
+      description: >
+        Combined post-boot-sanity + env-perms + data-freshness probe.
+        Returns 200 only when every check passes; 503 if any sanity
+        check failed or data is stale. Intended for external monitors
+        (Cloudflare, UptimeRobot) that ping without auth — exposes
+        only PASS/FAIL summaries, never row data.
+      responses:
+        '200':
+          description: all sanity + freshness checks pass
+        '503':
+          description: at least one check failed (post_boot_sanity / env_perms / data freshness)
+
   /api/data-freshness:
     get:
       tags: [observability]
