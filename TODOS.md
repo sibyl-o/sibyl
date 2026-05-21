@@ -57,6 +57,20 @@ Today's verify-pipeline rebuild surfaced six concrete substrate items worth trac
 - [ ] **ibkr_reconciler_zero_rows** — sibyl-paper-futures.service process alive but only emits hourly reconciliations CLEAN; no scan/signal/edge activity in 17+ hours. **2026-05-21 partial-diagnosis (Mac-side):** this matches the *documented* Phase-1 "boot-smoke mode" in `configs/paper_futures.toml` — `series_source = "parquet"` reads `data/futures/<ROOT>_continuous.parquet`; when the parquet is missing, `parquet_series_fetcher` returns None and TSMOM correctly emits no signal. So "zero rows" is symptomatic, not necessarily a bug. **Operator diagnostic on gmk (4 commands):** `(1) systemctl status sibyl-futures-continuous.timer` — is the daily builder enabled and firing at 22:00 UTC? `(2) ls -la /home/sibyl/sibyl/data/futures/*.parquet` — do the 13-root parquet files actually exist with recent mtimes? `(3) journalctl -u sibyl-futures-continuous.service --since yesterday` — did the most recent run succeed? `(4) journalctl --user -u sibyl-paper-futures.service --since "6 hours ago" | grep -iE "tsmom|signal|parquet|series_source"` — does the trader log "TSMOM: no signal" (= parquet OK, no momentum) vs "parquet not found" (= builder broken) vs silent (= warmup not even reached)? Branch from there: if (1) disabled → enable; if (2) missing → run builder oneshot; if (3) failing → fix the build script; if (4) silent → instrumentation gap inside TSMOM. **Not a Mac code fix.**
 
 ---
+## Closed — 2026-05-21 unit-drift cleanup session
+
+5 PRs landed in one session, closing the entire user-vs-system-scope unit-drift gap on gmk:
+
+- [x] **PR #307** — γ-2 chat_actions ALERT routing + `scripts/audit_unit_drift.py` audit script + `docs/runbooks/unit-drift-cleanup.md` operator runbook. 50/50 webhook tests; migration 021 adds ALERT to chat_actions.kind CHECK.
+- [x] **PR #308** — TODOS reconciliation: ibkr_reconciler diagnostic + cohort --max-samples verified shipped.
+- [x] **PR #312** — paper-mlb removal + 10 user-scope canonicalizations + 4 Restart=on-failure→always fixes (closes 8-day postmortem 2026-05-13 §C3 gap on the user-scope copies) + 3 inherited main-branch regressions surfaced by the broader CI surface (migration-021 SAFETY annotation, M5 `str(exc)` portal leak, OpenAPI drift on `/health/freshness`) + `render_deselect_ignores.sh` PyYAML-free rewrite (was silently no-op'ing in CI for weeks).
+- [x] **PR #317** — 8 stale `deploy/systemd/` repo files removed (post-canonicalization).
+- [x] **PR #324** — `test_systemd_units_exist` updated for the user-scope move.
+- [x] **PR #328** — `sibyl-festina-execute.timer` moved to user-scope (closes the last cross-scope dangle PR #317 exposed).
+
+**gmk operational delta:** 25 services literally running twice → 0; check_unit_drift.sh drift_count 49 → 0; 38 dormant orphans removed; 9 stale system-scope files cleared.
+
+---
 ## Open — 2026-05-19 backlog (next areas of improvement)
 
 Source: `~/.claude/plans/check-our-recent-git-humming-mitten.md` (per-area landscape + Tier-4 acceleration pass after operator pushback "these deferred items are the most intellectually exciting, why aren't they prioritized?"). Five next-five items below; rest captured for the next planning round.
