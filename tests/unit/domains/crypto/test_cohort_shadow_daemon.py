@@ -541,3 +541,120 @@ class TestEndToEnd:
         daemon = _build_daemon(tmp_path, decisions_path)
         # The runner field is a real CohortShadowRunner — Phase 3a's class.
         assert isinstance(daemon._runner, CohortShadowRunner)
+
+
+# ── E10: full feature parity via data_store ─────────────────────────
+
+
+class TestDataStoreContext:
+    """E10: the daemon threads supplementary data into ``extractor.extract``."""
+
+    def _fake_store(self):
+        """Mock CryptoDataStore — returns a DataFrame for every loader."""
+        from unittest.mock import MagicMock
+
+        import pandas as pd
+
+        ts = pd.Timestamp("2026-01-01", tz="UTC")
+        df = pd.DataFrame({"timestamp": [ts], "value": [1.0]})
+        store = MagicMock()
+        store.load_funding_rates.return_value = df
+        store.load_open_interest.return_value = df
+        store.load_fear_greed.return_value = df
+        store.load_options_chain.return_value = df
+        store.load_macro.return_value = df
+        store.load_onchain.return_value = df
+        store.load_coinmetrics.return_value = df
+        store.load_exchange_flow.return_value = df
+        return store
+
+    def _capture_extractor(self):
+        """Extractor that records the kwargs of the call."""
+        from unittest.mock import MagicMock
+
+        ext = _fake_extractor()
+        ext.extract = MagicMock(return_value={"feat_0": 1.0, "feat_1": 2.0})
+        return ext
+
+    def test_extract_receives_no_context_when_store_absent(self, tmp_path, decisions_path):
+        ext = self._capture_extractor()
+        daemon = CohortShadowDaemon(
+            config=_config(tmp_path, decisions_path),
+            price_service=_fake_price_service(),
+            extractor=ext,
+            parser=_fake_parser(),
+            predictors=[_fake_predictor(model_id="m", architecture="tft", lookback=3)],
+            data_store=None,
+        )
+        daemon._extract_features("KXBTCD-26JAN0100000-B100000", datetime.now(UTC))
+        assert ext.extract.called
+        kwargs = ext.extract.call_args.kwargs
+        # Only the three required args, no supplementary kwargs.
+        for forbidden in (
+            "funding_rates",
+            "open_interest",
+            "fear_greed",
+            "macro",
+            "options_chain",
+            "onchain_data",
+            "coinmetrics_data",
+            "exchange_flow_data",
+        ):
+            assert forbidden not in kwargs
+
+    def test_extract_receives_full_context_when_store_present(self, tmp_path, decisions_path):
+        ext = self._capture_extractor()
+        store = self._fake_store()
+        daemon = CohortShadowDaemon(
+            config=_config(tmp_path, decisions_path),
+            price_service=_fake_price_service(),
+            extractor=ext,
+            parser=_fake_parser(),
+            predictors=[_fake_predictor(model_id="m", architecture="tft", lookback=3)],
+            data_store=store,
+        )
+        daemon._extract_features("KXBTCD-26JAN0100000-B100000", datetime.now(UTC))
+        kwargs = ext.extract.call_args.kwargs
+        # All 8 E10 context keys present.
+        for required in (
+            "funding_rates",
+            "open_interest",
+            "fear_greed",
+            "options_chain",
+            "macro",
+            "onchain_data",
+            "coinmetrics_data",
+            "exchange_flow_data",
+        ):
+            assert required in kwargs, required
+
+    def test_loader_exception_swallowed_per_key(self, tmp_path, decisions_path):
+        # If one loader raises, the others still populate; the cycle
+        # never falls back to the 3-arg legacy path globally.
+        ext = self._capture_extractor()
+        store = self._fake_store()
+        store.load_funding_rates.side_effect = RuntimeError("boom")
+        daemon = CohortShadowDaemon(
+            config=_config(tmp_path, decisions_path),
+            price_service=_fake_price_service(),
+            extractor=ext,
+            parser=_fake_parser(),
+            predictors=[_fake_predictor(model_id="m", architecture="tft", lookback=3)],
+            data_store=store,
+        )
+        daemon._extract_features("KXBTCD-26JAN0100000-B100000", datetime.now(UTC))
+        kwargs = ext.extract.call_args.kwargs
+        # Failed loader's key absent; sibling keys still present.
+        assert "funding_rates" not in kwargs
+        assert "open_interest" in kwargs
+
+    def test_metric_lists_match_sample_generation(self):
+        """Constants are pinned to what sample_generation.py uses.
+
+        Drift here means train + inference see different metric sets,
+        re-introducing the very gap E10 closes.
+        """
+        from sibyl.domains.crypto import cohort_shadow_daemon as csd
+
+        assert csd._MACRO_SERIES == ("VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF")
+        assert csd._ONCHAIN_METRICS == ("hash-rate", "mempool-size", "n-transactions")

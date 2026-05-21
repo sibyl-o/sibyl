@@ -71,6 +71,29 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+# E10 — metric lists mirror sample_generation.py + the production
+# CryptoPredictionModel. Keeping them here as private constants makes
+# the cohort daemon's feature space match the trainer's without
+# introducing a cross-module import for what is essentially a data
+# inventory. Update both lists together when adding a new metric.
+_MACRO_SERIES: tuple[str, ...] = ("VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF")
+_ONCHAIN_METRICS: tuple[str, ...] = ("hash-rate", "mempool-size", "n-transactions")
+_COINMETRICS_METRICS: tuple[str, ...] = (
+    "AdrActCnt",
+    "NVTAdj",
+    "CapRealUSD",
+    "CapMVRVCur",
+    "SplyActPct",
+)
+_EXCHANGE_FLOW_METRICS: tuple[str, ...] = (
+    "exchange_reserve",
+    "exchange_inflow",
+    "exchange_outflow",
+    "exchange_netflow",
+    "miner_outflow",
+)
+
+
 # How many OHLCV bars to fetch per asset per cycle. Has to cover the
 # extractor's longest internal lookback comfortably; 200 is what the
 # production trader uses today.
@@ -179,6 +202,7 @@ class CohortShadowDaemon:
         predictors: list[SingleExpertPredictor],
         runner: CohortShadowRunner | None = None,
         buffer: FeatureHistoryBuffer | None = None,
+        data_store: Any = None,  # CryptoDataStore (typed Any to avoid heavy import)
         now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -211,6 +235,7 @@ class CohortShadowDaemon:
         self._price_service = price_service
         self._extractor = extractor
         self._parser = parser
+        self._data_store = data_store  # E10: optional supplementary-data source
         self._now_fn = now_fn
         self._sleep_fn = sleep_fn
         # Feature_names captured eagerly so per-cycle dispatch is fast.
@@ -258,6 +283,98 @@ class CohortShadowDaemon:
             lookback_bars=self._config.price_lookback_bars,
         )
 
+    def _load_context(self, asset: str, as_of: datetime) -> dict[str, Any]:
+        """Build the supplementary-data context dict (E10).
+
+        Loads the 8 highest-impact optional feature inputs the production
+        ``CryptoPredictionModel`` passes to ``extractor.extract(...)``.
+        Each loader filters by ``end=as_of`` for point-in-time
+        correctness. Returns an empty dict when ``data_store is None``
+        so the daemon stays usable with the legacy 3-arg call.
+
+        Keys: ``funding_rates``, ``open_interest``, ``macro``,
+        ``fear_greed``, ``coinmetrics_data``, ``exchange_flow_data``,
+        ``onchain_data``, ``options_chain``. Each loader's failure is
+        logged at DEBUG and swallowed — a missing parquet shouldn't
+        kill the whole cycle; the extractor NaN-fills the missing
+        slice. Plan item E10.
+        """
+        if self._data_store is None:
+            return {}
+        ctx: dict[str, Any] = {}
+
+        def _try(key: str, fn: Callable[[], Any]) -> None:
+            try:
+                ctx[key] = fn()
+            except Exception:  # noqa: BLE001
+                logger.debug("E10 context load failed for %s/%s", asset, key, exc_info=True)
+
+        store = self._data_store
+        _try("funding_rates", lambda: store.load_funding_rates(asset, end=as_of))
+        _try("open_interest", lambda: store.load_open_interest(asset, end=as_of))
+        _try("fear_greed", lambda: store.load_fear_greed(end=as_of))
+        _try("options_chain", lambda: store.load_options_chain(asset, end=as_of))
+
+        # Per-metric loaders need the metric-name dim. Mirror the
+        # ``sample_generation.py`` lists so train + inference see the
+        # same key set. Each loader returns a (possibly-empty)
+        # DataFrame; empty entries are dropped so the extractor's
+        # ``key in dict`` checks behave as in production.
+        def _load_dict(
+            loader: Callable[[str, str], Any], metrics: tuple[str, ...]
+        ) -> dict[str, Any]:
+            out: dict[str, Any] = {}
+            for m in metrics:
+                try:
+                    df = loader(asset, m)
+                except Exception:  # noqa: BLE001
+                    logger.debug("E10 dict-load failed %s/%s", m, asset, exc_info=True)
+                    continue
+                if df is not None and not df.empty:
+                    out[m] = df
+            return out
+
+        def _load_macro() -> dict[str, Any]:
+            out: dict[str, Any] = {}
+            for sid in _MACRO_SERIES:
+                try:
+                    df = store.load_macro(sid, end=as_of)
+                except Exception:  # noqa: BLE001
+                    logger.debug("E10 macro load failed %s", sid, exc_info=True)
+                    continue
+                if df is not None and not df.empty:
+                    out[sid] = df
+            return out
+
+        def _load_onchain() -> dict[str, Any]:
+            out: dict[str, Any] = {}
+            for m in _ONCHAIN_METRICS:
+                try:
+                    df = store.load_onchain(m, end=as_of)
+                except Exception:  # noqa: BLE001
+                    logger.debug("E10 onchain load failed %s", m, exc_info=True)
+                    continue
+                if df is not None and not df.empty:
+                    out[m] = df
+            return out
+
+        _try("macro", _load_macro)
+        _try("onchain_data", _load_onchain)
+        _try(
+            "coinmetrics_data",
+            lambda: _load_dict(
+                lambda a, mt: store.load_coinmetrics(a, mt, end=as_of), _COINMETRICS_METRICS
+            ),
+        )
+        _try(
+            "exchange_flow_data",
+            lambda: _load_dict(
+                lambda a, mt: store.load_exchange_flow(a, mt, end=as_of),
+                _EXCHANGE_FLOW_METRICS,
+            ),
+        )
+        return ctx
+
     def _extract_features(
         self,
         contract_id: str,
@@ -273,12 +390,13 @@ class CohortShadowDaemon:
         if prices.empty:
             logger.debug("no price data for %s; skipping", asset)
             return None
-        # Only the three required positional args go through here.
-        # Optional context (funding/IV/macro/etc.) defaults to None and
-        # the extractor NaN-fills internally — substrate-only Phase 3b
-        # accepts that. Full feature parity with production is a Phase
-        # 3c follow-up (the original training-plan §Risks #3).
-        return self._extractor.extract(prices=prices, metadata=metadata, as_of=as_of)
+        # E10: full feature parity. When ``data_store`` is wired the
+        # supplementary loaders contribute funding/OI/macro/fear-greed/
+        # on-chain/exchange-flow context the production extractor uses.
+        # When unset, ``_load_context`` returns an empty dict and the
+        # extractor's NaN-fill path keeps backward compatibility.
+        context = self._load_context(asset, as_of)
+        return self._extractor.extract(prices=prices, metadata=metadata, as_of=as_of, **context)
 
     def _build_sequences(self) -> dict[str, Any]:
         """One feature sequence per predictor, indexed by model_id.

@@ -279,3 +279,123 @@ class TestModelId:
         assert entry.model_id == "crypto_tft_v17_experimental"
         # Output dir reflects the custom id.
         assert (tmp_path / "models" / "crypto_tft_v17_experimental" / "tft").is_dir()
+
+
+# ── E12: per-architecture beta calibration ──────────────────────────
+
+
+class TestBetaCalibration:
+    """train_and_register fits + persists a beta calibrator when cal set permits."""
+
+    @pytest.fixture
+    def cal_eligible_df(self) -> pd.DataFrame:
+        """Frame large enough to clear MIN_CAL_SEQUENCES + dual-class.
+
+        - 200 rows × cal_fraction 0.2 → 40 cal rows.
+        - cal sequences with lookback=2 → 38 valid seqs (>= MIN_CAL_SEQUENCES=30).
+        - Alternating labels in the cal slice guarantee both classes.
+        """
+        n = 200
+        return pd.DataFrame(
+            {
+                "as_of": pd.date_range("2026-01-01", periods=n, freq="h", tz="UTC"),
+                "label": [i % 2 for i in range(n)],
+                "feat_a": list(range(n)),
+                "feat_b": [i * 0.5 for i in range(n)],
+            }
+        )
+
+    def test_writes_calibrator_when_cal_set_large_enough(
+        self, cal_eligible_df, registry, tmp_path, monkeypatch
+    ):
+        _cls, _trainer, mock_model = _stub_trainer_class(
+            "sibyl.domains.crypto.tft_trainer", "TFTTrainer", monkeypatch
+        )
+        # Mock returns balanced probabilities so BetaCalibrator.fit
+        # has a non-degenerate optimization.
+        import numpy as np
+
+        def fake_predict_proba(X):
+            n = len(X)
+            return np.array([0.45 + 0.05 * (i % 3) for i in range(n)])
+
+        mock_model.predict_proba = fake_predict_proba
+
+        train_and_register(
+            architecture="tft",
+            sample_df=cal_eligible_df,
+            feature_cols=["feat_a", "feat_b"],
+            output_root=tmp_path / "models",
+            registry=registry,
+            train_kwargs={"lookback": 2},  # tiny so cal set produces 38 seqs
+        )
+        cal_path = tmp_path / "models" / "crypto_tft_v17" / "tft" / "beta_calibrator.json"
+        assert cal_path.is_file(), (
+            "beta_calibrator.json should be written when cal set has "
+            ">= MIN_CAL_SEQUENCES and both classes present"
+        )
+
+        # Sidecar records the calibrator filename.
+        meta = json.loads((cal_path.parent / "train_meta.json").read_text())
+        assert meta["calibrator_path"] == "beta_calibrator.json"
+
+    def test_skips_calibrator_when_cal_set_too_small(
+        self, sample_df, registry, tmp_path, monkeypatch
+    ):
+        # Default sample_df has 10 rows. With cal_fraction 0.2 → 2 cal
+        # rows. lookback=30 (default) → 0 valid sequences. Skip.
+        _stub_trainer_class("sibyl.domains.crypto.tft_trainer", "TFTTrainer", monkeypatch)
+        train_and_register(
+            architecture="tft",
+            sample_df=sample_df,
+            feature_cols=["feat_a"],
+            output_root=tmp_path / "models",
+            registry=registry,
+        )
+        cal_path = tmp_path / "models" / "crypto_tft_v17" / "tft" / "beta_calibrator.json"
+        assert not cal_path.exists()
+        meta = json.loads((cal_path.parent / "train_meta.json").read_text())
+        assert meta["calibrator_path"] is None
+
+    def test_skips_calibrator_when_cal_set_single_class(self, registry, tmp_path, monkeypatch):
+        # All cal labels = 1 → BetaCalibrator.fit would fail; helper skips.
+        n = 200
+        df = pd.DataFrame(
+            {
+                "as_of": pd.date_range("2026-01-01", periods=n, freq="h", tz="UTC"),
+                # train portion mixed; cal portion (last 40) all 1.
+                "label": ([0, 1] * 80) + [1] * 40,
+                "feat_a": list(range(n)),
+            }
+        )
+        _stub_trainer_class("sibyl.domains.crypto.tft_trainer", "TFTTrainer", monkeypatch)
+        train_and_register(
+            architecture="tft",
+            sample_df=df,
+            feature_cols=["feat_a"],
+            output_root=tmp_path / "models",
+            registry=registry,
+            train_kwargs={"lookback": 2},
+        )
+        cal_path = tmp_path / "models" / "crypto_tft_v17" / "tft" / "beta_calibrator.json"
+        assert not cal_path.exists()
+
+    def test_train_sees_only_train_split(self, cal_eligible_df, registry, tmp_path, monkeypatch):
+        # E12 requires the trainer to receive ONLY the train portion;
+        # the calibrator is fit on a strictly held-out cal slice.
+        _cls, trainer, _model = _stub_trainer_class(
+            "sibyl.domains.crypto.tft_trainer", "TFTTrainer", monkeypatch
+        )
+        train_and_register(
+            architecture="tft",
+            sample_df=cal_eligible_df,
+            feature_cols=["feat_a"],
+            output_root=tmp_path / "models",
+            registry=registry,
+        )
+        train_call_kwargs = trainer.train.call_args.kwargs
+        train_df_passed = train_call_kwargs["df"]
+        # 200 rows × 0.8 = 160 train rows.
+        assert len(train_df_passed) == 160
+        # Last as_of in train < first as_of in cal (temporal split).
+        assert train_df_passed["as_of"].iloc[-1] < cal_eligible_df["as_of"].iloc[160]
