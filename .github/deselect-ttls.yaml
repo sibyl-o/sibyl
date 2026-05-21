@@ -1,0 +1,32 @@
+# --ignore= entries for the integration test suite, each with a TTL.
+#
+# Background: 2026-05-16 CI hardening landed integration tests in CI with
+# a 10-file deselect list. Each was "follow-up to fix later." 7 of 10 got
+# re-enabled within ~weeks, but the open-ended format made re-audit
+# tedious — operators had to grep yaml comments to remember which
+# deferrals were still live.
+#
+# This file is the single source of truth for which integration tests
+# are deferred. `scripts/check_deselect_ttl.py` enforces:
+#   - Every entry has a `ttl:` (YYYY-MM-DD).
+#   - No TTL has passed.
+#   - Every entry has a `reason:`.
+# CI workflow (ci.yml `pytest -m integration` step) reads this file to
+# build its `--ignore=` args via `scripts/render_deselect_ignores.sh`.
+#
+# When a deferral resolves: delete the entry. When CI fails because a
+# TTL has passed: either fix the underlying issue (and delete the
+# entry), or — only if the failure is genuinely still unblockable —
+# bump the TTL with a fresh reason.
+#
+# Tier-2 audit follow-up (2026-05-21).
+
+ignores:
+  - path: tests/integration/execution/test_copy_trade_e2e.py
+    ttl: 2026-06-30
+    reason: >
+      F13 (2026-05-21): under full CI surface 7 additional tests hit
+      "RuntimeError: There is no current event loop in thread 'MainThread'"
+      — pytest-asyncio + xdist scope problem. Tracked as F13 in TODOS.md.
+      First fix attempt: serial-only pass with -n 0. If that doesn't
+      resolve, fixture scope rewrite is needed.
