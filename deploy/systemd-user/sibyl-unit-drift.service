@@ -1,0 +1,14 @@
+[Unit]
+Description=Detect drift between repo systemd units and what's installed
+Documentation=file:/home/sibyl/sibyl/scripts/check_unit_drift.sh
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/check_unit_drift.sh
+TimeoutStartSec=30
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

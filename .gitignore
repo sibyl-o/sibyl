@@ -160,3 +160,4 @@ data/lessons_vector.lance/
 # Per-worktree session owner metadata — written by scripts/new-claude-session.sh,
 # read by the pre-commit session guard. Local to each worktree, never committed.
 .claude-session.json
+data/unit_drift.json
