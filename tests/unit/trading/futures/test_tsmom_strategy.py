@@ -14,6 +14,7 @@ Verifies:
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date, timedelta
 from unittest.mock import MagicMock
 
@@ -250,3 +251,33 @@ def test_multi_family_emits_independent_signals() -> None:
     assert "ZN" in by_root
     assert by_root["ES"].side == Side.BUY
     assert by_root["ZN"].side == Side.SELL
+
+
+# ---------------------------------------------------------------------------
+# Cycle-driven LiveTrader integration hook
+# ---------------------------------------------------------------------------
+
+
+def test_generate_cycle_signals_delegates_to_generate_signals() -> None:
+    """LiveTrader's per-cycle hook routes to the same TSMOM rebalance logic."""
+    strat = _make_strategy(fetcher=lambda root: _uptrending_series())
+    cycle_out = asyncio.run(strat.generate_cycle_signals(positions=[], equity_cents=100_000_000))
+    sync_out = strat.generate_signals(positions=[], equity_cents=100_000_000)
+    assert len(cycle_out) == len(sync_out) == 1
+    assert cycle_out[0].side == sync_out[0].side == Side.BUY
+    assert cycle_out[0].contract_id == sync_out[0].contract_id
+
+
+def test_generate_cycle_signals_handles_none_positions() -> None:
+    """LiveTrader may pass positions=None when get_positions() fails."""
+    strat = _make_strategy(fetcher=lambda root: _uptrending_series())
+    out = asyncio.run(strat.generate_cycle_signals(positions=None, equity_cents=100_000_000))
+    assert len(out) == 1
+    assert out[0].side == Side.BUY
+
+
+def test_generate_cycle_signals_empty_on_no_fetcher() -> None:
+    """Boot-smoke mode (no series_fetcher) — cycle hook returns [] cleanly."""
+    strat = _make_strategy(fetcher=None)
+    out = asyncio.run(strat.generate_cycle_signals(positions=[], equity_cents=100_000_000))
+    assert out == []
