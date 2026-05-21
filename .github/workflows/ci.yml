@@ -120,7 +120,7 @@ jobs:
         # action on first run when the download silently returns
         # undefined. Bumping back to v2.3.8 until upstream ships a fix.
         # F13: re-pin to v2.3.10+ once it lands.
-        uses: gitleaks/gitleaks-action@f586c14365d4643c6aa59d472ae6e984bf47bb34 # v2.3.8
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env:
           # GITLEAKS_LICENSE is the org/enterprise license key — not
           # required for individual private repos under their free quota
