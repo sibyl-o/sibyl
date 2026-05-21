@@ -2943,6 +2943,64 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
 
+  /api/portal/prs:
+    get:
+      tags: [portal]
+      summary: PR fleet snapshot (open PRs with CI status)
+      description: |
+        Powers `pages/prs.html`. Lists open PRs with their latest CI
+        check rollup, mergeable state, draft flag, and author. Added
+        in PR #273 (/prs PR-fleet page).
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/prs/{pr_number}:
+    get:
+      tags: [portal]
+      summary: Single PR detail (files changed, checks, comments)
+      description: |
+        Drill-down companion to `/api/portal/prs`. Returns the per-PR
+        breakdown for one pull request. Added in PR #273.
+      parameters:
+        - in: path
+          name: pr_number
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '4XX':
+          description: gh CLI error or PR not found
+
+  /api/portal/prs/{pr_number}/merge:
+    post:
+      tags: [portal]
+      summary: Squash-merge a PR (operator-gated)
+      description: |
+        Proxy to `gh pr merge <pr_number> --squash --delete-branch`.
+        Added in PR #273 so operators can merge from the dashboard.
+        Returns the GitHub API response payload verbatim.
+      parameters:
+        - in: path
+          name: pr_number
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '4XX':
+          description: gh CLI error or merge precondition failure
+
   /api/portal/cicd:
     get:
       tags: [portal]
