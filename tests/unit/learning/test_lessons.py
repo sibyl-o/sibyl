@@ -314,7 +314,8 @@ class TestSupersede:
 
 
 class TestKindEnum:
-    def test_seven_kinds(self) -> None:
+    def test_kinds(self) -> None:
+        """8 kinds since auto_clear was added for the halt scrubber (W7)."""
         assert VALID_KINDS == frozenset(
             {
                 "session_debrief",
@@ -322,6 +323,7 @@ class TestKindEnum:
                 "anomaly",
                 "auto_promotion",
                 "auto_deprecation",
+                "auto_clear",
                 "manual",
                 "synthesis",
             }

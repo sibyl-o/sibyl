@@ -1188,7 +1188,8 @@ async def _sample_job_queue_waits(run_ids: list[int]) -> dict[str, Any] | None:
             if proc.returncode != 0:
                 return []
             try:
-                return json.loads(out_b.decode("utf-8"))
+                parsed: list[dict[str, Any]] = json.loads(out_b.decode("utf-8"))
+                return parsed
             except json.JSONDecodeError:
                 return []
         except FileNotFoundError:
