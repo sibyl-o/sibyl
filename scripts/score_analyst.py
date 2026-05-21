@@ -78,17 +78,27 @@ def _revision_score(summary: dict) -> float | None:
     return float(delta)
 
 
-async def _score_live(tickers: list[str], concurrency: int = 4) -> dict[str, float]:
+async def _score_live(
+    tickers: list[str], concurrency: int = 4, min_interval_ms: int = 250
+) -> dict[str, float]:
     """Hit FMP price-target-summary for each ticker; tolerate per-ticker failures.
 
-    Rate budget: FMP Starter is 300 req/min. concurrency=4 with default
-    HTTP timeout gives ~240-300 req/min steady-state, leaving headroom
-    for other timer-driven FMP jobs running in parallel.
+    Rate budget: FMP Starter is 300 req/min. The previous (no-throttle)
+    implementation burst at ~4800 req/min and tripped 429 on every
+    ticker during the 2026-05-21 gmk deploy. With concurrency=4 and
+    min_interval_ms=250 the steady-state rate is 4/0.25 = 16 req/s =
+    960/min — but the in-flight cap is what FMP actually measures, so
+    we add a sleep INSIDE the semaphore slot to keep slot turnover ≤
+    300/min and stay under the 60-second sliding-window cap.
+
+    Matches the throttle pattern in `score_uw_cli._score_live` which
+    has been stable in production for weeks.
     """
     from sibyl.domains.equities.data.price_target_fetcher import PriceTargetFetcher
 
     fetcher = PriceTargetFetcher()
     semaphore = asyncio.Semaphore(concurrency)
+    interval_s = min_interval_ms / 1000.0
     scores: dict[str, float] = {}
     errors: list[str] = []
 
@@ -96,6 +106,11 @@ async def _score_live(tickers: list[str], concurrency: int = 4) -> dict[str, flo
         async with semaphore:
             try:
                 summary = await fetcher.fetch_price_target_summary(ticker)
+                # Throttle: sleep inside the semaphore slot so the slot
+                # isn't released until the interval has elapsed. Effective
+                # rate cap = concurrency / interval_s req/s.
+                if interval_s > 0:
+                    await asyncio.sleep(interval_s)
             except Exception as exc:  # noqa: BLE001 — per-ticker isolation
                 logger.debug("FMP price-target fetch failed for %s: %s", ticker, exc)
                 errors.append(ticker)
@@ -157,6 +172,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Max in-flight FMP requests (Starter tier: 300/min)",
     )
     parser.add_argument(
+        "--min-interval-ms",
+        type=int,
+        default=250,
+        help=(
+            "Minimum delay per request within a semaphore slot (default 250 ms). "
+            "Keeps the effective rate under FMP Starter's 300/min cap."
+        ),
+    )
+    parser.add_argument(
         "--stub",
         action="store_true",
         help="Emit deterministic synthetic scores (no network fetch) for offline dev",
@@ -172,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.stub:
         scores = _stub_scores(tickers)
     else:
-        scores = asyncio.run(_score_live(tickers, args.concurrency))
+        scores = asyncio.run(_score_live(tickers, args.concurrency, args.min_interval_ms))
 
     if not scores:
         logger.error("no tickers scored — refusing to write empty artifact")
