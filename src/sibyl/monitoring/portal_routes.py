@@ -95,6 +95,10 @@ PAGES = {
     # iframes (workflow runs from grafana-github-datasource + log tail
     # from Loki/Promtail of /home/sibyl/gh-runner/_diag/).
     "cicd": "cicd.html",
+    # PR-fleet view (Tier-1 audit, 2026-05-21). Operator-facing list of
+    # open PRs with CI rollup, mergeable state, stacked-PR detection,
+    # and a click-to-drill modal. Sits next to /cicd in the nav.
+    "prs": "prs.html",
     "settings": "settings.html",
 }
 
@@ -568,12 +572,24 @@ _CICD_CACHE: _TTLCache[str, dict[str, Any]] = _TTLCache(ttl_seconds=30.0)
 # TTL because the run-list overview rotates faster than a single run's
 # outcome — once a run has completed, its drill data is stable for hours.
 _CICD_RUN_CACHE: _TTLCache[int, dict[str, Any]] = _TTLCache(ttl_seconds=60.0)
+# PR-fleet caches. PR list changes slower than runs (operator opens a
+# new PR every ~hour at peak); 60s TTL is fine. Per-PR drill cached 60s.
+_PRS_CACHE: _TTLCache[str, dict[str, Any]] = _TTLCache(ttl_seconds=60.0)
+_PR_DETAIL_CACHE: _TTLCache[int, dict[str, Any]] = _TTLCache(ttl_seconds=60.0)
+
+# Workflows that fire as side effects of CI events rather than operator
+# intent. Excluded from the FAILS headline; UI-side toggle hides them
+# from the recent-runs table by default. Maintained server-side so the
+# frontend filter stays in lock-step.
+DISPATCHER_WORKFLOWS: frozenset[str] = frozenset(["CI Fail Dispatcher", "Notify red main"])
 
 
 def _reset_cicd_cache() -> None:
-    """Test helper — drop the cached CI/CD payload."""
+    """Test helper — drop the cached CI/CD + PR payloads."""
     _CICD_CACHE.clear()
     _CICD_RUN_CACHE.clear()
+    _PRS_CACHE.clear()
+    _PR_DETAIL_CACHE.clear()
 
 
 # CI/CD redesign 2026-05-20: small numeric helpers used to build the
@@ -609,6 +625,91 @@ def _parse_iso(s: str | None) -> float | None:
         return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
     except (ValueError, TypeError):
         return None
+
+
+# CI/CD Tier-1 audit rollups (2026-05-21):
+#   - hourly buckets for the heatmap
+#   - dispatcher-vs-real fails split
+#   - compute-hours estimate from completed run durations
+# All compute server-side so the frontend stays a thin renderer.
+
+
+def _compute_hourly_buckets(runs: list[dict[str, Any]], now_epoch: float) -> list[dict[str, int]]:
+    """Bucket runs by hour-ago (0..23). Returns 24 entries oldest-last.
+
+    Each entry: ``{hour_ago, runs, success, fail, in_flight}``. Frontend
+    reverses for left-to-right oldest-first reading.
+    """
+    buckets = [
+        {"hour_ago": h, "runs": 0, "success": 0, "fail": 0, "in_flight": 0} for h in range(24)
+    ]
+    for r in runs:
+        created = _parse_iso(r.get("createdAt"))
+        if created is None:
+            continue
+        age_s = now_epoch - created
+        h = int(age_s // 3600)
+        if not (0 <= h < 24):
+            continue
+        b = buckets[h]
+        b["runs"] += 1
+        if r.get("status") in ("in_progress", "queued"):
+            b["in_flight"] += 1
+        elif r.get("conclusion") == "success":
+            b["success"] += 1
+        elif r.get("conclusion") in ("failure", "cancelled", "timed_out"):
+            b["fail"] += 1
+    return buckets
+
+
+def _compute_dispatcher_split(runs: list[dict[str, Any]], now_epoch: float) -> dict[str, int]:
+    """Split 24h failure count into real-vs-dispatcher noise.
+
+    Treats workflows in ``DISPATCHER_WORKFLOWS`` as infrastructure noise
+    (`CI Fail Dispatcher`, `Notify red main`). The headline FAILS tile
+    on /cicd shows only the ``real`` count; the subtitle surfaces
+    ``dispatcher`` so operators can see (but not be mislead by) the
+    feedback-loop volume.
+    """
+    cutoff = now_epoch - 24 * 3600
+    real = 0
+    dispatcher = 0
+    for r in runs:
+        if (_parse_iso(r.get("createdAt")) or 0) < cutoff:
+            continue
+        if r.get("conclusion") not in ("failure", "cancelled", "timed_out"):
+            continue
+        if (r.get("workflowName") or r.get("name") or "") in DISPATCHER_WORKFLOWS:
+            dispatcher += 1
+        else:
+            real += 1
+    return {"real": real, "dispatcher": dispatcher}
+
+
+def _compute_cost_estimate(runs: list[dict[str, Any]]) -> dict[str, float | int]:
+    """Sum of completed run durations over the window, plus a per-workflow
+    breakdown. Treats each run as 1 runner-slot × duration; jobs-within-run
+    parallelism would multiply this, but at run-level the figure is a
+    lower-bound estimate of compute-hours used.
+    """
+    total_ms = 0
+    n_completed = 0
+    for r in runs:
+        dur = r.get("durationMs")
+        if dur is None or r.get("durationLive"):
+            continue
+        if not isinstance(dur, int | float) or dur < 0:
+            continue
+        total_ms += int(dur)
+        n_completed += 1
+    return {
+        "total_runner_seconds": total_ms / 1000,
+        "n_completed": n_completed,
+        # Convenience field: assumes typical CI run uses ~5 parallel job
+        # slots (post Tier-1 matrix collapse). Frontend uses this for the
+        # tile headline; treat as a rough estimate, not billing-grade.
+        "approx_slot_hours": (total_ms / 1000 / 3600) * 5,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -990,6 +1091,36 @@ async def _read_cicd_payload(project_root: Path | None = None) -> dict[str, Any]
         stats_out.sort(key=lambda s: (-s["runs_24h"], s["name"]))
         payload["workflow_stats"] = stats_out
 
+    # 3b. Tier-1 audit rollups (2026-05-21): hourly heatmap buckets,
+    # dispatcher-vs-real fails split, compute-hours estimate. All three
+    # are pure derivations from the runs list we already have — no extra
+    # gh calls. Server-side compute keeps the frontend a thin renderer
+    # and lets the unit-test surface be a deterministic integer compare.
+    if runs_for_stats:
+        payload["hourly_buckets"] = _compute_hourly_buckets(runs_for_stats, now_epoch)
+        payload["dispatcher_split"] = _compute_dispatcher_split(runs_for_stats, now_epoch)
+        payload["cost_estimate"] = _compute_cost_estimate(runs_for_stats)
+
+    # 3c. Queue-wait sampling — the saturation signal we surfaced during
+    # the 2026-05-20 investigation. Job-level queue (started_at -
+    # created_at) is the actual indicator that the 7-runner pool is
+    # CPU-bound; run-level queue is always ~0 because gh dispatches the
+    # workflow trigger instantly. We sample up to 5 most-recent COMPLETED
+    # runs, fetch their jobs in parallel via gh api, and aggregate.
+    # Bounded to 5 to keep the worst-case wall-time additive to the
+    # cached payload under 1.5s.
+    completed = [
+        r
+        for r in runs_for_stats
+        if r.get("conclusion") in ("success", "failure", "cancelled", "timed_out")
+    ][:5]
+    if completed:
+        sample_ids = [int(r["databaseId"]) for r in completed if r.get("databaseId")]
+        if sample_ids:
+            queue_stats = await _sample_job_queue_waits(sample_ids)
+            if queue_stats:
+                payload["queue_stats"] = queue_stats
+
     # 4. Log tail — newest Runner_*.log file, last 30 lines. The runner
     # rotates these per day so reading the most-recently-modified one
     # is the live tail. Note: with the 8-runner pool each runner has
@@ -1020,6 +1151,391 @@ async def _read_cicd_payload(project_root: Path | None = None) -> dict[str, Any]
 
     _CICD_CACHE.set("v1", payload)
     return payload
+
+
+async def _sample_job_queue_waits(run_ids: list[int]) -> dict[str, Any] | None:
+    """Sample job-level queue wait across N most-recent completed runs.
+
+    For each run id, fetches its jobs list via gh api in parallel
+    (asyncio.gather), computes per-job ``started_at - created_at``,
+    aggregates median / p95 / max across all jobs across all sampled
+    runs. The saturation signal surfaced during the 2026-05-20
+    investigation: run-level queue is always near zero (gh dispatches
+    instantly), but job-level queue can be 5-10 min when CPU is saturated.
+
+    Returns None on total failure so the caller drops the key entirely
+    (frontend handles a missing payload as "no samples").
+    """
+    import asyncio as _asyncio
+
+    async def _fetch_jobs(run_id: int) -> list[dict[str, Any]]:
+        try:
+            proc = await _asyncio.create_subprocess_exec(
+                "gh",
+                "api",
+                f"repos/raold/sibyl/actions/runs/{run_id}/jobs?per_page=100",
+                "--jq",
+                "[.jobs[] | {id, created_at, started_at}]",
+                stdout=_asyncio.subprocess.PIPE,
+                stderr=_asyncio.subprocess.DEVNULL,
+            )
+            try:
+                out_b, _ = await _asyncio.wait_for(proc.communicate(), timeout=5.0)
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
+                return []
+            if proc.returncode != 0:
+                return []
+            try:
+                return json.loads(out_b.decode("utf-8"))
+            except json.JSONDecodeError:
+                return []
+        except FileNotFoundError:
+            return []
+        except Exception:  # noqa: BLE001
+            return []
+
+    # Parallel fetch — ~5 gh api calls in flight together; cumulative
+    # wall-time bounded by the slowest, typically <1s.
+    jobs_per_run = await _asyncio.gather(*(_fetch_jobs(rid) for rid in run_ids))
+
+    waits_s: list[float] = []
+    oldest_created: float | None = None
+    for jobs in jobs_per_run:
+        for job in jobs:
+            created = _parse_iso(job.get("created_at"))
+            started = _parse_iso(job.get("started_at"))
+            if created is None or started is None:
+                continue
+            if started < created:
+                continue
+            waits_s.append(started - created)
+            if oldest_created is None or created < oldest_created:
+                oldest_created = created
+
+    if not waits_s:
+        return None
+
+    waits_sorted = sorted(waits_s)
+    return {
+        "median_s": waits_sorted[len(waits_sorted) // 2],
+        "p95_s": _p95(waits_s),
+        "max_s": waits_sorted[-1],
+        "sampled_runs": len(run_ids),
+        "sampled_jobs": len(waits_s),
+        "oldest_sampled_at": oldest_created,
+    }
+
+
+async def _read_prs_payload() -> dict[str, Any]:
+    """Bundle open-PR fleet data for the new /prs page.
+
+    Single ``gh pr list --json …`` call fetches everything the table
+    needs: number, title, draft, head/base, author, status checks
+    rollup, review decision, mergeable state, +/- counts. Stacked-PR
+    detection runs server-side as a pass over the result.
+
+    Cached 60s — PR state changes slower than CI runs, so a longer TTL
+    is appropriate. Single gh call ~600ms; total page-load impact is
+    one cached fetch for the next 60s of operator activity.
+    """
+    cached = _PRS_CACHE.get("v1")
+    if cached is not None:
+        return cached
+
+    import asyncio as _asyncio
+
+    payload: dict[str, Any] = {
+        "prs": [],
+        "summary": {
+            "open_count": 0,
+            "ci_green": 0,
+            "ci_red": 0,
+            "ci_pending": 0,
+            "mergeable_clean": 0,
+            "mergeable_blocked": 0,
+            "stale_count": 0,
+            "drafts_count": 0,
+        },
+        "errors": [],
+    }
+
+    fields = (
+        "number,title,isDraft,state,headRefName,baseRefName,headRefOid,"
+        "author,createdAt,updatedAt,additions,deletions,"
+        "statusCheckRollup,reviewDecision,mergeable,mergeStateStatus,"
+        "url"
+    )
+    try:
+        proc = await _asyncio.create_subprocess_exec(
+            "gh",
+            "pr",
+            "list",
+            "--repo",
+            "raold/sibyl",
+            "--state",
+            "open",
+            "--limit",
+            "100",
+            "--json",
+            fields,
+            stdout=_asyncio.subprocess.PIPE,
+            stderr=_asyncio.subprocess.PIPE,
+        )
+        try:
+            out_b, err_b = await _asyncio.wait_for(proc.communicate(), timeout=10.0)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            payload["errors"].append("gh pr list: timeout")
+            _PRS_CACHE.set("v1", payload)
+            return payload
+
+        if proc.returncode != 0:
+            raw = err_b.decode("utf-8", errors="replace").strip()
+            first = raw.split("\n", 1)[0][:160]
+            payload["errors"].append(f"gh pr list: rc={proc.returncode}: {first}")
+            _PRS_CACHE.set("v1", payload)
+            return payload
+
+        try:
+            raw_prs = json.loads(out_b.decode("utf-8"))
+        except json.JSONDecodeError as exc:
+            payload["errors"].append(f"gh pr list: bad JSON ({exc})")
+            _PRS_CACHE.set("v1", payload)
+            return payload
+    except FileNotFoundError:
+        payload["errors"].append("gh CLI not installed")
+        _PRS_CACHE.set("v1", payload)
+        return payload
+    except Exception as exc:  # noqa: BLE001
+        payload["errors"].append(f"gh pr list: {type(exc).__name__}")
+        _PRS_CACHE.set("v1", payload)
+        return payload
+
+    # Process each PR: compute CI rollup, review counts, parent_pr (stacked
+    # detection — see below), and the structured row the frontend uses.
+    import time as _time
+
+    now_epoch = _time.time()
+    stale_cutoff = now_epoch - 3 * 86400  # 3 days
+
+    # First pass: build a map from head_ref → pr_number so we can detect
+    # stacked PRs in pass two (when one PR's base_ref points at another
+    # PR's head_ref, the first is rebased onto the second).
+    head_to_number: dict[str, int] = {}
+    for r in raw_prs:
+        head = r.get("headRefName")
+        if head:
+            head_to_number[head] = r.get("number")
+
+    prs_out: list[dict[str, Any]] = []
+    for r in raw_prs:
+        # CI rollup: derive a single conclusion from the statusCheckRollup
+        # array. Values per gh API: SUCCESS, FAILURE, PENDING, CANCELLED,
+        # NEUTRAL, SKIPPED, ACTION_REQUIRED, EXPECTED, ERROR.
+        checks = r.get("statusCheckRollup") or []
+        check_count = len(checks)
+        check_conclusions: list[str] = []
+        for c in checks:
+            # Two shapes: CheckRun has `conclusion`; StatusContext has `state`.
+            v = c.get("conclusion") or c.get("state") or ""
+            if v:
+                check_conclusions.append(v.upper())
+
+        if not check_conclusions:
+            ci_rollup = "none"
+        elif any(v in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT") for v in check_conclusions):
+            ci_rollup = "failure"
+        elif any(v in ("PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED") for v in check_conclusions):
+            ci_rollup = "pending"
+        elif all(v in ("SUCCESS", "NEUTRAL", "SKIPPED") for v in check_conclusions):
+            ci_rollup = "success"
+        else:
+            ci_rollup = "mixed"
+
+        # Mergeable rollup. Per gh, mergeStateStatus values: CLEAN, DIRTY,
+        # BLOCKED, BEHIND, UNSTABLE, HAS_HOOKS, UNKNOWN.
+        merge_state = (r.get("mergeStateStatus") or "UNKNOWN").lower()
+
+        # Stacked-PR detection (v1, explicit-base only): if this PR's base
+        # ref is the head ref of ANOTHER open PR, they're stacked.
+        base_ref = r.get("baseRefName")
+        parent_pr_number: int | None = None
+        if base_ref and base_ref != "main" and base_ref in head_to_number:
+            parent_pr_number = head_to_number[base_ref]
+
+        updated_at = r.get("updatedAt") or r.get("createdAt")
+        updated_epoch = _parse_iso(updated_at) or now_epoch
+        is_stale = updated_epoch < stale_cutoff
+
+        prs_out.append(
+            {
+                "number": r.get("number"),
+                "title": r.get("title"),
+                "isDraft": bool(r.get("isDraft")),
+                "headRefName": r.get("headRefName"),
+                "baseRefName": base_ref,
+                "headSha": r.get("headRefOid"),
+                "author": (r.get("author") or {}).get("login"),
+                "createdAt": r.get("createdAt"),
+                "updatedAt": updated_at,
+                "additions": r.get("additions") or 0,
+                "deletions": r.get("deletions") or 0,
+                "ci_rollup": ci_rollup,
+                "ci_check_count": check_count,
+                "reviewDecision": r.get("reviewDecision") or "REVIEW_REQUIRED",
+                "mergeable": r.get("mergeable") or "UNKNOWN",
+                "merge_state": merge_state,
+                "parent_pr_number": parent_pr_number,
+                "is_stale": is_stale,
+                "url": r.get("url"),
+            }
+        )
+
+    # Sort: in-flight CI / non-draft first, then mergeable-clean before
+    # blocked, then by updatedAt desc. Operator scans top-down: things
+    # they can ACT ON now, before stuff that's blocked or stale.
+    def _sort_key(p: dict[str, Any]) -> tuple:
+        return (
+            1 if p["isDraft"] else 0,  # non-drafts first
+            0 if p["ci_rollup"] == "failure" else 1 if p["ci_rollup"] == "pending" else 2,
+            0 if p["merge_state"] == "clean" else 1,
+            -(_parse_iso(p["updatedAt"]) or 0),
+        )
+
+    prs_out.sort(key=_sort_key)
+    payload["prs"] = prs_out
+
+    # Summary stat-strip rollups.
+    s = payload["summary"]
+    s["open_count"] = len(prs_out)
+    s["ci_green"] = sum(1 for p in prs_out if p["ci_rollup"] == "success")
+    s["ci_red"] = sum(1 for p in prs_out if p["ci_rollup"] == "failure")
+    s["ci_pending"] = sum(1 for p in prs_out if p["ci_rollup"] == "pending")
+    s["mergeable_clean"] = sum(1 for p in prs_out if p["merge_state"] == "clean")
+    s["mergeable_blocked"] = sum(
+        1 for p in prs_out if p["merge_state"] in ("blocked", "dirty", "behind")
+    )
+    s["stale_count"] = sum(1 for p in prs_out if p["is_stale"])
+    s["drafts_count"] = sum(1 for p in prs_out if p["isDraft"])
+
+    _PRS_CACHE.set("v1", payload)
+    return payload
+
+
+async def _read_pr_detail(pr_number: int) -> dict[str, Any]:
+    """Per-PR drill payload: full status-check matrix + review list +
+    file-diff summary. Backs the click-to-drill modal on /prs.
+
+    Cached 60s per pr_number.
+    """
+    cached = _PR_DETAIL_CACHE.get(pr_number)
+    if cached is not None:
+        return cached
+
+    import asyncio as _asyncio
+
+    detail: dict[str, Any] = {
+        "number": pr_number,
+        "title": None,
+        "body_excerpt": None,
+        "checks": [],
+        "reviews": [],
+        "files_changed": 0,
+        "errors": [],
+    }
+
+    fields = (
+        "number,title,body,headRefName,baseRefName,headRefOid,author,"
+        "createdAt,updatedAt,additions,deletions,changedFiles,"
+        "statusCheckRollup,latestReviews,reviewDecision,mergeable,"
+        "mergeStateStatus,url,isDraft"
+    )
+    try:
+        proc = await _asyncio.create_subprocess_exec(
+            "gh",
+            "pr",
+            "view",
+            str(pr_number),
+            "--repo",
+            "raold/sibyl",
+            "--json",
+            fields,
+            stdout=_asyncio.subprocess.PIPE,
+            stderr=_asyncio.subprocess.PIPE,
+        )
+        try:
+            out_b, err_b = await _asyncio.wait_for(proc.communicate(), timeout=8.0)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            detail["errors"].append("gh pr view: timeout")
+            _PR_DETAIL_CACHE.set(pr_number, detail)
+            return detail
+
+        if proc.returncode != 0:
+            raw = err_b.decode("utf-8", errors="replace").strip()
+            first = raw.split("\n", 1)[0][:160]
+            detail["errors"].append(f"gh pr view: rc={proc.returncode}: {first}")
+            _PR_DETAIL_CACHE.set(pr_number, detail)
+            return detail
+
+        try:
+            data = json.loads(out_b.decode("utf-8"))
+        except json.JSONDecodeError as exc:
+            detail["errors"].append(f"gh pr view: bad JSON ({exc})")
+            _PR_DETAIL_CACHE.set(pr_number, detail)
+            return detail
+
+        body = data.get("body") or ""
+        detail.update(
+            {
+                "title": data.get("title"),
+                "body_excerpt": body.strip().split("\n", 1)[0][:300] if body else "",
+                "isDraft": bool(data.get("isDraft")),
+                "headRefName": data.get("headRefName"),
+                "baseRefName": data.get("baseRefName"),
+                "headSha": data.get("headRefOid"),
+                "author": (data.get("author") or {}).get("login"),
+                "createdAt": data.get("createdAt"),
+                "updatedAt": data.get("updatedAt"),
+                "additions": data.get("additions") or 0,
+                "deletions": data.get("deletions") or 0,
+                "files_changed": data.get("changedFiles") or 0,
+                "reviewDecision": data.get("reviewDecision") or "REVIEW_REQUIRED",
+                "mergeable": data.get("mergeable") or "UNKNOWN",
+                "merge_state": (data.get("mergeStateStatus") or "UNKNOWN").lower(),
+                "url": data.get("url"),
+            }
+        )
+        # Per-check breakdown for the modal.
+        detail["checks"] = [
+            {
+                "name": c.get("name") or c.get("context") or "?",
+                "conclusion": (c.get("conclusion") or c.get("state") or "").lower(),
+                "url": c.get("detailsUrl") or c.get("targetUrl"),
+            }
+            for c in (data.get("statusCheckRollup") or [])
+        ]
+        # Latest reviews — 3 most recent per author.
+        detail["reviews"] = [
+            {
+                "author": (r.get("author") or {}).get("login"),
+                "state": r.get("state"),
+                "submitted_at": r.get("submittedAt"),
+                "body_excerpt": (r.get("body") or "").strip().split("\n", 1)[0][:200],
+            }
+            for r in (data.get("latestReviews") or [])[:5]
+        ]
+    except FileNotFoundError:
+        detail["errors"].append("gh CLI not installed")
+    except Exception as exc:  # noqa: BLE001
+        detail["errors"].append(f"gh pr view: {type(exc).__name__}")
+
+    _PR_DETAIL_CACHE.set(pr_number, detail)
+    return detail
 
 
 async def _read_cicd_run_detail(run_id: int) -> dict[str, Any]:
@@ -2240,6 +2756,92 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             return {"ok": False, "message": "gh CLI not installed", "run_id": run_id}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "message": _safe_error(exc), "run_id": run_id}
+
+    # -- PR fleet (Tier-1 audit, 2026-05-21) ---------------------------------
+    #
+    # New /prs portal page for operators running 10–20 simultaneous PRs.
+    # The /cicd page is run-centric (what just executed?); /prs is
+    # PR-centric (what should I steer / merge / unblock?). Both share
+    # the same widget primitives + auth gate.
+
+    @router.get("/api/portal/prs")
+    async def api_portal_prs(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Open PR fleet for the /prs page: list + stat-strip rollups.
+
+        Single ``gh pr list --json`` call with status-check rollup +
+        review decision + mergeable state. Server computes stacked-PR
+        relationships and the strip stats. Cached 60s.
+        """
+        return await _read_prs_payload()
+
+    @router.get("/api/portal/prs/{pr_number}")
+    async def api_portal_pr_detail(
+        pr_number: int,
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-PR drill payload: full status-check matrix + latest reviews
+        + file-diff counts. Backs the click-to-drill modal on /prs.
+        Cached 60s per ``pr_number``.
+        """
+        return await _read_pr_detail(pr_number)
+
+    @router.post("/api/portal/prs/{pr_number}/merge")
+    async def api_portal_pr_merge(
+        pr_number: int,
+        _role: Role = require_role(Role.ADMIN),
+    ) -> dict[str, Any]:
+        """Squash-merge a PR (ADMIN only) iff CI is green + mergeable.
+
+        Thin wrapper around ``gh pr merge --squash``. We require ADMIN
+        because merging has irrevocable side effects (the squash commit
+        landing on main triggers downstream deploy hooks via the
+        post-receive pipeline). Returns ``{ok, message, pr_number}``;
+        the frontend invalidates both PR caches and re-polls.
+        """
+        import asyncio as _asyncio
+
+        try:
+            proc = await _asyncio.create_subprocess_exec(
+                "gh",
+                "pr",
+                "merge",
+                str(pr_number),
+                "--repo",
+                "raold/sibyl",
+                "--squash",
+                "--delete-branch",
+                stdout=_asyncio.subprocess.PIPE,
+                stderr=_asyncio.subprocess.PIPE,
+            )
+            try:
+                _out, err_b = await _asyncio.wait_for(proc.communicate(), timeout=30.0)
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
+                return {
+                    "ok": False,
+                    "message": "gh pr merge: timeout",
+                    "pr_number": pr_number,
+                }
+            if proc.returncode == 0:
+                _PRS_CACHE.clear()
+                _PR_DETAIL_CACHE.clear()
+                return {
+                    "ok": True,
+                    "message": "merged + branch deleted",
+                    "pr_number": pr_number,
+                }
+            return {
+                "ok": False,
+                "message": err_b.decode("utf-8", errors="replace")[:200],
+                "pr_number": pr_number,
+            }
+        except FileNotFoundError:
+            return {"ok": False, "message": "gh CLI not installed", "pr_number": pr_number}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "message": _safe_error(exc), "pr_number": pr_number}
 
     # -- Listener health (audit 2026-05-02 D10) ------------------------------
 

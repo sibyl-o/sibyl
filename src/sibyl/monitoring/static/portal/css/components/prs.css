@@ -1,0 +1,90 @@
+/* PR-fleet page (prs.html) — Tier-1 audit, 2026-05-21.
+ *
+ * Reuses the .cicd-* modal primitives + .cicd-glyph for the CI rollup
+ * column. Only adds PR-specific elements: stacked-PR row tint, the
+ * stacked-onto inline marker, and the modal's check/review row layout.
+ */
+
+/* Clickable PR identifier / title cells. */
+.prs-row-click {
+  cursor: pointer;
+  color: var(--blue);
+}
+.prs-row-click:hover {
+  text-decoration: underline;
+}
+
+/* Stacked-onto badge sits inline in the Branch column. Caret +
+ * parent-PR number, dim so it doesn't dominate the cell. */
+.prs-stacked-marker {
+  margin-right: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+/* Stacked-PR row tint — pairs with the inline marker. Subtle blue rail
+ * on the left so the operator's eye notices the chain without it
+ * shouting. */
+table.dense tbody tr.prs-row-stacked {
+  background: rgba(59, 130, 246, 0.04);
+  box-shadow: inset 2px 0 0 var(--blue);
+}
+table.dense tbody tr.prs-row-stacked:hover {
+  background: rgba(59, 130, 246, 0.10);
+}
+
+/* Modal body excerpt — first line of PR description, dim + italic. */
+.prs-body-excerpt {
+  padding: 8px 0 4px;
+  font-size: 11.5px;
+  font-style: italic;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 8px;
+}
+
+/* Modal section headings — "Status checks (N)" / "Latest reviews (N)". */
+.prs-modal-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--muted);
+  margin: 10px 0 4px;
+}
+
+/* Per-check row in the modal — glyph + name + conclusion + ↗ link. */
+.prs-modal-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 4px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.prs-modal-check:nth-child(odd) { background: rgba(255, 255, 255, 0.015); }
+
+/* Per-review row in the modal. */
+.prs-modal-review {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border);
+}
+.prs-modal-review:last-child { border-bottom: 0; }
+.prs-review-excerpt {
+  flex-basis: 100%;
+  padding-left: 22px;
+  font-size: 11px;
+  font-family: var(--font-ui);
+}
+
+.prs-modal-checks, .prs-modal-reviews {
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--panel-hi);
+  padding: 4px 0;
+}

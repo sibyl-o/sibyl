@@ -1,0 +1,39 @@
+[Unit]
+Description=Sibyl CI cgroup slice — caps the gh-runner pool collectively
+Documentation=https://systemd.io/CGROUP_INTERFACE/
+Documentation=file:/home/sibyl/sibyl/docs/postmortems/2026-05-13-multi-domain-outage.md
+
+# Tier-1 audit fix (2026-05-21): the 7-runner gh-runner pool can saturate
+# the gmk box's 16 cores when a single CI run fans out to 5+ parallel
+# jobs. With paper traders + DX engine + IB Gateway + Postgres + the
+# dashboard sharing the same hardware, load avg has hit 76 during CI
+# storms — a 4.8× CPU oversubscription that starves the trading-critical
+# services. This slice collectively caps the gh-runner pool so CI
+# CANNOT take the box past safe load.
+#
+# Limits (tuned for the 16-core / 64GB AMD Ryzen 9 8945HS):
+#   CPUQuota=600%      — ≤6 of 16 cores
+#                        (~37.5% of total CPU — leaves headroom for the
+#                         9 paper traders + DX + IB Gateway + Postgres)
+#   MemoryHigh=18G     — soft cap; kernel may throttle but won't OOM-kill
+#   MemoryMax=24G      — hard cap; OOM-kill on cgroup, not random victim
+#
+# When CI is idle the slice consumes nothing and traders use the full
+# box. When CI runs hot, jobs queue inside the slice rather than
+# starving traders. Trade-off: CI wall-clock can be longer during peak
+# concurrency. Acceptable — the alternative is paper-trader latency
+# spikes, which are operator-visible immediately.
+
+[Slice]
+CPUAccounting=true
+MemoryAccounting=true
+TasksAccounting=true
+
+CPUQuota=600%
+MemoryHigh=18G
+MemoryMax=24G
+
+# Keep the runner pool from taking more than its fair share of process
+# slots either — defensive against runaway forking by misbehaving
+# Actions (sccache, npm install, R parallel installs).
+TasksMax=2048

@@ -40,11 +40,32 @@
   </div>
 </div>
 
+<!-- Hourly activity heatmap — 24 cells (1/hour), oldest left, newest
+     right. Each cell colored by per-hour success/fail mix. Visual
+     answer to "when does CI burst?" 2026-05-21 Tier-1 audit. -->
+<div class="grid cols-12" style="margin-top: 8px">
+  <div class="span-12 widget" data-widget-id="cicd-heatmap">
+    <div class="widget-header">
+      <span class="title">Activity heatmap (last 24h)</span>
+      <span class="muted" id="cicd-heatmap-summary"></span>
+    </div>
+    <div class="widget-body">
+      <div id="cicd-heatmap-mount" class="cicd-heatmap"></div>
+    </div>
+  </div>
+</div>
+
 <div class="grid cols-12" style="margin-top: 8px">
   <div class="span-12 widget" data-widget-id="cicd-recent-runs">
     <div class="widget-header">
       <span class="title">Recent workflow runs</span>
       <span class="muted" id="cicd-runs-summary"></span>
+      <span style="margin-left: auto">
+        <label class="cicd-noise-toggle">
+          <input type="checkbox" id="cicd-hide-noise" />
+          <span>Hide dispatchers <span class="muted" id="cicd-noise-count"></span></span>
+        </label>
+      </span>
     </div>
     <div class="widget-body" id="cicd-runs-mount"></div>
   </div>
@@ -134,8 +155,48 @@
     bootStrip(payload);
     bootRunnerGrid(payload);
     bootSparklines(payload);
+    bootHeatmap(payload);
     bootRunsTable(payload);
     bootLogTail(payload);
+  }
+
+  // ── Hourly heatmap (24 cells, oldest left → newest right) ────────────
+  // Server emits hourly_buckets newest-first (hour_ago=0 at index 0).
+  // The visual reads left-to-right as a timeline, so we reverse for
+  // render. Cells are colored by per-hour activity:
+  //   - any fail in the hour → red
+  //   - any in-flight        → amber
+  //   - else success         → cyan
+  //   - empty                → muted
+  // Opacity scales with run volume (capped at 20/hour = full color).
+  function bootHeatmap(p) {
+    const mount = document.getElementById("cicd-heatmap-mount");
+    const summary = document.getElementById("cicd-heatmap-summary");
+    if (!mount) return;
+    const buckets = (p && p.hourly_buckets) || [];
+    if (!buckets.length) {
+      mount.innerHTML = `<div class="muted" style="padding:12px">No hourly data yet.</div>`;
+      if (summary) summary.textContent = "";
+      return;
+    }
+    // Reverse so oldest hour is leftmost; newest is rightmost (matches
+    // "what just happened" reading direction).
+    const ordered = buckets.slice().reverse();
+    const totalRuns = ordered.reduce((s, b) => s + (b.runs || 0), 0);
+    const activeHours = ordered.filter(b => (b.runs || 0) > 0).length;
+    if (summary) summary.textContent = `${totalRuns} runs in last 24h · ${activeHours}/24 active hours`;
+
+    mount.innerHTML = ordered.map(b => {
+      const total = b.runs || 0;
+      let cls;
+      if (total === 0) cls = "muted";
+      else if (b.fail > 0) cls = "neg";
+      else if (b.in_flight > 0) cls = "warn";
+      else cls = "pos";
+      const intensity = total === 0 ? 0.15 : Math.min(1, 0.3 + (total / 20) * 0.7);
+      const tt = `${b.hour_ago}h ago · ${total} runs · ${b.success} ok · ${b.fail} fail · ${b.in_flight} in-flight`;
+      return `<div class="cicd-heatmap-cell ${cls}" style="opacity:${intensity.toFixed(2)}" title="${App.escapeHtml(tt)}"></div>`;
+    }).join("");
   }
 
   App.pages.cicd = async function (root) {
@@ -173,7 +234,11 @@
   // surface "?" with the error reason instead.
   function bootStrip(p) {
     const strip = document.getElementById("cicd-strip");
-    strip.innerHTML = ["green", "runs24h", "fail24h", "pool"].map(k =>
+    // 2026-05-21 Tier-1 audit: stat strip grows to 6 tiles —
+    //   green / runs24h / fail24h / queue / pool / cost
+    // (queue + cost are new; FAILS subtitle now surfaces dispatcher count
+    //  from the server-side split rollup.)
+    strip.innerHTML = ["green", "runs24h", "fail24h", "queue", "pool", "cost"].map(k =>
       `<div data-stat="${k}"></div>`).join("");
 
     const runs = (p && p.recent_runs) || [];
@@ -182,6 +247,10 @@
     const day = Date.now() - 24 * 3600 * 1000;
     const last24 = runs.filter(r => new Date(r.createdAt).getTime() >= day);
     const fail24 = last24.filter(r => r.conclusion === "failure" || r.conclusion === "cancelled" || r.conclusion === "timed_out");
+    // Server-side rollups (Tier-1 audit).
+    const dispatcherSplit = (p && p.dispatcher_split) || { real: null, dispatcher: 0 };
+    const queueStats = (p && p.queue_stats) || null;
+    const costEst = (p && p.cost_estimate) || null;
 
     // "Main green?" — picks the latest non-skipped, non-Dependabot run on
     // main as the headline. The previous page surfaced "skipped" when
@@ -227,20 +296,53 @@
       subtitle: ghListFailed ? "no data" : `${runs.length} in window`,
     });
 
-    let failCls, failSub;
+    // FAILS tile — Tier-1 audit: real-vs-dispatcher split. The CI Fail
+    // Dispatcher + Notify red main workflows fire on every red main
+    // commit and inflate the headline 20+ when there are only 2-3 real
+    // failures. Split clarifies operator-actionable count.
+    let failVal, failCls, failSub;
     if (ghListFailed) {
-      failCls = "warn"; failSub = "no data";
-    } else if (fail24.length === 0) {
-      failCls = "pos"; failSub = last24.length > 0 ? "all green" : "no runs";
+      failVal = "?"; failCls = "warn"; failSub = "no data";
+    } else if (dispatcherSplit.real != null) {
+      // Server-side split available — use it.
+      failVal = dispatcherSplit.real.toString();
+      failCls = dispatcherSplit.real === 0 ? "pos" : dispatcherSplit.real < 3 ? "warn" : "neg";
+      if (dispatcherSplit.real === 0 && dispatcherSplit.dispatcher === 0) {
+        failSub = last24.length > 0 ? "all green" : "no runs";
+      } else if (dispatcherSplit.dispatcher > 0) {
+        failSub = `${dispatcherSplit.real} real · ${dispatcherSplit.dispatcher} dispatchers`;
+      } else {
+        failSub = `${dispatcherSplit.real}/${last24.length} red`;
+      }
     } else {
-      failCls = fail24.length < 3 ? "warn" : "neg";
-      failSub = `${fail24.length}/${last24.length} red`;
+      // Fallback to legacy aggregate.
+      failVal = fail24.length.toString();
+      failCls = fail24.length === 0 ? "pos" : fail24.length < 3 ? "warn" : "neg";
+      failSub = fail24.length === 0
+        ? (last24.length > 0 ? "all green" : "no runs")
+        : `${fail24.length}/${last24.length} red`;
     }
     W.StatCard.render(strip.querySelector("[data-stat=fail24h]"), {
       title: "Fails (24h)",
-      value: ghListFailed ? "?" : fail24.length.toString(),
-      valueClass: failCls,
-      subtitle: failSub,
+      value: failVal, valueClass: failCls, subtitle: failSub,
+    });
+
+    // Queue-wait tile (NEW) — the saturation signal we discovered during
+    // the 2026-05-20 investigation. Job-level p95 queue wait is the
+    // canonical "is the pool CPU-bound?" metric. Color-thresholded:
+    // <30s green, <2min amber, >2min red.
+    let qVal, qCls, qSub;
+    if (!queueStats || queueStats.p95_s == null) {
+      qVal = "—"; qCls = "muted"; qSub = ghListFailed ? "no data" : "no samples";
+    } else {
+      const p95 = queueStats.p95_s;
+      qVal = formatDuration(p95 * 1000);
+      qCls = p95 < 30 ? "pos" : p95 < 120 ? "warn" : "neg";
+      qSub = `p95 · ${queueStats.sampled_jobs || 0} jobs across ${queueStats.sampled_runs || 0} runs`;
+    }
+    W.StatCard.render(strip.querySelector("[data-stat=queue]"), {
+      title: "Job queue wait",
+      value: qVal, valueClass: qCls, subtitle: qSub,
     });
 
     const pool = (p && p.runner_pool) || { runners: [], active_count: 0, total: 0 };
@@ -252,6 +354,23 @@
       value: total === 0 ? "—" : `${active}/${total} up`,
       valueClass: poolCls,
       subtitle: total === 0 ? "liveness timer not running" : "gmk · /home/sibyl/gh-runner/",
+    });
+
+    // Cost / compute-hours tile (NEW). Sum of completed run durations
+    // over the window × ~5 typical concurrent job slots. Lower-bound
+    // estimate of compute consumed; "approx_slot_hours" headline is
+    // intentionally rough.
+    let costVal, costCls, costSub;
+    if (!costEst || costEst.n_completed === 0) {
+      costVal = "—"; costCls = "muted"; costSub = "no completed runs";
+    } else {
+      costVal = costEst.approx_slot_hours.toFixed(1) + "h";
+      costCls = "muted";
+      costSub = `${costEst.n_completed} runs · ${formatDuration(costEst.total_runner_seconds * 1000)} wall`;
+    }
+    W.StatCard.render(strip.querySelector("[data-stat=cost]"), {
+      title: "Compute (24h)",
+      value: costVal, valueClass: costCls, subtitle: costSub,
     });
   }
 
@@ -361,7 +480,34 @@
     // Without this, a single queued CI run scrolls off the visible
     // window as Dependabot dispatchers pile up above it.
     const liveStatuses = new Set(["in_progress", "queued", "waiting", "pending", "requested"]);
-    const sorted = allRuns.slice().sort((a, b) => {
+
+    // 2026-05-21 Tier-1 audit: hide-dispatchers toggle. Default ON so the
+    // operator's first impression of the table isn't 12 rows of CI Fail
+    // Dispatcher noise. Persistence via localStorage so it survives page
+    // reload + auto-refresh. Server-side DISPATCHER_WORKFLOWS constant
+    // is mirrored here — if the backend list changes, update both.
+    const DISPATCHER_WORKFLOWS = new Set(["CI Fail Dispatcher", "Notify red main"]);
+    const hideNoise = localStorage.getItem("cicd-hide-noise") !== "0"; // default ON
+    const toggleEl = document.getElementById("cicd-hide-noise");
+    const noiseCountEl = document.getElementById("cicd-noise-count");
+    if (toggleEl) {
+      toggleEl.checked = hideNoise;
+      // Wire on first render only — re-renders preserve handlers attached
+      // to the element. Marker prevents double-binding.
+      if (!toggleEl._wired) {
+        toggleEl._wired = true;
+        toggleEl.addEventListener("change", (e) => {
+          localStorage.setItem("cicd-hide-noise", e.target.checked ? "1" : "0");
+          bootRunsTable(p);
+        });
+      }
+    }
+
+    const noiseRuns = allRuns.filter(r => DISPATCHER_WORKFLOWS.has(r.workflowName || r.name));
+    const visibleSource = hideNoise
+      ? allRuns.filter(r => !DISPATCHER_WORKFLOWS.has(r.workflowName || r.name))
+      : allRuns;
+    const sorted = visibleSource.slice().sort((a, b) => {
       const aLive = liveStatuses.has(a.status) ? 0 : 1;
       const bLive = liveStatuses.has(b.status) ? 0 : 1;
       if (aLive !== bLive) return aLive - bLive;
@@ -371,15 +517,21 @@
       return bt - at;
     });
     const runs = sorted.slice(0, 20);
+    if (noiseCountEl) {
+      noiseCountEl.textContent = noiseRuns.length > 0 ? `(${noiseRuns.length})` : "";
+    }
     if (!runs.length) {
       root.innerHTML = `<div class="muted" style="padding:12px">No workflow runs returned. ${(p && p.errors && p.errors.length) ? `<br><span class="warn">errors:</span> ${App.escapeHtml(p.errors.join("; "))}` : "Check that <code>gh</code> CLI is authenticated."}</div>`;
-      summary.textContent = "";
+      summary.textContent = hideNoise && noiseRuns.length > 0
+        ? `${noiseRuns.length} hidden (dispatchers)`
+        : "";
       return;
     }
     const liveCount = runs.filter(r => liveStatuses.has(r.status)).length;
-    summary.textContent = liveCount > 0
-      ? `${runs.length} of ${allRuns.length} · ${liveCount} in flight`
-      : `${runs.length} of ${allRuns.length}`;
+    const parts = [`${runs.length} of ${visibleSource.length}`];
+    if (liveCount > 0) parts.push(`${liveCount} in flight`);
+    if (hideNoise && noiseRuns.length > 0) parts.push(`${noiseRuns.length} dispatchers hidden`);
+    summary.textContent = parts.join(" · ");
 
     // Index by id so the click handler can fetch the full row from
     // the table-rendered runs. DenseTable handles search/pagination.
