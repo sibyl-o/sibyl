@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl Festina accumulation A/D producer timer (#43.1)
+
+[Timer]
+# 22:30 ET ≈ 02:30 UTC — well after 16:00 NYSE close so the day's bar is
+# settled, and before the 03:00 sibyl-festina-nightly run so the
+# weekly Tuesday Festina cycle picks up a fresh artifact. Saturday +
+# Sunday no-op (yfinance returns the prior Friday close, no harm).
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+RandomizedDelaySec=600
+Unit=sibyl-festina-accumulation.service
+
+[Install]
+WantedBy=timers.target

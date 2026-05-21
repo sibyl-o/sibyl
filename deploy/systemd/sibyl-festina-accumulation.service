@@ -1,0 +1,29 @@
+[Unit]
+Description=Sibyl Festina accumulation A/D producer (#43.1)
+After=network-online.target
+Wants=network-online.target
+
+# Computes per-ticker A/D-line scores from 90-day OHLCV history (yfinance)
+# and writes data/festina/accumulation.json. The
+# sibyl.domains.equities.festina.accumulation_source.AccumulationSource
+# adapter reads it cross-sectional-normalizes to [-1, +1] in the weekly
+# Festina composite. Default DEFAULT_WEIGHTS["accumulation"] = 0.20.
+
+[Service]
+Type=oneshot
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/score_accumulation.py \
+    --universe-file configs/festina_universe.txt \
+    --out data/festina/accumulation.json
+
+TimeoutStartSec=1200
+MemoryMax=1G
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-festina-accumulation
+
+[Install]
+WantedBy=default.target
