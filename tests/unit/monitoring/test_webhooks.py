@@ -350,4 +350,98 @@ class TestStats:
         s = n.stats
         assert s["total_sent"] == 0
         assert s["total_failed"] == 0
+        assert s["total_deduped"] == 0
+        assert s["dedup_cache_size"] == 0
         assert s["urls_configured"] == 2
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Tier-2 audit (2026-05-21): dedup layer. Suppresses duplicate alerts
+# within dedup_ttl_s; CRITICAL severity bypasses so kill-switch trips
+# always page through.
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestDedup:
+    """Dedup behavior isolated from network sends via no-URL config."""
+
+    def _notifier(self, **overrides):
+        return WebhookNotifier(WebhookConfig(urls=[], **overrides))
+
+    def test_dedup_key_stable_for_same_message_prefix(self):
+        n = self._notifier()
+        k1 = n._dedup_key("kill_switch", "critical", "halt: btc-1234 vol spike")
+        k2 = n._dedup_key("kill_switch", "critical", "halt: btc-1234 vol spike")
+        assert k1 == k2
+
+    def test_dedup_key_differs_on_event_severity_or_message(self):
+        n = self._notifier()
+        base = n._dedup_key("kill_switch", "critical", "halt: btc-1234")
+        assert base != n._dedup_key("position_limit", "critical", "halt: btc-1234")
+        assert base != n._dedup_key("kill_switch", "warning", "halt: btc-1234")
+        assert base != n._dedup_key("kill_switch", "critical", "halt: eth-9999")
+
+    def test_long_message_truncated_to_200_for_hash(self):
+        """Two messages with same 200-char prefix collide intentionally."""
+        n = self._notifier()
+        prefix = "x" * 200
+        k1 = n._dedup_key("e", "warning", prefix + " AT 10:00:01")
+        k2 = n._dedup_key("e", "warning", prefix + " AT 10:00:02")
+        assert k1 == k2
+
+    @pytest.mark.asyncio
+    async def test_notify_suppresses_duplicate_within_ttl(self):
+        n = self._notifier(dedup_ttl_s=300.0)
+        await n.notify("kill_switch", "halt", severity="warning")
+        await n.notify("kill_switch", "halt", severity="warning")
+        await n.notify("kill_switch", "halt", severity="warning")
+        assert n.stats["total_deduped"] == 2
+
+    @pytest.mark.asyncio
+    async def test_critical_severity_bypasses_dedup(self):
+        n = self._notifier()
+        await n.notify("kill_switch", "halt", severity="critical")
+        await n.notify("kill_switch", "halt", severity="critical")
+        await n.notify("kill_switch", "halt", severity="critical")
+        assert n.stats["total_deduped"] == 0
+
+    @pytest.mark.asyncio
+    async def test_disabled_dedup_does_not_suppress(self):
+        n = self._notifier(dedup_enabled=False)
+        await n.notify("kill_switch", "halt", severity="warning")
+        await n.notify("kill_switch", "halt", severity="warning")
+        assert n.stats["total_deduped"] == 0
+
+    @pytest.mark.asyncio
+    async def test_ttl_expiry_allows_resend(self, monkeypatch):
+        """After dedup_ttl_s elapses, the same alert can fire again."""
+        import time
+
+        n = self._notifier(dedup_ttl_s=300.0)
+
+        fake_time = [0.0]
+        monkeypatch.setattr(time, "monotonic", lambda: fake_time[0])
+
+        await n.notify("kill_switch", "halt", severity="warning")
+        fake_time[0] = 100.0
+        await n.notify("kill_switch", "halt", severity="warning")
+        assert n.stats["total_deduped"] == 1
+        fake_time[0] = 500.0
+        await n.notify("kill_switch", "halt", severity="warning")
+        assert n.stats["total_deduped"] == 1  # third send not dedup'd
+
+    @pytest.mark.asyncio
+    async def test_lazy_prune_keeps_cache_bounded(self, monkeypatch):
+        import time
+
+        n = self._notifier(dedup_ttl_s=10.0)
+        fake_time = [0.0]
+        monkeypatch.setattr(time, "monotonic", lambda: fake_time[0])
+
+        for i in range(50):
+            await n.notify("kill_switch", f"halt-{i}", severity="warning")
+        assert n.stats["dedup_cache_size"] == 50
+
+        fake_time[0] = 100.0
+        await n.notify("kill_switch", "halt-new", severity="warning")
+        assert n.stats["dedup_cache_size"] == 1
