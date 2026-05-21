@@ -165,3 +165,4 @@ data/unit_drift.json
 # Tier-2 audit (2026-05-21): runtime invariant check outputs.
 data/env_perms.json
 data/post_boot_sanity.json
+data/disk_health.json
