@@ -147,14 +147,23 @@ class TSMOMStrategy(TradingStrategy):
         return []
 
     async def on_cycle_start(self, positions: list[Position] | None = None) -> None:
-        """Periodic refresh hook — would normally trigger a rebalance.
-
-        The actual signal generation lives in :meth:`generate_signals`
-        because the TradingStrategy ABC's on_cycle_start is async-no-return.
-        LiveTrader integration calls generate_signals() directly via a
-        wrapper coroutine — see Phase 1 chunk D.5 follow-up wiring.
-        """
+        """Periodic refresh hook — reset point. Actual rebalance is in generate_cycle_signals()."""
         return None
+
+    async def generate_cycle_signals(
+        self,
+        positions: list[Position] | None = None,
+        equity_cents: int | None = None,
+    ) -> list[Signal]:
+        """Cycle-driven hook called by LiveTrader once per poll cycle.
+
+        Delegates to generate_signals() which holds the TSMOM rebalance
+        logic (rolling annualized return + vol targeting).
+        """
+        return self.generate_signals(
+            positions=list(positions or []),
+            equity_cents=equity_cents,
+        )
 
     # ------------------------------------------------------------------
     # Signal generation
