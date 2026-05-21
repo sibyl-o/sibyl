@@ -7,8 +7,7 @@ Description=Sibyl Festina OCaml daily scoring (22:30 ET, after UW scoring at 22:
 # ship) have a clear window after UW scoring finishes. Keeps both source
 # families ready for ad-hoc `sibyl festina run` invocations and the
 # scheduled v7-bootstrap timer at 23:00 ET.
-OnCalendar=*-*-* 21:30:00
-Timezone=America/Chicago
+OnCalendar=*-*-* 21:30:00 America/Chicago
 Persistent=true
 RandomizedDelaySec=600
 

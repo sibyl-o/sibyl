@@ -7,7 +7,6 @@ Description=Sibyl NHL tournament round runner — daily 05:15 UTC
 # NHL futures (Cup/conference/division) use NHLFuturesModel
 # separately and don't go through this tournament.
 OnCalendar=*-*-* 05:15:00 UTC
-Timezone=UTC
 Persistent=true
 RandomizedDelaySec=120
 Unit=sibyl-tournament-nhl.service

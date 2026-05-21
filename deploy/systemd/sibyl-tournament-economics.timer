@@ -7,7 +7,6 @@ Description=Sibyl economics tournament round runner — daily 05:25 UTC
 # validator_outcomes.jsonl. Distributional (CDF-bracket) contracts
 # are reduced to YES/NO via the actual_outcome_yes ledger column.
 OnCalendar=*-*-* 05:25:00 UTC
-Timezone=UTC
 Persistent=true
 RandomizedDelaySec=120
 Unit=sibyl-tournament-economics.service

@@ -7,7 +7,6 @@ Description=Sibyl SEC scout — 04:00 ET catchup run (picks up overnight filings
 # pass ensures fresh filings during the East-Coast pre-market window
 # flow through the LLM before equities market open.
 OnCalendar=*-*-* 08:00:00 UTC
-Timezone=UTC
 Persistent=true
 RandomizedDelaySec=300
 

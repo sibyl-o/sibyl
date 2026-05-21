@@ -8,7 +8,6 @@ Description=Sibyl alpha-decay watcher — daily 06:15 UTC
 # enqueues at most one alpha_decay ticket per (domain, model) per UTC
 # day even when the watcher fires repeatedly.
 OnCalendar=*-*-* 06:15:00 UTC
-Timezone=UTC
 Persistent=true
 RandomizedDelaySec=180
 Unit=sibyl-alpha-decay-watcher.service

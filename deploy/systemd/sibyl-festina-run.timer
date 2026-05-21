@@ -9,8 +9,7 @@ Description=Sibyl Festina weekly cadence (Tuesdays, ADR-002)
 # The `TZ` line below is a systemd timer option (v242+) that overrides
 # the system TZ for this timer only, avoiding the need to retune the
 # whole server.
-OnCalendar=Tue 09:00
-Timezone=America/Chicago
+OnCalendar=Tue 09:00 America/Chicago
 Persistent=true
 # Small randomized delay (0-5 min) so parallel Sibyl-instance deploys
 # don't all hit the DB at exactly 09:00.

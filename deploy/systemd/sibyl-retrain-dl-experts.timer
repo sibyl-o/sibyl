@@ -6,8 +6,7 @@ Description=Sibyl DL-expert retrain timer (Sun 02:00 ET, weekly)
 # finished for the week. NOT enabled by default because these experts
 # are speculative; operator enables with:
 #   systemctl --user enable --now sibyl-retrain-dl-experts.timer
-OnCalendar=Sun 02:00
-Timezone=America/Chicago
+OnCalendar=Sun 02:00 America/Chicago
 Persistent=true
 RandomizedDelaySec=600
 

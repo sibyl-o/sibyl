@@ -7,7 +7,6 @@ Description=Sibyl MLB tournament round runner — daily 05:10 UTC
 # Staggered 5 minutes after the nfl timer to spread DB load across
 # tournament_state_*.json writes.
 OnCalendar=*-*-* 05:10:00 UTC
-Timezone=UTC
 Persistent=true
 RandomizedDelaySec=120
 Unit=sibyl-tournament-mlb.service

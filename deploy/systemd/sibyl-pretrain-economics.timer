@@ -3,7 +3,6 @@ Description=Sibyl economics pretrain — weekly Sun 01:20 UTC
 
 [Timer]
 OnCalendar=Sun *-*-* 01:20:00 UTC
-Timezone=UTC
 Persistent=true
 RandomizedDelaySec=120
 Unit=sibyl-pretrain-economics.service

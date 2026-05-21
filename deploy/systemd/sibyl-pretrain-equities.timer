@@ -11,7 +11,6 @@ Description=Sibyl equities MAE pretrain — daily Mon-Sat 03:30 UTC
 # logs "TODO stage 3e" and exits 0. Stage 3e will wire the actual
 # MaskedAutoencoderNetwork or ConditionalAutoencoder pretrainer call.
 OnCalendar=Mon..Sat *-*-* 03:30:00 UTC
-Timezone=UTC
 Persistent=true
 RandomizedDelaySec=180
 Unit=sibyl-pretrain-equities.service

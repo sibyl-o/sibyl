@@ -6,8 +6,7 @@ Description=Sibyl weekly equities retrain (Sat 11:00 ET, after morning ingest)
 # refreshing prices/fundamentals; market closed so no live data races;
 # 2 days before Tuesday's Festina cadence so a successful candidate
 # could be manually promoted before next Mon's v7-bootstrap fires.
-OnCalendar=Sat 11:00
-Timezone=America/Chicago
+OnCalendar=Sat 11:00 America/Chicago
 Persistent=true
 RandomizedDelaySec=600
 
