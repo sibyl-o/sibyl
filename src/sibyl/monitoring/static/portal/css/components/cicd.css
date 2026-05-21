@@ -1,0 +1,297 @@
+/* CI/CD page (cicd.html) — redesign 2026-05-20.
+ *
+ * Vocabulary lifted from github.com/<repo>/actions, gh-dash, and Vercel
+ * deployments: column-0 status glyph, 8-cell runner grid, unicode-block
+ * sparklines per workflow, inline failed-step excerpts under failed rows,
+ * and a Bloomberg-style drill modal. Reuses existing tokens from
+ * portal.css (--panel, --border, --green, --red, --amber, --muted, etc).
+ *
+ * Selectors are .cicd-* prefixed so they don't collide with sibling
+ * pages (audit, halts, live) that use overlapping primitives.
+ */
+
+/* ── Status glyph (column 0 of the runs table + job tree) ──────────── */
+.cicd-glyph {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1;
+  width: 14px;
+  text-align: center;
+  font-weight: 600;
+}
+
+/* ── 8-cell runner grid ────────────────────────────────────────────── */
+.cicd-runner-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 6px;
+  padding: 8px 4px;
+}
+@media (max-width: 920px) {
+  .cicd-runner-grid { grid-template-columns: repeat(4, 1fr); }
+}
+.cicd-runner-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 4px;
+  background: var(--panel-hi);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  cursor: default;
+  transition: border-color 80ms ease;
+}
+.cicd-runner-cell:hover { border-color: var(--border-hi); }
+.cicd-runner-cell.pos   { border-color: rgba(0, 214, 143, 0.4); }
+.cicd-runner-cell.warn  { border-color: rgba(255, 170, 0, 0.5); }
+.cicd-runner-cell.neg   { border-color: rgba(255, 61, 113, 0.5); }
+.cicd-runner-cell.muted { opacity: 0.55; }
+.cicd-runner-glyph {
+  font-size: 18px;
+  line-height: 1;
+  font-weight: 700;
+}
+.cicd-runner-cell.pos   .cicd-runner-glyph { color: var(--green); }
+.cicd-runner-cell.warn  .cicd-runner-glyph { color: var(--amber); }
+.cicd-runner-cell.neg   .cicd-runner-glyph { color: var(--red); }
+.cicd-runner-cell.muted .cicd-runner-glyph { color: var(--muted); }
+.cicd-runner-num {
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+/* ── Per-workflow sparklines panel ─────────────────────────────────── */
+.cicd-sparklines {
+  padding: 4px 6px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.cicd-spark-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.2fr) minmax(120px, 1.5fr) auto auto;
+  gap: 10px;
+  align-items: center;
+  padding: 3px 4px;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.cicd-spark-row:last-child { border-bottom: 0; }
+.cicd-spark-row:hover { background: var(--row-hover); }
+.cicd-spark-name {
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cicd-spark-bar {
+  font-family: var(--font-mono);
+  letter-spacing: 1px;
+  line-height: 1;
+  font-size: 13px;
+}
+.cicd-spark-cell {
+  display: inline-block;
+  width: 9px;
+  text-align: center;
+}
+.cicd-spark-p95,
+.cicd-spark-24h {
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* ── Inline failed-row excerpt under failed runs ───────────────────── */
+.cicd-fail-excerpt-row td {
+  padding: 0 !important;
+  border-bottom: 1px solid var(--border) !important;
+  background: rgba(255, 61, 113, 0.04);
+}
+.cicd-fail-excerpt {
+  padding: 4px 8px 6px 28px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.cicd-fail-excerpt .neg { font-weight: 600; margin-right: 6px; }
+.cicd-fail-line {
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Make workflow + title cells look clickable. */
+.cicd-row-click {
+  cursor: pointer;
+}
+.cicd-row-click:hover {
+  color: var(--blue);
+  text-decoration: underline;
+}
+
+/* In-flight runs (status: in_progress / queued) get a faint amber tint
+ * + a 2px left rail so the operator's eye lands on them at the top of
+ * the table. Pairs with the sort-pin-to-top behavior in cicd.html. */
+table.dense tbody tr.cicd-row-live {
+  background: rgba(255, 170, 0, 0.06);
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+table.dense tbody tr.cicd-row-live:hover {
+  background: rgba(255, 170, 0, 0.10);
+}
+
+/* ── Drill modal ───────────────────────────────────────────────────── */
+.cicd-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.62);
+  display: none;
+  align-items: flex-start;
+  justify-content: center;
+  z-index: 2100;
+  padding-top: 6vh;
+}
+.cicd-modal-backdrop.open { display: flex; }
+.cicd-modal {
+  background: var(--panel);
+  border: 1px solid var(--border-hi);
+  width: 860px;
+  max-width: 95vw;
+  max-height: 84vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 3px;
+  box-shadow: 0 8px 40px rgba(0, 0, 0, 0.75);
+}
+.cicd-modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+  font-size: 12.5px;
+}
+.cicd-modal-header button {
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}
+.cicd-modal-header button:hover { color: var(--text); }
+.cicd-modal-body {
+  flex: 1;
+  overflow: auto;
+  padding: 8px 12px 12px;
+  font-size: 12px;
+}
+.cicd-modal-header-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 4px 16px;
+  padding: 6px 0 10px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 8px;
+}
+.cicd-modal-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  padding: 1px 0;
+}
+.cicd-modal-row .mono { font-family: var(--font-mono); }
+.cicd-modal-jobs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cicd-modal-job {
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--panel-hi);
+  padding: 6px 8px;
+}
+.cicd-modal-job-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+}
+.cicd-modal-job-name {
+  font-weight: 500;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cicd-modal-step {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  margin-top: 4px;
+  padding-left: 22px;
+}
+.cicd-modal-job-excerpt {
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: rgba(255, 61, 113, 0.08);
+  border-left: 2px solid var(--red);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  border-radius: 1px;
+}
+.cicd-modal-excerpt-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}
+.cicd-modal-logtail {
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.cicd-modal-logtail summary {
+  cursor: pointer;
+  padding: 4px 0;
+  font-size: 11.5px;
+}
+.cicd-modal-logtail pre {
+  margin: 4px 0 0;
+  padding: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  max-height: 240px;
+  overflow: auto;
+  color: var(--muted);
+}
+.cicd-modal-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+}
+.cicd-modal-rerun {
+  font-size: 11.5px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-hi);
+  background: var(--panel-hi);
+  color: var(--amber);
+  cursor: pointer;
+  border-radius: 2px;
+}
+.cicd-modal-rerun:hover:not(:disabled) { border-color: var(--amber); }
+.cicd-modal-rerun:disabled { opacity: 0.55; cursor: not-allowed; }

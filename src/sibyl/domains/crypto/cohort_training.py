@@ -55,12 +55,26 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sibyl.learning.beta_calibration import BetaCalibrator
 from sibyl.models.registry import ModelEntry, ModelRegistry
 
 if TYPE_CHECKING:
+    import numpy as np
     import pandas as pd
 
 logger = logging.getLogger(__name__)
+
+# E12 — per-architecture Platt/Beta calibration.
+# Cal split: train on first (1 - CAL_FRACTION) of sample_df, fit beta
+# calibrator on the remainder. Held-out is essential — fitting on
+# in-sample probs would produce over-confident transforms.
+CAL_FRACTION: float = 0.2
+# Minimum valid sequences (after sequencing the cal df with lookback)
+# required to attempt calibration. Below this, scipy.minimize on a
+# 3-parameter beta is noisy and the result over-fits the tiny set.
+# Tests with 10-row sample_df fall through this gate, so the existing
+# cohort_training tests still pass without trainer changes.
+MIN_CAL_SEQUENCES: int = 30
 
 
 @dataclass(frozen=True)
@@ -200,6 +214,99 @@ def _model_dir(output_root: Path, model_id: str, subdir: str) -> Path:
     return output_root / model_id / subdir
 
 
+def _split_train_cal(
+    sample_df: pd.DataFrame, *, cal_fraction: float = CAL_FRACTION
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Temporal 80/20 split for E12 calibration.
+
+    ``sample_df`` is already time-sorted upstream
+    (``sample_generation.generate_samples`` sorts by ``as_of``). Taking
+    the last ``cal_fraction`` keeps train→cal forward in time, so the
+    calibrator sees probabilities from the same distribution shift the
+    deployed model will encounter post-promotion.
+    """
+    n = len(sample_df)
+    n_cal = max(1, int(n * cal_fraction))
+    n_train = max(0, n - n_cal)
+    return sample_df.iloc[:n_train], sample_df.iloc[n_train:]
+
+
+def _build_cal_sequences(
+    cal_df: pd.DataFrame,
+    feature_cols: list[str],
+    label_col: str,
+    lookback: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build ``(X_seq, y_seq)`` for the calibration set.
+
+    Mirrors each trainer's private ``_build_sequences``: window of
+    ``lookback`` rows per sample, label aligned at the window's right
+    edge. Returns ``(empty, empty)`` if the cal df is too short to
+    produce even one valid window.
+    """
+    import numpy as np
+
+    features = cal_df[feature_cols].to_numpy(dtype=np.float32)
+    labels = cal_df[label_col].to_numpy(dtype=np.int32)
+    n = len(features)
+    if n <= lookback:
+        return (
+            np.empty((0, lookback, len(feature_cols)), dtype=np.float32),
+            np.empty((0,), dtype=np.int32),
+        )
+    n_seq = n - lookback
+    X = np.stack([features[i : i + lookback] for i in range(n_seq)])
+    y = labels[lookback:]
+    return X, y
+
+
+def _fit_calibrator(
+    model: Any,
+    cal_df: pd.DataFrame,
+    feature_cols: list[str],
+    label_col: str,
+    lookback: int,
+) -> BetaCalibrator | None:
+    """Fit a BetaCalibrator on held-out probs; ``None`` if too few samples.
+
+    Returns ``None`` (logged at INFO) when:
+      * cal_df has fewer than ``lookback + MIN_CAL_SEQUENCES`` rows,
+      * the labels in the cal set are all the same class
+        (BetaCalibrator cannot fit one-class data),
+      * the model's ``predict_proba`` raises.
+
+    The caller treats ``None`` as "skip calibration"; the predictor
+    will fall back to raw probs.
+    """
+    import numpy as np
+
+    X_seq, y_seq = _build_cal_sequences(cal_df, feature_cols, label_col, lookback)
+    if len(X_seq) < MIN_CAL_SEQUENCES:
+        logger.info(
+            "calibration skipped: only %d valid sequences (need >=%d). "
+            "Predictor will return raw probabilities for this model.",
+            len(X_seq),
+            MIN_CAL_SEQUENCES,
+        )
+        return None
+    if len(set(y_seq.tolist())) < 2:
+        logger.info(
+            "calibration skipped: cal set is single-class (n=%d); "
+            "BetaCalibrator requires both classes present.",
+            len(y_seq),
+        )
+        return None
+    try:
+        probs = model.predict_proba(X_seq)
+    except Exception:  # noqa: BLE001 — diagnostic, not control flow
+        logger.warning("calibration skipped: predict_proba raised on cal set", exc_info=True)
+        return None
+    probs_arr = np.asarray(probs, dtype=np.float64).reshape(-1)
+    calibrator = BetaCalibrator()
+    calibrator.fit(probs_arr.tolist(), y_seq.tolist())
+    return calibrator
+
+
 def train_and_register(
     *,
     architecture: str,
@@ -280,14 +387,23 @@ def train_and_register(
     trainer = _load_trainer(spec)
     kwargs = _build_train_kwargs(spec, train_kwargs)
 
+    # E12: split sample_df 80/20 (temporal) so the calibrator gets a
+    # held-out probability stream the model never saw during training.
+    # When the cal set is too small for a stable beta fit, the helper
+    # returns None and we skip calibration — the predictor falls back
+    # to raw probs.
+    train_df, cal_df = _split_train_cal(sample_df)
+
     logger.info(
-        "training %s as model_id=%s (kwargs=%s)",
+        "training %s as model_id=%s (kwargs=%s, n_train=%d, n_cal=%d)",
         architecture,
         resolved_model_id,
         kwargs,
+        len(train_df),
+        len(cal_df),
     )
     model = trainer.train(
-        df=sample_df,
+        df=train_df,
         feature_cols=list(feature_cols),
         label_col=label_col,
         **kwargs,
@@ -295,6 +411,19 @@ def train_and_register(
 
     target_dir.mkdir(parents=True, exist_ok=True)
     model.save(str(target_dir))
+
+    calibrator = _fit_calibrator(
+        model=model,
+        cal_df=cal_df,
+        feature_cols=list(feature_cols),
+        label_col=label_col,
+        lookback=int(kwargs["lookback"]),
+    )
+    calibrator_path: str | None = None
+    if calibrator is not None:
+        cal_file = target_dir / "beta_calibrator.json"
+        calibrator.save(cal_file)
+        calibrator_path = str(cal_file.name)
 
     # Train hyperparams sidecar — useful for the dashboard's "what was
     # this model trained with" pane and for the v17 calibration step
@@ -310,6 +439,10 @@ def train_and_register(
         "label_col": label_col,
         "train_kwargs": kwargs,
         "trained_at": trained_at,
+        # E12: presence flag for SingleExpertPredictor's load path. When
+        # null, the predictor returns raw model probs; when set, it
+        # applies BetaCalibrator.transform after predict_single.
+        "calibrator_path": calibrator_path,
     }
     (target_dir / "train_meta.json").write_text(json.dumps(sidecar, indent=2))
 

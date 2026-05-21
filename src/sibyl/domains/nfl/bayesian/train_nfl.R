@@ -82,9 +82,16 @@ SELECT
     g.away_team,
     CASE WHEN g.home_score > g.away_score THEN 1 ELSE 0 END AS win,
     COALESCE(g.spread_close, 0) AS spread_diff,
+    -- Rest-days lookback partitioned by (home_team, season) so the LAG
+    -- doesn't span the offseason gap. The original PARTITION omitted
+    -- season, which made every Week 1 row report a ~200-day 'rest'
+    -- (Feb→Sept between Super Bowl and next opener). Result: rest_days
+    -- scale was wildly skewed (mean=38, sd=72) and the standardized
+    -- coefficient collapsed to ~0. With season partition, Week 1 row
+    -- has NULL LAG → COALESCE'd to 7.0 (canonical week interval).
     COALESCE(
         EXTRACT(EPOCH FROM g.kickoff - LAG(g.kickoff) OVER (
-            PARTITION BY g.home_team ORDER BY g.season, g.week
+            PARTITION BY g.home_team, g.season ORDER BY g.week
         )) / 86400.0,
         7.0
     ) AS rest_days,
@@ -96,7 +103,13 @@ LEFT JOIN team_injury_load hil
     AND g.home_team = hil.team
 WHERE g.home_score IS NOT NULL
     AND g.away_score IS NOT NULL
-    AND g.season >= 2018
+    -- Loosened from >= 2018 to >= 2010 after the 2026-05-19 historical
+    -- backfill brought the games table from 285 rows (2025 only) to
+    -- 4,363 rows (2010-2025). The recency-decay weighting (--decay-
+    -- half-life, default 1.5y) keeps the 2010-2014 rows from
+    -- dominating the team random effects — old data still informs the
+    -- structural priors (spread, rest, injury) at full weight.
+    AND g.season >= 2010
 ORDER BY g.season, g.week
 "
 

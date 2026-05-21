@@ -1,0 +1,28 @@
+# Example NHL cohort shadow config — copy to /etc/sibyl/paper-nhl-cohort.toml
+# on gmk after the operator runbook steps:
+#
+#   1. uv run python scripts/seed_nhl_cohort.py
+#   2. (optional) Rscript src/sibyl/domains/nhl/bayesian/train_nhl.R \
+#          models/nhl_bayesian_v2/bayesian --decay-half-life 2
+#   3. ssh gmk && scripts/sync_user_units.sh
+#   4. systemctl --user enable --now sibyl-paper-nhl-cohort.service
+
+cohort_version = "v1"
+models_root = "/home/sibyl/sibyl/models"
+decisions_path = "/home/sibyl/sibyl/data/validator_decisions.jsonl"
+cycle_seconds = 1800
+
+[[predictors]]
+model_id = "nhl_v1"
+model_kind = "xgboost_binary"
+
+[[predictors]]
+model_id = "nhl_v2"
+model_kind = "xgboost_binary"
+
+[[predictors]]
+model_id = "nhl_bayesian_v1"
+model_kind = "bayesian"
+
+[base_signal]
+side = "yes"

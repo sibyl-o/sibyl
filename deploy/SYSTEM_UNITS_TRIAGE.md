@@ -1,0 +1,177 @@
+# System-scope unit triage (2026-05-20)
+
+After running `sudo bash scripts/sync_system_units.sh` to copy unit files
+to `/etc/systemd/system/`, the operator must explicitly enable each
+timer/service. The 2026-05-20 audit found **51 unit files in repo but
+not on gmk** — most should run, some shouldn't, a few need config first.
+
+This file is the authoritative triage. Update it (not memory) when a
+unit's status changes.
+
+---
+
+## Batch 1 — Enable now (production substrate, no config needed)
+
+These are load-bearing units with all their env/auth already in
+`/etc/sibyl/env`. Enable in this order; each batch independent.
+
+```bash
+# Reconciliation + health monitoring (low-risk, foundational)
+sudo systemctl enable --now sibyl-daily-reconciler.timer
+sudo systemctl enable --now sibyl-fill-reconciler.timer
+sudo systemctl enable --now sibyl-heartbeat-watcher.timer
+sudo systemctl enable --now sibyl-ipc-staleness.timer
+sudo systemctl enable --now sibyl-data-freshness-alert.timer
+sudo systemctl enable --now sibyl-service-failure-digest.timer
+sudo systemctl enable --now sibyl-service-watchdog.timer
+sudo systemctl enable --now sibyl-supervisor-digest.timer
+sudo systemctl enable --now sibyl-dashboard-audit-hourly.timer
+```
+
+```bash
+# Festina pipeline (UW unit excluded — needs API key, see Batch 3)
+sudo systemctl enable --now sibyl-festina-run.timer
+sudo systemctl enable --now sibyl-festina-v7-bootstrap.timer
+sudo systemctl enable --now sibyl-festina-execute.timer
+sudo systemctl enable --now sibyl-festina-nightly.timer
+sudo systemctl enable --now sibyl-festina-ic-alert.timer
+```
+
+```bash
+# Autonomous-loop substrate (the flywheel)
+sudo systemctl enable --now sibyl-alpha-decay-watcher.timer       # PR #184 publisher had no scheduler
+sudo systemctl enable --now sibyl-walkforward-snapshot.timer
+sudo systemctl enable --now sibyl-hypothesis-to-tournament.timer
+sudo systemctl enable --now sibyl-multidomain-correlation.timer
+sudo systemctl enable --now sibyl-tournament-crypto.timer
+sudo systemctl enable --now sibyl-tournament-economics.timer
+sudo systemctl enable --now sibyl-tournament-mlb.timer
+sudo systemctl enable --now sibyl-tournament-nfl.timer
+sudo systemctl enable --now sibyl-tournament-nhl.timer
+sudo systemctl enable --now sibyl-tournament-weather.timer
+```
+
+```bash
+# Domain ingest (data freshness)
+sudo systemctl enable --now sibyl-ingest-crypto-daily.timer
+sudo systemctl enable --now sibyl-ingest-crypto-mev.timer
+sudo systemctl enable --now sibyl-ingest-equities.timer
+sudo systemctl enable --now sibyl-ingest-news.timer
+sudo systemctl enable --now sibyl-ingest-nhl.timer
+sudo systemctl enable --now sibyl-ingest-nhl-edge.timer
+sudo systemctl enable --now sibyl-ingest-odds.timer
+sudo systemctl enable --now sibyl-mlb-ingest.timer
+sudo systemctl enable --now sibyl-altdata-equities.timer
+```
+
+```bash
+# Pretrain + retrain cadence (autonomous learning)
+sudo systemctl enable --now sibyl-pretrain-crypto.timer
+sudo systemctl enable --now sibyl-pretrain-economics.timer
+sudo systemctl enable --now sibyl-pretrain-equities.timer
+sudo systemctl enable --now sibyl-pretrain-mlb.timer
+sudo systemctl enable --now sibyl-pretrain-nfl.timer
+sudo systemctl enable --now sibyl-pretrain-nhl.timer
+sudo systemctl enable --now sibyl-pretrain-weather.timer
+sudo systemctl enable --now sibyl-retrain-dl-experts.timer
+sudo systemctl enable --now sibyl-retrain-equities.timer
+sudo systemctl enable --now sibyl-train.timer
+sudo systemctl enable --now sibyl-backtest-sweep.timer
+```
+
+```bash
+# Equities operations (paper + rebalance)
+sudo systemctl enable --now sibyl-equities-paper.service        # daemon, no timer
+sudo systemctl enable --now sibyl-equities-v8c-paper.service    # daemon, no timer
+sudo systemctl enable --now sibyl-equities-rebalance.timer
+sudo systemctl enable --now sibyl-equities-snapshot.timer
+sudo systemctl enable --now sibyl-funding-harvest.timer
+sudo systemctl enable --now sibyl-put-write.timer
+```
+
+```bash
+# Misc paper traders + ops surfaces
+sudo systemctl enable --now sibyl-paper-crypto-v7.service
+sudo systemctl enable --now sibyl-paper-crypto-v9.service
+sudo systemctl enable --now sibyl-paper-econ-mm.service
+sudo systemctl enable --now sibyl-paper-mlb.service
+sudo systemctl enable --now sibyl-paper-vrp.service
+sudo systemctl enable --now sibyl-paper-weather-fx.service
+sudo systemctl enable --now sibyl-operator-brief.timer
+```
+
+```bash
+# Daemons (no timer, run continuously)
+sudo systemctl enable --now sibyl-options-chain.service
+sudo systemctl enable --now sibyl-options-data.service
+sudo systemctl enable --now sibyl-spot-prices-service.service  # already running per /tmp/spot_prices.json mtimes
+sudo systemctl enable --now sibyl-ibkr-connectivity.service
+sudo systemctl enable --now sibyl-edge-scanner.service
+```
+
+---
+
+## Batch 2 — Operator review before enabling (situational)
+
+These run but may consume resources or interfere with concurrent work
+on gmk. Enable only after confirming the context fits.
+
+| Unit | Why situational |
+|---|---|
+| `sibyl-dx-paper.service`, `sibyl-dx-live.service` | OCaml DX engine paper/live traders. Conflict-check vs current options pipeline. |
+| `sibyl-lob-capture-{alpaca,bybit,kraken}.service` | LOB capture writes ~GB/day per exchange. Disk first. |
+| `sibyl-paper-kraken.service` | Needs KRAKEN_API_KEY (not in /etc/sibyl/env on gmk). |
+| `sibyl-copy-trader.service` | Polymarket copy-trader; needs POLYMARKET_* creds. |
+| `sibyl-funding-harvest.timer` | Cross-exchange funding arb; needs Kraken creds. |
+| `sibyl-promtail.service` | Loki log shipping; needs Loki backend configured. |
+| `sibyl-forgejo-sync.timer` | gitops mirror; needs Forgejo server + env setup. |
+| `sibyl-duckdb.service` | DuckDB analytics server; opt-in for ad-hoc queries. |
+| `sibyl-model-server.service` | gRPC model serving daemon; opt-in. |
+| `sibyl-gh-metrics.timer`, `sibyl-gh-runner-log-rotate.timer` | CI infra; opt-in. |
+| `sibyl-options-proxy.service` | Options data proxy; check if redundant with `sibyl-options-chain`. |
+
+---
+
+## Batch 3 — Needs config before enabling
+
+The unit file installs fine but the service is gated on environment
+variables that aren't set on gmk yet.
+
+```bash
+# sibyl-festina-uw-scoring needs:
+#   - UW_API_KEY=...           (Unusual Whales API token)
+#   - FESTINA_UW_MODE=--live   (or --stub for dev)
+# Without these, the unit exits 0 immediately (fail-closed per ADR-002).
+# Operator action: add to /etc/sibyl/env, then:
+sudo systemctl enable --now sibyl-festina-uw-scoring.timer
+```
+
+---
+
+## Skip — not for gmk production
+
+Decommissioned, dev-only, or duplicate.
+
+| Unit | Reason |
+|---|---|
+| `sibyl-codeserver.service` | Interactive dev IDE (code-server). Operator runs manually if needed. |
+| `sibyl-tmux.service` | Interactive tmux for ad-hoc ops. Operator-attached only. |
+| `sibyl-architect.service` | Legacy supervisor daemon, superseded by per-component digests. |
+| `sibyl-trader.service`, `sibyl-trader-debian.service` | Monolithic trader. Replaced by per-domain paper-* services. |
+| `sibyl-openclaw-poller.service` | Installed user-scope as `openclaw-poller`. The system-scope copy is obsolete. |
+| `sibyl-ingest-bulk.service` | One-shot bulk-ingest helper, operator-triggered. |
+| `sibyl-pretrain-{crypto,...}.service` paired-with-timer entries above | Service files only run via their timer; no need to enable directly. |
+| `sibyl-kill-switch.timer` | Investigate — sounds load-bearing but a service running an old kill_switch reset path may collide with `KillSwitchReset` cron in `sibyl/ops/kill_switch_daily_reset.py`. Verify before enabling. |
+
+---
+
+## How to verify after enabling
+
+```bash
+sudo systemctl list-timers --all 'sibyl-*' | head -30
+sudo systemctl --failed | grep sibyl-
+sudo journalctl -u <unit-name> -n 20 --no-pager
+```
+
+The new `sibyl-festina-deploy-verify.service` (daily 22:45 ET) will
+also catch unit-failure regressions via Check 1 + 3.

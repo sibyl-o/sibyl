@@ -1,0 +1,23 @@
+[Unit]
+Description=Sibyl MLB cohort shadow trader
+# Runs alongside (not inside) sibyl-paper-mlb.service so a cohort
+# crash never poisons production. Mirrors sibyl-paper-nfl-cohort
+# from PR #189. Per ADR-005 + W5.3 of the 2026-05-20 roadmap, the
+# cohort writes shadow_record rows to validator_decisions.jsonl that
+# the existing ValidatorOutcomeRecorder joins on settlement.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/run_mlb_cohort_shadow.py --config /etc/sibyl/paper-mlb-cohort.toml
+Restart=always
+RestartSec=30
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Install]
+WantedBy=default.target

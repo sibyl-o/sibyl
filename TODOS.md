@@ -16,6 +16,20 @@ Source: `.serena/memories/plans/2026-05-18_v17-stack-comprehensive-fix-plan.md`.
 - [x] **[E10 / E11 / E12] Cohort 3c enhancements** — shipped PR #223. E10 wires `data_store` into `CohortShadowDaemon._extract_features` for full extractor parity. E11 adds the `crypto_v16b_baseline` ChallengerSpec so the leaderboard auto-answers "does cohort beat production?". E12 adds per-arch beta calibration: `train_and_register` now 80/20-splits, fits `BetaCalibrator` on the held-out tail, and `SingleExpertPredictor` applies `transform()` after `predict_single`.
 - [x] **[F13 / F14] CI flake hardening** — shipped PR #217. F13 forces home_win class balance in `_setup_synthetic_training` (the missed sibling helper from PR 3 audit 2026-05-16). F14 relocates `OPAMTMP` + `TMPDIR` to `/home/sibyl/opam-tmp-${runner.name}` so concurrent opam fetches don't blow the 2.7 GB tmpfs.
 
+---
+
+## Open — Session 2026-05-20 (Festina verify pipeline + substrate inventory)
+
+Today's verify-pipeline rebuild surfaced six concrete substrate items worth tracking. PRs shipped today (#220 + #221 + #222) closed the verify-pipeline-itself fixes (writer User=sibyl, journal-group reads, elevated mkdir, Check 3 artifact-mtime fallback). The items below are real production substrate gaps the verify pipeline now reliably surfaces:
+
+- [x] **Persistent systemd journals on gmk** — gmk was running journald in volatile mode (`/run/log/journal/`, no `/var/log/journal/`). Past-boot entries were getting cleared, breaking `journalctl -u <unit>` for any historical lookup. Manually applied 2026-05-20; deploy-tracked via `deploy/tmpfiles.d/sibyl-journal.conf`.
+- [ ] **train_nfl.R SQL bugs** — two issues in the historical query: `WHERE g.season >= 2018` caps the training window at 8 seasons (we have 16 backfilled), and `LAG(g.kickoff) OVER (PARTITION BY g.home_team ORDER BY g.season, g.week)` spans offseason gaps making rest_days noisy (Feb→Sept = 200-day "rest"). Fix: change filter to `>= 2010` + add `season` to the PARTITION. Re-retrain Bayesian after.
+- [ ] **Mirror `--decay-half-life` arg into `train_mlb.R` + `train_nhl.R`** — defaults 3y (MLB, sabermetric 3/2/1 weighting) + 2y (NHL, slightly longer than NFL because lineup turnover slower). Pattern landed in `train_nfl.R` via PR #216.
+- [ ] **Ship producers for `accumulation` / `analyst` / `fundamentals` festina sources** — three keys in `DEFAULT_WEIGHTS` totaling 0.44 weight have no data/festina/*.json on gmk because no scoring CLI exists yet. Either ship the producer pipelines or drop weights to 0.0 with a note. Surfaced 2026-05-18, confirmed 2026-05-20 via the new verify pipeline.
+- [ ] **Diagnose `sibyl-festina-uw-scoring` timer drift** — `data/festina/{dark_pool,insider,options_flow}.json` last written 2026-04-22 (28d stale on gmk). UW scoring chain has stopped firing. Check timer enabled, UW_API_KEY validity, rate-limit/401 responses, unit health.
+- [ ] **ibkr_reconciler_zero_rows** — sibyl-paper-futures.service process alive but only emits hourly reconciliations CLEAN; no scan/signal/edge activity in 17+ hours. Either the scanner side isn't wired, IBKR isn't delivering bars, or TSMOM warm-up clock is incomplete. Investigate.
+
+---
 ## Open — 2026-05-19 backlog (next areas of improvement)
 
 Source: `~/.claude/plans/check-our-recent-git-humming-mitten.md` (per-area landscape + Tier-4 acceleration pass after operator pushback "these deferred items are the most intellectually exciting, why aren't they prioritized?"). Five next-five items below; rest captured for the next planning round.

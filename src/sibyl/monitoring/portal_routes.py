@@ -564,11 +564,51 @@ def _reset_festina_weights_cache() -> None:
 # ---------------------------------------------------------------------------
 
 _CICD_CACHE: _TTLCache[str, dict[str, Any]] = _TTLCache(ttl_seconds=30.0)
+# Per-run-id drill-down cache (job tree + failed-step excerpts). Separate
+# TTL because the run-list overview rotates faster than a single run's
+# outcome — once a run has completed, its drill data is stable for hours.
+_CICD_RUN_CACHE: _TTLCache[int, dict[str, Any]] = _TTLCache(ttl_seconds=60.0)
 
 
 def _reset_cicd_cache() -> None:
     """Test helper — drop the cached CI/CD payload."""
     _CICD_CACHE.clear()
+    _CICD_RUN_CACHE.clear()
+
+
+# CI/CD redesign 2026-05-20: small numeric helpers used to build the
+# per-workflow rollups (sparklines + duration percentiles + 24h success
+# rate) that feed the redesigned /cicd page. Kept inline so they ride
+# the same TTL cache as the page payload — no separate import surface.
+
+
+def _p95(values: list[float | int]) -> float | None:
+    """Return p95 (nearest-rank) of a list of numbers; None if empty.
+
+    Plain stdlib so test envs without numpy don't have to grow a dep.
+    """
+    if not values:
+        return None
+    xs = sorted(v for v in values if v is not None)
+    if not xs:
+        return None
+    # Nearest-rank: p95 -> index ceil(0.95 * n) - 1, clamped.
+    idx = max(0, min(len(xs) - 1, int(-(-len(xs) * 95 // 100)) - 1))
+    return float(xs[idx])
+
+
+def _parse_iso(s: str | None) -> float | None:
+    """Parse a `gh`-style RFC3339 timestamp to epoch seconds; None on failure."""
+    if not s:
+        return None
+    try:
+        # gh emits "2026-05-20T18:58:13Z" — datetime.fromisoformat handles
+        # Z since 3.11.
+        from datetime import datetime
+
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError):
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -748,13 +788,20 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
     return payload
 
 
-async def _read_cicd_payload() -> dict[str, Any]:
-    """Bundle recent workflow runs + runner status + log tail into one dict.
+async def _read_cicd_payload(project_root: Path | None = None) -> dict[str, Any]:
+    """Bundle recent workflow runs + runner pool + log tail into one dict.
 
-    All three sub-reads tolerate failure independently — a missing
-    runner directory or a `gh` CLI without auth still produces a
-    populated response with the fields it could fetch. Cached for
-    30s so repeated polls don't spawn ten subprocesses per page load.
+    All sub-reads tolerate failure independently — a missing runner
+    directory or a `gh` CLI without auth still produces a populated
+    response with the fields it could fetch. Cached for 30s so
+    repeated polls don't spawn a dozen subprocesses per page load.
+
+    2026-05-20 redesign: extends the payload with the missing GitHub
+    Actions vocabulary (run number, attempt, duration, actor) and
+    folds in per-runner pool health from ``data/runner_health.json``
+    so the page can render an 8-cell runner grid instead of the
+    legacy single hardcoded systemd tile. Also computes per-workflow
+    sparkline + p95 duration server-side from a 100-run window.
     """
     cached = _CICD_CACHE.get("v1")
     if cached is not None:
@@ -764,27 +811,44 @@ async def _read_cicd_payload() -> dict[str, Any]:
 
     payload: dict[str, Any] = {
         "recent_runs": [],
-        "runner_status": {},
+        "runner_pool": {"runners": [], "active_count": 0, "total": 0},
+        "workflow_stats": [],
         "log_tail": [],
         "errors": [],
     }
 
     # 1. Recent workflow runs via the gh CLI — works offline-from-Grafana
     # because gh stores its own token. Never blocks the loop > 5s.
+    # Pull 100 runs (server-side for sparklines/p95); frontend slices
+    # to the most-recent 20 for the table.
+    #
+    # 2026-05-20 fix: `--repo raold/sibyl` is explicit so the call works
+    # regardless of the dashboard process's cwd (without it, gh's
+    # repo-detection walks .git/ from cwd and errors if it lands at a
+    # filesystem boundary). `attempt` removed from --json fields —
+    # added in gh 2.50, but gmk has 2.46 (Debian stable) and any
+    # unrecognized field errors out the whole call (rc=1).
+    fields = (
+        "status,conclusion,name,displayTitle,databaseId,createdAt,"
+        "updatedAt,startedAt,headBranch,event,headSha,number,workflowName,"
+        "workflowDatabaseId"
+    )
     try:
         proc = await _asyncio.create_subprocess_exec(
             "gh",
             "run",
             "list",
+            "--repo",
+            "raold/sibyl",
             "--limit",
-            "20",
+            "100",
             "--json",
-            "status,conclusion,name,displayTitle,databaseId,createdAt,headBranch,event,headSha",
+            fields,
             stdout=_asyncio.subprocess.PIPE,
             stderr=_asyncio.subprocess.PIPE,
         )
         try:
-            out_b, err_b = await _asyncio.wait_for(proc.communicate(), timeout=5.0)
+            out_b, err_b = await _asyncio.wait_for(proc.communicate(), timeout=8.0)
         except TimeoutError:
             proc.kill()
             await proc.wait()
@@ -796,84 +860,141 @@ async def _read_cicd_payload() -> dict[str, Any]:
                 except json.JSONDecodeError as exc:
                     payload["errors"].append(f"gh run list: bad JSON ({exc})")
             else:
-                payload["errors"].append(
-                    f"gh run list: rc={proc.returncode}: "
-                    f"{err_b.decode('utf-8', errors='replace')[:200]}"
-                )
+                # Trim the "Available fields:" dump that gh emits on
+                # field errors — it's 200+ chars of noise that wraps to
+                # three lines in the widget body. Keep the first
+                # sentence and a single-line excerpt.
+                raw = err_b.decode("utf-8", errors="replace").strip()
+                first = raw.split("\n", 1)[0][:160]
+                payload["errors"].append(f"gh run list: rc={proc.returncode}: {first}")
     except FileNotFoundError:
         payload["errors"].append("gh CLI not installed")
     except Exception as exc:  # noqa: BLE001
         payload["errors"].append(f"gh run list: {type(exc).__name__}")
 
-    # 2. Runner systemd state — uses the user-bus systemctl since the
-    # runner runs as the `sibyl` user. Best-effort; don't crash if
-    # systemctl is missing (e.g. mac dev).
-    try:
-        proc = await _asyncio.create_subprocess_exec(
-            "systemctl",
-            "--user",
-            "show",
-            "actions.runner.raold-sibyl.gmk-nucbox.service",
-            "--property=ActiveState,SubState,ExecMainStartTimestamp,MainPID,NRestarts",
-            "--no-pager",
-            stdout=_asyncio.subprocess.PIPE,
-            stderr=_asyncio.subprocess.DEVNULL,
-        )
-        try:
-            out_b, _ = await _asyncio.wait_for(proc.communicate(), timeout=3.0)
-        except TimeoutError:
-            proc.kill()
-            await proc.wait()
-        else:
-            for line in out_b.decode("utf-8", errors="replace").splitlines():
-                if "=" in line:
-                    k, v = line.split("=", 1)
-                    payload["runner_status"][k.strip()] = v.strip()
-    except FileNotFoundError:
-        payload["errors"].append("systemctl not found")
-    except Exception as exc:  # noqa: BLE001
-        payload["errors"].append(f"systemctl: {type(exc).__name__}")
-
-    # Fall back to inspecting the runner process directly when systemd
-    # has nothing useful — either the unit isn't installed (runner
-    # ran via run.sh in tmux), or the unit returned inactive/dead
-    # because the runner is still bare-process. Visual-audit fix
-    # (2026-05-03): the previous condition ``not payload["runner_status"]``
-    # never fired because systemd-show always returns at least
-    # ``ActiveState=inactive SubState=dead`` for unknown units, so
-    # the dashboard mis-reported the runner as down. Trigger fallback
-    # whenever systemd reports anything but "active".
-    _systemd_active = payload["runner_status"].get("ActiveState") == "active"
-    if not _systemd_active:
+    # 1b. Actor lookup — `gh run list --json` does NOT return the
+    # triggering user (a known gap). Fetch from the REST endpoint and
+    # join by databaseId. Best-effort: if gh is rate-limited or the
+    # token lacks repo scope, just skip — the table column degrades
+    # to "—" rather than 500.
+    if payload["recent_runs"]:
         try:
             proc = await _asyncio.create_subprocess_exec(
-                "pgrep",
-                "-af",
-                "Runner.Listener",
+                "gh",
+                "api",
+                "repos/raold/sibyl/actions/runs?per_page=100",
+                "--jq",
+                "[.workflow_runs[] | {id: .id, actor: .actor.login, "
+                "runner_name: .runner_name, runner_group_name: .runner_group_name}]",
                 stdout=_asyncio.subprocess.PIPE,
                 stderr=_asyncio.subprocess.DEVNULL,
             )
-            out_b, _ = await _asyncio.wait_for(proc.communicate(), timeout=2.0)
-            if out_b.strip():
-                pid = out_b.decode("utf-8").split()[0]
-                payload["runner_status"] = {
-                    "ActiveState": "active",
-                    "SubState": "running",
-                    "MainPID": pid,
-                    "_source": "pgrep_fallback",
-                }
+            try:
+                out_b, _ = await _asyncio.wait_for(proc.communicate(), timeout=5.0)
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
             else:
-                payload["runner_status"] = {
-                    "ActiveState": "inactive",
-                    "SubState": "no Runner.Listener process",
-                    "_source": "pgrep_fallback",
-                }
+                if proc.returncode == 0 and out_b.strip():
+                    try:
+                        actor_rows = json.loads(out_b.decode("utf-8"))
+                        actor_by_id = {row["id"]: row for row in actor_rows if "id" in row}
+                        for run in payload["recent_runs"]:
+                            row = actor_by_id.get(run.get("databaseId"))
+                            if row:
+                                run["actor"] = row.get("actor")
+                                run["runner_name"] = row.get("runner_name")
+                                run["runner_group_name"] = row.get("runner_group_name")
+                    except (json.JSONDecodeError, KeyError):
+                        payload["errors"].append("gh api actor join: bad JSON")
+        except FileNotFoundError:
+            pass  # gh missing already reported above
         except Exception as exc:  # noqa: BLE001
-            payload["errors"].append(f"pgrep fallback: {type(exc).__name__}")
+            payload["errors"].append(f"gh api actor: {type(exc).__name__}")
 
-    # 3. Log tail — newest Runner_*.log file, last 30 lines. The runner
+    # 1c. Compute durationMs server-side from startedAt/updatedAt so
+    # the frontend doesn't have to redo date math. In-flight runs
+    # (no updatedAt yet) get "running" duration = now - startedAt.
+    import time as _time
+
+    now_epoch = _time.time()
+    for r in payload["recent_runs"]:
+        started = _parse_iso(r.get("startedAt")) or _parse_iso(r.get("createdAt"))
+        ended = _parse_iso(r.get("updatedAt"))
+        if started is None:
+            r["durationMs"] = None
+        elif r.get("status") in ("in_progress", "queued"):
+            r["durationMs"] = int((now_epoch - started) * 1000)
+            r["durationLive"] = True
+        elif ended is not None and ended >= started:
+            r["durationMs"] = int((ended - started) * 1000)
+        else:
+            r["durationMs"] = None
+
+    # 2. Runner pool — read the JSON written by ``runner_liveness.sh``
+    # (sibyl-runner-liveness.timer @5min). Same source as
+    # /api/portal/runners — folded here so the dashboard makes ONE
+    # request per page load. Falls back to empty pool if the file is
+    # missing or stale (e.g. mac dev box, fresh gmk install).
+    if project_root is not None:
+        try:
+            health_path = project_root / "data" / "runner_health.json"
+            if health_path.is_file():
+                pool = json.loads(health_path.read_text())
+                if isinstance(pool, dict):
+                    payload["runner_pool"] = pool
+        except (OSError, json.JSONDecodeError) as exc:
+            payload["errors"].append(f"runner_health.json: {type(exc).__name__}")
+
+    # 3. Workflow stats — group last-100 runs by workflowName, build a
+    # 10-conclusion sparkline + p95 duration + 24h success rate per
+    # workflow. Frontend renders these as unicode block sparklines
+    # next to the runner grid; the cached payload survives 30s so
+    # the rollup math runs at most twice a minute.
+    runs_for_stats: list[dict[str, Any]] = payload["recent_runs"]
+    if runs_for_stats:
+        day_cutoff = now_epoch - 24 * 3600
+        by_wf: dict[str, list[dict[str, Any]]] = {}
+        for r in runs_for_stats:
+            wf = r.get("workflowName") or r.get("name") or "(unknown)"
+            by_wf.setdefault(wf, []).append(r)
+        stats_out: list[dict[str, Any]] = []
+        for wf, runs in by_wf.items():
+            # Newest-first ordering matches gh's default — keep as-is
+            # so the sparkline reads "most-recent on the right" when
+            # the frontend reverses it.
+            recent10 = runs[:10]
+            completed_durations = [
+                r["durationMs"]
+                for r in runs
+                if r.get("durationMs") is not None and not r.get("durationLive")
+            ]
+            last24 = [r for r in runs if (_parse_iso(r.get("createdAt")) or 0) >= day_cutoff]
+            ok24 = sum(1 for r in last24 if r.get("conclusion") == "success")
+            stats_out.append(
+                {
+                    "name": wf,
+                    "recent_conclusions": [r.get("conclusion") for r in recent10],
+                    "recent_durations_ms": [r.get("durationMs") for r in recent10],
+                    "duration_p95_ms": _p95(completed_durations),
+                    "runs_24h": len(last24),
+                    "success_24h": ok24,
+                    "fail_24h": sum(
+                        1
+                        for r in last24
+                        if r.get("conclusion") in ("failure", "cancelled", "timed_out")
+                    ),
+                }
+            )
+        # Sort by 24h activity desc so the busiest workflows lead.
+        stats_out.sort(key=lambda s: (-s["runs_24h"], s["name"]))
+        payload["workflow_stats"] = stats_out
+
+    # 4. Log tail — newest Runner_*.log file, last 30 lines. The runner
     # rotates these per day so reading the most-recently-modified one
-    # is the live tail.
+    # is the live tail. Note: with the 8-runner pool each runner has
+    # its own _diag dir; this tails the *primary* runner's log only,
+    # since the per-runner drill-down lives in the modal.
     try:
         runner_dir = Path("/home/sibyl/gh-runner/_diag")
         if runner_dir.is_dir():
@@ -899,6 +1020,197 @@ async def _read_cicd_payload() -> dict[str, Any]:
 
     _CICD_CACHE.set("v1", payload)
     return payload
+
+
+async def _read_cicd_run_detail(run_id: int) -> dict[str, Any]:
+    """Per-run drill-down: job tree + failed-step log excerpts.
+
+    Backs the modal that opens when an operator clicks a row in the
+    CI/CD page recent-runs table. Two gh subprocess calls (both
+    cached 60s per ``run_id``):
+
+      * ``gh run view <id> --json jobs,conclusion,...`` — job tree
+        with per-job status/conclusion/runner.
+      * ``gh run view <id> --log-failed`` — combined failed-step
+        log; we capture the last 40 lines (or all if smaller) so
+        the modal shows the *actual* error inline instead of forcing
+        a click-through to github.com.
+
+    Soft-fails the same way ``_read_cicd_payload`` does — partial
+    payload + error strings — so the modal stays usable when one
+    subprocess fails.
+    """
+    cached = _CICD_RUN_CACHE.get(run_id)
+    if cached is not None:
+        return cached
+
+    import asyncio as _asyncio
+
+    detail: dict[str, Any] = {
+        "id": run_id,
+        "name": None,
+        "displayTitle": None,
+        "conclusion": None,
+        "status": None,
+        "headBranch": None,
+        "headSha": None,
+        "jobs": [],
+        "errors": [],
+    }
+
+    # 1. Job tree via `gh run view --json`. Same `--repo` + no-`attempt`
+    # constraints as `_read_cicd_payload` (see comment there).
+    try:
+        proc = await _asyncio.create_subprocess_exec(
+            "gh",
+            "run",
+            "view",
+            str(run_id),
+            "--repo",
+            "raold/sibyl",
+            "--json",
+            "jobs,conclusion,status,headBranch,headSha,displayTitle,name,number,"
+            "createdAt,updatedAt,startedAt,workflowName,event",
+            stdout=_asyncio.subprocess.PIPE,
+            stderr=_asyncio.subprocess.PIPE,
+        )
+        try:
+            out_b, err_b = await _asyncio.wait_for(proc.communicate(), timeout=8.0)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            detail["errors"].append("gh run view: timeout")
+        else:
+            if proc.returncode == 0:
+                try:
+                    data = json.loads(out_b.decode("utf-8"))
+                    for k in (
+                        "name",
+                        "displayTitle",
+                        "conclusion",
+                        "status",
+                        "headBranch",
+                        "headSha",
+                        "number",
+                        "attempt",
+                        "workflowName",
+                        "event",
+                    ):
+                        detail[k] = data.get(k)
+                    # Job durations derived the same way as run durations.
+                    jobs_out: list[dict[str, Any]] = []
+                    for job in data.get("jobs") or []:
+                        started = _parse_iso(job.get("startedAt"))
+                        ended = _parse_iso(job.get("completedAt"))
+                        duration_ms = (
+                            int((ended - started) * 1000)
+                            if started is not None and ended is not None and ended >= started
+                            else None
+                        )
+                        jobs_out.append(
+                            {
+                                "name": job.get("name"),
+                                "status": job.get("status"),
+                                "conclusion": job.get("conclusion"),
+                                "startedAt": job.get("startedAt"),
+                                "completedAt": job.get("completedAt"),
+                                "duration_ms": duration_ms,
+                                "url": job.get("url"),
+                                "databaseId": job.get("databaseId"),
+                                "steps": [
+                                    {
+                                        "name": s.get("name"),
+                                        "status": s.get("status"),
+                                        "conclusion": s.get("conclusion"),
+                                        "number": s.get("number"),
+                                    }
+                                    for s in (job.get("steps") or [])
+                                ],
+                            }
+                        )
+                    detail["jobs"] = jobs_out
+                except json.JSONDecodeError as exc:
+                    detail["errors"].append(f"gh run view: bad JSON ({exc})")
+            else:
+                detail["errors"].append(
+                    f"gh run view: rc={proc.returncode}: "
+                    f"{err_b.decode('utf-8', errors='replace')[:200]}"
+                )
+    except FileNotFoundError:
+        detail["errors"].append("gh CLI not installed")
+    except Exception as exc:  # noqa: BLE001
+        detail["errors"].append(f"gh run view: {type(exc).__name__}")
+
+    # 2. Failed-step log excerpt — only fetched if at least one job
+    # failed, since the call returns the full log and we don't want
+    # to pay the bandwidth for green runs.
+    has_failure = any(j.get("conclusion") == "failure" for j in detail["jobs"])
+    if has_failure:
+        try:
+            proc = await _asyncio.create_subprocess_exec(
+                "gh",
+                "run",
+                "view",
+                str(run_id),
+                "--repo",
+                "raold/sibyl",
+                "--log-failed",
+                stdout=_asyncio.subprocess.PIPE,
+                stderr=_asyncio.subprocess.DEVNULL,
+            )
+            try:
+                out_b, _ = await _asyncio.wait_for(proc.communicate(), timeout=10.0)
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
+                detail["errors"].append("gh run view --log-failed: timeout")
+            else:
+                if proc.returncode == 0 and out_b:
+                    text = out_b.decode("utf-8", errors="replace")
+                    lines = [line for line in text.splitlines() if line.strip()]
+                    # gh's --log-failed prefixes each line with
+                    # "job-name\tstep\t..."; keep the last 40 lines
+                    # so the modal shows the tail-end stack/assertion
+                    # without ballooning the payload.
+                    detail["failed_log_tail"] = lines[-40:]
+                    # Also surface a 2-line "excerpt" attached to each
+                    # failed job for the inline-under-row case in the
+                    # main table. Pattern: find the LAST occurrence of
+                    # the job-name token + take the surrounding lines.
+                    for job in detail["jobs"]:
+                        if job.get("conclusion") != "failure":
+                            continue
+                        jn = (job.get("name") or "").lower()
+                        if not jn:
+                            continue
+                        matches = [
+                            ln for ln in lines if ln.lower().startswith(jn) or jn in ln.lower()
+                        ]
+                        # Prefer lines that look like an error (AssertionError,
+                        # FAILED, Error:, Traceback, etc.) over plain steps.
+                        err_pat = (
+                            "AssertionError",
+                            "FAILED",
+                            "Error:",
+                            "error:",
+                            "Traceback",
+                            "raise ",
+                        )
+                        err_lines = [ln for ln in matches if any(p in ln for p in err_pat)]
+                        excerpt = (err_lines or matches)[-2:]
+                        if excerpt:
+                            # Strip the long "job-name\tstep\t" prefix gh
+                            # injects so the inline view is readable.
+                            job["failed_excerpt"] = [
+                                ln.split("\t", 2)[-1] if "\t" in ln else ln for ln in excerpt
+                            ]
+        except FileNotFoundError:
+            pass  # gh missing already reported above
+        except Exception as exc:  # noqa: BLE001
+            detail["errors"].append(f"gh log-failed: {type(exc).__name__}")
+
+    _CICD_RUN_CACHE.set(run_id, detail)
+    return detail
 
 
 # ---------------------------------------------------------------------------
@@ -1851,15 +2163,83 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     async def api_portal_cicd(
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
-        """Recent workflow runs + runner status + log tail for the CI/CD page.
+        """Recent workflow runs + runner pool + log tail for the CI/CD page.
 
         Pre-fix the page was just 4 empty Grafana iframes — useless until
         an operator manually configured the github datasource + Loki +
         Promtail. This endpoint backs a bare-Python data view with
-        ``gh run list`` + ``systemctl --user show`` + a 30-line log
-        tail so the page renders something actionable on day 1.
+        ``gh run list`` + the runner-pool JSON + a 30-line log tail so
+        the page renders something actionable on day 1.
+
+        2026-05-20 redesign: extended with run number/duration/actor
+        and per-workflow sparkline + p95 rollups. See
+        ``_read_cicd_payload`` for the shape.
         """
-        return await _read_cicd_payload()
+        return await _read_cicd_payload(project_root)
+
+    @router.get("/api/portal/cicd/run/{run_id}")
+    async def api_portal_cicd_run(
+        run_id: int,
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-run drill-down: job tree + failed-step log excerpt.
+
+        Backs the modal that opens on row-click in the CI/CD page
+        recent-runs table. Cached 60s per ``run_id``. Soft-fails
+        with partial payload + error strings on subprocess timeout
+        or auth issues so the modal stays usable when the gh CLI is
+        flaky.
+        """
+        return await _read_cicd_run_detail(run_id)
+
+    @router.post("/api/portal/cicd/run/{run_id}/rerun-failed")
+    async def api_portal_cicd_rerun_failed(
+        run_id: int,
+        _role: Role = require_role(Role.ADMIN),
+    ) -> dict[str, Any]:
+        """Re-run only the failed jobs of a workflow run (ADMIN only).
+
+        Thin wrapper around ``gh run rerun <id> --failed``. We require
+        ADMIN because re-running consumes Actions minutes + may
+        trigger downstream side effects (deploy jobs, notifications).
+        Returns ``{ok, message, run_id}``; the frontend invalidates
+        the run-detail cache and polls the main payload for refresh.
+        """
+        import asyncio as _asyncio
+
+        try:
+            proc = await _asyncio.create_subprocess_exec(
+                "gh",
+                "run",
+                "rerun",
+                str(run_id),
+                "--repo",
+                "raold/sibyl",
+                "--failed",
+                stdout=_asyncio.subprocess.PIPE,
+                stderr=_asyncio.subprocess.PIPE,
+            )
+            try:
+                _out, err_b = await _asyncio.wait_for(proc.communicate(), timeout=10.0)
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
+                return {"ok": False, "message": "gh run rerun: timeout", "run_id": run_id}
+            if proc.returncode == 0:
+                # Invalidate caches so the next /api/portal/cicd poll
+                # picks up the new attempt + queued state.
+                _CICD_CACHE.clear()
+                _CICD_RUN_CACHE.clear()
+                return {"ok": True, "message": "rerun queued", "run_id": run_id}
+            return {
+                "ok": False,
+                "message": err_b.decode("utf-8", errors="replace")[:200],
+                "run_id": run_id,
+            }
+        except FileNotFoundError:
+            return {"ok": False, "message": "gh CLI not installed", "run_id": run_id}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "message": _safe_error(exc), "run_id": run_id}
 
     # -- Listener health (audit 2026-05-02 D10) ------------------------------
 

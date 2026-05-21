@@ -55,7 +55,7 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 2
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/clean-runner-tmp
       - name: check-cache-keys
         run: bash scripts/check-cache-keys.sh .github/workflows
@@ -80,7 +80,7 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           # gitleaks needs full history to scan all commits in the PR, not
           # just the tip. shallow clones miss secrets introduced in the
@@ -107,7 +107,7 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/clean-runner-tmp
       - name: Configure UV_CACHE_DIR (per-runner partition)
         run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
@@ -116,7 +116,7 @@ jobs:
           enable-cache: true
       - name: Cache .venv
         id: venv-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: .venv
           # Per-runner key (PR #88). `--` separator after `runner.name`
@@ -126,7 +126,7 @@ jobs:
             venv-${{ runner.os }}-${{ runner.name }}--dev-
       - name: Cache mypy
         id: mypy-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: .mypy_cache
           key: mypy-${{ runner.os }}-${{ runner.name }}--${{ hashFiles('uv.lock', 'pyproject.toml') }}-${{ github.sha }}
@@ -176,7 +176,7 @@ jobs:
     env:
       SIBYL_TEST_MODE: '1'
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/clean-runner-tmp
       - name: Configure UV_CACHE_DIR (per-runner partition)
         run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
@@ -185,7 +185,7 @@ jobs:
           enable-cache: true
       - name: Cache .venv (with dashboard extra)
         id: venv-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: .venv
           # Per-runner key + `--` separator (PR #118 convention).
@@ -194,7 +194,7 @@ jobs:
             venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-
       - name: Cache pytest (per-shard)
         id: pytest-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: .pytest_cache
           key: pytest-${{ runner.os }}-${{ runner.name }}--${{ matrix.shard }}-${{ github.sha }}
@@ -266,7 +266,7 @@ jobs:
       DB_USER: sibyl
       DB_PASSWORD: sibyl
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/clean-runner-tmp
       - name: Configure UV_CACHE_DIR (per-runner partition)
         run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
@@ -275,7 +275,7 @@ jobs:
           enable-cache: true
       - name: Cache .venv (with dashboard + db + crypto-ml extras)
         id: venv-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: .venv
           # `--crypto-ml` is in the install set (A1b — needed for the
@@ -407,15 +407,22 @@ jobs:
         #   * `test_futures.py` + `test_nfl_features.py` + `test_training.py`
         #     re-enabled — NFL minimal seed step above populates games +
         #     rosters_weekly for season 2024 via nflreadr (F8).
-        # 4 ignores remain (bucket-1 PBP-dependent NFL + test_schema.py
-        # + bucket-4 pytest-asyncio scope fix).
+        #   * `test_nfl_pipeline.py` re-enabled — passes outright on the
+        #     F8 minimal seed (no extra data needed) (F10).
+        #   * `test_schema.py` + `test_temporal_safety.py` re-enabled —
+        #     specific tests that need NGS / PBP xfailed in-file with
+        #     clear data-extension reasons (F10).
+        #   * `execution/test_copy_trade_e2e.py` re-enabled — original
+        #     pytest-asyncio scope fear was wrong; 9 of 15 pass outright,
+        #     6 xfailed in-file on a separate execute_signal-returns-None
+        #     class of failure that needs copy-trade domain context
+        #     (F10 follow-up tracked in xfail reasons).
+        # **0 ignores remain.** ADR-006 C11 fully unblocked for code
+        # changes; what's left is per-test xfail follow-ups (each with a
+        # documented reason).
         run: |
           uv run pytest tests/integration -m "integration and not serial" \
-            -o "addopts=-n 2 --maxfail=10" --tb=short \
-            --ignore=tests/integration/test_nfl_pipeline.py \
-            --ignore=tests/integration/test_schema.py \
-            --ignore=tests/integration/test_temporal_safety.py \
-            --ignore=tests/integration/execution/test_copy_trade_e2e.py
+            -o "addopts=-n 2 --maxfail=10" --tb=short
 
       - name: pytest -m 'integration and serial' (single worker, A11 H2)
         # Tests tagged @pytest.mark.serial run here with -n 0 to avoid

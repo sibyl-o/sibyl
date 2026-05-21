@@ -1,52 +1,130 @@
-<div class="page-title">CI/CD · Self-hosted GitHub Actions runner</div>
+<div class="page-title">CI/CD · Self-hosted GitHub Actions runner pool</div>
 
 <!--
-  Phase L.10 (visual-audit follow-up): the original revision of this
-  page only iframed Grafana panels, which were empty until the
-  operator manually installed grafana-github-datasource + Loki +
-  Promtail. Useless on day 1. This rewrite leads with bare-Python
-  data — recent runs from `gh run list`, runner systemd status,
-  log tail — so the page is actionable immediately. Grafana iframes
-  remain as the optional rich-view section at the bottom.
+  CI/CD redesign 2026-05-20. The previous page was a flat 5-tile + run-list
+  + log-tail layout: status was a small text chip, the RUNNER STATE tile
+  was hardcoded to a single runner even though /api/portal/runners exposes
+  all 8, and there was no way to investigate a failure without leaving for
+  github.com.
+
+  Lifts vocabulary from github.com/<repo>/actions, gh-dash, and Vercel's
+  deployment view: column-0 status glyph, 8-cell runner grid, per-workflow
+  sparklines, inline failed-step excerpts under failed rows, and a
+  click-to-drill modal showing the job tree + failed log tail.
+
+  Grafana iframes intentionally absent — Phase L.14 removed them once for
+  being empty on day 1. Revisit only if/when the 24h window stops being
+  enough and 30-day trends become load-bearing (see plan doc).
 -->
 
 <div class="stat-strip" id="cicd-strip"></div>
 
 <div class="grid cols-12" style="margin-top: 8px">
-  <div class="span-7 widget" data-widget-id="cicd-recent-runs">
+  <div class="span-5 widget" data-widget-id="cicd-runner-grid">
+    <div class="widget-header">
+      <span class="title">Runner pool</span>
+      <span class="muted" id="cicd-pool-summary"></span>
+    </div>
+    <div class="widget-body">
+      <div id="cicd-runner-grid-mount" class="cicd-runner-grid"></div>
+    </div>
+  </div>
+  <div class="span-7 widget" data-widget-id="cicd-sparklines">
+    <div class="widget-header">
+      <span class="title">Workflow activity (last 100 runs)</span>
+      <span class="muted" id="cicd-spark-summary"></span>
+    </div>
+    <div class="widget-body">
+      <div id="cicd-spark-mount" class="cicd-sparklines"></div>
+    </div>
+  </div>
+</div>
+
+<div class="grid cols-12" style="margin-top: 8px">
+  <div class="span-12 widget" data-widget-id="cicd-recent-runs">
     <div class="widget-header">
       <span class="title">Recent workflow runs</span>
       <span class="muted" id="cicd-runs-summary"></span>
     </div>
     <div class="widget-body" id="cicd-runs-mount"></div>
   </div>
-  <div class="span-5 widget" data-widget-id="cicd-log-tail">
+</div>
+
+<!-- 2026-05-20 layout: log tail moved to its own full-width row at the
+     bottom. The previous span-4 placement crammed each log line to ~38
+     chars before wrapping, which made the [timestamp INFO Module] prefix
+     dominate while the actual message got truncated. Full-width keeps
+     the prefix + message + stack on one line each. -->
+<div class="grid cols-12" style="margin-top: 8px">
+  <div class="span-12 widget" data-widget-id="cicd-log-tail">
     <div class="widget-header">
       <span class="title">Runner log tail</span>
       <span class="muted" id="cicd-log-summary"></span>
     </div>
     <div class="widget-body">
-      <pre id="cicd-log-mount" style="font-size: 11px; line-height: 1.35; max-height: 320px; overflow-y: auto; margin: 0;"></pre>
+      <pre id="cicd-log-mount" style="font-size: 11px; line-height: 1.4; max-height: 360px; overflow: auto; margin: 0; white-space: pre;"></pre>
     </div>
   </div>
 </div>
 
-<!--
-  Phase L.14: optional Grafana iframe section removed. The
-  ``grafana-github-datasource`` plugin + the sibyl-cicd dashboard
-  aren't installed in this Grafana yet, so the iframes always
-  rendered as empty boxes. The bare-Python view above is the day-1
-  surface; once those assets ship the iframes can be added back from
-  /api/portal/grafana-embeds → ``cicd`` group.
--->
-
+<!-- Drill-down modal — hydrated by bootModal(); hidden until row-click. -->
+<div class="cicd-modal-backdrop" id="cicd-modal-backdrop" role="dialog" aria-modal="true" aria-hidden="true">
+  <div class="cicd-modal">
+    <div class="cicd-modal-header">
+      <span id="cicd-modal-title">Run detail</span>
+      <button id="cicd-modal-close" aria-label="Close">×</button>
+    </div>
+    <div class="cicd-modal-body" id="cicd-modal-body"></div>
+    <div class="cicd-modal-footer">
+      <a id="cicd-modal-gh" class="muted" target="_blank" rel="noopener">↗ Open in GitHub</a>
+      <button id="cicd-modal-rerun" class="cicd-modal-rerun">↻ Re-run failed jobs</button>
+    </div>
+  </div>
+</div>
 
 <script>
 (function () {
   const App = window.SibylPortal;
   const W = window.SibylWidgets;
 
-  App.pages.cicd = async function (root) {
+  // ── Status glyph map ─────────────────────────────────────────────────
+  // Drives column-0 of the runs table and the runner-grid cell glyphs.
+  // Each tuple is [glyph, semantic-class] consumed by the existing
+  // `.pos / .neg / .warn / .muted` color tokens from portal.css.
+  const STATUS_GLYPH = {
+    success:   { ch: "✓", cls: "pos",   label: "success" },
+    failure:   { ch: "✗", cls: "neg",   label: "failure" },
+    cancelled: { ch: "⊘", cls: "muted", label: "cancelled" },
+    skipped:   { ch: "–", cls: "muted", label: "skipped" },
+    timed_out: { ch: "⏱", cls: "neg",   label: "timed out" },
+    action_required: { ch: "!", cls: "warn", label: "action required" },
+    neutral:   { ch: "·", cls: "muted", label: "neutral" },
+    startup_failure: { ch: "✗", cls: "neg", label: "startup failure" },
+  };
+  const STATUS_LIVE = {
+    in_progress: { ch: "●", cls: "warn",  label: "running" },
+    queued:      { ch: "◌", cls: "muted", label: "queued" },
+    waiting:     { ch: "◌", cls: "muted", label: "waiting" },
+    requested:   { ch: "◌", cls: "muted", label: "requested" },
+    pending:     { ch: "◌", cls: "muted", label: "pending" },
+  };
+
+  function statusFor(r) {
+    if (!r) return { ch: "?", cls: "muted", label: "?" };
+    if (STATUS_LIVE[r.status]) return STATUS_LIVE[r.status];
+    if (r.conclusion && STATUS_GLYPH[r.conclusion]) return STATUS_GLYPH[r.conclusion];
+    return { ch: "?", cls: "muted", label: r.conclusion || r.status || "?" };
+  }
+
+  // Auto-refresh interval — re-fetches /api/portal/cicd every 30s
+  // (matches the server-side cache TTL). Self-cleans by checking that
+  // the page's primary mount is still in the DOM on each tick; if the
+  // operator has navigated away, we stop polling instead of leaking
+  // multiple intervals as they cycle through pages.
+  const REFRESH_MS = 30_000;
+  let _cicdRefreshId = null;
+
+  async function loadAndRender() {
     let payload = null;
     try {
       payload = await App.fetchJSON("/api/portal/cicd");
@@ -54,97 +132,373 @@
       console.warn("cicd payload:", err);
     }
     bootStrip(payload);
+    bootRunnerGrid(payload);
+    bootSparklines(payload);
     bootRunsTable(payload);
     bootLogTail(payload);
+  }
+
+  App.pages.cicd = async function (root) {
+    await loadAndRender();
+    bootModal();
+
+    // Clear any previous interval (defensive — if the user re-navs to
+    // the page rapidly we'd otherwise accumulate timers).
+    if (_cicdRefreshId != null) {
+      clearInterval(_cicdRefreshId);
+      _cicdRefreshId = null;
+    }
+    _cicdRefreshId = setInterval(() => {
+      // Self-cleanup: stop polling once the operator leaves the page.
+      const stillMounted = document.getElementById("cicd-strip");
+      if (!stillMounted) {
+        clearInterval(_cicdRefreshId);
+        _cicdRefreshId = null;
+        return;
+      }
+      // Skip the refresh tick if the drill modal is open — we don't
+      // want to re-render the table out from under a row the operator
+      // is reading.
+      const modal = document.getElementById("cicd-modal-backdrop");
+      if (modal && modal.classList.contains("open")) return;
+      loadAndRender().catch(err => console.warn("cicd refresh:", err));
+    }, REFRESH_MS);
   };
 
+  // ── Stat strip ───────────────────────────────────────────────────────
+  // Fail-closed semantics (2026-05-20 fix): when `gh run list` itself
+  // errors out, `recent_runs` is [] which the naive counts read as
+  // "0 fails / all green". That's dangerously misleading — a broken
+  // gh CLI doesn't mean CI is healthy. Detect the failure mode and
+  // surface "?" with the error reason instead.
   function bootStrip(p) {
     const strip = document.getElementById("cicd-strip");
-    strip.innerHTML = ["state", "runs24h", "fail24h", "runner", "host"].map(k =>
+    strip.innerHTML = ["green", "runs24h", "fail24h", "pool"].map(k =>
       `<div data-stat="${k}"></div>`).join("");
 
     const runs = (p && p.recent_runs) || [];
+    const errors = (p && p.errors) || [];
+    const ghListFailed = errors.some(e => /^gh run list:/.test(e));
     const day = Date.now() - 24 * 3600 * 1000;
     const last24 = runs.filter(r => new Date(r.createdAt).getTime() >= day);
-    const fail24 = last24.filter(r => r.conclusion === "failure" || r.conclusion === "cancelled");
-    const inProgress = runs.filter(r => r.status === "in_progress" || r.status === "queued").length;
+    const fail24 = last24.filter(r => r.conclusion === "failure" || r.conclusion === "cancelled" || r.conclusion === "timed_out");
 
-    const status = (p && p.runner_status) || {};
-    const active = (status.ActiveState || "?");
-    const sub = (status.SubState || "?");
-    const runnerOK = active === "active" && (sub === "running" || sub === "exited");
-
-    W.StatCard.render(strip.querySelector("[data-stat=state]"), {
-      title: "Last run",
-      value: runs.length ? prettyConclusion(runs[0]) : "—",
-      valueClass: runs.length && runs[0].conclusion === "success" ? "pos"
-        : runs.length && runs[0].conclusion === "failure" ? "neg"
-        : "muted",
+    // "Main green?" — picks the latest non-skipped, non-Dependabot run on
+    // main as the headline. The previous page surfaced "skipped" when
+    // the freshest run was a Dependabot ignore, leaving the operator
+    // unsure whether CI was actually broken.
+    const mainCandidate = runs.find(r =>
+      r.headBranch === "main" &&
+      r.conclusion !== "skipped" &&
+      (r.status === "completed" || r.status === "in_progress"));
+    let greenValue, greenCls, greenSub;
+    if (ghListFailed) {
+      greenValue = "?";
+      greenCls = "warn";
+      greenSub = "fetch failed";
+    } else if (!mainCandidate) {
+      greenValue = "—";
+      greenCls = "muted";
+      greenSub = "no recent main runs";
+    } else if (mainCandidate.status === "in_progress") {
+      greenValue = "running";
+      greenCls = "warn";
+      greenSub = `${mainCandidate.workflowName || mainCandidate.name} #${mainCandidate.number || ""}`;
+    } else if (mainCandidate.conclusion === "success") {
+      greenValue = "✓ green";
+      greenCls = "pos";
+      greenSub = `${mainCandidate.workflowName || mainCandidate.name} #${mainCandidate.number || ""}`;
+    } else {
+      greenValue = `✗ ${mainCandidate.conclusion || "fail"}`;
+      greenCls = "neg";
+      greenSub = `${mainCandidate.workflowName || mainCandidate.name} #${mainCandidate.number || ""}`;
+    }
+    W.StatCard.render(strip.querySelector("[data-stat=green]"), {
+      title: "main",
+      value: greenValue,
+      valueClass: greenCls,
+      subtitle: greenSub,
     });
+
     W.StatCard.render(strip.querySelector("[data-stat=runs24h]"), {
       title: "Runs (24h)",
-      value: last24.length.toString(),
-      valueClass: "muted",
+      value: ghListFailed ? "?" : last24.length.toString(),
+      valueClass: ghListFailed ? "warn" : "muted",
+      subtitle: ghListFailed ? "no data" : `${runs.length} in window`,
     });
+
+    let failCls, failSub;
+    if (ghListFailed) {
+      failCls = "warn"; failSub = "no data";
+    } else if (fail24.length === 0) {
+      failCls = "pos"; failSub = last24.length > 0 ? "all green" : "no runs";
+    } else {
+      failCls = fail24.length < 3 ? "warn" : "neg";
+      failSub = `${fail24.length}/${last24.length} red`;
+    }
     W.StatCard.render(strip.querySelector("[data-stat=fail24h]"), {
       title: "Fails (24h)",
-      value: fail24.length.toString(),
-      valueClass: fail24.length === 0 ? "pos" : fail24.length < 3 ? "warn" : "neg",
+      value: ghListFailed ? "?" : fail24.length.toString(),
+      valueClass: failCls,
+      subtitle: failSub,
     });
-    W.StatCard.render(strip.querySelector("[data-stat=runner]"), {
-      title: "Runner state",
-      value: `${active}${sub && sub !== active ? ` / ${sub}` : ""}${inProgress ? ` · ${inProgress} in flight` : ""}`,
-      valueClass: runnerOK ? "pos" : "neg",
-    });
-    W.StatCard.render(strip.querySelector("[data-stat=host]"), {
-      title: "Host · path",
-      value: "gmk-nucbox · /home/sibyl/gh-runner/",
-      valueClass: "muted",
+
+    const pool = (p && p.runner_pool) || { runners: [], active_count: 0, total: 0 };
+    const active = pool.active_count || 0;
+    const total = pool.total || 0;
+    const poolCls = total === 0 ? "muted" : active === total ? "pos" : active < Math.ceil(total * 0.75) ? "neg" : "warn";
+    W.StatCard.render(strip.querySelector("[data-stat=pool]"), {
+      title: "Runner pool",
+      value: total === 0 ? "—" : `${active}/${total} up`,
+      valueClass: poolCls,
+      subtitle: total === 0 ? "liveness timer not running" : "gmk · /home/sibyl/gh-runner/",
     });
   }
 
+  // ── 8-cell runner grid ───────────────────────────────────────────────
+  function bootRunnerGrid(p) {
+    const mount = document.getElementById("cicd-runner-grid-mount");
+    const summary = document.getElementById("cicd-pool-summary");
+    const pool = (p && p.runner_pool) || { runners: [] };
+    const runners = pool.runners || [];
+
+    if (!runners.length) {
+      mount.innerHTML = `<div class="muted" style="padding:12px">No runners reported. ${pool.error ? `<br><span class="warn">${App.escapeHtml(pool.error)}</span>` : `Has <code>sibyl-runner-liveness.timer</code> run yet?`}</div>`;
+      summary.textContent = "";
+      return;
+    }
+
+    // Cross-reference in-flight runs to attribute "busy / running X" per
+    // runner when the gh REST endpoint gave us a runner_name. The label
+    // is informational only — the runner_pool drives the cell color.
+    const runs = (p && p.recent_runs) || [];
+    const busyByName = {};
+    for (const r of runs) {
+      if (r.status === "in_progress" && r.runner_name) {
+        busyByName[r.runner_name] = r;
+      }
+    }
+
+    summary.textContent = `${pool.active_count || 0}/${pool.total || runners.length} active`;
+    mount.innerHTML = runners.map((r, i) => {
+      const isActive = r.active === "active";
+      const isFailed = r.failed === "failed";
+      const busy = busyByName[r.name] || null;
+      const cls = isFailed ? "neg" : !isActive ? "muted" : busy ? "warn" : "pos";
+      const glyph = isFailed ? "✗" : !isActive ? "◌" : busy ? "●" : "✓";
+      const num = (r.name || "").match(/(\d+)$/);
+      const label = num ? num[1] : (i + 1).toString();
+      const titleParts = [App.escapeHtml(r.name || ""), App.escapeHtml(r.active || "?")];
+      if (busy) titleParts.push(`busy on ${App.escapeHtml(busy.workflowName || busy.name)} #${busy.number || ""}`);
+      if (r.since) titleParts.push(`since ${App.escapeHtml(r.since)}`);
+      return `
+        <div class="cicd-runner-cell ${cls}" title="${titleParts.join(' · ')}">
+          <span class="cicd-runner-glyph">${glyph}</span>
+          <span class="cicd-runner-num">${App.escapeHtml(label)}</span>
+        </div>
+      `;
+    }).join("");
+  }
+
+  // ── Workflow sparklines panel ────────────────────────────────────────
+  // Renders unicode-block sparklines (▁▂▃▄▅▆▇█) per workflow from the
+  // server-side computed `workflow_stats`. Failures highlighted with a
+  // red dot overlay; successes with cyan blocks. Pure HTML/CSS — no
+  // chart library, no SVG.
+  function bootSparklines(p) {
+    const mount = document.getElementById("cicd-spark-mount");
+    const summary = document.getElementById("cicd-spark-summary");
+    const stats = (p && p.workflow_stats) || [];
+    if (!stats.length) {
+      mount.innerHTML = `<div class="muted" style="padding:12px">No workflow stats. ${(p && p.errors && p.errors.length) ? `<br><span class="warn">errors:</span> ${App.escapeHtml(p.errors.join("; "))}` : ""}</div>`;
+      summary.textContent = "";
+      return;
+    }
+    summary.textContent = `${stats.length} workflow${stats.length === 1 ? "" : "s"}`;
+
+    const BLOCKS = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+    const rows = stats.slice(0, 10).map(s => {
+      // Build the sparkline left-to-right oldest→newest so the eye reads
+      // "what just happened" on the right. recent_durations_ms is
+      // newest-first from gh, so reverse.
+      const durs = (s.recent_durations_ms || []).slice().reverse();
+      const concs = (s.recent_conclusions || []).slice().reverse();
+      const maxD = Math.max.apply(null, durs.filter(x => x != null)) || 1;
+      const cells = durs.map((d, i) => {
+        const concl = concs[i];
+        if (d == null) {
+          // queued / in-flight — render as dim dot
+          return `<span class="cicd-spark-cell muted" title="${App.escapeHtml(concl || "no duration")}">·</span>`;
+        }
+        const idx = Math.max(0, Math.min(BLOCKS.length - 1, Math.floor((d / maxD) * (BLOCKS.length - 1))));
+        const cellCls = (concl === "failure" || concl === "timed_out") ? "neg" : (concl === "cancelled") ? "muted" : "pos";
+        return `<span class="cicd-spark-cell ${cellCls}" title="${App.escapeHtml(formatDuration(d))} · ${App.escapeHtml(concl || "?")}">${BLOCKS[idx]}</span>`;
+      }).join("");
+      const p95 = s.duration_p95_ms != null ? formatDuration(s.duration_p95_ms) : "—";
+      const r24 = `${s.success_24h}/${s.runs_24h}`;
+      const r24Cls = s.fail_24h === 0 && s.runs_24h > 0 ? "pos" : s.fail_24h > 0 ? "warn" : "muted";
+      return `
+        <div class="cicd-spark-row">
+          <span class="cicd-spark-name" title="${App.escapeHtml(s.name)}">${App.escapeHtml(truncate(s.name, 22))}</span>
+          <span class="cicd-spark-bar">${cells || '<span class="muted">·</span>'}</span>
+          <span class="cicd-spark-p95 muted">p95 ${App.escapeHtml(p95)}</span>
+          <span class="cicd-spark-24h ${r24Cls}">24h ${App.escapeHtml(r24)}</span>
+        </div>
+      `;
+    }).join("");
+    mount.innerHTML = rows;
+  }
+
+  // ── Recent runs table ────────────────────────────────────────────────
   function bootRunsTable(p) {
     const root = document.getElementById("cicd-runs-mount");
     const summary = document.getElementById("cicd-runs-summary");
-    const runs = (p && p.recent_runs) || [];
+    const allRuns = (p && p.recent_runs) || [];
+
+    // 2026-05-20 sort: pin in-flight runs (in_progress / queued) to the
+    // top so the operator's attention lands on what's currently
+    // executing. Within each group, preserve gh's newest-first order.
+    // Without this, a single queued CI run scrolls off the visible
+    // window as Dependabot dispatchers pile up above it.
+    const liveStatuses = new Set(["in_progress", "queued", "waiting", "pending", "requested"]);
+    const sorted = allRuns.slice().sort((a, b) => {
+      const aLive = liveStatuses.has(a.status) ? 0 : 1;
+      const bLive = liveStatuses.has(b.status) ? 0 : 1;
+      if (aLive !== bLive) return aLive - bLive;
+      // Tie-break by createdAt desc.
+      const at = new Date(a.createdAt || 0).getTime();
+      const bt = new Date(b.createdAt || 0).getTime();
+      return bt - at;
+    });
+    const runs = sorted.slice(0, 20);
     if (!runs.length) {
       root.innerHTML = `<div class="muted" style="padding:12px">No workflow runs returned. ${(p && p.errors && p.errors.length) ? `<br><span class="warn">errors:</span> ${App.escapeHtml(p.errors.join("; "))}` : "Check that <code>gh</code> CLI is authenticated."}</div>`;
       summary.textContent = "";
       return;
     }
-    summary.textContent = `${runs.length} most recent`;
+    const liveCount = runs.filter(r => liveStatuses.has(r.status)).length;
+    summary.textContent = liveCount > 0
+      ? `${runs.length} of ${allRuns.length} · ${liveCount} in flight`
+      : `${runs.length} of ${allRuns.length}`;
+
+    // Index by id so the click handler can fetch the full row from
+    // the table-rendered runs. DenseTable handles search/pagination.
     W.DenseTable.render(root, {
-      rows: runs.slice(0, 20),
+      rows: runs,
       pageSize: 20,
       columns: [
         {
+          key: "_glyph", label: "",
+          render: r => {
+            const s = statusFor(r);
+            return `<span class="cicd-glyph ${s.cls}" title="${App.escapeHtml(s.label)}">${s.ch}</span>`;
+          },
+          sortKey: r => (r.conclusion || r.status || ""),
+        },
+        {
           key: "createdAt", label: "When",
-          render: r => relTime(r.createdAt),
+          render: r => `<span class="muted">${App.escapeHtml(relTime(r.createdAt))}</span>`,
+          sortKey: r => r.createdAt || "",
         },
         {
           key: "name", label: "Workflow",
-          render: r => `<span title="${App.escapeHtml(r.displayTitle || "")}">${App.escapeHtml(r.name || "")}</span>`,
+          render: r => `<span class="cicd-row-click" data-run-id="${r.databaseId}">${App.escapeHtml(r.workflowName || r.name || "")} <span class="muted">#${App.escapeHtml(r.number != null ? r.number.toString() : "")}</span></span>`,
+        },
+        {
+          key: "displayTitle", label: "Title",
+          render: r => `<span class="cicd-row-click" data-run-id="${r.databaseId}" title="${App.escapeHtml(r.displayTitle || "")}">${App.escapeHtml(truncate(r.displayTitle || "", 50))}</span>`,
         },
         {
           key: "headBranch", label: "Branch",
-          render: r => `<span class="muted">${App.escapeHtml(r.headBranch || "")}</span>`,
+          render: r => {
+            const b = r.headBranch || "";
+            const isDep = b.startsWith("dependabot/");
+            return `<span class="${isDep ? 'muted' : ''}">${App.escapeHtml(truncate(b, 30))}</span>`;
+          },
         },
         {
-          key: "event", label: "Trigger",
-          render: r => `<span class="muted">${App.escapeHtml(r.event || "")}</span>`,
+          key: "actor", label: "Actor",
+          render: r => `<span class="muted">${App.escapeHtml(r.actor || "—")}</span>`,
         },
         {
-          key: "status", label: "Status",
-          render: r => statusBadge(r),
+          key: "durationMs", label: "Duration",
+          render: r => {
+            if (r.durationMs == null) return `<span class="muted">—</span>`;
+            const live = r.durationLive;
+            const cls = live ? "warn" : "muted";
+            return `<span class="${cls}">${live ? "▸ " : ""}${App.escapeHtml(formatDuration(r.durationMs))}</span>`;
+          },
+          num: true,
+          sortKey: r => r.durationMs || 0,
         },
         {
-          key: "databaseId", label: "ID",
-          render: r => `<a class="muted" href="https://github.com/raold/sibyl/actions/runs/${r.databaseId}" target="_blank" rel="noopener">${r.databaseId}</a>`,
+          key: "databaseId", label: "",
+          render: r => `<a class="muted" href="https://github.com/raold/sibyl/actions/runs/${r.databaseId}" target="_blank" rel="noopener" title="Open run on github.com">↗</a>`,
         },
       ],
     });
+
+    // Row-click → drill modal. Delegated handler since DenseTable
+    // re-renders its <tbody> on sort/paginate.
+    root.addEventListener("click", (e) => {
+      const t = e.target.closest("[data-run-id]");
+      if (!t) return;
+      const id = t.getAttribute("data-run-id");
+      if (id) openModal(parseInt(id, 10), runs.find(r => String(r.databaseId) === id));
+    });
+
+    // Tint rows of in-flight runs amber so the operator's eye lands on
+    // them even after sort/paginate. DenseTable doesn't expose a
+    // per-row class hook; walk the rendered <tr>s by data-run-id.
+    const liveIds = new Set(
+      runs.filter(r => liveStatuses.has(r.status)).map(r => String(r.databaseId))
+    );
+    root.querySelectorAll("[data-run-id]").forEach(el => {
+      if (!liveIds.has(el.getAttribute("data-run-id"))) return;
+      const tr = el.closest("tr");
+      if (tr) tr.classList.add("cicd-row-live");
+    });
+
+    // Lazy-fetch failed-row excerpts so the table renders fast, then
+    // augment failed rows in place once the drill payload is back.
+    runs.filter(r => r.conclusion === "failure").forEach(r => {
+      App.fetchJSON(`/api/portal/cicd/run/${r.databaseId}`)
+        .then(detail => annotateFailedRow(r.databaseId, detail))
+        .catch(() => {/* silent — table still readable */});
+    });
   }
 
+  // After fetching per-run drill data, inject a sub-row under the
+  // matching <tr> with the first failed job's 2-line excerpt. Done in
+  // place so the operator sees the failure cause without clicking.
+  function annotateFailedRow(runId, detail) {
+    const root = document.getElementById("cicd-runs-mount");
+    if (!root) return;
+    const anchor = root.querySelector(`[data-run-id="${runId}"]`);
+    if (!anchor) return;
+    const tr = anchor.closest("tr");
+    if (!tr || tr.nextElementSibling?.classList?.contains("cicd-fail-excerpt-row")) return;
+    const failedJob = (detail.jobs || []).find(j => j.conclusion === "failure" && j.failed_excerpt);
+    if (!failedJob) return;
+    const colCount = tr.children.length;
+    const excerptTr = document.createElement("tr");
+    excerptTr.className = "cicd-fail-excerpt-row";
+    const td = document.createElement("td");
+    td.colSpan = colCount;
+    td.innerHTML = `
+      <div class="cicd-fail-excerpt">
+        <span class="neg">└─ FAILED</span>
+        <span class="muted">${App.escapeHtml(failedJob.name || "")}</span>
+        ${failedJob.failed_excerpt.map(line =>
+          `<div class="cicd-fail-line">${App.escapeHtml(line)}</div>`
+        ).join("")}
+      </div>
+    `;
+    excerptTr.appendChild(td);
+    tr.insertAdjacentElement("afterend", excerptTr);
+  }
+
+  // ── Runner log tail ──────────────────────────────────────────────────
   function bootLogTail(p) {
     const mount = document.getElementById("cicd-log-mount");
     const summary = document.getElementById("cicd-log-summary");
@@ -165,6 +519,118 @@
     }).join("\n");
   }
 
+  // ── Drill modal ──────────────────────────────────────────────────────
+  function bootModal() {
+    const backdrop = document.getElementById("cicd-modal-backdrop");
+    const closeBtn = document.getElementById("cicd-modal-close");
+    if (!backdrop || !closeBtn) return;
+    if (backdrop._wired) return;
+    backdrop._wired = true;
+    closeBtn.addEventListener("click", closeModal);
+    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) closeModal(); });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && backdrop.classList.contains("open")) closeModal();
+    });
+  }
+
+  function closeModal() {
+    const backdrop = document.getElementById("cicd-modal-backdrop");
+    if (!backdrop) return;
+    backdrop.classList.remove("open");
+    backdrop.setAttribute("aria-hidden", "true");
+  }
+
+  async function openModal(runId, headerRow) {
+    const backdrop = document.getElementById("cicd-modal-backdrop");
+    const title = document.getElementById("cicd-modal-title");
+    const body = document.getElementById("cicd-modal-body");
+    const ghLink = document.getElementById("cicd-modal-gh");
+    const rerunBtn = document.getElementById("cicd-modal-rerun");
+    if (!backdrop) return;
+
+    const hdrName = (headerRow && (headerRow.workflowName || headerRow.name)) || "Run";
+    const hdrNum = headerRow && headerRow.number != null ? `#${headerRow.number}` : "";
+    title.textContent = `${hdrName} ${hdrNum}`.trim();
+    ghLink.href = `https://github.com/raold/sibyl/actions/runs/${runId}`;
+    rerunBtn.style.display = "none";
+    body.innerHTML = `<div class="muted" style="padding:16px">Loading run detail…</div>`;
+    backdrop.classList.add("open");
+    backdrop.setAttribute("aria-hidden", "false");
+
+    let detail;
+    try {
+      detail = await App.fetchJSON(`/api/portal/cicd/run/${runId}`);
+    } catch (err) {
+      body.innerHTML = `<div class="neg" style="padding:16px">Failed to load run detail: ${App.escapeHtml(err.message || String(err))}</div>`;
+      return;
+    }
+
+    const headerLines = [
+      `<div class="cicd-modal-row"><span class="muted">workflow</span><span>${App.escapeHtml(detail.workflowName || detail.name || "")}</span></div>`,
+      `<div class="cicd-modal-row"><span class="muted">title</span><span>${App.escapeHtml(detail.displayTitle || "")}</span></div>`,
+      `<div class="cicd-modal-row"><span class="muted">branch</span><span>${App.escapeHtml(detail.headBranch || "")}</span></div>`,
+      `<div class="cicd-modal-row"><span class="muted">commit</span><span class="mono">${App.escapeHtml((detail.headSha || "").slice(0, 12))}</span></div>`,
+      `<div class="cicd-modal-row"><span class="muted">event</span><span>${App.escapeHtml(detail.event || "")}</span></div>`,
+      `<div class="cicd-modal-row"><span class="muted">conclusion</span>${statusChip(detail)}</div>`,
+    ].join("");
+
+    const jobs = (detail.jobs || []).map(j => {
+      const s = statusFor(j);
+      const dur = j.duration_ms != null ? formatDuration(j.duration_ms) : "—";
+      const steps = (j.steps || []).filter(st => st.conclusion === "failure").map(st =>
+        `<div class="cicd-modal-step neg">  ✗ ${App.escapeHtml(st.name || "")} (step ${st.number})</div>`
+      ).join("");
+      const excerpt = (j.failed_excerpt || []).map(line =>
+        `<div class="cicd-modal-excerpt-line">${App.escapeHtml(line)}</div>`
+      ).join("");
+      return `
+        <div class="cicd-modal-job">
+          <div class="cicd-modal-job-head">
+            <span class="cicd-glyph ${s.cls}">${s.ch}</span>
+            <span class="cicd-modal-job-name">${App.escapeHtml(j.name || "")}</span>
+            <span class="muted">${App.escapeHtml(dur)}</span>
+          </div>
+          ${steps}
+          ${excerpt ? `<div class="cicd-modal-job-excerpt">${excerpt}</div>` : ""}
+        </div>
+      `;
+    }).join("");
+
+    const logTail = (detail.failed_log_tail && detail.failed_log_tail.length)
+      ? `<details class="cicd-modal-logtail"><summary class="muted">failed-log tail (${detail.failed_log_tail.length} lines)</summary><pre>${detail.failed_log_tail.map(App.escapeHtml).join("\n")}</pre></details>`
+      : "";
+
+    body.innerHTML = `
+      <div class="cicd-modal-header-grid">${headerLines}</div>
+      <div class="cicd-modal-jobs">${jobs || `<div class="muted" style="padding:12px">No jobs returned.</div>`}</div>
+      ${logTail}
+    `;
+
+    // Re-run-failed only enabled for failed runs; clicking POSTs to the
+    // protected endpoint (RBAC requires ADMIN — non-admin sessions get
+    // a 403 and a toast).
+    if (detail.conclusion === "failure") {
+      rerunBtn.style.display = "";
+      rerunBtn.onclick = async () => {
+        rerunBtn.disabled = true;
+        rerunBtn.textContent = "↻ Queuing…";
+        try {
+          const res = await App.fetchJSON(`/api/portal/cicd/run/${runId}/rerun-failed`, { method: "POST" });
+          rerunBtn.textContent = res.ok ? "✓ Queued" : `✗ ${res.message || "Failed"}`;
+        } catch (err) {
+          rerunBtn.textContent = `✗ ${err.message || "Failed"}`;
+        }
+        setTimeout(() => { rerunBtn.disabled = false; rerunBtn.textContent = "↻ Re-run failed jobs"; }, 4000);
+      };
+    }
+  }
+
+  function statusChip(r) {
+    const s = statusFor(r);
+    return `<span class="cicd-glyph ${s.cls}">${s.ch}</span> <span class="${s.cls}">${App.escapeHtml(s.label)}</span>`;
+  }
+
+  // ── Tiny utilities ──────────────────────────────────────────────────
   function relTime(iso) {
     if (!iso) return "—";
     const d = new Date(iso);
@@ -174,21 +640,18 @@
     if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
     return `${Math.floor(sec / 86400)}d ago`;
   }
-
-  function statusBadge(r) {
-    if (r.status === "in_progress" || r.status === "queued") {
-      return `<span class="warn">${App.escapeHtml(r.status)}</span>`;
-    }
-    if (r.conclusion === "success") return `<span class="pos">success</span>`;
-    if (r.conclusion === "failure") return `<span class="neg">failure</span>`;
-    if (r.conclusion === "cancelled") return `<span class="muted">cancelled</span>`;
-    return `<span class="muted">${App.escapeHtml(r.conclusion || r.status || "?")}</span>`;
+  function formatDuration(ms) {
+    if (ms == null) return "—";
+    const s = Math.floor(ms / 1000);
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m${s % 60 ? ` ${s % 60}s` : ""}`;
+    const h = Math.floor(m / 60);
+    return `${h}h${m % 60 ? ` ${m % 60}m` : ""}`;
   }
-
-  function prettyConclusion(r) {
-    if (r.status === "in_progress") return "in_progress";
-    if (r.status === "queued") return "queued";
-    return r.conclusion || r.status || "?";
+  function truncate(s, n) {
+    if (!s) return "";
+    return s.length > n ? s.slice(0, n - 1) + "…" : s;
   }
 })();
 </script>

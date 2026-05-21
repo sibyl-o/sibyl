@@ -1,0 +1,29 @@
+# Example MLB cohort shadow config — copy to /etc/sibyl/paper-mlb-cohort.toml
+# on gmk after the operator runbook steps:
+#
+#   1. uv run python scripts/seed_mlb_cohort.py
+#   2. (optional, when sabermetrics decay is ready)
+#      Rscript src/sibyl/domains/mlb/bayesian/train_mlb.R \
+#          models/mlb_bayesian_v2/bayesian --decay-half-life 3
+#   3. ssh gmk && scripts/sync_user_units.sh
+#   4. systemctl --user enable --now sibyl-paper-mlb-cohort.service
+
+cohort_version = "v1"
+models_root = "/home/sibyl/sibyl/models"
+decisions_path = "/home/sibyl/sibyl/data/validator_decisions.jsonl"
+cycle_seconds = 1800  # 30 min — MLB games slate is dense intra-day
+
+[[predictors]]
+model_id = "mlb_v1"
+model_kind = "xgboost_binary"
+
+[[predictors]]
+model_id = "mlb_v3"
+model_kind = "xgboost_binary"
+
+[[predictors]]
+model_id = "mlb_bayesian_v1"
+model_kind = "bayesian"
+
+[base_signal]
+side = "yes"

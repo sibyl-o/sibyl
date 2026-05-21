@@ -1,0 +1,20 @@
+[Unit]
+Description=Sibyl NHL cohort shadow trader
+# Runs alongside (not inside) production NHL paper/scoring so a cohort
+# crash never poisons production. Mirrors sibyl-paper-{nfl,mlb}-cohort.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/run_nhl_cohort_shadow.py --config /etc/sibyl/paper-nhl-cohort.toml
+Restart=always
+RestartSec=30
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Install]
+WantedBy=default.target

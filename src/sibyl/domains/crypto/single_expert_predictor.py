@@ -39,6 +39,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sibyl.learning.beta_calibration import BetaCalibrator
+
 if TYPE_CHECKING:
     import numpy as np
 
@@ -178,6 +180,11 @@ class SingleExpertPredictor:
         self._expert = self._load_expert()
         self.lookback = self._read_lookback()
         self._cohort_version = self._read_cohort_version()
+        # E12 — beta-calibration sidecar. Optional; absent on models
+        # trained before Phase E or when the cohort_training helper
+        # decided the cal set was too small to fit reliably. None means
+        # predict() returns raw expert probabilities.
+        self._calibrator = self._load_calibrator()
 
     # ── construction helpers ─────────────────────────────────────────
 
@@ -258,6 +265,28 @@ class SingleExpertPredictor:
             return parts[-1]
         return None
 
+    def _load_calibrator(self) -> BetaCalibrator | None:
+        """Load the beta calibrator sidecar if present, else ``None``.
+
+        Sidecar lives at ``<model_dir>/beta_calibrator.json`` — written
+        by ``cohort_training.train_and_register`` when the cal set was
+        large enough for a stable fit. Absent on models trained before
+        Phase E or when the helper decided to skip calibration.
+        """
+        cal_path = self._model_dir() / "beta_calibrator.json"
+        if not cal_path.is_file():
+            return None
+        try:
+            return BetaCalibrator.load(cal_path)
+        except (OSError, ValueError, KeyError) as exc:
+            logger.warning(
+                "failed to load beta_calibrator.json at %s (%s); "
+                "predictor will return raw probabilities.",
+                cal_path,
+                exc,
+            )
+            return None
+
     # ── inference ────────────────────────────────────────────────────
 
     def predict(self, feature_sequence: np.ndarray) -> SingleExpertPrediction:
@@ -284,13 +313,20 @@ class SingleExpertPredictor:
                 f"shape {feature_sequence.shape}"
             )
         try:
-            prob = float(self._expert.predict_single(feature_sequence))
+            raw_prob = float(self._expert.predict_single(feature_sequence))
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError(f"{self.architecture} predict_single failed: {exc}") from exc
         # Clamp to [0, 1] defensively — individual experts may return
         # slightly out-of-range values due to float drift; downstream
         # Brier/calibration math assumes probabilities.
-        prob = max(0.0, min(1.0, prob))
+        raw_prob = max(0.0, min(1.0, raw_prob))
+        # E12: apply beta-calibration if the model carries a sidecar.
+        # Stamps the raw value into metadata so audits can compare
+        # pre/post calibration.
+        if self._calibrator is not None:
+            prob = max(0.0, min(1.0, float(self._calibrator.transform(raw_prob))))
+        else:
+            prob = raw_prob
         return SingleExpertPrediction(
             probability=prob,
             model_id=self.model_id,
@@ -300,6 +336,8 @@ class SingleExpertPredictor:
                 "model_id": self.model_id,
                 "architecture": self.architecture,
                 "cohort_version": self._cohort_version,
+                "raw_probability": raw_prob,
+                "calibrated": self._calibrator is not None,
             },
         )
 
