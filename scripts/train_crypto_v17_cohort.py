@@ -288,6 +288,22 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Print plan; do not load data or train.",
     )
     p.add_argument(
+        "--max-samples",
+        type=int,
+        default=None,
+        help=(
+            "Cap the training sample count at the N most-recent rows after "
+            "generate_samples returns. Use this to avoid the 54 GB OOM seen "
+            "in the 2026-05-19 full-grid cohort run (872k samples × 24-lookback "
+            "× 214 features ≈ 17.9 GB input tensor alone, multiplied 3-4× by "
+            "torch buffers). Sized for a single 30 GB MemoryMax cap: ~150000 "
+            "is a safe starting point on the gmk box for the heavier archs. "
+            "Default: no cap. Slice keeps the tail (newest rows), which is "
+            "temporally correct for the train/cal split the cohort trainer "
+            "does internally."
+        ),
+    )
+    p.add_argument(
         "--json",
         action="store_true",
         help="Emit one JSON summary line as the final stdout line (routine consumption).",
@@ -329,6 +345,24 @@ def main(argv: list[str] | None = None) -> int:
             expiry_days=expiry_days,
         )
         logger.info("samples: n_rows=%d n_features=%d", len(sample_df), len(feature_cols))
+
+        if args.max_samples is not None and args.max_samples < len(sample_df):
+            # Keep the tail — newest rows. Two reasons:
+            #   1. The cohort_training trainer does a temporal 80/20 split
+            #      internally for E12 beta calibration; keeping the tail
+            #      maximizes overlap with the distribution the predictor
+            #      will see post-promotion.
+            #   2. The OOM problem is sample-count × lookback × features.
+            #      Slicing rows hits the dominant term linearly; subsampling
+            #      uniformly would also work but breaks the temporal
+            #      contiguity sequence-build assumes.
+            original = len(sample_df)
+            sample_df = sample_df.iloc[-args.max_samples :].reset_index(drop=True)
+            logger.info(
+                "max_samples cap: trimmed n_rows=%d → %d (kept newest)",
+                original,
+                len(sample_df),
+            )
 
     results = run_cohort(
         architectures=architectures,

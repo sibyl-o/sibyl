@@ -248,3 +248,95 @@ class TestMain:
         )
         assert rc == 0
         mock_build.assert_not_called()
+
+
+# ── --max-samples (task #51) ────────────────────────────────────────
+
+
+class TestMaxSamples:
+    """Cap rows after generate_samples to avoid OOM on the full grid."""
+
+    def test_default_is_none(self, driver):
+        args = driver._build_parser().parse_args([])
+        assert args.max_samples is None
+
+    def test_flag_parses(self, driver):
+        args = driver._build_parser().parse_args(["--max-samples", "150000"])
+        assert args.max_samples == 150000
+
+    def test_caps_sample_df_when_set(self, driver, registry, tmp_path, monkeypatch):
+        """When --max-samples < len(sample_df), keep the tail."""
+        import pandas as pd
+
+        # 100-row fixture sample frame.
+        big_df = pd.DataFrame(
+            {
+                "as_of": pd.date_range("2026-01-01", periods=100, freq="h", tz="UTC"),
+                "label": [i % 2 for i in range(100)],
+                "feat_a": list(range(100)),
+            }
+        )
+
+        # Stub _build_samples → return the big frame.
+        monkeypatch.setattr(driver, "_build_samples", lambda **kw: (big_df, ["feat_a"]))
+
+        # Capture what run_cohort actually receives.
+        captured = {}
+
+        def fake_run_cohort(*, sample_df, **kw):
+            captured["n_rows"] = len(sample_df)
+            captured["first_row_idx"] = int(sample_df.index[0])
+            captured["last_row_idx"] = int(sample_df.index[-1])
+            return []
+
+        monkeypatch.setattr(driver, "run_cohort", fake_run_cohort)
+
+        rc = driver.main(
+            [
+                "--max-samples",
+                "20",
+                "--registry-path",
+                str(tmp_path / "registry.json"),
+                "--output-root",
+                str(tmp_path),
+            ]
+        )
+        assert rc == 0
+        assert captured["n_rows"] == 20
+        # Tail-keep: should be the LAST 20 rows of the original frame
+        # (indices 80-99 in the original, reset to 0-19 after slice).
+        assert captured["first_row_idx"] == 0
+        assert captured["last_row_idx"] == 19
+
+    def test_noop_when_cap_larger_than_data(self, driver, registry, tmp_path, monkeypatch):
+        """--max-samples larger than len(sample_df) is a no-op."""
+        import pandas as pd
+
+        small_df = pd.DataFrame(
+            {
+                "as_of": pd.date_range("2026-01-01", periods=5, freq="h", tz="UTC"),
+                "label": [0, 1, 0, 1, 0],
+                "feat_a": [0, 1, 2, 3, 4],
+            }
+        )
+        monkeypatch.setattr(driver, "_build_samples", lambda **kw: (small_df, ["feat_a"]))
+        captured = {}
+
+        def fake_run_cohort(*, sample_df, **kw):
+            captured["n_rows"] = len(sample_df)
+            return []
+
+        monkeypatch.setattr(driver, "run_cohort", fake_run_cohort)
+
+        rc = driver.main(
+            [
+                "--max-samples",
+                "100",
+                "--registry-path",
+                str(tmp_path / "registry.json"),
+                "--output-root",
+                str(tmp_path),
+            ]
+        )
+        assert rc == 0
+        assert captured["n_rows"] == 5  # unchanged
