@@ -12,6 +12,11 @@ Restart=always
 RestartSec=5
 # Keep PATH reachable for uv/python invoked from workflows.
 Environment="PATH=/home/sibyl/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# Route compiler temp files to /home (576GB) instead of /tmp (2.7GB partition).
+# Dune builds + pytest caches burst past 2.7GB and broke CI on 2026-05-20.
+Environment="TMPDIR=/home/sibyl/gh-runner/_tmp"
+Environment="TEMP=/home/sibyl/gh-runner/_tmp"
+Environment="TMP=/home/sibyl/gh-runner/_tmp"
 
 [Install]
 WantedBy=default.target
