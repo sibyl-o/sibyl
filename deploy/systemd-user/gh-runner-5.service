@@ -11,6 +11,10 @@ ExecStart=/home/sibyl/gh-runner-5/run.sh
 Restart=always
 RestartSec=5
 Environment="PATH=/home/sibyl/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# Route compiler temp files to /home (576GB) instead of /tmp (2.7GB partition).
+Environment="TMPDIR=/home/sibyl/gh-runner-5/_tmp"
+Environment="TEMP=/home/sibyl/gh-runner-5/_tmp"
+Environment="TMP=/home/sibyl/gh-runner-5/_tmp"
 
 [Install]
 WantedBy=default.target
