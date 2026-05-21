@@ -5,6 +5,13 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# User=sibyl needed for /tmp/sibyl-dx writes — the OCaml IPC Bridge runs
+# a strict-uid check that rejects writes from non-sibyl UIDs. Without
+# this, the service runs as root and the OCaml engine silently drops
+# every options-edge message produced. Same root cause as PR #220's
+# festina-writer fix.
+User=sibyl
+Group=sibyl
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
 ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
