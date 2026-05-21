@@ -1,0 +1,19 @@
+[Unit]
+Description=Run env-perms invariant check every 5 minutes
+
+# Tier-2 audit (2026-05-21): the 2026-05-13 outage chain root cause was
+# PR #65 silently regressing /etc/sibyl/env from 0640 to 0600. tests/
+# integration/ops/test_env_file_readable.py catches this at CI time,
+# but nothing on gmk ENFORCES live perms stay 0640 — a future `chmod`,
+# bootstrap re-run, or borg restore can regress them invisibly. This
+# timer fires every 5 minutes so any drift surfaces in <5min instead
+# of waiting for the next service restart to fail.
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+Unit=sibyl-env-perms.service
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,21 @@
+[Unit]
+Description=Assert /etc/sibyl/*.env files match perm/owner invariants
+Documentation=file:/home/sibyl/sibyl/scripts/check_env_perms.sh
+Documentation=file:/home/sibyl/sibyl/docs/postmortems/2026-05-13-multi-domain-outage.md
+StartLimitBurst=5
+StartLimitIntervalSec=300
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/check_env_perms.sh
+# Tier-2 audit (2026-05-21): on non-zero exit (perms drifted) re-fire
+# the structured webhook so the operator gets paged. Uses the existing
+# alert_manager CLI surface that the other sibyl-* services share.
+ExecStopPost=/bin/bash -c 'if [ "$EXIT_STATUS" != "0" ]; then /home/sibyl/sibyl/.venv/bin/python -m sibyl.monitoring.alert_manager --kind env_perms_drift --message "$(jq -c . /home/sibyl/sibyl/data/env_perms.json 2>/dev/null || echo {})" 2>/dev/null || true; fi'
+TimeoutStartSec=30
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,28 @@
+[Unit]
+Description=Sibyl post-boot sanity oneshot — gate "is gmk really up?"
+Documentation=file:/home/sibyl/sibyl/scripts/post_boot_sanity.sh
+Documentation=file:/home/sibyl/sibyl/docs/postmortems/2026-05-13-multi-domain-outage.md
+StartLimitBurst=5
+StartLimitIntervalSec=300
+# Wait for prerequisite services to come up first — the checks for
+# runner pool + IBKR gateway need their state files written.
+After=network-online.target
+After=sibyl-runner-liveness.service
+After=sibyl-ibkr-connectivity.service
+After=sibyl-env-perms.service
+Wants=sibyl-runner-liveness.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/post_boot_sanity.sh
+# On non-zero exit (any check FAILED) emit a structured webhook alert
+# via the existing alert_manager surface. Same idiom as
+# sibyl-env-perms.service.
+ExecStopPost=/bin/bash -c 'if [ "$EXIT_STATUS" != "0" ]; then /home/sibyl/sibyl/.venv/bin/python -m sibyl.monitoring.alert_manager --kind post_boot_sanity_fail --message "$(jq -c . /home/sibyl/sibyl/data/post_boot_sanity.json 2>/dev/null || echo {})" 2>/dev/null || true; fi'
+TimeoutStartSec=120
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
