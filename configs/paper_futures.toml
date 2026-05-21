@@ -1,10 +1,11 @@
 # Sibyl — Futures Paper Trading Config (ADR-003 Phase 1)
 # Usage: uv run sibyl run --paper --config configs/paper_futures.toml --strategy futures --exchange ibkr
 #
-# Substrate-level config — `series_source = "none"` means TSMOM emits no
-# signals until the parquet pipeline at data/futures/<ROOT>_continuous.parquet
-# is online (follow-up PR). The systemd unit can boot today and stay alive
-# without trading, which is the unblock for ADR-003 Phase 1.
+# series_source = "parquet" — TSMOM reads data/futures/<ROOT>_continuous.parquet
+# (built by sibyl-futures-continuous.timer @ 22:00 UTC daily Mon-Sat).
+# When the parquet is missing (first boot, disk wipe), the
+# parquet_series_fetcher returns None and TSMOM treats it as "no signal"
+# rather than failing — same fail-safe as the original "none" mode.
 
 paper_mode = true
 
@@ -31,7 +32,7 @@ rebalance_cooldown_seconds = 2332800   # 27 days (~monthly)
 beta_hedge_enabled = false
 beta_hedge_underlying = "SPY"
 beta_hedge_target_beta = 0.0
-series_source = "none"                  # "parquet" once data/futures/*.parquet exists
+series_source = "parquet"               # data/futures/<ROOT>_continuous.parquet
 
 [monitoring]
 log_trades = true
