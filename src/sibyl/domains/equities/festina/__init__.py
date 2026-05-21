@@ -19,6 +19,7 @@ once their scoring jobs exist.
 from __future__ import annotations
 
 from sibyl.domains.equities.festina.accumulation_source import AccumulationSource
+from sibyl.domains.equities.festina.analyst_source import AnalystSource
 from sibyl.domains.equities.festina.ocaml_sources import (
     OcamlStressHeadroomSource,
     OcamlVolTermSource,
@@ -33,6 +34,7 @@ from sibyl.domains.equities.festina.v7_source import EquitiesV7Source
 
 __all__ = [
     "AccumulationSource",
+    "AnalystSource",
     "EquitiesV7Source",
     "OcamlStressHeadroomSource",
     "OcamlVolTermSource",

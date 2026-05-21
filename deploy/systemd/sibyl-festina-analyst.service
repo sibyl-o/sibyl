@@ -1,0 +1,31 @@
+[Unit]
+Description=Sibyl Festina analyst revision-momentum producer (#43.2)
+After=network-online.target
+Wants=network-online.target
+
+# Fetches FMP price-target consensus per ticker, computes
+# revision momentum = (lastMonthAvg - lastQuarterAvg) / lastQuarterAvg,
+# writes data/festina/analyst.json for AnalystSource to read.
+# Default DEFAULT_WEIGHTS["analyst"] = 0.13.
+
+[Service]
+Type=oneshot
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/score_analyst.py \
+    --universe-file configs/festina_universe.txt \
+    --out data/festina/analyst.json \
+    --concurrency 4
+
+# FMP Starter tier = 300 req/min; concurrency 4 → ~240 req/min steady-state.
+# 304 tickers at that rate = ~76 seconds; with timeouts allow 5 min.
+TimeoutStartSec=300
+MemoryMax=512M
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-festina-analyst
+
+[Install]
+WantedBy=default.target
