@@ -34,6 +34,21 @@ import pandas as pd
 logger = logging.getLogger(__name__)
 
 
+def _pit_utc_ts(dt: Any) -> pd.Timestamp:
+    """Coerce ``dt`` (naive datetime, tz-aware datetime, str, or
+    ``pd.Timestamp``) to a UTC-aware ``pd.Timestamp``.
+
+    Pandas 2.x strictness: ``pd.Timestamp(dt, tz="UTC")`` raises
+    ``ValueError: Cannot pass a datetime or Timestamp with tzinfo with
+    the tz parameter. Use tz_convert instead.`` when ``dt`` is already
+    tz-aware. The training panel uses dates from heterogeneous sources
+    (parquet files, runtime ``datetime.now(UTC)``, point-in-time iter
+    walk), so the input can be either flavor. This helper handles both.
+    """
+    ts = pd.Timestamp(dt)
+    return ts.tz_localize("UTC") if ts.tz is None else ts.tz_convert("UTC")
+
+
 @dataclass
 class EquitiesTrainerConfig:
     """Configuration for the equities model trainer.
@@ -1326,7 +1341,7 @@ class EquitiesModelTrainer:
                 # SEC 8-K: PIT filter by filing_date <= dt, then 90-day lookback
                 sec_8k_signals = None
                 if not sec_8k_df.empty and "filing_date" in sec_8k_df.columns:
-                    pit_8k = sec_8k_df[sec_8k_df["filing_date"] <= pd.Timestamp(dt, tz="UTC")]
+                    pit_8k = sec_8k_df[sec_8k_df["filing_date"] <= _pit_utc_ts(dt)]
                     if not pit_8k.empty:
                         events = []
                         for _, row in pit_8k.iterrows():
@@ -1351,7 +1366,7 @@ class EquitiesModelTrainer:
                 # SEC 13D: PIT filter, 365-day lookback
                 sec_13d_signals = None
                 if not sec_13d_df.empty and "filing_date" in sec_13d_df.columns:
-                    pit_13d = sec_13d_df[sec_13d_df["filing_date"] <= pd.Timestamp(dt, tz="UTC")]
+                    pit_13d = sec_13d_df[sec_13d_df["filing_date"] <= _pit_utc_ts(dt)]
                     if not pit_13d.empty:
                         rows = []
                         for _, row in pit_13d.iterrows():
@@ -1367,9 +1382,7 @@ class EquitiesModelTrainer:
                 # UW insider ticker-flow: PIT filter by date, then aggregate
                 uw_insider_flow_signals = None
                 if not uw_insider_flow_df.empty:
-                    pit_if = uw_insider_flow_df[
-                        uw_insider_flow_df["date"] <= pd.Timestamp(dt, tz="UTC")
-                    ]
+                    pit_if = uw_insider_flow_df[uw_insider_flow_df["date"] <= _pit_utc_ts(dt)]
                     if not pit_if.empty:
                         rows = []
                         for _, r in pit_if.sort_values("date", ascending=False).iterrows():
