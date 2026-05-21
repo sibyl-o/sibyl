@@ -161,11 +161,14 @@ class TestDeployConfig:
         assert len(tickers) >= 10
 
     def test_systemd_units_exist(self):
+        # sibyl-options-proxy.service was removed from deploy/systemd/ by
+        # PR #317 ("remove 8 stale system-scope unit files") but this
+        # assertion was not updated at the time, silently breaking every
+        # subsequent PR's integration run.
         units = [
             "deploy/systemd/sibyl-equities-paper.service",
             "deploy/systemd/sibyl-ingest-equities.service",
             "deploy/systemd/sibyl-ingest-equities.timer",
-            "deploy/systemd/sibyl-options-proxy.service",
         ]
         for unit in units:
             assert Path(unit).exists(), f"Missing systemd unit: {unit}"
