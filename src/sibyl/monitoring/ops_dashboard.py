@@ -1974,7 +1974,10 @@ def create_app(project_root: Path | None = None) -> Any:
     # from the legacy Bearer middleware so iframes (which can't set custom
     # headers) reach the proxy's `?api_key=` query-param fallback. /ws/live
     # similarly hand-checks X-API-Key; HTTP middleware never runs on WS.
-    _AUTH_EXEMPT_PREFIXES = ("/static/", "/grafana/", "/ws/")
+    # /health/* subpaths (Tier-2 audit IR #3, 2026-05-21) hold no
+    # sensitive data — only PASS/FAIL summaries — so external watchers
+    # (Cloudflare healthcheck, UptimeRobot) can ping them unauthenticated.
+    _AUTH_EXEMPT_PREFIXES = ("/static/", "/grafana/", "/ws/", "/health/")
 
     if not _dashboard_token and not _auth_opt_out:
         logging.getLogger("sibyl.dashboard").error(
@@ -2102,7 +2105,7 @@ def create_app(project_root: Path | None = None) -> Any:
     _CSRF_COOKIE_NAME = "sibyl-csrf"
     _CSRF_HEADER_NAME = "X-CSRF-Token"
     _CSRF_MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-    _CSRF_EXEMPT_PREFIXES = ("/static/", "/grafana/", "/ws/")
+    _CSRF_EXEMPT_PREFIXES = ("/static/", "/grafana/", "/ws/", "/health/")
     _CSRF_EXEMPT_PATHS = {"/health", "/metrics", "/api/status"}
     # The first request from a fresh client has no cookie yet — we set it
     # on the response, so the SUBSEQUENT mutating call carries it. To

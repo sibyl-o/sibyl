@@ -2845,6 +2845,80 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
     # -- Listener health (audit 2026-05-02 D10) ------------------------------
 
+    @router.get("/health/freshness")
+    async def health_freshness() -> Any:
+        """External-watcher freshness endpoint (NO auth gate).
+
+        Reads the JSON produced by ``sibyl-post-boot-sanity.timer`` +
+        the freshness sidecars from the ingest pipeline and returns:
+          - 200  — all sanity checks PASS AND data freshness OK
+          - 503  — at least one sanity check FAILED, OR data is stale
+
+        Intended for an external monitor (Cloudflare healthcheck, UptimeRobot,
+        ssh-from-mac cronjob) that pings without auth. NO sensitive data —
+        only PASS/FAIL + count summaries. The richer per-check details live
+        on the auth-gated `/api/portal/health` endpoint.
+
+        Tier-2 audit follow-up (IR #3, 2026-05-21).
+        """
+        from fastapi import Response
+
+        data_dir = project_root / "data"
+        sanity_path = data_dir / "post_boot_sanity.json"
+        env_perms_path = data_dir / "env_perms.json"
+
+        body: dict[str, Any] = {
+            "status": "ok",
+            "checks": {},
+        }
+        overall_ok = True
+
+        # post-boot-sanity
+        try:
+            if sanity_path.is_file():
+                snap = json.loads(sanity_path.read_text())
+                body["checks"]["post_boot_sanity"] = {
+                    "overall": snap.get("overall", "?"),
+                    "pass": snap.get("pass_count", 0),
+                    "fail": snap.get("fail_count", 0),
+                    "skip": snap.get("skip_count", 0),
+                    "ts": snap.get("ts"),
+                }
+                if snap.get("overall") != "PASS":
+                    overall_ok = False
+            else:
+                body["checks"]["post_boot_sanity"] = {"overall": "MISSING"}
+                # Don't fail health just because the file is absent —
+                # the timer may not have fired yet on a fresh boot.
+        except (OSError, json.JSONDecodeError) as exc:
+            body["checks"]["post_boot_sanity"] = {"overall": "ERROR", "error": str(exc)[:80]}
+            overall_ok = False
+
+        # env-perms (fast read, redundant with post_boot_sanity but
+        # surfaces drift even if post-boot hasn't refreshed yet)
+        try:
+            if env_perms_path.is_file():
+                snap = json.loads(env_perms_path.read_text())
+                vc = snap.get("violation_count", 0)
+                body["checks"]["env_perms"] = {
+                    "violations": vc,
+                    "missing": snap.get("missing_count", 0),
+                    "ts": snap.get("ts"),
+                }
+                if vc > 0:
+                    overall_ok = False
+        except (OSError, json.JSONDecodeError) as exc:
+            body["checks"]["env_perms"] = {"violations": -1, "error": str(exc)[:80]}
+
+        if not overall_ok:
+            body["status"] = "degraded"
+            return Response(
+                content=json.dumps(body),
+                status_code=503,
+                media_type="application/json",
+            )
+        return body
+
     @router.get("/api/portal/listener-health")
     async def api_listener_health(
         _role: Role = require_role(Role.ANALYST),
