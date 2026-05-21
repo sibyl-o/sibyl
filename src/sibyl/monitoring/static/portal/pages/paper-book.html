@@ -1,0 +1,382 @@
+<div class="page-title">
+  Paper Book · <span id="paper-book-count" class="badge">…</span> traders ·
+  <span id="paper-book-equity" class="badge">…</span> total equity ·
+  <span class="muted">positions · P&L · activity · 60s refresh</span>
+</div>
+
+<!-- 1. Domain strip — one tile per paper trader -->
+<div class="widget" data-widget-id="paper-book-strip" style="margin-bottom:8px">
+  <div class="widget-header">
+    <span class="title">Active paper traders</span>
+    <span class="muted" id="paper-book-strip-summary">…</span>
+  </div>
+  <div class="widget-body" id="paper-book-strip-mount"></div>
+</div>
+
+<!-- 2. Per-horizon equities panel — sparklines for each horizon variant -->
+<div class="widget" data-widget-id="paper-book-horizons" style="margin-bottom:8px">
+  <div class="widget-header">
+    <span class="title">Equities — per-horizon paper traders</span>
+    <span class="muted">21 / 42 / 63 / 84 / 175 / 252 trading days</span>
+  </div>
+  <div class="widget-body" id="paper-book-horizons-mount"></div>
+</div>
+
+<!-- 3. DX strategies panel -->
+<div class="widget" data-widget-id="paper-book-dx" style="margin-bottom:8px">
+  <div class="widget-header">
+    <span class="title">SibylDX strategy P&L</span>
+    <span class="muted">OCaml derivatives engine — paper books</span>
+  </div>
+  <div class="widget-body" id="paper-book-dx-mount"></div>
+</div>
+
+<!-- 4. Festina shadow-portfolio P&L — answers "is Festina profitable?" -->
+<div class="widget" data-widget-id="paper-book-festina" style="margin-bottom:8px">
+  <div class="widget-header">
+    <span class="title">Festina shadow-portfolio NAV</span>
+    <span class="muted" id="paper-book-festina-summary">90-day horizon vs SPY</span>
+  </div>
+  <div class="widget-body" id="paper-book-festina-mount"></div>
+</div>
+
+<!-- 5. Unified positions table -->
+<div class="widget" data-widget-id="paper-book-positions" style="margin-bottom:8px">
+  <div class="widget-header">
+    <span class="title">All paper positions</span>
+    <span class="muted" id="paper-book-positions-summary">…</span>
+  </div>
+  <div class="widget-body" id="paper-book-positions-mount"></div>
+</div>
+
+<!-- 6. Data ingestion freshness matrix -->
+<div class="widget" data-widget-id="paper-book-feeds" style="margin-bottom:8px">
+  <div class="widget-header">
+    <span class="title">Data feed freshness</span>
+    <span class="muted">FMP · UW · CryptoQuant · Polygon · FRED · Finnhub · …</span>
+  </div>
+  <div class="widget-body" id="paper-book-feeds-mount"></div>
+</div>
+
+<!-- 7. Activity feed -->
+<div class="widget" data-widget-id="paper-book-activity">
+  <div class="widget-header">
+    <span class="title">Recent paper trades</span>
+    <span class="muted" id="paper-book-activity-summary">last 100 fills</span>
+  </div>
+  <div class="widget-body" id="paper-book-activity-mount"></div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets || {};
+  const state = { pollTimer: null };
+
+  function fmtUsd(cents) {
+    if (cents == null || isNaN(cents)) return "—";
+    const n = Number(cents) / 100;
+    const sign = n < 0 ? "-" : "";
+    return sign + "$" + Math.abs(n).toLocaleString("en-US", { maximumFractionDigits: 0 });
+  }
+  function fmtPnl(cents) {
+    if (cents == null || isNaN(cents)) return "—";
+    const n = Number(cents) / 100;
+    const cls = n > 0 ? "good" : (n < 0 ? "bad" : "muted");
+    const sign = n > 0 ? "+" : "";
+    return `<span class="${cls}">${sign}$${n.toLocaleString("en-US", { maximumFractionDigits: 0 })}</span>`;
+  }
+  function ageHuman(s) {
+    if (s == null) return "—";
+    if (s < 60) return Math.round(s) + "s";
+    if (s < 3600) return Math.round(s / 60) + "m";
+    if (s < 86400) return (s / 3600).toFixed(1) + "h";
+    return (s / 86400).toFixed(1) + "d";
+  }
+
+  async function loadStrip() {
+    const root = document.getElementById("paper-book-strip-mount");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/paper-book/summary");
+      const traders = data.traders || [];
+      const rows = traders.map(t => ({
+        domain: t.domain || "—",
+        label: t.label || t.version || "—",
+        model_status: t.model_status || "unknown",
+        equity: t.equity_cents,
+        realized: t.realized_pnl_cents,
+        unrealized: t.unrealized_pnl_cents,
+        positions: t.open_positions,
+        kill: t.kill_switch_active ? "TRIPPED" : "—",
+      }));
+      W.DenseTable.render(root, {
+        pageSize: 20,
+        search: false,
+        columns: [
+          { key: "domain",   label: "Domain" },
+          { key: "label",    label: "Trader" },
+          { key: "model_status", label: "Status" },
+          { key: "equity",   label: "Equity",
+            render: r => fmtUsd(r.equity) },
+          { key: "realized", label: "Realized",
+            render: r => fmtPnl(r.realized) },
+          { key: "unrealized", label: "Unrealized",
+            render: r => fmtPnl(r.unrealized) },
+          { key: "positions", label: "Pos", render: r => String(r.positions ?? "—") },
+          { key: "kill", label: "Kill",
+            render: r => r.kill === "TRIPPED" ? `<span class="badge bad">TRIPPED</span>` : "—" },
+        ],
+        rows,
+      });
+      const total = traders.reduce((acc, t) => acc + (t.equity_cents || 0), 0);
+      const cnt = document.getElementById("paper-book-count");
+      const eq = document.getElementById("paper-book-equity");
+      if (cnt) cnt.textContent = String(traders.length);
+      if (eq) eq.textContent = fmtUsd(total);
+      const sum = document.getElementById("paper-book-strip-summary");
+      if (sum) sum.textContent = `${traders.length} traders · total equity ${fmtUsd(total)}`;
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">paper-book summary failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
+
+  async function loadHorizons() {
+    const root = document.getElementById("paper-book-horizons-mount");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/equities-horizons");
+      const horizons = data.horizons || [];
+      if (horizons.length === 0) {
+        root.innerHTML = `<div class="muted" style="padding:8px">
+          No multi-horizon paper-state files found. Train siblings via
+          <code>sibyl train equities --horizons 21,42,63,84,175,252</code>
+          and enable the per-horizon services.</div>`;
+        return;
+      }
+      const rows = horizons.map(h => ({
+        horizon: h.horizon_days + "d",
+        equity: h.equity_cents,
+        positions: h.open_positions,
+        first_ts: (h.pnl_history && h.pnl_history.length)
+          ? h.pnl_history[0].ts : "—",
+        n_points: (h.pnl_history && h.pnl_history.length) || 0,
+      }));
+      W.DenseTable.render(root, {
+        pageSize: 10,
+        search: false,
+        columns: [
+          { key: "horizon", label: "Horizon" },
+          { key: "equity", label: "Equity", render: r => fmtUsd(r.equity) },
+          { key: "positions", label: "Pos" },
+          { key: "n_points", label: "Hist pts" },
+          { key: "first_ts", label: "First snapshot" },
+        ],
+        rows,
+      });
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">horizons failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
+
+  async function loadDX() {
+    const root = document.getElementById("paper-book-dx-mount");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/dx-strategies");
+      const strats = data.strategies || [];
+      if (strats.length === 0) {
+        root.innerHTML = `<div class="muted" style="padding:8px">
+          No DX checkpoints under <code>data/dx_paper_*_checkpoint.json</code>.
+          Start <code>sibyl-dx-paper.service</code> or its variants.</div>`;
+        return;
+      }
+      W.DenseTable.render(root, {
+        pageSize: 12,
+        search: false,
+        columns: [
+          { key: "strategy", label: "Strategy" },
+          { key: "nav_cents", label: "NAV", render: r => fmtUsd(r.nav_cents) },
+          { key: "realized_pnl_cents", label: "Realized",
+            render: r => fmtPnl(r.realized_pnl_cents) },
+          { key: "unrealized_pnl_cents", label: "Unrealized",
+            render: r => fmtPnl(r.unrealized_pnl_cents) },
+          { key: "n_positions", label: "Pos" },
+          { key: "age_s", label: "Age", render: r => ageHuman(r.age_s) },
+        ],
+        rows: strats,
+      });
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">dx-strategies failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
+
+  async function loadFestina() {
+    const root = document.getElementById("paper-book-festina-mount");
+    const sum = document.getElementById("paper-book-festina-summary");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/festina/shadow-pnl?horizon=90&limit=180");
+      const series = data.series || [];
+      if (series.length === 0) {
+        root.innerHTML = `<div class="muted" style="padding:8px">
+          No <code>festina_shadow_equity</code> rows yet. Run
+          <code>sibyl festina backfill-shadow-pnl --start &lt;date&gt; --end &lt;date&gt;</code>
+          to populate.</div>`;
+        if (sum) sum.textContent = "90-day horizon vs SPY · no data";
+        return;
+      }
+      const cum = data.cumulative_excess_cents || 0;
+      const badge = data.profitable
+        ? `<span class="badge good">PROFITABLE</span>`
+        : `<span class="badge bad">UNPROFITABLE</span>`;
+      if (sum) {
+        sum.innerHTML = `${badge} cumulative excess ${fmtPnl(cum)} · ` +
+          `${series.length} runs · 90d horizon vs SPY`;
+      }
+      W.DenseTable.render(root, {
+        pageSize: 15,
+        search: false,
+        columns: [
+          { key: "snapshot_at", label: "Snapshot",
+            render: r => (r.snapshot_at || "").slice(0, 10) },
+          { key: "run_id", label: "Run" },
+          { key: "n_positions", label: "Pos" },
+          { key: "nav_cents", label: "NAV", render: r => fmtUsd(r.nav_cents) },
+          { key: "long_pnl_cents", label: "Long P&L",
+            render: r => fmtPnl(r.long_pnl_cents) },
+          { key: "excess_pnl_cents", label: "Excess vs SPY",
+            render: r => fmtPnl(r.excess_pnl_cents) },
+        ],
+        rows: series.slice().reverse(),  // newest first
+      });
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">festina shadow-pnl failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
+
+  async function loadPositions() {
+    const root = document.getElementById("paper-book-positions-mount");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/positions/ledger?open_only=true");
+      const positions = (data.positions || []).filter(p => (p.account || "").startsWith("paper:"));
+      W.DenseTable.render(root, {
+        pageSize: 25,
+        search: true,
+        columns: [
+          { key: "account",     label: "Account" },
+          { key: "domain",      label: "Domain" },
+          { key: "contract_id", label: "Contract" },
+          { key: "side",        label: "Side" },
+          { key: "local_qty",   label: "Qty" },
+          { key: "local_basis_cents", label: "Basis",
+            render: r => fmtUsd(r.local_basis_cents) },
+          { key: "last_updated_at", label: "Updated",
+            render: r => (r.last_updated_at || "").slice(0, 19) },
+        ],
+        rows: positions,
+      });
+      const sum = document.getElementById("paper-book-positions-summary");
+      if (sum) sum.textContent = `${positions.length} open paper positions`;
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">positions failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
+
+  async function loadFeeds() {
+    const root = document.getElementById("paper-book-feeds-mount");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/data-freshness");
+      const rows = (data.feeds || []).map(f => ({
+        source: f.source,
+        env: f.env_var || "—",
+        env_set: f.env_present === null ? "—" : (f.env_present ? "yes" : "no"),
+        age: ageHuman(f.age_s),
+        status: f.status,
+      }));
+      W.DenseTable.render(root, {
+        pageSize: 20,
+        search: false,
+        columns: [
+          { key: "source", label: "Source" },
+          { key: "env",    label: "Env var" },
+          { key: "env_set", label: "Set?",
+            render: r => r.env_set === "yes"
+              ? `<span class="badge good">yes</span>`
+              : (r.env_set === "no" ? `<span class="badge bad">no</span>` : "—") },
+          { key: "age",    label: "Last fetch" },
+          { key: "status", label: "Status",
+            render: r => {
+              const cls = r.status === "fresh" ? "good"
+                : (r.status === "stale" ? "warn" : "bad");
+              return `<span class="badge ${cls}">${r.status}</span>`;
+            } },
+        ],
+        rows,
+      });
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">data-freshness failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
+
+  async function loadActivity() {
+    const root = document.getElementById("paper-book-activity-mount");
+    if (!root) return;
+    try {
+      const trades = await App.fetchJSON("/api/trades?limit=100");
+      const arr = Array.isArray(trades) ? trades : [];
+      W.DenseTable.render(root, {
+        pageSize: 25,
+        search: true,
+        columns: [
+          { key: "ts",          label: "Time",
+            render: r => (r.ts || "").slice(0, 19) },
+          { key: "domain",      label: "Domain" },
+          { key: "contract_id", label: "Contract" },
+          { key: "side",        label: "Side" },
+          { key: "quantity",    label: "Qty" },
+          { key: "price_cents", label: "Price¢" },
+          { key: "edge_cents",  label: "Edge¢" },
+        ],
+        rows: arr,
+      });
+      const sum = document.getElementById("paper-book-activity-summary");
+      if (sum) sum.textContent = `${arr.length} trades shown · search to filter`;
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">trades failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
+
+  async function loadAll() {
+    await Promise.all([
+      loadStrip(),
+      loadHorizons(),
+      loadDX(),
+      loadFestina(),
+      loadPositions(),
+      loadFeeds(),
+      loadActivity(),
+    ]);
+  }
+
+  function startPolling() {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(() => {
+      if (!document.getElementById("paper-book-strip-mount")) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+        return;
+      }
+      loadAll();
+    }, 60000);
+  }
+
+  App.pages = App.pages || {};
+  App.pages["paper-book"] = function () {
+    loadAll();
+    startPolling();
+  };
+})();
+</script>

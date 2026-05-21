@@ -1,0 +1,33 @@
+[Unit]
+Description=Sibyl-DX OCaml derivatives engine (paper, Alpaca iron condor)
+StartLimitBurst=5
+StartLimitIntervalSec=300
+After=network-online.target sibyl-options-chain.service sibyl-options-data.service
+Wants=network-online.target sibyl-options-chain.service sibyl-options-data.service
+
+# Iron condor variant — runs alongside sibyl-dx-paper.service (CSP) on
+# the same Alpaca paper account. Each strategy maintains its own
+# checkpoint so per-strategy P&L is attributable on the dashboard.
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
+ExecStartPre=/home/sibyl/sibyl/scripts/clear_shutdown_halt.sh
+ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
+    paper-alpaca \
+    -config configs/paper_alpaca_iron_condor.toml
+TimeoutStopSec=30
+KillSignal=SIGTERM
+Restart=always
+RestartSec=30
+RestartMaxDelaySec=120
+RestartSteps=5
+MemoryMax=1G
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-dx-paper-iron-condor
+
+[Install]
+WantedBy=default.target

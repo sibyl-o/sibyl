@@ -80,6 +80,7 @@ class EquitiesTrainerConfig:
     use_causal: bool = False  # PC algorithm post-Boruta pruning
     expanding_window: bool = False  # expanding vs fixed training window
     multi_horizon: bool = False  # train 63d+126d+252d ensemble
+    multi_horizon_set: tuple[int, ...] | None = None  # explicit override for sibling set
     quality_gate_pct: float = 0.0  # drop bottom N% on quality_composite (AQR: 0.20)
     residualize_target: bool = False  # strip FF5+Mom factor exposure from target
     rank_normalize: bool = False  # cross-sectional rank normalize features per date
@@ -706,8 +707,10 @@ class EquitiesModelTrainer:
         cfg = self.config
         primary_h = cfg.target_horizon_days
 
-        # Define sibling horizons based on primary
-        if primary_h >= 252:
+        # Define sibling horizons. Explicit override > heuristic.
+        if cfg.multi_horizon_set:
+            siblings = [h for h in cfg.multi_horizon_set if h != primary_h]
+        elif primary_h >= 252:
             siblings = [63]  # Value backbone + earnings catalyst
         elif primary_h >= 126:
             siblings = [21, 252]

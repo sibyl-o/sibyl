@@ -1,0 +1,19 @@
+[Unit]
+Description=Sibyl equities paper trader (63-day horizon sibling)
+After=network-online.target
+Wants=network-online.target
+
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --paper --config /etc/sibyl/paper_equities_h63.toml --domain equities --exchange alpaca --yes
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

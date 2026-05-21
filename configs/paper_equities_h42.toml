@@ -1,0 +1,54 @@
+# Sibyl — Paper Trading Config for Equities (42-day horizon, sibling)
+# Usage: uv run sibyl run --paper --config configs/paper_equities_h42.toml --domain equities
+#
+# One of five multi-horizon paper traders (21/42/63/84/175). Each holds an
+# isolated $5,000 paper bankroll and reads `models/equities_v7_<H>d/`. The
+# canonical v7 252d production trader (configs/paper_equities.toml) is
+# unchanged — these are RESEARCH probes whose IC will be inspected before
+# any promotion.
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 500_000           # $5,000 paper bankroll
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.20
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.95
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 0
+max_contracts_per_signal = 1
+kelly_fraction_cap = 0.10
+use_meta_labeling = false
+round_trip_cost_cents = 0
+
+[monitoring]
+log_trades = true
+log_dir = "logs/equities_h42"
+
+[exchanges.alpaca]
+enabled = true
+
+[domains.equities]
+enabled = true
+model_dir = "models/equities_v7_42d"
+data_dir = "data/equities"
+venues = ["alpaca"]
+
+[trader]
+mode = "paper"
+domain = "equities"
+exchange = "alpaca"
+poll_interval_seconds = 86400.0    # daily
+paper_spread_cents = 2
+paper_slippage_cents = 0
+checkpoint_path = "data/equities_h42/paper_state.json"
+allocation_path = "data/equities_h42/allocation.json"
+
+[allocation]
+enabled = false

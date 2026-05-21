@@ -1,0 +1,39 @@
+[Unit]
+Description=Sibyl-DX OCaml derivatives engine (paper, Deribit delta hedge)
+StartLimitBurst=5
+StartLimitIntervalSec=300
+After=network-online.target
+Wants=network-online.target
+
+# Paper-only Deribit delta hedge — runs OCaml's delta_hedge strategy
+# (Greek-flat rebalancer) on BTC-PERPETUAL + a long-dated call.
+# Without DERIBIT_CLIENT_ID/SECRET in /etc/sibyl/env the OCaml binary
+# stays in pure-paper mode (no exchange connection), which is the
+# intended starting posture.
+#
+# Companion to:
+#   sibyl-dx-deribit-paper.service (vol_arb)
+#   sibyl-dx-deribit-market-maker.service (avellaneda_stoikov)
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
+ExecStartPre=/home/sibyl/sibyl/scripts/clear_shutdown_halt.sh
+ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
+    paper \
+    -config ocaml/configs/paper_delta_hedge.toml
+TimeoutStopSec=30
+KillSignal=SIGTERM
+Restart=always
+RestartSec=30
+RestartMaxDelaySec=120
+RestartSteps=5
+MemoryMax=1G
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-dx-deribit-delta-hedge
+
+[Install]
+WantedBy=default.target

@@ -749,6 +749,7 @@ def _train_equities(
     expanding_window: bool = False,
     use_causal: bool = False,
     multi_horizon: bool = False,
+    multi_horizon_set: tuple[int, ...] | None = None,
     quality_gate_pct: float = 0.0,
     residualize_target: bool = False,
     rank_normalize: bool = False,
@@ -849,6 +850,8 @@ def _train_equities(
             rank_normalize=rank_normalize,
             use_meta_features=use_meta_features,
             compute_pbo=compute_pbo,
+            multi_horizon=multi_horizon or bool(multi_horizon_set),
+            multi_horizon_set=multi_horizon_set,
         )
 
     console.print("[bold green]Sibyl Train[/] -- Equities domain")
@@ -959,6 +962,7 @@ def train_impl(
     rank_normalize: bool = False,
     use_meta_features: bool = False,
     use_mev_features: bool = False,
+    horizons: str | None = None,
 ) -> None:
     """Implementation of the 'train' command."""
     # --bayesian-test implies --bayesian
@@ -1083,6 +1087,14 @@ def train_impl(
         return
 
     if domain == "equities":
+        horizon_set: tuple[int, ...] | None = None
+        if horizons:
+            try:
+                horizon_set = tuple(
+                    sorted({int(h.strip()) for h in horizons.split(",") if h.strip()})
+                )
+            except ValueError as exc:
+                raise typer.BadParameter(f"--horizons must be comma-separated ints: {exc}") from exc
         _train_equities(
             output=output,
             use_boruta=use_boruta,
@@ -1094,7 +1106,8 @@ def train_impl(
             preset=preset,
             expanding_window=expanding,
             use_causal=causal,
-            multi_horizon=multi_horizon,
+            multi_horizon=multi_horizon or bool(horizon_set),
+            multi_horizon_set=horizon_set,
             quality_gate_pct=quality_gate,
             compute_pbo=compute_pbo,
             pretrain_only=pretrain_only,

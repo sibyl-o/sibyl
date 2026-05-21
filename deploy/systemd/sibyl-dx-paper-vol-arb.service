@@ -1,0 +1,34 @@
+[Unit]
+Description=Sibyl-DX OCaml derivatives engine (paper, Alpaca vol arb)
+StartLimitBurst=5
+StartLimitIntervalSec=300
+After=network-online.target sibyl-options-chain.service sibyl-options-data.service
+Wants=network-online.target sibyl-options-chain.service sibyl-options-data.service
+
+# Vol arb variant — runs alongside sibyl-dx-paper.service (CSP) on the
+# same Alpaca paper account. SVI/SABR surface fit with 2σ entry / 0.5σ
+# exit. Pairs with live_surface.ml::effective_iv IV-inversion fallback
+# for free-tier Alpaca chains.
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
+ExecStartPre=/home/sibyl/sibyl/scripts/clear_shutdown_halt.sh
+ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
+    paper-alpaca \
+    -config configs/paper_alpaca_vol_arb.toml
+TimeoutStopSec=30
+KillSignal=SIGTERM
+Restart=always
+RestartSec=30
+RestartMaxDelaySec=120
+RestartSteps=5
+MemoryMax=1G
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-dx-paper-vol-arb
+
+[Install]
+WantedBy=default.target
