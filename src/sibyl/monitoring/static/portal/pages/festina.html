@@ -104,6 +104,41 @@
   </div>
 </div>
 
+<!-- Realized P&L: verdict × horizon (2026-05-21 audit Phase 3 / G4) -->
+<div class="grid cols-12">
+  <div class="span-6">
+    <div class="widget" data-widget-id="festina-pnl">
+      <div class="widget-header">
+        <span class="title">Realized P&amp;L — composite by horizon</span>
+        <span class="muted" id="festina-pnl-summary">…</span>
+      </div>
+      <div class="widget-body" id="festina-pnl-mount"></div>
+    </div>
+  </div>
+  <div class="span-6">
+    <div class="widget" data-widget-id="festina-attribution">
+      <div class="widget-header">
+        <span class="title">Composite vs equities_v7 baseline</span>
+        <span class="muted">excess-return attribution · positive = overlay adds alpha</span>
+      </div>
+      <div class="widget-body" id="festina-attribution-mount"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Hit rate by verdict — what calls actually came true -->
+<div class="grid cols-12">
+  <div class="span-12">
+    <div class="widget" data-widget-id="festina-verdict-hitrate">
+      <div class="widget-header">
+        <span class="title">Hit rate by verdict</span>
+        <span class="muted">how often each verdict's call beat the benchmark</span>
+      </div>
+      <div class="widget-body" id="festina-verdict-hitrate-mount"></div>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   const App = window.SibylPortal;
@@ -152,7 +187,127 @@
     } catch (err) {
       bootRevalidations({ revalidations: [], error: String(err) });
     }
+    // Realized P&L (2026-05-21 audit Phase 3 / G4). Best-effort —
+    // table is empty until the first `sibyl festina mature` pass
+    // populates it (typically 30d after first run).
+    try {
+      const pnl = await App.fetchJSON("/api/festina/pnl");
+      bootPnl(pnl);
+      bootAttribution(pnl);
+      bootVerdictHitRate(pnl);
+    } catch (err) {
+      bootPnl({ cohorts: {}, error: String(err) });
+      bootAttribution({ attribution: {}, error: String(err) });
+      bootVerdictHitRate({ hit_rate_by_verdict: {}, error: String(err) });
+    }
   };
+
+  function bootPnl(data) {
+    const mount = document.getElementById("festina-pnl-mount");
+    const summary = document.getElementById("festina-pnl-summary");
+    if (!mount) return;
+    const composite = (data.cohorts || {})["festina_composite"] || {};
+    const horizons = ["horizon_30d", "horizon_60d", "horizon_90d"];
+    const rows = horizons.map(hk => {
+      const h = composite[hk] || {};
+      return {
+        horizon: hk.replace("horizon_", "").replace("d", " days"),
+        n: h.n || 0,
+        mean: h.mean_excess_pct,
+        total_pnl_cents: h.total_pnl_cents || 0,
+        wins: h.wins || 0,
+        losses: h.losses || 0,
+        sharpe: h.sharpe,
+      };
+    });
+    if (rows.every(r => r.n === 0)) {
+      mount.innerHTML = `<div class="muted" style="padding:12px">no matured rows yet — populates as <code>sibyl festina mature</code> runs daily and the 30/60/90d clocks elapse (data.mature_n=${data.mature_n ?? 0}, pending_n=${data.pending_n ?? 0})</div>`;
+      if (summary) summary.textContent = `mature=0 · pending=${data.pending_n ?? 0}`;
+      return;
+    }
+    const W = window.SibylWidgets || {};
+    W.DenseTable.render(mount, {
+      pageSize: 10,
+      search: false,
+      columns: [
+        { key: "horizon", label: "Horizon" },
+        { key: "n", label: "Matured" },
+        { key: "mean", label: "Mean excess",
+          render: r => r.mean == null ? "—" : `<span class="${r.mean > 0 ? "pos" : (r.mean < 0 ? "neg" : "muted")}">${Number(r.mean).toFixed(2)}%</span>` },
+        { key: "total_pnl_cents", label: "Hypothetical P&L",
+          render: r => `<span class="${r.total_pnl_cents > 0 ? "pos" : (r.total_pnl_cents < 0 ? "neg" : "muted")}">${App.fmtUSDDelta(r.total_pnl_cents / 100)}</span>` },
+        { key: "wins", label: "Wins" },
+        { key: "losses", label: "Losses" },
+        { key: "sharpe", label: "Sharpe-ish",
+          render: r => r.sharpe == null ? "—" : Number(r.sharpe).toFixed(2) },
+      ],
+      rows,
+    });
+    if (summary) summary.textContent = `mature=${data.mature_n ?? 0} · pending=${data.pending_n ?? 0}`;
+  }
+
+  function bootAttribution(data) {
+    const mount = document.getElementById("festina-attribution-mount");
+    if (!mount) return;
+    const attr = data.attribution || {};
+    const has_baseline = Object.values(attr).some(v => v != null);
+    if (!has_baseline) {
+      mount.innerHTML = `<div class="muted" style="padding:12px">no baseline cohort seeded yet — pass <code>baseline_tickers</code> to <code>FestinaShadowPnL.seed_run</code> from the weekly driver to enable composite-vs-v7 attribution.</div>`;
+      return;
+    }
+    const rows = [30, 60, 90].map(h => ({
+      horizon: `${h} days`,
+      excess: attr[`excess_vs_baseline_pct_${h}d`],
+    }));
+    const W = window.SibylWidgets || {};
+    W.DenseTable.render(mount, {
+      pageSize: 5,
+      search: false,
+      columns: [
+        { key: "horizon", label: "Horizon" },
+        { key: "excess", label: "Composite − baseline",
+          render: r => r.excess == null ? "—" : `<span class="${r.excess > 0 ? "pos" : (r.excess < 0 ? "neg" : "muted")}">${r.excess > 0 ? "+" : ""}${Number(r.excess).toFixed(2)}%</span>` },
+      ],
+      rows,
+    });
+  }
+
+  function bootVerdictHitRate(data) {
+    const mount = document.getElementById("festina-verdict-hitrate-mount");
+    if (!mount) return;
+    const bucket = data.hit_rate_by_verdict || {};
+    const keys = Object.keys(bucket);
+    if (keys.length === 0) {
+      mount.innerHTML = `<div class="muted" style="padding:12px">no verdict hit rate yet — populates with the first matured rows</div>`;
+      return;
+    }
+    const rows = keys.map(v => {
+      const b = bucket[v] || {};
+      const total = (b.wins || 0) + (b.losses || 0);
+      const rate = total > 0 ? (b.wins / total) : null;
+      return {
+        verdict: v,
+        wins: b.wins || 0,
+        losses: b.losses || 0,
+        total,
+        rate,
+      };
+    });
+    const W = window.SibylWidgets || {};
+    W.DenseTable.render(mount, {
+      pageSize: 6,
+      search: false,
+      columns: [
+        { key: "verdict", label: "Verdict" },
+        { key: "wins", label: "Wins" },
+        { key: "losses", label: "Losses" },
+        { key: "total", label: "Total" },
+        { key: "rate", label: "Hit rate",
+          render: r => r.rate == null ? "—" : `<span class="${r.rate >= 0.5 ? "pos" : "neg"}">${(r.rate * 100).toFixed(1)}%</span>` },
+      ],
+      rows,
+    });
+  }
 
   function bootStrip(data) {
     const strip = document.getElementById("festina-strip");

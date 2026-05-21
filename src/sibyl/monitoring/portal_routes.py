@@ -4591,6 +4591,145 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             logger.warning("revalidations route failed: %s", exc)
             return {"revalidations": [], "count": 0, "error": _safe_error(exc)}
 
+    @router.get("/api/festina/pnl")
+    async def api_festina_pnl(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Festina hypothetical P&L rollup (2026-05-21 audit Phase 3).
+
+        Aggregates ``festina_shadow_pnl`` matured rows by (cohort,
+        horizon_days) and emits the cumulative excess return %, hit
+        rate by verdict, Sharpe-ish ratio, and the
+        composite-vs-baseline attribution that answers "does the
+        Festina overlay add alpha?".
+
+        Path note: keeps ``/api/festina/...`` (no ``/portal`` prefix)
+        for consistency with ``/api/festina/revalidations``.
+
+        Shape:
+            {
+              "cohorts": {
+                "festina_composite":     {"horizon_30d": {...}, "horizon_60d": {...}, "horizon_90d": {...}},
+                "equities_v7_baseline":  {"horizon_30d": {...}, ...}
+              },
+              "attribution": {
+                "excess_vs_baseline_pct_30d": float,
+                "excess_vs_baseline_pct_60d": float,
+                "excess_vs_baseline_pct_90d": float
+              },
+              "hit_rate_by_verdict": {"HOLD": {"win": n, "loss": n}, ...},
+              "mature_n": int,
+              "pending_n": int
+            }
+        """
+        try:
+            from sibyl.db import get_db
+
+            db = get_db()
+        except Exception as exc:  # noqa: BLE001
+            return {"cohorts": {}, "attribution": {}, "error": f"db unavailable: {exc}"}
+
+        try:
+            with db.transaction() as conn:
+                with conn.cursor() as cur:
+                    # Per-cohort × horizon rollup of matured rows.
+                    cur.execute(
+                        """
+                        SELECT cohort, horizon_days,
+                               count(*)                                      AS n,
+                               avg(excess_return_pct)                        AS mean_excess_pct,
+                               stddev_pop(excess_return_pct)                 AS stddev_excess_pct,
+                               sum(hypothetical_pnl_cents)                   AS total_pnl_cents,
+                               sum(CASE WHEN excess_return_pct > 0 THEN 1 ELSE 0 END) AS wins,
+                               sum(CASE WHEN excess_return_pct < 0 THEN 1 ELSE 0 END) AS losses
+                        FROM festina_shadow_pnl
+                        WHERE matured = TRUE
+                          AND excess_return_pct IS NOT NULL
+                        GROUP BY cohort, horizon_days
+                        """
+                    )
+                    rollup = cur.fetchall()
+
+                    # Hit rate by verdict (composite cohort only).
+                    cur.execute(
+                        """
+                        SELECT verdict,
+                               sum(CASE WHEN excess_return_pct > 0 THEN 1 ELSE 0 END) AS wins,
+                               sum(CASE WHEN excess_return_pct < 0 THEN 1 ELSE 0 END) AS losses
+                        FROM festina_shadow_pnl
+                        WHERE matured = TRUE
+                          AND cohort = 'festina_composite'
+                          AND verdict IS NOT NULL
+                        GROUP BY verdict
+                        """
+                    )
+                    verdict_rows = cur.fetchall()
+
+                    # Pending count for the "still maturing" pill.
+                    cur.execute(
+                        "SELECT count(*) FROM festina_shadow_pnl WHERE matured = FALSE"
+                    )
+                    pending_n = int(cur.fetchone()[0] or 0)
+                    cur.execute(
+                        "SELECT count(*) FROM festina_shadow_pnl WHERE matured = TRUE"
+                    )
+                    mature_n = int(cur.fetchone()[0] or 0)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("festina_pnl query failed: %s", exc)
+            return {"cohorts": {}, "attribution": {}, "error": _safe_error(exc)}
+
+        cohorts: dict[str, dict[str, Any]] = {}
+        for row in rollup:
+            cohort, horizon, n, mean_pct, stddev_pct, pnl, wins, losses = row
+            cohort_key = str(cohort)
+            horizon_key = f"horizon_{int(horizon)}d"
+            mean_f = float(mean_pct) if mean_pct is not None else 0.0
+            stddev_f = float(stddev_pct) if stddev_pct is not None else 0.0
+            sharpe = (mean_f / stddev_f) if stddev_f > 0 else None
+            cohorts.setdefault(cohort_key, {})[horizon_key] = {
+                "n": int(n),
+                "mean_excess_pct": mean_f,
+                "stddev_excess_pct": stddev_f,
+                "total_pnl_cents": int(pnl or 0),
+                "wins": int(wins or 0),
+                "losses": int(losses or 0),
+                "sharpe": sharpe,
+            }
+
+        # Attribution = composite cohort mean excess minus baseline mean
+        # excess. Positive → Festina overlay added alpha over the v7
+        # rank baseline at that horizon. None on either side → no data.
+        attribution: dict[str, float | None] = {}
+        composite_stats = cohorts.get("festina_composite", {})
+        baseline_stats = cohorts.get("equities_v7_baseline", {})
+        for h in (30, 60, 90):
+            hk = f"horizon_{h}d"
+            c = composite_stats.get(hk, {})
+            b = baseline_stats.get(hk, {})
+            if c and b:
+                attribution[f"excess_vs_baseline_pct_{h}d"] = c.get("mean_excess_pct", 0.0) - b.get(
+                    "mean_excess_pct", 0.0
+                )
+            elif c:
+                # No baseline cohort seeded yet — surface composite mean
+                # directly so the panel renders something useful in the
+                # cold-start window.
+                attribution[f"excess_vs_baseline_pct_{h}d"] = c.get("mean_excess_pct")
+            else:
+                attribution[f"excess_vs_baseline_pct_{h}d"] = None
+
+        hit_rate_by_verdict: dict[str, dict[str, int]] = {
+            str(v): {"wins": int(w or 0), "losses": int(l or 0)} for v, w, l in verdict_rows
+        }
+
+        return {
+            "cohorts": cohorts,
+            "attribution": attribution,
+            "hit_rate_by_verdict": hit_rate_by_verdict,
+            "mature_n": mature_n,
+            "pending_n": pending_n,
+        }
+
     @router.get("/api/portal/worklist")
     async def api_portal_worklist(
         _role: Role = require_role(Role.ANALYST),

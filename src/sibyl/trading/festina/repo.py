@@ -146,6 +146,28 @@ class FestinaRunRepository:
             result.n_tickers_scored,
             len(shadow_rows),
         )
+        # Seed festina_shadow_pnl rows for the realized-P&L tracker
+        # (2026-05-21 audit Phase 3). Best-effort — a failure here
+        # must not poison the run itself. The maturity sweep
+        # (`sibyl festina mature`, daily) backfills exits.
+        try:
+            from sibyl.trading.festina.shadow_pnl import FestinaShadowPnL
+
+            composites = {ticker: score.composite for ticker, score in result.scores.items()}
+            FestinaShadowPnL(db=self.db).seed_run(
+                run_id=run_id,
+                verdicts=dict(result.verdicts),
+                composites=composites,
+                # baseline_tickers is opt-in — the CLI/timer that drives
+                # the run passes top-N v7 ranks when available. Leaving
+                # it empty here seeds only the composite cohort, which
+                # is still the load-bearing answer to "is Festina
+                # profitable?". The baseline attribution chart fills in
+                # once an upstream caller supplies the list.
+                baseline_tickers=None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("festina_shadow_pnl seed failed for run_id=%d: %s", run_id, exc)
         self._publish_run_completed(run_id, result)
         return run_id
 
