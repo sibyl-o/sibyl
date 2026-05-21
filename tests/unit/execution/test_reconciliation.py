@@ -362,3 +362,44 @@ class TestUpdateLocalState:
         report = await recon.run()
 
         assert report.clean
+
+
+class TestDiscrepancyLogging:
+    """Audit 2026-05-21 AU-FOLLOWUP-1: per-discrepancy detail must be logged."""
+
+    async def test_discrepancy_detail_logged_at_warning(self, caplog):
+        """When discrepancies are found, each one's detail must hit the log
+        at warning level — pre-fix only the count was logged, blocking
+        diagnosis without restart."""
+        import logging
+
+        # Exchange has a position the local side doesn't know about
+        client = _mock_client(positions=[_position("C-1", Side.YES, 10)])
+        recon = Reconciler(client, local_positions=[])
+
+        caplog.set_level(logging.WARNING, logger="sibyl.execution.reconciliation")
+        report = await recon.run()
+
+        assert report.critical_count == 1
+        # Detail logged: contract_id + local + exchange + description
+        detail_logs = [r for r in caplog.records if "Reconciliation discrepancy" in r.getMessage()]
+        assert len(detail_logs) == 1
+        msg = detail_logs[0].getMessage()
+        assert "category=position" in msg
+        assert "severity=critical" in msg
+        assert "contract=C-1" in msg
+        assert "Missing position" in msg
+
+    async def test_clean_runs_emit_no_discrepancy_log(self, caplog):
+        """When clean, no per-discrepancy lines should fire."""
+        import logging
+
+        client = _mock_client(positions=[])
+        recon = Reconciler(client, local_positions=[])
+
+        caplog.set_level(logging.WARNING, logger="sibyl.execution.reconciliation")
+        report = await recon.run()
+
+        assert report.clean
+        detail_logs = [r for r in caplog.records if "Reconciliation discrepancy" in r.getMessage()]
+        assert detail_logs == []
