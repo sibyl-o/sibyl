@@ -116,6 +116,18 @@ tryCatch({
 cat("  loading rosters_weekly...\n")
 rosters <- nflreadr::load_rosters_weekly(seasons = season)
 
+# Filter NULL gsis_id rows — nflreadr returns practice-squad / development
+# players (e.g. 2024 IND OL Jack Wilson) with NULL gsis_id, which violates
+# the rosters_weekly NOT NULL constraint and aborts the entire COPY,
+# blocking every downstream integration test. Production ingest_bulk.R:161
+# applies the same filter; this brings the CI seed to parity.
+n_before <- nrow(rosters)
+rosters <- rosters[!is.na(rosters$gsis_id), ]
+n_dropped <- n_before - nrow(rosters)
+if (n_dropped > 0) {
+  cat(sprintf("    dropped %d rosters_weekly rows with NULL gsis_id\n", n_dropped))
+}
+
 # Schema mapping — the table column names follow nflreadr's naming where
 # possible. dbWriteTable will reject mismatched columns; rely on the table's
 # CREATE TABLE schema to enforce + use append=TRUE only after DELETE.
