@@ -120,12 +120,18 @@ class OptionsOrderProxy:
         """Main poll loop — read order requests, execute, write responses."""
         self._running = True
 
-        # systemd watchdog integration
+        # systemd watchdog integration. Prefer sdnotify (pure Python, ships
+        # in core deps); fall back to systemd.daemon C extension if present.
         _sd_notify: Any = None
         try:
-            from systemd.daemon import notify as _sd_notify  # type: ignore[no-redef]
+            import sdnotify
+
+            _sd_notify = sdnotify.SystemdNotifier().notify
         except ImportError:
-            pass
+            try:
+                from systemd.daemon import notify as _sd_notify  # type: ignore[no-redef]
+            except ImportError:
+                pass
 
         logger.info(
             "Options order proxy started (exchange=%s, dry_run=%s, ledger=%d entries)",

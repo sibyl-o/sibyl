@@ -28,6 +28,13 @@ dependencies = [
     "urllib3>=2.7.0",
     "orjson>=3.9",
     "pyyaml>=6.0.3",
+    # Pure-Python systemd notify-socket client (Type=notify READY=1 + WATCHDOG=1).
+    # Without this LiveTrader._sd_notify stays None → systemd times out waiting
+    # for READY=1 → units thrash in activating/deactivating. The C-extension
+    # `systemd-python` alternative requires libsystemd-dev to build, which we
+    # don't ship in the deploy image; sdnotify is ~50 LOC and has no compile
+    # step.
+    "sdnotify>=0.3.2",
 ]
 
 [project.optional-dependencies]

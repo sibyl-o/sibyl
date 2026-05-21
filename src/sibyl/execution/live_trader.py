@@ -294,14 +294,24 @@ class LiveTrader:
         self._transient_errors = 0  # H11: track transient error count
         self._price_feed_failures = 0  # H12: track consecutive price feed failures
 
-        # systemd notify support (optional — graceful degradation)
+        # systemd notify support (optional — graceful degradation).
+        # Try sdnotify first (pure-Python, ships in core deps) → fall back to
+        # systemd.daemon (C extension, only present when libsystemd-dev was
+        # available at venv build time). On gmk's deploy image neither was
+        # guaranteed before this commit, so Type=notify units silently never
+        # sent READY=1 and systemd timed them out after 90s.
         self._sd_notify: Any = None
         try:
-            from systemd.daemon import notify  # type: ignore[import-not-found]
+            import sdnotify
 
-            self._sd_notify = notify
+            self._sd_notify = sdnotify.SystemdNotifier().notify
         except ImportError:
-            pass
+            try:
+                from systemd.daemon import notify  # type: ignore[import-not-found]
+
+                self._sd_notify = notify
+            except ImportError:
+                pass
 
         # Fill dedup: prevent double-counting if callback fires twice for same order
         self._processed_fill_ids: set[str] = set()
