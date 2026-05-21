@@ -227,6 +227,9 @@ class TestBorutaSHAPExtras:
     """Test that shap is in crypto-ml extras."""
 
     def test_shap_in_pyproject(self):
+        # Don't pin the assertion to a specific floor — dependabot bumps
+        # the shap version periodically (#241 just took >=0.43 → >=0.51).
+        # Test that shap exists in crypto-ml as a >= floor constraint.
         import tomllib
         from pathlib import Path
 
@@ -235,7 +238,9 @@ class TestBorutaSHAPExtras:
         crypto_ml = data["project"]["optional-dependencies"]["crypto-ml"]
         shap_deps = [d for d in crypto_ml if d.startswith("shap")]
         assert len(shap_deps) == 1
-        assert "shap>=0.43" in shap_deps[0]
+        assert shap_deps[0].startswith("shap>="), (
+            f"shap entry should be a >= floor constraint, got {shap_deps[0]!r}"
+        )
 
 
 # ============================================================
