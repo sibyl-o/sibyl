@@ -192,18 +192,38 @@ class FMPValueFetcher:
                 }
             )
 
-        # --- TTM Ratios ---
+        # --- TTM Ratios + Metrics ---
+        # 2026-05-21 gmk-deploy discovery: FMP relocated three value
+        # ratios from /stable/ratios-ttm to /stable/key-metrics-ttm. The
+        # old endpoint still returns the others (margins, etc.) but the
+        # affected three (ROE, ROA, FCF yield) return None there. Read
+        # ratios from ratios_ttm first, fall back to metrics_ttm when
+        # the primary field is missing.
+        #
+        # Pre-fix impact: fmp_roe_ttm + fmp_roa_ttm were silently NaN,
+        # and fmp_fcf_yield_ttm was reading the per-share dollar amount
+        # via the secondary fallback (300x scale error vs the true
+        # yield). All equities models trained since the FMP migration
+        # have been using these wrong/missing values; v7+/v8c will need
+        # retraining after this lands.
         ratios = data.get("ratios_ttm", {})
+        metrics = data.get("metrics_ttm", {})
         out["fmp_gross_margin_ttm"] = _sf(ratios.get("grossProfitMarginTTM"))
         out["fmp_net_margin_ttm"] = _sf(ratios.get("netProfitMarginTTM"))
-        out["fmp_roe_ttm"] = _sf(ratios.get("returnOnEquityTTM"))
-        out["fmp_roa_ttm"] = _sf(ratios.get("returnOnAssetsTTM"))
+        out["fmp_roe_ttm"] = _sf(
+            ratios.get("returnOnEquityTTM") or metrics.get("returnOnEquityTTM")
+        )
+        out["fmp_roa_ttm"] = _sf(
+            ratios.get("returnOnAssetsTTM") or metrics.get("returnOnAssetsTTM")
+        )
+        # FCF yield: prefer metrics_ttm (post-migration home).
+        # /ratios-ttm's `freeCashFlowPerShareTTM` is a *per-share dollar*
+        # value — NOT a yield. Never fall back to it.
         out["fmp_fcf_yield_ttm"] = _sf(
-            ratios.get("freeCashFlowYieldTTM", ratios.get("freeCashFlowPerShareTTM"))
+            metrics.get("freeCashFlowYieldTTM") or ratios.get("freeCashFlowYieldTTM")
         )
 
         # --- TTM Metrics ---
-        metrics = data.get("metrics_ttm", {})
         out["fmp_ev_to_ebitda_ttm"] = _sf(metrics.get("evToEBITDATTM"))
         out["fmp_net_debt_to_ebitda_ttm"] = _sf(metrics.get("netDebtToEBITDATTM"))
 
