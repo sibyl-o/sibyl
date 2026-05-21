@@ -106,7 +106,7 @@ class TestDrift:
             {
                 "domain": "equities",
                 "feature": "intangibles_to_assets",
-                "psi": DRIFT_PSI_THRESHOLD + 0.05,
+                "psi": 0.35,
                 "model": "equities_v7",
             },
             now=NOW,
@@ -114,22 +114,91 @@ class TestDrift:
         assert d is not None
         assert d.kind == "HYPOTHESIS"
         assert d.payload["feature"] == "intangibles_to_assets"
-        assert d.payload["psi"] > DRIFT_PSI_THRESHOLD
+        assert d.payload["psi"] == 0.35
+        assert d.payload["severity"] == "high"
+        assert d.payload["priority"] == 7  # DRIFT_PRIORITY_HIGH
         assert d.dedup_key == f"drift:equities:intangibles_to_assets:{DATE}"
 
-    def test_psi_at_threshold_does_not_fire(self) -> None:
+    def test_psi_below_threshold_does_not_fire(self) -> None:
+        """PSI < 0.10 is no-drift territory; no ticket."""
         assert (
             route_anomaly(
                 "drift_detected",
                 {
                     "domain": "equities",
                     "feature": "x",
-                    "psi": DRIFT_PSI_THRESHOLD,
+                    "psi": 0.05,
                 },
                 now=NOW,
             )
             is None
         )
+
+    def test_low_band_routes_with_low_priority(self) -> None:
+        """W7.2: PSI in [0.10, 0.20) → LOW severity, priority=2.
+
+        Pre-W7.2 this was dropped silently; now it produces a ticket
+        that queues behind HIGH-severity ones via priority order.
+        """
+        d = route_anomaly(
+            "drift_detected",
+            {
+                "domain": "equities",
+                "feature": "intangibles_to_assets",
+                "psi": 0.15,
+                "model": "equities_v7",
+            },
+            now=NOW,
+        )
+        assert d is not None
+        assert d.kind == "HYPOTHESIS"
+        assert d.payload["severity"] == "low"
+        assert d.payload["priority"] == 2  # DRIFT_PRIORITY_LOW
+
+    def test_medium_band_routes_with_medium_priority(self) -> None:
+        """W7.2: PSI in [0.20, 0.30) → MEDIUM severity, priority=4."""
+        d = route_anomaly(
+            "drift_detected",
+            {
+                "domain": "equities",
+                "feature": "intangibles_to_assets",
+                "psi": 0.25,
+                "model": "equities_v7",
+            },
+            now=NOW,
+        )
+        assert d is not None
+        assert d.payload["severity"] == "medium"
+        assert d.payload["priority"] == 4  # DRIFT_PRIORITY_MEDIUM
+
+    def test_band_boundaries(self) -> None:
+        """Exact-boundary semantics (inclusive lower, exclusive upper)."""
+        # 0.10 — bottom of LOW band, fires
+        d = route_anomaly(
+            "drift_detected",
+            {"domain": "equities", "feature": "x", "psi": 0.10},
+            now=NOW,
+        )
+        assert d is not None
+        assert d.payload["severity"] == "low"
+
+        # 0.20 — bottom of MEDIUM band
+        d = route_anomaly(
+            "drift_detected",
+            {"domain": "equities", "feature": "x", "psi": 0.20},
+            now=NOW,
+        )
+        assert d is not None
+        assert d.payload["severity"] == "medium"
+
+        # 0.30 — bottom of HIGH band
+        d = route_anomaly(
+            "drift_detected",
+            {"domain": "equities", "feature": "x", "psi": 0.30},
+            now=NOW,
+        )
+        assert d is not None
+        assert d.payload["severity"] == "high"
 
     def test_missing_feature_returns_none(self) -> None:
         assert (

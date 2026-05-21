@@ -402,3 +402,63 @@ class TestPgBackedDedup:
         sub.handle("settlement", payload)
         assert queue.enqueue.call_count == 1
         assert sub.deduped_count == 1
+
+
+class TestDriftPriorityThreading:
+    """W7.2: drift_route emits a priority based on PSI band; the
+    subscriber must lift it into ResearchQueue.enqueue(priority=...)."""
+
+    def test_low_band_priority_2(self) -> None:
+        sub, queue, _ = _make_subscriber()
+        sub.handle(
+            "drift_detected",
+            {
+                "domain": "equities",
+                "feature": "intangibles_to_assets",
+                "psi": 0.15,
+                "model": "equities_v7",
+            },
+        )
+        queue.enqueue.assert_called_once()
+        assert queue.enqueue.call_args.kwargs["priority"] == 2
+
+    def test_medium_band_priority_4(self) -> None:
+        sub, queue, _ = _make_subscriber()
+        sub.handle(
+            "drift_detected",
+            {
+                "domain": "equities",
+                "feature": "f",
+                "psi": 0.25,
+                "model": "equities_v7",
+            },
+        )
+        assert queue.enqueue.call_args.kwargs["priority"] == 4
+
+    def test_high_band_priority_7(self) -> None:
+        sub, queue, _ = _make_subscriber()
+        sub.handle(
+            "drift_detected",
+            {
+                "domain": "equities",
+                "feature": "f",
+                "psi": 0.45,
+                "model": "equities_v7",
+            },
+        )
+        assert queue.enqueue.call_args.kwargs["priority"] == 7
+
+    def test_no_priority_kwarg_for_non_drift(self) -> None:
+        """Other event kinds (settlement, flash_crash) don't emit
+        priority in their payload, so enqueue gets called without it
+        and ResearchQueue's default (5) applies."""
+        sub, queue, _ = _make_subscriber()
+        sub.handle(
+            "settlement",
+            {
+                "contract_id": "BTC",
+                "realized_pnl_cents": -5000,
+                "domain": "crypto",
+            },
+        )
+        assert "priority" not in queue.enqueue.call_args.kwargs

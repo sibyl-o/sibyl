@@ -35,9 +35,27 @@ from typing import Any
 # once we see how many tickets the fixed gate produces.
 SETTLEMENT_LOSS_THRESHOLD_CENTS = 1000
 
-# Drift: PSI > 0.3 is the conventional "significant drift" line
-# (PSI < 0.1 = no drift; 0.1-0.25 = slight; > 0.25 = significant).
-DRIFT_PSI_THRESHOLD = 0.3
+# Drift PSI bands (W7.2, audit 2026-05-21):
+#
+#   < 0.10   no drift     → no ticket
+#   0.10-0.20  LOW band   → priority=2, ticket auto-routed for visibility
+#   0.20-0.30  MEDIUM     → priority=4
+#   > 0.30   HIGH         → priority=7, treated as significant drift
+#
+# Pre-W7.2: only PSI > 0.30 produced a ticket; LOW + MEDIUM bands were
+# silently dropped, so the operator had no visibility into early-warning
+# drift. The expanded routing creates tickets across all bands but
+# scales the queue priority so HIGH-severity items still pre-empt LOW.
+# This is "auto-route LOW without operator gate" via the existing
+# priority mechanism — no new approval flow needed; lower priorities
+# simply queue behind higher ones and get worked when the high-priority
+# backlog is clear.
+DRIFT_PSI_THRESHOLD = 0.10        # Floor below which no ticket fires.
+DRIFT_PSI_MEDIUM_BAND = 0.20      # LOW → MEDIUM transition.
+DRIFT_PSI_HIGH_BAND = 0.30        # MEDIUM → HIGH transition.
+DRIFT_PRIORITY_LOW = 2
+DRIFT_PRIORITY_MEDIUM = 4
+DRIFT_PRIORITY_HIGH = 7
 
 # Alpha decay: rolling 30d IC has fallen by more than this from baseline.
 ALPHA_DECAY_IC_DELTA_THRESHOLD = 0.05
@@ -102,17 +120,44 @@ def settlement_route(
     )
 
 
+def _drift_band(psi: float) -> tuple[str, int]:
+    """Bucket a PSI value into (severity_label, queue_priority).
+
+    Bands (W7.2): LOW=[0.10,0.20), MEDIUM=[0.20,0.30), HIGH=[0.30,∞).
+    Below 0.10 is no-drift territory; the caller filters that case out
+    before getting here. The labels flow into the ticket payload so
+    downstream consumers (claude routines, dashboard, lessons synthesis)
+    can route differently per severity without re-deriving from psi.
+    """
+    if psi >= DRIFT_PSI_HIGH_BAND:
+        return ("high", DRIFT_PRIORITY_HIGH)
+    if psi >= DRIFT_PSI_MEDIUM_BAND:
+        return ("medium", DRIFT_PRIORITY_MEDIUM)
+    return ("low", DRIFT_PRIORITY_LOW)
+
+
 def drift_route(payload: dict[str, Any], *, now: datetime | None = None) -> RouteDecision | None:
-    """PSI > 0.3 on a feature → HYPOTHESIS ticket scoped to (domain, feature)."""
+    """PSI ≥ 0.10 on a feature → HYPOTHESIS ticket scoped to (domain, feature).
+
+    Audit 2026-05-21 W7.2: pre-fix only ``psi > 0.30`` produced tickets,
+    so LOW (0.10-0.20) and MEDIUM (0.20-0.30) drift were silently
+    dropped. Now all three bands route, with queue priority scaled so
+    HIGH still pre-empts LOW — auto-routing without an operator gate is
+    achieved via the existing ResearchQueue priority mechanism (low-
+    priority tickets queue behind high-priority ones and get worked
+    when the high-priority backlog clears, instead of requiring
+    explicit approval).
+    """
     psi = payload.get("psi")
     if not isinstance(psi, int | float):
         return None
-    if psi <= DRIFT_PSI_THRESHOLD:
+    if psi < DRIFT_PSI_THRESHOLD:
         return None
     domain = str(payload.get("domain") or "")
     feature = str(payload.get("feature") or "")
     if not domain or not feature:
         return None
+    severity, priority = _drift_band(float(psi))
     return RouteDecision(
         kind="HYPOTHESIS",
         payload={
@@ -121,6 +166,8 @@ def drift_route(payload: dict[str, Any], *, now: datetime | None = None) -> Rout
             "feature": feature,
             "psi": float(psi),
             "model": payload.get("model"),
+            "severity": severity,
+            "priority": priority,
         },
         dedup_key=f"drift:{domain}:{feature}:{_utc_date(now)}",
     )

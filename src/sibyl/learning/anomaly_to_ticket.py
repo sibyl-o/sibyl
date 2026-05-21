@@ -307,8 +307,21 @@ class AnomalyToTicketSubscriber:
             except Exception:  # noqa: BLE001
                 logger.warning("ResearchQueue unavailable; anomaly dropped")
                 return None
+        # Lift `priority` out of the payload if the router included one
+        # (audit 2026-05-21 W7.2: drift_route emits priority based on PSI
+        # band so LOW-severity drift queues behind HIGH-severity without
+        # an explicit operator gate). Callers without a priority leave
+        # ResearchQueue's default of 5 untouched.
+        enqueue_kwargs: dict[str, Any] = {}
+        if isinstance(decision.payload, dict) and "priority" in decision.payload:
+            try:
+                enqueue_kwargs["priority"] = int(decision.payload["priority"])
+            except (TypeError, ValueError):
+                pass
         try:
-            ticket_id = int(self._queue.enqueue(decision.kind, decision.payload))
+            ticket_id = int(
+                self._queue.enqueue(decision.kind, decision.payload, **enqueue_kwargs)
+            )
         except Exception:  # noqa: BLE001
             logger.warning("queue.enqueue failed for kind=%s", decision.kind, exc_info=True)
             return None
