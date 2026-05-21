@@ -47,12 +47,31 @@ def _is_occ_option_symbol(symbol: str) -> bool:
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 IPC_DIR = Path("/tmp/sibyl-dx")
 CHAIN_FILE = IPC_DIR / "options_chain.json"
+FESTINA_UNIVERSE_FILE = PROJECT_ROOT / "configs" / "festina_universe.txt"
 
-# Tickers to fetch chains for: portfolio + liquid ETFs
+# Tickers to fetch chains for: portfolio + liquid ETFs. Used as fallback
+# when --universe-file isn't provided or the file is empty. The OCaml
+# covered-call / cash-secured-put strategies score against whatever
+# tickers are in the IPC file, so widening this list (or pointing at
+# configs/festina_universe.txt via --universe-file) directly widens the
+# OCaml strategy's tradable universe.
 DEFAULT_TICKERS = [
     "SPY", "QQQ", "IWM",  # ETFs (most liquid options)
     "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA",  # Mega-cap
 ]
+
+
+def _load_universe_file(path: Path) -> list[str]:
+    """Read newline-separated tickers from `path`, ignoring blanks + comments."""
+    if not path.exists():
+        return []
+    tickers: list[str] = []
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        tickers.append(line.upper())
+    return tickers
 
 
 async def fetch_chain_for_ticker(
@@ -162,15 +181,37 @@ async def fetch_all_chains(
     tickers: list[str] | None = None,
     min_dte: int = 21,
     max_dte: int = 45,
+    universe_file: Path | None = None,
 ) -> None:
-    """Fetch chains for all tickers and write to IPC."""
+    """Fetch chains for all tickers and write to IPC.
+
+    Resolution order for the ticker universe (deduplicated, preserves order):
+      1. Explicit ``tickers`` arg (--tickers CLI flag, comma-separated)
+      2. ``universe_file`` contents (--universe-file CLI flag,
+         default configs/festina_universe.txt if present)
+      3. DEFAULT_TICKERS (10 ETFs + mega-cap fallback)
+      4. Augment with paper portfolio positions from
+         data/paper_equities_state.json
+    """
     from sibyl.exchanges.alpaca.auth import AlpacaAuth
     from sibyl.exchanges.alpaca.client import AlpacaClient
 
     auth = AlpacaAuth.from_env()
     client = AlpacaClient(auth=auth)
 
-    tickers = tickers or DEFAULT_TICKERS
+    if tickers:
+        resolved = list(tickers)
+        source = "--tickers CLI"
+    else:
+        universe_path = universe_file if universe_file is not None else FESTINA_UNIVERSE_FILE
+        universe_tickers = _load_universe_file(universe_path)
+        if universe_tickers:
+            resolved = list(universe_tickers)
+            source = f"universe file {universe_path}"
+        else:
+            resolved = list(DEFAULT_TICKERS)
+            source = "DEFAULT_TICKERS fallback"
+    logger.info("universe source: %s (%d tickers before portfolio merge)", source, len(resolved))
 
     # Also add portfolio tickers from state file
     state_path = PROJECT_ROOT / "data" / "paper_equities_state.json"
@@ -186,11 +227,12 @@ async def fetch_all_chains(
                 # every time. Only pass plain equity tickers through.
                 if _is_occ_option_symbol(t):
                     continue
-                if t not in tickers:
-                    tickers.append(t)
+                if t not in resolved:
+                    resolved.append(t)
         except Exception:
             pass
 
+    tickers = resolved
     logger.info("Fetching options chains for %d tickers...", len(tickers))
 
     results = []
@@ -217,7 +259,11 @@ async def fetch_all_chains(
     logger.info("Wrote %d contracts across %d tickers to %s", total, len(results), CHAIN_FILE)
 
 
-async def run_loop(interval: float, tickers: list[str] | None = None) -> None:
+async def run_loop(
+    interval: float,
+    tickers: list[str] | None = None,
+    universe_file: Path | None = None,
+) -> None:
     """Periodic loop."""
     running = True
 
@@ -230,7 +276,7 @@ async def run_loop(interval: float, tickers: list[str] | None = None) -> None:
 
     while running:
         try:
-            await fetch_all_chains(tickers)
+            await fetch_all_chains(tickers, universe_file=universe_file)
         except Exception:
             logger.error("Chain fetch failed", exc_info=True)
         await asyncio.sleep(interval)
@@ -240,7 +286,22 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Options chain service (→ IPC for OCaml)")
     parser.add_argument("--interval", type=float, default=300.0, help="Fetch interval (seconds)")
     parser.add_argument("--once", action="store_true", help="Fetch once and exit")
-    parser.add_argument("--tickers", type=str, default="", help="Comma-separated tickers (default: SPY,QQQ,IWM + portfolio)")
+    parser.add_argument(
+        "--tickers",
+        type=str,
+        default="",
+        help="Comma-separated tickers — overrides --universe-file when set.",
+    )
+    parser.add_argument(
+        "--universe-file",
+        type=str,
+        default="",
+        help=(
+            "Path to newline-separated ticker file (# comments allowed). "
+            f"Defaults to {FESTINA_UNIVERSE_FILE} when present; falls back "
+            "to DEFAULT_TICKERS otherwise."
+        ),
+    )
     args = parser.parse_args()
 
     for var in ("ALPACA_API_KEY", "ALPACA_API_SECRET"):
@@ -249,11 +310,12 @@ def main() -> None:
             sys.exit(1)
 
     tickers = [t.strip() for t in args.tickers.split(",") if t.strip()] or None
+    universe_file = Path(args.universe_file) if args.universe_file else None
 
     if args.once:
-        asyncio.run(fetch_all_chains(tickers))
+        asyncio.run(fetch_all_chains(tickers, universe_file=universe_file))
     else:
-        asyncio.run(run_loop(args.interval, tickers))
+        asyncio.run(run_loop(args.interval, tickers, universe_file=universe_file))
 
 
 if __name__ == "__main__":
