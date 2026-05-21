@@ -92,7 +92,7 @@ ops = [
     # Note: 1.28+ ships AsyncApp + AsyncSocketModeHandler with no separate
     # `[async]` extra (older docs reference one that no longer exists in
     # the published package metadata).
-    "slack_bolt>=1.18.0",
+    "slack_bolt>=1.28.0",
     # PromQL whitelist + query plumbing for the Phase D NLQ agent.
     "prometheus-api-client>=0.7.2",
 ]
