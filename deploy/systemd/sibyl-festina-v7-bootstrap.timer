@@ -8,8 +8,7 @@ Description=Sibyl Festina v7 scoring (Mondays 22:00 ET, ahead of Tue backfill+ru
 #
 # Scoring runs ~10-15 seconds for 307 tickers; 1200s TimeoutStartSec in
 # the .service is the cold-cache upper bound.
-OnCalendar=Mon 22:00
-Timezone=America/Chicago
+OnCalendar=Mon 22:00 America/Chicago
 Persistent=true
 RandomizedDelaySec=300
 

@@ -7,7 +7,6 @@ Description=Sibyl SEC scout — primary nightly pass (23:00 ET Mon-Fri)
 # has settled. Using a timezone-aware OnCalendar so DST is handled
 # automatically by systemd.
 OnCalendar=Tue..Sat 03:00 UTC
-Timezone=UTC
 Persistent=true
 RandomizedDelaySec=300
 

@@ -11,8 +11,7 @@ Description=Sibyl Festina autofit backfill (Tuesdays 02:00 ET, ahead of festina-
 # 2.6M observations. Walks complete in <5 minutes on a warm parquet
 # cache; 30 minutes is the worst-case cold-start budget (TimeoutStartSec
 # in the .service is 1800s).
-OnCalendar=Tue 02:00
-Timezone=America/Chicago
+OnCalendar=Tue 02:00 America/Chicago
 Persistent=true
 RandomizedDelaySec=600
 

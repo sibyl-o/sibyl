@@ -6,7 +6,6 @@ Description=Sibyl earnings call transcript ingester (daily 07:00 UTC)
 # the trading day; running early UTC catches the prior US session's
 # evening releases and the Asia session's morning calls.
 OnCalendar=*-*-* 07:00:00 UTC
-Timezone=UTC
 Persistent=true
 RandomizedDelaySec=300
 

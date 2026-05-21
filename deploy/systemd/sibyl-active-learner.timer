@@ -6,7 +6,6 @@ Description=Sibyl active learner — daily 06:00 UTC
 # nightly, so the labeling queue lands fresh at the start of the
 # operator's morning.
 OnCalendar=*-*-* 06:00:00 UTC
-Timezone=UTC
 Persistent=true
 RandomizedDelaySec=180
 Unit=sibyl-active-learner.service

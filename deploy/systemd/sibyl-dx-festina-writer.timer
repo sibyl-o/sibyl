@@ -7,8 +7,7 @@ Description=Sibyl-DX Festina source writer — daily 22:15 ET
 # → Python scoring at 22:30 ET).
 
 [Timer]
-OnCalendar=*-*-* 21:15:00
-Timezone=America/Chicago
+OnCalendar=*-*-* 21:15:00 America/Chicago
 Persistent=true
 RandomizedDelaySec=300
 Unit=sibyl-dx-festina-writer.service

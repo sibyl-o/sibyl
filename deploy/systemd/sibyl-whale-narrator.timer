@@ -5,7 +5,6 @@ Description=Sibyl on-chain whale narrator (daily 08:00 UTC)
 # Fires daily at 08:00 UTC, after the earnings-transcript ingester
 # (07:00 UTC) and well after the wallet monitor has cycled overnight.
 OnCalendar=*-*-* 08:00:00 UTC
-Timezone=UTC
 Persistent=true
 RandomizedDelaySec=300
 

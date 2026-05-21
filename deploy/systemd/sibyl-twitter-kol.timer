@@ -7,7 +7,6 @@ Description=Sibyl Twitter KOL monitor — daily 04:00 UTC
 # powered-off box). RandomizedDelaySec spreads scrape load to avoid
 # hammering the TwStalker mirror at the top of the hour.
 OnCalendar=*-*-* 04:00:00 UTC
-Timezone=UTC
 Persistent=true
 RandomizedDelaySec=300
 Unit=sibyl-twitter-kol.service

@@ -12,7 +12,6 @@ Description=Sibyl NFL pretrain — weekly Sun 01:00 UTC
 # logs "TODO stage 3e" and exits 0. Stage 3e will build the NFL
 # pretrainer module before wiring real subprocess calls.
 OnCalendar=Sun *-*-* 01:00:00 UTC
-Timezone=UTC
 Persistent=true
 RandomizedDelaySec=120
 Unit=sibyl-pretrain-nfl.service
