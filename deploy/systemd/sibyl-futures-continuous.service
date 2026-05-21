@@ -1,0 +1,31 @@
+[Unit]
+Description=Sibyl continuous-futures parquet builder (#45.A, ADR-003 Phase 1)
+After=network-online.target
+Wants=network-online.target
+
+# Fetches yfinance =F front-month series per futures root, writes
+# data/futures/<ROOT>_continuous.parquet. TSMOMStrategy's
+# parquet_series_fetcher reads these. Without this artifact the
+# futures paper trader stays alive but emits zero signals (the
+# documented Phase 1 "boot-smoke mode" in configs/paper_futures.toml).
+
+[Service]
+Type=oneshot
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/build_futures_continuous_parquet.py \
+    --output-dir data/futures \
+    --lookback-days 504
+
+# 13 roots × ~3s each + yfinance retry budget = ~2 min steady-state.
+# Cap at 10 min to absorb yfinance rate-limit fallback delays.
+TimeoutStartSec=600
+MemoryMax=512M
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-futures-continuous
+
+[Install]
+WantedBy=default.target

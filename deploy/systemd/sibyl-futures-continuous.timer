@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl continuous-futures parquet builder timer (#45.A)
+
+[Timer]
+# 22:00 UTC ≈ 18:00 ET — well after CME futures pit close (16:00 CT =
+# 22:00 UTC), giving yfinance ~6 hours to ingest the day's settle. The
+# futures paper trader (sibyl-paper-futures.timer) fires at 14:30 UTC =
+# 09:30 ET market open, so it picks up the prior-day's parquet.
+OnCalendar=Mon..Sat *-*-* 22:00:00
+Persistent=true
+RandomizedDelaySec=600
+Unit=sibyl-futures-continuous.service
+
+[Install]
+WantedBy=timers.target
