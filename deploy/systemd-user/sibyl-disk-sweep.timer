@@ -1,0 +1,19 @@
+[Unit]
+Description=Daily disk-hygiene sweep at 04:00 UTC
+
+# Tier-2 audit (2026-05-21): the DevOps-agent flagged 5+ unbounded
+# directories (gh-runner _work/_temp, _diag/*.log, data/lob/*.parquet)
+# with no unified cleanup story. This timer fires nightly at 04:00 UTC
+# (low-activity window — 23:00 ET / 21:00 PT) so the sweep doesn't
+# compete with paper-trader CPU.
+#
+# Companion to /etc/tmpfiles.d/sibyl.conf which handles /tmp cleanup
+# (systemd-tmpfiles-clean.timer fires this side daily by default).
+
+[Timer]
+OnCalendar=*-*-* 04:00:00 UTC
+Persistent=true
+Unit=sibyl-disk-sweep.service
+
+[Install]
+WantedBy=timers.target
