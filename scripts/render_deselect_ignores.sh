@@ -21,20 +21,40 @@ if ! command -v python3 >/dev/null 2>&1; then
     exit 0
 fi
 
+# Inline YAML parser — only needs the `ignores:` list of `- path: …`
+# entries from .github/deselect-ttls.yaml. Original PyYAML-dependent
+# version silently emitted an empty list in CI (where the integration
+# job's `python3` lacks PyYAML), so deferred tests ran anyway and
+# failed loudly. Schema is constrained by scripts/check_deselect_ttl.py
+# so a small hand parser is enough — anything outside the expected
+# shape is dropped.
 python3 - "$CONFIG" <<'PY'
 import sys
 from pathlib import Path
 
-try:
-    import yaml
-except ImportError:
-    # PyYAML unavailable — fail quiet (caller handles empty result).
-    sys.exit(0)
-
 path = Path(sys.argv[1])
-data = yaml.safe_load(path.read_text()) or {}
-for entry in data.get("ignores", []) or []:
-    p = entry.get("path") if isinstance(entry, dict) else None
-    if p:
-        print(f"--ignore={p}")
+in_ignores = False
+current_path = None
+for raw in path.read_text().splitlines():
+    line = raw.rstrip()
+    if not line or line.lstrip().startswith("#"):
+        continue
+    stripped = line.lstrip()
+    indent = len(line) - len(stripped)
+    if indent == 0:
+        in_ignores = stripped.startswith("ignores:")
+        continue
+    if not in_ignores:
+        continue
+    if stripped.startswith("- "):
+        if current_path:
+            print(f"--ignore={current_path}")
+        current_path = None
+        kv = stripped[2:]
+        if kv.startswith("path:"):
+            current_path = kv.split(":", 1)[1].strip().strip('"').strip("'")
+    elif stripped.startswith("path:"):
+        current_path = stripped.split(":", 1)[1].strip().strip('"').strip("'")
+if current_path:
+    print(f"--ignore={current_path}")
 PY
