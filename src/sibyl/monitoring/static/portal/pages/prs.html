@@ -1,0 +1,423 @@
+<div class="page-title">PRs · Open pull-request fleet</div>
+
+<!--
+  PR-fleet portal page (Tier-1 audit, 2026-05-21). Operator-centric view
+  for steering 10–20 simultaneous PRs. The sibling /cicd page is run-
+  centric (what just ran?); /prs is PR-centric (what should I merge /
+  unblock / draft?). Shares widget primitives + auth gate.
+
+  Sections:
+    1. Stat strip — open count, CI green/red/pending, mergeable, stale, drafts
+    2. Recent PRs table — glyph col, draft glyph, CI rollup, mergeable,
+       title, branch (with stacked-onto indicator), author, updated, +/-
+    3. Drill modal — per-PR check matrix, latest reviews, file-diff,
+       ↗ Open + ↻ Merge (ADMIN)
+-->
+
+<div class="stat-strip" id="prs-strip"></div>
+
+<div class="grid cols-12" style="margin-top: 8px">
+  <div class="span-12 widget" data-widget-id="prs-table">
+    <div class="widget-header">
+      <span class="title">Open PRs</span>
+      <span class="muted" id="prs-summary"></span>
+    </div>
+    <div class="widget-body" id="prs-mount"></div>
+  </div>
+</div>
+
+<!-- Drill-down modal — hydrated by bootModal(); hidden until row-click. -->
+<div class="cicd-modal-backdrop" id="prs-modal-backdrop" role="dialog" aria-modal="true" aria-hidden="true">
+  <div class="cicd-modal">
+    <div class="cicd-modal-header">
+      <span id="prs-modal-title">PR detail</span>
+      <button id="prs-modal-close" aria-label="Close">×</button>
+    </div>
+    <div class="cicd-modal-body" id="prs-modal-body"></div>
+    <div class="cicd-modal-footer">
+      <a id="prs-modal-gh" class="muted" target="_blank" rel="noopener">↗ Open in GitHub</a>
+      <button id="prs-modal-merge" class="cicd-modal-rerun">↻ Merge if green</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets;
+
+  // CI-rollup glyph (col 1 of the table) — mirrors the /cicd page's
+  // status glyph vocabulary so the operator's eye reads both pages the
+  // same way.
+  const CI_GLYPH = {
+    success: { ch: "✓", cls: "pos",   label: "CI green" },
+    failure: { ch: "✗", cls: "neg",   label: "CI red" },
+    pending: { ch: "●", cls: "warn",  label: "CI in flight" },
+    mixed:   { ch: "◐", cls: "warn",  label: "CI mixed" },
+    none:    { ch: "·", cls: "muted", label: "no CI yet" },
+  };
+
+  // Mergeable state badge color — clean is green, blocked/dirty/behind
+  // is red, unstable/has_hooks/unknown is amber.
+  const MERGE_CLS = {
+    clean: "pos",
+    blocked: "neg", dirty: "neg", behind: "neg",
+    unstable: "warn", has_hooks: "warn", unknown: "muted",
+  };
+
+  const REFRESH_MS = 60_000; // PR state moves slower than CI runs
+  let _prsRefreshId = null;
+
+  async function loadAndRender() {
+    let payload = null;
+    try {
+      payload = await App.fetchJSON("/api/portal/prs");
+    } catch (err) {
+      console.warn("prs payload:", err);
+    }
+    bootStrip(payload);
+    bootTable(payload);
+  }
+
+  App.pages.prs = async function (root) {
+    await loadAndRender();
+    bootModal();
+
+    if (_prsRefreshId != null) {
+      clearInterval(_prsRefreshId);
+      _prsRefreshId = null;
+    }
+    _prsRefreshId = setInterval(() => {
+      const stillMounted = document.getElementById("prs-strip");
+      if (!stillMounted) {
+        clearInterval(_prsRefreshId);
+        _prsRefreshId = null;
+        return;
+      }
+      const modal = document.getElementById("prs-modal-backdrop");
+      if (modal && modal.classList.contains("open")) return;
+      loadAndRender().catch(err => console.warn("prs refresh:", err));
+    }, REFRESH_MS);
+  };
+
+  // ── Stat strip ───────────────────────────────────────────────────────
+  function bootStrip(p) {
+    const strip = document.getElementById("prs-strip");
+    strip.innerHTML = ["open", "ci", "mergeable", "stale", "drafts"].map(k =>
+      `<div data-stat="${k}"></div>`).join("");
+
+    const s = (p && p.summary) || { open_count: 0, ci_green: 0, ci_red: 0, ci_pending: 0,
+                                     mergeable_clean: 0, mergeable_blocked: 0,
+                                     stale_count: 0, drafts_count: 0 };
+    const errors = (p && p.errors) || [];
+    const ghFailed = errors.some(e => /^gh pr list:/.test(e));
+
+    W.StatCard.render(strip.querySelector("[data-stat=open]"), {
+      title: "Open PRs",
+      value: ghFailed ? "?" : s.open_count.toString(),
+      valueClass: ghFailed ? "warn" : s.open_count === 0 ? "muted" : "pos",
+      subtitle: ghFailed ? "fetch failed" :
+                s.drafts_count > 0 ? `${s.open_count - s.drafts_count} ready · ${s.drafts_count} draft` :
+                "all ready",
+    });
+
+    // CI rollup tile combines the three CI states.
+    const ciTotal = s.ci_green + s.ci_red + s.ci_pending;
+    let ciVal, ciCls, ciSub;
+    if (ghFailed) { ciVal = "?"; ciCls = "warn"; ciSub = "no data"; }
+    else if (ciTotal === 0) { ciVal = "—"; ciCls = "muted"; ciSub = "no CI yet"; }
+    else {
+      ciVal = `${s.ci_green}/${ciTotal}`;
+      ciCls = s.ci_red > 0 ? "neg" : s.ci_pending > 0 ? "warn" : "pos";
+      const parts = [];
+      if (s.ci_pending > 0) parts.push(`${s.ci_pending} pending`);
+      if (s.ci_red > 0) parts.push(`${s.ci_red} red`);
+      ciSub = parts.join(" · ") || "all green";
+    }
+    W.StatCard.render(strip.querySelector("[data-stat=ci]"), {
+      title: "CI status", value: ciVal, valueClass: ciCls, subtitle: ciSub,
+    });
+
+    W.StatCard.render(strip.querySelector("[data-stat=mergeable]"), {
+      title: "Mergeable",
+      value: ghFailed ? "?" : s.mergeable_clean.toString(),
+      valueClass: ghFailed ? "warn" :
+                  s.mergeable_clean > 0 ? "pos" :
+                  s.mergeable_blocked > 0 ? "neg" : "muted",
+      subtitle: ghFailed ? "no data" :
+                s.mergeable_blocked > 0 ? `${s.mergeable_blocked} blocked / dirty` :
+                "all clean",
+    });
+
+    W.StatCard.render(strip.querySelector("[data-stat=stale]"), {
+      title: "Stale",
+      value: ghFailed ? "?" : s.stale_count.toString(),
+      valueClass: ghFailed ? "warn" : s.stale_count === 0 ? "muted" : "warn",
+      subtitle: ghFailed ? "no data" : "no activity >3d",
+    });
+
+    W.StatCard.render(strip.querySelector("[data-stat=drafts]"), {
+      title: "Drafts",
+      value: ghFailed ? "?" : s.drafts_count.toString(),
+      valueClass: "muted",
+      subtitle: ghFailed ? "no data" : "not-yet-ready",
+    });
+  }
+
+  // ── Recent PRs table ─────────────────────────────────────────────────
+  function bootTable(p) {
+    const root = document.getElementById("prs-mount");
+    const summary = document.getElementById("prs-summary");
+    const allPrs = (p && p.prs) || [];
+    if (!allPrs.length) {
+      const errors = (p && p.errors) || [];
+      root.innerHTML = `<div class="muted" style="padding:12px">No open PRs.${errors.length ? `<br><span class="warn">errors:</span> ${App.escapeHtml(errors.join("; "))}` : ""}</div>`;
+      summary.textContent = "";
+      return;
+    }
+    // Already sorted server-side (non-draft → fail-first → clean-first
+    // → updatedAt desc). Slice to top 25 for the default view.
+    const prs = allPrs.slice(0, 25);
+    const stacked = prs.filter(p => p.parent_pr_number != null).length;
+    summary.textContent = stacked > 0
+      ? `${prs.length} of ${allPrs.length} · ${stacked} stacked`
+      : `${prs.length} of ${allPrs.length}`;
+
+    W.DenseTable.render(root, {
+      rows: prs,
+      pageSize: 25,
+      columns: [
+        {
+          key: "_ci_glyph", label: "",
+          render: r => {
+            const g = CI_GLYPH[r.ci_rollup] || CI_GLYPH.none;
+            return `<span class="cicd-glyph ${g.cls}" title="${App.escapeHtml(g.label)}">${g.ch}</span>`;
+          },
+          sortKey: r => r.ci_rollup,
+        },
+        {
+          key: "_draft", label: "",
+          render: r => r.isDraft
+            ? `<span class="muted" title="Draft">⌂</span>`
+            : `<span class="pos" title="Ready">●</span>`,
+          sortKey: r => r.isDraft ? 1 : 0,
+        },
+        {
+          key: "number", label: "#",
+          render: r => `<a class="prs-row-click" data-pr="${r.number}">#${r.number}</a>`,
+          sortKey: r => r.number || 0,
+        },
+        {
+          key: "title", label: "Title",
+          render: r => `<span class="prs-row-click" data-pr="${r.number}" title="${App.escapeHtml(r.title || "")}">${App.escapeHtml(truncate(r.title || "", 60))}</span>`,
+        },
+        {
+          key: "headRefName", label: "Branch",
+          render: r => {
+            const isDep = (r.headRefName || "").startsWith("dependabot/");
+            const parent = r.parent_pr_number != null
+              ? `<span class="muted prs-stacked-marker" title="stacked onto #${r.parent_pr_number}">↳ #${r.parent_pr_number}</span> `
+              : "";
+            return `${parent}<span class="${isDep ? 'muted' : ''}">${App.escapeHtml(truncate(r.headRefName || "", 30))}</span>`;
+          },
+        },
+        {
+          key: "merge_state", label: "Mergeable",
+          render: r => {
+            const cls = MERGE_CLS[r.merge_state] || "muted";
+            return `<span class="${cls}" title="${App.escapeHtml(r.merge_state)}">${App.escapeHtml(r.merge_state || "?")}</span>`;
+          },
+          sortKey: r => r.merge_state,
+        },
+        {
+          key: "reviewDecision", label: "Review",
+          render: r => {
+            const rd = r.reviewDecision;
+            if (rd === "APPROVED") return `<span class="pos">✓ approved</span>`;
+            if (rd === "CHANGES_REQUESTED") return `<span class="neg">✗ changes</span>`;
+            return `<span class="muted">—</span>`;
+          },
+        },
+        {
+          key: "author", label: "Author",
+          render: r => `<span class="muted">${App.escapeHtml(r.author || "—")}</span>`,
+        },
+        {
+          key: "updatedAt", label: "Updated",
+          render: r => `<span class="${r.is_stale ? 'warn' : 'muted'}" title="${App.escapeHtml(r.updatedAt || "")}">${App.escapeHtml(relTime(r.updatedAt))}</span>`,
+          sortKey: r => r.updatedAt || "",
+        },
+        {
+          key: "_diff", label: "Δ",
+          render: r => `<span class="muted">+${r.additions}/-${r.deletions}</span>`,
+          num: true,
+          sortKey: r => (r.additions || 0) + (r.deletions || 0),
+        },
+        {
+          key: "_link", label: "",
+          render: r => `<a class="muted" href="${r.url || ('https://github.com/raold/sibyl/pull/' + r.number)}" target="_blank" rel="noopener" title="Open on github.com">↗</a>`,
+        },
+      ],
+    });
+
+    // Row-click → drill modal.
+    root.addEventListener("click", (e) => {
+      const t = e.target.closest("[data-pr]");
+      if (!t) return;
+      const n = parseInt(t.getAttribute("data-pr"), 10);
+      if (n) openModal(n, prs.find(r => r.number === n));
+    });
+
+    // Highlight stacked-PR rows with a subtle left rail so the operator
+    // notices the chain at a glance.
+    root.querySelectorAll("[data-pr]").forEach(el => {
+      const n = parseInt(el.getAttribute("data-pr"), 10);
+      const pr = prs.find(r => r.number === n);
+      if (pr && pr.parent_pr_number != null) {
+        const tr = el.closest("tr");
+        if (tr) tr.classList.add("prs-row-stacked");
+      }
+    });
+  }
+
+  // ── Drill modal ──────────────────────────────────────────────────────
+  function bootModal() {
+    const backdrop = document.getElementById("prs-modal-backdrop");
+    const closeBtn = document.getElementById("prs-modal-close");
+    if (!backdrop || !closeBtn) return;
+    if (backdrop._wired) return;
+    backdrop._wired = true;
+    closeBtn.addEventListener("click", closeModal);
+    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) closeModal(); });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && backdrop.classList.contains("open")) closeModal();
+    });
+  }
+
+  function closeModal() {
+    const backdrop = document.getElementById("prs-modal-backdrop");
+    if (!backdrop) return;
+    backdrop.classList.remove("open");
+    backdrop.setAttribute("aria-hidden", "true");
+  }
+
+  async function openModal(prNumber, row) {
+    const backdrop = document.getElementById("prs-modal-backdrop");
+    const title = document.getElementById("prs-modal-title");
+    const body = document.getElementById("prs-modal-body");
+    const ghLink = document.getElementById("prs-modal-gh");
+    const mergeBtn = document.getElementById("prs-modal-merge");
+    if (!backdrop) return;
+
+    title.textContent = row ? `#${prNumber} ${truncate(row.title || "", 60)}` : `#${prNumber}`;
+    ghLink.href = (row && row.url) || `https://github.com/raold/sibyl/pull/${prNumber}`;
+    mergeBtn.style.display = "none";
+    body.innerHTML = `<div class="muted" style="padding:16px">Loading PR detail…</div>`;
+    backdrop.classList.add("open");
+    backdrop.setAttribute("aria-hidden", "false");
+
+    let detail;
+    try {
+      detail = await App.fetchJSON(`/api/portal/prs/${prNumber}`);
+    } catch (err) {
+      body.innerHTML = `<div class="neg" style="padding:16px">Failed to load PR detail: ${App.escapeHtml(err.message || String(err))}</div>`;
+      return;
+    }
+
+    const headerLines = [
+      `<div class="cicd-modal-row"><span class="muted">title</span><span>${App.escapeHtml(detail.title || "")}</span></div>`,
+      `<div class="cicd-modal-row"><span class="muted">branch</span><span>${App.escapeHtml(detail.headRefName || "")} → ${App.escapeHtml(detail.baseRefName || "main")}</span></div>`,
+      `<div class="cicd-modal-row"><span class="muted">author</span><span>${App.escapeHtml(detail.author || "")}</span></div>`,
+      `<div class="cicd-modal-row"><span class="muted">commit</span><span class="mono">${App.escapeHtml((detail.headSha || "").slice(0, 12))}</span></div>`,
+      `<div class="cicd-modal-row"><span class="muted">diff</span><span>+${detail.additions || 0} / -${detail.deletions || 0} across ${detail.files_changed || 0} files</span></div>`,
+      `<div class="cicd-modal-row"><span class="muted">mergeable</span><span class="${MERGE_CLS[detail.merge_state] || 'muted'}">${App.escapeHtml(detail.merge_state || "?")}</span></div>`,
+      `<div class="cicd-modal-row"><span class="muted">review</span><span>${App.escapeHtml(detail.reviewDecision || "REVIEW_REQUIRED")}</span></div>`,
+    ].join("");
+
+    const bodyExcerpt = detail.body_excerpt
+      ? `<div class="prs-body-excerpt muted">${App.escapeHtml(detail.body_excerpt)}…</div>`
+      : "";
+
+    const checks = (detail.checks || []).map(c => {
+      const cls = c.conclusion === "success" ? "pos" :
+                  (c.conclusion === "failure" || c.conclusion === "cancelled" || c.conclusion === "timed_out") ? "neg" :
+                  (c.conclusion === "pending" || c.conclusion === "in_progress" || !c.conclusion) ? "warn" : "muted";
+      const glyph = c.conclusion === "success" ? "✓" :
+                    cls === "neg" ? "✗" :
+                    cls === "warn" ? "●" : "·";
+      const link = c.url ? `<a class="muted" href="${c.url}" target="_blank" rel="noopener" title="Open check"> ↗</a>` : "";
+      return `<div class="prs-modal-check">
+        <span class="cicd-glyph ${cls}">${glyph}</span>
+        <span>${App.escapeHtml(c.name || "?")}</span>
+        <span class="muted">${App.escapeHtml(c.conclusion || "?")}</span>
+        ${link}
+      </div>`;
+    }).join("");
+
+    const reviews = (detail.reviews || []).map(r => {
+      const state = (r.state || "").toUpperCase();
+      const cls = state === "APPROVED" ? "pos" :
+                  state === "CHANGES_REQUESTED" ? "neg" : "muted";
+      const glyph = state === "APPROVED" ? "✓" :
+                    state === "CHANGES_REQUESTED" ? "✗" : "•";
+      const excerpt = r.body_excerpt ? `<div class="muted prs-review-excerpt">${App.escapeHtml(r.body_excerpt)}</div>` : "";
+      return `<div class="prs-modal-review">
+        <span class="cicd-glyph ${cls}">${glyph}</span>
+        <span>${App.escapeHtml(r.author || "?")}</span>
+        <span class="muted">${App.escapeHtml(state)}</span>
+        <span class="muted" style="margin-left:auto">${App.escapeHtml(relTime(r.submitted_at))}</span>
+        ${excerpt}
+      </div>`;
+    }).join("");
+
+    body.innerHTML = `
+      <div class="cicd-modal-header-grid">${headerLines}</div>
+      ${bodyExcerpt}
+      <div class="prs-modal-section-title">Status checks (${(detail.checks || []).length})</div>
+      <div class="prs-modal-checks">${checks || `<div class="muted" style="padding:6px">No checks reported.</div>`}</div>
+      <div class="prs-modal-section-title">Latest reviews (${(detail.reviews || []).length})</div>
+      <div class="prs-modal-reviews">${reviews || `<div class="muted" style="padding:6px">No reviews yet.</div>`}</div>
+    `;
+
+    // Enable Merge button only if mergeable + CI green + not draft.
+    const canMerge = detail.merge_state === "clean" &&
+                     !detail.isDraft &&
+                     (detail.checks || []).every(c =>
+                       c.conclusion === "success" || c.conclusion === "neutral" || c.conclusion === "skipped");
+    if (canMerge) {
+      mergeBtn.style.display = "";
+      mergeBtn.onclick = async () => {
+        if (!confirm(`Squash-merge PR #${prNumber}? This is irrevocable.`)) return;
+        mergeBtn.disabled = true;
+        mergeBtn.textContent = "↻ Merging…";
+        try {
+          const res = await App.fetchJSON(`/api/portal/prs/${prNumber}/merge`, { method: "POST" });
+          mergeBtn.textContent = res.ok ? "✓ Merged" : `✗ ${res.message || "Failed"}`;
+          if (res.ok) {
+            // Refresh table after merge so the row disappears.
+            setTimeout(() => { closeModal(); loadAndRender(); }, 1500);
+          }
+        } catch (err) {
+          mergeBtn.textContent = `✗ ${err.message || "Failed"}`;
+        }
+        setTimeout(() => { mergeBtn.disabled = false; mergeBtn.textContent = "↻ Merge if green"; }, 5000);
+      };
+    }
+  }
+
+  // ── Utilities ───────────────────────────────────────────────────────
+  function relTime(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    const sec = Math.max(1, Math.floor((Date.now() - d.getTime()) / 1000));
+    if (sec < 60) return `${sec}s ago`;
+    if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+    if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+    return `${Math.floor(sec / 86400)}d ago`;
+  }
+  function truncate(s, n) {
+    if (!s) return "";
+    return s.length > n ? s.slice(0, n - 1) + "…" : s;
+  }
+})();
+</script>

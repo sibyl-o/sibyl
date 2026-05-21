@@ -29,6 +29,10 @@
 /* CI/CD page redesign 2026-05-20 — glyph table, runner grid, sparklines, drill modal. */
 @import "components/cicd.css";
 
+/* PR-fleet page (Tier-1 audit 2026-05-21) — stacked-PR row tint, modal
+ * per-check + per-review row layouts. */
+@import "components/prs.css";
+
 :root {
   --bg: #0a0a0e;
   --panel: #14141a;

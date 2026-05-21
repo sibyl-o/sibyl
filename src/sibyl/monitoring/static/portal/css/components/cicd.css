@@ -295,3 +295,39 @@ table.dense tbody tr.cicd-row-live:hover {
 }
 .cicd-modal-rerun:hover:not(:disabled) { border-color: var(--amber); }
 .cicd-modal-rerun:disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* ── Tier-1 audit additions (2026-05-21) ──────────────────────────── */
+
+/* Hourly activity heatmap (24 cells, full-width row). */
+.cicd-heatmap {
+  display: grid;
+  grid-template-columns: repeat(24, 1fr);
+  gap: 2px;
+  padding: 8px 6px;
+  height: 36px;
+}
+.cicd-heatmap-cell {
+  border-radius: 2px;
+  cursor: help;
+  transition: opacity 60ms ease;
+}
+.cicd-heatmap-cell.pos   { background: var(--green); }
+.cicd-heatmap-cell.neg   { background: var(--red); }
+.cicd-heatmap-cell.warn  { background: var(--amber); }
+.cicd-heatmap-cell.muted { background: var(--border); }
+
+/* Hide-dispatchers toggle in the runs widget header. */
+.cicd-noise-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+.cicd-noise-toggle input[type=checkbox] {
+  margin: 0;
+  cursor: pointer;
+}
+.cicd-noise-toggle:hover { color: var(--text); }

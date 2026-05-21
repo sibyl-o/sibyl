@@ -20,7 +20,13 @@ jobs:
   # the actual fix attempts on the same single runner.
   circuit-breaker:
     if: ${{ github.event.workflow_run.conclusion == 'failure' }}
-    runs-on: self-hosted
+    # 2026-05-21 Tier-1 audit: moved off self-hosted onto ubuntu-latest.
+    # The check is a single `gh run list` query — zero gmk-state
+    # dependency. Burning a self-hosted slot on it during a red-main
+    # storm was a chunk of the saturation pattern (this job fires on
+    # every CI/Test workflow_run.completed). The dispatch step below
+    # stays self-hosted because it needs the local `claude` CLI.
+    runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
       should_dispatch: ${{ steps.check.outputs.should_dispatch }}

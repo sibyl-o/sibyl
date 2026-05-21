@@ -22,6 +22,7 @@ flips SIBYL_AUTH_DISABLED off + sets ADMIN/ANALYST keys.
 from __future__ import annotations
 
 import json
+from datetime import UTC
 from pathlib import Path
 
 import pytest
@@ -101,6 +102,7 @@ class TestShellAndPages:
             "architect",
             "alpha-health",
             "cicd",
+            "prs",
             "settings",
         ],
     )
@@ -1431,3 +1433,340 @@ class TestCICDWorkflowStats:
         # Sparkline conclusion sequence matches what we fed in (newest-first
         # from gh — first element is the most-recent).
         assert stats["CI"]["recent_conclusions"][0] == "success"
+
+
+# ─────────────────────────────────────────────────────────────────────
+# CI/CD Tier-1 audit rollups (2026-05-21) — dispatcher/real fails split,
+# hourly heatmap buckets, cost estimate.
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestCICDDispatcherSplit:
+    """`_compute_dispatcher_split` separates CI Fail Dispatcher + Notify
+    red main from real CI/Test fails for the FAILS tile headline."""
+
+    def _now(self):
+        import time
+
+        return time.time()
+
+    def test_empty_returns_zeros(self):
+        from sibyl.monitoring.portal_routes import _compute_dispatcher_split
+
+        assert _compute_dispatcher_split([], self._now()) == {"real": 0, "dispatcher": 0}
+
+    def test_splits_by_workflow_name(self):
+        from sibyl.monitoring.portal_routes import _compute_dispatcher_split
+
+        now = self._now()
+        # Recent-enough = within 24h.
+        from datetime import datetime, timedelta
+
+        recent = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        runs = [
+            {"workflowName": "CI", "conclusion": "failure", "createdAt": recent},
+            {"workflowName": "Test", "conclusion": "failure", "createdAt": recent},
+            {"workflowName": "CI Fail Dispatcher", "conclusion": "failure", "createdAt": recent},
+            {"workflowName": "Notify red main", "conclusion": "failure", "createdAt": recent},
+            # Non-failures shouldn't count regardless of workflow.
+            {"workflowName": "CI Fail Dispatcher", "conclusion": "skipped", "createdAt": recent},
+        ]
+        result = _compute_dispatcher_split(runs, now)
+        assert result == {"real": 2, "dispatcher": 2}
+
+    def test_excludes_runs_older_than_24h(self):
+        from sibyl.monitoring.portal_routes import _compute_dispatcher_split
+
+        now = self._now()
+        from datetime import datetime, timedelta
+
+        old = (datetime.now(UTC) - timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        runs = [
+            {"workflowName": "CI", "conclusion": "failure", "createdAt": old},
+        ]
+        assert _compute_dispatcher_split(runs, now) == {"real": 0, "dispatcher": 0}
+
+    def test_falls_back_to_name_when_workflowName_absent(self):
+        """gh's --json sometimes only emits `name`, not `workflowName`."""
+        from sibyl.monitoring.portal_routes import _compute_dispatcher_split
+
+        now = self._now()
+        from datetime import datetime, timedelta
+
+        recent = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        runs = [{"name": "CI Fail Dispatcher", "conclusion": "failure", "createdAt": recent}]
+        assert _compute_dispatcher_split(runs, now) == {"real": 0, "dispatcher": 1}
+
+
+class TestCICDHourlyBuckets:
+    """`_compute_hourly_buckets` rolls runs into 24 hour-ago buckets for
+    the heatmap. The widget reads them in left-to-right oldest-first order."""
+
+    def test_returns_24_buckets_with_correct_shape(self):
+        from sibyl.monitoring.portal_routes import _compute_hourly_buckets
+
+        out = _compute_hourly_buckets([], 0.0)
+        assert len(out) == 24
+        for i, b in enumerate(out):
+            assert b == {"hour_ago": i, "runs": 0, "success": 0, "fail": 0, "in_flight": 0}
+
+    def test_attributes_to_correct_hour(self):
+        from datetime import datetime, timedelta
+
+        from sibyl.monitoring.portal_routes import _compute_hourly_buckets
+
+        now = datetime.now(UTC)
+        now_epoch = now.timestamp()
+
+        def at(hours_ago):
+            return (now - timedelta(hours=hours_ago, minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        runs = [
+            {"createdAt": at(0), "status": "completed", "conclusion": "success"},
+            {"createdAt": at(0), "status": "completed", "conclusion": "failure"},
+            {"createdAt": at(5), "status": "in_progress"},
+            {"createdAt": at(5), "status": "completed", "conclusion": "success"},
+            {"createdAt": at(23), "status": "completed", "conclusion": "success"},
+            # Out of window — must NOT be bucketed.
+            {"createdAt": at(25), "status": "completed", "conclusion": "success"},
+        ]
+        buckets = _compute_hourly_buckets(runs, now_epoch)
+        # Hour 0: 2 runs (1 success, 1 fail).
+        assert buckets[0]["runs"] == 2
+        assert buckets[0]["success"] == 1
+        assert buckets[0]["fail"] == 1
+        # Hour 5: 1 success + 1 in-flight.
+        assert buckets[5]["runs"] == 2
+        assert buckets[5]["success"] == 1
+        assert buckets[5]["in_flight"] == 1
+        # Hour 23: 1 success.
+        assert buckets[23]["runs"] == 1
+        # Anything older — total is 2+2+1 = 5 (not 6 — the 25h-ago run drops).
+        assert sum(b["runs"] for b in buckets) == 5
+
+
+class TestCICDCostEstimate:
+    """`_compute_cost_estimate` sums completed run durations + emits a
+    rough compute-hours headline for the new 6th stat tile."""
+
+    def test_empty_returns_zeros(self):
+        from sibyl.monitoring.portal_routes import _compute_cost_estimate
+
+        out = _compute_cost_estimate([])
+        assert out == {"total_runner_seconds": 0, "n_completed": 0, "approx_slot_hours": 0}
+
+    def test_skips_in_flight_runs(self):
+        from sibyl.monitoring.portal_routes import _compute_cost_estimate
+
+        runs = [
+            {"durationMs": 60000, "durationLive": False},
+            {"durationMs": 30000, "durationLive": True},  # in-flight — skip
+            {"durationMs": None},  # missing — skip
+        ]
+        out = _compute_cost_estimate(runs)
+        assert out["n_completed"] == 1
+        assert out["total_runner_seconds"] == 60.0
+        # slot_hours = 60s / 3600 × 5 slots ≈ 0.0833h
+        assert out["approx_slot_hours"] == pytest.approx(60 / 3600 * 5)
+
+
+# ─────────────────────────────────────────────────────────────────────
+# PR-fleet endpoint coverage (Tier-1 audit, 2026-05-21).
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestPRsEndpoint:
+    """`/api/portal/prs` shape + stat-strip rollups."""
+
+    def test_returns_canned_payload(self, client, monkeypatch):
+        from sibyl.monitoring import portal_routes
+
+        canned = {
+            "prs": [
+                {
+                    "number": 250,
+                    "title": "fix(ci): unblock Test",
+                    "isDraft": False,
+                    "headRefName": "claude/ci-saturation",
+                    "baseRefName": "main",
+                    "headSha": "abc123",
+                    "author": "raold",
+                    "createdAt": "2026-05-21T10:00:00Z",
+                    "updatedAt": "2026-05-21T10:30:00Z",
+                    "additions": 27,
+                    "deletions": 17,
+                    "ci_rollup": "success",
+                    "ci_check_count": 5,
+                    "reviewDecision": "APPROVED",
+                    "mergeable": "MERGEABLE",
+                    "merge_state": "clean",
+                    "parent_pr_number": None,
+                    "is_stale": False,
+                    "url": "https://github.com/raold/sibyl/pull/250",
+                },
+            ],
+            "summary": {
+                "open_count": 1,
+                "ci_green": 1,
+                "ci_red": 0,
+                "ci_pending": 0,
+                "mergeable_clean": 1,
+                "mergeable_blocked": 0,
+                "stale_count": 0,
+                "drafts_count": 0,
+            },
+            "errors": [],
+        }
+
+        async def fake_payload():
+            return canned
+
+        monkeypatch.setattr(portal_routes, "_read_prs_payload", fake_payload)
+        r = client.get("/api/portal/prs")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["summary"]["open_count"] == 1
+        assert body["summary"]["ci_green"] == 1
+        assert body["prs"][0]["number"] == 250
+        assert body["prs"][0]["ci_rollup"] == "success"
+
+
+class TestPRDetailEndpoint:
+    def test_returns_canned_detail(self, client, monkeypatch):
+        from sibyl.monitoring import portal_routes
+
+        canned = {
+            "number": 250,
+            "title": "fix(ci): unblock Test",
+            "checks": [
+                {"name": "workflow-lint", "conclusion": "success", "url": None},
+                {"name": "integration", "conclusion": "failure", "url": "https://…"},
+            ],
+            "reviews": [],
+            "files_changed": 2,
+            "additions": 27,
+            "deletions": 17,
+            "errors": [],
+        }
+
+        async def fake_detail(pr_number):
+            assert pr_number == 250
+            return canned
+
+        monkeypatch.setattr(portal_routes, "_read_pr_detail", fake_detail)
+        r = client.get("/api/portal/prs/250")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["number"] == 250
+        assert len(body["checks"]) == 2
+
+    def test_non_int_pr_number_returns_422(self, client):
+        r = client.get("/api/portal/prs/not-a-number")
+        assert r.status_code == 422
+
+
+class TestPRStackedDetection:
+    """When PR B's base_ref == PR A's head_ref, B is stacked on A.
+    The server-side rollup sets parent_pr_number on B → A's number."""
+
+    def test_stacked_pr_detection(self, project_root, monkeypatch):
+        import asyncio
+        import json as _json
+
+        from sibyl.monitoring import portal_routes
+
+        portal_routes._reset_cicd_cache()
+
+        # Simulate gh pr list returning 3 PRs: B is rebased onto A.
+        prs = [
+            {
+                "number": 100,
+                "title": "feat: parent PR",
+                "isDraft": False,
+                "state": "OPEN",
+                "headRefName": "claude/parent",
+                "baseRefName": "main",
+                "headRefOid": "aaaa",
+                "author": {"login": "raold"},
+                "createdAt": "2026-05-21T10:00:00Z",
+                "updatedAt": "2026-05-21T10:30:00Z",
+                "additions": 100,
+                "deletions": 0,
+                "statusCheckRollup": [{"conclusion": "SUCCESS"}],
+                "reviewDecision": "APPROVED",
+                "mergeable": "MERGEABLE",
+                "mergeStateStatus": "CLEAN",
+                "url": "https://example/100",
+            },
+            {
+                "number": 101,
+                "title": "feat: child PR (stacked)",
+                "isDraft": False,
+                "state": "OPEN",
+                "headRefName": "claude/child",
+                "baseRefName": "claude/parent",  # ← rebased onto PR 100
+                "headRefOid": "bbbb",
+                "author": {"login": "raold"},
+                "createdAt": "2026-05-21T11:00:00Z",
+                "updatedAt": "2026-05-21T11:30:00Z",
+                "additions": 50,
+                "deletions": 0,
+                "statusCheckRollup": [{"conclusion": "SUCCESS"}],
+                "reviewDecision": "REVIEW_REQUIRED",
+                "mergeable": "MERGEABLE",
+                "mergeStateStatus": "CLEAN",
+                "url": "https://example/101",
+            },
+            {
+                "number": 102,
+                "title": "feat: independent PR",
+                "isDraft": True,
+                "state": "OPEN",
+                "headRefName": "claude/independent",
+                "baseRefName": "main",
+                "headRefOid": "cccc",
+                "author": {"login": "raold"},
+                "createdAt": "2026-05-21T12:00:00Z",
+                "updatedAt": "2026-05-21T12:30:00Z",
+                "additions": 5,
+                "deletions": 0,
+                "statusCheckRollup": [{"conclusion": "PENDING"}],
+                "reviewDecision": "REVIEW_REQUIRED",
+                "mergeable": "MERGEABLE",
+                "mergeStateStatus": "CLEAN",
+                "url": "https://example/102",
+            },
+        ]
+        prs_json = _json.dumps(prs).encode("utf-8")
+
+        async def fake_exec(*args, **kwargs):  # noqa: ARG001
+            class _Fake:
+                returncode = 0
+
+                async def communicate(self):
+                    return (prs_json, b"")
+
+                def kill(self):
+                    pass
+
+                async def wait(self):
+                    return 0
+
+            return _Fake()
+
+        monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+        payload = asyncio.run(portal_routes._read_prs_payload())
+
+        prs_by_number = {p["number"]: p for p in payload["prs"]}
+        assert prs_by_number[100]["parent_pr_number"] is None  # parent is independent
+        assert prs_by_number[101]["parent_pr_number"] == 100  # child stacks on parent
+        assert prs_by_number[102]["parent_pr_number"] is None  # base=main, independent
+
+        # Summary rollups
+        s = payload["summary"]
+        assert s["open_count"] == 3
+        assert s["ci_green"] == 2
+        assert s["ci_pending"] == 1
+        assert s["ci_red"] == 0
+        assert s["drafts_count"] == 1
+        assert s["mergeable_clean"] == 3

@@ -21,10 +21,23 @@ on:
     workflows: ["CI", "Test"]
     types: [completed]
 
+# Tier-1 audit (2026-05-21): coalesce notifications when CI flips red
+# multiple times in quick succession on the same branch. Without this,
+# every retry / dispatcher cycle fires its own Telegram alert and the
+# operator gets paged 10× for one underlying problem. The latest run
+# wins; older queued notifications get cancelled.
+concurrency:
+  group: notify-red-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+
 jobs:
   notify:
     if: ${{ github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_branch == 'main' }}
-    runs-on: self-hosted
+    # 2026-05-21: moved off self-hosted onto ubuntu-latest. This job has
+    # zero gmk-state dependency (just curls Telegram) — burning a self-
+    # hosted runner slot on it during a red-main storm was contributing
+    # to the saturation pattern the Tier-1 audit identified.
+    runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - name: Send Telegram alert

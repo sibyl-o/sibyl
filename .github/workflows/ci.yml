@@ -52,7 +52,13 @@ jobs:
   # Both scripts also wired into .pre-commit-config.yaml so contributors
   # catch the bugs locally before pushing.
   workflow-lint:
-    runs-on: self-hosted
+    # 2026-05-21 Tier-1 audit: moved off self-hosted onto ubuntu-latest.
+    # Pure bash scripts over .github/workflows files — no gmk-state
+    # dependency. Frees a self-hosted runner slot per CI run and lands
+    # the lint result in <30s on a clean VM. The composite
+    # ./.github/actions/clean-runner-tmp step is a fast no-op on
+    # ubuntu-latest (the runner image is already pristine).
+    runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -68,12 +74,11 @@ jobs:
   # local commits; this job catches anything that bypassed pre-commit
   # (contributor without the hook installed, --no-verify push, etc).
   # Chained to workflow-lint (2026-05-20 CI saturation fix): both jobs
-  # finish in <1 min each but each holds a runner slot. The 7-runner
-  # gmk pool is CPU-bound under paper-trader + DX load; running these
-  # sequentially saves 1 concurrent slot per CI run for ~30s wall-time
-  # cost.
+  # finish in <1 min each.
+  # 2026-05-21 Tier-1: also moved to ubuntu-latest. gitleaks-action is
+  # a pure GitHub action with no host-state dependency.
   secret-scan:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     needs: workflow-lint
     timeout-minutes: 3
     # gitleaks-action needs read access to the repo and to PR commits.

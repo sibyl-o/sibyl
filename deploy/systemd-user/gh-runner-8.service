@@ -5,6 +5,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+Slice=sibyl-ci.slice
 Type=simple
 WorkingDirectory=/home/sibyl/gh-runner-8
 ExecStart=/home/sibyl/gh-runner-8/run.sh
