@@ -52,6 +52,7 @@ VALID_KINDS = frozenset(
         "anomaly",  # AnomalyToTicketSubscriber enqueued a ticket
         "auto_promotion",  # tournament auto-promoted a challenger
         "auto_deprecation",  # auto-deprecation event (future)
+        "auto_clear",  # halt scrubber cleared a stale halt (W7)
         "manual",  # operator-written
         "synthesis",  # weekly synthesizer aggregating raw lessons
     }

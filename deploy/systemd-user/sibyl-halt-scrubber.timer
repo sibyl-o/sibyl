@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl stale-halt scrubber timer (W7.1)
+
+[Timer]
+# Hourly — staggered 7 min off the hour to avoid every other timer
+# firing on the :00 boundary. Plan §W7.1 spec calls for hourly fire.
+OnCalendar=*-*-* *:07:00
+Persistent=true
+RandomizedDelaySec=60
+Unit=sibyl-halt-scrubber.service
+
+[Install]
+WantedBy=timers.target
