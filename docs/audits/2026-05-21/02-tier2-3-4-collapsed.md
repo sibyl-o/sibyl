@@ -148,10 +148,22 @@ This audit does not touch `/cicd` page code. **No collision.** The audit's scope
 |---|---|---|
 | T2-1 (P2-9/10/11/12) | All MISSING (stale TODOS claim) | 5/6 shipped, 1 unconfirmed |
 | T2-2 (Festina stale) | Substrate gap | Resolved (producers + freshness recovered) |
-| T2-3 (ibkr_reconciler) | Unverified | Confirmed bug — trader alive but inactive |
+| T2-3 (ibkr_reconciler) | Unverified | Root cause found: TSMOM.generate_signals never called (P2) |
 | T3-1 (obs-pairs linter) | Scope-doc-only | Shipped + in CI |
 | T3-2 (test-API-drift linter) | Scope-doc-only | Shipped; CI wiring TBC |
 | T4-1 (paper_soak panel) | Phase B M-sized | Shipped |
 | T4-2 (cicd cross-ref) | Audit | No collision confirmed |
 
-**1 new P1**: T2-3 (paper-futures inactive). **6 of 7 prior items already closed.**
+## Persistent reconciliation discrepancy — deeper findings (post-PR-#310)
+
+The investigation into the hourly re-trip surfaced THREE compounded bugs in the paper-mode reconciliation pipeline, all caught in the same code dive:
+
+1. **AU-FOLLOWUP-1 — Visibility**: only the discrepancy count was logged, not the content. Fixed by PR #310 (per-discrepancy detail at warning level). After deploy, the next hourly cycle will emit the specific contract+description+local+exchange values, unblocking diagnosis.
+
+2. **AU-FOLLOWUP-2 — `auto_fix` is a stub**. `Reconciler.run(auto_fix=True)` is accepted as a kwarg but reconciliation.py:177-181 explicitly logs "auto_fix=True requested but not yet implemented." Discrepancies classified as `auto_fixable=True` (which includes ALL `_check_positions` critical paths) are never actually fixed. This is the load-bearing reason the discrepancy persists indefinitely. **Implementing auto_fix is the substantive resolution.**
+
+3. **AU-FOLLOWUP-3 — `PaperMarketClient` doesn't persist**. `paper_client.py:147` initializes `_positions = {}` on every restart. PnLTracker persists to `data/paper_<domain>_state.json`. On restart, PnLTracker reloads positions from state file but PaperMarketClient starts empty — guaranteed to produce reconciliation discrepancies if any position was open at restart. The 2026-05-11 kernel reboot is the proximate trigger for the current crypto+nhl phantoms.
+
+The PR #300 fix (move log + alert inside `if not ks.is_triggered`) cleaned up the **symptom** — noisy logs and false-alarm alerts. The underlying mismatch is bug class (3), trigger event was the kernel reboot, and the operator-friendly workaround is auto_fix (2). Fixing any one of #2 or #3 closes the open issue; PR #310 (#1) just makes the situation observable.
+
+**1 new P1**: T2-3 (paper-futures inactive — root cause found: TSMOM never called). **6 of 7 prior items already closed. 3 new follow-ups (AU-FOLLOWUP-1 through 3) captured.**
