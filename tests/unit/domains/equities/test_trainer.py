@@ -1024,3 +1024,59 @@ class TestFeatureHealthDict:
         df = pd.DataFrame({"feat_a": [1.0, np.nan]})
         health = self._simulate_prune(df)
         assert set(health["feat_a"].keys()) == {"nan_rate", "kept", "is_options"}
+
+
+# ------------------------------------------------------------------ #
+#  _pit_utc_ts helper (pandas 2.x tz-aware compat)                   #
+# ------------------------------------------------------------------ #
+
+
+class TestPitUtcTs:
+    """Regression for pandas 2.x ValueError: Cannot pass a datetime or
+    Timestamp with tzinfo with the tz parameter. Use tz_convert instead.
+
+    pd.Timestamp(dt, tz="UTC") raises when dt is already tz-aware. The
+    trainer's PIT-filter expressions (trainer.py:1314/1339/1356) pass
+    a value from datetime.now(UTC) which IS tz-aware. The pandas 1.x
+    silent-coerce behavior masked the bug; pandas 2.x correctly raises.
+    """
+
+    def test_naive_datetime_becomes_utc_aware(self) -> None:
+        from datetime import datetime as dt_cls
+
+        from sibyl.domains.equities.trainer import _pit_utc_ts
+
+        naive = dt_cls(2026, 5, 21, 12, 0, 0)
+        ts = _pit_utc_ts(naive)
+        assert ts.tz is not None
+        assert str(ts.tz) == "UTC"
+
+    def test_tz_aware_datetime_preserves_utc(self) -> None:
+        from datetime import UTC as utc_const
+        from datetime import datetime as dt_cls
+
+        from sibyl.domains.equities.trainer import _pit_utc_ts
+
+        aware = dt_cls(2026, 5, 21, 12, 0, 0, tzinfo=utc_const)
+        # The pre-fix code path: pd.Timestamp(aware, tz="UTC") raised.
+        ts = _pit_utc_ts(aware)
+        assert str(ts.tz) == "UTC"
+
+    def test_tz_aware_non_utc_converts(self) -> None:
+        import zoneinfo
+
+        from sibyl.domains.equities.trainer import _pit_utc_ts
+
+        eastern = zoneinfo.ZoneInfo("America/New_York")
+        local = pd.Timestamp("2026-05-21 08:00:00", tz=eastern)  # 12:00 UTC
+        ts = _pit_utc_ts(local)
+        assert str(ts.tz) == "UTC"
+        # Hour should reflect the conversion (8 EDT = 12 UTC)
+        assert ts.hour == 12
+
+    def test_string_input(self) -> None:
+        from sibyl.domains.equities.trainer import _pit_utc_ts
+
+        ts = _pit_utc_ts("2026-05-21")
+        assert str(ts.tz) == "UTC"
+        assert ts.year == 2026
