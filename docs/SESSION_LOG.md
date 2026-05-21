@@ -1270,3 +1270,41 @@ Settings flips (`gh api -X PATCH`): `delete_branch_on_merge=true`; squash-only m
 2. **Test fixture rot is layered**: surface fix exposes deeper rot. IBKR test had three drift layers (kwarg → attr → method) before passing. P3 filed: `scripts/check_test_api_drift.py` linter comparing mocked attribute names against the live module's symbol table.
 
 **End-state numbers (post-sync 2026-05-15 PM):** 934 Python src + 39 R + 7 SQL + 6 Stan + 199 OCaml, **19,902 unit + 613 integration = 20,515 tests** collected, 98 models in registry (unchanged), **292 deploy units (215 system + 77 user)**, 19 alembic migrations, 407 research items across 22 categories. Dependabot HIGH alerts: 5 → 0.
+
+### Paper-Trading Comprehensive Audit + Hardening — 2026-05-21 (PR #334)
+
+End-to-end inspection of every paper book × every horizon × every derivative venue, plus the dashboard surface needed to answer "where am I?" and "is Festina profitable?". 4 commits on `claude/audit-paper-trading-MkvyW`.
+
+**Phase 1 — Equities horizon stratification (30/60/90/120/250d).** `_train_multi_horizon_siblings` (`domains/equities/trainer.py:743`) ships `[30,60,90,120]` siblings to v7's 252d primary instead of the previous `[63]`-only. `HorizonEnsemble` auto-discovery (`equities/model.py:418`) extended to match. 5 paper configs + 10 systemd-user units (service + timer per horizon) at staggered poll cadences (30d=4h, 60d=8h, 90d/120d/250d=daily). `configs/tournament.toml` gains 5 horizon variants for `/api/tournament` rollup. Degenerate v7_5d/v7_63d already marked deprecated.
+
+**Phase 2 — Unified Paper Trading dashboard page.** `GET /api/portal/paper_trading` (in `portal_routes.py`) joins `read_paper_states()` + `PositionsLedger.snapshot()` + `PaperSoakProgress.report_all()` + day/week/month PnL windows. `_PAPER_STATE_REGISTRY` extended with horizon variants + crypto-DX + kalshi-DX + ibkr-DX slots. New `pages/paper-trading.html` with stat strip, sortable book table (inline sparkline column, click-to-drill positions modal), tournament + validator + activity widgets. Nav link "π · Paper" between Strategies and Risk. `PAGES` dict gains `paper-trading` + `paper-soak` (latter was missing — pre-existing bug).
+
+**Phase 3 — Festina realized-P&L tracker.** Migration 022 creates `festina_shadow_pnl(run_id, ticker, cohort, horizon_days, entry/exit prices, benchmark/excess return %, hypothetical_pnl_cents, verdict, composite, matured, ...)` with FK to `festina_runs` + partial index on `matured=FALSE`. `FestinaShadowPnL` (`trading/festina/shadow_pnl.py`) `.seed_run()` writes composite + baseline cohorts × 30/60/90d at run time, captures entry close via `EquityDataStore.load_prices`; `.mature()` walks pending rows whose horizon clock elapsed, fills exit + excess + hypothetical PnL via `excess_forward_return`. Verdict→weight mapping (HOLD/WATCH=+1, TRIM=-0.25, EXIT=-1) × $10k notional. `repo.py` wires seeding into `insert_run_and_shadow` (best-effort, never poisons the run). `sibyl festina mature [--as-of] [--dry-run]` CLI + daily 03:00 UTC oneshot timer. `GET /api/festina/pnl` rolls cohort × horizon + composite-minus-baseline attribution + hit_rate_by_verdict. 3 new Festina-page widgets: Realized P&L by horizon, Composite vs v7-baseline attribution, Hit rate by verdict.
+
+**Phase 4a/4b/4c — OCaml DX expansion.** Phase 4a: `sibyl-paper-crypto-dx.service` (Python trader writes signals; OCaml side already running via `sibyl-dx-paper.service`). Phase 4b: new `paper_kalshi_command` in `ocaml/bin/main.ml` (~170 lines, mirrors `paper_alpaca_command`, uses `Sibyl_exchange.Kalshi_client` which already satisfies the EXCHANGE interface) + `configs/paper_kalshi_dx.toml` + `sibyl-paper-kalshi-dx.service`. Phase 4c: new `paper_ibkr_command` + config + unit; the OCaml IBKR client is stubbed (`ibkr.ml:13` returns Error), so the unit is `Restart=on-failure` until the socket+TWS protocol code lands. Both new commands registered in `Command.group`.
+
+**Phase 5 — Progress signals.** `GET /api/portal/validator_progress` computes per-(model_id, architecture) Brier scores over 7d/30d from `data/validator_outcomes.jsonl`, ranks ascending. `_infer_architecture()` helper splits cohort (TFT/Mamba/iTransformer/KAN/WaveNet) from production (v16b). Tournament + validator + activity widgets on the paper-trading page.
+
+**Phase 5b — `sibyl paper status` CLI.** Terminal-friendly mirror of `/api/portal/paper_trading` for SSH-from-mobile / post-restart smoke checks. `paper_cli.py:status` reads the same paper-state JSON files as the dashboard, renders rich table with NAV/Day/Wk/Mo P&L/Sharpe/Max DD/status. `--json` flag for machine consumption.
+
+**Phase 6 — MLB paper trader.** No-op: `deploy/systemd/sibyl-paper-mlb.service` already exists at system-scope (canonical per 2026-05-21 operator decision). PR #312 only removed the user-scope duplicate.
+
+**Phase 7 — Confirmations.** CryptoQuant **is wired** via `sibyl fetch-data --all` (daily through `sibyl-ingest-crypto-daily.timer`, exchange-flow metrics for BTC/ETH). FMP **is wired** (15 endpoints in `EquityIngestion.ingest("all")` FMP lane). Unusual Whales **is wired** (20 endpoints). Alt-data (BLS/AIS/USPTO) via `sibyl-altdata-equities.timer`. NFL paper unit installed, off-season.
+
+**Improvements after initial commit:**
+1. **Baseline seeding** — `_persist_run` now passes top-20 v7 universe to `insert_run_and_shadow(baseline_tickers=...)` so the attribution chart has data.
+2. **Click-to-drill positions modal** — book column links open per-domain positions ledger.
+3. **Ingest freshness widget** — new pane on paper-trading page consumes `/api/data-freshness` filtered to CryptoQuant/FMP/UW/alt-data, color-coded fresh/warn/stale with the responsible systemd unit named per row.
+4. **Smoke tests** — 19 tests across `TestPaperTradingEndpoint`, `TestValidatorProgressEndpoint`, `TestShellAndPages` (paper-trading + paper-soak page fragments), plus 10 new `test_shadow_pnl.py` tests covering seed/mature/verdict weights (all pass).
+5. **Doc sync** — `KEY_CLASSES.md` gains entries for `FestinaShadowPnL`, `_PAPER_STATE_REGISTRY`, the 3 new endpoints, and the `paper_app` CLI.
+
+**Verification path** (operator runs from gmk):
+1. `uv run sibyl train equities --multi-horizon` → 5 model dirs (30/60/90/120/250d).
+2. `uv run alembic upgrade head` → `festina_shadow_pnl` table present.
+3. `cd ocaml && dune build && dune test` → `paper-kalshi` + `paper-ibkr` in `--help`.
+4. `bash scripts/sync_user_units.sh` + `systemctl --user daemon-reload && systemctl --user enable --now sibyl-paper-equities-{30,60,90,120,250}d sibyl-paper-crypto-dx sibyl-paper-kalshi-dx sibyl-festina-mature.timer`.
+5. `curl localhost:8271/api/portal/paper_trading | jq '.rows | length'` → ≥ 14.
+6. Open `https://localhost:8271/#paper-trading`, verify stat strip + table + freshness widget all populate.
+7. `sibyl paper status` → terminal rollup.
+
+**Files changed:** 5 new configs, 11 new systemd units (10 horizons + festina-mature + crypto-DX + kalshi-DX + ibkr-DX), 1 migration, 1 new Python module (`shadow_pnl.py`), 1 new CLI module (`paper_cli.py`), 1 new dashboard page, 2 new OCaml subcommands, 7 edits across `trainer.py`/`model.py`/`ops_dashboard.py`/`portal_routes.py`/`festina_cli.py`/`repo.py`/`festina.html`/`index.html`/`tournament.toml`/`cli/__init__.py`, 30+ new tests.

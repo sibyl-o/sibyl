@@ -83,7 +83,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/futures/` | Futures domain plugin (ADR-003 Phase 1): `FuturesContractParser` matches CME `{ROOT}{year}{month-code}` (ES/MES/NQ/MNQ/RTY/M2K/YM/MYM/ZN/ZB/ZF/ZT/VX), stub `FuturesPredictionModel` (TSMOM/beta-hedge emit Signals directly, not via predict()). |
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, Glicko-2 ratings, CPCV splitter, TailGAN/VAE augmentors, MacroDataProvider, GNN/LSTM/PageRank/Hawkes ranking models, JaccardDedup. |
 | `src/sibyl/models/` | Model registry (JSON or PG via `SIBYL_REGISTRY_BACKEND`). Retention policy: `models/CLEANUP_POLICY.md`. |
-| `src/sibyl/cli/` | Typer CLI split into 15 sub-modules. Top-level: `sibyl run/train/model/research/scan/calibrate/logs/monitor/dashboard/allocate/copy/kol/rank/report-equities/freshness/backtest/walk-forward/reconcile`. |
+| `src/sibyl/cli/` | Typer CLI split into 16 sub-modules. Top-level: `sibyl run/train/model/research/scan/calibrate/logs/monitor/dashboard/allocate/copy/kol/rank/report-equities/freshness/backtest/walk-forward/reconcile/paper/festina`. `paper status [--domain X] [--json]` (added 2026-05-21) prints a rollup table of every paper book. |
 | `src/sibyl/research/` | Research registry (407 items, 22 categories), ResearchScout (35 sources), digest pipeline, ResearchQueue (PG, 6 ticket kinds), EquityTournament with walk-forward IC scoring. |
 | `src/sibyl/serving/` | gRPC model serving (server/client/manifest/loader + .proto). |
 | `src/sibyl/config/` | TOML config loader + schemas (TraderConfig, MonitorConfig, PPOTunerConfig, AllocationConfig). |
@@ -99,7 +99,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/positions/` | Unified positions ledger + reconcilers (Alpaca / IBKR / Kalshi / paper) + drift policy + DriftEvaluator. PR #19 + Phase-1 lineage. |
 | `src/sibyl/integrations/` | Optional: MLflow, DuckDB analytics, Prefect workflows. |
 | `src/sibyl/backtesting/` | MultiDomain + WalkForwardLive + FestinaIC backtesters. |
-| `src/sibyl/trading/festina/` | Festina operating-mode subpackage (ADR-002 production): ConvictionComposite, ConvictionAllocator (SLSQP), plan_orders, FestinaRunRepository, FestinaShadowPortfolio. Closes signals→composite→gate→allocator→broker loop. |
+| `src/sibyl/trading/festina/` | Festina operating-mode subpackage (ADR-002 production): ConvictionComposite, ConvictionAllocator (SLSQP), plan_orders, FestinaRunRepository, FestinaShadowPortfolio, **FestinaShadowPnL** (2026-05-21: hypothetical-PnL tracker — composite × baseline cohorts × 30/60/90d horizons, daily `sibyl festina mature` timer). Closes signals→composite→gate→allocator→broker loop. |
 | `src/sibyl/chat_ops/` | OpenClaw × Telegram approval substrate. ChatActions PG queue (5 kinds × 5 statuses), ChatActionsListener (LISTEN/NOTIFY fan-out). Drives `/api/portal/chatops/*` + `chatops.html`. |
 | `src/sibyl/learning/lessons.py` (+ anomaly_router/anomaly_to_ticket) | Self-improving flywheel. AnomalyToTicketSubscriber turns settlement losses / drift / flash-crash / alpha decay into research-queue tickets. LessonsStore = cross-side mac↔gmk knowledge store (migration 011). Weekly synthesizer auto-enqueues HYPOTHESIS tickets. |
 | `src/sibyl/db.py` | PG connection pool (SibylDatabase). |

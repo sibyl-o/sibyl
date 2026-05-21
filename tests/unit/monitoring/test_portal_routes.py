@@ -104,6 +104,9 @@ class TestShellAndPages:
             "cicd",
             "prs",
             "settings",
+            # 2026-05-21 paper-trading audit additions.
+            "paper-soak",
+            "paper-trading",
         ],
     )
     def test_each_page_fragment_returns_200(self, client, page: str):
@@ -1770,3 +1773,90 @@ class TestPRStackedDetection:
         assert s["ci_red"] == 0
         assert s["drafts_count"] == 1
         assert s["mergeable_clean"] == 3
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 2026-05-21 paper-trading audit additions
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestPaperTradingEndpoint:
+    """Smoke tests for /api/portal/paper_trading (Phase 2)."""
+
+    def test_paper_trading_empty_state(self, client):
+        """No paper state files → empty rows, zero summary, 200 OK."""
+        r = client.get("/api/portal/paper_trading")
+        assert r.status_code == 200, r.text
+        payload = r.json()
+        assert "rows" in payload
+        assert "summary" in payload
+        assert isinstance(payload["rows"], list)
+        # Empty state: no paper books, all-zero summary.
+        assert payload["summary"]["n_books"] == len(payload["rows"])
+        assert payload["summary"]["total_nav_cents"] >= 0
+
+    def test_paper_trading_picks_up_state_file(self, project_root, client):
+        """When a paper state JSON exists, the endpoint returns a row for it."""
+        state = {
+            "initial_equity_cents": 1_000_000,
+            "cash_cents": 950_000,
+            "realized_pnl_cents": 25_000,
+            "unrealized_pnl_cents": 10_000,
+            "equity_cents": 1_035_000,
+            "trade_count": 12,
+            "winning_trades": 8,
+            "positions": {"BTC-26DEC": {"qty": 5}},
+            "pnl_history": [
+                {"ts": 1700000000, "equity_cents": 1_000_000},
+                {"ts": 1700086400, "equity_cents": 1_035_000},
+            ],
+            "kill_switch": {"triggered": False},
+        }
+        state_file = project_root / "data" / "paper_crypto_state.json"
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(json.dumps(state))
+
+        r = client.get("/api/portal/paper_trading")
+        assert r.status_code == 200, r.text
+        payload = r.json()
+        crypto_rows = [row for row in payload["rows"] if row["domain"] == "crypto"]
+        assert len(crypto_rows) >= 1
+        row = crypto_rows[0]
+        assert row["nav_cents"] == 1_035_000
+        assert row["realized_pnl_cents"] == 25_000
+        assert row["unrealized_pnl_cents"] == 10_000
+        assert row["n_positions"] == 1
+        assert row["kill_switch_active"] is False
+        # Sparkline carries the equity history points.
+        assert len(row["sparkline"]) == 2
+
+
+class TestValidatorProgressEndpoint:
+    """Smoke tests for /api/portal/validator_progress (Phase 5)."""
+
+    def test_validator_progress_empty_state(self, client):
+        """No outcomes file → empty rows, 200 OK."""
+        r = client.get("/api/portal/validator_progress")
+        assert r.status_code == 200, r.text
+        payload = r.json()
+        assert "rows" in payload
+        assert payload["rows"] == []
+        assert payload["n_models"] == 0
+
+    def test_infer_architecture_helper(self):
+        """The architecture extraction heuristic handles cohort + production IDs."""
+        from sibyl.monitoring.portal_routes import _infer_architecture
+
+        # v17 cohort naming: crypto_<arch>_v17
+        assert _infer_architecture("crypto_tft_v17") == "tft"
+        assert _infer_architecture("crypto_mamba_v17") == "mamba"
+        assert _infer_architecture("crypto_itransformer_v17") == "itransformer"
+        assert _infer_architecture("crypto_kan_v17") == "kan"
+        assert _infer_architecture("crypto_wavenet_v17") == "wavenet"
+        # Production crypto models.
+        assert _infer_architecture("crypto_v16b") == "production"
+        assert _infer_architecture("crypto_v15") == "production"
+        # Defensive fallbacks.
+        assert _infer_architecture(None) == "unknown"
+        assert _infer_architecture("") == "unknown"
+        assert _infer_architecture("nfl_v3") == "other"

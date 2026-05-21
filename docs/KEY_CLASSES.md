@@ -170,6 +170,11 @@
 
 ## Monitoring
 
+- `_PAPER_STATE_REGISTRY` (`monitoring/ops_dashboard.py:55`) — filename→(domain, label) map driving `read_paper_states()` and `/api/trading`. **Extended 2026-05-21** with horizon variants (`paper_equities_{30,60,90,120,250}d_state.json`), Crypto DX (`paper_state_dx.json`), and reserved slots for Kalshi DX + Futures DX. Single source of truth — adding a paper book is a one-line edit here
+- `/api/portal/paper_trading` (`monitoring/portal_routes.py`) — **2026-05-21 audit Phase 2**: unified per-book rollup joining `read_paper_states()` + `PositionsLedger.snapshot()` + `PaperSoakProgress.report_all()` + day/week/month PnL windows derived from `pnl_history` cutoff search. Returns `{rows: [{book, domain, model_id, nav_cents, day/wk/mo_pnl_cents, n_positions, kill_switch_active, soak_verdict, sharpe, max_drawdown_pct, sparkline}], summary: {total_nav_cents, n_books_armed, n_halted}}`. Backs the `/#paper-trading` dashboard page
+- `/api/portal/validator_progress` (`monitoring/portal_routes.py`) — **Phase 5**: per-model_id Brier rollup from `data/validator_outcomes.jsonl` over 7d/30d windows. Ranks ascending (lower Brier = better). `_infer_architecture()` helper splits cohort (TFT/Mamba/iTransformer/KAN/WaveNet) from production (v16b)
+- `/api/festina/pnl` (`monitoring/portal_routes.py`) — **Phase 3**: composite cohort × horizon (mean excess %, total hypothetical P&L, wins/losses, Sharpe-ish) + composite-minus-baseline attribution + hit_rate_by_verdict + mature_n/pending_n counters
+- `paper_app` (`cli/paper_cli.py`) — **Phase 5b**: terminal-friendly CLI mirror. `sibyl paper status [--domain X] [--json]` reads the same paper-state JSON files as the dashboard, renders a rich table with NAV / day-wk-mo PnL / Sharpe / max-DD / status badge
 - `ResearchRegistry` — Per-category JSON-backed ML research tracker (193 items across 17 categories, dirty-tracking saves, dependency graph, benchmarks)
 - `ResearchEntry` — dataclass: item_id, status lifecycle, code_targets, papers, benchmark results
 - `CalibrationAuditor` — unified calibration diagnostics: Brier decomposition (Murphy 1973: reliability + resolution + uncertainty), per-bucket regime classification, ECE, rich console report, JSON export for regime gate
@@ -414,6 +419,7 @@
 - `rank_correlation()`, `average_ranks()` (`trading/festina/_stats.py`) — pure-Python Spearman shared with autofit + composite-IC backtest
 - `FestinaRunRepository` (`trading/festina/repo.py`) — insert_run_and_shadow (atomic), get_latest, iter_runs_in_window, set_operator_override, upsert_composite_stats, upsert_source_stats, get_source_stats
 - `FestinaShadowPortfolio` (`trading/festina/shadow.py`) — run-recommendation ledger, get_positions, get_ticker_history
+- `FestinaShadowPnL` (`trading/festina/shadow_pnl.py`) — **2026-05-21 audit Phase 3**: hypothetical-P&L tracker. `seed_run()` writes one row per (ticker, cohort, horizon ∈ {30,60,90}) at entry, captures close prices via `EquityDataStore`. `mature(as_of)` walks pending rows whose horizon clock has elapsed, fills exit + excess return % + hypothetical PnL via `excess_forward_return()`. Two cohorts: `festina_composite` (verdict-weighted: HOLD=+1, TRIM=-0.25, EXIT=-1 × $10k notional) and `equities_v7_baseline` (equal-weight top-N). Drives the Festina-page Realized P&L + composite-vs-baseline attribution widgets and the `/api/festina/pnl` endpoint. Daily `sibyl festina mature` timer (`sibyl-festina-mature.{service,timer}`)
 - `FestinaStalenessCheck` (`trading/festina/staleness.py`) — source-freshness probe wired to SupervisorWatcher
 - `composite_rank_ic()`, `aggregate()`, `CompositeICRow`, `CompositeICSummary` (`backtesting/festina_ic_backtest.py`) — per-run cross-sectional Rank IC of the *composite* (autofit measures per-source); aggregates mean IC, IC IR, hit rate
 

@@ -93,8 +93,21 @@ class FestinaRunRepository:
         self._publish_run_completed(run_id, result)
         return run_id
 
-    def insert_run_and_shadow(self, result: FestinaRunResult, notes: str = "") -> int:
+    def insert_run_and_shadow(
+        self,
+        result: FestinaRunResult,
+        notes: str = "",
+        *,
+        baseline_tickers: list[str] | None = None,
+    ) -> int:
         """Persist run + shadow rows atomically in a single transaction.
+
+        ``baseline_tickers`` (added 2026-05-21 audit Phase 3) seeds the
+        ``equities_v7_baseline`` cohort in ``festina_shadow_pnl`` so the
+        composite-vs-baseline attribution chart on the Festina dashboard
+        has data. Caller resolves these from the production equities_v7
+        model's top-N rank — passing ``None`` skips the baseline cohort
+        (composite-only attribution, useful for tests).
 
         Required over the two-call pattern (`insert_run` + separate
         `FestinaShadowPortfolio.record_run`) because a crash between
@@ -158,13 +171,7 @@ class FestinaRunRepository:
                 run_id=run_id,
                 verdicts=dict(result.verdicts),
                 composites=composites,
-                # baseline_tickers is opt-in — the CLI/timer that drives
-                # the run passes top-N v7 ranks when available. Leaving
-                # it empty here seeds only the composite cohort, which
-                # is still the load-bearing answer to "is Festina
-                # profitable?". The baseline attribution chart fills in
-                # once an upstream caller supplies the list.
-                baseline_tickers=None,
+                baseline_tickers=baseline_tickers,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("festina_shadow_pnl seed failed for run_id=%d: %s", run_id, exc)

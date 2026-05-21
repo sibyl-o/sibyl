@@ -13,6 +13,20 @@
   <div class="span-2" data-stat="paper-halted"></div>
 </div>
 
+<!-- Ingest freshness — operator's "are feeds healthy" pulse.
+     Surfaces the CryptoQuant / FMP / UW / BLS / AIS / USPTO writers
+     so the operator can see at a glance whether the data backing
+     paper-trading decisions is flowing. Backed by /api/data-freshness. -->
+<div class="widget" data-widget-id="paper-trading-freshness">
+  <div class="widget-header">
+    <span class="title">Ingest freshness</span>
+    <span class="muted" id="paper-trading-freshness-summary">CryptoQuant · FMP · UW · alt-data</span>
+  </div>
+  <div class="widget-body">
+    <div id="paper-trading-freshness-mount"></div>
+  </div>
+</div>
+
 <!-- Per-book table -->
 <div class="widget" data-widget-id="paper-trading-books">
   <div class="widget-header">
@@ -155,7 +169,8 @@
       pageSize: 25,
       search: true,
       columns: [
-        { key: "book", label: "Book" },
+        { key: "book", label: "Book",
+          render: r => `<a href="#" class="paper-book-drill" data-domain="${App.escapeHtml(r.domain || '')}" data-book="${App.escapeHtml(String(r.book || ''))}">${App.escapeHtml(String(r.book || ''))}</a>` },
         { key: "domain", label: "Domain" },
         { key: "model_id", label: "Model" },
         { key: "nav_cents", label: "NAV",
@@ -187,6 +202,70 @@
     });
     const sum = document.getElementById("paper-trading-summary");
     if (sum) sum.textContent = `${rows.length} books · sum NAV ${App.fmtUSDDelta(rows.reduce((a,b)=>a+(b.nav_cents||0),0)/100)}`;
+
+    // Wire click-to-drill on the book column. Delegated to root so the
+    // listener survives re-renders. Opens a per-book modal with the
+    // positions ledger filtered to the book's domain.
+    root.addEventListener("click", function(ev) {
+      const el = ev.target.closest("a.paper-book-drill");
+      if (!el) return;
+      ev.preventDefault();
+      showPositionsDrill(el.dataset.domain, el.dataset.book);
+    });
+  }
+
+  async function showPositionsDrill(domain, book) {
+    // Lightweight inline modal — no dependency on a modal library; reuses
+    // the page's widget styling. Backed by /api/portal/positions/ledger
+    // filtered to the book's domain. Multi-book domains (5 equities
+    // horizons) show the union for now since the ledger is keyed by
+    // (account, contract_id, side) not by individual paper book.
+    const existing = document.getElementById("paper-positions-drill");
+    if (existing) existing.remove();
+    const modal = document.createElement("div");
+    modal.id = "paper-positions-drill";
+    modal.style.cssText = "position:fixed;top:8%;left:5%;right:5%;bottom:8%;background:#0f0f10;border:1px solid #2a2a2c;border-radius:6px;z-index:9999;padding:12px;overflow:auto;box-shadow:0 8px 24px rgba(0,0,0,0.6)";
+    modal.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <div><strong>Positions — ${App.escapeHtml(book)}</strong> <span class="muted">(domain=${App.escapeHtml(domain)})</span></div>
+        <button id="paper-positions-drill-close" class="btn">close · esc</button>
+      </div>
+      <div id="paper-positions-drill-mount"><div class="muted">loading…</div></div>
+    `;
+    document.body.appendChild(modal);
+    const closeFn = () => { modal.remove(); document.removeEventListener("keydown", escFn); };
+    const escFn = (e) => { if (e.key === "Escape") closeFn(); };
+    document.getElementById("paper-positions-drill-close").addEventListener("click", closeFn);
+    document.addEventListener("keydown", escFn);
+
+    try {
+      const data = await App.fetchJSON(`/api/portal/positions/ledger?domain=${encodeURIComponent(domain)}&open_only=true`);
+      const positions = (data.positions || []);
+      const mount = document.getElementById("paper-positions-drill-mount");
+      if (positions.length === 0) {
+        mount.innerHTML = `<div class="muted" style="padding:12px">no open positions for domain=${App.escapeHtml(domain)}</div>`;
+        return;
+      }
+      W.DenseTable.render(mount, {
+        pageSize: 50,
+        search: false,
+        columns: [
+          { key: "contract_id", label: "Contract" },
+          { key: "side", label: "Side" },
+          { key: "local_qty", label: "Qty" },
+          { key: "local_basis_cents", label: "Basis",
+            render: r => fmtCents(r.local_basis_cents) },
+          { key: "broker_qty", label: "Broker qty" },
+          { key: "drift_qty", label: "Drift" },
+          { key: "account", label: "Account" },
+          { key: "last_reconciled_at", label: "Reconciled" },
+        ],
+        rows: positions,
+      });
+    } catch (err) {
+      const mount = document.getElementById("paper-positions-drill-mount");
+      if (mount) mount.innerHTML = `<div class="page-error">positions load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
   }
 
   function renderTournament(variants) {
@@ -279,15 +358,85 @@
     });
   }
 
+  function renderFreshness(freshnessData) {
+    const root = document.getElementById("paper-trading-freshness-mount");
+    if (!root) return;
+    // The /api/data-freshness payload has either {sources:[...]} or
+    // an array directly — handle both. Each entry: {name, path, age_s,
+    // threshold_s, warn_threshold_s, cadence_label, responsible_unit}.
+    const sources = Array.isArray(freshnessData) ? freshnessData
+      : (freshnessData.sources || freshnessData.rows || []);
+    if (sources.length === 0) {
+      root.innerHTML = `<div class="muted" style="padding:12px">no data-freshness signals yet</div>`;
+      return;
+    }
+    // Focus on the data feeds that back paper-trading decisions —
+    // CryptoQuant, FMP, UW, BLS/AIS/USPTO. Other feeds (positions
+    // ledger, settlement) are operational, not signal-bearing for
+    // this page. Match generously so name variants like "UW Flow",
+    // "FMP Extended" all classify.
+    const relevant = sources.filter(s => {
+      const n = (s.name || s.path || "").toLowerCase();
+      return n.includes("cryptoquant") || n.includes("exchange_flow") ||
+             n.includes("fmp") || n.includes("fundamental") ||
+             n.includes("uw") || n.includes("unusual") || n.includes("dark_pool") ||
+             n.includes("bls") || n.includes("ais") || n.includes("uspto") ||
+             n.includes("fred") || n.includes("polygon") || n.includes("price");
+    });
+    const list = relevant.length > 0 ? relevant : sources;
+
+    function statusBadge(s) {
+      const age = s.age_s;
+      const warn = s.warn_threshold_s;
+      const stale = s.threshold_s;
+      if (age == null) return `<span class="badge muted">no file</span>`;
+      if (stale != null && age > stale) return `<span class="badge bad">stale</span>`;
+      if (warn != null && age > warn) return `<span class="badge warn">warn</span>`;
+      return `<span class="badge good">fresh</span>`;
+    }
+
+    function fmtAge(s) {
+      if (s == null) return "—";
+      if (s < 60) return `${Math.round(s)}s`;
+      if (s < 3600) return `${Math.round(s/60)}m`;
+      if (s < 86400) return `${(s/3600).toFixed(1)}h`;
+      return `${(s/86400).toFixed(1)}d`;
+    }
+
+    W.DenseTable.render(root, {
+      pageSize: 30,
+      search: false,
+      columns: [
+        { key: "name", label: "Source" },
+        { key: "cadence_label", label: "Cadence" },
+        { key: "age_s", label: "Age", render: r => fmtAge(r.age_s) },
+        { key: "status", label: "Status", render: r => statusBadge(r) },
+        { key: "responsible_unit", label: "Writer",
+          render: r => r.responsible_unit
+            ? `<code style="font-size:11px">${App.escapeHtml(r.responsible_unit)}</code>`
+            : "—" },
+      ],
+      rows: list,
+    });
+    const sumEl = document.getElementById("paper-trading-freshness-summary");
+    if (sumEl) {
+      const stale = list.filter(s => s.threshold_s != null && s.age_s != null && s.age_s > s.threshold_s).length;
+      const warn = list.filter(s => s.warn_threshold_s != null && s.age_s != null && s.age_s > s.warn_threshold_s && (s.threshold_s == null || s.age_s <= s.threshold_s)).length;
+      sumEl.textContent = `${list.length} feeds tracked · ${stale} stale · ${warn} warn`;
+    }
+  }
+
   async function loadPaperTrading() {
     try {
-      const [bookData, tournamentData, validatorData, tradesData] = await Promise.all([
+      const [bookData, tournamentData, validatorData, tradesData, freshnessData] = await Promise.all([
         App.fetchJSON("/api/portal/paper_trading").catch(() => ({ rows: [], summary: {} })),
         App.fetchJSON("/api/tournament").catch(() => ({ variants: [] })),
         App.fetchJSON("/api/portal/validator_progress").catch(() => ({ rows: [] })),
         App.fetchJSON("/api/trades?limit=50").catch(() => []),
+        App.fetchJSON("/api/data-freshness").catch(() => ({ sources: [] })),
       ]);
       renderStrip(bookData.summary || {});
+      renderFreshness(freshnessData);
       renderBooks(bookData.rows || []);
       patchWeekMonthStrip(bookData.rows || []);
       // /api/tournament returns either {variants:[...]} or [...] depending

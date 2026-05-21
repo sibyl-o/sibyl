@@ -1284,6 +1284,12 @@ from sibyl.cli.festina_cli import festina_app  # noqa: E402
 
 app.add_typer(festina_app, name="festina")
 
+# Paper-trading rollup CLI (2026-05-21 audit Phase 5b) — terminal-friendly
+# equivalent of the /api/portal/paper_trading dashboard endpoint.
+from sibyl.cli.paper_cli import paper_app  # noqa: E402
+
+app.add_typer(paper_app, name="paper")
+
 # Equities sub-app — currently exposes the ADR-002 §5.1 revalidation gate
 # (`sibyl equities revalidate`). Stream 7c.
 from sibyl.cli.equities_revalidate import equities_app  # noqa: E402
