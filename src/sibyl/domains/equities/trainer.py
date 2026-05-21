@@ -1075,6 +1075,21 @@ class EquitiesModelTrainer:
             except Exception:
                 financial_scores_df = pd.DataFrame()
 
+            # FMP value bundle (DCF, EV, dividends, TTM ratios+metrics,
+            # owner earnings, ratings) — 25 features via _FMP_VALUE_KEYS
+            # in extractor.py:443. Pre-2026-05-21 the extractor accepted
+            # `fmp_value_signals` but the trainer never passed it: every
+            # trained equities model had 25 silently-NaN value features.
+            # Caught by the post-#304 retrain — the FMP fetcher fix
+            # corrected the values, the ingest job wrote them to
+            # data/equities/fmp_value/<ticker>.parquet, but the
+            # feature_health.json artifact still showed fmp_roe_ttm /
+            # fmp_roa_ttm / fmp_fcf_yield_ttm at 100% NaN.
+            try:
+                fmp_value_df = store.load_fmp_value(ticker)
+            except Exception:
+                fmp_value_df = pd.DataFrame()
+
             # Compute forward returns for target creation
             prices_sorted = prices.sort_values("date").reset_index(drop=True)
             closes = prices_sorted.set_index("date")["close"]
@@ -1441,6 +1456,27 @@ class EquitiesModelTrainer:
                         ticker_rows, as_of=dt.date()
                     )
 
+                # FMP value bundle: PIT-filter the per-ticker parquet and
+                # take the most recent row as the snapshot. Wires
+                # _FMP_VALUE_KEYS (extractor.py:443, 25 features) into
+                # the feature panel. Pre-fix every fmp_* feature was
+                # silently NaN despite the ingest job writing correct
+                # values to fmp_value/<ticker>.parquet.
+                fmp_value_signals = None
+                if not fmp_value_df.empty and "date" in fmp_value_df.columns:
+                    pit_fv = fmp_value_df[fmp_value_df["date"] <= _pit_utc_ts(dt)]
+                    if not pit_fv.empty:
+                        latest = pit_fv.sort_values("date").iloc[-1]
+                        # Pass every numeric column — the extractor picks
+                        # the ones in _FMP_VALUE_KEYS and ignores the rest.
+                        fmp_value_signals = {
+                            col: float(latest[col])
+                            for col in latest.index
+                            if col != "date"
+                            and isinstance(latest[col], (int, float))
+                            and latest[col] == latest[col]  # not NaN
+                        }
+
                 # FMP forward dividend: pick next event by date column
                 fmp_dividend_signals = None
                 if ticker in fmp_dividends_by_ticker:
@@ -1552,6 +1588,11 @@ class EquitiesModelTrainer:
                         sec_8k_signals=sec_8k_signals,
                         sec_13d_signals=sec_13d_signals,
                         finnhub_earnings_signals=finnhub_earnings_signals,
+                        # FMP value bundle (25 features: DCF, EV, dividends,
+                        # TTM ratios/metrics, owner earnings, ratings scores).
+                        # Pre-2026-05-21 this kwarg was never set, so all 25
+                        # fmp_* features defaulted to NaN.
+                        fmp_value_signals=fmp_value_signals,
                     )
                 except Exception:
                     logger.debug(

@@ -1197,3 +1197,69 @@ class TestFeatureHealthDistribution:
         h = self._simulate_health(df)["feat"]
         # max is +inf → must be None, not float('inf')
         assert h["max"] is None or h["max"] != float("inf")
+
+
+# ------------------------------------------------------------------ #
+#  fmp_value wire-up (extractor → trainer signal pass-through)        #
+# ------------------------------------------------------------------ #
+
+
+class TestFmpValueWireUp:
+    """Trainer must pass fmp_value_signals to extractor.extract() — pre-
+    2026-05-21 the kwarg was never set, so every trained equities model
+    had 25 silently-NaN fmp_* features. The post-#304 retrain surfaced
+    this: the FMP fetcher fix → ingest job → parquet write was all
+    correct, but the trainer never read fmp_value/<ticker>.parquet.
+    """
+
+    def test_extractor_accepts_fmp_value_signals(self) -> None:
+        # Sanity: the extractor's keyword exists. If a future refactor
+        # renames it, this will fail-fast.
+        import inspect
+
+        from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+
+        sig = inspect.signature(EquitiesFeatureExtractor.extract)
+        assert "fmp_value_signals" in sig.parameters
+
+    def test_extractor_injects_keys_from_signals_dict(self) -> None:
+        """When a non-None fmp_value_signals dict is passed, the 25
+        _FMP_VALUE_KEYS get populated from it; absent keys default to NaN.
+        Locks the extractor's contract — if it changes, the trainer's
+        wire-up assumptions break."""
+        import numpy as np
+
+        from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+
+        extractor = EquitiesFeatureExtractor()
+        # Provide a subset of the 25 keys with realistic values.
+        signals = {
+            "fmp_roe_ttm": 1.4669,
+            "fmp_roa_ttm": 0.3303,
+            "fmp_fcf_yield_ttm": 0.0289,
+            # Intentionally omit the other 22 to verify NaN defaults.
+        }
+        # Minimum required inputs to make extract() return at all.
+        prices = pd.DataFrame(
+            {
+                "date": pd.date_range("2025-01-01", periods=60, tz="UTC"),
+                "close": np.linspace(100, 110, 60),
+                "open": np.linspace(99, 109, 60),
+                "high": np.linspace(101, 111, 60),
+                "low": np.linspace(98, 108, 60),
+                "volume": [1_000_000] * 60,
+            }
+        )
+        from datetime import UTC, datetime
+
+        features = extractor.extract(
+            prices=prices,
+            fundamentals={},
+            as_of=datetime(2025, 3, 1, tzinfo=UTC),
+            fmp_value_signals=signals,
+        )
+        # Provided keys land at correct value.
+        assert features.get("fmp_roe_ttm") == pytest.approx(1.4669)
+        assert features.get("fmp_fcf_yield_ttm") == pytest.approx(0.0289)
+        # Absent key from _FMP_VALUE_KEYS defaults to NaN (not 0).
+        assert np.isnan(features.get("fmp_dcf_value"))
