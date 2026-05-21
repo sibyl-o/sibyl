@@ -27,7 +27,10 @@ ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
     -config configs/paper_alpaca_covered_call.toml
 TimeoutStopSec=30
 KillSignal=SIGTERM
-Restart=on-failure
+# Restart=always per postmortem 2026-05-13 §C3 + check_restart_policy.py.
+# Shadow-soak service should recover from any crash (including clean
+# exit on transient FMP/Alpaca/IBKR failures), not just non-zero exits.
+Restart=always
 RestartSec=30
 RestartMaxDelaySec=120
 RestartSteps=5
