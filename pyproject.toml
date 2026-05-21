@@ -13,7 +13,7 @@ authors = [{ name = "dro" }]
 
 dependencies = [
     "httpx[http2]>=0.27",
-    "websockets>=13.0",
+    "websockets>=16.0",
     "cryptography>=48.0.0",  # CVE-2026-39892 buffer-overflow fix landed 46.0.7
     "typer>=0.12",
     "rich>=13.0",
