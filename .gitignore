@@ -161,3 +161,7 @@ data/lessons_vector.lance/
 # read by the pre-commit session guard. Local to each worktree, never committed.
 .claude-session.json
 data/unit_drift.json
+
+# Tier-2 audit (2026-05-21): runtime invariant check outputs.
+data/env_perms.json
+data/post_boot_sanity.json
