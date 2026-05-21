@@ -1,0 +1,40 @@
+[Unit]
+Description=Sibyl-DX OCaml covered-call shadow soak (W6, ADR-002 shadow)
+After=network-online.target sibyl-options-chain.service sibyl-options-data.service
+Wants=network-online.target sibyl-options-chain.service sibyl-options-data.service
+
+# 4-week paper soak per inherited-raven W6 §soak gate:
+#   IC > 0, assignment_rate < 25%, max_loss < 1.5x avg_theta
+# Only after all three pass does covered_call promote to live (manual
+# operator change to ocaml/bin/main.ml::adr002_allowed).
+
+[Service]
+Type=simple
+User=sibyl
+Group=sibyl
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+# Shadow opt-in: covered_call is NOT on the ADR-002 production
+# allowlist. This env var adds it ONLY for this service unit; other
+# OCaml engine invocations (sibyl-dx-paper.service) without the var
+# still refuse to run covered_call.
+Environment=SIBYL_ADR002_SHADOW=true
+ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
+# Auto-clear halt.json same as sibyl-dx-paper.service does (PR #144).
+ExecStartPre=/home/sibyl/sibyl/scripts/clear_shutdown_halt.sh
+ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
+    paper-alpaca \
+    -config configs/paper_alpaca_covered_call.toml
+TimeoutStopSec=30
+KillSignal=SIGTERM
+Restart=on-failure
+RestartSec=30
+RestartMaxDelaySec=120
+RestartSteps=5
+MemoryMax=1G
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-dx-covered-call
+
+[Install]
+WantedBy=default.target

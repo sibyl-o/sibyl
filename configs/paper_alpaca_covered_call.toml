@@ -1,0 +1,47 @@
+# Sibyl-DX paper trading — covered_call shadow soak (W6).
+#
+# ADR-002 status: SHADOW. Strategy reads festina_conviction.json the
+# same way csp does, and writes only to /tmp/sibyl-dx/{contract_edges,
+# copy_fills}.json — never to a live exchange. Activated by
+# SIBYL_ADR002_SHADOW=true in the systemd unit; without that env var
+# the OCaml engine refuses to boot this config.
+#
+# Soak gate (4 weeks, per inherited-raven W6 §soak gate):
+#   * IC > 0 measured against next-Tuesday underlying close
+#   * assignment_rate < 25%
+#   * max_single_position_loss < 1.5x avg_theta_collected
+#
+# Only after all three gates pass for the full 4-week window does the
+# operator flip to live by adding "covered_call" to the production
+# allowlist in ocaml/bin/main.ml:460 (NOT this config — production
+# uses paper_alpaca_dx_full.toml-style configs that gate on Festina
+# conviction).
+
+[exchange]
+exchange = "alpaca"
+paper_mode = true
+
+[general]
+mode = "paper"
+checkpoint_path = "data/dx_paper_covered_call_checkpoint.json"
+ipc_dir = "/tmp/sibyl-dx"
+# The covered_call strategy sells calls against long underlying positions.
+# It reads /tmp/sibyl-dx/festina_conviction.json (written by Python
+# `sibyl festina execute`) and only sells covered calls on names present
+# in Festina's HOLD set (top conviction; selling calls on WATCH/TRIM
+# names would risk getting assigned during a recovery).
+#
+# Keep this list broad enough to cover the full Festina HOLD universe
+# you want Alpaca feeds for. Names here that aren't in the Festina
+# HOLD set simply get no covered-call activity — they do not get
+# traded autonomously.
+instruments = ["SPY", "QQQ", "IWM", "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "AMD", "HOOD", "SOFI", "PLTR", "F", "T", "BAC", "INTC"]
+
+[strategy]
+name = "covered_call"
+# Covered-call strategy reads its config from the default in
+# ocaml/lib/trading/covered_call_strategy.ml::default_config. The
+# scheme matches csp — conviction-gated, festina-IPC-fed. Tuning
+# parameters land in a [strategy.covered_call] section here once a
+# Schema entry exists for them; for now default_config is a sane
+# starting point per Israelov 2014 strike selection.
