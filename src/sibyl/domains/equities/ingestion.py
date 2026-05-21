@@ -1369,7 +1369,20 @@ class EquityIngestion:
         self,
         tickers: list[str],
     ) -> dict[str, int]:
-        """Fetch DCF, EV, dividends, TTM ratios, owner earnings, ratings from FMP."""
+        """Fetch DCF, EV, dividends, TTM ratios, owner earnings, ratings from FMP.
+
+        Two writes per ticker:
+          1. Current snapshot (DCF + EV + dividends + TTM + ratings) dated today.
+          2. Historical annuals (up to 10y) — ROE / ROA / FCF yield / margins
+             at fiscal-year-end dates. Critical for PIT-correct training:
+             without these, a model trained on 2020-2025 data has no fmp_value
+             signal for those years (the snapshot is dated TODAY, not the
+             training-period dates). Surfaced 2026-05-21 when the post-#326
+             retrain showed 100% NaN despite the wire-up being correct.
+
+        The parquet's merge-by-date dedup makes this idempotent: historical
+        rows get refreshed if FMP later corrects a fiscal-year value.
+        """
         from sibyl.domains.equities.data.fmp_value_fetcher import FMPValueFetcher
 
         fetcher = FMPValueFetcher()
@@ -1378,10 +1391,12 @@ class EquityIngestion:
         try:
             for i, ticker in enumerate(tickers):
                 try:
+                    # 1. Current snapshot (DCF, EV, dividends, ratings — fields
+                    # that don't have per-period history on FMP Starter).
                     data = await fetcher.fetch(ticker)
                     if data:
                         signals = FMPValueFetcher.compute_signals(data)
-                        df = pd.DataFrame(
+                        snapshot_df = pd.DataFrame(
                             [
                                 {
                                     "date": pd.Timestamp.now().strftime("%Y-%m-%d"),
@@ -1389,7 +1404,15 @@ class EquityIngestion:
                                 }
                             ]
                         )
-                        total += self._store.save_fmp_value(ticker, df)
+                        total += self._store.save_fmp_value(ticker, snapshot_df)
+
+                    # 2. Historical annuals (ROE/ROA/FCF-yield/margins at
+                    # past fiscal-year-end dates — PIT-correct for training).
+                    history = await fetcher.fetch_historical_annual(ticker, limit=10)
+                    if history:
+                        hist_df = pd.DataFrame(history)
+                        total += self._store.save_fmp_value(ticker, hist_df)
+
                     if (i + 1) % 50 == 0:
                         logger.info("fmp_value [%d/%d]", i + 1, len(tickers))
                 except Exception:
