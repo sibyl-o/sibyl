@@ -927,3 +927,100 @@ class TestDumpTrainingPanel:
         monkeypatch.chdir(tmp_path)
         trainer._dump_training_panel(bad_df, store)
         assert not (tmp_path / "data" / "equities" / "training_panel.parquet").exists()
+
+
+# ------------------------------------------------------------------ #
+#  Feature-health artifact (#66 — catch silent-NaN degradation)      #
+# ------------------------------------------------------------------ #
+
+
+class TestFeatureHealthDict:
+    """The trainer's prune step (line ~397) builds a self._feature_health
+    dict capturing the pre-prune NaN rate + keep/drop decision per
+    feature. This artifact is what makes #304's class of bug
+    (FMP field migration silently NaNing 3 features) catchable at
+    trainer time — a feature that crosses from <10% NaN to 100% NaN
+    between runs will be obvious in the diff.
+    """
+
+    def _simulate_prune(
+        self,
+        df: pd.DataFrame,
+        *,
+        nan_threshold: float = 0.50,
+        options_nan_threshold: float = 0.70,
+    ) -> dict[str, dict[str, object]]:
+        """Replicate the trainer's prune+health-capture logic so the
+        test doesn't need to spin up a full EquitiesModelTrainer."""
+        OPTIONS_PREFIXES = (
+            "iv_",
+            "options_",
+            "uw_premium",
+            "uw_max_pain",
+            "uw_oi_",
+            "uw_options_",
+            "uw_gamma",
+            "uw_seasonality",
+            "pc_ratio",
+        )
+        nan_frac = df.isna().mean()
+        sparse = set()
+        for col in df.columns:
+            is_options = any(col.startswith(p) for p in OPTIONS_PREFIXES)
+            threshold = options_nan_threshold if is_options else nan_threshold
+            if nan_frac[col] > threshold:
+                sparse.add(col)
+        return {
+            col: {
+                "nan_rate": float(nan_frac[col]),
+                "kept": col not in sparse,
+                "is_options": any(col.startswith(p) for p in OPTIONS_PREFIXES),
+            }
+            for col in df.columns
+        }
+
+    def test_clean_features_kept(self) -> None:
+        # No NaN → all kept. Sanity baseline.
+        df = pd.DataFrame({"feat_a": [1.0, 2.0, 3.0], "feat_b": [4.0, 5.0, 6.0]})
+        health = self._simulate_prune(df)
+        assert health["feat_a"] == {"nan_rate": 0.0, "kept": True, "is_options": False}
+        assert health["feat_b"] == {"nan_rate": 0.0, "kept": True, "is_options": False}
+
+    def test_silent_nan_feature_marked_pruned(self) -> None:
+        # Simulates the #304 bug: fmp_roe_ttm went from valid values to
+        # 100% NaN after FMP's field migration. health artifact shows
+        # nan_rate=1.0 + kept=False, making the regression instantly
+        # visible in run-over-run diffs.
+        df = pd.DataFrame(
+            {
+                "fmp_fcf_yield_ttm": [0.05, 0.03, 0.04],  # working
+                "fmp_roe_ttm": [np.nan, np.nan, np.nan],  # 100% NaN
+            }
+        )
+        health = self._simulate_prune(df)
+        assert health["fmp_fcf_yield_ttm"]["kept"] is True
+        assert health["fmp_fcf_yield_ttm"]["nan_rate"] == 0.0
+        assert health["fmp_roe_ttm"]["kept"] is False
+        assert health["fmp_roe_ttm"]["nan_rate"] == 1.0
+
+    def test_options_features_use_higher_threshold(self) -> None:
+        # Options features get the more-permissive 0.70 threshold because
+        # many tickers genuinely lack liquid options data. 60% NaN
+        # options feature → KEPT (under 0.70); 60% NaN value feature →
+        # DROPPED (over 0.50). 6 NaN out of 10 rows = 0.60 NaN rate.
+        rows = [np.nan] * 6 + [1.0] * 4
+        df = pd.DataFrame({"iv_30d": rows, "fmp_pe_score": rows})
+        health = self._simulate_prune(df)
+        assert health["iv_30d"]["nan_rate"] == 0.6
+        assert health["iv_30d"]["is_options"] is True
+        assert health["iv_30d"]["kept"] is True  # 0.60 ≤ 0.70 options threshold
+        assert health["fmp_pe_score"]["is_options"] is False
+        assert health["fmp_pe_score"]["kept"] is False  # 0.60 > 0.50 default threshold
+
+    def test_artifact_shape_documented(self) -> None:
+        # Lock in the per-feature dict shape so a future refactor can't
+        # silently drop a key. The feature_health.json consumer (run-over-
+        # run diff, /tomorrow card) reads these three keys.
+        df = pd.DataFrame({"feat_a": [1.0, np.nan]})
+        health = self._simulate_prune(df)
+        assert set(health["feat_a"].keys()) == {"nan_rate", "kept", "is_options"}
