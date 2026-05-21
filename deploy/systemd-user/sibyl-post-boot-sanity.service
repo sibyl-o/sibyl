@@ -15,6 +15,11 @@ Wants=sibyl-runner-liveness.service
 [Service]
 Type=oneshot
 WorkingDirectory=/home/sibyl/sibyl
+# claude CLI lives at ~/.local/bin/claude — without this, the
+# claude_cli check inside post_boot_sanity.sh FAILs even when the
+# binary is properly installed (systemd-user default PATH lacks
+# ~/.local/bin). Mirrors the pattern in gh-runner.service.
+Environment="PATH=/home/sibyl/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ExecStart=/bin/bash /home/sibyl/sibyl/scripts/post_boot_sanity.sh
 # On non-zero exit (any check FAILED) emit a structured webhook alert
 # via the existing alert_manager surface. Same idiom as

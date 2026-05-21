@@ -77,10 +77,14 @@ fi
 # ─── Check 3: claude CLI on PATH ──────────────────────────────────
 # OpenClaw + CI fail-dispatcher both spawn `claude` subprocesses.
 # Missing claude = both halt silently. Postmortem §11.
+# Belt-and-suspenders: PATH check first, then explicit ~/.local/bin
+# (the canonical install location), then any other known place.
 if command -v claude >/dev/null 2>&1; then
     record "claude_cli" pass "$(command -v claude)"
+elif [ -x "$HOME/.local/bin/claude" ]; then
+    record "claude_cli" pass "$HOME/.local/bin/claude (not on PATH)"
 else
-    record "claude_cli" fail "claude not on PATH — OpenClaw + CI dispatcher will fail"
+    record "claude_cli" fail "claude not on PATH and not at ~/.local/bin/claude — OpenClaw + CI dispatcher will fail"
 fi
 
 # ─── Check 4: no zombie trader processes ──────────────────────────
