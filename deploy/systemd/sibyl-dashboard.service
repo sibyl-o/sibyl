@@ -1,5 +1,7 @@
 [Unit]
 Description=Sibyl ops portal (FastAPI dashboard at sibyl.oldham.io)
+StartLimitBurst=5
+StartLimitIntervalSec=300
 After=network-online.target
 Wants=network-online.target
 
@@ -17,7 +19,7 @@ EnvironmentFile=/etc/sibyl/env
 # CF Access is the perimeter for external traffic; everything reaching this
 # port is already inside one of the three trusted overlays.
 ExecStart=/home/sibyl/sibyl/.venv/bin/uvicorn sibyl.monitoring.ops_dashboard:_bg_app_factory --factory --host 0.0.0.0 --port 8271
-Restart=on-failure
+Restart=always
 RestartSec=5
 TimeoutStartSec=60
 # uvicorn handles SIGINT cleanly (FastAPI lifespan + Postgres pool drain) but

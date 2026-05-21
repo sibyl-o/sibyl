@@ -1,5 +1,7 @@
 [Unit]
 Description=Sibyl-DX OCaml derivatives engine (paper, Deribit vol arb)
+StartLimitBurst=5
+StartLimitIntervalSec=300
 After=network-online.target sibyl-edge-scanner.service
 Wants=network-online.target sibyl-edge-scanner.service
 
@@ -22,7 +24,7 @@ ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
     -config ocaml/configs/paper_vol_arb.toml
 TimeoutStopSec=30
 KillSignal=SIGTERM
-Restart=on-failure
+Restart=always
 RestartSec=30
 RestartMaxDelaySec=120
 RestartSteps=5

@@ -1,5 +1,7 @@
 [Unit]
 Description=Sibyl equities paper trader (Alpaca)
+StartLimitBurst=5
+StartLimitIntervalSec=300
 After=network-online.target
 Wants=network-online.target
 Before=sibyl-dx-live.service sibyl-dx-paper.service
@@ -24,7 +26,7 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run \
 WatchdogSec=1800
 TimeoutStopSec=30
 KillSignal=SIGTERM
-Restart=on-failure
+Restart=always
 RestartSec=10
 RestartMaxDelaySec=120
 RestartSteps=5

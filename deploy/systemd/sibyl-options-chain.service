@@ -1,5 +1,7 @@
 [Unit]
 Description=Sibyl options chain fetcher (Alpaca → IPC for OCaml DX)
+StartLimitBurst=5
+StartLimitIntervalSec=300
 After=network-online.target
 Wants=network-online.target
 
@@ -24,7 +26,7 @@ ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
 ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/options_chain_service.py \
     --interval 300 \
     --universe-file configs/festina_universe.txt
-Restart=on-failure
+Restart=always
 RestartSec=60
 MemoryMax=512M
 StandardOutput=journal

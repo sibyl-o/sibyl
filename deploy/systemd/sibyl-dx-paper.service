@@ -1,5 +1,7 @@
 [Unit]
 Description=Sibyl-DX OCaml derivatives engine (paper, Alpaca options)
+StartLimitBurst=5
+StartLimitIntervalSec=300
 After=network-online.target sibyl-options-chain.service sibyl-options-data.service
 Wants=network-online.target sibyl-options-chain.service sibyl-options-data.service
 
@@ -20,7 +22,7 @@ ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
     -config configs/paper_alpaca_delta_hedge.toml
 TimeoutStopSec=30
 KillSignal=SIGTERM
-Restart=on-failure
+Restart=always
 RestartSec=30
 RestartMaxDelaySec=120
 RestartSteps=5

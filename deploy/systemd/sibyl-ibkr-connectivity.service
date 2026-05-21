@@ -1,6 +1,12 @@
 [Unit]
 Description=Sibyl IBKR Gateway connectivity probe
 Documentation=https://github.com/raold/sibyl
+# 2026-05-21 Tier-2 audit: crash-loop guard. If the service restarts
+# more than 5 times within 5 minutes, systemd gives up and the
+# operator gets a loud failure on the dashboard rather than a silent
+# infinite-loop. Defends against config-typo crash spirals.
+StartLimitBurst=5
+StartLimitIntervalSec=300
 # Independent of the gateway service — runs even when ibgateway is down,
 # which is precisely when we need to alert.
 After=network-online.target
@@ -15,7 +21,7 @@ EnvironmentFile=-%h/sibyl/.env
 Environment=PYTHONUNBUFFERED=1
 ExecStart=%h/.local/bin/uv run python -m sibyl.monitoring.ibkr_connectivity
 
-Restart=on-failure
+Restart=always
 RestartSec=15
 TimeoutStartSec=60
 

@@ -1,5 +1,7 @@
 [Unit]
 Description=Sibyl Weather FX paper trader (ForecastEx GFS)
+StartLimitBurst=5
+StartLimitIntervalSec=300
 # NOTE: separate from sibyl-paper-weather.service which runs the
 # regular weather domain XGBoost trader (paper_state_weather_v2.json).
 # This service drives the Weather FX strategy via paper_weather_fx.py
@@ -24,7 +26,7 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/paper_weather_fx.py \
 WatchdogSec=7200
 KillSignal=SIGTERM
 TimeoutStopSec=30
-Restart=on-failure
+Restart=always
 RestartSec=30
 RestartMaxDelaySec=300
 RestartSteps=5

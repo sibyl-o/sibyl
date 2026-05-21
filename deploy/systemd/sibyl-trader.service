@@ -5,6 +5,8 @@
 # To run as research: systemctl --user start sibyl-trader AFTER manually
 # confirming /etc/sibyl/config.toml is a paper-mode config.
 Description=Sibyl prediction market trader (RESEARCH-ONLY, no live Kalshi/Polymarket per ADR-002)
+StartLimitBurst=5
+StartLimitIntervalSec=300
 After=postgresql.service network-online.target
 Wants=network-online.target
 
@@ -17,7 +19,7 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --config /etc/sibyl/config.toml 
 WatchdogSec=60
 TimeoutStopSec=30
 KillSignal=SIGTERM
-Restart=on-failure
+Restart=always
 RestartSec=10
 RestartMaxDelaySec=120
 RestartSteps=5

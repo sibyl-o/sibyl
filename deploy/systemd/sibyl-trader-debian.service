@@ -3,6 +3,8 @@
 # sibyl-trader.service — retained only as a Debian-specific variant for
 # replay scenarios. No [Install] block so it cannot be `systemctl enable`d.
 Description=Sibyl prediction market trader (DEPRECATED — ADR-002, Debian variant)
+StartLimitBurst=5
+StartLimitIntervalSec=300
 After=network-online.target
 Wants=network-online.target
 
@@ -15,7 +17,7 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --config /etc/sibyl/config.toml 
 WatchdogSec=60
 TimeoutStopSec=30
 KillSignal=SIGTERM
-Restart=on-failure
+Restart=always
 RestartSec=10
 RestartMaxDelaySec=120
 RestartSteps=5

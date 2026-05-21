@@ -1,5 +1,7 @@
 [Unit]
 Description=Sibyl chat-ops Telegram poller (delivers pending HALT/PROMOTE/etc actions + drains callback presses)
+StartLimitBurst=5
+StartLimitIntervalSec=300
 After=network-online.target
 Wants=network-online.target
 # Self-disabled until operator provides TELEGRAM_BOT_TOKEN + TELEGRAM_USER_ID
@@ -16,7 +18,7 @@ WorkingDirectory=/home/sibyl/sibyl
 #   - read callback_query updates (button presses) → confirm/deny actions
 #   - 25s long-poll timeout per Telegram round-trip
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl chatops poll --forever --idle-sleep-s 5
-Restart=on-failure
+Restart=always
 RestartSec=30
 TimeoutStopSec=15
 KillSignal=SIGINT
