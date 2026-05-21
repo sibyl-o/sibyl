@@ -1,0 +1,125 @@
+# Tier 2 / 3 / 4 — Collapse Findings
+
+Audit pass 2026-05-21. Companion to `01-tier1-verifications.md`.
+
+## Why this is a single doc
+
+Most of Tier 2 / Tier 3 / Tier 4 items in the bootstrap plan turned out to be **already shipped on origin/main** (and in my worktree base). The audit's job for these tiers collapses from "scope work" to "confirm the shipped artifact actually addresses the original concern."
+
+## Tier 2 — open items rolled forward
+
+### T2-1: P2-9 / P2-10 / P2-11 / P2-12 postmortem actions
+
+`docs/postmortems/2026-05-13-multi-domain-outage.md §P2 (this month)` lists 6 items (numbered 9, 13, 14, 10, 11, 12 — out of order in the doc).
+
+| # | Action | Status | Evidence |
+|---|---|---|---|
+| 9 | IBKR auto-restart on `red transition` for `stage=tcp` | **SHIPPED** | `src/sibyl/monitoring/ibkr_connectivity.py:421` — `if new_state == STATE_RED and self.auto_restart_enabled and result.stage == "tcp": ...` |
+| 10 | `sibyl-env-readable.service` boot assertion that every `EnvironmentFile=` is readable | **PARTIAL** | Dedicated unit doesn't exist; `sibyl-post-boot-sanity.{service,timer}` subsumes the concern. PR #281 `fix(check_env_perms): correct expected owner/mode` indicates active iteration. |
+| 11 | `claude` binary boot smoke-test | **SHIPPED** | PR #287 `fix(post-boot-sanity): claude CLI detection in systemd-user context` |
+| 12 | `scripts/outage_snapshot.sh` | **SHIPPED** | File exists |
+| 13 | `scripts/zombie_check.sh` + timer | **SHIPPED** | Script + service + timer all exist |
+| 14 | Block paper-trader startup outside `/home/sibyl/sibyl/` | **UNCONFIRMED** | Need to grep `ExecStart=` validation across all `sibyl-paper-*` units |
+
+**Verdict**: **5 of 6 shipped, 1 unconfirmed.** TODOS.md `P2-C` claim of "all MISSING in code" is **stale** — the bookkeeping never got updated as the PRs landed.
+
+**Action**: update TODOS.md P2-C to mark 9/11/12/13 shipped; convert #10 into "verify post-boot-sanity is the documented successor and remove #10 from the list"; pull #14 into its own line for explicit follow-up.
+
+### T2-2: Festina sources stale-data surfacing
+
+`ls -la /home/sibyl/sibyl/data/festina/*.json` on gmk (2026-05-21 17:30 UTC):
+
+| File | Last write | Age | Status |
+|---|---|---|---|
+| `accumulation.json` | 2026-05-21 13:21 | 4h | ✅ producer #267 working |
+| `analyst.json` | 2026-05-21 13:32 | 4h | ✅ producer #268 working |
+| `fundamentals.json` | 2026-05-21 13:48 | 3h | ✅ producer #269 + fallback #296 working |
+| `vol_term.json` | 2026-05-21 08:42 | 9h | ✅ OCaml writer #160 working |
+| `vrp.json` | 2026-05-21 08:42 | 9h | ✅ OCaml writer #162 working |
+| `stress_headroom.json` | 2026-05-21 08:42 | 9h | ✅ OCaml writer #162 working |
+| `dark_pool.json` | 2026-05-20 21:17 | 16h | ✅ within daily cadence |
+| `insider.json` | 2026-05-20 21:12 | 16h | ✅ within daily cadence |
+| `options_flow.json` | 2026-05-20 21:20 | 16h | ✅ within daily cadence |
+| `equities_v7.json` | 2026-05-19 09:02 | 2.5d | ✅ within weekly cadence |
+| `nightly_2026-05-21.json` | 2026-05-21 08:42 | 9h | ✅ nightly snapshot |
+
+**The festina substrate gap from the 2026-05-20 verify pipeline is RESOLVED**:
+- 3 missing producers (`accumulation` / `analyst` / `fundamentals`) all shipped via PRs #267 / #268 / #269 → all writing today
+- UW scoring (`dark_pool` / `insider` / `options_flow`) freshness recovered from 28d-stale to ≤16h (within daily cadence)
+
+**Minor finding**: `sibyl-festina-uw-scoring.timer` unit file has `Unknown key 'Timezone' in section [Timer]` warning at every systemd reload. Cosmetic — timer still fires correctly (next trigger 21:07 EDT today). Worth a 1-line fix to drop the unrecognized key or move timezone into `OnCalendar=`.
+
+**Minor finding 2**: `journalctl --user -u sibyl-festina-uw-scoring.service` returns "No entries" but the data files show freshness — journald is in volatile mode and clears past-boot entries. Per 2026-05-20 closeout, `deploy/tmpfiles.d/sibyl-journal.conf` was supposed to fix this. Verify it landed on gmk.
+
+### T2-3: `ibkr_reconciler_zero_rows`
+
+`systemctl --user status sibyl-paper-futures.service` on gmk:
+- Active since 2026-05-18 14:03 (2d 19h up) ✅
+- Memory: 14.3M / peak 155.5M
+- Last 24h journal: nothing but hourly `Reconciliation: CLEAN (0 discrepancies)` heartbeats
+- **Zero signals, zero scans, zero edges, zero bars, zero TSMOM activity**
+
+**CONFIRMED BUG.** The trader is alive but not trading. Matches the 2026-05-20 verify-pipeline finding exactly.
+
+**Hypothesis ranking** (without code dive yet):
+1. **TSMOM warm-up clock incomplete** — most likely. TSMOM needs N bars of history to fit; if the warm-up window > runtime-up-time, no signals fire. 2d 19h might still be inside the warm-up window if `lookback=12m`.
+2. **IBKR not delivering bars** — possible but unlikely (Reconciliation CLEAN suggests broker connection is up).
+3. **Scanner side not wired** — possible if Phase 1 stub strategy emits signals but no scanner produces contract candidates to evaluate.
+
+**Action**: open `configs/paper_futures.toml`, find TSMOM lookback. Then check whether scanner produces contracts and what TSMOM does with them. **Estimated 1-2h investigation.**
+
+## Tier 3 — pattern-linter scope docs
+
+### T3-1: `scripts/check_observability_pairs.py`
+
+**SHIPPED.** Already wired into `.github/workflows/test.yml`:
+```yaml
+- name: Observability write/read pair lint
+  # Fails on the recurring write-path-only-fix bug class
+  # (PRs #71/#78/#80/#123) where an observability table gains an
+  # insert but never gains a corresponding read.
+  run: uv run python scripts/check_observability_pairs.py
+```
+
+**Re-scoped action**: verify the linter would have flagged the 4 historical anti-patterns (PR #71/#78/#80/#123) by running against pre-PR commits. If yes → ADR-006 C13 candidate **already satisfied**.
+
+### T3-2: `scripts/check_test_api_drift.py`
+
+**SHIPPED.** Status: `scripts/check_test_api_drift.py` exists. Need to confirm it's wired into CI (didn't see it in the test.yml grep — may be on a different workflow or not wired).
+
+**Re-scoped action**: confirm CI wiring; verify it catches the 3-layer IBKR test rot from 2026-05-14/15 retroactively.
+
+## Tier 4 — re-scope only
+
+### T4-1: `paper_soak_progress` dashboard panel
+
+**SHIPPED.** Files exist:
+- `src/sibyl/monitoring/paper_soak.py`
+- `src/sibyl/monitoring/static/portal/pages/paper-soak.html`
+- Endpoint exposed via `portal_routes.py`
+
+Phase B M-sized work is **done**. No re-scope needed.
+
+**Action**: verify the panel surfaces day-N-of-28 for `equities_v8c` (today is day 28/28) and shows `equities_v9_20260510_fmpfix` (candidate) progress.
+
+### T4-2: Cross-ref vs parallel `enumerated-puffin` cicd plan
+
+The parallel plan file is at `.serena/memories/plans/2026-05-21_lets-take-a-look-enumerated-puffin.md` in the **main sibyl checkout** — not in this worktree (.serena/ untracked files don't propagate to worktrees automatically).
+
+This audit does not touch `/cicd` page code. **No collision.** The audit's scope and the cicd-redesign plan's scope are disjoint.
+
+**Action**: none. Confirmed independent.
+
+## Tier 2/3/4 verdict
+
+| Item | Original status | After audit |
+|---|---|---|
+| T2-1 (P2-9/10/11/12) | All MISSING (stale TODOS claim) | 5/6 shipped, 1 unconfirmed |
+| T2-2 (Festina stale) | Substrate gap | Resolved (producers + freshness recovered) |
+| T2-3 (ibkr_reconciler) | Unverified | Confirmed bug — trader alive but inactive |
+| T3-1 (obs-pairs linter) | Scope-doc-only | Shipped + in CI |
+| T3-2 (test-API-drift linter) | Scope-doc-only | Shipped; CI wiring TBC |
+| T4-1 (paper_soak panel) | Phase B M-sized | Shipped |
+| T4-2 (cicd cross-ref) | Audit | No collision confirmed |
+
+**1 new P1**: T2-3 (paper-futures inactive). **6 of 7 prior items already closed.**

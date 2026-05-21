@@ -1,0 +1,33 @@
+=== crypto reconciliation report ===
+May 21 13:07:20 gmk sibyl[10148]: {"event": "Reconciliation found 1 discrepancies (1 critical)", "logger": "sibyl.execution.reconciliation", "level": "warning", "timestamp": "2026-05-21T17:07:20.009743Z"}
+May 21 13:07:20 gmk sibyl[10148]: {"event": "Reconciliation: ISSUES (1 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T17:07:20.009856Z"}
+May 21 13:07:20 gmk sibyl[10148]: {"event": "Reconciliation: 14 consecutive critical rounds \u2014 triggering kill switch", "logger": "sibyl.execution.live_trader", "level": "error", "timestamp": "2026-05-21T17:07:20.009925Z"}
+May 21 13:07:20 gmk sibyl[10148]: {"event": "[WARNING] Risk Breach: reconciliation: 1 critical discrepancies (consecutive=14) (contract: )", "logger": "sibyl.monitoring.alert_manager", "level": "warning", "timestamp": "2026-05-21T17:07:20.010006Z"}
+
+=== nhl reconciliation report ===
+May 21 13:07:13 gmk sibyl[10028]: {"event": "Reconciliation found 1 discrepancies (1 critical)", "logger": "sibyl.execution.reconciliation", "level": "warning", "timestamp": "2026-05-21T17:07:13.648425Z"}
+May 21 13:07:13 gmk sibyl[10028]: {"event": "Reconciliation: ISSUES (1 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T17:07:13.648536Z"}
+May 21 13:07:13 gmk sibyl[10028]: {"event": "Reconciliation: 7 consecutive critical rounds \u2014 triggering kill switch", "logger": "sibyl.execution.live_trader", "level": "error", "timestamp": "2026-05-21T17:07:13.648606Z"}
+May 21 13:07:13 gmk sibyl[10028]: {"event": "[WARNING] Risk Breach: reconciliation: 1 critical discrepancies (consecutive=7) (contract: )", "logger": "sibyl.monitoring.alert_manager", "level": "warning", "timestamp": "2026-05-21T17:07:13.648685Z"}
+
+=== whether PR #123 commit landed ===
+6c888bb2 infra: Tier-2 phase δ — /health/freshness + disk-hygiene sweeper + rollback --full (#297)
+b858684b fix(festina): fundamentals producer falls back to /key-metrics-ttm fields (#296)
+f99939c3 feat(ocaml): covered-call shadow soak via SIBYL_ADR002_SHADOW (W6) (#295)
+7d3df12d feat(webhooks): in-memory dedup layer with TTL + CRITICAL bypass (#294)
+1b9df01e fix(post-boot-sanity): claude CLI detection in systemd-user context (#287)
+73dc127f fix(check_env_perms): correct expected owner/mode per postmortem + live state (#281)
+4ef0dded fix(festina): bump FMP throttle defaults to actually fit Starter 300/min (#279)
+a3baa427 infra: Tier-2 phase β — env-perms invariant timer + post-boot-sanity oneshot (#278)
+5e9ac1cf fix(festina): add inter-request throttle to analyst + fundamentals producers (#277)
+36e5648a infra: Tier-2 phase α — slice-sync, drift gate, Restart=always audit, deselect TTL (#276)
+3da48c6f fix(halt-scrubber): correct DashboardDataReader import + project_root arg (#275)
+6221ebe0 feat(portal+ci): /prs PR-fleet page + /cicd Tier-1 audit rollups + saturation fixes (#273)
+ea0e4d37 feat(festina): ship fundamentals source adapter + value/quality producer (#43.3) (#269)
+cd39255b ci: 3 drive-by main-broken-window fixes (F13) (#264)
+bf3f5f86 feat(festina): ship analyst source adapter + revision-momentum producer (#43.2) (#268)
+5c48061b feat(monitoring): stale-halt scrubber (W7.1) (#271)
+d00ba9dd feat(futures): ship continuous-futures parquet pipeline + flip series_source (#45.A) (#270)
+9ffdbf9d feat(festina): ship accumulation A/D producer + systemd timer (#43.1) (#267)
+65cbf566 fix(tests): unpin shap floor assertion from 0.43 (#272)
+00a79def chore(deps-dev): update psycopg2-binary requirement from >=2.9 to >=2.9.12 (#266)

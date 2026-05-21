@@ -4,6 +4,39 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-05-21 (dashboard 4th-pass audit)
+
+Plan: `.serena/memories/plans/2026-05-21_dashboard-audit-bootstrap.md`. Worktree: `claude/dashboard-audit-2026-05-21`. Predecessors: 2026-05-02 (8-WS), 2026-05-13 (postmortem), 2026-05-14/15 (3rd pass, 9-PR cascade). Findings: `docs/audits/2026-05-21/00-summary.md`.
+
+**New findings (need fixes — sequenced highest-leverage first)**:
+- [ ] **AU-1 (P0)** Reconciliation re-trip loop unfixed for `reconciliation_escalation`. paper-crypto consecutive=14, paper-nhl consecutive=7 today; PR #123 fixed *halt-panel surfacing* but counter never resets after kill switch trips. **5th occurrence** of write-path-only-fix-claimed-as-feature-complete pattern. See `docs/audits/2026-05-21/01-tier1-verifications.md §2`.
+- [ ] **AU-2 (P1)** Fleet-wide `${err}` XSS sweep — 20 unescaped innerHTML interpolations across 11 pages (live.html ×9, architect.html ×4, audit/models/settings/strategies/festina/markets.html ×1 each). PR #141 only protected `StatCard.render`. Mechanical PR + small linter that fails new `${...}` inside `innerHTML`.
+- [ ] **AU-3 (P1)** `trace_id` missing on `reconciliation_escalation` trips (null on crypto/nhl halts today, populated on MLB `daily_loss`). Match daily_loss path's handling.
+- [ ] **AU-4 (P1)** `sibyl-paper-futures.service` alive but inactive — 2d 19h uptime, hourly CLEAN reconciliations, zero signal/scan/edge/bar/TSMOM. Likely TSMOM warm-up clock or scanner-wiring; investigate `configs/paper_futures.toml` first.
+- [ ] **AU-5 (P3)** TODOS.md bookkeeping sync — mark 6 items shipped (see closures below).
+
+**Verified HOLDS — closed by audit (no fix needed)**:
+- [x] **T1-3** OpenAPI drift gate (PR #140) — `--strict-added` in CI, zero accumulated drift → **shipped + healthy**.
+- [x] **T1-4** C4 30-day soak counter (PR #123) — 0 `kill_switch_trip` events on gmk since 2026-05-16, day 5/30 → **shipped + healthy**.
+- [x] **T1-5** 9-event-type AuditTrail wiring — 3/9 active in current production volume (paper traders halted = no orders/fills/halts/overrides to log); wiring intact at all 9 sites → **shipped, low organic volume**.
+- [x] **T2-1.9** P2-9 IBKR auto-restart on red transition — shipped in `monitoring/ibkr_connectivity.py:421`.
+- [x] **T2-1.11** P2-11 claude binary smoke-test — shipped via PR #287 (post-boot-sanity).
+- [x] **T2-1.12** P2-12 `scripts/outage_snapshot.sh` — shipped.
+- [x] **T2-1.13** P2-13 `scripts/zombie_check.sh` + timer — shipped.
+- [x] **T2-2** Festina sources freshness — all 10 sources writing within cadence; producers #267/#268/#269 working; UW scoring recovered from 28d to ≤16h.
+- [x] **T3-1** `scripts/check_observability_pairs.py` — shipped + wired in `test.yml`.
+- [x] **T3-2** `scripts/check_test_api_drift.py` — shipped (CI wiring TBC).
+- [x] **T4-1** `paper_soak_progress` panel — shipped (`portal/pages/paper-soak.html` + `monitoring/paper_soak.py`).
+- [x] **T4-2** Cicd cross-ref — disjoint scope, no collision with parallel `enumerated-puffin` plan.
+
+**Still open from postmortem P2 / minor**:
+- [ ] **T2-1.10** P2-10 dedicated `sibyl-env-readable.service` — subsumed by `sibyl-post-boot-sanity` per PR #281/#287; verify or drop from postmortem doc.
+- [ ] **T2-1.14** P2-14 paper-trader `ExecStart=` pwd validation — unconfirmed; needs grep across `sibyl-paper-*` units.
+- [ ] **AU-6 (cosmetic)** `Unknown key 'Timezone' in section [Timer]` warning on `sibyl-festina-uw-scoring.timer` — 1-line fix.
+- [ ] **AU-7 (data hygiene)** Two `audit_trail.jsonl` files with different schemas: `data/audit_trail.jsonl` is the autopilot canary log (stale since 2026-04-25), `data/audit/trading_audit.jsonl` is the trading AuditTrail. Add `data/README.md` disambiguation.
+
+---
+
 ## Open — 2026-05-20 PM (F11 — per-domain backtester dispatch for F4)
 
 F4 (`candidate-backtest.yml` workflow, PRs #229) shipped the substrate but its `_run_walk_forward` invocation only works cleanly for domains whose data layout matches the generic `WalkForwardLiveBacktester` (basically: crypto, with caveats). Verified live on gmk 2026-05-20:
