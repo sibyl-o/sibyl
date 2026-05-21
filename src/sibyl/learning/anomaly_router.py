@@ -39,6 +39,12 @@ SETTLEMENT_LOSS_THRESHOLD_CENTS = 1000
 # (PSI < 0.1 = no drift; 0.1-0.25 = slight; > 0.25 = significant).
 DRIFT_PSI_THRESHOLD = 0.3
 
+# W7.2: "slight" drift band (0.1 < PSI <= 0.3). Below the ticket threshold
+# but above pure noise. The subscriber writes a lessons row (severity="low")
+# so dashboards can track sub-ticket drift trends, without paging operator
+# with a HYPOTHESIS ticket per slight wobble.
+DRIFT_PSI_LOW_THRESHOLD = 0.1
+
 # Alpha decay: rolling 30d IC has fallen by more than this from baseline.
 ALPHA_DECAY_IC_DELTA_THRESHOLD = 0.05
 
@@ -59,11 +65,16 @@ class RouteDecision:
 
     ``dedup_key`` is the subscriber's per-day uniqueness key — same key
     fired twice within the same UTC day enqueues only one ticket.
+
+    ``severity`` controls subscriber behavior: "high" enqueues a research-queue
+    ticket (the default; matches pre-W7.2 behavior); "low" writes a lessons
+    row only — for dashboards / trend tracking — without paging operator.
     """
 
     kind: str  # AUDIT | HYPOTHESIS | EXPLAIN
     payload: dict[str, Any]
     dedup_key: str
+    severity: str = "high"  # "high" → ticket; "low" → lessons row only
 
 
 # ── per-event routers ────────────────────────────────────────────────
@@ -103,16 +114,23 @@ def settlement_route(
 
 
 def drift_route(payload: dict[str, Any], *, now: datetime | None = None) -> RouteDecision | None:
-    """PSI > 0.3 on a feature → HYPOTHESIS ticket scoped to (domain, feature)."""
+    """Drift PSI router with two-band severity (W7.2).
+
+    Bands:
+      * ``psi <= DRIFT_PSI_LOW_THRESHOLD`` (0.1)        → None (noise floor)
+      * ``DRIFT_PSI_LOW_THRESHOLD < psi <= 0.3``        → severity="low"  (lessons-only)
+      * ``psi > DRIFT_PSI_THRESHOLD``                   → severity="high" (HYPOTHESIS ticket)
+    """
     psi = payload.get("psi")
     if not isinstance(psi, int | float):
         return None
-    if psi <= DRIFT_PSI_THRESHOLD:
+    if psi <= DRIFT_PSI_LOW_THRESHOLD:
         return None
     domain = str(payload.get("domain") or "")
     feature = str(payload.get("feature") or "")
     if not domain or not feature:
         return None
+    severity = "high" if psi > DRIFT_PSI_THRESHOLD else "low"
     return RouteDecision(
         kind="HYPOTHESIS",
         payload={
@@ -121,8 +139,10 @@ def drift_route(payload: dict[str, Any], *, now: datetime | None = None) -> Rout
             "feature": feature,
             "psi": float(psi),
             "model": payload.get("model"),
+            "severity": severity,
         },
         dedup_key=f"drift:{domain}:{feature}:{_utc_date(now)}",
+        severity=severity,
     )
 
 
