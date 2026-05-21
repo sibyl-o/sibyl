@@ -36,6 +36,7 @@ import argparse
 import logging
 import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,20 @@ def _fetch_recent_risk_events(
     return out
 
 
+def _project_root() -> Path:
+    """Walk up from this script to find the repo root (the dir with
+    pyproject.toml). Same trick as strategy_kill_switch._halt_dir() —
+    keeps the scrubber working under both ``uv run`` (cwd=repo) and
+    systemd (WorkingDirectory=/home/sibyl/sibyl).
+    """
+    cur = Path(__file__).resolve()
+    for _ in range(6):
+        if (cur.parent / "pyproject.toml").exists():
+            return cur.parent
+        cur = cur.parent
+    return Path.cwd()
+
+
 def _load_paper_states() -> list[dict[str, Any]]:
     """Return the same paper-state list the dashboard reader uses.
 
@@ -94,9 +109,13 @@ def _load_paper_states() -> list[dict[str, Any]]:
     ``/api/portal/halts/active`` sees — the dashboard is the operator-
     facing source of truth.
     """
-    from sibyl.monitoring.dashboard_data_reader import DashboardDataReader
+    # DashboardDataReader lives in ops_dashboard, not a sibling module.
+    # The W7 PR landed with this wrong import path; the regression slipped
+    # past unit tests because the tests patched _load_paper_states wholesale
+    # rather than exercising the import.
+    from sibyl.monitoring.ops_dashboard import DashboardDataReader
 
-    return DashboardDataReader().read_paper_states()
+    return DashboardDataReader(_project_root()).read_paper_states()
 
 
 def _write_lesson(strategy: str, domain: str | None, halt_reason: str, age_s: int) -> None:

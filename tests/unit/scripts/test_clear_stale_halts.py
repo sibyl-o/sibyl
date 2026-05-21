@@ -164,3 +164,28 @@ class TestLessonsKindRegistered:
         from sibyl.learning.lessons import VALID_KINDS
 
         assert "auto_clear" in VALID_KINDS
+
+
+class TestPaperStateImportPath:
+    def test_load_paper_states_import_resolves(self, scrubber):
+        """Regression for the post-merge bug where _load_paper_states
+        imported a nonexistent module.
+
+        The original W7 PR pointed at ``sibyl.monitoring.dashboard_data_reader``
+        which doesn't exist — DashboardDataReader lives in
+        ``sibyl.monitoring.ops_dashboard``. The pre-merge tests all
+        patched ``_load_paper_states`` wholesale, so the bad import never
+        ran. This test calls the helper without patching so the import
+        statement is exercised; ImportError here means a future refactor
+        moved DashboardDataReader and broke the scrubber.
+        """
+        from unittest.mock import patch
+
+        # Patch read_paper_states() to a no-op so we don't need a working
+        # DB. The point is the IMPORT must succeed — not the call.
+        with patch(
+            "sibyl.monitoring.ops_dashboard.DashboardDataReader.read_paper_states",
+            return_value=[],
+        ):
+            result = scrubber._load_paper_states()
+        assert result == []
