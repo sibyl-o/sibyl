@@ -1,15 +1,22 @@
 [Unit]
-Description=Sibyl Festina UW daily scoring (21:00 ET, ahead of v7-bootstrap at 22:00)
+Description=Sibyl Festina UW daily scoring (21:00 gmk-local, ahead of v7-bootstrap at 22:00)
 
 [Timer]
-# 21:00 Central (22:00 ET) daily — 1h before v7-bootstrap so that:
-#   - Monday pass populates UW insider/dark-pool/options-flow for Tuesday's cadence
-#   - Weekday passes keep the artifacts fresh for ad-hoc `sibyl festina run`
-#     invocations (e.g. operator re-runs mid-week after event)
-# Weekends still score because some signals (insider filings) land Friday
-# evening and shouldn't wait 3 days to appear in the Mon artifact.
+# Fires at 21:00 gmk-local — 1h before v7-bootstrap (22:00 local) so
+# the UW insider/dark-pool/options-flow artifacts are fresh when the
+# v7 bootstrap reads them. Weekends still score because some signals
+# (insider filings) land Friday evening and shouldn't wait 3 days to
+# appear in the Mon artifact.
+#
+# 2026-05-21: removed `Timezone=America/Chicago`. systemd timer units
+# don't support that key (gmk's journal printed "Unknown key 'Timezone'
+# in section [Timer], ignoring" on every daemon-reload). The directive
+# was silently ignored, so the timer was already running in local time
+# (gmk = ET) — this edit only removes the noise, the firing schedule
+# stays identical. If the operator wants true CT scheduling, switch
+# OnCalendar to an explicit UTC equivalent and verify against the
+# America/Chicago DST transitions.
 OnCalendar=*-*-* 21:00:00
-Timezone=America/Chicago
 Persistent=true
 RandomizedDelaySec=600
 
