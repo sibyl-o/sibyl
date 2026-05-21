@@ -404,6 +404,21 @@ class EquitiesModelTrainer:
             if frac > threshold:
                 sparse_cols.append(col)
 
+        # Capture per-feature health BEFORE pruning so the saved artifact
+        # records the pre-prune state. Future runs compare this to detect
+        # silent degradation — a feature that suddenly crosses from
+        # <10% NaN to >50% NaN is the FMP-field-migration class of bug
+        # (see #304 / task #66). Without this artifact the prune step's
+        # INFO log was the only signal — too easy to miss.
+        self._feature_health: dict[str, dict[str, Any]] = {
+            col: {
+                "nan_rate": float(nan_frac[col]),
+                "kept": col not in set(sparse_cols),
+                "is_options": any(col.startswith(p) for p in OPTIONS_FEATURE_PREFIXES),
+            }
+            for col in feature_names
+        }
+
         if sparse_cols:
             logger.info(
                 "Pruning %d/%d features with >NaN threshold: %s",
@@ -2456,6 +2471,27 @@ class EquitiesModelTrainer:
         )
         with open(self.output_dir / "feature_importance.json", "w") as f:
             json.dump(sorted_importance, f, indent=2)
+
+        # Feature health (#66 — catch silent-NaN degradation).
+        # Records pre-prune NaN rate + keep/drop decision per feature so
+        # future trainer runs can diff to detect data-source drift. The
+        # FMP field migration in #304 silently dropped 3 features for
+        # ~2 weeks; this artifact would have surfaced it immediately.
+        feature_health_summary = getattr(self, "_feature_health", None)
+        if feature_health_summary is not None:
+            n_kept = sum(1 for v in feature_health_summary.values() if v["kept"])
+            n_pruned = len(feature_health_summary) - n_kept
+            health_artifact = {
+                "trained_at": datetime.now(UTC).isoformat(),
+                "total_features": len(feature_health_summary),
+                "kept": n_kept,
+                "pruned": n_pruned,
+                "nan_threshold": self.config.nan_threshold,
+                "options_nan_threshold": self.config.options_nan_threshold,
+                "per_feature": feature_health_summary,
+            }
+            with open(self.output_dir / "feature_health.json", "w") as f:
+                json.dump(health_artifact, f, indent=2)
 
         # Venn-ABERS calibrator
         if venn_abers is not None:
