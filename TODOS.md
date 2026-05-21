@@ -12,8 +12,9 @@ Plan: `.serena/memories/plans/2026-05-21_dashboard-audit-bootstrap.md`. Worktree
 - [ ] **AU-1 (P0)** Reconciliation re-trip loop unfixed for `reconciliation_escalation`. paper-crypto consecutive=14, paper-nhl consecutive=7 today; PR #123 fixed *halt-panel surfacing* but counter never resets after kill switch trips. **5th occurrence** of write-path-only-fix-claimed-as-feature-complete pattern. See `docs/audits/2026-05-21/01-tier1-verifications.md §2`.
 - [ ] **AU-2 (P1)** Fleet-wide `${err}` XSS sweep — 20 unescaped innerHTML interpolations across 11 pages (live.html ×9, architect.html ×4, audit/models/settings/strategies/festina/markets.html ×1 each). PR #141 only protected `StatCard.render`. Mechanical PR + small linter that fails new `${...}` inside `innerHTML`.
 - [ ] **AU-3 (P1)** `trace_id` missing on `reconciliation_escalation` trips (null on crypto/nhl halts today, populated on MLB `daily_loss`). Match daily_loss path's handling.
-- [ ] **AU-4 (P1)** `sibyl-paper-futures.service` alive but inactive — 2d 19h uptime, hourly CLEAN reconciliations, zero signal/scan/edge/bar/TSMOM. Likely TSMOM warm-up clock or scanner-wiring; investigate `configs/paper_futures.toml` first.
-- [ ] **AU-5 (P3)** TODOS.md bookkeeping sync — mark 6 items shipped (see closures below).
+- [ ] **AU-4 (P2)** **ROOT CAUSE FOUND**: `sibyl-paper-futures.service` alive but inactive because `TSMOMStrategy.generate_signals()` is **never called**. The ADR-003 "Phase 1 chunk D.5 follow-up wiring" referenced in `tsmom_strategy.py:155` never landed; `LiveTrader._cycle()` calls `on_cycle_start` (no-op for TSMOM) + per-contract `on_market_data` (empty contract list, would return [] anyway). Fix: add ~30-50 LOC in `LiveTrader._cycle()` that detects `hasattr(strategy, "generate_signals")`, calls it with positions+equity, routes signals through `_process_signal`. Plus integration test. Details: `docs/audits/2026-05-21/02-tier2-3-4-collapsed.md §T2-3`.
+- [x] **AU-5 (P3)** TODOS.md bookkeeping sync — done in PR #299.
+- [ ] **AU-FOLLOWUP-1 (P0)** **Persistent reconciliation discrepancy on paper-crypto + paper-nhl**. PR #300 silences the misleading per-cycle log/alert spam, but the underlying mismatch (`1 critical discrepancy` every hour, indefinitely) is unfixed. Likely position-tracking ledger drift from the 2026-05-11 kernel reboot — local state and broker disagree on one specific position. Action: `ssh gmk; journalctl -u sibyl-paper-crypto.service -n 2000 | grep -iE "discrepancy.detail|missing.position"` to find the specific mismatch; OR inspect `data/paper_crypto_state.json` vs Kalshi positions API; OR add log-line emitting `report.discrepancies[0]` content. Fix: either rebuild local ledger from broker truth OR mark discrepant position as resolved.
 
 **Verified HOLDS — closed by audit (no fix needed)**:
 - [x] **T1-3** OpenAPI drift gate (PR #140) — `--strict-added` in CI, zero accumulated drift → **shipped + healthy**.
@@ -32,8 +33,8 @@ Plan: `.serena/memories/plans/2026-05-21_dashboard-audit-bootstrap.md`. Worktree
 **Still open from postmortem P2 / minor**:
 - [ ] **T2-1.10** P2-10 dedicated `sibyl-env-readable.service` — subsumed by `sibyl-post-boot-sanity` per PR #281/#287; verify or drop from postmortem doc.
 - [ ] **T2-1.14** P2-14 paper-trader `ExecStart=` pwd validation — unconfirmed; needs grep across `sibyl-paper-*` units.
-- [ ] **AU-6 (cosmetic)** `Unknown key 'Timezone' in section [Timer]` warning on `sibyl-festina-uw-scoring.timer` — 1-line fix.
-- [ ] **AU-7 (data hygiene)** Two `audit_trail.jsonl` files with different schemas: `data/audit_trail.jsonl` is the autopilot canary log (stale since 2026-04-25), `data/audit/trading_audit.jsonl` is the trading AuditTrail. Add `data/README.md` disambiguation.
+- [x] **AU-6 (cosmetic)** Bogus `Timezone=` key warning — shipped via PR #306. Affected 32 timers (not just festina-uw-scoring); dropped line in all of them since gmk system TZ (ET) already matches the unit Descriptions.
+- [x] **AU-7 (data hygiene)** `data/README.md` disambiguation of `audit_trail.jsonl` (autopilot canary) vs `audit/trading_audit.jsonl` (trading AuditTrail) — shipped via PR #306.
 
 ---
 

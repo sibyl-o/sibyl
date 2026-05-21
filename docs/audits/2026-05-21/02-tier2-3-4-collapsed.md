@@ -51,22 +51,54 @@ Most of Tier 2 / Tier 3 / Tier 4 items in the bootstrap plan turned out to be **
 
 **Minor finding 2**: `journalctl --user -u sibyl-festina-uw-scoring.service` returns "No entries" but the data files show freshness — journald is in volatile mode and clears past-boot entries. Per 2026-05-20 closeout, `deploy/tmpfiles.d/sibyl-journal.conf` was supposed to fix this. Verify it landed on gmk.
 
-### T2-3: `ibkr_reconciler_zero_rows`
+### T2-3: `ibkr_reconciler_zero_rows` — ROOT CAUSE FOUND
 
 `systemctl --user status sibyl-paper-futures.service` on gmk:
 - Active since 2026-05-18 14:03 (2d 19h up) ✅
 - Memory: 14.3M / peak 155.5M
-- Last 24h journal: nothing but hourly `Reconciliation: CLEAN (0 discrepancies)` heartbeats
+- Last 24h journal: nothing but hourly `Reconciliation: CLEAN (0 discrepancies)` heartbeats + `cycle_summary: signals=0`
 - **Zero signals, zero scans, zero edges, zero bars, zero TSMOM activity**
 
-**CONFIRMED BUG.** The trader is alive but not trading. Matches the 2026-05-20 verify-pipeline finding exactly.
+**Investigation results (deep code dive, 2026-05-21 PM)**:
 
-**Hypothesis ranking** (without code dive yet):
-1. **TSMOM warm-up clock incomplete** — most likely. TSMOM needs N bars of history to fit; if the warm-up window > runtime-up-time, no signals fire. 2d 19h might still be inside the warm-up window if `lookback=12m`.
-2. **IBKR not delivering bars** — possible but unlikely (Reconciliation CLEAN suggests broker connection is up).
-3. **Scanner side not wired** — possible if Phase 1 stub strategy emits signals but no scanner produces contract candidates to evaluate.
+Eliminated as causes:
+- ✅ Parquet data present: all 13 continuous parquets fresh today; ES has 348 obs (need 252 for lookback) — sufficient
+- ✅ Strategy factory wires `TSMOMStrategy` correctly (`cli/factory.py:929`) with the parquet `series_fetcher`
+- ✅ Annualized returns above threshold: ES +27.14%, MES +27.14%, VX -3.59% — all above `min_signal_magnitude=0.02`
+- ✅ Sizing math: MES at $7425 × $5/pt = $37k notional → target_qty=2 contracts on $100k equity → should emit `Signal(MES, BUY, 2)`
+- ✅ Service running, cycle=4 over 2d 19h (matches `poll_interval_seconds=86400`)
 
-**Action**: open `configs/paper_futures.toml`, find TSMOM lookback. Then check whether scanner produces contracts and what TSMOM does with them. **Estimated 1-2h investigation.**
+**ACTUAL ROOT CAUSE**: `TSMOMStrategy.generate_signals()` is **never called**.
+
+`tsmom_strategy.py:155` comment: *"LiveTrader integration calls generate_signals() directly via a wrapper coroutine — see Phase 1 chunk D.5 follow-up wiring."*
+
+That wrapper coroutine **does not exist**. Grep confirms zero callers:
+```
+$ rg "generate_signals" src/sibyl/
+src/sibyl/trading/futures/tsmom_strategy.py:163: def generate_signals(...)
+```
+
+The TradingStrategy ABC hooks `on_market_data` and `on_cycle_start` are correctly implemented by TSMOMStrategy — but both are intentionally no-ops because TSMOM is cycle-driven, not per-tick. The cycle-driven signal generation in `generate_signals()` requires explicit invocation from `LiveTrader._cycle()`, which never landed.
+
+Compounding: `paper_futures.toml` doesn't set `contract_ids`, so `LiveTrader._cycle()`'s per-contract `on_market_data` loop iterates an empty list. Even if `contract_ids` were set, `on_market_data` returns `[]` by design.
+
+**Fix scope (P2)**: Add to `LiveTrader._cycle()` after the `on_cycle_start` call:
+```python
+if hasattr(self._strategy, "generate_signals"):
+    equity = self._pnl_tracker.summary().get("total_equity_cents")
+    cycle_signals = self._strategy.generate_signals(
+        positions=positions,
+        equity_cents=equity,
+    )
+    # Process cycle_signals through the same risk/execution path as
+    # per-contract signals
+    for sig in cycle_signals:
+        await self._process_signal(sig, ...)
+```
+
+Estimated ~30-50 LOC + an integration test that drives a synthetic TSMOM cycle and asserts at least one MES signal lands.
+
+**Status**: NEW concrete TODO. Deferred from this audit's cleanup PRs because it's substantive integration work, not a one-liner.
 
 ## Tier 3 — pattern-linter scope docs
 

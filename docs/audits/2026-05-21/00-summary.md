@@ -22,7 +22,7 @@
 | 1 | **Reconciliation re-trip loop unfixed** — crypto consecutive=14, nhl consecutive=7 today. Counter never resets after kill switch trips. | **P0** | T1-2 | `01-tier1-verifications.md` §2 |
 | 2 | **Fleet-wide `${err}` XSS surface** — 20 unescaped innerHTML interpolations across 11 portal pages. PR #141 only fixed StatCard.render. | **P1** | T1-1 | `01-tier1-verifications.md` §1 |
 | 3 | **trace_id propagation gap** — `reconciliation_escalation` halts have null trace_id; `daily_loss` has it. | **P1** | T1-2 | `01-tier1-verifications.md` §2 |
-| 4 | **`sibyl-paper-futures.service` zero-rows** — alive, never trades. TSMOM warm-up clock or scanner-wiring suspect. | **P1** | T2-3 | `02-tier2-3-4-collapsed.md` §T2-3 |
+| 4 | **`sibyl-paper-futures.service` zero-rows — ROOT CAUSE: `TSMOMStrategy.generate_signals()` never called.** The ADR-003 "Phase 1 chunk D.5 wiring" referenced in `tsmom_strategy.py:155` never landed. ~30-50 LOC fix in LiveTrader._cycle(). | **P2** | T2-3 | `02-tier2-3-4-collapsed.md` §T2-3 |
 | 5 | **TODOS.md stale on 6 closed items** — bookkeeping drift; P2-9/11/12/13 + T3-1/3-2 + T4-1 all shipped without TODOS update. | **P3** | T2-1 / T3 / T4 | `02-tier2-3-4-collapsed.md` |
 
 ## What this audit verified is OK (don't re-check)
