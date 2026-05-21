@@ -2900,7 +2900,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 # Don't fail health just because the file is absent —
                 # the timer may not have fired yet on a fresh boot.
         except (OSError, json.JSONDecodeError) as exc:
-            body["checks"]["post_boot_sanity"] = {"overall": "ERROR", "error": str(exc)[:80]}
+            body["checks"]["post_boot_sanity"] = {"overall": "ERROR", "error": _safe_error(exc)}
             overall_ok = False
 
         # env-perms (fast read, redundant with post_boot_sanity but
@@ -2917,7 +2917,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 if vc > 0:
                     overall_ok = False
         except (OSError, json.JSONDecodeError) as exc:
-            body["checks"]["env_perms"] = {"violations": -1, "error": str(exc)[:80]}
+            body["checks"]["env_perms"] = {"violations": -1, "error": _safe_error(exc)}
 
         if not overall_ok:
             body["status"] = "degraded"
@@ -3916,7 +3916,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             }
             for r in rows
         ]
-        cumulative = sum(s["excess_pnl_cents"] for s in series)
+        cumulative = sum(int(s["excess_pnl_cents"]) for s in series)
         return {
             "horizon_days": horizon,
             "benchmark": benchmark,
