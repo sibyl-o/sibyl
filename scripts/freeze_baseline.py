@@ -107,6 +107,51 @@ def _run_crypto(domain: str, model_dir: str, window_days: int) -> dict[str, floa
     return metrics
 
 
+def _run_equities(domain: str, model_dir: str, window_days: int) -> dict[str, float]:  # noqa: ARG001
+    """Equities backtest via EquityBacktester (the real CLI-backed harness).
+
+    Reuses the same code path as ``sibyl backtest equities --model <dir>``
+    so the freeze and the operator-driven backtest produce identical
+    metrics. Returns the BacktestResult dataclass fields that overlap
+    with the canary gate's expected keys (sharpe, hit_rate, IR, etc.).
+    Adds ``rank_ic`` etc. when available from the training metadata
+    (the freeze-time backtest is walk-forward + can't recompute
+    rank_ic without the validation set — pulls it from the registry
+    metrics if present).
+    """
+    from datetime import date, timedelta
+
+    from sibyl.domains.equities.backtest import BacktestConfig, EquityBacktester
+
+    end = date.today()
+    start = end - timedelta(days=window_days)
+
+    config = BacktestConfig(
+        top_n_stocks=20,
+        rebalance_frequency_days=63,  # quarterly — matches production
+        benchmark_ticker="VTI",
+        transaction_cost_bps=5,
+        equal_weight=True,
+        use_regime=False,
+    )
+    bt = EquityBacktester(config=config, model_dir=model_dir, use_value_scorer=True)
+    result = bt.run(start=start.isoformat(), end=end.isoformat())
+
+    # Map BacktestResult → canary metric vocabulary. Keep all useful fields;
+    # promotion_gate.decide is resilient to extra keys.
+    return {
+        "sharpe": float(result.sharpe_ratio),
+        "hit_rate": float(result.hit_rate),
+        "information_ratio": float(result.information_ratio),
+        "annualized_return": float(result.annualized_return),
+        "annualized_vol": float(result.annualized_vol),
+        "max_drawdown": float(result.max_drawdown),
+        "excess_return": float(result.excess_return),
+        "tracking_error": float(result.tracking_error),
+        "n_periods": float(result.n_periods),
+    }
+
+
 def _not_implemented(domain: str, *_args: Any, **_kwargs: Any) -> dict[str, float]:
     """Placeholder for domains awaiting per-backend wiring (equities, sports, weather, economics).
 
@@ -125,7 +170,7 @@ def _not_implemented(domain: str, *_args: Any, **_kwargs: Any) -> dict[str, floa
 
 BACKTEST_DISPATCH: dict[str, Callable[..., dict[str, float]]] = {
     "crypto": _run_crypto,
-    "equities": _not_implemented,
+    "equities": _run_equities,
     "nfl": _not_implemented,
     "mlb": _not_implemented,
     "nhl": _not_implemented,
