@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from sibyl.constants import IPC_BASE_DIR
 from sibyl.domains.crypto.polymarket_wallet_monitor import LeaderSignal
 from sibyl.execution.copy_trade_executor import (
     CopyExecutorConfig,
@@ -14,6 +15,23 @@ from sibyl.execution.copy_trade_executor import (
     kelly_fraction,
 )
 from sibyl.execution.leader_correlation import LeaderCorrelationTracker
+
+
+@pytest.fixture(autouse=True)
+def _clear_copy_pnl_state() -> None:
+    """Wipe the persisted PnL/kill-switch state before each test.
+
+    CopyTradeExecutor reads ipc_dir/copy_pnl_state.json on construction
+    and restores kill_switch_active from disk (F13 root cause). Under
+    xdist a prior test that triggered kill_switch leaks into siblings
+    via this file: every basic-filter assertion then returns 'kill_switch'
+    instead of the expected filter result.
+    """
+    path = Path(IPC_BASE_DIR) / "copy_pnl_state.json"
+    # missing_ok=True for xdist safety — sibling workers may unlink first
+    path.unlink(missing_ok=True)
+    yield
+    path.unlink(missing_ok=True)
 
 
 def _make_signal(
