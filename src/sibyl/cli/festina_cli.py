@@ -25,6 +25,7 @@ from rich.table import Table
 
 from sibyl.domains.equities.festina import (
     AccumulationSource,
+    AnalystSource,
     EquitiesV7Source,
     OcamlStressHeadroomSource,
     OcamlVolTermSource,
@@ -1411,6 +1412,8 @@ def _build_sources(
     equities_v7_previous: Path | None = None,
     accumulation_predictions: Path | None = None,
     accumulation_previous: Path | None = None,
+    analyst_predictions: Path | None = None,
+    analyst_previous: Path | None = None,
     insider_predictions: Path | None = None,
     insider_previous: Path | None = None,
     dark_pool_predictions: Path | None = None,
@@ -1442,6 +1445,10 @@ def _build_sources(
             AccumulationSource(
                 accumulation_predictions, previous_predictions_path=accumulation_previous
             )
+        )
+    if analyst_predictions:
+        sources.append(
+            AnalystSource(analyst_predictions, previous_predictions_path=analyst_previous)
         )
     if insider_predictions:
         sources.append(

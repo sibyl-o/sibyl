@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl Festina analyst revision-momentum producer timer (#43.2)
+
+[Timer]
+# 02:45 UTC (22:45 ET) — 15 min after accumulation (02:30) so FMP API
+# isn't being hammered by both producers simultaneously; well before the
+# 03:00 festina-nightly run.
+OnCalendar=*-*-* 02:45:00
+Persistent=true
+RandomizedDelaySec=300
+Unit=sibyl-festina-analyst.service
+
+[Install]
+WantedBy=timers.target
