@@ -37,14 +37,24 @@ def _sample_contracts() -> list[dict[str, Any]]:
     return [
         {
             "contract_id": "KXNHLGAME-2026-TOR-BOS-TOR",
-            "game": {"home_team": "TOR", "away_team": "BOS", "game_date": "2026-05-20", "season": 2026},
+            "game": {
+                "home_team": "TOR",
+                "away_team": "BOS",
+                "game_date": "2026-05-20",
+                "season": 2026,
+            },
             "price_cents": 58,
             "side": "yes",
             "edge_cents": 3,
         },
         {
             "contract_id": "KXNHLGAME-2026-EDM-FLA-EDM",
-            "game": {"home_team": "EDM", "away_team": "FLA", "game_date": "2026-05-20", "season": 2026},
+            "game": {
+                "home_team": "EDM",
+                "away_team": "FLA",
+                "game_date": "2026-05-20",
+                "season": 2026,
+            },
             "price_cents": 51,
             "side": "yes",
             "edge_cents": 1,
