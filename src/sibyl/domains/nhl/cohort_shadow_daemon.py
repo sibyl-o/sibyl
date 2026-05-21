@@ -123,9 +123,7 @@ class NHLCohortShadowDaemon:
                 features = self._extract_features(game)
             except Exception:  # noqa: BLE001
                 self.stats.extract_failures += 1
-                logger.debug(
-                    "nhl cohort daemon: extract failed for %s", contract_id, exc_info=True
-                )
+                logger.debug("nhl cohort daemon: extract failed for %s", contract_id, exc_info=True)
                 continue
 
             features_by_model = {model_id: dict(features) for model_id in self._runner.model_ids}
