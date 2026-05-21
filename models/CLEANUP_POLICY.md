@@ -1,6 +1,6 @@
 # Model Artifact Cleanup Policy
 
-**Status:** active | **Owner:** ML platform | **Last revised:** 2026-05-09
+**Status:** enforced via `scripts/cleanup_models.py` + the `sibyl-cleanup-models.timer` user unit (daily 04:00 UTC). Numeric thresholds are pinned in code as `EXPERIMENTAL_KEEP_N=5`, `DEPRECATED_ARCHIVE_AFTER_DAYS=90`, `FAILED_DELETE_AFTER_DAYS=30`; this doc is the human-readable contract and `tests/unit/scripts/test_cleanup_models.py::TestPolicyConstants::test_thresholds_match_policy_doc` keeps them in sync. | **Owner:** ML platform | **Last revised:** 2026-05-19 (enforcement landed in PR #214; pre-PR-#214 status was "drafted, not enforced" 2026-05-09 → 2026-05-19)
 
 This policy governs `models/registry.json` entries and the on-disk model
 artifact directories under `models/`. It exists because the registry has

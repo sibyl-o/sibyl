@@ -91,9 +91,41 @@ that's fine — partial reruns are expected to be no-ops.
 
 ## Step 3 — Train the 5 architectures
 
-The longest step. Budget ~90 min per architecture on M4 GPU, ~6×
-slower on gmk CPU. KAN forced to CPU on ROCm per the plan's compute
-budget; the others can use GPU.
+The longest step.
+
+> **Updated timing 2026-05-20** (post-H18 measurement; replaces the
+> earlier ~90 min/arch GPU estimate). On gmk's AMD/ROCm box, the
+> production GPU path **silently falls back to CPU** for every
+> architecture (the libdrm probe failure is logged at WARN and
+> training continues on CPU). Real wall-clock measurements during the
+> 2026-05-19 cohort run:
+>
+> | Stage                                  | gmk CPU (1h interval)     |
+> |----------------------------------------|---------------------------|
+> | Sample-gen (BTC, full strikes×expiries)| **3.0 hours**             |
+> | Sample-gen (ETH, full strikes×expiries)| **3.1 hours**             |
+> | Sequence-build (lookback=24, 872k rows)| ~12 sec                   |
+> | One DL architecture train (CPU)        | **8–14 hours per arch**   |
+> | Peak memory (full sample set, no cap)  | **54 GB + 37 GB swap**    |
+>
+> Net: a full BTC+ETH × 5-arch run is **12–15 hours per asset pair**
+> on the current hardware, and risks OOM (see 2026-05-19 incident:
+> killed at iTransformer start, 54 GB peak).
+>
+> **Operational implications:**
+> 1. **Always use a transient systemd unit, not bare tmux.** A tmux
+>    session dies when its server is reaped; the long sample-gen +
+>    training run loses ~7+ hours of progress. Use
+>    ``systemd-run --user --unit=v17-cohort-train.service --property=MemoryMax=30G``
+>    (the MemoryMax cap turns silent OOM-kill into a clean exit you
+>    can detect).
+> 2. **Run one architecture at a time** during initial validation —
+>    a single arch with `--asset BTC --strike-pct 1.0 --expiry-days 7
+>    --n-epochs 10` finishes in ~30 min on capped data and exercises
+>    the full path including the Phase E12 calibrator sidecar.
+> 3. **Plan the day around it.** Kick off mid-morning; expect rolling
+>    completions over 16–24 hours; reserve the next-day morning for
+>    Step 3c verification + Step 4 deploy.
 
 ### 3a. Dry-run first
 
@@ -106,19 +138,42 @@ If the script errors at this stage (`config not found`, `data dir
 missing`, etc.), fix before proceeding — the actual training run is
 expensive and you don't want to fail 60 minutes in.
 
-### 3b. Real training (5 architectures, ~7.5 hours wall-clock on gmk CPU)
+### 3b. Real training (one architecture per transient unit)
 
-Run inside a long-lived tmux session — the daemon process exits if your
-SSH connection drops:
+The previous bare-tmux pattern lost a 7-hour run during the
+2026-05-19 incident — tmux server died, SIGHUP killed the python
+process. Use a transient systemd-run unit instead, one per
+architecture so an OOM in one arch doesn't cascade:
 
 ```bash
 ssh gmk
-tmux new -s v17-cohort-train
-cd /home/sibyl/sibyl
-/home/sibyl/sibyl/.venv/bin/python scripts/train_crypto_v17_cohort.py --json 2>&1 | tee /home/sibyl/sibyl/logs/v17_cohort_train_$(date +%Y%m%d_%H%M%S).log
+# Launch one arch — repeat with --arch mamba/itransformer/kan/wavenet
+# as each completes (the registry is idempotent, so re-running a
+# completed arch is a no-op).
+systemd-run --user --unit=v17-train-tft.service \
+  --working-directory=/home/sibyl/sibyl \
+  --setenv=PYTHONUNBUFFERED=1 \
+  --property=MemoryMax=30G \
+  --description="v17 TFT training" \
+  bash -c '/home/sibyl/sibyl/.venv/bin/python scripts/train_crypto_v17_cohort.py --arch tft 2>&1 | tee logs/v17_tft_$(date -u +%Y%m%d_%H%M%SZ).log'
+
+# Monitor
+systemctl --user status v17-train-tft.service
+journalctl --user -u v17-train-tft.service -f
 ```
 
-Detach with `Ctrl-b d`. Reattach later with `tmux attach -t v17-cohort-train`.
+The `MemoryMax=30G` cap is conservative for the 64 GB gmk box and
+turns silent OOM-kill into a clean exit (the service goes to
+`failed` state instead of trashing memory + swap).
+
+If you want a faster validation run before committing to the full
+6-hour sample-gen, pass scope-reduction flags:
+
+```bash
+# ~30 min on capped data: BTC only, ATM only, 7d expiry only.
+... scripts/train_crypto_v17_cohort.py --arch tft --asset BTC \
+    --strike-pct 1.0 --expiry-days 7 --n-epochs 10
+```
 
 Per-architecture progress is logged via the standard `INFO` cadence
 (`Trainer.train` logs every 10 epochs).
