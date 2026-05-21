@@ -84,18 +84,25 @@ def _composite_score(features: dict) -> float | None:
     return score
 
 
-async def _score_live(tickers: list[str], concurrency: int = 4) -> dict[str, float]:
+async def _score_live(
+    tickers: list[str], concurrency: int = 4, min_interval_ms: int = 1250
+) -> dict[str, float]:
     """Hit FMPValueFetcher per ticker; tolerate per-ticker failures.
 
     FMPValueFetcher.fetch() bundles ~5 endpoint calls per ticker (dcf,
     enterprise_values, dividends, ratios_ttm, metrics_ttm, owner_earnings).
-    Concurrency 4 → ~20 req/s aggregate; 304-ticker sweep takes ~5 min
-    at 300/min Starter rate budget.
+    With concurrency=4 and min_interval_ms=1250 the effective rate is
+    4 / 1.25s = 3.2 *tickers*/s = 16 *FMP-calls*/s = 960/min — over the
+    Starter 300/min cap on its own. The previous (no-throttle)
+    implementation tripped 429 on every ticker during the 2026-05-21
+    gmk deploy. With this throttle we run at 1.25s/ticker × 5 calls =
+    4 calls/s steady-state ≤ 240 FMP calls/min, well under 300/min.
     """
     from sibyl.domains.equities.data.fmp_value_fetcher import FMPValueFetcher
 
     fetcher = FMPValueFetcher()
     semaphore = asyncio.Semaphore(concurrency)
+    interval_s = min_interval_ms / 1000.0
     scores: dict[str, float] = {}
     errors: list[str] = []
 
@@ -103,6 +110,8 @@ async def _score_live(tickers: list[str], concurrency: int = 4) -> dict[str, flo
         async with semaphore:
             try:
                 data = await fetcher.fetch(ticker)
+                if interval_s > 0:
+                    await asyncio.sleep(interval_s)
             except Exception as exc:  # noqa: BLE001 — per-ticker isolation
                 logger.debug("FMP value fetch failed for %s: %s", ticker, exc)
                 errors.append(ticker)
@@ -157,6 +166,16 @@ def main(argv: list[str] | None = None) -> int:
         help="Max in-flight FMP requests (Starter 300/min, ~5 calls per ticker)",
     )
     parser.add_argument(
+        "--min-interval-ms",
+        type=int,
+        default=1250,
+        help=(
+            "Minimum delay per ticker within a semaphore slot (default 1250 ms). "
+            "Each ticker triggers ~5 FMP calls; 1.25s gives 4 calls/s steady-state "
+            "≤ 240/min, under FMP Starter's 300/min cap."
+        ),
+    )
+    parser.add_argument(
         "--stub",
         action="store_true",
         help="Emit deterministic synthetic scores (no network) for offline dev",
@@ -172,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.stub:
         scores = _stub_scores(tickers)
     else:
-        scores = asyncio.run(_score_live(tickers, args.concurrency))
+        scores = asyncio.run(_score_live(tickers, args.concurrency, args.min_interval_ms))
 
     if not scores:
         logger.error("no tickers scored — refusing to write empty artifact")
