@@ -5,11 +5,25 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# User=sibyl needed for /tmp/sibyl-dx writes — IPC Bridge enforces a
+# strict-uid check on the consumer side (same pattern as PR #220 +
+# #255). Also forces the chain file owner to sibyl:sibyl so the
+# OCaml engine (which runs as sibyl) can rewrite/cleanup if needed.
+User=sibyl
+Group=sibyl
 WorkingDirectory=/home/sibyl/sibyl
-EnvironmentFile=/home/sibyl/sibyl/.env
+# Single source of truth for env vars on gmk. /home/sibyl/sibyl/.env
+# was a per-checkout file that's missing or stale on production
+# deploys; /etc/sibyl/env is the operator-managed canonical file.
+EnvironmentFile=/etc/sibyl/env
 ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
+# --universe-file pulls 304 tickers from configs/festina_universe.txt
+# instead of the 10-name DEFAULT_TICKERS fallback (closed #46). Chain
+# fetch rate-limits itself at 0.3s/ticker so a full sweep takes ~90s
+# at startup, then refreshes every 300s.
 ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/options_chain_service.py \
-    --interval 300
+    --interval 300 \
+    --universe-file configs/festina_universe.txt
 Restart=on-failure
 RestartSec=60
 MemoryMax=512M
