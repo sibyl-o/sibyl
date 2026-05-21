@@ -9,7 +9,7 @@ EnvironmentFile=/etc/sibyl/env
 Environment=PYTHONPATH=/home/sibyl/sibyl/src
 Environment=SIBYL_AUTH_DISABLED=1
 ExecStart=/home/sibyl/sibyl/.venv/bin/uvicorn     sibyl.monitoring.ops_dashboard:_bg_app_factory     --factory --host 0.0.0.0 --port 8271
-Restart=on-failure
+Restart=always
 RestartSec=5
 KillSignal=SIGINT
 TimeoutStopSec=30

@@ -10,7 +10,7 @@ EnvironmentFile=/etc/sibyl/env
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl options proxy \
     --exchange alpaca \
     --no-dry-run
-Restart=on-failure
+Restart=always
 RestartSec=30
 RestartMaxDelaySec=120
 RestartSteps=5

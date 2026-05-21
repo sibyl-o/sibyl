@@ -20,7 +20,7 @@ ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
     -config configs/paper_alpaca_delta_hedge.toml
 TimeoutStopSec=30
 KillSignal=SIGTERM
-Restart=on-failure
+Restart=always
 RestartSec=600
 RestartMaxDelaySec=600
 RestartSteps=5
