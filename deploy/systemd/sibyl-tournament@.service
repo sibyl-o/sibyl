@@ -1,5 +1,7 @@
 [Unit]
 Description=Sibyl paper-trading A/B tournament variant (%i)
+StartLimitBurst=5
+StartLimitIntervalSec=300
 After=network-online.target sibyl-tournament-materialize.service
 Wants=network-online.target
 # %i is the variant name (e.g. crypto_baseline). The materialize
@@ -16,7 +18,7 @@ WorkingDirectory=/home/sibyl/sibyl
 # wrong strategy.
 ExecStartPre=/usr/bin/test -f /tmp/sibyl-tournament/%i.toml
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --paper --config /tmp/sibyl-tournament/%i.toml
-Restart=on-failure
+Restart=always
 RestartSec=30
 MemoryMax=1G
 NoNewPrivileges=yes

@@ -1,5 +1,7 @@
 [Unit]
 Description=Sibyl Econ MM paper trader (Kalshi market maker)
+StartLimitBurst=5
+StartLimitIntervalSec=300
 After=network-online.target
 Wants=network-online.target
 
@@ -22,7 +24,7 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/paper_mm_kalshi.py \
 WatchdogSec=7200
 KillSignal=SIGTERM
 TimeoutStopSec=30
-Restart=on-failure
+Restart=always
 RestartSec=30
 RestartMaxDelaySec=300
 RestartSteps=5

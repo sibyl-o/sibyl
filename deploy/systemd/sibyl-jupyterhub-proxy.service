@@ -21,6 +21,12 @@
 [Unit]
 Description=Sibyl JupyterHub reverse proxy (Tailscale TLS on :443)
 Documentation=https://tljh.jupyter.org/en/latest/topic/installer-actions.html
+# 2026-05-21 Tier-2 audit: crash-loop guard. If the service restarts
+# more than 5 times within 5 minutes, systemd gives up and the
+# operator gets a loud failure on the dashboard rather than a silent
+# infinite-loop. Defends against config-typo crash spirals.
+StartLimitBurst=5
+StartLimitIntervalSec=300
 After=network-online.target jupyterhub.service
 Wants=network-online.target
 Requires=jupyterhub.service
@@ -31,7 +37,7 @@ Type=simple
 # Example with `tailscale cert`-issued certs:
 #   ExecStart=/usr/local/bin/caddy run --config /etc/sibyl/caddy-jupyterhub.json
 ExecStart=/bin/false
-Restart=on-failure
+Restart=always
 RestartSec=5
 User=root
 # Bind privileged port 443.

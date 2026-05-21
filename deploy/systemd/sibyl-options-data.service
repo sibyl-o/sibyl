@@ -1,5 +1,7 @@
 [Unit]
 Description=Sibyl options data writer (UW/FMP → IPC for OCaml strategies)
+StartLimitBurst=5
+StartLimitIntervalSec=300
 After=network-online.target
 Wants=network-online.target
 
@@ -17,7 +19,7 @@ EnvironmentFile=/etc/sibyl/env
 ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
 ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/options_data_service.py \
     --interval 900
-Restart=on-failure
+Restart=always
 RestartSec=60
 MemoryMax=512M
 StandardOutput=journal

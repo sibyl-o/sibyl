@@ -1,0 +1,18 @@
+[Unit]
+Description=Run unit-drift check daily
+
+# Tier-2 audit (2026-05-21): the DevOps-agent flagged that
+# `scripts/sync_user_units.sh` is forward-only (repo → host) with no
+# verification path. Operator-edited units on gmk + units removed from
+# the repo without sync both go undetected. This timer fires the
+# drift check daily; output lands at `data/unit_drift.json` for the
+# /cicd dashboard to read.
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=24h
+Unit=sibyl-unit-drift.service
+Persistent=true
+
+[Install]
+WantedBy=timers.target

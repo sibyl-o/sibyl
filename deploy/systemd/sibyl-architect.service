@@ -1,5 +1,7 @@
 [Unit]
 Description=Sibyl Architect — autonomous supervisory daemon (orchestrator)
+StartLimitBurst=5
+StartLimitIntervalSec=300
 After=network-online.target postgresql.service
 Wants=network-online.target
 
@@ -9,7 +11,7 @@ User=sibyl
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl architect start --config configs/architect.toml
-Restart=on-failure
+Restart=always
 RestartSec=30
 WatchdogSec=600
 Nice=5

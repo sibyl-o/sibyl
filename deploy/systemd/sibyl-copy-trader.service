@@ -1,5 +1,7 @@
 [Unit]
 Description=Sibyl copy trader (paper mode)
+StartLimitBurst=5
+StartLimitIntervalSec=300
 After=network-online.target
 Wants=network-online.target
 
@@ -13,7 +15,7 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl copy run \
     --ipc-dir /tmp/sibyl-dx
 TimeoutStopSec=30
 KillSignal=SIGTERM
-Restart=on-failure
+Restart=always
 RestartSec=10
 RestartMaxDelaySec=120
 RestartSteps=5

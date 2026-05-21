@@ -1,5 +1,7 @@
 [Unit]
 Description=Sibyl Promtail — tail GH Actions runner logs into Loki
+StartLimitBurst=5
+StartLimitIntervalSec=300
 After=network-online.target
 Wants=network-online.target
 
@@ -21,7 +23,7 @@ Type=simple
 User=promtail
 Group=promtail
 ExecStart=/usr/bin/promtail -config.file=/etc/promtail/sibyl-cicd.yml
-Restart=on-failure
+Restart=always
 RestartSec=10
 TimeoutStartSec=30
 

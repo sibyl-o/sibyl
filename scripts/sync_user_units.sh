@@ -13,7 +13,10 @@
 # to forget after `git pull`.
 #
 # Behavior:
-#   - copies any source .service/.timer file that differs from the installed copy
+#   - copies any source .service/.timer/.slice file that differs from the
+#     installed copy (.slice support added 2026-05-21 after the Tier-1
+#     audit's `sibyl-ci.slice` shipped but didn't deploy — the previous
+#     glob was *.service/*.timer only, silently skipping cgroup slices)
 #   - copies drop-in .conf files from `deploy/systemd-user/<unit>.d/` into
 #     `~/.config/systemd/user/<unit>.d/` (used to amend npm-installed units like
 #     openclaw-gateway without owning the whole unit)
@@ -38,7 +41,7 @@ mkdir -p "$DST_DIR"
 changed=0
 new_timers=()
 
-for src in "$SRC_DIR"/*.service "$SRC_DIR"/*.timer; do
+for src in "$SRC_DIR"/*.service "$SRC_DIR"/*.timer "$SRC_DIR"/*.slice; do
     [ -e "$src" ] || continue
     name=$(basename "$src")
     dst="$DST_DIR/$name"

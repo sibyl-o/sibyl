@@ -67,6 +67,18 @@ jobs:
         run: bash scripts/check-cache-keys.sh .github/workflows
       - name: check-action-pins
         run: bash scripts/check-action-pins.sh .github/workflows
+      - name: check-restart-policy
+        # 2026-05-21 Tier-2: refuse daemon-style services with
+        # Restart=on-failure unless explicitly exempted. Postmortem
+        # 2026-05-13 §Component 3 fixed ibgateway via this policy; this
+        # gate keeps the fix from regressing.
+        run: python3 scripts/check_restart_policy.py
+      - name: check-deselect-ttl
+        # 2026-05-21 Tier-2: every CI integration --ignore= entry must
+        # have a non-expired TTL in .github/deselect-ttls.yaml. Stops
+        # the "fix later" pile from rotting into permanent silent
+        # exclusion (Postmortem-agent's recurring class #4).
+        run: pip install --quiet PyYAML && python3 scripts/check_deselect_ttl.py
 
   # Secret scanning — defense-in-depth replacement for GHAS-gated
   # secret scanning push protection (not available on private repos
@@ -442,11 +454,17 @@ jobs:
         # problem. Re-add to --ignore until the fixture scope is
         # properly fixed (try with -n 0 in serial pass first). Tracked
         # as F13 in TODOS.md.
-        # 1 ignore remains.
+        # 2026-05-21 Tier-2: --ignore= list now lives in
+        # .github/deselect-ttls.yaml with per-entry TTLs. workflow-lint
+        # enforces TTLs aren't past; this step renders the live entries
+        # into --ignore= args via scripts/render_deselect_ignores.sh.
+        # Adding/removing an ignore = single YAML edit.
         run: |
+          mapfile -t IGNORES < <(bash scripts/render_deselect_ignores.sh)
+          echo "Deferred ignores: ${IGNORES[*]:-<none>}"
           uv run pytest tests/integration -m "integration and not serial" \
             -o "addopts=-n 2 --maxfail=10" --tb=short \
-            --ignore=tests/integration/execution/test_copy_trade_e2e.py
+            "${IGNORES[@]}"
 
       - name: pytest -m 'integration and serial' (single worker, A11 H2)
         # Tests tagged @pytest.mark.serial run here with -n 0 to avoid
