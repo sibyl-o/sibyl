@@ -55,9 +55,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REGISTRY_PATH = REPO_ROOT / "models" / "registry.json"
@@ -67,6 +70,69 @@ BASELINE_DIR = REPO_ROOT / "data" / "backtests"
 # values on both sides — keep ci_backtest_candidate.py's
 # DEFAULT_BACKTEST_WINDOW_DAYS in sync.
 BACKTEST_WINDOW_DAYS = 252
+
+
+# ─── Per-domain backtester dispatch (F11) ──────────────────────────────────
+# Each backend takes (domain, model_dir, window_days) and returns
+# {metric_name: float, ...}. The CI harness in ci_backtest_candidate.py
+# imports this same table so freeze + comparison run identically.
+#
+# Crypto: uses _run_walk_forward via WalkForwardLiveBacktester. Parquet
+# layout (data/crypto/<SYMBOL>_<INTERVAL>.parquet) matches the generic
+# loader. RiskManager refuses to start without SIBYL_RISK_OVERRIDE
+# because the backtest config disables some risk layers (CVaR + feature-
+# health); we set the override inline so the freeze is self-contained.
+#
+# Other domains TBD — see F11 in TODOS.md. Falling through to the
+# crypto path is wrong for them (no parquet at the expected path), so
+# they currently raise NotImplementedError rather than write a misleading
+# all-zero baseline.
+
+
+def _run_crypto(domain: str, model_dir: str, window_days: int) -> dict[str, float]:
+    """Crypto backtest via _run_walk_forward + SIBYL_RISK_OVERRIDE."""
+    from sibyl.autopilot.retrain_loop import _run_walk_forward
+
+    prev = os.environ.get("SIBYL_RISK_OVERRIDE")
+    os.environ["SIBYL_RISK_OVERRIDE"] = "baseline_freeze:F11-crypto-dispatch"
+    try:
+        metrics: dict[str, float] = _run_walk_forward(
+            domain=domain, model_dir=model_dir, backtest_window_days=window_days
+        )
+    finally:
+        if prev is None:
+            os.environ.pop("SIBYL_RISK_OVERRIDE", None)
+        else:
+            os.environ["SIBYL_RISK_OVERRIDE"] = prev
+    return metrics
+
+
+def _not_implemented(domain: str, *_args: Any, **_kwargs: Any) -> dict[str, float]:
+    """Placeholder for domains awaiting per-backend wiring (equities, sports, weather, economics).
+
+    Raises so the freeze script exits 1 with a clear message rather than
+    silently writing a misleading baseline. Track per-domain wiring in
+    TODOS.md F11 section.
+    """
+    raise NotImplementedError(
+        f"F11: per-domain backtester for {domain!r} not yet wired. "
+        "See TODOS.md F11 section for the per-domain dispatch plan "
+        "(equities → sibyl backtest equities CLI; sports → "
+        "NFL/MLB/NHLBacktester; weather → WeatherBacktester; economics "
+        "→ EconomicsBacktester)."
+    )
+
+
+BACKTEST_DISPATCH: dict[str, Callable[..., dict[str, float]]] = {
+    "crypto": _run_crypto,
+    "equities": _not_implemented,
+    "nfl": _not_implemented,
+    "mlb": _not_implemented,
+    "nhl": _not_implemented,
+    "weather": _not_implemented,
+    "economics": _not_implemented,
+    "futures": _not_implemented,
+}
 
 
 def _find_production(domain: str) -> dict | None:
@@ -100,18 +166,28 @@ def freeze(domain: str) -> int:
         )
         return 0
 
-    from sibyl.autopilot.retrain_loop import _run_walk_forward
+    backend = BACKTEST_DISPATCH.get(domain)
+    if backend is None:
+        print(
+            f"freeze_baseline: no backend for domain={domain!r}",
+            file=sys.stderr,
+        )
+        return 1
 
     print(
         f"freeze_baseline: domain={domain} model={prod['model_id']} "
-        f"window={BACKTEST_WINDOW_DAYS}d — running walk-forward...",
+        f"window={BACKTEST_WINDOW_DAYS}d — running {backend.__name__}...",
         file=sys.stderr,
     )
-    metrics = _run_walk_forward(
-        domain=domain,
-        model_dir=model_path,
-        backtest_window_days=BACKTEST_WINDOW_DAYS,
-    )
+    try:
+        metrics = backend(
+            domain=domain,
+            model_dir=model_path,
+            window_days=BACKTEST_WINDOW_DAYS,
+        )
+    except NotImplementedError as exc:
+        print(f"freeze_baseline: {exc}", file=sys.stderr)
+        return 1
 
     if not metrics:
         print(
