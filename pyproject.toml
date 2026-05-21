@@ -62,7 +62,7 @@ deep = [
     # by passing weights_only=True to every torch.load() call (audited
     # 2026-04-19) — Sibyl only loads its own trained weights, never untrusted
     # user data. Bump linux floor when ROCm 6.4 publishes 2.10+.
-    "torch>=2.9; sys_platform == 'linux'",
+    "torch>=2.12.0; sys_platform == 'linux'",
     "pytorch-triton-rocm>=3.5; sys_platform == 'linux'",
     "torch>=2.10; sys_platform == 'darwin'",
 ]
