@@ -52,7 +52,7 @@ prefect = ["prefect>=3.7.0", "pydocket>=0.20.2"]
 # last 2.x line; the flows use only @flow / @task / PREFECT_API_URL so they
 # also run under Prefect 3.x for forward compatibility.
 orchestration = ["prefect>=3.7.0", "pydocket>=0.20.2"]
-duckdb = ["duckdb>=1.2"]
+duckdb = ["duckdb>=1.5.3"]
 mlb = ["pybaseball>=2.2"]
 crypto-ml = ["hmmlearn>=0.3", "lightgbm>=4.0", "catboost>=1.2", "shap>=0.51.0"]
 deep = [
