@@ -111,7 +111,7 @@ dev = [
     "pytest-asyncio>=0.24",
     "pytest-timeout>=2.3",
     "pytest-xdist>=3.5",
-    "pytest-randomly>=3.15",
+    "pytest-randomly>=4.1.0",
     # Phase L.27 — pytest-testmon tracks per-test source coverage and
     # only re-runs tests whose covered source has changed since the
     # last run. Off by default; opt-in via SIBYL_USE_TESTMON=1 env or
