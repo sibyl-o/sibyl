@@ -425,14 +425,48 @@ class EquitiesModelTrainer:
         # <10% NaN to >50% NaN is the FMP-field-migration class of bug
         # (see #304 / task #66). Without this artifact the prune step's
         # INFO log was the only signal — too easy to miss.
-        self._feature_health: dict[str, dict[str, Any]] = {
-            col: {
+        # Distribution stats per feature (#69 — catches the wrong-value
+        # class of bug that NaN-rate alone misses). The 2026-05-21 PR
+        # #304's 300x-scaled fmp_fcf_yield_ttm wasn't NaN — it was just
+        # wrong-by-300x (FMP's per-share dollar amount substituted for
+        # the yield). NaN-rate looked fine. Distribution-vs-prior would
+        # have flagged it: a feature whose mean jumps from 0.03 to 8.78
+        # between runs is suspicious regardless of NaN coverage.
+        #
+        # Skip stats for non-numeric columns (categoricals via dtype.kind
+        # not in 'fc'). pandas describe() returns NaN for all-NaN cols;
+        # bound the result to JSON-serializable floats only.
+        sparse_cols_set = set(sparse_cols)
+        self._feature_health: dict[str, dict[str, Any]] = {}
+        for col in feature_names:
+            entry: dict[str, Any] = {
                 "nan_rate": float(nan_frac[col]),
-                "kept": col not in set(sparse_cols),
+                "kept": col not in sparse_cols_set,
                 "is_options": any(col.startswith(p) for p in OPTIONS_FEATURE_PREFIXES),
             }
-            for col in feature_names
-        }
+            # Distribution stats — only for numeric, non-all-NaN columns.
+            series = X_train[col]
+            if series.dtype.kind in ("f", "i") and series.notna().any():
+                desc = series.describe(percentiles=[0.01, 0.5, 0.99])
+
+                # describe() can return numpy scalars or NaN; coerce to
+                # plain float and drop non-finite (else JSON serialization
+                # fails or downstream diff math breaks).
+                def _to_float(x: Any) -> float | None:
+                    try:
+                        v = float(x)
+                    except (TypeError, ValueError):
+                        return None
+                    return v if v == v and v not in (float("inf"), float("-inf")) else None
+
+                entry["mean"] = _to_float(desc.get("mean"))
+                entry["std"] = _to_float(desc.get("std"))
+                entry["min"] = _to_float(desc.get("min"))
+                entry["max"] = _to_float(desc.get("max"))
+                entry["p1"] = _to_float(desc.get("1%"))
+                entry["p50"] = _to_float(desc.get("50%"))
+                entry["p99"] = _to_float(desc.get("99%"))
+            self._feature_health[col] = entry
 
         if sparse_cols:
             logger.info(
