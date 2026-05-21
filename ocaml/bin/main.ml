@@ -1678,6 +1678,292 @@ let paper_alpaca_command =
            let%bind () = Sibyl_exchange.Alpaca_client.disconnect alpaca_conn in
            return (Ok ())))
 
+(* ── paper-kalshi subcommand ──────────────────────
+   Per the 2026-05-21 paper-trading audit Phase 4b: route Kalshi binary
+   contracts (crypto strike, sports) through the OCaml DX engine so
+   options + delta-hedge strategies can quote against Kalshi. Kalshi's
+   client already satisfies the EXCHANGE interface — this command wires
+   it into the same trading loop that paper-alpaca / paper-deribit use. *)
+
+let paper_kalshi_command =
+  Async.Command.async_or_error
+    ~summary:"Run paper trading via Kalshi (binary prediction-market contracts)"
+    (let%map_open.Command config_path =
+       flag "-config"
+         (optional_with_default "configs/paper_kalshi_dx.toml" string)
+         ~doc:"PATH TOML config file (default: configs/paper_kalshi_dx.toml)"
+     and checkpoint_override =
+       flag "-checkpoint" (optional string)
+         ~doc:"PATH Override checkpoint path from config"
+     and preflight =
+       flag "-preflight" no_arg
+         ~doc:" Run connectivity checks before trading"
+     in
+     fun () ->
+       let open Async in
+       (* Verify Kalshi credentials. KALSHI_PRIVATE_KEY may be inline
+          PEM or a file path; KalshiAuth.from_env() decides. *)
+       (match Sys.getenv "KALSHI_KEY_ID", Sys.getenv "KALSHI_PRIVATE_KEY" with
+        | Some _, Some _ -> ()
+        | _ ->
+          failwith "KALSHI_KEY_ID and KALSHI_PRIVATE_KEY env vars required");
+       let%bind conn_result = Sibyl_exchange.Kalshi_client.connect () in
+       match conn_result with
+       | Error e -> return (Error (Error.of_string (sprintf "Kalshi connect: %s" e)))
+       | Ok kalshi_conn ->
+         let%bind bal_result = Sibyl_exchange.Kalshi_client.get_balance kalshi_conn in
+         let initial_equity_cents = match bal_result with
+           | Ok b -> b.total_equity_cents
+           | Error _ -> 0
+         in
+         let%bind pos_result = Sibyl_exchange.Kalshi_client.get_positions kalshi_conn in
+         let positions = match pos_result with Ok p -> p | Error _ -> [] in
+         let ctx =
+           build_trading_context ~config_path ?checkpoint_override
+             ~positions ~initial_equity_cents ~preflight ()
+         in
+         if List.is_empty ctx.instruments
+         then (
+           let%bind () = Sibyl_exchange.Kalshi_client.disconnect kalshi_conn in
+           return (Error (Error.of_string "No valid instruments configured")))
+         else (
+           Core.printf "\n";
+           Core.printf "  Sibyl-DX Kalshi Paper Trading v0.3.0\n";
+           Core.printf "  Exchange    : Kalshi\n";
+           Core.printf "  Strategy    : %s\n" ctx.config.strategy.name;
+           Core.printf "  Instruments : %s\n"
+             (String.concat ~sep:", " (List.map ctx.instruments ~f:instrument_to_string));
+           Core.printf "  Checkpoint  : %s\n" ctx.checkpoint_path;
+           Core.printf "  Balance     : $%d.%02d\n"
+             (initial_equity_cents / 100) (initial_equity_cents mod 100);
+           Core.printf "  Positions   : %d\n" (List.length positions);
+           Core.printf "\n";
+           let module KalshiTrader =
+             Sibyl_trading.Trader.Make(Sibyl_exchange.Kalshi_client) in
+           let trader_state = KalshiTrader.create_state kalshi_conn in
+           Async.Signal.handle [ Signal.term; Signal.int ] ~f:(fun signal ->
+             Core.eprintf "Received %s, shutting down...\n"
+               (Signal.to_string signal);
+             Sibyl_trading.Log.log_event ctx.logger ~level:Warn
+               ~event:"signal_received"
+               ~fields:[ "signal", `String (Signal.to_string signal) ];
+             trader_state.running <- false);
+           Async.Signal.handle [ Signal.usr1 ] ~f:(fun _signal ->
+             Sibyl_trading.Log.log_event ctx.logger ~level:Info
+               ~event:"status_dump"
+               ~fields:[ "cycle", `Int trader_state.cycle_count
+                       ; "total_orders", `Int trader_state.total_orders ]);
+           Sibyl_trading.Log.log_startup ctx.logger
+             ~instruments:(List.map ctx.instruments ~f:instrument_to_string)
+             ~strategy:ctx.config.strategy.name
+             ~paper_mode:true;
+           Core.printf "  Kalshi paper trading active. Press Ctrl-C to exit.\n\n";
+           let on_cycle (result : Sibyl_trading.Trader.cycle_result) =
+             let greeks = ctx.strategy.portfolio_greeks () in
+             Sibyl_trading.Log.log_cycle ctx.logger
+               ~cycle:trader_state.cycle_count
+               ~signals:result.signals_generated
+               ~orders:result.orders_placed
+               ~errors:result.errors
+               ~net_delta:greeks.delta;
+             List.iter result.errors ~f:(fun e ->
+               match Sibyl_exchange.Exchange_error.parse_tag e with
+               | Some Sibyl_exchange.Exchange_error.Auth_failed ->
+                 Sibyl_risk.Kill_switch.trip ctx.kill_switch ~reason:e
+               | _ -> ());
+             let%bind bal_result = Sibyl_exchange.Kalshi_client.get_balance kalshi_conn in
+             let equity = match bal_result with
+               | Ok b -> b.total_equity_cents
+               | Error _ -> ctx.pnl_tracker.last_equity_cents
+             in
+             Sibyl_trading.Pnl_tracker.update_mark ctx.pnl_tracker
+               ~unrealized_cents:0 ~equity_cents:equity;
+             return ()
+           in
+           let on_checkpoint () =
+             let%bind bal_result = Sibyl_exchange.Kalshi_client.get_balance kalshi_conn in
+             let balance = match bal_result with
+               | Ok b -> b
+               | Error _ ->
+                 { available_cents = 0; total_equity_cents = 0
+                 ; margin_used_cents = 0; currency = USD }
+             in
+             ignore (Sibyl_risk.Kill_switch.update_equity ctx.kill_switch
+               ~current_equity_cents:balance.total_equity_cents
+               : Sibyl_risk.Kill_switch.event option);
+             let%bind pos_result = Sibyl_exchange.Kalshi_client.get_positions kalshi_conn in
+             let positions = match pos_result with Ok p -> p | Error _ -> [] in
+             let ks_snapshot = Sibyl_risk.Kill_switch.snapshot_state ctx.kill_switch in
+             let greeks_snap =
+               let g = ctx.strategy.portfolio_greeks () in
+               `Assoc
+                 [ ("delta", `Float g.delta); ("gamma", `Float g.gamma)
+                 ; ("theta", `Float g.theta); ("vega", `Float g.vega)
+                 ; ("rho", `Float g.rho) ]
+             in
+             let ckpt =
+               Sibyl_trading.Checkpoint.from_paper_state
+                 ~positions ~balance
+                 ~cycle_count:trader_state.cycle_count
+                 ~total_orders:trader_state.total_orders
+                 ~kill_switch_state:ks_snapshot
+                 ~order_tracker_state:(Sibyl_trading.Order_tracker.snapshot ctx.order_tracker)
+                 ~slippage_state:(Sibyl_trading.Slippage.snapshot ctx.slippage)
+                 ~pnl_tracker_state:(Sibyl_trading.Pnl_tracker.snapshot ctx.pnl_tracker)
+                 ~greeks_snapshot:greeks_snap
+                 ()
+             in
+             (match Sibyl_trading.Checkpoint.save ckpt ~path:ctx.checkpoint_path with
+              | Ok () ->
+                Sibyl_trading.Log.log_checkpoint ctx.logger
+                  ~path:ctx.checkpoint_path
+                  ~positions:(List.length positions)
+                  ~cycle:trader_state.cycle_count
+              | Error e ->
+                Sibyl_trading.Log.log_error ctx.logger
+                  ~message:(sprintf "checkpoint save: %s" e));
+             return ()
+           in
+           let%bind () =
+             KalshiTrader.run_with_strategy trader_state
+               ~instruments:ctx.instruments ~strategy:ctx.strategy
+               ~kill_switch:ctx.kill_switch ~risk_limits:ctx.risk_limits
+               ~interval:ctx.interval ~on_cycle ~on_checkpoint ~bridge:ctx.bridge
+               ~position_limits:ctx.position_limits
+               ?vpin:ctx.vpin ?execution_config:ctx.execution_config
+               ?kyle_lambda:ctx.kyle_lambda ?propagator:ctx.propagator
+               ?feed_metrics:ctx.feed_metrics ?exec_algorithm:ctx.exec_algorithm
+               ~slippage:ctx.slippage ~order_tracker:ctx.order_tracker
+               ~margin_cache:ctx.margin_cache
+               ?liquidity_config:ctx.liquidity_config
+               ?data_quality_gate:ctx.data_quality_gate
+               ?cvar_gate:ctx.cvar_gate ?flash_crash:ctx.flash_crash
+               ?vol_regime:ctx.vol_regime ~bridge_for_regime:ctx.bridge
+               ?regime_max_stale_s:ctx.regime_max_stale_s
+               ?signal_consumer:ctx.signal_consumer
+               ?reconciliation_config:ctx.reconciliation_config
+               ?margin_gate_config:ctx.margin_gate_config
+               ~preflight:ctx.preflight ~logger:ctx.logger
+               ~pnl_tracker:ctx.pnl_tracker
+               ~cycle_timeout_s:ctx.config.cycle_timeout_s
+               ~ipc_heartbeat_timeout_s:ctx.config.ipc_heartbeat_timeout_s ()
+           in
+           let%bind () =
+             KalshiTrader.graceful_shutdown trader_state
+               ~kill_switch:ctx.kill_switch
+               ~order_tracker:(Some ctx.order_tracker)
+               ~bridge:(Some ctx.bridge)
+               ~checkpoint_path:ctx.checkpoint_path
+               ~logger:(Some ctx.logger)
+               ~reason:"user shutdown"
+               ~pnl_tracker:ctx.pnl_tracker
+               ~strategy:ctx.strategy ()
+           in
+           let%bind () = Sibyl_exchange.Kalshi_client.disconnect kalshi_conn in
+           return (Ok ())))
+
+(* ── paper-ibkr subcommand ─────────────────────────
+   Per the 2026-05-21 paper-trading audit Phase 4c: route IBKR futures /
+   options (ES, MES, VX, ZN) through the OCaml DX engine. NOTE: the OCaml
+   IBKR client (ocaml/lib/exchange/ibkr.ml) is a stub as of 2026-05-21
+   — connect()/get_balance()/etc all return Error. This subcommand is
+   wired so the unit + config scaffolding exists; the command will fail
+   cleanly at the connect step until the IBKR socket+TWS protocol code
+   lands. Phase B follow-up tracked in TODOS.md. *)
+
+let paper_ibkr_command =
+  Async.Command.async_or_error
+    ~summary:"Run paper trading via IBKR (futures / options — IBKR client is a stub as of 2026-05-21)"
+    (let%map_open.Command config_path =
+       flag "-config"
+         (optional_with_default "configs/paper_ibkr_dx.toml" string)
+         ~doc:"PATH TOML config file (default: configs/paper_ibkr_dx.toml)"
+     and checkpoint_override =
+       flag "-checkpoint" (optional string)
+         ~doc:"PATH Override checkpoint path from config"
+     and preflight =
+       flag "-preflight" no_arg
+         ~doc:" Run connectivity checks before trading"
+     in
+     fun () ->
+       let open Async in
+       let%bind conn_result = Sibyl_exchange.Ibkr.connect () in
+       match conn_result with
+       | Error e ->
+         (* Expected today — the IBKR client is a stub. Logged so the
+            systemd unit's failure mode is clear in journalctl. *)
+         Core.eprintf "[paper-ibkr] IBKR connect failed (stub client): %s\n" e;
+         return (Error (Error.of_string (sprintf "IBKR connect: %s" e)))
+       | Ok ibkr_conn ->
+         let%bind bal_result = Sibyl_exchange.Ibkr.get_balance ibkr_conn in
+         let initial_equity_cents = match bal_result with
+           | Ok b -> b.total_equity_cents
+           | Error _ -> 0
+         in
+         let%bind pos_result = Sibyl_exchange.Ibkr.get_positions ibkr_conn in
+         let positions = match pos_result with Ok p -> p | Error _ -> [] in
+         let ctx =
+           build_trading_context ~config_path ?checkpoint_override
+             ~positions ~initial_equity_cents ~preflight ()
+         in
+         if List.is_empty ctx.instruments
+         then (
+           let%bind () = Sibyl_exchange.Ibkr.disconnect ibkr_conn in
+           return (Error (Error.of_string "No valid instruments configured")))
+         else (
+           Core.printf "\n";
+           Core.printf "  Sibyl-DX IBKR Paper Trading v0.3.0\n";
+           Core.printf "  Exchange    : IBKR (paper)\n";
+           Core.printf "  Strategy    : %s\n" ctx.config.strategy.name;
+           Core.printf "  Instruments : %s\n"
+             (String.concat ~sep:", " (List.map ctx.instruments ~f:instrument_to_string));
+           Core.printf "  Checkpoint  : %s\n" ctx.checkpoint_path;
+           Core.printf "\n";
+           let module IbkrTrader =
+             Sibyl_trading.Trader.Make(Sibyl_exchange.Ibkr) in
+           let trader_state = IbkrTrader.create_state ibkr_conn in
+           Async.Signal.handle [ Signal.term; Signal.int ] ~f:(fun signal ->
+             Core.eprintf "Received %s, shutting down...\n"
+               (Signal.to_string signal);
+             trader_state.running <- false);
+           let on_cycle (result : Sibyl_trading.Trader.cycle_result) =
+             let greeks = ctx.strategy.portfolio_greeks () in
+             Sibyl_trading.Log.log_cycle ctx.logger
+               ~cycle:trader_state.cycle_count
+               ~signals:result.signals_generated
+               ~orders:result.orders_placed
+               ~errors:result.errors
+               ~net_delta:greeks.delta;
+             return ()
+           in
+           let on_checkpoint () = return () in
+           let%bind () =
+             IbkrTrader.run_with_strategy trader_state
+               ~instruments:ctx.instruments ~strategy:ctx.strategy
+               ~kill_switch:ctx.kill_switch ~risk_limits:ctx.risk_limits
+               ~interval:ctx.interval ~on_cycle ~on_checkpoint ~bridge:ctx.bridge
+               ~position_limits:ctx.position_limits
+               ?vpin:ctx.vpin ?execution_config:ctx.execution_config
+               ?kyle_lambda:ctx.kyle_lambda ?propagator:ctx.propagator
+               ?feed_metrics:ctx.feed_metrics ?exec_algorithm:ctx.exec_algorithm
+               ~slippage:ctx.slippage ~order_tracker:ctx.order_tracker
+               ~margin_cache:ctx.margin_cache
+               ?liquidity_config:ctx.liquidity_config
+               ?data_quality_gate:ctx.data_quality_gate
+               ?cvar_gate:ctx.cvar_gate ?flash_crash:ctx.flash_crash
+               ?vol_regime:ctx.vol_regime ~bridge_for_regime:ctx.bridge
+               ?regime_max_stale_s:ctx.regime_max_stale_s
+               ?signal_consumer:ctx.signal_consumer
+               ?reconciliation_config:ctx.reconciliation_config
+               ?margin_gate_config:ctx.margin_gate_config
+               ~preflight:ctx.preflight ~logger:ctx.logger
+               ~pnl_tracker:ctx.pnl_tracker
+               ~cycle_timeout_s:ctx.config.cycle_timeout_s
+               ~ipc_heartbeat_timeout_s:ctx.config.ipc_heartbeat_timeout_s ()
+           in
+           let%bind () = Sibyl_exchange.Ibkr.disconnect ibkr_conn in
+           return (Ok ())))
+
 (* ── festina-write subcommand ─────────────────── *)
 
 (** Approximate per-underlying spot price as the median strike of the
@@ -1799,6 +2085,8 @@ let command =
     ; "risk", risk_command
     ; "paper", paper_command
     ; "paper-alpaca", paper_alpaca_command
+    ; "paper-kalshi", paper_kalshi_command
+    ; "paper-ibkr", paper_ibkr_command
     ; "live", live_command
     ; "status", status_command
     ; "backtest", backtest_command

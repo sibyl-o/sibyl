@@ -1,0 +1,56 @@
+# Sibyl-DX paper-ibkr config (2026-05-21 paper-trading audit Phase 4c)
+#
+# Drives `sibyl-dx paper-ibkr -config configs/paper_ibkr_dx.toml`.
+# Routes IBKR equity futures + options (ES/MES/VX/ZN) through the OCaml
+# DX engine so vol-arb / delta-hedge strategies can run against IBKR.
+#
+# STATUS — STUB-ONLY as of 2026-05-21. The OCaml IBKR client
+# (ocaml/lib/exchange/ibkr.ml) is a stub: connect()/get_balance()/etc
+# all return Error. The systemd unit will fail at the connect step and
+# Restart=on-failure will back off (RestartMaxDelaySec). This config
+# exists so when the IBKR socket+TWS client lands the wiring is already
+# in place — operator just enables the unit.
+
+[exchange]
+exchange = "ibkr"
+paper_mode = true
+
+[general]
+mode = "paper"
+checkpoint_path = "data/dx_paper_ibkr_checkpoint.json"
+ipc_dir = "/tmp/sibyl-dx"
+# Equity-index futures with vol-rich options — ES/MES/VX cover the
+# canonical CBOE/CME vol-arb universe. ZN/ZB optional for the rates
+# overlay once the futures TSMOM strategy is ported to OCaml. Strike
+# selection happens inside the strategy; the OCaml side queries IBKR
+# for the active chain at cycle time.
+instruments = [
+    "ES",
+    "MES",
+    "VX",
+    "ZN",
+]
+
+[strategy]
+# Vol-arb is the load-bearing IBKR strategy (SVI/SABR/Heston/Rough Heston
+# surface vs realized vol — see ocaml/lib/trading/vol_arb.ml). Delta
+# hedge is its companion. Operator switches via:
+#   name = "delta_hedge"  # for the futures TSMOM overlay
+#   name = "vol_arb"      # for the options edge
+name = "delta_hedge"
+
+[risk]
+initial_balance_cents = 2500000    # $25,000 paper — IBKR has leverage so size conservatively
+max_abs_delta = 1.00
+max_abs_gamma = 0.20
+max_abs_vega = 1000.0
+max_concentration = 25.0
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.15
+max_consecutive_errors = 10
+max_position_pct = 20.0
+max_exposure_pct = 70.0
+
+[logging]
+log_level = "info"
+log_path = "logs/dx_paper_ibkr.log"

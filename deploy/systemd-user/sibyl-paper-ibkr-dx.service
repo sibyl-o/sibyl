@@ -1,0 +1,42 @@
+[Unit]
+Description=Sibyl-DX OCaml derivatives engine (paper, IBKR — STUB CLIENT as of 2026-05-21)
+# Per 2026-05-21 paper-trading audit Phase 4c. NOTE: the OCaml IBKR
+# client (ocaml/lib/exchange/ibkr.ml) is a stub — connect() returns
+# Error("IBKR client not yet implemented"). This unit is wired so the
+# scaffolding exists when the socket+TWS protocol implementation lands;
+# until then the service will fail at startup and Restart=on-failure
+# with the same RestartMaxDelaySec=600 envelope as sibyl-dx-paper.
+#
+# Do NOT enable this unit on gmk yet — flip from Restart=on-failure to
+# Restart=always and `systemctl --user enable --now` it once the IBKR
+# OCaml client is implemented and connect() can succeed against the
+# IB Gateway paper port (4002).
+After=network-online.target ibgateway.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
+ExecStartPre=/home/sibyl/sibyl/scripts/clear_shutdown_halt.sh
+ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
+    paper-ibkr \
+    -config configs/paper_ibkr_dx.toml
+TimeoutStopSec=30
+KillSignal=SIGTERM
+# on-failure (not always) until the IBKR client is implemented. With
+# Restart=always today the unit would flap every 10min on the stub
+# Error — on-failure lets manual `systemctl --user start` test the
+# connect path without spamming journalctl.
+Restart=on-failure
+RestartSec=600
+RestartMaxDelaySec=3600
+RestartSteps=5
+MemoryMax=1G
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-paper-ibkr-dx
+
+[Install]
+WantedBy=default.target

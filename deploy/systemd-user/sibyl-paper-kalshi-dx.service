@@ -1,0 +1,39 @@
+[Unit]
+Description=Sibyl-DX OCaml derivatives engine (paper, Kalshi)
+# Per 2026-05-21 paper-trading audit Phase 4b. Mirrors
+# sibyl-dx-paper.service (Alpaca) but routes Kalshi binary contracts
+# through the OCaml engine. The Kalshi OCaml client (kalshi_client.ml)
+# is the same one the production arb_executor uses; this unit just
+# wraps it in the paper trading loop.
+#
+# Requires KALSHI_KEY_ID + KALSHI_PRIVATE_KEY in /etc/sibyl/env. Without
+# those the OCaml process exits at startup; Restart=always + backoff
+# protects against credential rotation gaps.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
+# Auto-clear any stale halt.json from a prior operator shutdown — same
+# pattern as sibyl-dx-paper.service. The halt-clearing script only
+# clears shutdown-origin halts (operational halts persist).
+ExecStartPre=/home/sibyl/sibyl/scripts/clear_shutdown_halt.sh
+ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
+    paper-kalshi \
+    -config configs/paper_kalshi_dx.toml
+TimeoutStopSec=30
+KillSignal=SIGTERM
+Restart=always
+RestartSec=600
+RestartMaxDelaySec=600
+RestartSteps=5
+MemoryMax=1G
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-paper-kalshi-dx
+
+[Install]
+WantedBy=default.target
