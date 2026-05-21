@@ -99,6 +99,14 @@ PAGES = {
     # open PRs with CI rollup, mergeable state, stacked-PR detection,
     # and a click-to-drill modal. Sits next to /cicd in the nav.
     "prs": "prs.html",
+    # Paper-soak board — ADR-004 promotion gate progress. Pre-existed
+    # without a PAGES entry, surfaced by 2026-05-21 audit.
+    "paper-soak": "paper-soak.html",
+    # Unified paper-trading dashboard (2026-05-21 audit, Phase 2).
+    # Aggregates per-book NAV / P&L / positions / soak verdict /
+    # tournament leaderboard / validator progress / activity tape so
+    # the operator has one page to answer "where am I and is it working?".
+    "paper-trading": "paper-trading.html",
     "settings": "settings.html",
 }
 
@@ -315,6 +323,26 @@ def _stamp_csp_nonce(body: str) -> str:
     from sibyl.monitoring.ops_dashboard import CSP_NONCE
 
     return _INLINE_SCRIPT_OPEN_RE.sub(f'<script nonce="{CSP_NONCE}">', body)
+
+
+def _infer_architecture(model_id: str | None) -> str:
+    """Heuristic: extract the DL architecture token from a model_id.
+
+    The v17 cohort uses ``crypto_<arch>_v17`` (e.g. ``crypto_mamba_v17``).
+    Production crypto is ``crypto_v16b`` — return "production" for those.
+    Falls back to "other" for anything unrecognized so the dashboard
+    column never shows "None".
+    """
+    if not model_id:
+        return "unknown"
+    known = ("tft", "mamba", "itransformer", "kan", "wavenet", "patchtst", "chronos")
+    lowered = model_id.lower()
+    for arch in known:
+        if f"_{arch}_" in lowered or lowered.startswith(f"{arch}_") or lowered.endswith(f"_{arch}"):
+            return arch
+    if "v16" in lowered or "v15" in lowered:
+        return "production"
+    return "other"
 
 
 def _read_page_fragment(name: str) -> str:
@@ -2675,6 +2703,237 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "drift_breaches": [b.to_dict() for b in drift_report.breaches],
             },
         }
+
+    @router.get("/api/portal/paper_trading")
+    async def api_portal_paper_trading(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Unified paper-trading rollup — single source of truth across all books.
+
+        Joins:
+          * ``DashboardDataReader.read_paper_states()`` for per-book NAV /
+            realized + unrealized PnL / pnl_history sparkline / open
+            positions count / kill-switch state.
+          * Day-over-day and week-over-week PnL derived from each book's
+            ``pnl_history`` array (NY trading-day boundary).
+          * Per-book soak verdict from
+            :class:`sibyl.monitoring.paper_soak.PaperSoakProgress` so the
+            operator can see which books are inside the ADR-004 promotion
+            clock at a glance.
+
+        Per the 2026-05-21 paper-trading audit (Phase 2 / Gap G1, G6).
+        Backs the ``#paper-trading`` portal page; the page expands a row
+        to ``/api/portal/positions/ledger?account=paper:<domain>`` for
+        position detail and ``/api/trades`` for the activity tape.
+        """
+        try:
+            states = reader.read_paper_states()
+        except Exception as exc:  # noqa: BLE001 — never crash the dashboard
+            logger.warning("paper_trading: read_paper_states failed: %s", exc)
+            return {"rows": [], "summary": {}, "error": str(exc)}
+
+        # Soak progress — optional, may be empty if the table is unreachable.
+        soak_by_domain: dict[str, str] = {}
+        try:
+            from sibyl.monitoring.paper_soak import PaperSoakProgress
+
+            for r in PaperSoakProgress().report_all():
+                d = PaperSoakProgress.to_dict(r)
+                domain_key = d.get("domain")
+                verdict = d.get("gate_verdict")
+                if domain_key and verdict:
+                    soak_by_domain[domain_key] = verdict
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("paper_trading: soak progress unavailable: %s", exc)
+
+        # Build per-book rows. We expose only the fields the UI needs;
+        # the full state stays in ``/api/trading`` for compatibility.
+        rows: list[dict[str, Any]] = []
+        total_nav = 0
+        total_day_pnl = 0
+        n_halted = 0
+        for s in states:
+            pnl_history = s.get("pnl_history") or []
+            equity = int(s.get("equity_cents") or 0)
+            initial = int(s.get("initial_equity_cents") or 0)
+            # Day / week PnL derived from pnl_history. The first entry
+            # older than `cutoff` is the reference equity; current minus
+            # reference = window PnL. Falls back to 0 on insufficient
+            # history (a freshly-started book).
+            import time as _t
+
+            now_s = _t.time()
+
+            def _pnl_window(seconds: int, history: list[Any] = pnl_history) -> int:
+                if not history:
+                    return 0
+                cutoff = now_s - seconds
+                ref_equity: int | None = None
+                for h in history:
+                    try:
+                        ts = float(h.get("ts") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if ts <= cutoff:
+                        ref_equity = int(h.get("equity_cents") or 0)
+                if ref_equity is None:
+                    # All history is inside the window — use the oldest.
+                    first = history[0]
+                    ref_equity = int(first.get("equity_cents") or 0) if isinstance(first, dict) else 0
+                return equity - ref_equity
+
+            day_pnl = _pnl_window(24 * 3600)
+            wk_pnl = _pnl_window(7 * 24 * 3600)
+            mo_pnl = _pnl_window(30 * 24 * 3600)
+
+            domain = s.get("domain") or ""
+            row = {
+                "book": s.get("label") or s.get("version") or s.get("file"),
+                "domain": domain,
+                "model_id": s.get("version") or "",
+                "bankroll_cents": initial,
+                "nav_cents": equity,
+                "realized_pnl_cents": int(s.get("realized_pnl_cents") or 0),
+                "unrealized_pnl_cents": int(s.get("unrealized_pnl_cents") or 0),
+                "day_pnl_cents": day_pnl,
+                "wk_pnl_cents": wk_pnl,
+                "mo_pnl_cents": mo_pnl,
+                "n_positions": int(s.get("open_positions") or 0),
+                "kill_switch_active": bool(s.get("kill_switch_active")),
+                "state_age_s": s.get("state_age_s"),
+                "soak_verdict": soak_by_domain.get(domain),
+                "sharpe": s.get("sharpe"),
+                "sortino": s.get("sortino"),
+                "max_drawdown_pct": s.get("max_drawdown_pct"),
+                "trade_count": int(s.get("trade_count") or 0),
+                "win_rate": s.get("win_rate"),
+                # Sparkline source — pnl_history equity series, trimmed to
+                # last 50 points to keep payload small.
+                "sparkline": [
+                    int(h.get("equity_cents") or 0)
+                    for h in pnl_history[-50:]
+                    if isinstance(h, dict)
+                ],
+            }
+            rows.append(row)
+            total_nav += equity
+            total_day_pnl += day_pnl
+            if row["kill_switch_active"]:
+                n_halted += 1
+
+        summary = {
+            "total_nav_cents": total_nav,
+            "total_day_pnl_cents": total_day_pnl,
+            "n_books": len(rows),
+            "n_books_armed": len(rows) - n_halted,
+            "n_halted": n_halted,
+        }
+        return {"rows": rows, "summary": summary}
+
+    @router.get("/api/portal/validator_progress")
+    async def api_portal_validator_progress(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-model_id Brier rollup from the validator outcomes ledger.
+
+        Reads ``data/validator_outcomes.jsonl`` (written by
+        :class:`sibyl.trading.validator_outcome_ledger.ValidatorOutcomeRecorder`
+        on every settlement). Computes per-(model_id, architecture) Brier
+        score over 7-day and 30-day windows.
+
+        This is the "are we making progress?" surface for cohort shadow
+        traders — the v17 crypto cohort (TFT/Mamba/iTransformer/KAN/
+        WaveNet) emits decisions with ``model_id=crypto_<arch>_v17``;
+        production crypto emits with ``model_id=crypto_v16b``. Ranking
+        them lets the operator see who's pulling ahead.
+
+        Per the 2026-05-21 paper-trading audit, Phase 5.
+        """
+        try:
+            from sibyl.trading.validator_outcome_ledger import load_outcomes
+        except Exception as exc:  # noqa: BLE001
+            return {"rows": [], "error": f"loader import failed: {exc}"}
+
+        from datetime import UTC, datetime, timedelta
+
+        try:
+            rows_raw = load_outcomes()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("validator_progress: load_outcomes failed: %s", exc)
+            return {"rows": [], "error": str(exc)}
+
+        now = datetime.now(tz=UTC)
+        cutoff_7d = now - timedelta(days=7)
+        cutoff_30d = now - timedelta(days=30)
+
+        # Accumulators per model_id.
+        agg: dict[str, dict[str, Any]] = {}
+
+        def _parse_ts(s: Any) -> datetime | None:
+            if not s:
+                return None
+            try:
+                dt = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=UTC)
+                return dt
+            except (ValueError, TypeError):
+                return None
+
+        for row in rows_raw:
+            model_id = row.get("model_id") or "unattributed"
+            settled_at = _parse_ts(row.get("settled_at"))
+            if settled_at is None:
+                continue
+            predicted_prob = row.get("signal_predicted_prob")
+            outcome_yes = row.get("actual_outcome_yes")
+            if predicted_prob is None or outcome_yes is None:
+                continue
+            try:
+                p = float(predicted_prob)
+                y = 1.0 if bool(outcome_yes) else 0.0
+            except (TypeError, ValueError):
+                continue
+            brier = (p - y) ** 2
+
+            bucket = agg.setdefault(
+                model_id,
+                {
+                    "model_id": model_id,
+                    "architecture": _infer_architecture(model_id),
+                    "n_7d": 0,
+                    "brier_sum_7d": 0.0,
+                    "n_30d": 0,
+                    "brier_sum_30d": 0.0,
+                },
+            )
+            if settled_at >= cutoff_30d:
+                bucket["n_30d"] += 1
+                bucket["brier_sum_30d"] += brier
+                if settled_at >= cutoff_7d:
+                    bucket["n_7d"] += 1
+                    bucket["brier_sum_7d"] += brier
+
+        rows: list[dict[str, Any]] = []
+        for b in agg.values():
+            brier_7d = (b["brier_sum_7d"] / b["n_7d"]) if b["n_7d"] > 0 else None
+            brier_30d = (b["brier_sum_30d"] / b["n_30d"]) if b["n_30d"] > 0 else None
+            rows.append({
+                "model_id": b["model_id"],
+                "architecture": b["architecture"],
+                "n_7d": b["n_7d"],
+                "brier_7d": brier_7d,
+                "n_30d": b["n_30d"],
+                "brier_30d": brier_30d,
+            })
+
+        # Rank by 30d Brier (lower = better). Models with no 30d sample
+        # sort to the bottom.
+        rows.sort(key=lambda r: r["brier_30d"] if r["brier_30d"] is not None else 9.99)
+        for i, r in enumerate(rows, start=1):
+            r["rank_30d"] = i if r["brier_30d"] is not None else None
+
+        return {"rows": rows, "n_models": len(rows)}
 
     @router.get("/api/portal/cicd")
     async def api_portal_cicd(

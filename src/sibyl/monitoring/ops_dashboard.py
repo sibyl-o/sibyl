@@ -63,6 +63,17 @@ _PAPER_STATE_REGISTRY: dict[str, tuple[str, str]] = {
     "paper_equities_state.json": ("equities", "Equities"),
     "paper_weather_fx_state.json": ("weather", "Weather FX"),
     "paper_vrp_state.json": ("vrp", "VRP Harvest"),
+    # Equities horizon variants — 2026-05-21 paper-trading audit, Phase 1.
+    "paper_equities_30d_state.json": ("equities", "Equities 30d"),
+    "paper_equities_60d_state.json": ("equities", "Equities 60d"),
+    "paper_equities_90d_state.json": ("equities", "Equities 90d"),
+    "paper_equities_120d_state.json": ("equities", "Equities 120d"),
+    "paper_equities_250d_state.json": ("equities", "Equities 250d"),
+    # OCaml DX bridge variant — Phase 4a.
+    "paper_state_dx.json": ("crypto", "Crypto DX"),
+    # Reserved for Phase 4b/4c (OCaml paper-kalshi / paper-ibkr subcommands).
+    "paper_state_kalshi_dx.json": ("crypto", "Kalshi DX"),
+    "paper_state_ibkr_dx.json": ("futures", "Futures DX"),
 }
 
 

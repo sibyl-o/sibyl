@@ -414,8 +414,9 @@ class EquitiesPredictionModel(PredictionModel):
                     if h_path.exists():
                         horizon_dirs[int(h_str)] = str(h_path)
             else:
-                # Auto-discover sibling dirs matching pattern
-                for horizon in (5, 10, 21, 42, 63, 126, 252):
+                # Auto-discover sibling dirs matching pattern. 30/60/90/120
+                # added 2026-05-21 for horizon-stratified paper books (G2).
+                for horizon in (5, 10, 21, 30, 42, 60, 63, 90, 120, 126, 252):
                     candidates = [
                         parent / f"{base}_{horizon}d",
                         parent / f"{base.rsplit('_', 1)[0]}_{horizon}d",

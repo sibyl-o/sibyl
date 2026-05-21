@@ -740,9 +740,13 @@ class EquitiesModelTrainer:
         cfg = self.config
         primary_h = cfg.target_horizon_days
 
-        # Define sibling horizons based on primary
+        # Define sibling horizons based on primary. For the 252d value
+        # backbone, train 30/60/90/120 siblings so the HorizonEnsemble
+        # auto-loader at predict-time can blend short/medium/long signals
+        # and the operator can run horizon-stratified paper books per the
+        # 2026-05-21 paper-trading audit (G2 in the plan).
         if primary_h >= 252:
-            siblings = [63]  # Value backbone + earnings catalyst
+            siblings = [30, 60, 90, 120]
         elif primary_h >= 126:
             siblings = [21, 252]
         else:
