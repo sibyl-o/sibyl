@@ -87,7 +87,11 @@ def _build_daemon(config_path: Path, data_dir: Path):
 
     config = CohortShadowConfig.from_toml(config_path)
     store = CryptoDataStore(str(data_dir))
-    extractor = CryptoFeatureExtractor(store)
+    # CryptoFeatureExtractor takes `interval`, not the store. The store
+    # parameter was a copy-paste artifact from the predict-time pattern;
+    # PR #181 fixed the same TypeError in the cohort *trainer* but the
+    # launcher escaped that sweep.
+    extractor = CryptoFeatureExtractor(interval=config.interval)
     price_service = CryptoPriceService(store, interval=config.interval)
     parser = CryptoContractParser()
 
@@ -109,6 +113,14 @@ def _build_daemon(config_path: Path, data_dir: Path):
         extractor=extractor,
         parser=parser,
         predictors=predictors,
+        # E10 (PR #223): pass the data_store so the daemon's
+        # `_extract_features` calls `_load_context(asset, as_of)` and
+        # threads funding_rates/open_interest/macro/fear_greed/
+        # coinmetrics/exchange_flow/onchain/options_chain into
+        # `extractor.extract(...)`. Without this the cohort's feature
+        # dict has the same NaN holes as the substrate-only Phase 3b
+        # daemon.
+        data_store=store,
     )
     return daemon, config
 
