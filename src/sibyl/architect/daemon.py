@@ -61,14 +61,22 @@ class ArchitectDaemon:
         self._tick_count = 0
         self._last_tick_ts: str = ""
 
-        # systemd notify support (optional)
+        # systemd notify support (optional). Prefer sdnotify (pure Python,
+        # ships in core deps) over the C-extension systemd.daemon. Without
+        # this, Type=notify units silently never sent READY=1 and systemd
+        # timed them out — see live_trader.py for the full incident note.
         self._sd_notify: Any = None
         try:
-            from systemd.daemon import notify  # type: ignore[import-not-found]
+            import sdnotify
 
-            self._sd_notify = notify
+            self._sd_notify = sdnotify.SystemdNotifier().notify
         except ImportError:
-            pass
+            try:
+                from systemd.daemon import notify  # type: ignore[import-not-found]
+
+                self._sd_notify = notify
+            except ImportError:
+                pass
 
     # -- Component wiring ----------------------------------------------------
 
