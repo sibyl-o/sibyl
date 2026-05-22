@@ -12,6 +12,8 @@ Tests cover:
 - Edge cases (insufficient balance, unregistered contracts)
 """
 
+import asyncio
+
 import pytest
 
 from sibyl.markets.base import (
@@ -20,6 +22,7 @@ from sibyl.markets.base import (
     Order,
     OrderRejectedError,
     OrderStatus,
+    Position,
     Side,
 )
 from sibyl.markets.paper_client import PaperMarketClient
@@ -587,3 +590,48 @@ class TestZeroSpreadNoFills:
         result = asyncio.run(zero_spread_client.place_order(order))
         # This SHOULD NOT fill — demonstrating the bug
         assert result.status == OrderStatus.CANCELLED
+
+
+class TestSyncPositionsFromLocal:
+    """Audit 2026-05-21 AU-FOLLOWUP-3: startup-sync from PnLTracker checkpoint."""
+
+    def test_sync_seeds_positions(self, client):
+        positions = [
+            Position(contract_id="C-1", side=Side.YES, quantity=10, avg_entry_cents=55),
+            Position(contract_id="C-2", side=Side.NO, quantity=5, avg_entry_cents=40),
+        ]
+        client.sync_positions_from_local(positions)
+        result = asyncio.run(client.get_positions())
+        assert len(result) == 2
+        ids = sorted(p.contract_id for p in result)
+        assert ids == ["C-1", "C-2"]
+
+    def test_sync_replaces_existing(self, client):
+        """Sync is full replacement — preexisting positions are dropped."""
+        client._positions["STALE"] = Position(
+            contract_id="STALE", side=Side.YES, quantity=99, avg_entry_cents=50
+        )
+        client.sync_positions_from_local(
+            [Position(contract_id="C-1", side=Side.YES, quantity=10, avg_entry_cents=55)]
+        )
+        result = asyncio.run(client.get_positions())
+        assert len(result) == 1
+        assert result[0].contract_id == "C-1"
+
+    def test_sync_skips_zero_quantity(self, client):
+        positions = [
+            Position(contract_id="C-1", side=Side.YES, quantity=0, avg_entry_cents=55),
+            Position(contract_id="C-2", side=Side.NO, quantity=5, avg_entry_cents=40),
+        ]
+        client.sync_positions_from_local(positions)
+        result = asyncio.run(client.get_positions())
+        assert len(result) == 1
+        assert result[0].contract_id == "C-2"
+
+    def test_sync_empty_clears_state(self, client):
+        client._positions["STALE"] = Position(
+            contract_id="STALE", side=Side.YES, quantity=99, avg_entry_cents=50
+        )
+        client.sync_positions_from_local([])
+        result = asyncio.run(client.get_positions())
+        assert result == []
