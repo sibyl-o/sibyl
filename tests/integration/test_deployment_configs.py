@@ -165,7 +165,9 @@ class TestDeployConfig:
             "deploy/systemd/sibyl-equities-paper.service",
             "deploy/systemd/sibyl-ingest-equities.service",
             "deploy/systemd/sibyl-ingest-equities.timer",
-            "deploy/systemd/sibyl-options-proxy.service",
+            # sibyl-options-proxy moved to user-scope per 2026-05-21
+            # unit-drift audit; canonical home is deploy/systemd-user/.
+            "deploy/systemd-user/sibyl-options-proxy.service",
         ]
         for unit in units:
             assert Path(unit).exists(), f"Missing systemd unit: {unit}"

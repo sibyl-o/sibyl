@@ -425,14 +425,48 @@ class EquitiesModelTrainer:
         # <10% NaN to >50% NaN is the FMP-field-migration class of bug
         # (see #304 / task #66). Without this artifact the prune step's
         # INFO log was the only signal — too easy to miss.
-        self._feature_health: dict[str, dict[str, Any]] = {
-            col: {
+        # Distribution stats per feature (#69 — catches the wrong-value
+        # class of bug that NaN-rate alone misses). The 2026-05-21 PR
+        # #304's 300x-scaled fmp_fcf_yield_ttm wasn't NaN — it was just
+        # wrong-by-300x (FMP's per-share dollar amount substituted for
+        # the yield). NaN-rate looked fine. Distribution-vs-prior would
+        # have flagged it: a feature whose mean jumps from 0.03 to 8.78
+        # between runs is suspicious regardless of NaN coverage.
+        #
+        # Skip stats for non-numeric columns (categoricals via dtype.kind
+        # not in 'fc'). pandas describe() returns NaN for all-NaN cols;
+        # bound the result to JSON-serializable floats only.
+        sparse_cols_set = set(sparse_cols)
+        self._feature_health: dict[str, dict[str, Any]] = {}
+        for col in feature_names:
+            entry: dict[str, Any] = {
                 "nan_rate": float(nan_frac[col]),
-                "kept": col not in set(sparse_cols),
+                "kept": col not in sparse_cols_set,
                 "is_options": any(col.startswith(p) for p in OPTIONS_FEATURE_PREFIXES),
             }
-            for col in feature_names
-        }
+            # Distribution stats — only for numeric, non-all-NaN columns.
+            series = X_train[col]
+            if series.dtype.kind in ("f", "i") and series.notna().any():
+                desc = series.describe(percentiles=[0.01, 0.5, 0.99])
+
+                # describe() can return numpy scalars or NaN; coerce to
+                # plain float and drop non-finite (else JSON serialization
+                # fails or downstream diff math breaks).
+                def _to_float(x: Any) -> float | None:
+                    try:
+                        v = float(x)
+                    except (TypeError, ValueError):
+                        return None
+                    return v if v == v and v not in (float("inf"), float("-inf")) else None
+
+                entry["mean"] = _to_float(desc.get("mean"))
+                entry["std"] = _to_float(desc.get("std"))
+                entry["min"] = _to_float(desc.get("min"))
+                entry["max"] = _to_float(desc.get("max"))
+                entry["p1"] = _to_float(desc.get("1%"))
+                entry["p50"] = _to_float(desc.get("50%"))
+                entry["p99"] = _to_float(desc.get("99%"))
+            self._feature_health[col] = entry
 
         if sparse_cols:
             logger.info(
@@ -1041,6 +1075,21 @@ class EquitiesModelTrainer:
             except Exception:
                 financial_scores_df = pd.DataFrame()
 
+            # FMP value bundle (DCF, EV, dividends, TTM ratios+metrics,
+            # owner earnings, ratings) — 25 features via _FMP_VALUE_KEYS
+            # in extractor.py:443. Pre-2026-05-21 the extractor accepted
+            # `fmp_value_signals` but the trainer never passed it: every
+            # trained equities model had 25 silently-NaN value features.
+            # Caught by the post-#304 retrain — the FMP fetcher fix
+            # corrected the values, the ingest job wrote them to
+            # data/equities/fmp_value/<ticker>.parquet, but the
+            # feature_health.json artifact still showed fmp_roe_ttm /
+            # fmp_roa_ttm / fmp_fcf_yield_ttm at 100% NaN.
+            try:
+                fmp_value_df = store.load_fmp_value(ticker)
+            except Exception:
+                fmp_value_df = pd.DataFrame()
+
             # Compute forward returns for target creation
             prices_sorted = prices.sort_values("date").reset_index(drop=True)
             closes = prices_sorted.set_index("date")["close"]
@@ -1407,6 +1456,27 @@ class EquitiesModelTrainer:
                         ticker_rows, as_of=dt.date()
                     )
 
+                # FMP value bundle: PIT-filter the per-ticker parquet and
+                # take the most recent row as the snapshot. Wires
+                # _FMP_VALUE_KEYS (extractor.py:443, 25 features) into
+                # the feature panel. Pre-fix every fmp_* feature was
+                # silently NaN despite the ingest job writing correct
+                # values to fmp_value/<ticker>.parquet.
+                fmp_value_signals = None
+                if not fmp_value_df.empty and "date" in fmp_value_df.columns:
+                    pit_fv = fmp_value_df[fmp_value_df["date"] <= _pit_utc_ts(dt)]
+                    if not pit_fv.empty:
+                        latest = pit_fv.sort_values("date").iloc[-1]
+                        # Pass every numeric column — the extractor picks
+                        # the ones in _FMP_VALUE_KEYS and ignores the rest.
+                        fmp_value_signals = {
+                            col: float(latest[col])
+                            for col in latest.index
+                            if col != "date"
+                            and isinstance(latest[col], (int, float))
+                            and latest[col] == latest[col]  # not NaN
+                        }
+
                 # FMP forward dividend: pick next event by date column
                 fmp_dividend_signals = None
                 if ticker in fmp_dividends_by_ticker:
@@ -1518,6 +1588,11 @@ class EquitiesModelTrainer:
                         sec_8k_signals=sec_8k_signals,
                         sec_13d_signals=sec_13d_signals,
                         finnhub_earnings_signals=finnhub_earnings_signals,
+                        # FMP value bundle (25 features: DCF, EV, dividends,
+                        # TTM ratios/metrics, owner earnings, ratings scores).
+                        # Pre-2026-05-21 this kwarg was never set, so all 25
+                        # fmp_* features defaulted to NaN.
+                        fmp_value_signals=fmp_value_signals,
                     )
                 except Exception:
                     logger.debug(

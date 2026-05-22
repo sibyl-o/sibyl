@@ -119,18 +119,35 @@ def _compute_deltas(
 
 
 def _run_candidate_backtest(domain: str, model_dir: str) -> dict[str, float]:
-    """Invoke the autopilot's walk-forward helper.
+    """Invoke the per-domain backtester via the F11 dispatch table.
 
-    Imported lazily so the script remains importable in environments
+    Reuses the same dispatch as ``scripts/freeze_baseline.py`` so the
+    baseline and candidate metrics are computed by the same backend
+    (same window, same code paths, same risk-override behavior).
+
+    Imported lazily so this script remains importable in environments
     without the full sibyl install (e.g. for unit tests of the
-    detection/verdict logic).
+    detection/verdict logic that mock out _run_candidate_backtest).
     """
-    from sibyl.autopilot.retrain_loop import _run_walk_forward
+    # Path-load the freeze_baseline module so we get the same dispatch
+    # table without an extra import-time package surface.
+    import importlib.util
 
-    metrics: dict[str, float] = _run_walk_forward(
+    freeze_path = Path(__file__).resolve().parent / "freeze_baseline.py"
+    spec = importlib.util.spec_from_file_location("freeze_baseline", freeze_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"could not import freeze_baseline.py at {freeze_path}")
+    freeze_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(freeze_mod)
+
+    backend = freeze_mod.BACKTEST_DISPATCH.get(domain)
+    if backend is None:
+        raise NotImplementedError(f"no backtest backend for domain={domain!r}")
+
+    metrics: dict[str, float] = backend(
         domain=domain,
         model_dir=model_dir,
-        backtest_window_days=DEFAULT_BACKTEST_WINDOW_DAYS,
+        window_days=DEFAULT_BACKTEST_WINDOW_DAYS,
     )
     return metrics
 
