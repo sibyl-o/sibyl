@@ -434,6 +434,76 @@ def _backtest_metrics_from_result(result: Any) -> dict[str, float]:
     return out
 
 
+def _nfl_metrics_from_report(report: Any) -> dict[str, float]:
+    """Map ``NFLBacktester.BacktestReport`` → canary gate shape.
+
+    Audit 2026-05-21 F11.nfl. The NFL backtester scores PREDICTION
+    accuracy (Brier + win_accuracy), not portfolio performance, so the
+    canary triple has slightly different semantics:
+
+    - ``hit_rate`` ← aggregate ``win_accuracy`` across all season
+      reports' predictions. Direct: fraction of games where
+      ``predicted_win_prob >= 0.5`` matched the ``home_won`` outcome.
+    - ``ic`` ← Brier skill score = ``1 - aggregate_brier / 0.25``.
+      0.25 is the Brier of a 50%-on-everything constant predictor.
+      Positive values mean the model adds information vs uninformed;
+      bounded conceptually in (-∞, 1].
+    - ``sharpe`` ← not emitted. NFL backtester doesn't track portfolio
+      PnL; only ROI proxies per-season. The canary gate treats missing
+      keys as tie. With ic + hit_rate emitted, the gate's ``>=2 wins``
+      rule requires both to be wins (vs 2-of-3 normally).
+
+    Future enhancement: extend NFL backtester to track simulated
+    portfolio PnL (Kelly-sized) so a real Sharpe is computable. Out
+    of scope for the F11 substrate PR.
+    """
+    if report is None:
+        return {}
+    season_reports = getattr(report, "season_reports", None) or []
+    if not season_reports:
+        return {}
+
+    all_preds = [
+        p for sr in season_reports for p in getattr(sr, "predictions", []) or []
+    ]
+    if not all_preds:
+        return {}
+
+    n = len(all_preds)
+    correct = sum(
+        1 for p in all_preds if (p.predicted_win_prob >= 0.5) == bool(p.home_won)
+    )
+    hit_rate = correct / n
+
+    brier_sum = sum(
+        (p.predicted_win_prob - (1.0 if p.home_won else 0.0)) ** 2
+        for p in all_preds
+    )
+    brier = brier_sum / n if n > 0 else 0.0
+    skill = 1.0 - brier / 0.25
+
+    return {"hit_rate": float(hit_rate), "ic": float(skill)}
+
+
+def _run_nfl_walk_forward(model_dir: str) -> dict[str, float]:
+    """Run NFL walk-forward backtest via NFLBacktester.
+
+    Audit 2026-05-21 F11.nfl. Unlike equities (which uses a day-window
+    via ``backtest_window_days``), NFL's natural unit is the season —
+    a "window" makes no sense mid-season. We default to the
+    ``train_start=2022`` season pattern (modern feature-set horizon;
+    earlier seasons have data-quality issues per the train_nfl.R
+    history). The window-days parameter is ignored here.
+    """
+    from sibyl.domains.nfl.backtest import NFLBacktester
+    from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+
+    db = NFLDatabase(NFLDatabaseConfig.from_env())
+    backtester = NFLBacktester(db=db, model_dir=model_dir)
+    report = backtester.run(train_start=2022)
+    return _nfl_metrics_from_report(report)
+
+
 def _run_walk_forward(
     *,
     domain: str,
@@ -444,11 +514,37 @@ def _run_walk_forward(
     """Run one walk-forward backtest for the given (domain, model_dir).
 
     ``config_runner`` is a hook that lets tests bypass the heavyweight
-    backtester. When None, we import + call ``WalkForwardLiveBacktester``.
+    backtester. When None, dispatches per-domain (F11, audit 2026-05-21):
+
+      - ``equities`` → ``EquityBacktester`` (data/equities/* parquets)
+      - ``nfl`` → ``NFLBacktester`` (postgres ``games`` + ``plays``)
+      - ``mlb`` / ``nhl`` / ``weather`` / ``economics`` → not yet
+        implemented; logs a clear "F11 sub-item not implemented"
+        warning and returns ``{}`` (gate then reports NO_BASELINE)
+      - ``crypto`` (and any other generic-loader-compatible domain)
+        → ``WalkForwardLiveBacktester`` as before
+
+    See TODOS.md F11 for the per-domain implementation queue.
     """
     if config_runner is not None:
         runner_result: dict[str, float] = config_runner(domain, model_dir, backtest_window_days)
         return runner_result
+
+    if domain == "equities":
+        return _run_equities_walk_forward(model_dir, backtest_window_days)
+
+    if domain == "nfl":
+        return _run_nfl_walk_forward(model_dir)
+
+    if domain in {"mlb", "nhl", "weather", "economics"}:
+        logger.warning(
+            "F11 partial: per-domain backtester dispatch for %r not yet "
+            "implemented — needs domain-specific historical-data loader. "
+            "Returning empty metrics; gate will report NO_BASELINE. "
+            "See TODOS.md F11 for next-PR scope.",
+            domain,
+        )
+        return {}
 
     from sibyl.backtesting.walk_forward_live import (
         LiveBacktestConfig,

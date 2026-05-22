@@ -405,3 +405,108 @@ def test_append_audit_is_atomic_line_appends(tmp_path: Path) -> None:
     assert len(lines) == 2
     assert json.loads(lines[0])["event"] == "a"
     assert json.loads(lines[1])["event"] == "b"
+
+
+# ── F11.nfl + F11.partial-domains dispatch (audit 2026-05-21) ───────
+
+
+class TestNFLDispatch:
+    """F11.nfl: domain=nfl dispatches to NFLBacktester. Metric mapping:
+    hit_rate ← win_accuracy, ic ← Brier skill score; no sharpe (NFL
+    backtester doesn't track portfolio PnL)."""
+
+    def test_nfl_dispatches_to_nfl_backtester(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        from sibyl.autopilot.retrain_loop import _run_walk_forward
+
+        preds = [
+            SimpleNamespace(predicted_win_prob=0.7, home_won=True),
+            SimpleNamespace(predicted_win_prob=0.3, home_won=False),
+            SimpleNamespace(predicted_win_prob=0.6, home_won=True),
+            SimpleNamespace(predicted_win_prob=0.7, home_won=False),  # wrong
+        ]
+        sr1 = SimpleNamespace(predictions=preds[:2])
+        sr2 = SimpleNamespace(predictions=preds[2:])
+        mock_report = SimpleNamespace(season_reports=[sr1, sr2])
+
+        mock_backtester = MagicMock()
+        mock_backtester.run.return_value = mock_report
+
+        with patch(
+            "sibyl.domains.nfl.backtest.NFLBacktester",
+            return_value=mock_backtester,
+        ) as mock_cls, patch(
+            "sibyl.domains.nfl.db.NFLDatabaseConfig.from_env"
+        ), patch("sibyl.domains.nfl.db.NFLDatabase"), patch(
+            "sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester"
+        ) as mock_generic:
+            metrics = _run_walk_forward(
+                domain="nfl",
+                model_dir="models/nfl_v3",
+                backtest_window_days=90,
+            )
+
+        mock_cls.assert_called_once()
+        mock_backtester.run.assert_called_once()
+        mock_generic.assert_not_called()
+
+        assert metrics["hit_rate"] == 0.75
+        # brier_sum = 0.09+0.09+0.16+0.49 = 0.83; brier=0.2075; skill=0.17
+        assert abs(metrics["ic"] - 0.17) < 0.01
+        assert "sharpe" not in metrics
+
+    def test_nfl_empty_report_returns_empty(self) -> None:
+        from types import SimpleNamespace
+
+        from sibyl.autopilot.retrain_loop import _nfl_metrics_from_report
+
+        assert _nfl_metrics_from_report(SimpleNamespace(season_reports=[])) == {}
+        sr_empty = SimpleNamespace(predictions=[])
+        assert _nfl_metrics_from_report(SimpleNamespace(season_reports=[sr_empty])) == {}
+        assert _nfl_metrics_from_report(None) == {}
+
+
+class TestPartialDomainsDispatch:
+    """F11 partial: mlb/nhl/weather/economics log a clear 'not implemented'
+    warning and return {} — gate then emits NO_BASELINE verdict."""
+
+    @pytest.mark.parametrize("domain", ["mlb", "nhl", "weather", "economics"])
+    def test_partial_domains_return_empty_with_warning(
+        self, domain: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        import logging
+
+        from sibyl.autopilot.retrain_loop import _run_walk_forward
+
+        caplog.set_level(logging.WARNING, logger="sibyl.autopilot.retrain_loop")
+        metrics = _run_walk_forward(
+            domain=domain,
+            model_dir="models/x",
+            backtest_window_days=30,
+        )
+        assert metrics == {}
+        msgs = [r.getMessage() for r in caplog.records]
+        assert any(
+            f"F11 partial: per-domain backtester dispatch for {domain!r} not yet implemented" in m
+            for m in msgs
+        )
+
+    def test_partial_domains_do_not_invoke_generic_backtester(self) -> None:
+        """The partial-domain branch must NOT fall through to the generic
+        loader (which would produce all-zero metrics — the failure mode
+        F11 is meant to surface)."""
+        from unittest.mock import patch
+
+        from sibyl.autopilot.retrain_loop import _run_walk_forward
+
+        with patch(
+            "sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester"
+        ) as mock_generic:
+            _run_walk_forward(
+                domain="mlb",
+                model_dir="models/x",
+                backtest_window_days=30,
+            )
+        mock_generic.assert_not_called()
