@@ -56,9 +56,10 @@ PR #232 added a guard to `freeze_baseline.py` so it refuses to write all-zero ba
 **F11 scope** — per-domain backtester dispatch:
 - [x] **Equities** — shipped via PR #338. `_run_walk_forward` dispatches `domain=equities` to `EquityBacktester` with field mapping (sharpe ← sharpe_ratio, hit_rate ← hit_rate, ic ← information_ratio). Optional follow-up: compute true Spearman rank IC inside the backtest loop (~50 LOC) if operator wants strict rank-IC parity over the IR proxy.
 - [x] **Crypto** — shipped via PR #337. `freeze_baseline.py` + `ci_backtest_candidate.py` now `os.environ.setdefault("SIBYL_RISK_OVERRIDE", ...)` before the autopilot import, distinct tokens (`baseline_freeze` / `candidate_backtest`) per script for audit-trail attribution.
-- [ ] **Sports (nfl/mlb/nhl)** — invoke the domain-specific `NFLBacktester` / `MLBBacktester` / `NHLBacktester` which read from postgres. Different metric shape (`spread_mae/total_mae/win_accuracy/win_auc` per registry).
-- [ ] **Weather** — `WeatherBacktester` against `weather_predictions` table.
-- [ ] **Economics** — `EconomicsBacktester` against `economics_predictions` table.
+- [x] **Sports — NFL** — shipped via PR #340. NFL dispatches to `NFLBacktester(db, model_dir).run(train_start=2022)`; metric mapping: `hit_rate ← win_accuracy`, `ic ← Brier skill score (1 - brier/0.25)`. No `sharpe` (NFL backtester doesn't track portfolio PnL); 2-of-3 wins → 2-of-2 wins for promotion gate.
+- [ ] **Sports — MLB/NHL** — partial-domain stub shipped via PR #340 (logs "F11 partial: not yet implemented" + NO_BASELINE). Full impl needs `MLBBacktester`/`NHLBacktester` against PG `games` tables. ~1 day each.
+- [ ] **Weather** — partial-domain stub shipped via PR #340. Full impl: `WeatherBacktester(model).run(observations)` needs PG historical-observations loader. ~1 day.
+- [ ] **Economics** — partial-domain stub shipped via PR #340. Full impl: `EconomicsBacktester(model).run(events)` needs PG historical-events loader. ~1 day.
 
 Each domain branch goes in a dispatch table in `freeze_baseline.py` + the matching path in `ci_backtest_candidate.py::_run_candidate_backtest` (replace the single `_run_walk_forward` call). Metric shapes vary, so `promotion_gate.decide` must handle each (it currently expects ic/sharpe/hit_rate — check that it's resilient to different keys or add a normalizer).
 
