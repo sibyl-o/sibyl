@@ -132,7 +132,7 @@
     try {
       data = await App.fetchJSON("/api/portal/festina/details");
     } catch (err) {
-      document.getElementById("festina-strip").innerHTML = `<div class="page-error">${err}</div>`;
+      document.getElementById("festina-strip").innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
       return;
     }
     bootStrip(data);
