@@ -141,7 +141,7 @@
         ],
       });
     } catch (err) {
-      tbl.innerHTML = `<div class="page-error">${err}</div>`;
+      tbl.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   };
 

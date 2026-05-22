@@ -73,6 +73,14 @@ ECONOMICS_FRED_SERIES: list[str] = [
     "PERMIT",
     "MSACSR",
     "DCOILWTICO",
+    # Commodity coverage (audit 2026-05-21 EC1). KX-prefix contracts
+    # for these are pending operator clarification; the underlying
+    # FRED series ingest is wired now so when contract definitions
+    # land the feature extractors already have the data.
+    "DCOILBRENTEU",   # Brent crude oil ($/barrel, daily)
+    "GOLDAMGBD228NLBM",  # London Bullion Market gold AM fix ($/oz)
+    "WPU0121",        # Producer price index — corn (monthly)
+    "WPU0122",        # Producer price index — wheat (monthly)
 ]
 
 

@@ -38,6 +38,9 @@ class RankICResult:
     long_return: float  # mean Q5 return per period
     short_return: float  # mean Q1 return per period
     monotonicity: float  # Spearman of quintile-rank vs mean-return (ideal: 1.0)
+    # Per-period L/S returns surfaced for DSR computation downstream (#39).
+    # Empty when n_periods=0 or no Q5/Q1 both-present periods.
+    long_short_returns: tuple[float, ...] = ()
 
 
 def build_quintile_targets(
@@ -256,6 +259,7 @@ def compute_rank_ic(
         long_return=round(float(np.mean(long_returns)), 6) if long_returns else 0.0,
         short_return=round(float(np.mean(short_returns)), 6) if short_returns else 0.0,
         monotonicity=round(mono, 4),
+        long_short_returns=tuple(round(float(r), 6) for r in ls_returns),
     )
 
 

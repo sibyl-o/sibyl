@@ -150,50 +150,78 @@ let vrp_payload_to_json (p : vrp_payload) : Yojson.Safe.t =
     ; "scores", scores_obj
     ]
 
-(** [vrp_score_of_surface s]:
+(** [vrp_score_of_surface ?realized_vol_lookup s]: two-path VRP scorer.
 
-    PROXY ONLY. True variance risk premium is realized minus implied vol
-    over a rolling window, which requires a spot-history series. OCaml
-    doesn't have that today. As a fit-residual proxy, we use the average
-    mispricing across all calibrated contracts:
+    PREFERRED PATH — when [realized_vol_lookup] contains the underlying
+    AND [s.svi_params] is fitted, returns the *true* VRP:
+
+        vrp_true = realized_vol_30d - SVI_atm_iv(tte=30/365)
+
+    where SVI_atm is evaluated at log_moneyness=0 and tte=30 calendar
+    days expressed in years. Both sides at the same 30d horizon
+    (the realized-variance artifact is tagged window_days=30).
+
+    Positive output = realized exceeds implied = vol-sellers paying a
+    premium (consistent with Python's [_vrp_primary] sign convention,
+    which negates before consumption so positive = bullish for short-vol).
+
+    FALLBACK PATH — when the lookup is empty, doesn't have this
+    underlying, or [s.svi_params] is None, returns the original
+    fit-residual proxy:
 
         proxy = mean(fitted_iv - market_iv)
 
-    Sign mapping after Python adapter:
-    - market_iv > fitted_iv → mispricing negative in OCaml → Python
-      negates → positive output → bullish for short-vol carry (market
-      is overpaying for vol, vol-sellers earn the premium). ✓
-    - market_iv < fitted_iv → mispricing positive → Python negates →
-      negative output → bearish. ✓
-
-    Replace with a true realized-vol-based VRP once a spot-history feed
-    is wired into the OCaml live-surface job. *)
-let vrp_score_of_surface (surface : Live_surface.underlying_surface)
+    The two-path structure means the Python-side
+    [scripts/realized_variance_service.py] (PR #336) can deploy
+    independently of this OCaml change. *)
+let vrp_score_of_surface
+  ?(realized_vol_lookup : (string * float) list = [])
+  (surface : Live_surface.underlying_surface)
   : vrp_score option
   =
-  match surface.contracts with
-  | [] -> None
-  | contracts ->
-    let diffs =
-      List.filter_map contracts ~f:(fun c ->
-        if Float.(c.market_iv <= 0.0 || c.fitted_iv <= 0.0)
-        then None
-        else Some (c.fitted_iv -. c.market_iv))
-    in
-    if List.is_empty diffs
-    then None
-    else (
-      let mean =
-        List.fold diffs ~init:0.0 ~f:( +. ) /. Float.of_int (List.length diffs)
-      in
-      Some { realized_minus_implied_vol = mean })
+  let preferred =
+    match
+      ( List.Assoc.find ~equal:String.equal realized_vol_lookup surface.underlying
+      , surface.svi_params )
+    with
+    | Some realized_vol, Some params when Float.(realized_vol > 0.0) ->
+      let tte = 30.0 /. 365.0 in
+      (match
+         Sibyl_pricing.Vol_surface.interpolate_vol params ~log_moneyness:0.0 ~tte
+       with
+       | Some atm_iv when Float.(atm_iv > 0.0) ->
+         Some { realized_minus_implied_vol = realized_vol -. atm_iv }
+       | _ -> None)
+    | _ -> None
+  in
+  match preferred with
+  | Some _ -> preferred
+  | None ->
+    (match surface.contracts with
+     | [] -> None
+     | contracts ->
+       let diffs =
+         List.filter_map contracts ~f:(fun c ->
+           if Float.(c.market_iv <= 0.0 || c.fitted_iv <= 0.0)
+           then None
+           else Some (c.fitted_iv -. c.market_iv))
+       in
+       if List.is_empty diffs
+       then None
+       else (
+         let mean =
+           List.fold diffs ~init:0.0 ~f:( +. ) /. Float.of_int (List.length diffs)
+         in
+         Some { realized_minus_implied_vol = mean }))
 
-let compute_vrp_payload (surfaces : Live_surface.underlying_surface list)
+let compute_vrp_payload
+  ?(realized_vol_lookup : (string * float) list = [])
+  (surfaces : Live_surface.underlying_surface list)
   : vrp_payload
   =
   let scores =
     List.filter_map surfaces ~f:(fun s ->
-      match vrp_score_of_surface s with
+      match vrp_score_of_surface ~realized_vol_lookup s with
       | Some score -> Some (s.underlying, score)
       | None -> None)
   in
@@ -204,7 +232,11 @@ let write_vrp
       (surfaces : Live_surface.underlying_surface list)
   : (unit, string) Result.t
   =
-  let payload = compute_vrp_payload surfaces in
+  (* Read the Python-side realized-variance artifact (PR #336). Empty
+     list when missing/malformed → vrp_score_of_surface falls back to
+     the fit-residual proxy cleanly. *)
+  let realized_vol_lookup = Sibyl_ipc.Bridge.read_realized_variance bridge in
+  let payload = compute_vrp_payload ~realized_vol_lookup surfaces in
   let json = vrp_payload_to_json payload in
   let content = Yojson.Safe.pretty_to_string json ^ "\n" in
   let path = Sibyl_ipc.Bridge.path_of bridge "vrp.json" in
