@@ -52,5 +52,5 @@ max_position_pct = 20.0
 max_exposure_pct = 70.0
 
 [logging]
-log_level = "info"
-log_path = "logs/dx_paper_ibkr.log"
+level = "info"
+log_dir = "logs/dx_paper_ibkr"

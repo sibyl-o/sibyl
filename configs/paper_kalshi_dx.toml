@@ -50,5 +50,5 @@ max_position_pct = 10.0
 max_exposure_pct = 50.0
 
 [logging]
-log_level = "info"
-log_path = "logs/dx_paper_kalshi.log"
+level = "info"
+log_dir = "logs/dx_paper_kalshi"

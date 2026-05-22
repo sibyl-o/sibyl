@@ -1531,12 +1531,8 @@ def _persist_run(result: FestinaRunResult, notes: str) -> None:
         event_bus = _try_construct_event_bus()
         repo = FestinaRunRepository(event_bus=event_bus)
         baseline_tickers = _resolve_v7_baseline_tickers(result)
-        run_id = repo.insert_run_and_shadow(
-            result, notes=notes, baseline_tickers=baseline_tickers
-        )
-        baseline_note = (
-            f" + {len(baseline_tickers)} baseline" if baseline_tickers else ""
-        )
+        run_id = repo.insert_run_and_shadow(result, notes=notes, baseline_tickers=baseline_tickers)
+        baseline_note = f" + {len(baseline_tickers)} baseline" if baseline_tickers else ""
         console.print(
             f"[green]Persisted as festina_runs.run_id={run_id}  "
             f"({result.n_tickers_scored} shadow positions{baseline_note})[/]"

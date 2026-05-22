@@ -2730,7 +2730,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             states = reader.read_paper_states()
         except Exception as exc:  # noqa: BLE001 — never crash the dashboard
             logger.warning("paper_trading: read_paper_states failed: %s", exc)
-            return {"rows": [], "summary": {}, "error": str(exc)}
+            return {"rows": [], "summary": {}, "error": _safe_error(exc)}
 
         # Soak progress — optional, may be empty if the table is unreachable.
         soak_by_domain: dict[str, str] = {}
@@ -2779,7 +2779,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 if ref_equity is None:
                     # All history is inside the window — use the oldest.
                     first = history[0]
-                    ref_equity = int(first.get("equity_cents") or 0) if isinstance(first, dict) else 0
+                    ref_equity = (
+                        int(first.get("equity_cents") or 0) if isinstance(first, dict) else 0
+                    )
                 return equity - ref_equity
 
             day_pnl = _pnl_window(24 * 3600)
@@ -2860,7 +2862,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             rows_raw = load_outcomes()
         except Exception as exc:  # noqa: BLE001
             logger.warning("validator_progress: load_outcomes failed: %s", exc)
-            return {"rows": [], "error": str(exc)}
+            return {"rows": [], "error": _safe_error(exc)}
 
         now = datetime.now(tz=UTC)
         cutoff_7d = now - timedelta(days=7)
@@ -2918,14 +2920,16 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         for b in agg.values():
             brier_7d = (b["brier_sum_7d"] / b["n_7d"]) if b["n_7d"] > 0 else None
             brier_30d = (b["brier_sum_30d"] / b["n_30d"]) if b["n_30d"] > 0 else None
-            rows.append({
-                "model_id": b["model_id"],
-                "architecture": b["architecture"],
-                "n_7d": b["n_7d"],
-                "brier_7d": brier_7d,
-                "n_30d": b["n_30d"],
-                "brier_30d": brier_30d,
-            })
+            rows.append(
+                {
+                    "model_id": b["model_id"],
+                    "architecture": b["architecture"],
+                    "n_7d": b["n_7d"],
+                    "brier_7d": brier_7d,
+                    "n_30d": b["n_30d"],
+                    "brier_30d": brier_30d,
+                }
+            )
 
         # Rank by 30d Brier (lower = better). Models with no 30d sample
         # sort to the bottom.
@@ -4609,8 +4613,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         Shape:
             {
               "cohorts": {
-                "festina_composite":     {"horizon_30d": {...}, "horizon_60d": {...}, "horizon_90d": {...}},
-                "equities_v7_baseline":  {"horizon_30d": {...}, ...}
+                "festina_composite":
+                    {"horizon_30d": {...}, "horizon_60d": {...}, "horizon_90d": {...}},
+                "equities_v7_baseline":
+                    {"horizon_30d": {...}, ...}
               },
               "attribution": {
                 "excess_vs_baseline_pct_30d": float,
@@ -4666,13 +4672,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     verdict_rows = cur.fetchall()
 
                     # Pending count for the "still maturing" pill.
-                    cur.execute(
-                        "SELECT count(*) FROM festina_shadow_pnl WHERE matured = FALSE"
-                    )
+                    cur.execute("SELECT count(*) FROM festina_shadow_pnl WHERE matured = FALSE")
                     pending_n = int(cur.fetchone()[0] or 0)
-                    cur.execute(
-                        "SELECT count(*) FROM festina_shadow_pnl WHERE matured = TRUE"
-                    )
+                    cur.execute("SELECT count(*) FROM festina_shadow_pnl WHERE matured = TRUE")
                     mature_n = int(cur.fetchone()[0] or 0)
         except Exception as exc:  # noqa: BLE001
             logger.warning("festina_pnl query failed: %s", exc)
@@ -4719,7 +4721,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 attribution[f"excess_vs_baseline_pct_{h}d"] = None
 
         hit_rate_by_verdict: dict[str, dict[str, int]] = {
-            str(v): {"wins": int(w or 0), "losses": int(l or 0)} for v, w, l in verdict_rows
+            str(v): {"wins": int(w or 0), "losses": int(loss or 0)} for v, w, loss in verdict_rows
         }
 
         return {

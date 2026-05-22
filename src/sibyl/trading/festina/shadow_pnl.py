@@ -35,6 +35,12 @@ import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
 
+# Lifted to module-scope so tests can monkeypatch via
+# `sibyl.trading.festina.shadow_pnl.execute_values` — the previous
+# function-local import was unpatchable and the smoke gate caught it
+# (`MISSING — monkeypatch.setattr target no longer exists`).
+from psycopg2.extras import execute_values
+
 from sibyl.db import SibylDatabase, get_db
 from sibyl.trading.festina.forward_returns import excess_forward_return
 
@@ -200,8 +206,6 @@ class FestinaShadowPnL:
         if not rows:
             return 0
 
-        from psycopg2.extras import execute_values
-
         with self.db.transaction() as conn:
             with conn.cursor() as cur:
                 execute_values(
@@ -216,7 +220,8 @@ class FestinaShadowPnL:
                     rows,
                 )
         logger.info(
-            "Seeded %d festina_shadow_pnl rows for run_id=%d (composite=%d, baseline=%d, horizons=%s)",
+            "Seeded %d festina_shadow_pnl rows for run_id=%d "
+            "(composite=%d, baseline=%d, horizons=%s)",
             len(rows),
             run_id,
             len(verdicts) * len(self._horizons),

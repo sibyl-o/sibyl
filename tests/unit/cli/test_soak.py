@@ -59,7 +59,13 @@ class TestSoakCommand:
         trader.stop.assert_awaited_once()
 
     def test_soak_periodic_report(self, tmp_path):
-        """Periodic report fires at intervals."""
+        """Periodic report fires at intervals.
+
+        Wait-until-N-reports rather than fixed-sleep: the previous
+        50ms-budget version flaked on loaded gmk-pool runners
+        (`assert 1 >= 2`). Wait up to 2s for ≥ 2 reports; cancel as
+        soon as the bar is hit so the test stays sub-second locally.
+        """
         checkpoint = tmp_path / "state.json"
         checkpoint.write_text(
             json.dumps(
@@ -86,13 +92,16 @@ class TestSoakCommand:
             async def _periodic():
                 nonlocal report_count
                 while True:
-                    await asyncio.sleep(0.01)  # Very short interval
+                    await asyncio.sleep(0.01)
                     cp = rpt.load_checkpoint(str(checkpoint))
                     rpt.summarize(cp, [])
                     report_count += 1
 
             task = asyncio.create_task(_periodic())
-            await asyncio.sleep(0.05)  # Let a few reports fire
+            # Poll up to 2s for ≥ 2 reports — generous on a loaded runner.
+            deadline = asyncio.get_event_loop().time() + 2.0
+            while report_count < 2 and asyncio.get_event_loop().time() < deadline:
+                await asyncio.sleep(0.01)
             task.cancel()
             try:
                 await task
@@ -100,7 +109,7 @@ class TestSoakCommand:
                 pass
 
         asyncio.run(_test())
-        assert report_count >= 2  # At least 2 reports in 50ms with 10ms interval
+        assert report_count >= 2
 
     def test_soak_saves_final_report(self, tmp_path):
         """Final report is written to file on completion."""

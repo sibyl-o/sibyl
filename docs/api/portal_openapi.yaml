@@ -811,6 +811,85 @@ components:
         error:
           type: string
 
+    # PR #334 — unified paper-trading dashboard
+    PaperTradingRollupResponse:
+      type: object
+      properties:
+        rows:
+          type: array
+          items:
+            type: object
+            properties:
+              book: { type: string }
+              domain: { type: string }
+              horizon: { type: integer, nullable: true }
+              bankroll_cents: { type: integer }
+              nav_cents: { type: integer }
+              day_pnl_cents: { type: integer }
+              wk_pnl_cents: { type: integer }
+              mo_pnl_cents: { type: integer }
+              n_positions: { type: integer }
+              kill_switch_active: { type: boolean }
+              state_age_s: { type: number, nullable: true }
+              soak_verdict: { type: string, nullable: true }
+              sharpe_30d: { type: number, nullable: true }
+              max_dd_pct: { type: number, nullable: true }
+              last_fill_at: { type: string, nullable: true }
+              model_id: { type: string, nullable: true }
+        summary:
+          type: object
+          additionalProperties: true
+          description: |
+            Aggregate totals: total_nav, total_day_pnl, n_books_armed,
+            n_halted. Shape may extend.
+        error: { type: string }
+
+    ValidatorProgressResponse:
+      type: object
+      properties:
+        rows:
+          type: array
+          items:
+            type: object
+            properties:
+              model_id: { type: string }
+              architecture: { type: string, nullable: true }
+              brier_7d: { type: number, nullable: true }
+              brier_30d: { type: number, nullable: true }
+              n_decisions_7d: { type: integer }
+              n_decisions_30d: { type: integer }
+        error: { type: string }
+
+    FestinaPnLResponse:
+      type: object
+      properties:
+        cohorts:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              cumulative_excess_pct: { type: number, nullable: true }
+              hypothetical_pnl_cents: { type: integer, nullable: true }
+              mature_n: { type: integer }
+              pending_n: { type: integer }
+          description: |
+            Keyed by cohort: ``festina_composite``, ``equities_v7_baseline``.
+        attribution:
+          type: object
+          additionalProperties: true
+          description: |
+            Composite-vs-baseline excess summary (e.g.
+            ``excess_vs_baseline_pct_30d``, ``..._60d``, ``..._90d``).
+        hit_rate_by_verdict:
+          type: object
+          additionalProperties: { type: number }
+        win_count: { type: integer }
+        loss_count: { type: integer }
+        sharpe_30d: { type: number, nullable: true }
+        mature_n: { type: integer }
+        pending_n: { type: integer }
+        error: { type: string }
+
     RiskGatesResponse:
       type: object
       properties:
@@ -1978,6 +2057,59 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaperSoakReport'
+
+  /api/portal/paper_trading:
+    get:
+      tags: [risk]
+      summary: Unified paper-trading rollup (per-book equity, P&L, positions, sparkline)
+      description: |
+        Joins ``reader.read_paper_states()`` × ``PaperSoakProgress`` ×
+        tournament leaderboard × day/week/month PnL into one row per
+        paper book. Backs the ``#paper-trading`` portal page.
+        Click-through to ``/api/portal/positions/ledger?account=paper:<domain>``
+        gets per-book position detail.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaperTradingRollupResponse'
+
+  /api/portal/validator_progress:
+    get:
+      tags: [risk]
+      summary: Per-architecture validator Brier scores (7d/30d)
+      description: |
+        Per-model_id Brier score rollup from
+        ``data/validator_decisions.jsonl`` (written by
+        ``ValidatorOutcomeRecorder``). Shows v17 cohort architectures
+        (TFT, Mamba, iTransformer, KAN, WaveNet) alongside v16b prod.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidatorProgressResponse'
+
+  /api/festina/pnl:
+    get:
+      tags: [festina]
+      summary: Festina realized P&L + composite-vs-baseline attribution
+      description: |
+        Rolls up ``festina_shadow_pnl`` (migration 0020, audit Phase 3)
+        by cohort × horizon and computes composite-vs-baseline excess
+        return. Answers the operator question "is Festina profitable?"
+        with hard numbers. Handler emits all three horizons (30/60/90)
+        in one payload — no query params.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FestinaPnLResponse'
 
   /api/portal/worklist:
     get:

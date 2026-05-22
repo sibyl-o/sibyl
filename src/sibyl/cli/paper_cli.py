@@ -70,7 +70,8 @@ def status(
         return
 
     if not rows:
-        console.print(f"[yellow]No paper books found{f' for domain={domain}' if domain else ''}.[/]")
+        suffix = f" for domain={domain}" if domain else ""
+        console.print(f"[yellow]No paper books found{suffix}.[/]")
         return
 
     _render_table(rows)
@@ -152,12 +153,13 @@ def _render_table(rows: list[dict[str, Any]]) -> None:
     table.add_column("Status")
 
     for r in rows:
+
         def fmt_pnl(c: int) -> str:
             if c == 0:
                 return "—"
             sign = "+" if c > 0 else ""
             color = "green" if c > 0 else "red"
-            return f"[{color}]{sign}${c/100:,.2f}[/{color}]"
+            return f"[{color}]{sign}${c / 100:,.2f}[/{color}]"
 
         status_text = "[red]HALTED[/red]" if r["kill_switch_active"] else "[green]armed[/green]"
         sharpe = r.get("sharpe")
@@ -166,7 +168,7 @@ def _render_table(rows: list[dict[str, Any]]) -> None:
             str(r["book"] or "-"),
             str(r["domain"] or "-"),
             str(r["model_id"] or "-"),
-            f"${r['nav_cents']/100:,.2f}",
+            f"${r['nav_cents'] / 100:,.2f}",
             fmt_pnl(r["day_pnl_cents"]),
             fmt_pnl(r["wk_pnl_cents"]),
             fmt_pnl(r["mo_pnl_cents"]),
@@ -179,7 +181,7 @@ def _render_table(rows: list[dict[str, Any]]) -> None:
     summary = _summarize(rows)
     console.print(table)
     console.print(
-        f"\n[bold]Total NAV:[/] ${summary['total_nav_cents']/100:,.2f}  "
-        f"[bold]Day P&L:[/] ${summary['total_day_pnl_cents']/100:,.2f}  "
+        f"\n[bold]Total NAV:[/] ${summary['total_nav_cents'] / 100:,.2f}  "
+        f"[bold]Day P&L:[/] ${summary['total_day_pnl_cents'] / 100:,.2f}  "
         f"[bold]Armed/Halted:[/] {summary['n_books_armed']}/{summary['n_halted']}"
     )

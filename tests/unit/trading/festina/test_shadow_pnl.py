@@ -8,7 +8,7 @@ live PostgreSQL.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any
 
 import pandas as pd
@@ -36,7 +36,7 @@ class _FakeCursor:
         self.executed: list[tuple[str, Any]] = []
         self._next_rows: list[tuple] = []
 
-    def __enter__(self) -> "_FakeCursor":
+    def __enter__(self) -> _FakeCursor:
         return self
 
     def __exit__(self, *_args) -> None:
@@ -122,18 +122,24 @@ def fake_store(entry_date: date) -> _FakeStore:
     # AAPL trades at $150 at entry, $165 at +30d (+10%), $180 at +60d (+20%)
     # SPY trades flat-ish — needed by mature() via excess_forward_return.
     dates = pd.date_range(entry_date, periods=120, freq="D")
-    aapl = pd.DataFrame({
-        "date": dates,
-        "close": [150.0] * 30 + [165.0] * 30 + [180.0] * 30 + [200.0] * 30,
-    })
-    msft = pd.DataFrame({
-        "date": dates,
-        "close": [300.0] * 30 + [310.0] * 30 + [330.0] * 30 + [310.0] * 30,
-    })
-    spy = pd.DataFrame({
-        "date": dates,
-        "close": [500.0] * 120,
-    })
+    aapl = pd.DataFrame(
+        {
+            "date": dates,
+            "close": [150.0] * 30 + [165.0] * 30 + [180.0] * 30 + [200.0] * 30,
+        }
+    )
+    msft = pd.DataFrame(
+        {
+            "date": dates,
+            "close": [300.0] * 30 + [310.0] * 30 + [330.0] * 30 + [310.0] * 30,
+        }
+    )
+    spy = pd.DataFrame(
+        {
+            "date": dates,
+            "close": [500.0] * 120,
+        }
+    )
     return _FakeStore({"AAPL": aapl, "MSFT": msft, "SPY": spy})
 
 
@@ -182,7 +188,9 @@ class TestSeedRun:
         the store's close on entry_date."""
         db = _FakeDB()
         shadow = FestinaShadowPnL(
-            db=db, store=fake_store, horizons=(30,)  # one horizon → easier assertion
+            db=db,
+            store=fake_store,
+            horizons=(30,),  # one horizon → easier assertion
         )
         shadow.seed_run(
             run_id=44,
@@ -218,9 +226,7 @@ class TestCohortConstants:
 
 
 class TestMature:
-    def test_mature_writes_excess_and_pnl_for_pending_rows(
-        self, fake_store, entry_date
-    ):
+    def test_mature_writes_excess_and_pnl_for_pending_rows(self, fake_store, entry_date):
         """Mature reads pending rows, computes excess return + PnL via the
         weight table, issues UPDATE with matured=TRUE."""
         db = _FakeDB()
@@ -277,9 +283,7 @@ class TestMature:
         """A TRIM verdict on a +10% AAPL move should produce negative
         hypothetical PnL (overlay was wrong to TRIM)."""
         db = _FakeDB()
-        db.cursor.queue_rows(
-            [(99, "AAPL", COHORT_FESTINA, 30, entry_date, 15000, "TRIM")]
-        )
+        db.cursor.queue_rows([(99, "AAPL", COHORT_FESTINA, 30, entry_date, 15000, "TRIM")])
         shadow = FestinaShadowPnL(db=db, store=fake_store)
         shadow.mature(as_of=entry_date + timedelta(days=40))
         update_rows = db.cursor.executed[-1][1]
