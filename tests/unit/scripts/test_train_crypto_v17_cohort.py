@@ -340,3 +340,144 @@ class TestMaxSamples:
         )
         assert rc == 0
         assert captured["n_rows"] == 5  # unchanged
+
+
+# ── --samples-cache + --samples-only (post-OOM hardening) ───────────
+
+
+class TestSamplesCache:
+    """Cache the labeled sample frame so per-arch processes share one
+    generate_samples run.
+
+    Closes the OOM aftermath of 2026-05-21: single-invocation training
+    accumulated memory across arches (30 GB mem + 42.9 GB swap = 73 GB
+    working set, OOM-killed mid-KAN-calibration). Per-arch processes
+    release memory cleanly between archs, but only if sample-gen
+    doesn't run 5×7h.
+    """
+
+    def test_default_is_none(self, driver):
+        args = driver._build_parser().parse_args([])
+        assert args.samples_cache is None
+        assert args.samples_only is False
+
+    def test_flags_parse(self, driver):
+        args = driver._build_parser().parse_args(
+            ["--samples-cache", "/tmp/x.parquet", "--samples-only"]
+        )
+        assert args.samples_cache == "/tmp/x.parquet"
+        assert args.samples_only is True
+
+    def test_cache_hit_skips_generate(self, driver, registry, tmp_path, monkeypatch):
+        """Parquet exists → generate_samples is NOT called."""
+        import pandas as pd
+
+        # Prime the cache with a fake DF that has at least the
+        # extractor's first-declared feature as a column.
+        from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+
+        ext = CryptoFeatureExtractor(interval="1h")
+        feat = list(ext.feature_names())[:3]
+        cache = tmp_path / "samples.parquet"
+        df = pd.DataFrame(
+            {
+                "as_of": pd.date_range("2026-01-01", periods=50, freq="h", tz="UTC"),
+                "label": [i % 2 for i in range(50)],
+                **{f: list(range(50)) for f in feat},
+            }
+        )
+        df.to_parquet(cache, compression="snappy", index=False)
+
+        # _build_samples should NOT be called on a cache hit.
+        sentinel = MagicMock(side_effect=RuntimeError("should not run generate_samples"))
+        monkeypatch.setattr(driver, "_build_samples", sentinel)
+        captured = {}
+
+        def fake_run_cohort(*, sample_df, feature_cols, **kw):
+            captured["n_rows"] = len(sample_df)
+            captured["n_features"] = len(feature_cols)
+            return []
+
+        monkeypatch.setattr(driver, "run_cohort", fake_run_cohort)
+
+        rc = driver.main(
+            [
+                "--samples-cache",
+                str(cache),
+                "--registry-path",
+                str(tmp_path / "registry.json"),
+                "--output-root",
+                str(tmp_path / "out"),
+            ]
+        )
+        assert rc == 0
+        sentinel.assert_not_called()
+        assert captured["n_rows"] == 50
+        # All 3 fake feature cols should be picked up.
+        assert captured["n_features"] == 3
+
+    def test_cache_miss_writes_cache(self, driver, registry, tmp_path, monkeypatch):
+        """No file at cache path → generate_samples runs + writes the parquet."""
+        import pandas as pd
+
+        cache = tmp_path / "samples.parquet"
+        assert not cache.exists()
+
+        # Stub _build_samples → returns a DataFrame.
+        df = pd.DataFrame(
+            {
+                "as_of": pd.date_range("2026-01-01", periods=20, freq="h", tz="UTC"),
+                "label": [i % 2 for i in range(20)],
+                "feat_a": list(range(20)),
+            }
+        )
+        monkeypatch.setattr(driver, "_build_samples", lambda **kw: (df, ["feat_a"]))
+        monkeypatch.setattr(driver, "run_cohort", lambda **kw: [])
+
+        rc = driver.main(
+            [
+                "--samples-cache",
+                str(cache),
+                "--registry-path",
+                str(tmp_path / "registry.json"),
+                "--output-root",
+                str(tmp_path / "out"),
+            ]
+        )
+        assert rc == 0
+        assert cache.is_file(), "cache should be written after generation"
+        # Round-trip the parquet.
+        loaded = pd.read_parquet(cache)
+        assert len(loaded) == 20
+        assert "feat_a" in loaded.columns
+
+    def test_samples_only_exits_without_training(self, driver, registry, tmp_path, monkeypatch):
+        """--samples-only skips run_cohort entirely."""
+        import pandas as pd
+
+        df = pd.DataFrame(
+            {
+                "as_of": pd.date_range("2026-01-01", periods=10, freq="h", tz="UTC"),
+                "label": [0, 1] * 5,
+                "feat_a": list(range(10)),
+            }
+        )
+        monkeypatch.setattr(driver, "_build_samples", lambda **kw: (df, ["feat_a"]))
+        sentinel = MagicMock(side_effect=RuntimeError("should not run_cohort"))
+        monkeypatch.setattr(driver, "run_cohort", sentinel)
+
+        cache = tmp_path / "samples.parquet"
+        rc = driver.main(
+            [
+                "--samples-cache",
+                str(cache),
+                "--samples-only",
+                "--registry-path",
+                str(tmp_path / "registry.json"),
+                "--output-root",
+                str(tmp_path / "out"),
+            ]
+        )
+        assert rc == 0
+        sentinel.assert_not_called()
+        assert cache.is_file()
