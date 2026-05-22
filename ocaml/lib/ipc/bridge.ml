@@ -471,6 +471,51 @@ let read_spot_prices (t : t) : (string * float) list =
     with
     | _ -> []
 
+(* ── Realized variance (Python writes, OCaml reads) — task O3 ── *)
+
+(** Read [realized_variance.json] (Python writes via
+    `scripts/realized_variance_service.py`) and return a `(string * float)
+    list` of underlying → annualized realized vol (sqrt of variance).
+
+    Schema (matches scripts/realized_variance_service.py's
+    [build_payload]):
+        { "as_of": "...", "source": "realized_variance",
+          "window_days": 30,
+          "scores": {
+            "AAPL": {"realized_variance_30d_ann": 0.045,
+                     "realized_vol_30d_ann": 0.213,
+                     "n_observations": 30}, ... } }
+
+    Returns [[]] when the file is missing, malformed, or empty so
+    callers (festina_writer.vrp_score_of_surface) can fall back to
+    the existing fit-residual proxy without crashing. We return the
+    pre-computed `realized_vol_30d_ann` directly (the writer already
+    took sqrt + annualized × 252). *)
+let read_realized_variance (t : t) : (string * float) list =
+  let path = path_of t "realized_variance.json" in
+  if not (Sys_unix.file_exists_exn path)
+  then []
+  else
+    try
+      let content = In_channel.read_all path in
+      let json = Yojson.Safe.from_string content in
+      match json with
+      | `Assoc top ->
+        (match List.Assoc.find ~equal:String.equal top "scores" with
+         | Some (`Assoc kvs) ->
+           List.filter_map kvs ~f:(fun (ticker, v) ->
+             match v with
+             | `Assoc fields ->
+               (match List.Assoc.find ~equal:String.equal fields "realized_vol_30d_ann" with
+                | Some (`Float f) when Float.(f >= 0.0) -> Some (ticker, f)
+                | Some (`Int i) when i >= 0 -> Some (ticker, Float.of_int i)
+                | _ -> None)
+             | _ -> None)
+         | _ -> [])
+      | _ -> []
+    with
+    | _ -> []
+
 (* ── Festina conviction (Python writes, OCaml reads) ── *)
 
 (** Read Festina's HOLD/WATCH conviction set.  Returns Ok None if the file
