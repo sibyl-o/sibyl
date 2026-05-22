@@ -105,6 +105,16 @@ class RiskConfig:
     flash_crash_vpin_threshold: float = 0.6
     flash_crash_spread_multiplier: float = 3.0
     flash_crash_cooldown_seconds: int = 600
+    # Option-strategy caps (PR #334 Phase 4 — paper_alpaca/kalshi/ibkr DX
+    # configs). Read by the OCaml option-strategy harness via the config TOML;
+    # Python-side risk gate is a follow-up. None = unset (no enforcement).
+    # All fields nullable so equity-only configs are unaffected.
+    initial_balance_cents: int | None = None
+    max_abs_delta: float | None = None
+    max_abs_gamma: float | None = None
+    max_abs_vega: float | None = None
+    max_concentration: float | None = None
+    max_exposure_pct: float | None = None
 
 
 @dataclass
@@ -159,6 +169,10 @@ class DirectionalStrategyConfig:
     cross_group_correlation: float = 0.7
     # Vol-targeting: scale Kelly by vol_target / realized_vol (0 = disabled)
     vol_target: float = 0.0
+    # Per-trade round-trip cost in cents (commissions/fees folded into edge net).
+    # 0 disables; equities default 0 (commissions handled separately). Used by
+    # paper_equities_h{21,30,42,60,63,84,90,120,175}d configs.
+    round_trip_cost_cents: int = 0
     # Base strategy fields (inherited by DirectionalConfig from StrategyConfig)
     min_confidence: float = 0.50
     enabled_sports: list[str] = field(default_factory=lambda: ["nfl"])
@@ -774,6 +788,13 @@ class TraderConfig:
     heartbeat_alert_path: str = "data/alerts.jsonl"
     """JSONL file the HeartbeatMonitor appends alerts to (kill-switch
     triggers, custom alerts). Read by the dashboard alerts pane.
+    """
+
+    exchange: str = ""
+    """Primary exchange routing hint for this trader (PR #334 Phase 1 —
+    multi-horizon equities configs read by the runner factory). Empty =
+    legacy default per domain. Validated downstream against the registered
+    exchange clients.
     """
 
 

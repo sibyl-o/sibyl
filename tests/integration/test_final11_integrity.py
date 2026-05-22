@@ -814,7 +814,7 @@ class TestDLSmoke:
 
 
 @pytest.mark.integration
-@pytest.mark.timeout(300)
+@pytest.mark.timeout(600)
 def test_ocaml_exotic_combinator_build_and_test() -> None:
     """OCaml: dune build + test pass; exotic/combinator tests included."""
     ocaml_dir = ROOT / "ocaml"
@@ -824,14 +824,19 @@ def test_ocaml_exotic_combinator_build_and_test() -> None:
     if not shutil.which("opam"):
         pytest.skip("opam not installed")
 
-    # Use opam exec to ensure OCaml environment is available
+    # Use opam exec to ensure OCaml environment is available.
+    # Subprocess timeout bumped 180→420s because the 8-runner gmk pool now has
+    # per-runner OPAMTMP dirs (`/home/sibyl/opam-tmp-gmk-nucbox-{N}`), so
+    # cold-cache `dune build` on the full 88-lib OCaml tree regularly takes
+    # 4-6 min. The dedicated `ocaml` workflow has comparable headroom; this
+    # keeps the integration shard consistent.
     def _opam_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess:
         return subprocess.run(
             ["opam", "exec", "--"] + args,
             cwd=str(ocaml_dir),
             capture_output=True,
             text=True,
-            timeout=180,
+            timeout=420,
             **kwargs,
         )
 

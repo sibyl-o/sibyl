@@ -28,7 +28,9 @@ KillSignal=SIGTERM
 # on-failure (not always) until the IBKR client is implemented. With
 # Restart=always today the unit would flap every 10min on the stub
 # Error — on-failure lets manual `systemctl --user start` test the
-# connect path without spamming journalctl.
+# connect path without spamming journalctl. Flip to Restart=always when
+# the IBKR socket+TWS protocol implementation lands.
+# allow-restart-on-failure: ibkr.ml stub (connect always Errors) — see above
 Restart=on-failure
 RestartSec=600
 RestartMaxDelaySec=3600

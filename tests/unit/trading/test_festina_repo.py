@@ -57,10 +57,22 @@ def _sample_result() -> FestinaRunResult:
 
 
 class TestInsertRunAndShadow:
-    def test_single_transaction_spans_run_and_shadow(self):
+    def test_single_transaction_spans_run_and_shadow_positions(self):
         # Regression for I6: insert_run + record_run as separate calls could
-        # leave an orphan festina_runs row if the shadow insert fails. Now
-        # both happen inside one db.transaction().
+        # leave an orphan festina_runs row if the shadow insert fails. The
+        # run-row INSERT and the festina_shadow_positions INSERT happen
+        # inside one db.transaction() (atomicity property — this is what
+        # the test name refers to).
+        #
+        # festina_shadow_pnl seeding (audit Phase 3, 2026-05-21) is a
+        # *best-effort* follow-up that intentionally opens its own
+        # transaction *after* the run+shadow_positions txn commits —
+        # documented in repo.insert_run_and_shadow as "must not poison
+        # the run itself". So db.transaction.call_count is 2: one
+        # atomic run+shadow_positions txn, one best-effort shadow_pnl
+        # seed. The atomicity that matters is run+shadow_positions,
+        # asserted via the single cur.execute + single execute_values
+        # observed before the with-block exits.
         from unittest.mock import patch
 
         cur = MagicMock()
@@ -71,11 +83,14 @@ class TestInsertRunAndShadow:
             run_id = repo.insert_run_and_shadow(_sample_result())
 
         assert run_id == 99
-        assert db.transaction.call_count == 1
-        # Run-row INSERT via cur.execute, shadow INSERT via execute_values.
+        # 1 atomic txn (run + shadow_positions) + 1 best-effort txn (shadow_pnl seed)
+        assert db.transaction.call_count == 2
+        # Run-row INSERT via cur.execute; festina_shadow_positions INSERT +
+        # festina_shadow_pnl INSERT via execute_values (2 calls total).
         assert cur.execute.call_count == 1
-        assert xv.call_count == 1
-        shadow_sql = xv.call_args[0][1]
+        # festina_shadow_positions INSERT is always the first execute_values
+        # call (issued before the shadow_pnl seed).
+        shadow_sql = xv.call_args_list[0][0][1]
         assert "festina_shadow_positions" in shadow_sql
         assert "VALUES %s" in shadow_sql
         assert "ON CONFLICT (run_id, ticker) DO NOTHING" in shadow_sql
