@@ -10,9 +10,45 @@
       "created_at": "2026-05-10T19:30:54.190470+00:00",
       "notes": "Canonical baseline for nfl. Scores against outcomes where model_id == 'nfl_v3' so the leaderboard reflects the production model's actual real-time skill once outcomes accumulate. Substrate validation for the per-challenger model_id_filter chain (ADR-005 Stage 2). Seeded by scripts/seed_tournament_challengers.py \u2014 real challengers spawn from HYPOTHESIS tickets, not from this script.",
       "active": true
+    },
+    "nfl_v3": {
+      "name": "nfl_v3",
+      "parent_model_id": "nfl_v3",
+      "feature_subset": null,
+      "feature_additions": [],
+      "hyperparams": {},
+      "source_ticket_id": null,
+      "created_at": "2026-05-22T11:39:26.691266+00:00",
+      "notes": "NFL cohort member (xgboost_binary) \u2014 Production XGBoost (418 features, 61.8% acc) \u2014 baseline for cohort comparison. Scored only against validator-outcome rows whose model_id == 'nfl_v3'. Will show n=0 until NFLCohortShadowDaemon writes decisions tagged with that model_id.",
+      "model_id_filter": "nfl_v3",
+      "active": true
+    },
+    "nfl_v4": {
+      "name": "nfl_v4",
+      "parent_model_id": "nfl_v3",
+      "feature_subset": null,
+      "feature_additions": [],
+      "hyperparams": {},
+      "source_ticket_id": null,
+      "created_at": "2026-05-22T11:39:26.692003+00:00",
+      "notes": "NFL cohort member (xgboost_binary) \u2014 Candidate XGBoost (92-feature reduced set) \u2014 experimental status in registry. Scored only against validator-outcome rows whose model_id == 'nfl_v4'. Will show n=0 until NFLCohortShadowDaemon writes decisions tagged with that model_id.",
+      "model_id_filter": "nfl_v4",
+      "active": true
+    },
+    "nfl_bayesian": {
+      "name": "nfl_bayesian",
+      "parent_model_id": "nfl_v3",
+      "feature_subset": null,
+      "feature_additions": [],
+      "hyperparams": {},
+      "source_ticket_id": null,
+      "created_at": "2026-05-22T11:39:26.692212+00:00",
+      "notes": "NFL cohort member (bayesian) \u2014 Hierarchical brms model \u2014 32 team random effects + spread + rest + injury_load. Scored only against validator-outcome rows whose model_id == 'nfl_bayesian'. Will show n=0 until NFLCohortShadowDaemon writes decisions tagged with that model_id.",
+      "model_id_filter": "nfl_bayesian",
+      "active": true
     }
   },
   "rounds": [],
-  "last_updated": "2026-05-10T19:30:54.190540+00:00",
+  "last_updated": "2026-05-22T11:39:26.692225+00:00",
   "schema_version": 1
 }

@@ -277,6 +277,147 @@ let write_spot_prices_file (base_dir : string) (prices : (string * float) list) 
   let path = base_dir ^/ "spot_prices.json" in
   Out_channel.write_all path ~data:(Yojson.Safe.pretty_to_string body)
 
+(* ── Realized variance reader + true-VRP preferred path (O3 / task #41) ── *)
+
+let write_realized_variance_file
+  (base_dir : string)
+  (rvs : (string * float) list)
+  =
+  let body =
+    `Assoc
+      [ "as_of", `String "2026-05-22T02:00:00.000Z"
+      ; "source", `String "realized_variance"
+      ; "window_days", `Int 30
+      ; ( "scores"
+        , `Assoc
+            (List.map rvs ~f:(fun (k, vol) ->
+               ( k
+               , `Assoc
+                   [ "realized_variance_30d_ann", `Float (vol *. vol)
+                   ; "realized_vol_30d_ann", `Float vol
+                   ; "n_observations", `Int 30
+                   ] ))) )
+      ]
+  in
+  let path = base_dir ^/ "realized_variance.json" in
+  Out_channel.write_all path ~data:(Yojson.Safe.pretty_to_string body)
+
+let test_read_realized_variance_happy_path () =
+  let bridge = make_bridge () in
+  write_realized_variance_file bridge.base_dir [ "AAPL", 0.25; "MSFT", 0.18 ];
+  let result = Sibyl_ipc.Bridge.read_realized_variance bridge in
+  Alcotest.(check int) "2 entries loaded" 2 (List.length result);
+  let aapl = List.Assoc.find_exn ~equal:String.equal result "AAPL" in
+  Alcotest.(check (float 0.001)) "AAPL realized vol" 0.25 aapl
+
+let test_read_realized_variance_missing_file_returns_empty () =
+  let bridge = make_bridge () in
+  let result = Sibyl_ipc.Bridge.read_realized_variance bridge in
+  Alcotest.(check int) "empty list when file missing" 0 (List.length result)
+
+let test_read_realized_variance_malformed_returns_empty () =
+  let bridge = make_bridge () in
+  Out_channel.write_all
+    (bridge.base_dir ^/ "realized_variance.json")
+    ~data:"{not valid json";
+  let result = Sibyl_ipc.Bridge.read_realized_variance bridge in
+  Alcotest.(check int) "empty list on malformed json" 0 (List.length result)
+
+let test_vrp_uses_realized_path_when_lookup_present () =
+  (* Calibrated SVI (a=0.04, b=0.1, m=0.0) → ATM total variance = 0.04
+     → ATM vol at tte=30/365 = sqrt(0.04 / (30/365)) ≈ 0.6974. With
+     realized_vol = 0.30 in the lookup, VRP = 0.30 - 0.6974 ≈ -0.397.
+     Negative output here = OCaml emits realized<implied; Python adapter
+     negates → positive = bullish (consistent with vol-rich market). *)
+  let surface =
+    surface_with_contracts
+      ~underlying:"AAPL"
+      ~contracts:
+        [ fake_contract ~strike:200.0 ~market_iv:0.30 ~fitted_iv:0.25 ]
+  in
+  let lookup = [ "AAPL", 0.30 ] in
+  match
+    Sibyl_trading.Festina_writer.vrp_score_of_surface ~realized_vol_lookup:lookup surface
+  with
+  | None -> Alcotest.fail "expected Some VRP score from realized-vol path"
+  | Some s ->
+    (* SVI ATM vol from the default test params is ~0.6974; realized 0.30
+       → VRP should be negative and clearly NOT equal to the fit-residual
+       proxy mean(fitted - market) = 0.25 - 0.30 = -0.05. *)
+    Alcotest.(check bool)
+      "realized-path output differs from proxy (-0.05)"
+      true
+      Float.(Float.abs (s.realized_minus_implied_vol -. (-0.05)) > 0.10);
+    Alcotest.(check bool)
+      "realized-vol < implied-ATM-vol → negative output"
+      true
+      Float.(s.realized_minus_implied_vol < 0.0)
+
+let test_vrp_falls_back_to_proxy_when_no_lookup () =
+  (* Empty lookup → fit-residual path. *)
+  let surface =
+    surface_with_contracts
+      ~underlying:"AAPL"
+      ~contracts:
+        [ fake_contract ~strike:200.0 ~market_iv:0.30 ~fitted_iv:0.25 ]
+  in
+  match
+    Sibyl_trading.Festina_writer.vrp_score_of_surface ~realized_vol_lookup:[] surface
+  with
+  | None -> Alcotest.fail "expected Some VRP from fit-residual fallback"
+  | Some s ->
+    (* mean(fitted - market) over the single contract = 0.25 - 0.30 = -0.05 *)
+    Alcotest.(check (float 0.0001))
+      "fit-residual path produces -0.05"
+      (-0.05)
+      s.realized_minus_implied_vol
+
+let test_vrp_falls_back_to_proxy_when_lookup_missing_underlying () =
+  (* Lookup has TSLA but surface is for AAPL → falls back to proxy. *)
+  let surface =
+    surface_with_contracts
+      ~underlying:"AAPL"
+      ~contracts:
+        [ fake_contract ~strike:200.0 ~market_iv:0.30 ~fitted_iv:0.25 ]
+  in
+  match
+    Sibyl_trading.Festina_writer.vrp_score_of_surface
+      ~realized_vol_lookup:[ "TSLA", 0.45 ]
+      surface
+  with
+  | None -> Alcotest.fail "expected Some VRP from fit-residual fallback"
+  | Some s ->
+    Alcotest.(check (float 0.0001))
+      "AAPL not in lookup → fit-residual proxy"
+      (-0.05)
+      s.realized_minus_implied_vol
+
+let test_vrp_falls_back_when_svi_params_none () =
+  (* svi_params=None on the surface → preferred path disabled even when
+     the lookup has the underlying. *)
+  let open Sibyl_trading.Live_surface in
+  let surface =
+    { underlying = "AAPL"
+    ; spot = 200.0
+    ; svi_params = None
+    ; n_points = 1
+    ; fit_mse = 1e-4
+    ; contracts =
+        [ fake_contract ~strike:200.0 ~market_iv:0.30 ~fitted_iv:0.25 ]
+    }
+  in
+  match
+    Sibyl_trading.Festina_writer.vrp_score_of_surface
+      ~realized_vol_lookup:[ "AAPL", 0.30 ]
+      surface
+  with
+  | None -> Alcotest.fail "expected Some VRP via fit-residual fallback"
+  | Some s ->
+    Alcotest.(check (float 0.0001))
+      "svi_params=None → fit-residual proxy regardless of lookup"
+      (-0.05)
+      s.realized_minus_implied_vol
+
 let test_read_spot_prices_happy_path () =
   let bridge = make_bridge () in
   write_spot_prices_file bridge.base_dir
@@ -353,6 +494,36 @@ let () =
             test_vrp_payload_sign_when_market_overpriced
         ; Alcotest.test_case "no contracts → None" `Quick test_vrp_drops_no_contracts
         ; Alcotest.test_case "write round-trip" `Quick test_write_vrp_round_trip
+        ; Alcotest.test_case
+            "realized-vol lookup → preferred (true VRP) path"
+            `Quick
+            test_vrp_uses_realized_path_when_lookup_present
+        ; Alcotest.test_case
+            "empty lookup → fit-residual fallback"
+            `Quick
+            test_vrp_falls_back_to_proxy_when_no_lookup
+        ; Alcotest.test_case
+            "lookup missing underlying → fit-residual fallback"
+            `Quick
+            test_vrp_falls_back_to_proxy_when_lookup_missing_underlying
+        ; Alcotest.test_case
+            "svi_params=None → fit-residual fallback regardless of lookup"
+            `Quick
+            test_vrp_falls_back_when_svi_params_none
+        ] )
+    ; ( "realized_variance"
+      , [ Alcotest.test_case
+            "happy path: 2 entries loaded"
+            `Quick
+            test_read_realized_variance_happy_path
+        ; Alcotest.test_case
+            "missing file → empty"
+            `Quick
+            test_read_realized_variance_missing_file_returns_empty
+        ; Alcotest.test_case
+            "malformed json → empty"
+            `Quick
+            test_read_realized_variance_malformed_returns_empty
         ] )
     ; ( "stress_headroom"
       , [ Alcotest.test_case "equity skew → negative headroom" `Quick

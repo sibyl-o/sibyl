@@ -902,6 +902,20 @@ def _train_equities(
 
     _auto_register_model(output_dir, "equities", metrics)
 
+    # Multi-horizon shadow (#37): when --multi-horizon was set, walk
+    # the sibling output dirs (<output_dir>_<N>d) the trainer wrote and
+    # auto-register each one. Status defaults to experimental — these
+    # are shadow models, never auto-promoted to live routing.
+    if multi_horizon:
+        base_path = Path(output_dir)
+        sibling_root = base_path.parent
+        for sibling_dir in sorted(sibling_root.glob(f"{base_path.name}_*d")):
+            if sibling_dir.is_dir() and sibling_dir != base_path:
+                _auto_register_model(str(sibling_dir), "equities", {})
+                console.print(
+                    f"[dim]  ↳ multi-horizon sibling: registered [cyan]{sibling_dir.name}[/][/]"
+                )
+
 
 def train_impl(
     domain: str,
