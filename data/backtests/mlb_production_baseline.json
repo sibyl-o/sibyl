@@ -1,0 +1,22 @@
+{
+  "model_id": "mlb_v1",
+  "domain": "mlb",
+  "window_days": 252,
+  "computed_at": "2026-05-21T21:32:45.634848+00:00",
+  "metrics": {
+    "spread_mae": 3.58,
+    "spread_rmse": 4.54,
+    "total_mae": 3.57,
+    "total_rmse": 4.56,
+    "win_accuracy": 0.5309,
+    "win_auc": 0.5322,
+    "win_brier": 0.2486,
+    "n_features": 53.0,
+    "n_features_original": 151.0,
+    "n_pruned": 98.0,
+    "n_val_es": 1455.0,
+    "n_val_cal": 970.0,
+    "training_time_seconds": 437.2,
+    "hit_rate": 0.5309
+  }
+}
