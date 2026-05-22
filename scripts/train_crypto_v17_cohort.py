@@ -304,6 +304,32 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--samples-cache",
+        type=str,
+        default=None,
+        help=(
+            "Path to a parquet file caching the labeled sample frame. When "
+            "the file exists, skip generate_samples + read the cache; when "
+            "it doesn't, generate samples as usual + write the cache. Lets "
+            "operators run 5 per-arch invocations (one per process, each "
+            "releasing memory on exit) without paying the 6+ hour sample-gen "
+            "cost 5 times. Closes the OOM aftermath of 2026-05-21: the "
+            "single-invocation run hit 73 GB working set (30 GB mem + 42.9 GB "
+            "swap) when memory accumulated across arches; per-arch processes "
+            "release everything between, but only if sample-gen doesn't "
+            "dominate."
+        ),
+    )
+    p.add_argument(
+        "--samples-only",
+        action="store_true",
+        help=(
+            "Generate samples (writing --samples-cache if provided) then exit "
+            "without training. Useful for warming the cache from a dedicated "
+            "long-running sample-gen job before launching per-arch trainers."
+        ),
+    )
+    p.add_argument(
         "--json",
         action="store_true",
         help="Emit one JSON summary line as the final stdout line (routine consumption).",
@@ -329,22 +355,66 @@ def main(argv: list[str] | None = None) -> int:
         sample_df = None
         feature_cols: list[str] = []
     else:
-        logger.info(
-            "loading samples: data_dir=%s interval=%s assets=%s strike_pcts=%s expiry_days=%s",
-            args.data_dir,
-            args.interval,
-            assets,
-            strike_pcts,
-            expiry_days,
-        )
-        sample_df, feature_cols = _build_samples(
-            data_dir=Path(args.data_dir),
-            interval=args.interval,
-            assets=assets,
-            strike_pcts=strike_pcts,
-            expiry_days=expiry_days,
-        )
+        cache_path = Path(args.samples_cache) if args.samples_cache else None
+        if cache_path is not None and cache_path.is_file():
+            # Cache-hit path. Skip generate_samples entirely + read the
+            # parquet. Feature_cols is re-derived from the extractor's
+            # declared feature_names ∩ cached columns so a stale cache
+            # against a newer extractor schema still narrows correctly
+            # rather than crashing on missing features mid-train.
+            import pandas as pd
+
+            from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+
+            logger.info("loading samples from cache: %s", cache_path)
+            sample_df = pd.read_parquet(cache_path)
+            extractor = CryptoFeatureExtractor(interval=args.interval)
+            feature_cols = [c for c in extractor.feature_names() if c in sample_df.columns]
+            if not feature_cols:
+                raise RuntimeError(
+                    f"cache {cache_path} has no overlap with extractor.feature_names() — "
+                    "probably trained against a different extractor version. "
+                    "Delete the cache and re-run to regenerate."
+                )
+        else:
+            logger.info(
+                "loading samples: data_dir=%s interval=%s assets=%s strike_pcts=%s expiry_days=%s",
+                args.data_dir,
+                args.interval,
+                assets,
+                strike_pcts,
+                expiry_days,
+            )
+            sample_df, feature_cols = _build_samples(
+                data_dir=Path(args.data_dir),
+                interval=args.interval,
+                assets=assets,
+                strike_pcts=strike_pcts,
+                expiry_days=expiry_days,
+            )
+            if cache_path is not None:
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                # Compression is on by default in pandas via pyarrow;
+                # explicit `snappy` so behavior matches the parquet
+                # writes everywhere else in the codebase.
+                sample_df.to_parquet(cache_path, compression="snappy", index=False)
+                logger.info("samples cached to: %s", cache_path)
         logger.info("samples: n_rows=%d n_features=%d", len(sample_df), len(feature_cols))
+
+        if args.samples_only:
+            logger.info("--samples-only: skipping training; exiting 0.")
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "samples_only": True,
+                            "n_rows": len(sample_df),
+                            "n_features": len(feature_cols),
+                            "cache_path": str(cache_path) if cache_path else None,
+                        }
+                    )
+                )
+            return 0
 
         if args.max_samples is not None and args.max_samples < len(sample_df):
             # Keep the tail — newest rows. Two reasons:
