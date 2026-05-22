@@ -404,6 +404,22 @@ def test_compute_rank_ic_n_periods(
     assert result.n_periods == len(np.unique(dates))
 
 
+def test_compute_rank_ic_long_short_returns_per_period(
+    perfect_predictions: tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> None:
+    """long_short_returns is per-period (one entry per date with both Q5+Q1).
+    Substrate for DSR Sharpe computation (#39)."""
+    pytest.importorskip("scipy")
+    predicted, actual, dates = perfect_predictions
+    result = compute_rank_ic(predicted, actual, dates)
+    # Expect one entry per period where Q5 and Q1 both populated
+    assert isinstance(result.long_short_returns, tuple)
+    assert len(result.long_short_returns) > 0
+    assert len(result.long_short_returns) <= result.n_periods
+    # Mean of the per-period series matches the aggregated long_short_return
+    assert abs(float(np.mean(result.long_short_returns)) - result.long_short_return) < 1e-4
+
+
 def test_compute_rank_ic_hit_rate_range(
     perfect_predictions: tuple[np.ndarray, np.ndarray, np.ndarray],
 ) -> None:

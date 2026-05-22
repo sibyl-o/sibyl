@@ -746,3 +746,64 @@ class TestPositionFlips:
         tracker.record_fill("KC", Side.YES, 60, 10)
         tracker.record_fill("KC", Side.YES, 55, 5)
         assert tracker.position_flips == []
+
+
+class TestAdoptPosition:
+    """Audit 2026-05-21 AU-FOLLOWUP-2: adopt_position takes broker truth
+    into local state without touching cash."""
+
+    def test_adopt_adds_new_position(self):
+        from sibyl.markets.base import Position
+
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        cash_before = tracker._cash_cents
+
+        tracker.adopt_position(
+            Position(contract_id="C-1", side=Side.YES, quantity=10, avg_entry_cents=55)
+        )
+
+        opens = tracker.open_positions
+        assert len(opens) == 1
+        assert opens[0].contract_id == "C-1"
+        assert opens[0].side == Side.YES
+        assert opens[0].quantity == 10
+        assert opens[0].avg_entry_cents == 55
+        # Cash NOT touched (broker already debited)
+        assert tracker._cash_cents == cash_before
+
+    def test_adopt_replaces_existing_position(self):
+        """Broker-as-source-of-truth: adoption replaces existing state."""
+        from sibyl.markets.base import Position
+
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("C-1", Side.YES, 60, 5)
+
+        tracker.adopt_position(
+            Position(contract_id="C-1", side=Side.YES, quantity=12, avg_entry_cents=58)
+        )
+
+        opens = tracker.open_positions
+        assert len(opens) == 1
+        assert opens[0].quantity == 12
+        assert opens[0].avg_entry_cents == 58
+
+    def test_adopt_zero_quantity_is_noop(self):
+        from sibyl.markets.base import Position
+
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.adopt_position(
+            Position(contract_id="C-1", side=Side.YES, quantity=0, avg_entry_cents=50)
+        )
+        assert tracker.open_positions == []
+
+    def test_adopt_missing_avg_entry_safe(self):
+        """avg_entry_cents=0 is still a valid synthetic basis."""
+        from sibyl.markets.base import Position
+
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.adopt_position(
+            Position(contract_id="C-1", side=Side.YES, quantity=5, avg_entry_cents=0)
+        )
+        opens = tracker.open_positions
+        assert len(opens) == 1
+        assert opens[0].avg_entry_cents == 0

@@ -247,6 +247,55 @@ class LessonsStore:
             )
             return [Lesson.from_row(r) for r in cur.fetchall()]
 
+    def lookup_by_topic(
+        self,
+        topic: str,
+        *,
+        limit: int = 5,
+        include_superseded: bool = False,
+    ) -> list[Lesson]:
+        """Topic-search lookup for consult-on-incident contexts (L1).
+
+        Audit 2026-05-21 L1 (Lessons consult layer): kill_switch trips +
+        flash_crash detections should pull the N most recent matching
+        lessons so the operator (or the OpenClaw advisor) sees historical
+        context inline with the incident, rather than after a manual
+        lookup. The match is a case-insensitive substring against
+        ``summary`` — best-effort recall; the keyword shape covers
+        ``reason`` strings emitted by KillSwitch and FlashCrashDetector.
+
+        Phase 1 (this method): keyword ILIKE search via PG. Phase 2 (RAG
+        embedding) deferred until volume justifies — current operational
+        lessons table is small enough that keyword recall is fine.
+
+        Args:
+            topic: Substring matched ILIKE against ``summary``. Operator
+                typically passes a kill-switch reason string
+                (``"reconciliation_escalation"``, ``"daily_loss"``) or
+                a flash-crash type.
+            limit: Max rows returned.
+            include_superseded: When False (default), excludes lessons
+                aggregated into newer ones by the weekly synthesizer.
+
+        Returns:
+            Newest-first list of matching Lesson rows. Empty if the topic
+            has no historical context.
+        """
+        if not topic:
+            return []
+        clauses = ["summary ILIKE %s"]
+        params: list[Any] = [f"%{topic}%"]
+        if not include_superseded:
+            clauses.append("superseded_by IS NULL")
+        where = " AND ".join(clauses)
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_COLUMNS} FROM lessons WHERE {where} "
+                "ORDER BY created_at DESC LIMIT %s",
+                (*params, limit),
+            )
+            return [Lesson.from_row(r) for r in cur.fetchall()]
+
     def supersede(self, old_id: int, new_id: int) -> None:
         """Point ``old_id`` at ``new_id`` (synthesis aggregation).
 
@@ -262,3 +311,23 @@ class LessonsStore:
                     f"cannot supersede lesson {old_id}: not found or already superseded"
                 )
             logger.info("lesson %d superseded by %d", old_id, new_id)
+
+
+def lookup_by_topic(topic: str, *, limit: int = 5) -> list[dict[str, Any]]:
+    """Module-level best-effort wrapper for L1 consult-on-incident sites.
+
+    Audit 2026-05-21 L1: KillSwitch._trigger and FlashCrashDetector trip
+    paths consult this to surface historical context. Wrapped so that
+    any failure (no PG, table missing, network glitch) returns an empty
+    list rather than propagating — the consult is informational, never
+    load-bearing.
+
+    Returns dict-form (Lesson.to_dict) so callers don't need to import
+    the Lesson class.
+    """
+    try:
+        store = LessonsStore()
+        return [lesson.to_dict() for lesson in store.lookup_by_topic(topic, limit=limit)]
+    except Exception:
+        logger.debug("lessons lookup_by_topic failed for topic=%r", topic, exc_info=True)
+        return []

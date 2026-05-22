@@ -60,7 +60,7 @@
       allFreshness = Array.isArray(fresh) ? fresh : (fresh.sources || []);
       renderFresh();
     } catch (err) {
-      document.getElementById("freshness-grid").innerHTML = `<div class="page-error">${err}</div>`;
+      document.getElementById("freshness-grid").innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
     try {
       const ipc = await App.fetchJSON("/api/ipc");
@@ -72,7 +72,7 @@
         </div>
       `).join("") || `<div class="muted">no IPC files</div>`;
     } catch (err) {
-      document.getElementById("ipc-grid").innerHTML = `<div class="page-error">${err}</div>`;
+      document.getElementById("ipc-grid").innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
     // Render ingestion + options status as readable summaries instead
     // of pretty-printed JSON dumps — pre-fix the operator had to parse
@@ -88,7 +88,7 @@
           <div><strong>Next trigger:</strong> ${App.escapeHtml(ing.next_trigger || "—")}</div>
         </div>`;
     } catch (err) {
-      document.getElementById("ingestion-status").innerHTML = `<div class="page-error">${err}</div>`;
+      document.getElementById("ingestion-status").innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
     try {
       const opt = await App.fetchJSON("/api/options/status");
@@ -112,7 +112,7 @@
           <div><strong>Options data age:</strong> ${dataAge}</div>
         </div>`;
     } catch (err) {
-      document.getElementById("options-status").innerHTML = `<div class="page-error">${err}</div>`;
+      document.getElementById("options-status").innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   };
 
