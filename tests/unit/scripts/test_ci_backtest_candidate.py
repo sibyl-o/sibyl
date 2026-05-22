@@ -247,3 +247,43 @@ class TestMainExitCodes:
         with patch.object(harness, "_run_candidate_backtest", side_effect=RuntimeError("kaboom")):
             exit_code = harness.main(["--detection-json", str(detection)])
         assert exit_code == 1
+
+
+class TestRiskOverrideSet:
+    """F11 partial (audit 2026-05-21): SIBYL_RISK_OVERRIDE must be set
+    before the autopilot import so disabled-layer configs (crypto) don't
+    trip RiskManager's safety refusal during read-only backtest."""
+
+    def test_run_candidate_backtest_sets_risk_override(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Calling _run_candidate_backtest sets SIBYL_RISK_OVERRIDE if unset."""
+        monkeypatch.delenv("SIBYL_RISK_OVERRIDE", raising=False)
+        model_dir = tmp_path / "m"
+        model_dir.mkdir()
+
+        with patch("sibyl.autopilot.retrain_loop._run_walk_forward", return_value={"ic": 0.1}):
+            harness._run_candidate_backtest("crypto", str(model_dir))
+
+        import os
+
+        assert os.environ.get("SIBYL_RISK_OVERRIDE") == "candidate_backtest"
+
+    def test_run_candidate_backtest_preserves_explicit_override(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """If operator pre-set SIBYL_RISK_OVERRIDE, don't clobber it."""
+        monkeypatch.setenv("SIBYL_RISK_OVERRIDE", "operator_set_reason")
+        model_dir = tmp_path / "m"
+        model_dir.mkdir()
+
+        with patch("sibyl.autopilot.retrain_loop._run_walk_forward", return_value={"ic": 0.1}):
+            harness._run_candidate_backtest("crypto", str(model_dir))
+
+        import os
+
+        assert os.environ.get("SIBYL_RISK_OVERRIDE") == "operator_set_reason"

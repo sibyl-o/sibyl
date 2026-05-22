@@ -100,6 +100,17 @@ def freeze(domain: str) -> int:
         )
         return 0
 
+    # F11 partial (audit 2026-05-21): some domains (notably crypto) have
+    # production TOML configs that disable risk layers for paper-trading
+    # ergonomics. RiskManager refuses to start with disabled layers unless
+    # SIBYL_RISK_OVERRIDE is set. Baseline freeze is a legitimate
+    # read-only backtest path — no orders placed, no live risk — so we
+    # set the override token here. `setdefault` preserves any explicit
+    # operator-set value (which would also flow through to the audit log).
+    import os as _os
+
+    _os.environ.setdefault("SIBYL_RISK_OVERRIDE", "baseline_freeze")
+
     from sibyl.autopilot.retrain_loop import _run_walk_forward
 
     print(

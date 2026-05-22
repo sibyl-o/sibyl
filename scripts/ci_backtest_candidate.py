@@ -125,6 +125,13 @@ def _run_candidate_backtest(domain: str, model_dir: str) -> dict[str, float]:
     without the full sibyl install (e.g. for unit tests of the
     detection/verdict logic).
     """
+    # F11 partial (audit 2026-05-21): mirror freeze_baseline — set the
+    # risk override BEFORE the import so crypto's disabled-layer config
+    # doesn't trip the safety refusal. Backtest is read-only.
+    import os as _os
+
+    _os.environ.setdefault("SIBYL_RISK_OVERRIDE", "candidate_backtest")
+
     from sibyl.autopilot.retrain_loop import _run_walk_forward
 
     metrics: dict[str, float] = _run_walk_forward(
