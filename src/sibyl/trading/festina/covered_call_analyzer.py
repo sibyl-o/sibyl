@@ -302,15 +302,18 @@ async def analyze(
 async def run_once(out_path: Path = PROPOSALS_FILE) -> int:
     """One-shot driver. Returns 0 on success, 1 when client init failed."""
     try:
+        from sibyl.exchanges.alpaca.auth import AlpacaAuth
         from sibyl.exchanges.alpaca.client import AlpacaClient
     except ImportError:
         logger.error("Alpaca client unavailable")
         return 1
 
+    # Per docs/exchanges convention: the auth class provides from_env(),
+    # not the client. Client is constructed from the resolved auth.
     try:
-        client = AlpacaClient.from_env()
+        client = AlpacaClient(AlpacaAuth.from_env())
     except Exception as exc:  # noqa: BLE001
-        logger.error("AlpacaClient.from_env() failed: %s", exc)
+        logger.error("AlpacaClient init from env failed: %s", exc)
         return 1
 
     try:
