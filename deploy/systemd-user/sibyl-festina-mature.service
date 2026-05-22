@@ -1,0 +1,23 @@
+[Unit]
+Description=Sibyl Festina P&L maturity sweep
+# Walks festina_shadow_pnl rows whose horizon clock has elapsed,
+# fills in exit prices + excess returns + hypothetical P&L cents, and
+# flips matured=TRUE. Per the 2026-05-21 paper-trading audit Phase 3,
+# this is the daily companion to FestinaRunRepository.insert_run_and_shadow
+# which seeds rows on every weekly Festina cycle.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl (postmortem 2026-05-13 #14)"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl festina mature
+TimeoutStartSec=1800
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-festina-mature
+
+[Install]
+WantedBy=default.target

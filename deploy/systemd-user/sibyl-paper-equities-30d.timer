@@ -1,0 +1,17 @@
+[Unit]
+Description=Boot-time kick for the Sibyl equities paper trader (30d horizon)
+# The trader service is Restart=always + WantedBy=default.target, so it
+# starts on user-manager boot regardless of this timer. The timer exists
+# as a defensive re-kick at NY cash-open if the service was stopped
+# (e.g. operator manually halted during an outage).
+
+[Timer]
+# 09:45 ET ≈ 14:45 UTC — matches sibyl-equities-paper.timer (the canonical
+# value-backbone book). Persistent=true fires the unit on user-manager
+# boot if the scheduled time was missed.
+OnCalendar=Mon..Fri *-*-* 14:45:00
+Persistent=true
+Unit=sibyl-paper-equities-30d.service
+
+[Install]
+WantedBy=timers.target

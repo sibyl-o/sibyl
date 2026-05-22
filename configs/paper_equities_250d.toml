@@ -1,0 +1,61 @@
+# Sibyl — Paper Trading Config for Equities at 250d horizon
+# Usage: uv run sibyl run --paper --config configs/paper_equities_250d.toml
+#
+# Part of the 30/60/90/120/250d horizon stratification (2026-05-21
+# paper-trading audit, Phase 1). This config is the value-backbone
+# clone of configs/paper_equities.toml (the historical default) but
+# uses a distinct checkpoint so the horizon variant doesn't clobber
+# the canonical book during the soak.
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 2_500_000     # $25,000 paper bankroll
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.20
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.95
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 0
+max_contracts_per_signal = 1
+kelly_fraction_cap = 0.10
+use_meta_labeling = false
+round_trip_cost_cents = 0
+
+[monitoring]
+log_trades = true
+log_dir = ""
+
+[domains.equities]
+enabled = true
+# v7 IS the 250d primary (target_horizon_days=252).
+model_dir = "models/equities_v7"
+data_dir = "data/equities"
+
+[trader]
+mode = "paper"
+domain = "equities"
+exchange = "alpaca"
+poll_interval_seconds = 86400.0
+paper_spread_cents = 2
+paper_slippage_cents = 0
+checkpoint_path = "data/paper_equities_250d_state.json"
+# Top 20 value picks from v5b (regenerate after retraining v7):
+#   sibyl rank --model models/equities_v7 --top 20
+contract_ids = [
+    "BR", "SMCI", "AXON", "FDS", "SYK", "CHD", "CMG", "CDW",
+    "NVR", "POOL", "TYL", "CPRT", "MSFT", "NOW", "HD", "STE",
+    "BRO", "PCAR", "TTWO", "AON",
+]
+
+[allocation]
+enabled = false
+
+[claude_overseer]
+enabled = false
+mode = "advisory"
