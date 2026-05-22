@@ -82,7 +82,11 @@ fix:
 # instead of waiting ~25 min for ci.yml + test.yml. Composes `check` (ruff)
 # with mypy/pytest scoped to the branch's diff vs origin/main, plus the same
 # config-validate + OpenAPI drift gates CI enforces.
+#
+# First leg re-runs the pre-commit session guard against the current cwd —
+# last-chance check that the branch/cwd/dual-claim still hold before pushing.
 pre-push: check
+    ./scripts/_session-guard.sh
     ./scripts/mypy_changed.sh
     ./scripts/pytest_changed.sh
     uv run sibyl config validate --strict

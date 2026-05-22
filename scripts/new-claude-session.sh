@@ -65,6 +65,19 @@ if git show-ref --verify --quiet "refs/heads/$branch_name"; then
     echo "       pick a different tag or delete the existing branch first" >&2
     exit 1
 fi
+# Origin-side claim probe — catches the "tag reused, local worktree gone but
+# origin/claude/<tag>-<date> still alive" case. end-claude-session.sh deletes
+# the local branch by default; the remote branch survives until its PR merges.
+if git ls-remote --exit-code --heads origin "$branch_name" >/dev/null 2>&1; then
+    echo "ERROR: origin already has refs/heads/$branch_name" >&2
+    echo "       tag was used previously; PR may still be open or branch un-deleted" >&2
+    echo "" >&2
+    echo "       Resolve one of these ways:" >&2
+    echo "         - pick a different tag (date suffix YYYY-MM-DD differs by day)" >&2
+    echo "         - merge / close the existing PR (auto-deletes the remote branch)" >&2
+    echo "         - 'git push origin --delete $branch_name' if it's truly orphaned" >&2
+    exit 1
+fi
 if ! git show-ref --verify --quiet "refs/heads/$base" && \
    ! git show-ref --verify --quiet "refs/remotes/$base"; then
     echo "ERROR: base branch not found: $base" >&2

@@ -7,14 +7,17 @@
 # Session B's message. Recovery required `git commit --amend` + branch switching.
 #
 # This hook makes that bug class loud:
+#   0. UNCONDITIONAL: refuse commits to claude/* branches from the main
+#      checkout (main vs. worktree detected via --git-common-dir == --git-dir).
+#      Runs even when .claude-session.json is absent — the original blind spot.
 #   1. Read .claude-session.json at worktree root (per-worktree owner metadata)
 #   2. Verify current branch matches session.branch
 #   3. Verify $PWD matches session.worktree
 #   4. Verify no OTHER session in ~/.claude/plans/active-sessions.json owns
 #      the same branch (catches cross-checkout dual-claim)
 #
-# Worktrees without .claude-session.json are unaffected (legacy main checkout,
-# subagent worktrees that don't use this convention, etc.).
+# Worktrees without .claude-session.json skip checks 1-4 (legacy worktrees,
+# subagent worktrees). Check 0 still applies if the cwd is the main checkout.
 #
 # Bypass: `git commit --no-verify`. Intentional — this is a tripwire, not a lock.
 set -euo pipefail
@@ -24,10 +27,71 @@ if [[ -n "${SIBYL_SESSION_GUARD_DISABLE:-}" ]]; then
     exit 0
 fi
 
+# Claude Code on the web runs in an isolated, ephemeral container — every
+# remote session is "main checkout on a claude/* branch" by construction,
+# and the parallel-session bug class can't occur (no shared checkout).
+# Skip enforcement; the remote harness handles its own coordination.
+if [[ "${CLAUDE_CODE_REMOTE:-}" == "true" ]]; then
+    exit 0
+fi
+
 repo_root=$(git rev-parse --show-toplevel)
 session_file="$repo_root/.claude-session.json"
 
-# Legacy/main checkout — no session metadata, no enforcement
+fail() {
+    echo "" >&2
+    echo "═══════════════════════════════════════════════════════════════" >&2
+    echo "  SESSION-GUARD ABORT: $1" >&2
+    echo "═══════════════════════════════════════════════════════════════" >&2
+    shift
+    for line in "$@"; do
+        echo "  $line" >&2
+    done
+    echo "" >&2
+    echo "  Bypass for emergencies: git commit --no-verify" >&2
+    echo "  Disable persistently:   export SIBYL_SESSION_GUARD_DISABLE=1" >&2
+    echo "═══════════════════════════════════════════════════════════════" >&2
+    exit 1
+}
+
+# Detect whether this is the main checkout vs a linked worktree. In a main
+# checkout `git rev-parse --git-common-dir` and `--git-dir` resolve to the same
+# path; in a worktree, --git-common-dir points back to the main repo's .git.
+# Resolve both with `pwd -P` so symlink games (macOS /var ↔ /private/var,
+# /tmp ↔ /private/tmp) don't false-negative.
+_gitdir_raw=$(git rev-parse --git-dir)
+_common_raw=$(git rev-parse --git-common-dir)
+_gitdir_abs=$(cd "$_gitdir_raw" 2>/dev/null && pwd -P || echo "$_gitdir_raw")
+_common_abs=$(cd "$_common_raw" 2>/dev/null && pwd -P || echo "$_common_raw")
+is_main_checkout=0
+if [[ "$_gitdir_abs" == "$_common_abs" ]]; then
+    is_main_checkout=1
+fi
+
+current_branch=$(git branch --show-current)
+
+# Unconditional rule: NEVER allow a commit to a claude/* branch from the main
+# checkout. This is the 2026-05-14 bug-class precursor — staged files from one
+# session colliding with another session's branch state. Worktrees own claude/*
+# branches; main owns 'main' and one-off review checkouts.
+if [[ $is_main_checkout -eq 1 ]] && [[ "$current_branch" == claude/* ]]; then
+    fail "claude/* commits forbidden from main checkout" \
+        "Current checkout: $repo_root  (main, common-dir == git-dir)" \
+        "Current branch:   $current_branch" \
+        "" \
+        "Main checkout is for 'main' and one-off review checkouts only." \
+        "Spin up an isolated worktree for the work:" \
+        "" \
+        "    scripts/new-claude-session.sh <tag>" \
+        "    cd ../sibyl-<tag> && claude" \
+        "" \
+        "If you genuinely need to commit here (rebase recovery, etc.) bypass" \
+        "with --no-verify; the guard exists to catch the bug class, not lock you out."
+fi
+
+# Legacy/main checkout — no session metadata, no further enforcement.
+# (We already handled the claude/* case above; commits to 'main' or other
+# named branches from the main checkout are fine and intentional.)
 if [[ ! -f "$session_file" ]]; then
     exit 0
 fi
@@ -49,26 +113,9 @@ session_id=$(jq -r '.id' "$session_file")
 session_worktree=$(jq -r '.worktree' "$session_file")
 session_branch=$(jq -r '.branch' "$session_file")
 
-current_branch=$(git branch --show-current)
 # Resolve to real path so /var ↔ /private/var, symlinks, etc. don't trip us
 current_pwd=$(cd "$repo_root" && pwd -P)
 session_worktree_real=$(cd "$session_worktree" 2>/dev/null && pwd -P || echo "$session_worktree")
-
-fail() {
-    echo "" >&2
-    echo "═══════════════════════════════════════════════════════════════" >&2
-    echo "  SESSION-GUARD ABORT: $1" >&2
-    echo "═══════════════════════════════════════════════════════════════" >&2
-    shift
-    for line in "$@"; do
-        echo "  $line" >&2
-    done
-    echo "" >&2
-    echo "  Bypass for emergencies: git commit --no-verify" >&2
-    echo "  Disable persistently:   export SIBYL_SESSION_GUARD_DISABLE=1" >&2
-    echo "═══════════════════════════════════════════════════════════════" >&2
-    exit 1
-}
 
 # Check 1: branch matches session owner
 if [[ "$current_branch" != "$session_branch" ]]; then
