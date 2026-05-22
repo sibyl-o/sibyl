@@ -116,12 +116,40 @@ jobs:
           echo "shard=${{ matrix.shard }} runner=${RUNNER_NAME:-unknown}"
           sleep 60
 
+  # Stale-TODO check — pattern observation #16 (audit 2026-05-21):
+  # 30%+ of "open" TODOs are actually shipped after every merge cycle.
+  # This job runs `scripts/check_todos_against_repo.py` which extracts
+  # PR refs from open [ ] bullets and flags those whose PRs are MERGED.
+  # Advisory only — never fails the nightly. Output flows into the
+  # report job's sticky issue.
+  todos-stale-check:
+    runs-on: self-hosted
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: latest
+      - name: Run stale-TODO lint (advisory)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Non-strict — never breaks the build. Report is the output.
+          uv run python scripts/check_todos_against_repo.py | tee todos-stale.txt
+
+      - name: Upload stale-TODO report
+        uses: actions/upload-artifact@v4
+        with:
+          name: todos-stale
+          path: todos-stale.txt
+
   # Sticky-issue report — one `nightly-report` issue per repo, updated
   # in place. New comments rather than reopen/close to keep a history.
   # Depends on the metric-producing jobs so the report reflects this
   # run, not a stale one.
   report:
-    needs: [full-suite, pip-audit, runner-roll-call]
+    needs: [full-suite, pip-audit, runner-roll-call, todos-stale-check]
     if: always()
     runs-on: self-hosted
     timeout-minutes: 5
