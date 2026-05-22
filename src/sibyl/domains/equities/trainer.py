@@ -740,9 +740,12 @@ class EquitiesModelTrainer:
         cfg = self.config
         primary_h = cfg.target_horizon_days
 
-        # Define sibling horizons based on primary
+        # Define sibling horizons based on primary. For the v9/E2 multi-
+        # horizon shadow (task #37) we want 21d + 63d as siblings of the
+        # canonical 252d so the operator can compare monthly + quarterly
+        # alongside annual on a single --multi-horizon invocation.
         if primary_h >= 252:
-            siblings = [63]  # Value backbone + earnings catalyst
+            siblings = [21, 63]  # E2 shadow slate
         elif primary_h >= 126:
             siblings = [21, 252]
         else:
