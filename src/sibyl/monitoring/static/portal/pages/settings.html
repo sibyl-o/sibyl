@@ -121,7 +121,7 @@
         ],
       });
     } catch (err) {
-      document.getElementById("settings-strategies-table").innerHTML = `<div class="page-error">${err}</div>`;
+      document.getElementById("settings-strategies-table").innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   };
 

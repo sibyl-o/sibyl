@@ -886,3 +886,135 @@ class TestEdgeCases:
         assert FlashCrashDetector._level_from_count(3) == FlashCrashLevel.CRITICAL
         assert FlashCrashDetector._level_from_count(4) == FlashCrashLevel.CRITICAL
         assert FlashCrashDetector._level_from_count(100) == FlashCrashLevel.CRITICAL
+
+
+class TestLessonsConsultOnTransition:
+    """Audit 2026-05-21 L1.2: lessons consult fires on transition to
+    CRITICAL, not once per cycle while CRITICAL persists."""
+
+    def _force_critical(self, detector: FlashCrashDetector) -> None:
+        """Drive detector into CRITICAL by forcing 3+ signal checks true.
+
+        Note: ``_cusum_break_active`` is rewritten by ``update_price`` from
+        the live CUSUM, so we monkeypatch the three independent signal
+        checks to True instead — yields active=3 → CRITICAL.
+        """
+        detector._check_vpin = lambda: True  # type: ignore[method-assign]
+        detector._check_spread_blowout = lambda: True  # type: ignore[method-assign]
+        detector._check_spread_collapse = lambda: True  # type: ignore[method-assign]
+
+    def test_consult_called_on_critical_transition(self, caplog):
+        import logging
+        from unittest.mock import patch
+
+        detector = FlashCrashDetector()
+        self._force_critical(detector)
+
+        with patch(
+            "sibyl.learning.lessons.lookup_by_topic",
+            return_value=[
+                {
+                    "id": 7,
+                    "created_at": "2026-04-15T10:00:00Z",
+                    "summary": "prior flash_crash event",
+                }
+            ],
+        ) as mock_lookup:
+            caplog.set_level(logging.WARNING, logger="sibyl.monitoring.flash_crash")
+            status = detector.update_price(50)
+
+        assert status.level == FlashCrashLevel.CRITICAL
+        topics = [c.kwargs.get("topic") for c in mock_lookup.call_args_list]
+        # Active signals at this point: vpin + spread_blow + spread_collapse
+        assert "flash_crash:vpin+spread_blow+spread_collapse" in topics
+        assert "flash_crash" in topics
+        msgs = [r.getMessage() for r in caplog.records]
+        assert any("FLASH_CRASH consult" in m for m in msgs)
+
+    def test_consult_NOT_called_when_already_critical(self, caplog):
+        """Once CRITICAL, subsequent cycles must not re-consult."""
+        import logging
+        from unittest.mock import patch
+
+        detector = FlashCrashDetector()
+        self._force_critical(detector)
+
+        with patch(
+            "sibyl.learning.lessons.lookup_by_topic",
+            return_value=[{"id": 1, "summary": "x"}],
+        ) as mock_lookup:
+            detector.update_price(50)  # first cycle CRITICAL → consult fires
+            mock_lookup.reset_mock()
+            caplog.clear()
+            caplog.set_level(logging.WARNING, logger="sibyl.monitoring.flash_crash")
+            detector.update_price(50)  # second cycle still CRITICAL → no consult
+
+        mock_lookup.assert_not_called()
+        msgs = [r.getMessage() for r in caplog.records]
+        assert not any("FLASH_CRASH consult" in m for m in msgs)
+
+    def test_consult_silent_on_lookup_failure(self):
+        """Lookup exception must not propagate."""
+        from unittest.mock import patch
+
+        detector = FlashCrashDetector()
+        self._force_critical(detector)
+
+        with patch(
+            "sibyl.learning.lessons.lookup_by_topic",
+            side_effect=RuntimeError("no db"),
+        ):
+            status = detector.update_price(50)  # must not raise
+
+        assert status.level == FlashCrashLevel.CRITICAL
+
+    def test_consult_no_log_when_no_matches(self, caplog):
+        import logging
+        from unittest.mock import patch
+
+        detector = FlashCrashDetector()
+        self._force_critical(detector)
+
+        with patch(
+            "sibyl.learning.lessons.lookup_by_topic",
+            return_value=[],
+        ):
+            caplog.set_level(logging.WARNING, logger="sibyl.monitoring.flash_crash")
+            detector.update_price(50)
+
+        msgs = [r.getMessage() for r in caplog.records]
+        assert not any("FLASH_CRASH consult" in m for m in msgs)
+
+    def test_consult_queries_both_topics(self):
+        """Specific signal mix + bare 'flash_crash' fallback both queried."""
+        from unittest.mock import patch
+
+        detector = FlashCrashDetector()
+        self._force_critical(detector)
+
+        with patch(
+            "sibyl.learning.lessons.lookup_by_topic",
+            return_value=[],
+        ) as mock_lookup:
+            detector.update_price(50)
+
+        assert mock_lookup.call_count == 2
+
+    def test_reset_clears_prev_level(self):
+        """reset() returns to OK so a subsequent CRITICAL re-consults."""
+        from unittest.mock import patch
+
+        detector = FlashCrashDetector()
+        self._force_critical(detector)
+
+        with patch(
+            "sibyl.learning.lessons.lookup_by_topic",
+            return_value=[{"id": 1, "summary": "x"}],
+        ) as mock_lookup:
+            detector.update_price(50)  # CRITICAL, consult fires
+            detector.reset()
+            mock_lookup.reset_mock()
+            self._force_critical(detector)  # rebind monkeypatches
+            detector.update_price(50)  # CRITICAL again, consult should re-fire
+
+        assert mock_lookup.call_count >= 1

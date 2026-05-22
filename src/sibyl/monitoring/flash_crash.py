@@ -145,6 +145,12 @@ class FlashCrashDetector:
         # Cooldown tracking
         self._last_critical_time: float | None = None
 
+        # Audit 2026-05-21 L1.2: track the previous level so the lessons
+        # consult fires once per CRITICAL transition, not once per cycle
+        # while CRITICAL persists. Mirrors the "fire-on-transition not
+        # fire-per-cycle" lesson from PR #300 (kill-switch log spam).
+        self._prev_level: FlashCrashLevel = FlashCrashLevel.OK
+
     # -- Public API ----------------------------------------------------------
 
     def update_price(self, price_cents: int) -> FlashCrashStatus:
@@ -181,6 +187,7 @@ class FlashCrashDetector:
 
         # Log level changes
         if level == FlashCrashLevel.CRITICAL:
+            transitioned = self._prev_level != FlashCrashLevel.CRITICAL
             logger.critical(
                 "flash_crash CRITICAL: %d/4 signals active "
                 "(cusum=%s vpin=%s spread_blow=%s spread_collapse=%s) price=%d¢",
@@ -192,6 +199,16 @@ class FlashCrashDetector:
                 price_cents,
             )
             self._last_critical_time = time.monotonic()
+            # Audit 2026-05-21 L1.2: best-effort lessons consult on the
+            # OK/WARNING → CRITICAL transition. Skip when already
+            # CRITICAL last cycle to avoid log spam (cf. PR #300).
+            if transitioned:
+                self._consult_lessons(
+                    cusum=self._cusum_break_active,
+                    vpin=vpin_elevated,
+                    spread_blow=spread_blowout,
+                    spread_collapse=spread_collapsed,
+                )
         elif level == FlashCrashLevel.WARNING:
             logger.warning(
                 "flash_crash WARNING: %d/4 signals active "
@@ -204,6 +221,8 @@ class FlashCrashDetector:
                 price_cents,
             )
 
+        self._prev_level = level
+
         return FlashCrashStatus(
             level=level,
             active_signals=active,
@@ -212,6 +231,70 @@ class FlashCrashDetector:
             spread_blowout=spread_blowout,
             spread_collapsed=spread_collapsed,
         )
+
+    def _consult_lessons(
+        self,
+        *,
+        cusum: bool,
+        vpin: bool,
+        spread_blow: bool,
+        spread_collapse: bool,
+    ) -> None:
+        """Best-effort lessons-table lookup on CRITICAL transition.
+
+        Audit 2026-05-21 L1.2: mirror the KillSwitch consult pattern
+        (PR #329) so an operator seeing a flash-crash trip gets prior
+        incident context inline with the alert.
+
+        Topic: a composite signal name (``flash_crash:vpin+spread_blow``)
+        plus a fallback to the bare topic ``flash_crash`` so any prior
+        flash-crash lesson is recoverable even if the specific signal
+        mix differs. Wrapped in the module-level ``lookup_by_topic``
+        which catches all errors — consult exception cannot prevent the
+        flash-crash event from being processed.
+        """
+        try:
+            from sibyl.learning.lessons import lookup_by_topic
+
+            active_signals = []
+            if cusum:
+                active_signals.append("cusum")
+            if vpin:
+                active_signals.append("vpin")
+            if spread_blow:
+                active_signals.append("spread_blow")
+            if spread_collapse:
+                active_signals.append("spread_collapse")
+
+            # Topic 1: specific signal mix; Topic 2: bare "flash_crash"
+            # for broader recall. Dedupe by lesson id.
+            seen_ids: set[int | None] = set()
+            consulted: list[dict] = []
+            specific_topic = "flash_crash:" + "+".join(active_signals) if active_signals else None
+            for topic in (specific_topic, "flash_crash"):
+                if not topic:
+                    continue
+                for lesson in lookup_by_topic(topic=topic, limit=5):
+                    if lesson.get("id") in seen_ids:
+                        continue
+                    seen_ids.add(lesson.get("id"))
+                    consulted.append(lesson)
+
+            if consulted:
+                logger.warning(
+                    "FLASH_CRASH consult: %d prior lessons for signals=%s",
+                    len(consulted),
+                    ",".join(active_signals) or "(none)",
+                )
+                for prior in consulted[:5]:
+                    logger.warning(
+                        "  lesson #%s (%s): %s",
+                        prior.get("id"),
+                        prior.get("created_at"),
+                        prior.get("summary"),
+                    )
+        except Exception:
+            logger.debug("FlashCrashDetector lessons-consult failed", exc_info=True)
 
     def update_spread(self, spread_cents: float) -> None:
         """Record a bid-ask spread observation for baseline computation.
@@ -256,6 +339,7 @@ class FlashCrashDetector:
         self._spread_baseline = 0.0
         self._cusum_break_active = False
         self._last_critical_time = None
+        self._prev_level = FlashCrashLevel.OK
 
     # -- Introspection -------------------------------------------------------
 

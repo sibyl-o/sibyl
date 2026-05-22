@@ -721,3 +721,67 @@ class TestRollingRealizedLoss:
         # Should not raise even though the callback throws.
         _roll_day(ks, 94_120)
         assert ks.is_triggered
+
+
+class TestLessonsConsultOnTrip:
+    """Audit 2026-05-21 L1: kill-switch trip consults the lessons table."""
+
+    def test_consult_called_with_reason(self, caplog):
+        """On trigger, lookup_by_topic is called with the reason; any
+        matching lessons logged at info level."""
+        import logging
+        from unittest.mock import patch
+
+        ks = KillSwitch(initial_equity_cents=100_000)
+
+        with patch(
+            "sibyl.learning.lessons.lookup_by_topic",
+            return_value=[
+                {
+                    "id": 42,
+                    "created_at": "2026-05-11T04:02:00Z",
+                    "summary": "prior reconciliation_escalation incident",
+                }
+            ],
+        ) as mock_lookup:
+            caplog.set_level(logging.INFO, logger="sibyl.risk.kill_switch")
+            ks.manual_trigger(reason="reconciliation_escalation")
+
+        # manual_trigger prefixes reason with "manual: "; the consult
+        # passes the prefixed reason through verbatim.
+        mock_lookup.assert_called_once_with(
+            topic="manual: reconciliation_escalation", limit=5
+        )
+        msgs = [r.getMessage() for r in caplog.records]
+        assert any("KILL SWITCH consult: 1 prior lessons" in m for m in msgs)
+        assert any("prior reconciliation_escalation incident" in m for m in msgs)
+
+    def test_consult_silent_on_lookup_failure(self):
+        """lookup_by_topic failure must not propagate; trip still fires."""
+        from unittest.mock import patch
+
+        ks = KillSwitch(initial_equity_cents=100_000)
+
+        with patch(
+            "sibyl.learning.lessons.lookup_by_topic",
+            side_effect=RuntimeError("no db"),
+        ):
+            ks.manual_trigger(reason="daily_loss")  # must not raise
+        assert ks.is_triggered
+
+    def test_no_consult_log_when_no_matches(self, caplog):
+        """Empty lookup result emits no consult log lines."""
+        import logging
+        from unittest.mock import patch
+
+        ks = KillSwitch(initial_equity_cents=100_000)
+
+        with patch(
+            "sibyl.learning.lessons.lookup_by_topic",
+            return_value=[],
+        ):
+            caplog.set_level(logging.INFO, logger="sibyl.risk.kill_switch")
+            ks.manual_trigger(reason="novel_failure_mode")
+
+        msgs = [r.getMessage() for r in caplog.records]
+        assert not any("KILL SWITCH consult" in m for m in msgs)

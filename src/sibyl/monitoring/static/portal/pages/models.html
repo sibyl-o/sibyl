@@ -149,7 +149,7 @@
       renderStrip();
       renderTable();
     } catch (err) {
-      document.getElementById("models-table").innerHTML = `<div class="page-error">${err}</div>`;
+      document.getElementById("models-table").innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   };
 

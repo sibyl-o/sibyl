@@ -497,6 +497,17 @@ def _load_model(domain: str, model_dir: str) -> PredictionModel:
             from sibyl.domains.crypto.model import CryptoPredictionModel
 
             m = CryptoPredictionModel(model_dir=model_dir)
+            # Crypto's load() is lazy (called on first predict_full); the
+            # backtester needs it loaded eagerly so the `_loaded` gate
+            # below correctly distinguishes "model artifact present + valid"
+            # from "model artifact missing/corrupt → fall back to BS".
+            # F11-crypto: without this, every crypto baseline returns
+            # {sharpe: 0.0, hit_rate: 0.0} because _loaded stays False.
+            if hasattr(m, "load") and not getattr(m, "_loaded", False):
+                try:
+                    m.load()
+                except Exception:  # noqa: BLE001
+                    logger.warning("CryptoPredictionModel.load() raised", exc_info=True)
             if getattr(m, "_loaded", False):
                 loaded = m
             else:

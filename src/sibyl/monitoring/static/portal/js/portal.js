@@ -115,7 +115,7 @@
         });
         this.bootPage(page);
       } catch (err) {
-        root.innerHTML = `<div class="page-error">Network error: ${err}</div>`;
+        root.innerHTML = `<div class="page-error">Network error: ${App.escapeHtml(String(err))}</div>`;
       }
     },
 

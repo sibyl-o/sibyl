@@ -45,6 +45,7 @@ class Discrepancy:
     exchange_value: str  # Human-readable exchange state
     severity: str  # "info", "warning", "critical"
     auto_fixable: bool = False
+    auto_fixed: bool = False  # Set True when auto_fix actually adopted exchange truth
 
     def __repr__(self) -> str:
         return (
@@ -128,13 +129,26 @@ class Reconciler:
         local_fills: list[Fill] | None = None,
         balance_tolerance_cents: int = 100,  # Allow 100¢ ($1) tolerance
         alert_manager: Any | None = None,
+        position_adopter: Any | None = None,
     ):
+        """Initialize the reconciler.
+
+        ``position_adopter`` (audit 2026-05-21 AU-FOLLOWUP-2) is an optional
+        callback accepting one ``Position`` argument. When the reconciler is
+        called with ``auto_fix=True`` and detects a critical "Missing
+        position" discrepancy (exchange has position, local doesn't), it
+        invokes the adopter to bring the local tracker in line with broker
+        truth. Typically wired to ``PnLTracker.adopt_position`` by the
+        factory. Without an adopter set, ``auto_fix=True`` logs a warning
+        and is a no-op for position-class discrepancies.
+        """
         self._client = client
         self._local_positions = local_positions or []
         self._local_balance = local_balance_cents
         self._local_fills = local_fills or []
         self._balance_tolerance = balance_tolerance_cents
         self._alert_manager = alert_manager
+        self._position_adopter = position_adopter
 
     def update_local_state(
         self,
@@ -162,22 +176,28 @@ class Reconciler:
         """Run full reconciliation against exchange.
 
         Args:
-            auto_fix: If True, attempt to auto-correct minor discrepancies
-                by overwriting local state with exchange truth.
-                NOTE: auto_fix is accepted but not yet implemented.
-                Discrepancies are reported but must be corrected manually.
-                When implemented, auto_fix will overwrite local position
-                counts and balance with exchange truth for auto_fixable
-                discrepancies.
+            auto_fix: If True, attempt to auto-correct ``auto_fixable=True``
+                discrepancies by adopting exchange truth into local state.
+                As of AU-FOLLOWUP-2 (2026-05-21) only the "Missing position"
+                case is implemented — it calls ``position_adopter`` (set
+                in the constructor) with the exchange-side Position so the
+                local PnLTracker takes ownership. Phantom-position and
+                quantity-mismatch auto-fix paths are intentionally not
+                implemented because they require *removing* or *mutating*
+                local state and could mask partial-fill loss; those remain
+                operator-manual.
             timeout_seconds: Max time for all exchange API calls.
 
         Returns:
             ReconciliationReport with all findings.
         """
-        if auto_fix:
+        if auto_fix and self._position_adopter is None:
             logger.warning(
-                "auto_fix=True requested but not yet implemented — "
-                "discrepancies will be reported but not corrected"
+                "auto_fix=True requested but no position_adopter was "
+                "configured on Reconciler — position discrepancies will "
+                "be reported but not corrected. Wire "
+                "Reconciler(position_adopter=pnl_tracker.adopt_position) "
+                "in the factory to enable adoption."
             )
         report = ReconciliationReport()
 
@@ -185,6 +205,10 @@ class Reconciler:
             async with asyncio.timeout(timeout_seconds):
                 # 1. Reconcile positions
                 await self._check_positions(report)
+
+                # 1.5. Auto-fix missing positions (AU-FOLLOWUP-2)
+                if auto_fix:
+                    await self._auto_fix_missing_positions(report)
 
                 # 2. Reconcile balance
                 if self._local_balance is not None:
@@ -214,6 +238,24 @@ class Reconciler:
                 len(report.discrepancies),
                 report.critical_count,
             )
+            # Audit 2026-05-21 AU-FOLLOWUP-1: emit per-discrepancy detail at
+            # warning level so the operator can diagnose without re-running.
+            # Pre-fix: only the count was logged; tracing "what's mismatched"
+            # required adding logging + restart. paper-crypto + paper-nhl
+            # spent 14h re-tripping the kill switch with no visibility into
+            # which contract / which side was off.
+            for d in report.discrepancies:
+                logger.warning(
+                    "Reconciliation discrepancy: category=%s severity=%s "
+                    "contract=%s desc=%r local=%r exchange=%r auto_fixable=%s",
+                    d.category,
+                    d.severity,
+                    d.contract_id or "(none)",
+                    d.description,
+                    d.local_value,
+                    d.exchange_value,
+                    d.auto_fixable,
+                )
             # Alert operator on any mismatch
             if self._alert_manager is not None:
                 from sibyl.monitoring.alert_manager import AlertLevel
@@ -313,6 +355,86 @@ class Reconciler:
                             auto_fixable=True,
                         )
                     )
+
+    # -------------------------------------------------------------------
+    # Auto-fix — adopt exchange truth for "Missing position" critical
+    # discrepancies (audit 2026-05-21 AU-FOLLOWUP-2)
+    # -------------------------------------------------------------------
+
+    async def _auto_fix_missing_positions(self, report: ReconciliationReport) -> None:
+        """Call ``position_adopter`` for each "Missing position" critical
+        discrepancy so subsequent reconciliation cycles converge.
+
+        Scope: ONLY the "exchange has, local doesn't" case is auto-fixed —
+        adopting is additive and safe. Phantom (local has, exchange doesn't)
+        requires *removing* local state and could mask a partial-fill loss
+        on the exchange side; left for operator inspection. Quantity
+        mismatch could indicate a fill the local side missed but also a
+        partial fill loss; same reason.
+
+        Side effects:
+            - Calls ``self._position_adopter(exchange_position)`` once per
+              eligible discrepancy
+            - Sets ``d.auto_fixed = True`` on the discrepancy
+            - Increments ``report.auto_fixes_applied``
+        """
+        if self._position_adopter is None:
+            return
+
+        eligible = [
+            d
+            for d in report.discrepancies
+            if d.category == "position"
+            and d.auto_fixable
+            and d.severity == "critical"
+            and d.description.startswith("Missing position")
+        ]
+        if not eligible:
+            return
+
+        # Re-snapshot exchange positions for the adoption call. Re-fetch is
+        # cheap (same client.get_positions() that _check_positions just
+        # used; typically cached in client). The alternative (storing on
+        # self._last_exchange_positions in _check_positions) couples state
+        # across methods for no benefit here.
+        try:
+            exchange_positions = await self._client.get_positions()
+        except Exception:
+            logger.exception(
+                "Auto-fix: failed to re-fetch exchange positions; "
+                "skipping adoption for %d discrepancies",
+                len(eligible),
+            )
+            return
+
+        exch_by_id = {p.contract_id: p for p in exchange_positions}
+
+        for d in eligible:
+            exch_pos = exch_by_id.get(d.contract_id)
+            if exch_pos is None:
+                # Exchange dropped the position between check and fix —
+                # nothing to adopt. Leave d.auto_fixed=False so the
+                # discrepancy remains visible next cycle.
+                continue
+            try:
+                self._position_adopter(exch_pos)
+            except Exception:
+                logger.exception(
+                    "Auto-fix: position_adopter raised for %s; "
+                    "discrepancy remains",
+                    exch_pos.contract_id,
+                )
+                continue
+            d.auto_fixed = True
+            report.auto_fixes_applied += 1
+            logger.warning(
+                "Reconciliation auto-fix: adopted missing position "
+                "contract=%s side=%s qty=%d avg_entry_cents=%d",
+                exch_pos.contract_id,
+                exch_pos.side.value,
+                exch_pos.quantity,
+                exch_pos.avg_entry_cents or 0,
+            )
 
     # -------------------------------------------------------------------
     # Balance reconciliation

@@ -4626,6 +4626,42 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             logger.exception("lessons read failed")
             return {"lessons": [], "count": 0, "error": _safe_error(exc)}
 
+    @router.get("/api/portal/lessons/lookup")
+    async def api_portal_lessons_lookup(
+        topic: str = Query(..., min_length=1, max_length=200),
+        limit: int = Query(default=5, ge=1, le=50),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Topic-search the lessons store (audit 2026-05-21 L1).
+
+        Surfaces the consult-on-incident view: an operator (or OpenClaw)
+        passes a kill-switch reason or flash-crash type, gets the N most
+        recent matching lessons back. Mirrors what
+        ``KillSwitch._trigger`` logs inline at trip-time, so dashboard
+        and journalctl agree.
+
+        Match shape: case-insensitive substring against ``summary``.
+        Excludes superseded lessons by default. Auth: ANALYST.
+        """
+        try:
+            from sibyl.learning.lessons import LessonsStore
+
+            store = LessonsStore()
+            lessons = store.lookup_by_topic(topic, limit=limit)
+            return {
+                "topic": topic,
+                "lessons": [lesson.to_dict() for lesson in lessons],
+                "count": len(lessons),
+            }
+        except Exception as exc:  # noqa: BLE001 — never error-page the dashboard
+            logger.exception("lessons lookup failed for topic=%r", topic)
+            return {
+                "topic": topic,
+                "lessons": [],
+                "count": 0,
+                "error": _safe_error(exc),
+            }
+
     @router.post("/api/portal/lessons")
     async def api_portal_lessons_write(
         body: dict[str, Any] = Body(default_factory=dict),

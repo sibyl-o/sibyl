@@ -658,6 +658,32 @@ class KillSwitch:
         # (self._triggered = True above) is the load-bearing invariant.
         self._persist_trip(event, reason=reason, value=value, threshold=threshold)
 
+        # Audit 2026-05-21 L1: best-effort consult against the lessons
+        # table — surface the N most recent matching lessons inline with
+        # the trip log so the operator (or OpenClaw advisor) sees prior
+        # incident context without a manual lookup. Wrapped in
+        # `lookup_by_topic` which catches all errors → on PG outage,
+        # missing table, or test env without DB this is a silent no-op.
+        try:
+            from sibyl.learning.lessons import lookup_by_topic
+
+            consulted = lookup_by_topic(topic=reason, limit=5)
+            if consulted:
+                logger.info(
+                    "KILL SWITCH consult: %d prior lessons for reason=%r",
+                    len(consulted),
+                    reason,
+                )
+                for prior in consulted:
+                    logger.info(
+                        "  lesson #%s (%s): %s",
+                        prior.get("id"),
+                        prior.get("created_at"),
+                        prior.get("summary"),
+                    )
+        except Exception:
+            logger.debug("KillSwitch lessons-consult failed", exc_info=True)
+
         if self._on_trigger is not None:
             try:
                 self._on_trigger(event)

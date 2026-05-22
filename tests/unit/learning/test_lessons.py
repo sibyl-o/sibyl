@@ -310,6 +310,73 @@ class TestSupersede:
                 LessonsStore().supersede(old_id=99, new_id=100)
 
 
+# ---- lookup_by_topic (L1 consult layer) ----------------------------
+
+
+class TestLookupByTopic:
+    """Audit 2026-05-21 L1: topic-search for consult-on-incident sites."""
+
+    def test_lookup_runs_ilike_query(self, fake_db) -> None:
+        db, cur = fake_db
+        cur.fetchall.return_value = [_row(summary="reconciliation_escalation tripped")]
+        with patch("sibyl.learning.lessons.get_db", return_value=db):
+            rows = LessonsStore().lookup_by_topic("reconciliation_escalation", limit=5)
+        sql, args = cur.execute.call_args.args
+        assert "summary ILIKE %s" in sql
+        assert "ORDER BY created_at DESC LIMIT %s" in sql
+        assert args[0] == "%reconciliation_escalation%"
+        assert args[-1] == 5
+        assert len(rows) == 1
+
+    def test_lookup_empty_topic_short_circuits(self, fake_db) -> None:
+        db, cur = fake_db
+        with patch("sibyl.learning.lessons.get_db", return_value=db):
+            assert LessonsStore().lookup_by_topic("") == []
+        cur.execute.assert_not_called()
+
+    def test_lookup_excludes_superseded_by_default(self, fake_db) -> None:
+        db, cur = fake_db
+        cur.fetchall.return_value = []
+        with patch("sibyl.learning.lessons.get_db", return_value=db):
+            LessonsStore().lookup_by_topic("daily_loss")
+        sql, _ = cur.execute.call_args.args
+        assert "superseded_by IS NULL" in sql
+
+    def test_lookup_includes_superseded_when_requested(self, fake_db) -> None:
+        db, cur = fake_db
+        cur.fetchall.return_value = []
+        with patch("sibyl.learning.lessons.get_db", return_value=db):
+            LessonsStore().lookup_by_topic("daily_loss", include_superseded=True)
+        sql, _ = cur.execute.call_args.args
+        assert "superseded_by IS NULL" not in sql
+
+
+class TestModuleLookupByTopic:
+    """The module-level best-effort wrapper used by KillSwitch/FlashCrash."""
+
+    def test_wrapper_returns_dicts_on_success(self, fake_db) -> None:
+        from sibyl.learning import lessons as lessons_mod
+
+        db, cur = fake_db
+        cur.fetchall.return_value = [_row(summary="reconciliation_escalation tripped")]
+        with patch("sibyl.learning.lessons.get_db", return_value=db):
+            out = lessons_mod.lookup_by_topic("reconciliation_escalation")
+        assert len(out) == 1
+        assert out[0]["summary"] == "reconciliation_escalation tripped"
+        assert "id" in out[0]
+        assert "summary" in out[0]
+
+    def test_wrapper_returns_empty_on_db_failure(self) -> None:
+        """No PG / table missing / network glitch must not propagate."""
+        from sibyl.learning import lessons as lessons_mod
+
+        with patch(
+            "sibyl.learning.lessons.LessonsStore",
+            side_effect=RuntimeError("no db"),
+        ):
+            assert lessons_mod.lookup_by_topic("any") == []
+
+
 # ---- VALID_KINDS sanity --------------------------------------------
 
 

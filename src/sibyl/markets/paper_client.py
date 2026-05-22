@@ -339,6 +339,42 @@ class PaperMarketClient(MarketClient):
     async def get_positions(self) -> list[Position]:
         return [p for p in self._positions.values() if p.quantity > 0]
 
+    def sync_positions_from_local(self, positions: list[Position]) -> None:
+        """Seed paper-client positions from local PnLTracker checkpoint.
+
+        Audit 2026-05-21 AU-FOLLOWUP-3: PaperMarketClient is in-memory only —
+        every restart starts with ``_positions = {}``. PnLTracker, by
+        contrast, reloads its positions from ``data/paper_<domain>_state.json``
+        on each restart. A restart with a non-empty checkpoint therefore
+        produces a "Phantom position" critical reconciliation discrepancy
+        ("local has position, exchange does not") on the first cycle.
+
+        PR #313 (AU-FOLLOWUP-2) auto-fixes the OPPOSITE direction
+        (missing-position: exchange has, local doesn't) by adoption.
+        Phantoms are intentionally NOT auto-fixed because deleting local
+        state could mask partial-fill loss. So restart-with-positions
+        needs to be prevented at startup rather than healed at runtime.
+
+        This method is the prevention path: the factory calls it once after
+        PnLTracker checkpoint loads, pushing the tracker's positions into
+        ``_positions``. From then on, the paper client and tracker start
+        the first reconciliation cycle in agreement.
+
+        Replaces ``_positions`` entirely — any preexisting state is
+        dropped. This is intentional because the call site is "factory
+        startup, right after checkpoint load" — there is no other source
+        of state to preserve.
+
+        Args:
+            positions: Snapshot from ``PnLTracker.open_positions`` after
+                checkpoint reload. Zero-quantity positions are skipped.
+        """
+        self._positions.clear()
+        for pos in positions:
+            if pos.quantity <= 0:
+                continue
+            self._positions[pos.contract_id] = pos
+
     async def get_balance_cents(self) -> int:
         return self._balance_cents
 

@@ -99,7 +99,7 @@
         ],
       });
     } catch (err) {
-      root.innerHTML = `<div class="page-error">${err}</div>`;
+      root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   }
 
