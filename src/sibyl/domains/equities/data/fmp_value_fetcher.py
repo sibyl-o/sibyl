@@ -59,6 +59,56 @@ class FMPValueFetcher:
             await asyncio.sleep(self._delay)
             return []
 
+    async def fetch_historical_annual(self, ticker: str, limit: int = 10) -> list[dict]:
+        """Fetch up to ``limit`` annual periods of ratios + key-metrics.
+
+        Returns a list of dicts, one per fiscal year, sorted oldest →
+        newest. Each dict has shape::
+
+            {"date": "2025-09-27", "fmp_roe_ttm": ..., "fmp_fcf_yield_ttm": ..., ...}
+
+        The TTM-suffixed column names match _FMP_VALUE_KEYS in
+        extractor.py:443 so the trainer's PIT walker consumes
+        historical annuals identically to a fresh snapshot. The values
+        are technically annual-period not TTM, but for PIT-correct
+        training that's the right shape — historical fiscal-year-end
+        closes are exactly the dates a multi-year model needs.
+
+        Motivated by the 2026-05-21 retrain where #326's correct wire-up
+        still showed 100% NaN because the existing fmp_value parquet
+        only had 40 days of forward-looking snapshots; the PIT walker
+        correctly refused to leak those into training dates from 2020-25.
+        """
+        ticker = ticker.upper()
+        ratios = await self._get("/ratios", symbol=ticker, period="annual", limit=str(limit))
+        metrics = await self._get("/key-metrics", symbol=ticker, period="annual", limit=str(limit))
+
+        by_date: dict[str, dict] = {}
+        if isinstance(ratios, list):
+            for r in ratios:
+                d = r.get("date", "")
+                if not d:
+                    continue
+                row = by_date.setdefault(d, {"date": d})
+                row["fmp_gross_margin_ttm"] = _sf(r.get("grossProfitMargin"))
+                row["fmp_net_margin_ttm"] = _sf(r.get("netProfitMargin"))
+
+        if isinstance(metrics, list):
+            for k in metrics:
+                d = k.get("date", "")
+                if not d:
+                    continue
+                row = by_date.setdefault(d, {"date": d})
+                # key-metrics holds the post-#304 ROE/ROA/FCF-yield fields
+                # (the migration that started this whole chain).
+                row["fmp_roe_ttm"] = _sf(k.get("returnOnEquity"))
+                row["fmp_roa_ttm"] = _sf(k.get("returnOnAssets"))
+                row["fmp_fcf_yield_ttm"] = _sf(k.get("freeCashFlowYield"))
+                row["fmp_ev_to_ebitda_ttm"] = _sf(k.get("evToEBITDA"))
+                row["fmp_net_debt_to_ebitda_ttm"] = _sf(k.get("netDebtToEBITDA"))
+
+        return sorted(by_date.values(), key=lambda r: r["date"])
+
     async def fetch(self, ticker: str) -> dict:
         """Fetch all value data for a ticker (6 API calls).
 

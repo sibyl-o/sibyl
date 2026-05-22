@@ -630,6 +630,20 @@ class LiveTrader:
         # Let strategy reset per-cycle state (e.g., correlation allocations)
         await self._strategy.on_cycle_start(positions=positions)
 
+        # Cycle-driven strategies (e.g. TSMOMStrategy weekly futures rebalance)
+        # emit signals once per cycle from generate_cycle_signals(). Default
+        # ABC impl returns [] so tick-driven strategies are unaffected.
+        try:
+            equity_cents = self._pnl_tracker.total_equity_cents if self._pnl_tracker else None
+            cycle_signals = await self._strategy.generate_cycle_signals(
+                positions=positions,
+                equity_cents=equity_cents,
+            )
+            if cycle_signals:
+                await self._process_cycle_signals(cycle_signals, positions=positions)
+        except Exception:
+            logger.warning("Cycle signal generation/processing error", exc_info=True)
+
         # Update paper prices from real market data
         if self._price_feed is not None:
             try:
@@ -831,6 +845,126 @@ class LiveTrader:
                 self._on_cycle(self)
             except Exception:
                 logger.debug("on_cycle callback error", exc_info=True)
+
+    async def _process_cycle_signals(
+        self,
+        signals: list[Signal],
+        positions: list | None = None,
+    ) -> None:
+        """Signal pipeline for cycle-driven strategies (e.g. TSMOM weekly rebalance).
+
+        Distinct from _handle_market_data: cycle signals don't have an associated
+        market_data tick or orderbook snapshot — they're portfolio-level rebalance
+        directives. Runs the minimum critical pipeline: audit → risk → execute,
+        skipping per-contract optimizations (maker/taker, execution ML, timing
+        deferral, cooldown cache) that depend on per-tick orderbook context and
+        don't apply to weekly futures rebalance.
+        """
+        trace_id = uuid.uuid4().hex[:12]
+        structlog.contextvars.bind_contextvars(
+            trace_id=trace_id,
+            cycle=self._cycles,
+            pipeline="cycle_signals",
+        )
+
+        for signal in signals:
+            self._signals_generated += 1
+
+            # Audit: log signal generation
+            if self._audit is not None:
+                try:
+                    self._audit.log_signal(
+                        signal,
+                        model_prob=signal.model_prob,
+                        market_price=signal.price_cents,
+                        edge_cents=signal.edge_cents,
+                    )
+                except Exception:
+                    logger.debug("Audit signal log failed (cycle)", exc_info=True)
+
+            # Risk check (no orderbook — liquidity gate falls back to its
+            # no-orderbook path, typically a permissive default for futures
+            # where the orderbook abstraction doesn't fit IBKR semantics).
+            result = self._risk_manager.check_signal(
+                signal, positions=positions or [], orderbook=None
+            )
+
+            # Audit: log risk check result
+            if self._audit is not None:
+                try:
+                    self._audit.log_risk_check(
+                        signal,
+                        result,
+                        layer_details={"layer": result.layer, "reason": result.reason},
+                    )
+                except Exception:
+                    logger.debug("Audit risk check log failed (cycle)", exc_info=True)
+
+            if self._trade_logger:
+                self._trade_logger.log_signal(signal, result)
+
+            if result.approved:
+                self._signals_approved += 1
+                if not signal.metadata:
+                    signal.metadata = {}
+                signal.metadata["trace_id"] = trace_id
+                signal.metadata.setdefault("source", "cycle_signal")
+                # Register for settlement pairing
+                self._signal_registry[signal.contract_id] = {
+                    "model_prob": signal.model_prob,
+                    "confidence": signal.confidence,
+                    "side": signal.side.value,
+                    "price_cents": signal.price_cents,
+                    "edge_cents": signal.edge_cents,
+                    "quantity": signal.quantity,
+                    "strategy": signal.strategy,
+                    "domain": getattr(signal, "domain", ""),
+                    "metadata": getattr(signal, "metadata", {}),
+                }
+                order = await self._executor.submit_signal(result.signal)
+                if self._audit is not None:
+                    try:
+                        self._audit.log_order_sent(order, signal)
+                    except Exception:
+                        logger.debug("Audit order sent log failed (cycle)", exc_info=True)
+                self._cycle_signals.append(
+                    {
+                        "contract_id": signal.contract_id,
+                        "side": signal.side.value,
+                        "quantity": signal.quantity,
+                        "price_cents": signal.price_cents,
+                        "edge_cents": getattr(signal, "edge_cents", 0),
+                        "model_prob": getattr(signal, "model_prob", None),
+                        "approved": True,
+                    }
+                )
+                if self._trade_logger:
+                    self._trade_logger.log_order(
+                        order.order_id,
+                        signal.contract_id,
+                        signal.side.value,
+                        signal.price_cents,
+                        signal.quantity,
+                        signal.strategy,
+                    )
+            else:
+                self._signals_blocked += 1
+                self._cycle_signals.append(
+                    {
+                        "contract_id": signal.contract_id,
+                        "side": signal.side.value,
+                        "quantity": signal.quantity,
+                        "price_cents": signal.price_cents,
+                        "approved": False,
+                        "reason": result.reason,
+                    }
+                )
+                if self._trade_logger:
+                    self._trade_logger.log_risk_breach(result)
+                if self._alert_manager:
+                    self._alert_manager.alert_risk_breach(
+                        result.layer, result.reason, signal.contract_id
+                    )
 
     async def _handle_market_data(
         self,
