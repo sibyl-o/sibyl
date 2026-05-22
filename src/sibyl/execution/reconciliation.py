@@ -214,6 +214,24 @@ class Reconciler:
                 len(report.discrepancies),
                 report.critical_count,
             )
+            # Audit 2026-05-21 AU-FOLLOWUP-1: emit per-discrepancy detail at
+            # warning level so the operator can diagnose without re-running.
+            # Pre-fix: only the count was logged; tracing "what's mismatched"
+            # required adding logging + restart. paper-crypto + paper-nhl
+            # spent 14h re-tripping the kill switch with no visibility into
+            # which contract / which side was off.
+            for d in report.discrepancies:
+                logger.warning(
+                    "Reconciliation discrepancy: category=%s severity=%s "
+                    "contract=%s desc=%r local=%r exchange=%r auto_fixable=%s",
+                    d.category,
+                    d.severity,
+                    d.contract_id or "(none)",
+                    d.description,
+                    d.local_value,
+                    d.exchange_value,
+                    d.auto_fixable,
+                )
             # Alert operator on any mismatch
             if self._alert_manager is not None:
                 from sibyl.monitoring.alert_manager import AlertLevel
