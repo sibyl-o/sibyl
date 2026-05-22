@@ -100,6 +100,30 @@ class TradingStrategy(ABC):
         Default: no-op.
         """
 
+    async def generate_cycle_signals(
+        self,
+        positions: list[Position] | None = None,
+        equity_cents: int | None = None,
+    ) -> list[Signal]:
+        """Generate signals once per poll cycle, independent of any contract update.
+
+        Tick-driven strategies emit signals from on_market_data(). Cycle-driven
+        strategies (e.g. TSMOMStrategy: weekly futures rebalance based on rolling
+        annualized return) rebalance on a portfolio-level cadence rather than
+        per-tick — they need a hook that fires once per cycle with full position
+        + equity context.
+
+        Default: no-op returning []. Override in cycle-driven strategies.
+
+        Args:
+            positions: Current open positions across all families.
+            equity_cents: Live portfolio equity for sizing.
+
+        Returns:
+            List of Signals to route through the standard risk + execute pipeline.
+        """
+        return []
+
     def update_bankroll(self, equity_cents: int) -> None:
         """Update live bankroll for Kelly sizing.
 

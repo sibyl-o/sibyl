@@ -155,6 +155,17 @@ class AnomalyToTicketSubscriber:
             self.deduped_count += 1
             logger.debug("anomaly deduped: %s", decision.dedup_key)
             return None
+
+        # W7.2: low-severity decisions write a lessons row only — no ticket,
+        # no rate-limit consumption, no Telegram. Dashboards read the lessons
+        # store for trend tracking. Keeps the daily ticket cap available for
+        # high-severity events.
+        if getattr(decision, "severity", "high") == "low":
+            self._record_low_severity_lesson(decision, now)
+            self._dedup[decision.dedup_key] = now
+            self._save_state()
+            return None
+
         if self._is_rate_limited(now):
             self.rate_limited_count += 1
             logger.warning(
@@ -297,6 +308,36 @@ class AnomalyToTicketSubscriber:
             if pg_count is not None:
                 return pg_count
         return len(self._rate_window)
+
+    def _record_low_severity_lesson(self, decision: RouteDecision, now: datetime) -> None:
+        """Write a lessons row for a low-severity anomaly. Failures are silent —
+        lessons are best-effort summaries, not a control-plane primitive.
+        """
+        try:
+            from sibyl.learning.lessons import LessonsStore
+
+            origin = decision.payload.get("origin") or decision.kind
+            domain = decision.payload.get("domain")
+            LessonsStore().write(
+                source="auto:anomaly_subscriber",
+                kind="anomaly_low_severity",
+                summary=f"{origin} (low-severity, no ticket): {decision.dedup_key}",
+                detail={
+                    "would_be_ticket_kind": decision.kind,
+                    "dedup_key": decision.dedup_key,
+                    "severity": "low",
+                    **decision.payload,
+                },
+                domain=domain,
+            )
+            self.dispatched_count += 1  # count as dispatched for ops visibility
+            logger.info(
+                "anomaly→lesson (low-severity): dedup_key=%s origin=%s",
+                decision.dedup_key,
+                origin,
+            )
+        except Exception:  # noqa: BLE001 — lessons are best-effort
+            logger.debug("low-severity lesson write failed", exc_info=True)
 
     def _enqueue(self, decision: RouteDecision) -> int | None:
         if self._queue is None:
