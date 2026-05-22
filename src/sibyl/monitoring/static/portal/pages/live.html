@@ -187,7 +187,7 @@
           <div class="muted">last success: ${last}</div>
           <div class="muted">consec. fails: ${data.consecutive_failures ?? 0}</div>
         </div>
-        ${data.last_error ? `<div class="muted" style="margin-top:4px;font-size:12px">last error: ${data.last_error}</div>` : ""}
+        ${data.last_error ? `<div class="muted" style="margin-top:4px;font-size:12px">last error: ${App.escapeHtml(String(data.last_error))}</div>` : ""}
       `;
       if (summary) {
         summary.textContent = `${data.host || "?"}:${data.port || "?"} · ${state}`;

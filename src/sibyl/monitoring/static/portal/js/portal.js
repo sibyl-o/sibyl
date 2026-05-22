@@ -74,7 +74,7 @@
       else if (opts.replace) history.replaceState(null, "", "#" + page);
 
       const root = document.getElementById("page-root");
-      root.innerHTML = `<div class="page-section">Loading ${page}…</div>`;
+      root.innerHTML = `<div class="page-section">Loading ${this.escapeHtml(String(page))}…</div>`;
       try {
         const res = await fetch(`/pages/${page}`, { headers: this.authHeaders() });
         if (res.status === 401) {
