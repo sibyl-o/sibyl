@@ -54,7 +54,7 @@ F4 (`candidate-backtest.yml` workflow, PRs #229) shipped the substrate but its `
 PR #232 added a guard to `freeze_baseline.py` so it refuses to write all-zero baselines (a zero baseline is worse than no baseline — every candidate would trivially look like a win). Until F11 lands, the CI workflow correctly reports `NO_BASELINE` verdicts for every candidate.
 
 **F11 scope** — per-domain backtester dispatch:
-- [ ] **Equities** — wrap the existing `sibyl backtest equities --model <dir>` CLI which uses `EquitiesWalkForwardBacktester` and knows the equities data layout. Use the rank_ic/rank_ic_ir/hit_rate metric shape per `models/registry.json` for equities_v7.
+- [x] **Equities** — shipped via PR #338. `_run_walk_forward` dispatches `domain=equities` to `EquityBacktester` with field mapping (sharpe ← sharpe_ratio, hit_rate ← hit_rate, ic ← information_ratio). Optional follow-up: compute true Spearman rank IC inside the backtest loop (~50 LOC) if operator wants strict rank-IC parity over the IR proxy.
 - [x] **Crypto** — shipped via PR #337. `freeze_baseline.py` + `ci_backtest_candidate.py` now `os.environ.setdefault("SIBYL_RISK_OVERRIDE", ...)` before the autopilot import, distinct tokens (`baseline_freeze` / `candidate_backtest`) per script for audit-trail attribution.
 - [ ] **Sports (nfl/mlb/nhl)** — invoke the domain-specific `NFLBacktester` / `MLBBacktester` / `NHLBacktester` which read from postgres. Different metric shape (`spread_mae/total_mae/win_accuracy/win_auc` per registry).
 - [ ] **Weather** — `WeatherBacktester` against `weather_predictions` table.
