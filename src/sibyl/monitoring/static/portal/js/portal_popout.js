@@ -264,7 +264,7 @@
           ],
         });
       } catch (err) {
-        body.innerHTML = `<div class="page-error">${err}</div>`;
+        body.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
       }
     },
 
@@ -276,7 +276,7 @@
           return `<div class="gate ${cls}"><div class="gate-name">${App.escapeHtml(l.name)}</div><div class="gate-state">${l.trips_recent>0?"TRIPPED":"OK"}</div></div>`;
         }).join("");
       } catch (err) {
-        body.innerHTML = `<div class="page-error">${err}</div>`;
+        body.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
       }
     },
 
@@ -300,7 +300,7 @@
         }
         body.innerHTML = `<div class="page-error">unknown grafana embed: ${App.escapeHtml(slug)}</div>`;
       } catch (err) {
-        body.innerHTML = `<div class="page-error">${err}</div>`;
+        body.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
       }
     },
 
