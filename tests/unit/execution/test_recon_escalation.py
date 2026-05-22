@@ -170,3 +170,102 @@ class TestReconEscalation:
 
         assert trader._consecutive_recon_critical < 5
         risk.kill_switch._trigger.assert_not_called()
+
+    async def test_no_retrigger_after_first_trip(self):
+        """Regression: audit 2026-05-21 AU-1.
+
+        Once kill switch is triggered, subsequent reconciliation cycles
+        with critical discrepancies must NOT re-call ks._trigger() and
+        MUST NOT spam "triggering kill switch" error logs every cycle.
+        Pre-fix behavior on gmk: paper-crypto consecutive=14 with 14
+        "triggering kill switch" log lines, all after the kill switch
+        was already latched at consecutive=3.
+        """
+        trader, reconciler, risk = _make_trader(threshold=3)
+        await trader.start()
+
+        report = MagicMock()
+        report.clean = False
+        report.discrepancies = [MagicMock()]
+        report.critical_count = 1
+        reconciler.run.return_value = report
+
+        # Simulate state: kill switch already triggered, counter already
+        # past threshold (i.e. this is a re-cycle after the first trip)
+        risk.kill_switch.is_triggered = True
+        trader._consecutive_recon_critical = 10  # Already past threshold
+
+        try:
+            await asyncio.wait_for(trader._reconciliation_loop(), timeout=0.1)
+        except (TimeoutError, Exception):
+            pass
+
+        # The fix: when ks.is_triggered, _trigger() must NOT be re-called
+        risk.kill_switch._trigger.assert_not_called()
+
+    async def test_trace_id_bound_before_trigger(self):
+        """Regression: audit 2026-05-21 AU-3.
+
+        recon-escalation trips must propagate a trace_id to
+        sibyl_events. Pre-fix: /api/portal/halts/active showed
+        trace_id=null for crypto+nhl reconciliation_escalation halts
+        while MLB daily_loss had a populated trace_id. The fix binds
+        a uuid trace_id to structlog contextvars before _trigger so
+        KillSwitch._persist_trip picks it up.
+        """
+        import structlog.contextvars
+
+        trader, reconciler, risk = _make_trader(threshold=2)
+        await trader.start()
+
+        report = MagicMock()
+        report.clean = False
+        report.discrepancies = [MagicMock()]
+        report.critical_count = 1
+        reconciler.run.return_value = report
+
+        # Start with no trace_id bound
+        structlog.contextvars.clear_contextvars()
+        trader._consecutive_recon_critical = 1
+
+        try:
+            await asyncio.wait_for(trader._reconciliation_loop(), timeout=0.1)
+        except (TimeoutError, Exception):
+            pass
+
+        # After the trip path runs, trace_id should be bound to contextvars
+        ctx = structlog.contextvars.get_contextvars()
+        assert "trace_id" in ctx
+        tid = ctx["trace_id"]
+        assert isinstance(tid, str)
+        assert len(tid) == 12  # uuid4.hex[:12] format
+
+    async def test_no_alert_spam_after_first_trip(self):
+        """Regression: audit 2026-05-21 AU-1.
+
+        Once kill switch is triggered AND counter > threshold, the
+        per-cycle alert_risk_breach must be suppressed. First trip
+        still alerts via _handle_kill_switch. Pre-threshold cycles
+        still alert.
+        """
+        trader, reconciler, risk = _make_trader(threshold=3)
+        await trader.start()
+        trader._alert_manager = MagicMock()
+
+        report = MagicMock()
+        report.clean = False
+        report.discrepancies = [MagicMock()]
+        report.critical_count = 1
+        reconciler.run.return_value = report
+
+        # Kill switch already triggered, counter past threshold
+        risk.kill_switch.is_triggered = True
+        trader._consecutive_recon_critical = 10  # > threshold=3
+
+        try:
+            await asyncio.wait_for(trader._reconciliation_loop(), timeout=0.1)
+        except (TimeoutError, Exception):
+            pass
+
+        # No new alert spam in this cycle
+        trader._alert_manager.alert_risk_breach.assert_not_called()
