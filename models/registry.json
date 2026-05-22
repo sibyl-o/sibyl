@@ -2108,7 +2108,7 @@
   "crypto_20260511_0000": {
     "domain": "crypto",
     "version": 0,
-    "path": "/home/sibyl/sibyl/models/crypto_20260511_0000",
+    "path": "models/_archive/crypto_20260511_0000",
     "status": "experimental",
     "trained_at": "2026-05-11T00:11:56.649563+00:00",
     "registered_at": "2026-05-11T00:11:56.965042+00:00",
@@ -2706,8 +2706,8 @@
     "version": 17,
     "path": "models/crypto_itransformer_v17",
     "status": "experimental",
-    "trained_at": "2026-05-21T00:15:08.942558+00:00",
-    "registered_at": "2026-05-21T12:45:45.142488+00:00",
+    "trained_at": "2026-05-22T02:22:40.679057+00:00",
+    "registered_at": "2026-05-22T02:22:40.682410+00:00",
     "n_features": 214,
     "features": [
       "ret_1h",
@@ -2935,17 +2935,17 @@
     "feature_importance": null,
     "hyperparams": {
       "lookback": 24,
-      "n_epochs": 10,
+      "n_epochs": 40,
       "batch_size": 64
     },
     "model_size_bytes": 0,
-    "description": "v17 cohort member \u2014 itransformer (restored from on-disk train_meta.json after parallel-train race overwrote registry.json)",
+    "description": "v17 cohort member \u2014 itransformer",
     "parent_version": "crypto_v16b"
   },
   "crypto_kan_v17": {
     "domain": "crypto",
     "version": 17,
-    "path": "models/crypto_kan_v17",
+    "path": "models/_archive/crypto_kan_v17",
     "status": "experimental",
     "trained_at": "2026-05-20T22:37:45.280483+00:00",
     "registered_at": "2026-05-21T12:45:45.142488+00:00",
@@ -3427,7 +3427,7 @@
   "crypto_tft_v17": {
     "domain": "crypto",
     "version": 17,
-    "path": "models/crypto_tft_v17",
+    "path": "models/_archive/crypto_tft_v17",
     "status": "experimental",
     "trained_at": "2026-05-20T18:33:59.513196+00:00",
     "registered_at": "2026-05-20T18:33:59.513270+00:00",
@@ -6475,7 +6475,7 @@
   "crypto_v9": {
     "domain": "crypto",
     "version": 9,
-    "path": "models/crypto_v9",
+    "path": "models/_archive/crypto_v9",
     "status": "experimental",
     "trained_at": "2026-05-10T18:44:51.559532+00:00",
     "registered_at": "2026-05-10T18:48:56.055750+00:00",

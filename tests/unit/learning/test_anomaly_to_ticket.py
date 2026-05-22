@@ -118,6 +118,53 @@ class TestHandle:
         assert sub.handle("not_a_real_event", {}) is None
         queue.enqueue.assert_not_called()
 
+    def test_low_severity_drift_writes_lesson_no_ticket(self, monkeypatch) -> None:
+        """W7.2: PSI in (0.1, 0.3] band → lessons row written, no ticket enqueued,
+        no rate-limit consumption."""
+        sub, queue, audit = _make_subscriber()
+        captured: dict = {}
+
+        class _MockLessons:
+            def write(self, **kwargs):
+                captured.update(kwargs)
+                return 1
+
+        monkeypatch.setattr("sibyl.learning.lessons.LessonsStore", lambda: _MockLessons())
+
+        ticket = sub.handle(
+            "drift_detected",
+            {"domain": "equities", "feature": "rsi_14", "psi": 0.15},
+        )
+        assert ticket is None
+        queue.enqueue.assert_not_called()
+        audit.log_operator_override.assert_not_called()
+        assert captured.get("kind") == "anomaly_low_severity"
+        assert captured.get("detail", {}).get("severity") == "low"
+        assert "rsi_14" in captured.get("summary", "")
+        # dedup is recorded so a repeat within the day is suppressed
+        assert sub.dispatched_count == 1
+        # Repeat → deduped, no second lesson write
+        captured.clear()
+        ticket2 = sub.handle(
+            "drift_detected",
+            {"domain": "equities", "feature": "rsi_14", "psi": 0.15},
+        )
+        assert ticket2 is None
+        assert captured == {}
+
+    def test_high_severity_drift_still_enqueues_ticket(self) -> None:
+        """W7.2 sanity: PSI > 0.3 retains pre-W7.2 ticket-enqueue behavior."""
+        sub, queue, audit = _make_subscriber()
+        ticket = sub.handle(
+            "drift_detected",
+            {"domain": "equities", "feature": "rsi_14", "psi": 0.45},
+        )
+        assert ticket == 42
+        queue.enqueue.assert_called_once()
+        kind = queue.enqueue.call_args.args[0]
+        assert kind == "HYPOTHESIS"
+        audit.log_operator_override.assert_called_once()
+
 
 # ── dedup ────────────────────────────────────────────────────────────
 
