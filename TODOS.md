@@ -55,7 +55,7 @@ PR #232 added a guard to `freeze_baseline.py` so it refuses to write all-zero ba
 
 **F11 scope** — per-domain backtester dispatch:
 - [ ] **Equities** — wrap the existing `sibyl backtest equities --model <dir>` CLI which uses `EquitiesWalkForwardBacktester` and knows the equities data layout. Use the rank_ic/rank_ic_ir/hit_rate metric shape per `models/registry.json` for equities_v7.
-- [ ] **Crypto** — either set `SIBYL_RISK_OVERRIDE=baseline_freeze` in the harness OR use a thinner backtest path that doesn't instantiate the full RiskManager. Crypto's parquet layout (`data/crypto/<SYMBOL>_<INTERVAL>.parquet`) does match the generic loader so this is the closest to working today.
+- [x] **Crypto** — shipped via PR #337. `freeze_baseline.py` + `ci_backtest_candidate.py` now `os.environ.setdefault("SIBYL_RISK_OVERRIDE", ...)` before the autopilot import, distinct tokens (`baseline_freeze` / `candidate_backtest`) per script for audit-trail attribution.
 - [ ] **Sports (nfl/mlb/nhl)** — invoke the domain-specific `NFLBacktester` / `MLBBacktester` / `NHLBacktester` which read from postgres. Different metric shape (`spread_mae/total_mae/win_accuracy/win_auc` per registry).
 - [ ] **Weather** — `WeatherBacktester` against `weather_predictions` table.
 - [ ] **Economics** — `EconomicsBacktester` against `economics_predictions` table.
@@ -119,7 +119,7 @@ Source: `~/.claude/plans/check-our-recent-git-humming-mitten.md` (per-area lands
 
 **Tier 4 acceleration — promoted (operator-requested, was W8 deferred):**
 - [ ] **[B1] Re-enable DirichletStacker behind safe-flag, gated on v17 Brier-skill** (~1 week setup + 2-week soak). `CryptoPredictionModel:953` disable flag → gated re-enable behind `SIBYL_STACKER_REENABLE=true`. Per-expert Brier-skill > 0 requirement from v17 tournament + Platt calibration pass per architecture (~50 LOC per arch). Auto-triggers once v17 cohort training completes. **Highest-leverage Tier-4 promotion:** unblocks ADR-005 deep hedger NN + PPO RL deferrals downstream.
-- [ ] **[O3] vrp proxy → realized-variance calculation** (~1 week). Was tagged "months of work" but PR #167 `spot_prices.json` IPC feed flipped the dependency. Add rolling-30d buffer in OCaml `ocaml/lib/trading/festina_writer.ml`, compute realized via log-return-squared sum, subtract from existing implied (already in surface fit). Replaces mean-fit-residual proxy with correct-magnitude real math; sign stays.
+- [ ] **[O3] vrp proxy → realized-variance calculation** (~1 week). PR #167 substrate landed (`spot_prices.json` IPC feed). 2026-05-21 attempt blocked by Mac-local OCaml toolchain (openssl@3 3.6.1 path vs installed 3.6.2 — `dune build` link error on test exes). Library builds clean; resume when (a) Mac symlink applied, (b) `brew reinstall openssl@3` + opam rebuild, OR (c) work directly on gmk. Design notes in `~/.claude/plans/` for next session.
 
 **Tier 2 — next 2–4 weeks (captured for next planning round):**
 - [ ] **[S1] W5.1 — NFL cohort training + first leaderboard** (~2 weeks wall-clock). Already kicked off via PR #187/#189. Train 5 architectures on gmk per `docs/runbooks/v17_cohort_deploy.md` adapted for NFL. First leaderboard review at ~30 settled contracts per cohort member.
