@@ -97,21 +97,72 @@ $ jq '.sessions' ~/.claude/plans/active-sessions.json
 
 Plus `git worktree list` for the git-native view.
 
-## How the guard works
+## How the guards work
 
-The pre-commit hook (`scripts/_session-guard.sh`, installed as
-`.git/worktrees/<tag>/hooks/pre-commit` for each worktree) does three
-checks in order. If any check fails, the commit aborts with a verbose
-error that names the session, the expected state, and the recovery.
+Defense is layered — checks fire at SessionStart, before each risky `git`
+tool call, at pre-commit, and at pre-push. Every layer surfaces the same
+verbose abort format (session id, expected state, recovery snippet).
+
+### Layer 1 — SessionStart (`scripts/session_start_assert.sh`)
+
+Wired into `.claude/settings.json` SessionStart. Prints a one-screen
+"you are here" banner (session id, worktree, branch, peers). Hard-aborts
+with exit 2 when the terminal is sitting on the **main checkout** with a
+`claude/*` branch checked out — that combination is the 2026-05-14
+bug-class precursor. Soft-warns when a worktree has lost its
+`.claude-session.json` (stale from a crashed session — run
+`just session-gc --apply`).
+
+### Layer 2 — PreToolUse(Bash) (`scripts/_claude_git_pretool.sh`)
+
+Wired into `.claude/settings.json` PreToolUse with matcher `Bash`. Reads
+the bash invocation from stdin (PreToolUse JSON), regex-matches against
+`git <checkout|switch|add|reset|commit>`, and blocks (exit 2) when:
+
+- main checkout + `claude/*` branch + a staging/commit verb
+- session-owned worktree + `git checkout/switch` to a non-owned branch
+  (allows path-restore forms like `git checkout -- file` and re-checkout
+  of the owned branch itself)
+
+Stops the wrong commit *before* git stages anything.
+
+### Layer 3 — pre-commit (`scripts/_session-guard.sh`)
+
+Installed as `.git/worktrees/<tag>/hooks/pre-commit` on each worktree
+and (after first-time setup, see below) on the main repo's
+`.git/hooks/pre-commit`. Check ladder:
 
 | Check | Catches |
 |---|---|
+| 0. Main checkout AND branch is `claude/*` | Wrong checkout — main shouldn't commit to `claude/*` at all. |
 | 1. branch == `.claude-session.json`:branch | "I accidentally `git checkout`ed to a different branch in the middle of my session." |
 | 2. `pwd` == `.claude-session.json`:worktree | "Some script `cd`'d me out of the session's worktree." |
-| 3. No other session in `active-sessions.json` claims this branch | Today's exact 2026-05-14 bug — two sessions, same branch. |
+| 3. No other session in `active-sessions.json` claims this branch | The exact 2026-05-14 bug — two sessions, same branch. |
 
-Pure file-mtime metadata: the guard does no network I/O, takes <50ms,
-and works without any Claude Code-specific tooling.
+Check 0 runs **unconditionally** (even when no `.claude-session.json`
+exists), so the main checkout is no longer a guard blind spot.
+
+### Layer 4 — pre-push (`just pre-push`)
+
+The first step of the pre-push recipe re-runs `_session-guard.sh`
+against the current cwd, catching any cross-session drift between the
+last commit and the push.
+
+Pure file-metadata throughout: no network I/O, sub-50ms per layer, no
+Claude Code-specific tooling required.
+
+### First-time setup on the main checkout
+
+`new-claude-session.sh` instruments every worktree it creates, but the
+main checkout's `.git/hooks/pre-commit` is empty by default. Run once
+per machine:
+
+```bash
+scripts/install-session-hook.sh /Users/dro/rice/sibyl    # main checkout
+```
+
+After this the Layer 3 check 0 fires on the main checkout too. Re-run
+the same command after the guard script changes.
 
 ### Bypass
 
@@ -270,6 +321,25 @@ a PR auto-removes the `origin/claude/...` ref.
 To sweep stale *local* mirrors of `origin/*` refs that GitHub has already
 removed, run `just dev-status` (which now invokes `git fetch --prune origin`)
 or `git fetch --prune origin` directly.
+
+## Recommended shell-prompt indicator
+
+Half the bug-class is "two terminals look identical, human picks the
+wrong one." The guards above catch the *commit*; a visible prompt
+catches the *human*. Add to `~/.bashrc` or `~/.zshrc`:
+
+```bash
+# Show "[claude:<tag>]" in the prompt when sitting in a Claude session worktree.
+_claude_session_tag() {
+    local f="$(git rev-parse --show-toplevel 2>/dev/null)/.claude-session.json"
+    [[ -f "$f" ]] || return
+    command -v jq >/dev/null && printf '[claude:%s] ' "$(jq -r '.id' "$f")"
+}
+# bash: PROMPT_COMMAND='PS1="$(_claude_session_tag)$ORIG_PS1"'
+# zsh:  setopt PROMPT_SUBST; PROMPT='$(_claude_session_tag)'$PROMPT
+```
+
+Out-of-repo by design — shell configuration is personal and varies.
 
 ## See also
 
