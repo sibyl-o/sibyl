@@ -113,19 +113,44 @@ class TestDrift:
         )
         assert d is not None
         assert d.kind == "HYPOTHESIS"
+        assert d.severity == "high"
         assert d.payload["feature"] == "intangibles_to_assets"
         assert d.payload["psi"] > DRIFT_PSI_THRESHOLD
         assert d.dedup_key == f"drift:equities:intangibles_to_assets:{DATE}"
 
-    def test_psi_at_threshold_does_not_fire(self) -> None:
+    def test_psi_at_high_threshold_is_low_severity(self) -> None:
+        """PSI == 0.3 lands in the low-severity band (W7.2): below ticket gate,
+        above noise floor → lessons-only via subscriber."""
+        d = route_anomaly(
+            "drift_detected",
+            {
+                "domain": "equities",
+                "feature": "x",
+                "psi": DRIFT_PSI_THRESHOLD,
+            },
+            now=NOW,
+        )
+        assert d is not None
+        assert d.severity == "low"
+        assert d.payload["severity"] == "low"
+
+    def test_psi_in_low_band_is_low_severity(self) -> None:
+        """0.1 < PSI <= 0.3 → severity='low' (W7.2 slight-drift band)."""
+        d = route_anomaly(
+            "drift_detected",
+            {"domain": "equities", "feature": "x", "psi": 0.15},
+            now=NOW,
+        )
+        assert d is not None
+        assert d.kind == "HYPOTHESIS"
+        assert d.severity == "low"
+
+    def test_psi_below_low_threshold_returns_none(self) -> None:
+        """PSI <= 0.1 = noise floor; nothing emitted (W7.2)."""
         assert (
             route_anomaly(
                 "drift_detected",
-                {
-                    "domain": "equities",
-                    "feature": "x",
-                    "psi": DRIFT_PSI_THRESHOLD,
-                },
+                {"domain": "equities", "feature": "x", "psi": 0.05},
                 now=NOW,
             )
             is None

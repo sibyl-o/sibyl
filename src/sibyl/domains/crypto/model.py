@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -938,19 +939,62 @@ class CryptoPredictionModel(PredictionModel):
                 result["expert_failures_unexpected"] = len(_unexpected_failed)
                 result["active_experts"] = _active
 
-                # ── Stacker disabled (expert panel consensus 2026-04-05) ──
-                # The RegimeMOE/CatBoost/Dirichlet stackers were trained on
-                # 16 expert inputs but in production only receive {ml, bs}
-                # because 0/15 DL experts are trained.  With 2 inputs a
-                # stacker produces miscalibrated probabilities and false
-                # confidence.  Use raw XGBoost + BetaCalibrator until ≥5
-                # diverse experts are trained and validated.
+                # ── Stacker safe-flag (task #31 / B1) ──────────────────
+                # By default the stacker is DISABLED because it was trained
+                # on 16 expert inputs but in production only receives {ml,
+                # bs} (0/15 DL experts are trained). With 2 inputs the
+                # weights re-normalize but the calibration drifts — false
+                # confidence in either direction. Per ADR-005, re-enable
+                # only after ≥5 diverse DL experts have shipped and soaked.
                 #
-                # The raw calibrated XGBoost probability in result["probability"]
-                # (set by _predict_ml) is used directly.
+                # The safe flag SIBYL_CRYPTO_STACKER_ENABLED=1 in the env
+                # lets an operator turn the path back on without a code
+                # change — useful for offline experiments and for the
+                # eventual production re-enable. The default-off behavior
+                # below is unchanged from pre-flag main.
                 result["ml_prob"] = ml_prob
                 result["bs_prob"] = bs_prob
-                result["stacker_disabled"] = True
+                stacker_flag = os.environ.get("SIBYL_CRYPTO_STACKER_ENABLED", "").lower() in (
+                    "1",
+                    "true",
+                    "yes",
+                )
+                if stacker_flag and self._stacker is not None:
+                    # Build the expert→prob dict the stacker expects. Drop
+                    # None entries (the stacker filters by membership but
+                    # explicit drop keeps the log line accurate). Add the
+                    # always-present ml + bs probs as expert votes.
+                    _stacker_inputs: dict[str, float] = {
+                        k: v for k, v in _expert_results.items() if isinstance(v, (int, float))
+                    }
+                    _stacker_inputs.setdefault("ml", float(ml_prob))
+                    if bs_prob is not None:
+                        _stacker_inputs.setdefault("bs", float(bs_prob))
+                    try:
+                        combined = self._stacker.combine(_stacker_inputs, contract_id)
+                        result["probability"] = float(combined)
+                        result["stacker_disabled"] = False
+                        result["stacker_combined_prob"] = float(combined)
+                        result["stacker_n_inputs"] = len(_stacker_inputs)
+                        logger.info(
+                            "crypto stacker engaged for %s: n_inputs=%d combined=%.4f "
+                            "(raw_ml=%.4f, bs=%s)",
+                            contract_id,
+                            len(_stacker_inputs),
+                            combined,
+                            ml_prob,
+                            f"{bs_prob:.4f}" if bs_prob is not None else "None",
+                        )
+                    except Exception:  # noqa: BLE001 — safe-flag must never crash predict
+                        logger.warning(
+                            "crypto stacker.combine failed for %s; falling back to raw ml_prob",
+                            contract_id,
+                            exc_info=True,
+                        )
+                        result["stacker_disabled"] = True
+                        result["stacker_error"] = True
+                else:
+                    result["stacker_disabled"] = True
                 result["should_trade"] = True
                 # Propagate cross-asset correlation from live context
                 # (computed by EWMACorrelationTracker in plugin)

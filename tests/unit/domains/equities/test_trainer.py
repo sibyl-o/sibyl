@@ -1080,3 +1080,186 @@ class TestPitUtcTs:
         ts = _pit_utc_ts("2026-05-21")
         assert str(ts.tz) == "UTC"
         assert ts.year == 2026
+
+
+# ------------------------------------------------------------------ #
+#  Distribution stats in feature_health (#69 — wrong-value class)    #
+# ------------------------------------------------------------------ #
+
+
+class TestFeatureHealthDistribution:
+    """The NaN-rate-only guard from #66/#309 caught the 'missing
+    feature' class of bug. The 300x-scaled fmp_fcf_yield_ttm from #304
+    was *not* NaN — it was wrong-by-300x. Distribution stats (mean,
+    std, p1, p99) per feature in feature_health.json let future run-
+    over-run diffs catch scale shifts that NaN-rate alone misses.
+    """
+
+    def _simulate_health(
+        self,
+        df: pd.DataFrame,
+        *,
+        nan_threshold: float = 0.50,
+        options_nan_threshold: float = 0.70,
+    ) -> dict[str, dict[str, object]]:
+        """Replicate the trainer's #66/#69 health-capture logic so the
+        test doesn't need to spin up a full EquitiesModelTrainer."""
+        OPTIONS_PREFIXES = (
+            "iv_",
+            "options_",
+            "uw_premium",
+            "uw_max_pain",
+            "uw_oi_",
+            "uw_options_",
+            "uw_gamma",
+            "uw_seasonality",
+            "pc_ratio",
+        )
+        nan_frac = df.isna().mean()
+        sparse = set()
+        for col in df.columns:
+            is_options = any(col.startswith(p) for p in OPTIONS_PREFIXES)
+            threshold = options_nan_threshold if is_options else nan_threshold
+            if nan_frac[col] > threshold:
+                sparse.add(col)
+
+        def _to_float(x):
+            try:
+                v = float(x)
+            except (TypeError, ValueError):
+                return None
+            return v if v == v and v not in (float("inf"), float("-inf")) else None
+
+        out = {}
+        for col in df.columns:
+            entry = {
+                "nan_rate": float(nan_frac[col]),
+                "kept": col not in sparse,
+                "is_options": any(col.startswith(p) for p in OPTIONS_PREFIXES),
+            }
+            series = df[col]
+            if series.dtype.kind in ("f", "i") and series.notna().any():
+                desc = series.describe(percentiles=[0.01, 0.5, 0.99])
+                entry["mean"] = _to_float(desc.get("mean"))
+                entry["std"] = _to_float(desc.get("std"))
+                entry["min"] = _to_float(desc.get("min"))
+                entry["max"] = _to_float(desc.get("max"))
+                entry["p1"] = _to_float(desc.get("1%"))
+                entry["p50"] = _to_float(desc.get("50%"))
+                entry["p99"] = _to_float(desc.get("99%"))
+            out[col] = entry
+        return out
+
+    def test_distribution_keys_present_for_numeric(self) -> None:
+        # Healthy numeric feature → all distribution keys populated.
+        df = pd.DataFrame({"feat": [1.0, 2.0, 3.0, 4.0, 5.0]})
+        h = self._simulate_health(df)["feat"]
+        for k in ("mean", "std", "min", "max", "p1", "p50", "p99"):
+            assert k in h, f"missing key {k}"
+            assert h[k] is not None
+
+    def test_fcf_yield_300x_bug_detectable(self) -> None:
+        # The exact #304 scenario: pre-fix fmp_fcf_yield_ttm landed
+        # 8.78 (per-share dollar amount), post-fix lands ~0.029 (yield).
+        # Distribution-vs-prior should catch this: mean jumped 300x.
+        pre_fix = pd.DataFrame({"fmp_fcf_yield_ttm": [8.78, 9.0, 7.5, 8.2]})
+        post_fix = pd.DataFrame({"fmp_fcf_yield_ttm": [0.029, 0.031, 0.027, 0.028]})
+        h_pre = self._simulate_health(pre_fix)["fmp_fcf_yield_ttm"]
+        h_post = self._simulate_health(post_fix)["fmp_fcf_yield_ttm"]
+        # Both are 100% non-NaN → nan_rate doesn't flag either.
+        assert h_pre["nan_rate"] == 0.0
+        assert h_post["nan_rate"] == 0.0
+        # But mean differs by >100x — a downstream run-over-run diff
+        # check on h["mean"] would catch this.
+        assert h_pre["mean"] > 100 * h_post["mean"]
+
+    def test_all_nan_skips_distribution(self) -> None:
+        # All-NaN column → nan_rate=1.0, no mean/std (would be NaN/0).
+        df = pd.DataFrame({"feat": [np.nan, np.nan, np.nan]})
+        h = self._simulate_health(df)["feat"]
+        assert h["nan_rate"] == 1.0
+        assert h["kept"] is False
+        # Distribution keys not present (or are None).
+        assert "mean" not in h or h["mean"] is None
+
+    def test_non_numeric_skips_distribution(self) -> None:
+        # String/object columns shouldn't get distribution stats.
+        df = pd.DataFrame({"sector": ["tech", "fin", "tech"]})
+        h = self._simulate_health(df)["sector"]
+        # Health entry still exists with nan_rate, but no mean.
+        assert "nan_rate" in h
+        assert "mean" not in h
+
+    def test_inf_values_become_none(self) -> None:
+        # Inf in std/p99 corrupts JSON serialization downstream. The
+        # guard converts non-finite values to None.
+        df = pd.DataFrame({"feat": [1.0, float("inf"), 2.0]})
+        h = self._simulate_health(df)["feat"]
+        # max is +inf → must be None, not float('inf')
+        assert h["max"] is None or h["max"] != float("inf")
+
+
+# ------------------------------------------------------------------ #
+#  fmp_value wire-up (extractor → trainer signal pass-through)        #
+# ------------------------------------------------------------------ #
+
+
+class TestFmpValueWireUp:
+    """Trainer must pass fmp_value_signals to extractor.extract() — pre-
+    2026-05-21 the kwarg was never set, so every trained equities model
+    had 25 silently-NaN fmp_* features. The post-#304 retrain surfaced
+    this: the FMP fetcher fix → ingest job → parquet write was all
+    correct, but the trainer never read fmp_value/<ticker>.parquet.
+    """
+
+    def test_extractor_accepts_fmp_value_signals(self) -> None:
+        # Sanity: the extractor's keyword exists. If a future refactor
+        # renames it, this will fail-fast.
+        import inspect
+
+        from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+
+        sig = inspect.signature(EquitiesFeatureExtractor.extract)
+        assert "fmp_value_signals" in sig.parameters
+
+    def test_extractor_injects_keys_from_signals_dict(self) -> None:
+        """When a non-None fmp_value_signals dict is passed, the 25
+        _FMP_VALUE_KEYS get populated from it; absent keys default to NaN.
+        Locks the extractor's contract — if it changes, the trainer's
+        wire-up assumptions break."""
+        import numpy as np
+
+        from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+
+        extractor = EquitiesFeatureExtractor()
+        # Provide a subset of the 25 keys with realistic values.
+        signals = {
+            "fmp_roe_ttm": 1.4669,
+            "fmp_roa_ttm": 0.3303,
+            "fmp_fcf_yield_ttm": 0.0289,
+            # Intentionally omit the other 22 to verify NaN defaults.
+        }
+        # Minimum required inputs to make extract() return at all.
+        prices = pd.DataFrame(
+            {
+                "date": pd.date_range("2025-01-01", periods=60, tz="UTC"),
+                "close": np.linspace(100, 110, 60),
+                "open": np.linspace(99, 109, 60),
+                "high": np.linspace(101, 111, 60),
+                "low": np.linspace(98, 108, 60),
+                "volume": [1_000_000] * 60,
+            }
+        )
+        from datetime import UTC, datetime
+
+        features = extractor.extract(
+            prices=prices,
+            fundamentals={},
+            as_of=datetime(2025, 3, 1, tzinfo=UTC),
+            fmp_value_signals=signals,
+        )
+        # Provided keys land at correct value.
+        assert features.get("fmp_roe_ttm") == pytest.approx(1.4669)
+        assert features.get("fmp_fcf_yield_ttm") == pytest.approx(0.0289)
+        # Absent key from _FMP_VALUE_KEYS defaults to NaN (not 0).
+        assert np.isnan(features.get("fmp_dcf_value"))

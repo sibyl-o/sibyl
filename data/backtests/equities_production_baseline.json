@@ -1,0 +1,17 @@
+{
+  "model_id": "equities_v7",
+  "domain": "equities",
+  "window_days": 252,
+  "computed_at": "2026-05-21T20:47:06.820769+00:00",
+  "metrics": {
+    "sharpe": 0.1287,
+    "hit_rate": 0.5,
+    "information_ratio": 0.4907,
+    "annualized_return": 0.054218,
+    "annualized_vol": 0.11049,
+    "max_drawdown": 0.024559,
+    "excess_return": 0.0371,
+    "tracking_error": 0.11049,
+    "n_periods": 4.0
+  }
+}
