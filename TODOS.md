@@ -4,6 +4,43 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-05-21 (dashboard 4th-pass audit)
+
+Plan: `.serena/memories/plans/2026-05-21_dashboard-audit-bootstrap.md`. Worktree: `claude/dashboard-audit-2026-05-21`. Predecessors: 2026-05-02 (8-WS), 2026-05-13 (postmortem), 2026-05-14/15 (3rd pass, 9-PR cascade). Findings: `docs/audits/2026-05-21/00-summary.md`.
+
+**New findings (need fixes — sequenced highest-leverage first)**:
+- [ ] **AU-1 (P0)** Reconciliation re-trip loop unfixed for `reconciliation_escalation`. paper-crypto consecutive=14, paper-nhl consecutive=7 today; PR #123 fixed *halt-panel surfacing* but counter never resets after kill switch trips. **5th occurrence** of write-path-only-fix-claimed-as-feature-complete pattern. See `docs/audits/2026-05-21/01-tier1-verifications.md §2`.
+- [ ] **AU-2 (P1)** Fleet-wide `${err}` XSS sweep — 20 unescaped innerHTML interpolations across 11 pages (live.html ×9, architect.html ×4, audit/models/settings/strategies/festina/markets.html ×1 each). PR #141 only protected `StatCard.render`. Mechanical PR + small linter that fails new `${...}` inside `innerHTML`.
+- [ ] **AU-3 (P1)** `trace_id` missing on `reconciliation_escalation` trips (null on crypto/nhl halts today, populated on MLB `daily_loss`). Match daily_loss path's handling.
+- [x] **AU-4 (P2)** — shipped via PR #318. `LiveTrader._run_cycle_signals` + `_process_cycle_signal` close the cycle-driven wiring gap. Duck-typed on `hasattr(strategy, "generate_signals")` so only TSMOMStrategy lights up; per-tick strategies unchanged. ⚠️ Activates paper-IBKR order flow for the first time — operator should watch the first poll cycle. Expected based on current returns: 2 signals (MES LONG, VX SHORT).
+- [x] **AU-5 (P3)** TODOS.md bookkeeping sync — done in PR #299.
+- [ ] **AU-FOLLOWUP-1 (P0)** **Persistent reconciliation discrepancy on paper-crypto + paper-nhl** — partially de-risked by PR #310 (logs detail per cycle). After PR #310 deploys, next hourly recon on gmk will emit `Reconciliation discrepancy: category=position severity=critical contract=... local=none exchange='YES N' auto_fixable=True`. Once the specific contract is known, decide: (a) manual `clear-killswitch + clear paper state JSON + restart`, OR (b) implement auto_fix (see AU-FOLLOWUP-2), OR (c) live with it as a paper-mode-specific phantom and document. Diagnostic info now visible via `ssh gmk; journalctl --user -u sibyl-paper-crypto.service --since "$(date -u +%FT%H:00 -d '+1 hour')" | grep "discrepancy"`.
+- [x] **AU-FOLLOWUP-2 (P2)** — shipped via PR #313. `PnLTracker.adopt_position()` + `Reconciler(position_adopter=...)` + factory wiring. "Missing position" case auto-adopts; phantom + quantity-mismatch intentionally skipped. To enable on gmk: set `[risk] reconciliation_auto_fix = true` in paper_crypto.toml + paper_nhl.toml + restart. With this + PR #310 deployed, AU-FOLLOWUP-1 self-heals on next cycle. Balance auto-fix + phantom auto-fix tracked separately as AU-FOLLOWUP-2.A / 2.B if/when needed.
+- [x] **AU-FOLLOWUP-3 (P3 architectural)** — shipped via PR #314. Public `PaperMarketClient.sync_positions_from_local()` method + factory refactor from private-member access. Also fixed config drift: `configs/paper_crypto.toml` checkpoint_path was `paper_state.json`, now matches gmk reality `paper_crypto_state.json`. Note: this only addresses startup-divergence; full `PaperMarketClient` state-file persistence remains a future architectural option if runtime fill-callback divergence recurs after PR #313 deploys.
+- [ ] **AU-FOLLOWUP-4 (P2, opened by deep dive)** **Runtime fill-callback divergence**: PaperMarketClient ended up with 1 phantom position during a single paper-crypto session while PnLTracker shows 0. Fills should update both sides via the same callback. Investigate: which side's update is dropping fills? Reproduction: track each fill from `PaperMarketClient.place_order` → callback → `PnLTracker.record_fill`. Hypothesis: async timing bug where `place_order` returns with internal state mutated but the callback Future hasn't completed yet, and a settle path closes the local position without paper-client mirror. Defer until after #313 deploys and we observe whether it recurs.
+
+**Verified HOLDS — closed by audit (no fix needed)**:
+- [x] **T1-3** OpenAPI drift gate (PR #140) — `--strict-added` in CI, zero accumulated drift → **shipped + healthy**.
+- [x] **T1-4** C4 30-day soak counter (PR #123) — 0 `kill_switch_trip` events on gmk since 2026-05-16, day 5/30 → **shipped + healthy**.
+- [x] **T1-5** 9-event-type AuditTrail wiring — 3/9 active in current production volume (paper traders halted = no orders/fills/halts/overrides to log); wiring intact at all 9 sites → **shipped, low organic volume**.
+- [x] **T2-1.9** P2-9 IBKR auto-restart on red transition — shipped in `monitoring/ibkr_connectivity.py:421`.
+- [x] **T2-1.11** P2-11 claude binary smoke-test — shipped via PR #287 (post-boot-sanity).
+- [x] **T2-1.12** P2-12 `scripts/outage_snapshot.sh` — shipped.
+- [x] **T2-1.13** P2-13 `scripts/zombie_check.sh` + timer — shipped.
+- [x] **T2-2** Festina sources freshness — all 10 sources writing within cadence; producers #267/#268/#269 working; UW scoring recovered from 28d to ≤16h.
+- [x] **T3-1** `scripts/check_observability_pairs.py` — shipped + wired in `test.yml`.
+- [x] **T3-2** `scripts/check_test_api_drift.py` — shipped (CI wiring TBC).
+- [x] **T4-1** `paper_soak_progress` panel — shipped (`portal/pages/paper-soak.html` + `monitoring/paper_soak.py`).
+- [x] **T4-2** Cicd cross-ref — disjoint scope, no collision with parallel `enumerated-puffin` plan.
+
+**Still open from postmortem P2 / minor**:
+- [ ] **T2-1.10** P2-10 dedicated `sibyl-env-readable.service` — subsumed by `sibyl-post-boot-sanity` per PR #281/#287; verify or drop from postmortem doc.
+- [ ] **T2-1.14** P2-14 paper-trader `ExecStart=` pwd validation — unconfirmed; needs grep across `sibyl-paper-*` units.
+- [x] **AU-6 (cosmetic)** Bogus `Timezone=` key warning — shipped via PR #306. Affected 32 timers (not just festina-uw-scoring); dropped line in all of them since gmk system TZ (ET) already matches the unit Descriptions.
+- [x] **AU-7 (data hygiene)** `data/README.md` disambiguation of `audit_trail.jsonl` (autopilot canary) vs `audit/trading_audit.jsonl` (trading AuditTrail) — shipped via PR #306.
+
+---
+
 ## Open — 2026-05-20 PM (F11 — per-domain backtester dispatch for F4)
 
 F4 (`candidate-backtest.yml` workflow, PRs #229) shipped the substrate but its `_run_walk_forward` invocation only works cleanly for domains whose data layout matches the generic `WalkForwardLiveBacktester` (basically: crypto, with caveats). Verified live on gmk 2026-05-20:
@@ -17,11 +54,12 @@ F4 (`candidate-backtest.yml` workflow, PRs #229) shipped the substrate but its `
 PR #232 added a guard to `freeze_baseline.py` so it refuses to write all-zero baselines (a zero baseline is worse than no baseline — every candidate would trivially look like a win). Until F11 lands, the CI workflow correctly reports `NO_BASELINE` verdicts for every candidate.
 
 **F11 scope** — per-domain backtester dispatch:
-- [ ] **Equities** — wrap the existing `sibyl backtest equities --model <dir>` CLI which uses `EquitiesWalkForwardBacktester` and knows the equities data layout. Use the rank_ic/rank_ic_ir/hit_rate metric shape per `models/registry.json` for equities_v7.
-- [ ] **Crypto** — either set `SIBYL_RISK_OVERRIDE=baseline_freeze` in the harness OR use a thinner backtest path that doesn't instantiate the full RiskManager. Crypto's parquet layout (`data/crypto/<SYMBOL>_<INTERVAL>.parquet`) does match the generic loader so this is the closest to working today.
-- [ ] **Sports (nfl/mlb/nhl)** — invoke the domain-specific `NFLBacktester` / `MLBBacktester` / `NHLBacktester` which read from postgres. Different metric shape (`spread_mae/total_mae/win_accuracy/win_auc` per registry).
-- [ ] **Weather** — `WeatherBacktester` against `weather_predictions` table.
-- [ ] **Economics** — `EconomicsBacktester` against `economics_predictions` table.
+- [x] **Equities** — shipped via PR #338. `_run_walk_forward` dispatches `domain=equities` to `EquityBacktester` with field mapping (sharpe ← sharpe_ratio, hit_rate ← hit_rate, ic ← information_ratio). Optional follow-up: compute true Spearman rank IC inside the backtest loop (~50 LOC) if operator wants strict rank-IC parity over the IR proxy.
+- [x] **Crypto** — shipped via PR #337. `freeze_baseline.py` + `ci_backtest_candidate.py` now `os.environ.setdefault("SIBYL_RISK_OVERRIDE", ...)` before the autopilot import, distinct tokens (`baseline_freeze` / `candidate_backtest`) per script for audit-trail attribution.
+- [x] **Sports — NFL** — shipped via PR #340. NFL dispatches to `NFLBacktester(db, model_dir).run(train_start=2022)`; metric mapping: `hit_rate ← win_accuracy`, `ic ← Brier skill score (1 - brier/0.25)`. No `sharpe` (NFL backtester doesn't track portfolio PnL); 2-of-3 wins → 2-of-2 wins for promotion gate.
+- [ ] **Sports — MLB/NHL** — partial-domain stub shipped via PR #340 (logs "F11 partial: not yet implemented" + NO_BASELINE). Full impl needs `MLBBacktester`/`NHLBacktester` against PG `games` tables. ~1 day each.
+- [ ] **Weather** — partial-domain stub shipped via PR #340. Full impl: `WeatherBacktester(model).run(observations)` needs PG historical-observations loader. ~1 day.
+- [ ] **Economics** — partial-domain stub shipped via PR #340. Full impl: `EconomicsBacktester(model).run(events)` needs PG historical-events loader. ~1 day.
 
 Each domain branch goes in a dispatch table in `freeze_baseline.py` + the matching path in `ci_backtest_candidate.py::_run_candidate_backtest` (replace the single `_run_walk_forward` call). Metric shapes vary, so `promotion_gate.decide` must handle each (it currently expects ic/sharpe/hit_rate — check that it's resilient to different keys or add a normalizer).
 
@@ -82,22 +120,22 @@ Source: `~/.claude/plans/check-our-recent-git-humming-mitten.md` (per-area lands
 
 **Tier 4 acceleration — promoted (operator-requested, was W8 deferred):**
 - [ ] **[B1] Re-enable DirichletStacker behind safe-flag, gated on v17 Brier-skill** (~1 week setup + 2-week soak). `CryptoPredictionModel:953` disable flag → gated re-enable behind `SIBYL_STACKER_REENABLE=true`. Per-expert Brier-skill > 0 requirement from v17 tournament + Platt calibration pass per architecture (~50 LOC per arch). Auto-triggers once v17 cohort training completes. **Highest-leverage Tier-4 promotion:** unblocks ADR-005 deep hedger NN + PPO RL deferrals downstream.
-- [ ] **[O3] vrp proxy → realized-variance calculation** (~1 week). Was tagged "months of work" but PR #167 `spot_prices.json` IPC feed flipped the dependency. Add rolling-30d buffer in OCaml `ocaml/lib/trading/festina_writer.ml`, compute realized via log-return-squared sum, subtract from existing implied (already in surface fit). Replaces mean-fit-residual proxy with correct-magnitude real math; sign stays.
+- [ ] **[O3] vrp proxy → realized-variance calculation** (~1 week). PR #167 substrate landed (`spot_prices.json` IPC feed). 2026-05-21 attempt blocked by Mac-local OCaml toolchain (openssl@3 3.6.1 path vs installed 3.6.2 — `dune build` link error on test exes). Library builds clean; resume when (a) Mac symlink applied, (b) `brew reinstall openssl@3` + opam rebuild, OR (c) work directly on gmk. Design notes in `~/.claude/plans/` for next session.
 
 **Tier 2 — next 2–4 weeks (captured for next planning round):**
 - [ ] **[S1] W5.1 — NFL cohort training + first leaderboard** (~2 weeks wall-clock). Already kicked off via PR #187/#189. Train 5 architectures on gmk per `docs/runbooks/v17_cohort_deploy.md` adapted for NFL. First leaderboard review at ~30 settled contracts per cohort member.
-- [ ] **[S4] Add Bayesian as 6th cohort member for NFL/MLB/NHL** (~3 days per domain, sequential to W5.1/5.2/5.3). Existing `NFLBayesianExpert`/`MLBBayesianExpert`/`NHLBayesianExpert` subclasses + Stan models already trained — wire into ChallengerSpec, zero new model architecture. Tier-4 promotion: was "subsumed by W5" but actually independent and additive.
-- [ ] **[O2] W6 — covered_call shadow soak** (~1 week setup + 4-week soak). Add `SIBYL_ADR002_SHADOW` flag at `ocaml/bin/main.ml:460`, new `sibyl-dx-paper-covered-call.service` (paper Alpaca only). Gate: IC + IR + assignment-rate + theta-collection.
+- [x] **[S4] Add Bayesian as 6th cohort member for NFL/MLB/NHL** — **already shipped**. All three sport cohort seed scripts (`scripts/seed_{nfl,mlb,nhl}_cohort.py`) include the Bayesian member as a ChallengerSpec entry with `model_id_filter` wired for per-challenger inference. 13th bookkeeping-drift case this session.
+- [x] **[O2] W6 — covered_call shadow soak** — **shipped** via PR #295 (`SIBYL_ADR002_SHADOW` flag in `ocaml/bin/main.ml`) + PR #301 (Restart=always per postmortem §C3). `deploy/systemd/sibyl-dx-paper-covered-call.service` exists. 4-week soak clock can be started by operator flipping the env flag.
 - [ ] **[E2] Equities multi-horizon shadow** (~2 weeks). Operator picks horizon: monthly (21d), quarterly (63d), or weekly (5d). Train v8-family sibling, register as `candidate`, run 4-week paper soak. Opens new alpha dimension — no live model at 30d+ other than 252d.
 - [ ] **[S2] W5.2 — MLB cohort harness** (~3 weeks). Trail W5.1 by one phase. R-ingestion port migration needed first (`localhost:5544/devdb01` → `localhost:5433/sibyl`, PR #113 follow-up).
 - [ ] **[S3] W5.3 — NHL cohort harness** (~3 weeks). Sequential to W5.2.
-- [ ] **[W7] OpenClaw step-up** (~1 week). Auto-clear stuck halts >24h with no active risk-breach signal (4 currently stuck on gmk per 2026-05-14 audit). Auto-route LOW-severity drift tickets (PSI 0.10–0.20 band) without operator gate. Files: `src/sibyl/architect/`, `src/sibyl/chat_ops/actions.py`, `src/sibyl/mcp/`.
+- [x] **[W7] OpenClaw step-up** — **fully shipped**: W7.1 (stale-halt scrubber) via PR #271 + #275 fix; W7.2 (auto-route LOW-severity drift tickets) via PR #335 with three-band PSI routing (LOW priority=2, MEDIUM priority=4, HIGH priority=7) — uses existing ResearchQueue priority mechanism so LOW queues behind HIGH without an explicit operator gate.
 
 **Tier 3 — backlog (substrate exists, needs research direction):**
-- [ ] **[L1] Lessons table → consult layer for flash_crash + kill_switch incident context** (~1 week MVP). Tier-4 promotion: was "nice-to-have, gates nothing." Add `lessons_lookup(topic, limit=5)` to `src/sibyl/learning/lessons.py`. Wire into `flash_crash_detector.py` + `kill_switch.py` to pull historical context on trip. Expose via `/api/portal/lessons/lookup?topic=X`. Phase 2 (RAG embedding) deferred until volume justifies.
+- [x] **[L1] Lessons consult layer** — **fully shipped**: PR #329 (kill-switch consult + `/api/portal/lessons/lookup` endpoint) + PR #333 (FlashCrashDetector consult on CRITICAL transition with two-topic dedupe + log-spam-on-persistence guard mirroring PR #300). Phase 2 RAG embedding deferred until volume justifies.
 - [ ] **[FU2] OCaml ES vol surface — repoint `live_surface.ml` at CME chain via IBKR feed** (~2-3 weeks). Tier-4 promotion: OCaml engine already prices SVI/SABR/Heston for crypto — repurpose, don't rebuild. Add `es_iv_surface.json` writer to `sibyl-dx-festina-writer.timer`. `PortfolioOrchestrator` consumes to bias `futures_share` when ES surface implies stress.
 - [ ] **[O4] stress_headroom → Bates jump-diffusion tail simulator** (~2-3 weeks). Tier-4 split: full Heston deferred to v1.2 (months of work), Bates = Heston + Poisson jumps as intermediate. Calibrates from same SVI surface; more honest left-tail than wing-slope alone.
-- [ ] **[EC1] Economics — commodities coverage** (~1 week feature work). Oil (WCOILBRENTEU/DCOILWTICO), gold (GOLDAMGBD228NLBM), corn/wheat FRED series + KX-prefix Kalshi contracts. Bayesian engine already handles structurally similar contracts. Operator clarification needed on contract prefixes.
+- [ ] **[EC1] Economics — commodities coverage** — **substrate shipped via PR #345**: DCOILBRENTEU + GOLDAMGBD228NLBM + WPU0121 (corn) + WPU0122 (wheat) added to MACRO_SERIES + ECONOMICS_FRED_SERIES. Ingest pipeline will populate parquets on next timer. **Still operator-blocked**: KX-prefix contract clarification + Bayesian contract templates + settler decoding rules per commodity.
 - [ ] **[FU1] Futures Phase 2 — real TSMOM** (~3 weeks). Moskowitz-Ooi-Pedersen on the 58-future basket, replace stub TSMOM + beta-hedge. ADR-003 permits. No data blocker.
 - [ ] **[WX1] Weather v3 — ensemble diversity** (~4 weeks + operator cost decision). Add ECMWF / NAM / NDFD ingestion; learned-combiner vs equal-weight blend. Requires paid weather-data subscription budget.
 - [ ] **[E3] v8 levers re-test, one-at-a-time** (~2 weeks). Per the 2026-05-02 forensic, `residualize_target + rank_normalize + use_meta_features` stacked degrade vs v7 (-21% rank_ic). CLAUDE.md mandates "ablate one-at-a-time, not stacked." This is the experiment.
