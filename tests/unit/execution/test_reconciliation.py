@@ -403,3 +403,132 @@ class TestDiscrepancyLogging:
         assert report.clean
         detail_logs = [r for r in caplog.records if "Reconciliation discrepancy" in r.getMessage()]
         assert detail_logs == []
+
+
+class TestAutoFixMissingPosition:
+    """Audit 2026-05-21 AU-FOLLOWUP-2: auto_fix must adopt exchange-side
+    missing positions into local state via position_adopter callback."""
+
+    async def test_auto_fix_adopts_missing_position(self):
+        """Exchange has C-1, local doesn't, auto_fix=True with adopter →
+        adopter called once with exchange position; discrepancy.auto_fixed=True;
+        report.auto_fixes_applied=1."""
+        exch_pos = _position("C-1", Side.YES, 10)
+        client = _mock_client(positions=[exch_pos])
+        adopted: list = []
+
+        def adopter(p):
+            adopted.append(p)
+
+        recon = Reconciler(client, local_positions=[], position_adopter=adopter)
+        report = await recon.run(auto_fix=True)
+
+        assert report.critical_count == 1
+        assert report.auto_fixes_applied == 1
+        assert report.discrepancies[0].auto_fixed is True
+        assert len(adopted) == 1
+        assert adopted[0].contract_id == "C-1"
+        assert adopted[0].side == Side.YES
+        assert adopted[0].quantity == 10
+
+    async def test_auto_fix_without_adopter_is_noop_with_warning(self, caplog):
+        """auto_fix=True but no position_adopter → discrepancy still reported,
+        not adopted, warning emitted."""
+        import logging
+
+        client = _mock_client(positions=[_position("C-1", Side.YES, 10)])
+        recon = Reconciler(client, local_positions=[])  # no adopter
+
+        caplog.set_level(logging.WARNING, logger="sibyl.execution.reconciliation")
+        report = await recon.run(auto_fix=True)
+
+        assert report.critical_count == 1
+        assert report.auto_fixes_applied == 0
+        assert report.discrepancies[0].auto_fixed is False
+        # Warning emitted about missing adopter
+        warning_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("no position_adopter was" in m for m in warning_msgs)
+
+    async def test_auto_fix_disabled_by_default(self):
+        """auto_fix=False (default) → adopter never called even if set."""
+        client = _mock_client(positions=[_position("C-1", Side.YES, 10)])
+        adopted: list = []
+        recon = Reconciler(
+            client, local_positions=[], position_adopter=lambda p: adopted.append(p)
+        )
+
+        report = await recon.run()  # auto_fix=False
+
+        assert report.critical_count == 1
+        assert report.auto_fixes_applied == 0
+        assert adopted == []
+
+    async def test_auto_fix_skips_phantom_positions(self):
+        """Phantom (local has, exchange doesn't) is auto_fixable=True but
+        intentionally NOT adopted — removing local state could mask
+        partial-fill loss. Operator-manual only."""
+        client = _mock_client(positions=[])  # exchange empty
+        adopted: list = []
+        recon = Reconciler(
+            client,
+            local_positions=[_position("C-1", Side.YES, 10)],
+            position_adopter=lambda p: adopted.append(p),
+        )
+
+        report = await recon.run(auto_fix=True)
+
+        assert report.critical_count == 1
+        assert report.discrepancies[0].description.startswith("Phantom")
+        # Adopter NOT called for phantom case
+        assert adopted == []
+        assert report.auto_fixes_applied == 0
+
+    async def test_auto_fix_adopter_exception_logged_not_raised(self, caplog):
+        """If adopter raises, the cycle continues with discrepancy unfixed."""
+        import logging
+
+        client = _mock_client(positions=[_position("C-1", Side.YES, 10)])
+
+        def raising_adopter(p):
+            raise RuntimeError("simulated adopter failure")
+
+        recon = Reconciler(
+            client, local_positions=[], position_adopter=raising_adopter
+        )
+
+        caplog.set_level(logging.ERROR, logger="sibyl.execution.reconciliation")
+        report = await recon.run(auto_fix=True)  # must not raise
+
+        assert report.critical_count == 1
+        assert report.discrepancies[0].auto_fixed is False
+        assert report.auto_fixes_applied == 0
+        error_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+        assert any("position_adopter raised" in m for m in error_msgs)
+
+    async def test_pnl_tracker_adopt_position_integration(self):
+        """End-to-end: Reconciler+PnLTracker wired together — after auto_fix,
+        next cycle reconciles clean."""
+        from sibyl.monitoring.pnl_tracker import PnLTracker
+
+        exch_pos = _position("BTC-2026-01", Side.YES, 5)
+        client = _mock_client(positions=[exch_pos])
+        tracker = PnLTracker(initial_equity_cents=10_000_00)
+
+        recon = Reconciler(
+            client,
+            local_positions=tracker.open_positions,
+            position_adopter=tracker.adopt_position,
+        )
+
+        # First cycle: 1 missing-position discrepancy, auto-fixed
+        report1 = await recon.run(auto_fix=True)
+        assert report1.auto_fixes_applied == 1
+        assert tracker.open_positions  # tracker now has the position
+
+        # Refresh local view from tracker (LiveTrader does this each cycle)
+        recon.update_local_state(positions=tracker.open_positions)
+
+        # Second cycle: clean
+        report2 = await recon.run(auto_fix=True)
+        assert report2.clean
+        assert report2.auto_fixes_applied == 0

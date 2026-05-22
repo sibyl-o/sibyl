@@ -390,6 +390,41 @@ class PnLTracker:
             )
         return out
 
+    def adopt_position(self, position: Position) -> None:
+        """Adopt a position from an external source of truth (e.g. broker).
+
+        Audit 2026-05-21 AU-FOLLOWUP-2: when the reconciler detects a
+        "Missing position" critical discrepancy (exchange has position,
+        local does not), the auto_fix path calls this to bring local
+        state in line with broker truth.
+
+        Semantics:
+            - **Does NOT touch cash.** The cash was spent at some earlier
+              point (otherwise the broker wouldn't credit the position).
+              The cash side of the divergence is a separate _check_balance
+              discrepancy with its own auto-fix path.
+            - Replaces any existing _PositionState for ``contract_id`` —
+              the broker view wins. Mid-flight FIFO state for that
+              contract is lost; this is intentional (we're declaring
+              broker-as-source-of-truth).
+            - Synthetic FIFO seed: a single (avg_entry_cents, quantity)
+              tuple. Subsequent partial closes will realize P&L against
+              this synthetic basis rather than the (lost) original fills.
+
+        Args:
+            position: Position dataclass from the exchange client. Must
+                have quantity > 0; otherwise a no-op.
+        """
+        if position.quantity <= 0:
+            return
+        self._positions[position.contract_id] = _PositionState(
+            side=position.side,
+            quantity=position.quantity,
+            fills_fifo=deque(
+                [(position.avg_entry_cents or 0, position.quantity)]
+            ),
+        )
+
     def settle_contract(
         self,
         contract_id: str,
