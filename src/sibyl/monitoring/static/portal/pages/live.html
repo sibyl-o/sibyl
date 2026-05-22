@@ -260,7 +260,7 @@
         });
       });
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">${err}</div>`;
+      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
       widget.style.display = "";
     }
   }
@@ -322,7 +322,7 @@
           }).join("")}
         </div>`;
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">${err}</div>`;
+      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
       widget.style.display = "";
     }
   }
@@ -377,7 +377,7 @@
           }).join("")}
         </div>`;
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">${err}</div>`;
+      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
       widget.style.display = "";
     }
   }
@@ -481,7 +481,7 @@
       });
     } catch (err) {
       summary.textContent = "load failed";
-      root.innerHTML = `<div class="page-error">${err}</div>`;
+      root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   }
 
@@ -617,7 +617,7 @@
           </div>`;
         }).join("")}`;
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">${err}</div>`;
+      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   }
 
@@ -689,7 +689,7 @@
           `${condActive} conditional active · ${reqStale} required stale`;
       }
     } catch (err) {
-      mount.innerHTML = `<div class="page-error">${err}</div>`;
+      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   }
 
@@ -713,7 +713,7 @@
         `;
       }).join("");
     } catch (err) {
-      root.innerHTML = `<div class="page-error">${err}</div>`;
+      root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   }
 
@@ -774,7 +774,7 @@
         `;
       }).join("");
     } catch (err) {
-      root.innerHTML = `<div class="page-error">${err}</div>`;
+      root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   }
 
@@ -834,7 +834,7 @@
         ],
       });
     } catch (err) {
-      root.innerHTML = `<div class="page-error">${err}</div>`;
+      root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   }
 
