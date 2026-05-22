@@ -635,6 +635,15 @@ def train(
         "--multi-horizon",
         help="Train 63d+126d+252d ensemble (equities)",
     ),
+    horizons: str | None = typer.Option(
+        None,
+        "--horizons",
+        help=(
+            "Equities — comma-separated trading-day horizons to train as sibling "
+            "models, e.g. '21,42,63,84,175,252'. Implies --multi-horizon and "
+            "overrides the heuristic sibling set."
+        ),
+    ),
     quality_gate: float = typer.Option(
         0.0,
         "--quality-gate",
@@ -726,6 +735,7 @@ def train(
         rank_normalize=rank_normalize,
         use_meta_features=use_meta_features,
         use_mev_features=use_mev_features,
+        horizons=horizons,
     )
 
 
@@ -992,16 +1002,6 @@ def freshness() -> None:
     from sibyl.cli.equities_cli import freshness_impl
 
     freshness_impl()
-
-
-@app.command()
-def paper(
-    domain: str = typer.Argument("equities", help="Domain to paper trade"),
-) -> None:
-    """Start paper trading for a domain with pre-flight checks."""
-    from sibyl.cli.trading import paper_impl
-
-    paper_impl(domain)
 
 
 @app.command()
@@ -1283,6 +1283,12 @@ app.add_typer(options_app, name="options")
 from sibyl.cli.festina_cli import festina_app  # noqa: E402
 
 app.add_typer(festina_app, name="festina")
+
+# Paper-trading rollup CLI (2026-05-21 audit Phase 5b) — terminal-friendly
+# equivalent of the /api/portal/paper_trading dashboard endpoint.
+from sibyl.cli.paper_cli import paper_app  # noqa: E402
+
+app.add_typer(paper_app, name="paper")
 
 # Equities sub-app — currently exposes the ADR-002 §5.1 revalidation gate
 # (`sibyl equities revalidate`). Stream 7c.

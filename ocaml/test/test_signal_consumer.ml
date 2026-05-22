@@ -8,9 +8,12 @@ open Sibyl_trading
 (* ── Helpers ─────────────────────────────────── *)
 
 let tmp_base () =
-  let dir = sprintf "/tmp/sibyl_dx_test_sc_%d" (Random.int 100000) in
-  Core_unix.mkdir_p dir;
-  dir
+  (* mkdtemp (not mkdir_p + Random.int) so we get a guaranteed-fresh dir.
+     The previous pattern collided with stale dirs from prior runs on the
+     gmk runner pool, and Bridge.create's cleanup_stale conservatively
+     preserves files of "ownership unclear" — which caused
+     test_consume_empty to see a 40h-old signals.json and fail. *)
+  Core_unix.mkdtemp "/tmp/sibyl_dx_test_sc_"
 
 let make_bridge () =
   let base_dir = tmp_base () in

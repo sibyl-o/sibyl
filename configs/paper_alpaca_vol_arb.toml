@@ -1,0 +1,43 @@
+# Sibyl-DX paper trading — Alpaca vol arb variant.
+#
+# Sibling of paper_alpaca_delta_hedge.toml (CSP). Uses the OCaml
+# vol_arb strategy: SVI/SABR surface fit + 2σ entry, 0.5σ exit.
+# Disperses risk across index ETFs + single-name calls/puts.
+#
+# Free-tier Alpaca IV is sparse — pairs with the IV inversion fallback
+# (live_surface.ml::effective_iv) when chain IV = 0.
+
+[exchange]
+exchange = "alpaca"
+paper_mode = true
+
+[general]
+mode = "paper"
+checkpoint_path = "data/dx_paper_alpaca_vol_arb_checkpoint.json"
+ipc_dir = "/tmp/sibyl-dx"
+instruments = [
+    "SPY", "QQQ",                  # index vol
+    "AAPL", "MSFT", "NVDA",        # liquid mega-caps
+    "TSLA", "AMD",                 # vol-rich
+]
+
+[strategy]
+name = "vol_arb"
+
+[vol_arb]
+entry_z = 2.0
+exit_z = 0.5
+max_lots = 5
+refit_ticks = 10
+
+[risk]
+initial_balance_cents = 5000000   # $50k slice
+max_abs_delta = 0.40
+max_abs_gamma = 0.08
+max_abs_vega = 400.0
+max_concentration = 12.0
+max_daily_loss_pct = 0.04
+max_drawdown_pct = 0.12
+max_consecutive_errors = 10
+max_position_pct = 10.0
+max_exposure_pct = 45.0

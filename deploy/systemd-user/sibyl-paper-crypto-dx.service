@@ -1,0 +1,27 @@
+[Unit]
+Description=Sibyl crypto paper trader (OCaml DX bridge)
+# Runs alongside (not instead of) sibyl-paper-crypto.service. The
+# canonical paper trader writes to data/paper_crypto_state.json; this
+# variant writes to data/paper_state_dx.json and emits signals to
+# /tmp/sibyl-dx/ which the OCaml sibyl-dx-paper.service consumes.
+#
+# Per the 2026-05-21 paper-trading audit (Phase 4a), the DX bridge is
+# already wired (src/sibyl/ipc/bridge.py:DXBridge) and the OCaml side
+# is already running — this unit adds the Python signal-emitting half.
+After=network-online.target
+Wants=network-online.target
+
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl (postmortem 2026-05-13 #14)"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --paper --config configs/paper_crypto_dx.toml --domain crypto --yes
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

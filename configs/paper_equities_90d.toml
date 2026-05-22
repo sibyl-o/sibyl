@@ -1,0 +1,54 @@
+# Sibyl — Paper Trading Config for Equities at 90d horizon
+# Usage: uv run sibyl run --paper --config configs/paper_equities_90d.toml
+#
+# Part of the 30/60/90/120/250d horizon stratification (2026-05-21
+# paper-trading audit, Phase 1).
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 2_500_000
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.20
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.95
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 0
+max_contracts_per_signal = 1
+kelly_fraction_cap = 0.10
+use_meta_labeling = false
+round_trip_cost_cents = 0
+
+[monitoring]
+log_trades = true
+log_dir = ""
+
+[domains.equities]
+enabled = true
+model_dir = "models/equities_v7_90d"
+data_dir = "data/equities"
+
+[trader]
+mode = "paper"
+domain = "equities"
+exchange = "alpaca"
+# Daily cadence — quarterly horizon, daily rebalance is plenty.
+poll_interval_seconds = 86400.0
+paper_spread_cents = 2
+paper_slippage_cents = 0
+checkpoint_path = "data/paper_equities_90d_state.json"
+# Regenerate after training the 90d model:
+#   sibyl rank --model models/equities_v7_90d --top 20
+contract_ids = []
+
+[allocation]
+enabled = false
+
+[claude_overseer]
+enabled = false
+mode = "advisory"

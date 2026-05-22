@@ -93,8 +93,21 @@ class FestinaRunRepository:
         self._publish_run_completed(run_id, result)
         return run_id
 
-    def insert_run_and_shadow(self, result: FestinaRunResult, notes: str = "") -> int:
+    def insert_run_and_shadow(
+        self,
+        result: FestinaRunResult,
+        notes: str = "",
+        *,
+        baseline_tickers: list[str] | None = None,
+    ) -> int:
         """Persist run + shadow rows atomically in a single transaction.
+
+        ``baseline_tickers`` (added 2026-05-21 audit Phase 3) seeds the
+        ``equities_v7_baseline`` cohort in ``festina_shadow_pnl`` so the
+        composite-vs-baseline attribution chart on the Festina dashboard
+        has data. Caller resolves these from the production equities_v7
+        model's top-N rank — passing ``None`` skips the baseline cohort
+        (composite-only attribution, useful for tests).
 
         Required over the two-call pattern (`insert_run` + separate
         `FestinaShadowPortfolio.record_run`) because a crash between
@@ -146,6 +159,22 @@ class FestinaRunRepository:
             result.n_tickers_scored,
             len(shadow_rows),
         )
+        # Seed festina_shadow_pnl rows for the realized-P&L tracker
+        # (2026-05-21 audit Phase 3). Best-effort — a failure here
+        # must not poison the run itself. The maturity sweep
+        # (`sibyl festina mature`, daily) backfills exits.
+        try:
+            from sibyl.trading.festina.shadow_pnl import FestinaShadowPnL
+
+            composites = {ticker: score.composite for ticker, score in result.scores.items()}
+            FestinaShadowPnL(db=self.db).seed_run(
+                run_id=run_id,
+                verdicts=dict(result.verdicts),
+                composites=composites,
+                baseline_tickers=baseline_tickers,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("festina_shadow_pnl seed failed for run_id=%d: %s", run_id, exc)
         self._publish_run_completed(run_id, result)
         return run_id
 

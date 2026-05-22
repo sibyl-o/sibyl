@@ -1,0 +1,56 @@
+# Sibyl — Paper Trading Config for Equities at 30d horizon
+# Usage: uv run sibyl run --paper --config configs/paper_equities_30d.toml
+#
+# Part of the 30/60/90/120/250d horizon stratification (2026-05-21
+# paper-trading audit, Phase 1). The 250d primary lives in
+# configs/paper_equities.toml; each shorter horizon gets its own
+# checkpoint + poll cadence so equity curves diverge cleanly.
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 2_500_000     # $25,000 paper bankroll
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.20
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.95
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 0
+max_contracts_per_signal = 1
+kelly_fraction_cap = 0.10
+use_meta_labeling = false
+round_trip_cost_cents = 0
+
+[monitoring]
+log_trades = true
+log_dir = ""
+
+[domains.equities]
+enabled = true
+model_dir = "models/equities_v7_30d"
+data_dir = "data/equities"
+
+[trader]
+mode = "paper"
+domain = "equities"
+exchange = "alpaca"
+# 4-hour cadence — short horizon wants more frequent re-evaluation.
+poll_interval_seconds = 14400.0
+paper_spread_cents = 2
+paper_slippage_cents = 0
+checkpoint_path = "data/paper_equities_30d_state.json"
+# Regenerate after training the 30d model:
+#   sibyl rank --model models/equities_v7_30d --top 20
+contract_ids = []
+
+[allocation]
+enabled = false
+
+[claude_overseer]
+enabled = false
+mode = "advisory"

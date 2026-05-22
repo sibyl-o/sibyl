@@ -62,3 +62,36 @@ name = "equities_v8c_shadow"
 model_id = "equities_v8c"
 kelly_cap = 0.10
 edge_gate_bps = 0
+
+# Horizon-stratified variants (2026-05-21 paper-trading audit, Phase 1).
+# Each rolls up to /api/tournament so the dashboard can compare Sharpe
+# across short/medium/long horizons of the same model family.
+[[variants.equities]]
+name = "equities_v7_30d"
+model_id = "equities_v7_30d"
+kelly_cap = 0.10
+edge_gate_bps = 0
+
+[[variants.equities]]
+name = "equities_v7_60d"
+model_id = "equities_v7_60d"
+kelly_cap = 0.10
+edge_gate_bps = 0
+
+[[variants.equities]]
+name = "equities_v7_90d"
+model_id = "equities_v7_90d"
+kelly_cap = 0.10
+edge_gate_bps = 0
+
+[[variants.equities]]
+name = "equities_v7_120d"
+model_id = "equities_v7_120d"
+kelly_cap = 0.10
+edge_gate_bps = 0
+
+[[variants.equities]]
+name = "equities_v7_250d"
+model_id = "equities_v7"
+kelly_cap = 0.10
+edge_gate_bps = 0

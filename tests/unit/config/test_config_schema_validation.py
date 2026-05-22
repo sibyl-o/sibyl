@@ -99,19 +99,17 @@ def test_configs_directory_is_non_empty() -> None:
 # Each entry is (filename, sample-of-drifting-keys) so the operator
 # can prioritize. Catalog generated 2026-05-02 P1-7 sweep.
 _KNOWN_SCHEMA_DRIFT: dict[str, str] = {
-    # RiskConfig drift — uses `bankroll_cents` not `initial_balance_cents`,
-    # `max_total_exposure_pct` not `max_exposure_pct`, no Greeks limits.
-    "paper_alpaca_delta_hedge.toml": "RiskConfig: initial_balance_cents/max_abs_*",
-    "paper_alpaca_dx_full.toml": "RiskConfig: initial_balance_cents/max_abs_*",
     # TraderConfig drift — `auto_discover_contracts` should be
-    # `auto_generate_contracts`; `exchange` is not a TraderConfig field.
+    # `auto_generate_contracts`.
     "paper_harvester.toml": "TraderConfig: auto_discover_contracts",
-    "paper_copy_trader.toml": "TraderConfig: exchange",
-    "paper_deribit.toml": "TraderConfig: exchange",
-    "paper_kraken.toml": "TraderConfig: exchange",
-    "paper_public.toml": "TraderConfig: exchange",
+    # These configs still carry residual unknown keys beyond the now-
+    # recognized ``TraderConfig.exchange`` field. Each remains xfailed
+    # for its residual drift.
+    "paper_copy_trader.toml": "TraderConfig drift (residual)",
+    "paper_deribit.toml": "TraderConfig drift (residual)",
+    "paper_kraken.toml": "TraderConfig drift (residual)",
+    "paper_public.toml": "TraderConfig drift (residual)",
     "paper_economics.toml": "schema-drift (mixed)",
-    "paper_equities.toml": "schema-drift (mixed)",
     "paper_all_venues.toml": "schema-drift (mixed)",
 }
 

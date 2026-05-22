@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily Festina P&L maturity sweep
+# Daily 03:00 UTC — after market close on prior NY trading day, before
+# any operator workflow. The CLI is idempotent so a missed-then-caught-up
+# fire just matures the rows from the prior gap.
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+Unit=sibyl-festina-mature.service
+
+[Install]
+WantedBy=timers.target

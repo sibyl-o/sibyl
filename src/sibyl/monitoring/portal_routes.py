@@ -99,6 +99,14 @@ PAGES = {
     # open PRs with CI rollup, mergeable state, stacked-PR detection,
     # and a click-to-drill modal. Sits next to /cicd in the nav.
     "prs": "prs.html",
+    # Paper-soak board — ADR-004 promotion gate progress. Pre-existed
+    # without a PAGES entry, surfaced by 2026-05-21 audit.
+    "paper-soak": "paper-soak.html",
+    # Unified paper-trading dashboard (2026-05-21 audit, Phase 2).
+    # Aggregates per-book NAV / P&L / positions / soak verdict /
+    # tournament leaderboard / validator progress / activity tape so
+    # the operator has one page to answer "where am I and is it working?".
+    "paper-trading": "paper-trading.html",
     "settings": "settings.html",
 }
 
@@ -315,6 +323,26 @@ def _stamp_csp_nonce(body: str) -> str:
     from sibyl.monitoring.ops_dashboard import CSP_NONCE
 
     return _INLINE_SCRIPT_OPEN_RE.sub(f'<script nonce="{CSP_NONCE}">', body)
+
+
+def _infer_architecture(model_id: str | None) -> str:
+    """Heuristic: extract the DL architecture token from a model_id.
+
+    The v17 cohort uses ``crypto_<arch>_v17`` (e.g. ``crypto_mamba_v17``).
+    Production crypto is ``crypto_v16b`` — return "production" for those.
+    Falls back to "other" for anything unrecognized so the dashboard
+    column never shows "None".
+    """
+    if not model_id:
+        return "unknown"
+    known = ("tft", "mamba", "itransformer", "kan", "wavenet", "patchtst", "chronos")
+    lowered = model_id.lower()
+    for arch in known:
+        if f"_{arch}_" in lowered or lowered.startswith(f"{arch}_") or lowered.endswith(f"_{arch}"):
+            return arch
+    if "v16" in lowered or "v15" in lowered:
+        return "production"
+    return "other"
 
 
 def _read_page_fragment(name: str) -> str:
@@ -2676,6 +2704,241 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             },
         }
 
+    @router.get("/api/portal/paper_trading")
+    async def api_portal_paper_trading(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Unified paper-trading rollup — single source of truth across all books.
+
+        Joins:
+          * ``DashboardDataReader.read_paper_states()`` for per-book NAV /
+            realized + unrealized PnL / pnl_history sparkline / open
+            positions count / kill-switch state.
+          * Day-over-day and week-over-week PnL derived from each book's
+            ``pnl_history`` array (NY trading-day boundary).
+          * Per-book soak verdict from
+            :class:`sibyl.monitoring.paper_soak.PaperSoakProgress` so the
+            operator can see which books are inside the ADR-004 promotion
+            clock at a glance.
+
+        Per the 2026-05-21 paper-trading audit (Phase 2 / Gap G1, G6).
+        Backs the ``#paper-trading`` portal page; the page expands a row
+        to ``/api/portal/positions/ledger?account=paper:<domain>`` for
+        position detail and ``/api/trades`` for the activity tape.
+        """
+        try:
+            states = reader.read_paper_states()
+        except Exception as exc:  # noqa: BLE001 — never crash the dashboard
+            logger.warning("paper_trading: read_paper_states failed: %s", exc)
+            return {"rows": [], "summary": {}, "error": _safe_error(exc)}
+
+        # Soak progress — optional, may be empty if the table is unreachable.
+        soak_by_domain: dict[str, str] = {}
+        try:
+            from sibyl.monitoring.paper_soak import PaperSoakProgress
+
+            for r in PaperSoakProgress().report_all():
+                d = PaperSoakProgress.to_dict(r)
+                domain_key = d.get("domain")
+                verdict = d.get("gate_verdict")
+                if domain_key and verdict:
+                    soak_by_domain[domain_key] = verdict
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("paper_trading: soak progress unavailable: %s", exc)
+
+        # Build per-book rows. We expose only the fields the UI needs;
+        # the full state stays in ``/api/trading`` for compatibility.
+        rows: list[dict[str, Any]] = []
+        total_nav = 0
+        total_day_pnl = 0
+        n_halted = 0
+        for s in states:
+            pnl_history = s.get("pnl_history") or []
+            equity = int(s.get("equity_cents") or 0)
+            initial = int(s.get("initial_equity_cents") or 0)
+            # Day / week PnL derived from pnl_history. The first entry
+            # older than `cutoff` is the reference equity; current minus
+            # reference = window PnL. Falls back to 0 on insufficient
+            # history (a freshly-started book).
+            import time as _t
+
+            now_s = _t.time()
+
+            def _pnl_window(seconds: int, history: list[Any] = pnl_history) -> int:
+                if not history:
+                    return 0
+                cutoff = now_s - seconds
+                ref_equity: int | None = None
+                for h in history:
+                    try:
+                        ts = float(h.get("ts") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if ts <= cutoff:
+                        ref_equity = int(h.get("equity_cents") or 0)
+                if ref_equity is None:
+                    # All history is inside the window — use the oldest.
+                    first = history[0]
+                    ref_equity = (
+                        int(first.get("equity_cents") or 0) if isinstance(first, dict) else 0
+                    )
+                return equity - ref_equity
+
+            day_pnl = _pnl_window(24 * 3600)
+            wk_pnl = _pnl_window(7 * 24 * 3600)
+            mo_pnl = _pnl_window(30 * 24 * 3600)
+
+            domain = s.get("domain") or ""
+            row = {
+                "book": s.get("label") or s.get("version") or s.get("file"),
+                "domain": domain,
+                "model_id": s.get("version") or "",
+                "bankroll_cents": initial,
+                "nav_cents": equity,
+                "realized_pnl_cents": int(s.get("realized_pnl_cents") or 0),
+                "unrealized_pnl_cents": int(s.get("unrealized_pnl_cents") or 0),
+                "day_pnl_cents": day_pnl,
+                "wk_pnl_cents": wk_pnl,
+                "mo_pnl_cents": mo_pnl,
+                "n_positions": int(s.get("open_positions") or 0),
+                "kill_switch_active": bool(s.get("kill_switch_active")),
+                "state_age_s": s.get("state_age_s"),
+                "soak_verdict": soak_by_domain.get(domain),
+                "sharpe": s.get("sharpe"),
+                "sortino": s.get("sortino"),
+                "max_drawdown_pct": s.get("max_drawdown_pct"),
+                "trade_count": int(s.get("trade_count") or 0),
+                "win_rate": s.get("win_rate"),
+                # Sparkline source — pnl_history equity series, trimmed to
+                # last 50 points to keep payload small.
+                "sparkline": [
+                    int(h.get("equity_cents") or 0)
+                    for h in pnl_history[-50:]
+                    if isinstance(h, dict)
+                ],
+            }
+            rows.append(row)
+            total_nav += equity
+            total_day_pnl += day_pnl
+            if row["kill_switch_active"]:
+                n_halted += 1
+
+        summary = {
+            "total_nav_cents": total_nav,
+            "total_day_pnl_cents": total_day_pnl,
+            "n_books": len(rows),
+            "n_books_armed": len(rows) - n_halted,
+            "n_halted": n_halted,
+        }
+        return {"rows": rows, "summary": summary}
+
+    @router.get("/api/portal/validator_progress")
+    async def api_portal_validator_progress(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-model_id Brier rollup from the validator outcomes ledger.
+
+        Reads ``data/validator_outcomes.jsonl`` (written by
+        :class:`sibyl.trading.validator_outcome_ledger.ValidatorOutcomeRecorder`
+        on every settlement). Computes per-(model_id, architecture) Brier
+        score over 7-day and 30-day windows.
+
+        This is the "are we making progress?" surface for cohort shadow
+        traders — the v17 crypto cohort (TFT/Mamba/iTransformer/KAN/
+        WaveNet) emits decisions with ``model_id=crypto_<arch>_v17``;
+        production crypto emits with ``model_id=crypto_v16b``. Ranking
+        them lets the operator see who's pulling ahead.
+
+        Per the 2026-05-21 paper-trading audit, Phase 5.
+        """
+        try:
+            from sibyl.trading.validator_outcome_ledger import load_outcomes
+        except Exception as exc:  # noqa: BLE001
+            return {"rows": [], "error": f"loader import failed: {exc}"}
+
+        from datetime import UTC, datetime, timedelta
+
+        try:
+            rows_raw = load_outcomes()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("validator_progress: load_outcomes failed: %s", exc)
+            return {"rows": [], "error": _safe_error(exc)}
+
+        now = datetime.now(tz=UTC)
+        cutoff_7d = now - timedelta(days=7)
+        cutoff_30d = now - timedelta(days=30)
+
+        # Accumulators per model_id.
+        agg: dict[str, dict[str, Any]] = {}
+
+        def _parse_ts(s: Any) -> datetime | None:
+            if not s:
+                return None
+            try:
+                dt = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=UTC)
+                return dt
+            except (ValueError, TypeError):
+                return None
+
+        for row in rows_raw:
+            model_id = row.get("model_id") or "unattributed"
+            settled_at = _parse_ts(row.get("settled_at"))
+            if settled_at is None:
+                continue
+            predicted_prob = row.get("signal_predicted_prob")
+            outcome_yes = row.get("actual_outcome_yes")
+            if predicted_prob is None or outcome_yes is None:
+                continue
+            try:
+                p = float(predicted_prob)
+                y = 1.0 if bool(outcome_yes) else 0.0
+            except (TypeError, ValueError):
+                continue
+            brier = (p - y) ** 2
+
+            bucket = agg.setdefault(
+                model_id,
+                {
+                    "model_id": model_id,
+                    "architecture": _infer_architecture(model_id),
+                    "n_7d": 0,
+                    "brier_sum_7d": 0.0,
+                    "n_30d": 0,
+                    "brier_sum_30d": 0.0,
+                },
+            )
+            if settled_at >= cutoff_30d:
+                bucket["n_30d"] += 1
+                bucket["brier_sum_30d"] += brier
+                if settled_at >= cutoff_7d:
+                    bucket["n_7d"] += 1
+                    bucket["brier_sum_7d"] += brier
+
+        rows: list[dict[str, Any]] = []
+        for b in agg.values():
+            brier_7d = (b["brier_sum_7d"] / b["n_7d"]) if b["n_7d"] > 0 else None
+            brier_30d = (b["brier_sum_30d"] / b["n_30d"]) if b["n_30d"] > 0 else None
+            rows.append(
+                {
+                    "model_id": b["model_id"],
+                    "architecture": b["architecture"],
+                    "n_7d": b["n_7d"],
+                    "brier_7d": brier_7d,
+                    "n_30d": b["n_30d"],
+                    "brier_30d": brier_30d,
+                }
+            )
+
+        # Rank by 30d Brier (lower = better). Models with no 30d sample
+        # sort to the bottom.
+        rows.sort(key=lambda r: r["brier_30d"] if r["brier_30d"] is not None else 9.99)
+        for i, r in enumerate(rows, start=1):
+            r["rank_30d"] = i if r["brier_30d"] is not None else None
+
+        return {"rows": rows, "n_models": len(rows)}
+
     @router.get("/api/portal/cicd")
     async def api_portal_cicd(
         _role: Role = require_role(Role.ANALYST),
@@ -3619,6 +3882,305 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             logger.warning("paper_soak detail failed for %s: %s", domain, exc)
             return {"domain": domain, "error": _safe_error(exc)}
 
+    # -- Paper book / DX strategies / data freshness / Festina P&L ---------
+    #
+    # Backs the `paper-book.html` page added by the 2026-05-21 audit. All
+    # endpoints soft-fail to "no data" so partial outages render rather
+    # than 500-ing the page.
+
+    @router.get("/api/portal/paper-book/summary")
+    async def api_portal_paper_book_summary(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Domain strip: one row per paper trader with equity / pnl / pos count."""
+        try:
+            states = reader.read_paper_states()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("paper-book summary: read_paper_states failed: %s", exc)
+            return {"traders": [], "count": 0, "error": _safe_error(exc)}
+        traders: list[dict[str, Any]] = []
+        for s in states:
+            equity = (
+                int(s.get("initial_equity_cents") or 0)
+                + int(s.get("realized_pnl_cents") or 0)
+                + int(s.get("unrealized_pnl_cents") or 0)
+            )
+            traders.append(
+                {
+                    "label": s.get("label") or s.get("version"),
+                    "domain": s.get("domain"),
+                    "version": s.get("version"),
+                    "model_status": s.get("model_status", "unknown"),
+                    "equity_cents": equity,
+                    "realized_pnl_cents": int(s.get("realized_pnl_cents") or 0),
+                    "unrealized_pnl_cents": int(s.get("unrealized_pnl_cents") or 0),
+                    "open_positions": int(s.get("open_positions") or 0),
+                    "kill_switch_active": bool(s.get("kill_switch_active")),
+                    "last_activity_at": s.get("last_activity_at"),
+                }
+            )
+        # Stable sort by label for deterministic UI ordering.
+        traders.sort(key=lambda t: (t.get("domain") or "", t.get("label") or ""))
+        return {"traders": traders, "count": len(traders)}
+
+    @router.get("/api/portal/data-freshness")
+    async def api_portal_data_freshness(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-source data feed status: env-var present + last fetch age.
+
+        Mirrors the audit script's data-feeds table so the dashboard
+        surfaces in real-time what `scripts/audits/paper_trading_audit.py`
+        captures in the markdown snapshot.
+        """
+        import os
+        import time as _time
+        from pathlib import Path as _Path
+
+        feeds = [
+            ("FMP", "FMP_API_KEY", ["data/festina/fundamentals.json"]),
+            (
+                "UnusualWhales",
+                "UW_API_KEY",
+                [
+                    "data/festina/insider.json",
+                    "data/festina/dark_pool.json",
+                    "data/festina/options_flow.json",
+                ],
+            ),
+            (
+                "CryptoQuant",
+                "CRYPTOQUANT_API_KEY",
+                [
+                    "data/crypto/exchange_flow_btc_reserve.parquet",
+                    "data/crypto/exchange_flow_btc_inflow.parquet",
+                ],
+            ),
+            (
+                "Polygon",
+                "POLYGON_API_KEY",
+                ["data/equities/splits.parquet", "data/equities/dividends.parquet"],
+            ),
+            (
+                "FRED",
+                "FRED_API_KEY",
+                ["data/crypto/macro_vix.parquet", "data/crypto/macro_dgs10.parquet"],
+            ),
+            ("Finnhub", "FINNHUB_API_KEY", ["data/equities/earnings_calendar.parquet"]),
+            ("Alpaca IEX", "APCA_API_KEY_ID", ["data/equities/prices"]),
+            ("Kraken", "KRAKEN_API_KEY", ["data/crypto/kraken"]),
+            ("Kalshi", "KALSHI_KEY_ID", []),
+            ("Deribit", "DERIBIT_CLIENT_ID", ["/tmp/sibyl-dx/deribit_edges.json"]),
+            ("nflfastR", None, ["data/nfl"]),
+            ("Statcast (MLB)", None, ["data/mlb"]),
+        ]
+        now = _time.time()
+        results = []
+        for source, env_var, probes in feeds:
+            env_present = None if env_var is None else bool(os.environ.get(env_var))
+            newest: float | None = None
+            for p in probes:
+                cand = _Path(p) if p.startswith("/") else project_root / p
+                if cand.is_dir():
+                    for f in cand.rglob("*"):
+                        if f.is_file():
+                            try:
+                                m = f.stat().st_mtime
+                            except OSError:
+                                continue
+                            if newest is None or m > newest:
+                                newest = m
+                else:
+                    try:
+                        m = cand.stat().st_mtime
+                        if newest is None or m > newest:
+                            newest = m
+                    except OSError:
+                        continue
+            age_s = None if newest is None else (now - newest)
+            results.append(
+                {
+                    "source": source,
+                    "env_var": env_var,
+                    "env_present": env_present,
+                    "last_fetch_at": (
+                        datetime.fromtimestamp(newest, tz=UTC).isoformat() if newest else None
+                    ),
+                    "age_s": age_s,
+                    "status": (
+                        "missing"
+                        if newest is None
+                        else "stale"
+                        if age_s and age_s > 86400 * 2
+                        else "fresh"
+                    ),
+                }
+            )
+        return {"feeds": results, "count": len(results)}
+
+    @router.get("/api/portal/dx-strategies")
+    async def api_portal_dx_strategies(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-strategy DX checkpoint summary (paper books only).
+
+        Walks `data/dx_paper_*_checkpoint.json` — one per OCaml DX
+        paper strategy — and surfaces NAV / position count / age. The
+        existing /api/portfolio-greeks endpoint covers cross-strategy
+        Greeks; this answers "per-strategy P&L".
+        """
+        import time as _time
+
+        data_dir = project_root / "data"
+        if not data_dir.is_dir():
+            return {"strategies": [], "count": 0}
+        out: list[dict[str, Any]] = []
+        now = _time.time()
+        for ckpt_path in sorted(data_dir.glob("dx_paper*checkpoint.json")):
+            try:
+                age_s = now - ckpt_path.stat().st_mtime
+                blob = json.loads(ckpt_path.read_text())
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("dx-strategies: %s parse failed: %s", ckpt_path.name, exc)
+                continue
+            # OCaml DX checkpoints share a rough shape — guard on dict.
+            if not isinstance(blob, dict):
+                continue
+            positions = blob.get("positions") or []
+            nav = blob.get("nav_cents") or blob.get("balance_cents") or blob.get("equity_cents")
+            realized = blob.get("realized_pnl_cents")
+            unrealized = blob.get("unrealized_pnl_cents")
+            strategy_name = blob.get("strategy") or ckpt_path.stem.replace("dx_paper_", "").replace(
+                "_checkpoint", ""
+            )
+            out.append(
+                {
+                    "strategy": strategy_name,
+                    "checkpoint": ckpt_path.name,
+                    "nav_cents": nav,
+                    "realized_pnl_cents": realized,
+                    "unrealized_pnl_cents": unrealized,
+                    "n_positions": (len(positions) if isinstance(positions, list) else 0),
+                    "age_s": age_s,
+                }
+            )
+        return {"strategies": out, "count": len(out)}
+
+    @router.get("/api/portal/equities-horizons")
+    async def api_portal_equities_horizons(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-horizon equities paper-trader equity series.
+
+        Sources `data/equities_h<H>/paper_state.json` for each of the
+        21/42/63/84/175 horizon paper traders, plus the canonical
+        252d trader (`data/equities/paper_state.json`).
+        """
+        data_dir = project_root / "data"
+        horizons: list[dict[str, Any]] = []
+        # Probe each horizon dir + the canonical 252d location.
+        candidates = [
+            (252, data_dir / "paper_state.json"),
+            (252, data_dir / "equities" / "paper_state.json"),
+        ]
+        for h in (21, 42, 63, 84, 175):
+            candidates.append((h, data_dir / f"equities_h{h}" / "paper_state.json"))
+        seen: set[int] = set()
+        for horizon, path in candidates:
+            if horizon in seen:
+                continue
+            if not path.is_file():
+                continue
+            try:
+                blob = json.loads(path.read_text())
+            except Exception:  # noqa: BLE001
+                continue
+            history = blob.get("pnl_history") or []
+            # Compact: keep at most last 252 points (1 trading year)
+            history_compact = history[-252:] if len(history) > 252 else history
+            equity = (
+                int(blob.get("initial_equity_cents") or 0)
+                + int(blob.get("realized_pnl_cents") or 0)
+                + int(blob.get("unrealized_pnl_cents") or 0)
+            )
+            positions = blob.get("positions") or {}
+            horizons.append(
+                {
+                    "horizon_days": horizon,
+                    "equity_cents": equity,
+                    "open_positions": (len(positions) if isinstance(positions, dict) else 0),
+                    "pnl_history": history_compact,
+                }
+            )
+            seen.add(horizon)
+        horizons.sort(key=lambda r: r["horizon_days"])
+        return {"horizons": horizons, "count": len(horizons)}
+
+    @router.get("/api/portal/festina/shadow-pnl")
+    async def api_portal_festina_shadow_pnl(
+        horizon: int = Query(default=90, ge=1, le=720),
+        benchmark: str = Query(default="SPY"),
+        limit: int = Query(default=180, ge=1, le=720),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Festina synthetic NAV series — answers _is Festina profitable?_
+
+        Reads `festina_shadow_equity` (migration 022) populated by
+        `sibyl festina backfill-shadow-pnl`. Returns one point per
+        (run, horizon, benchmark) ordered by snapshot_at, plus the
+        cumulative excess P&L total for the green/red header badge.
+        """
+        try:
+            from sibyl.db import SibylDatabase
+
+            db = SibylDatabase()
+            with db.get_connection() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT run_id, snapshot_at, nav_cents, long_pnl_cents,
+                           excess_pnl_cents, n_positions
+                    FROM festina_shadow_equity
+                    WHERE horizon_days = %s AND benchmark = %s
+                    ORDER BY snapshot_at DESC
+                    LIMIT %s
+                    """,
+                    (horizon, benchmark, limit),
+                )
+                rows = cur.fetchall()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("festina shadow_pnl read failed: %s", exc)
+            return {
+                "horizon_days": horizon,
+                "benchmark": benchmark,
+                "series": [],
+                "cumulative_excess_cents": 0,
+                "profitable": None,
+                "error": _safe_error(exc),
+            }
+
+        # Re-sort ASC for chart consumption.
+        rows = list(reversed(rows))
+        series = [
+            {
+                "run_id": int(r[0]),
+                "snapshot_at": (r[1].isoformat() if hasattr(r[1], "isoformat") else str(r[1])),
+                "nav_cents": int(r[2]),
+                "long_pnl_cents": int(r[3]),
+                "excess_pnl_cents": int(r[4]),
+                "n_positions": int(r[5]),
+            }
+            for r in rows
+        ]
+        cumulative = sum(int(s["excess_pnl_cents"]) for s in series)
+        return {
+            "horizon_days": horizon,
+            "benchmark": benchmark,
+            "series": series,
+            "cumulative_excess_cents": cumulative,
+            "profitable": (cumulative > 0) if series else None,
+            "n_rows": len(series),
+        }
+
     # -- Hover-card popover data --------------------------------------------
 
     @router.get("/api/portal/hover-card")
@@ -4332,6 +4894,143 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             logger.warning("revalidations route failed: %s", exc)
             return {"revalidations": [], "count": 0, "error": _safe_error(exc)}
 
+    @router.get("/api/festina/pnl")
+    async def api_festina_pnl(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Festina hypothetical P&L rollup (2026-05-21 audit Phase 3).
+
+        Aggregates ``festina_shadow_pnl`` matured rows by (cohort,
+        horizon_days) and emits the cumulative excess return %, hit
+        rate by verdict, Sharpe-ish ratio, and the
+        composite-vs-baseline attribution that answers "does the
+        Festina overlay add alpha?".
+
+        Path note: keeps ``/api/festina/...`` (no ``/portal`` prefix)
+        for consistency with ``/api/festina/revalidations``.
+
+        Shape:
+            {
+              "cohorts": {
+                "festina_composite":
+                    {"horizon_30d": {...}, "horizon_60d": {...}, "horizon_90d": {...}},
+                "equities_v7_baseline":
+                    {"horizon_30d": {...}, ...}
+              },
+              "attribution": {
+                "excess_vs_baseline_pct_30d": float,
+                "excess_vs_baseline_pct_60d": float,
+                "excess_vs_baseline_pct_90d": float
+              },
+              "hit_rate_by_verdict": {"HOLD": {"win": n, "loss": n}, ...},
+              "mature_n": int,
+              "pending_n": int
+            }
+        """
+        try:
+            from sibyl.db import get_db
+
+            db = get_db()
+        except Exception as exc:  # noqa: BLE001
+            return {"cohorts": {}, "attribution": {}, "error": f"db unavailable: {exc}"}
+
+        try:
+            with db.transaction() as conn:
+                with conn.cursor() as cur:
+                    # Per-cohort × horizon rollup of matured rows.
+                    cur.execute(
+                        """
+                        SELECT cohort, horizon_days,
+                               count(*)                                      AS n,
+                               avg(excess_return_pct)                        AS mean_excess_pct,
+                               stddev_pop(excess_return_pct)                 AS stddev_excess_pct,
+                               sum(hypothetical_pnl_cents)                   AS total_pnl_cents,
+                               sum(CASE WHEN excess_return_pct > 0 THEN 1 ELSE 0 END) AS wins,
+                               sum(CASE WHEN excess_return_pct < 0 THEN 1 ELSE 0 END) AS losses
+                        FROM festina_shadow_pnl
+                        WHERE matured = TRUE
+                          AND excess_return_pct IS NOT NULL
+                        GROUP BY cohort, horizon_days
+                        """
+                    )
+                    rollup = cur.fetchall()
+
+                    # Hit rate by verdict (composite cohort only).
+                    cur.execute(
+                        """
+                        SELECT verdict,
+                               sum(CASE WHEN excess_return_pct > 0 THEN 1 ELSE 0 END) AS wins,
+                               sum(CASE WHEN excess_return_pct < 0 THEN 1 ELSE 0 END) AS losses
+                        FROM festina_shadow_pnl
+                        WHERE matured = TRUE
+                          AND cohort = 'festina_composite'
+                          AND verdict IS NOT NULL
+                        GROUP BY verdict
+                        """
+                    )
+                    verdict_rows = cur.fetchall()
+
+                    # Pending count for the "still maturing" pill.
+                    cur.execute("SELECT count(*) FROM festina_shadow_pnl WHERE matured = FALSE")
+                    pending_n = int(cur.fetchone()[0] or 0)
+                    cur.execute("SELECT count(*) FROM festina_shadow_pnl WHERE matured = TRUE")
+                    mature_n = int(cur.fetchone()[0] or 0)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("festina_pnl query failed: %s", exc)
+            return {"cohorts": {}, "attribution": {}, "error": _safe_error(exc)}
+
+        cohorts: dict[str, dict[str, Any]] = {}
+        for row in rollup:
+            cohort, horizon, n, mean_pct, stddev_pct, pnl, wins, losses = row
+            cohort_key = str(cohort)
+            horizon_key = f"horizon_{int(horizon)}d"
+            mean_f = float(mean_pct) if mean_pct is not None else 0.0
+            stddev_f = float(stddev_pct) if stddev_pct is not None else 0.0
+            sharpe = (mean_f / stddev_f) if stddev_f > 0 else None
+            cohorts.setdefault(cohort_key, {})[horizon_key] = {
+                "n": int(n),
+                "mean_excess_pct": mean_f,
+                "stddev_excess_pct": stddev_f,
+                "total_pnl_cents": int(pnl or 0),
+                "wins": int(wins or 0),
+                "losses": int(losses or 0),
+                "sharpe": sharpe,
+            }
+
+        # Attribution = composite cohort mean excess minus baseline mean
+        # excess. Positive → Festina overlay added alpha over the v7
+        # rank baseline at that horizon. None on either side → no data.
+        attribution: dict[str, float | None] = {}
+        composite_stats = cohorts.get("festina_composite", {})
+        baseline_stats = cohorts.get("equities_v7_baseline", {})
+        for h in (30, 60, 90):
+            hk = f"horizon_{h}d"
+            c = composite_stats.get(hk, {})
+            b = baseline_stats.get(hk, {})
+            if c and b:
+                attribution[f"excess_vs_baseline_pct_{h}d"] = c.get("mean_excess_pct", 0.0) - b.get(
+                    "mean_excess_pct", 0.0
+                )
+            elif c:
+                # No baseline cohort seeded yet — surface composite mean
+                # directly so the panel renders something useful in the
+                # cold-start window.
+                attribution[f"excess_vs_baseline_pct_{h}d"] = c.get("mean_excess_pct")
+            else:
+                attribution[f"excess_vs_baseline_pct_{h}d"] = None
+
+        hit_rate_by_verdict: dict[str, dict[str, int]] = {
+            str(v): {"wins": int(w or 0), "losses": int(loss or 0)} for v, w, loss in verdict_rows
+        }
+
+        return {
+            "cohorts": cohorts,
+            "attribution": attribution,
+            "hit_rate_by_verdict": hit_rate_by_verdict,
+            "mature_n": mature_n,
+            "pending_n": pending_n,
+        }
+
     @router.get("/api/portal/worklist")
     async def api_portal_worklist(
         _role: Role = require_role(Role.ANALYST),
@@ -4625,42 +5324,6 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         except Exception as exc:  # noqa: BLE001 — never error-page the dashboard
             logger.exception("lessons read failed")
             return {"lessons": [], "count": 0, "error": _safe_error(exc)}
-
-    @router.get("/api/portal/lessons/lookup")
-    async def api_portal_lessons_lookup(
-        topic: str = Query(..., min_length=1, max_length=200),
-        limit: int = Query(default=5, ge=1, le=50),
-        _role: Role = require_role(Role.ANALYST),
-    ) -> dict[str, Any]:
-        """Topic-search the lessons store (audit 2026-05-21 L1).
-
-        Surfaces the consult-on-incident view: an operator (or OpenClaw)
-        passes a kill-switch reason or flash-crash type, gets the N most
-        recent matching lessons back. Mirrors what
-        ``KillSwitch._trigger`` logs inline at trip-time, so dashboard
-        and journalctl agree.
-
-        Match shape: case-insensitive substring against ``summary``.
-        Excludes superseded lessons by default. Auth: ANALYST.
-        """
-        try:
-            from sibyl.learning.lessons import LessonsStore
-
-            store = LessonsStore()
-            lessons = store.lookup_by_topic(topic, limit=limit)
-            return {
-                "topic": topic,
-                "lessons": [lesson.to_dict() for lesson in lessons],
-                "count": len(lessons),
-            }
-        except Exception as exc:  # noqa: BLE001 — never error-page the dashboard
-            logger.exception("lessons lookup failed for topic=%r", topic)
-            return {
-                "topic": topic,
-                "lessons": [],
-                "count": 0,
-                "error": _safe_error(exc),
-            }
 
     @router.post("/api/portal/lessons")
     async def api_portal_lessons_write(
