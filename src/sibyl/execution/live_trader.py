@@ -1572,13 +1572,23 @@ class LiveTrader:
                             3,
                         )
                         if self._consecutive_recon_critical >= threshold:
-                            logger.error(
-                                "Reconciliation: %d consecutive critical "
-                                "rounds — triggering kill switch",
-                                self._consecutive_recon_critical,
-                            )
                             ks = self._risk_manager.kill_switch
                             if not ks.is_triggered:
+                                # Audit 2026-05-21 AU-3: bind a trace_id to
+                                # structlog contextvars so KillSwitch._persist_trip
+                                # picks it up and writes a non-null trace_id to
+                                # sibyl_events. Pre-fix: reconciliation_escalation
+                                # halts had trace_id=null in /api/portal/halts/active
+                                # while daily_loss halts had a populated trace_id.
+                                recon_trace_id = uuid.uuid4().hex[:12]
+                                structlog.contextvars.bind_contextvars(
+                                    trace_id=recon_trace_id,
+                                )
+                                logger.error(
+                                    "Reconciliation: %d consecutive critical "
+                                    "rounds — triggering kill switch",
+                                    self._consecutive_recon_critical,
+                                )
                                 # M11: Uses private _trigger() because manual_trigger()
                                 # doesn't accept value/threshold for audit logging.
                                 # TODO: Add public trigger_with_context() to KillSwitch.
@@ -1590,7 +1600,27 @@ class LiveTrader:
                                     orders_open=0,
                                 )
                                 await self._handle_kill_switch(ks_event)
-                        if self._alert_manager:
+                            else:
+                                # Already halted; the discrepancy is persistent.
+                                # Log at info-level so the operator can still see
+                                # cycle progress without the misleading
+                                # "triggering kill switch" spam (audit 2026-05-21
+                                # AU-1: paper-crypto consecutive=14, paper-nhl
+                                # consecutive=7 today, all post-trip cycles).
+                                logger.info(
+                                    "Reconciliation: %d consecutive critical "
+                                    "rounds — kill switch already triggered, "
+                                    "persistent discrepancy",
+                                    self._consecutive_recon_critical,
+                                )
+                        if self._alert_manager and not (
+                            self._risk_manager.kill_switch.is_triggered
+                            and self._consecutive_recon_critical > threshold
+                        ):
+                            # Suppress per-cycle alert spam once already halted
+                            # AND past threshold — first trip still alerts via
+                            # _handle_kill_switch above. Pre-threshold cycles
+                            # (consecutive < threshold) still alert.
                             self._alert_manager.alert_risk_breach(
                                 "reconciliation",
                                 f"{report.critical_count} critical discrepancies "
