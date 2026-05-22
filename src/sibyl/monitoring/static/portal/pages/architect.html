@@ -130,7 +130,7 @@
           </details>`;
       }).join("");
     } catch (err) {
-      root.innerHTML = `<div class="page-error">synthesis read failed: ${err}</div>`;
+      root.innerHTML = `<div class="page-error">synthesis read failed: ${App.escapeHtml(String(err))}</div>`;
     }
   }
 
@@ -155,7 +155,7 @@
         ],
       });
     } catch (err) {
-      root.innerHTML = `<div class="page-error">${err}</div>`;
+      root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   }
 
@@ -181,7 +181,7 @@
         ],
       });
     } catch (err) {
-      root.innerHTML = `<div class="page-error">${err}</div>`;
+      root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   }
 
@@ -210,7 +210,7 @@
           recs.map(r => `<li>${App.escapeHtml(String(r))}</li>`).join("") +
           '</ul>'}`;
     } catch (err) {
-      root.innerHTML = `<div class="page-error">${err}</div>`;
+      root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   }
 })();
