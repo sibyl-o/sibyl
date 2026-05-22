@@ -897,6 +897,103 @@ class TestDLInferenceWiring:
         assert result.get("mamba_prob") == pytest.approx(0.63)
         assert result.get("stacker_disabled") is True
 
+
+class TestStackerSafeFlag:
+    """SIBYL_CRYPTO_STACKER_ENABLED env-flag (task #31 / B1).
+
+    Default-off preserves the pre-flag behavior asserted by TestDLInferenceWiring;
+    flag-on engages the loaded DirichletStacker via combine() and overrides the
+    final probability. Defends three properties: default-off, flag-on engagement,
+    and crash-resilience (a stacker error must not abort predict_full)."""
+
+    def test_default_off_preserves_disabled_behavior(self, tmp_path, monkeypatch):
+        """No env var → stacker_disabled=True, raw ml_prob retained."""
+        monkeypatch.delenv("SIBYL_CRYPTO_STACKER_ENABLED", raising=False)
+        model_dir = _make_model_with_features(tmp_path)
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+        model._extractor = MagicMock()
+        model._extractor.extract.return_value = {
+            "ret_1d": 0.01,
+            "vol_7d": 0.3,
+            "moneyness": 1.0,
+        }
+        prices = _make_prices(50)
+        meta = _btc_metadata()
+        result = model.predict_full("KXBTC-test-T100000", meta, prices=prices)
+        assert result.get("stacker_disabled") is True
+        assert "stacker_combined_prob" not in result
+
+    def test_flag_on_engages_loaded_stacker(self, tmp_path, monkeypatch):
+        """SIBYL_CRYPTO_STACKER_ENABLED=1 + loaded stacker → combine() drives prob."""
+        monkeypatch.setenv("SIBYL_CRYPTO_STACKER_ENABLED", "1")
+        model_dir = _make_model_with_features(tmp_path)
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+
+        fake_stacker = MagicMock()
+        fake_stacker.combine.return_value = 0.7321
+        model._stacker = fake_stacker
+
+        model._extractor = MagicMock()
+        model._extractor.extract.return_value = {
+            "ret_1d": 0.01,
+            "vol_7d": 0.3,
+            "moneyness": 1.0,
+        }
+        prices = _make_prices(50)
+        meta = _btc_metadata()
+        result = model.predict_full("KXBTC-test-T100000", meta, prices=prices)
+        assert result.get("stacker_disabled") is False
+        assert result.get("stacker_combined_prob") == pytest.approx(0.7321)
+        assert result.get("probability") == pytest.approx(0.7321)
+        assert result.get("stacker_n_inputs", 0) >= 1
+        fake_stacker.combine.assert_called_once()
+
+    def test_flag_on_without_loaded_stacker_stays_disabled(self, tmp_path, monkeypatch):
+        """Flag on but self._stacker is None → no engagement, still disabled."""
+        monkeypatch.setenv("SIBYL_CRYPTO_STACKER_ENABLED", "1")
+        model_dir = _make_model_with_features(tmp_path)
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+        model._stacker = None  # explicit
+        model._extractor = MagicMock()
+        model._extractor.extract.return_value = {
+            "ret_1d": 0.01,
+            "vol_7d": 0.3,
+            "moneyness": 1.0,
+        }
+        prices = _make_prices(50)
+        meta = _btc_metadata()
+        result = model.predict_full("KXBTC-test-T100000", meta, prices=prices)
+        assert result.get("stacker_disabled") is True
+
+    def test_stacker_exception_falls_back_safely(self, tmp_path, monkeypatch):
+        """Stacker.combine raising must not abort predict_full; flag records error."""
+        monkeypatch.setenv("SIBYL_CRYPTO_STACKER_ENABLED", "1")
+        model_dir = _make_model_with_features(tmp_path)
+        model = CryptoPredictionModel(model_dir=str(model_dir))
+        model.load()
+
+        fake_stacker = MagicMock()
+        fake_stacker.combine.side_effect = RuntimeError("synthetic stacker crash")
+        model._stacker = fake_stacker
+
+        model._extractor = MagicMock()
+        model._extractor.extract.return_value = {
+            "ret_1d": 0.01,
+            "vol_7d": 0.3,
+            "moneyness": 1.0,
+        }
+        prices = _make_prices(50)
+        meta = _btc_metadata()
+        result = model.predict_full("KXBTC-test-T100000", meta, prices=prices)
+        # Crash recovered: disabled flag + error flag set, predict returned
+        assert result.get("stacker_disabled") is True
+        assert result.get("stacker_error") is True
+        # Final prob is still the raw ml_prob, not None / NaN
+        assert result.get("probability") is not None
+
     # --- _build_feature_sequence helper ---
 
     def test_build_feature_sequence_sufficient_history(self):
