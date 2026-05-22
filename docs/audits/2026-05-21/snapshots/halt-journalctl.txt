@@ -1,0 +1,63 @@
+=== paper-crypto recent halts/trips ===
+May 21 09:07:19 gmk sibyl[10148]: {"event": "Reconciliation found 1 discrepancies (1 critical)", "logger": "sibyl.execution.reconciliation", "level": "warning", "timestamp": "2026-05-21T13:07:19.975360Z"}
+May 21 09:07:19 gmk sibyl[10148]: {"event": "Reconciliation: ISSUES (1 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T13:07:19.976138Z"}
+May 21 09:07:19 gmk sibyl[10148]: {"event": "Reconciliation: 10 consecutive critical rounds \u2014 triggering kill switch", "logger": "sibyl.execution.live_trader", "level": "error", "timestamp": "2026-05-21T13:07:19.976278Z"}
+May 21 09:07:19 gmk sibyl[10148]: {"event": "[WARNING] Risk Breach: reconciliation: 1 critical discrepancies (consecutive=10) (contract: )", "logger": "sibyl.monitoring.alert_manager", "level": "warning", "timestamp": "2026-05-21T13:07:19.976403Z"}
+May 21 10:07:19 gmk sibyl[10148]: {"event": "Reconciliation found 1 discrepancies (1 critical)", "logger": "sibyl.execution.reconciliation", "level": "warning", "timestamp": "2026-05-21T14:07:19.983338Z"}
+May 21 10:07:19 gmk sibyl[10148]: {"event": "Reconciliation: ISSUES (1 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T14:07:19.983438Z"}
+May 21 10:07:19 gmk sibyl[10148]: {"event": "Reconciliation: 11 consecutive critical rounds \u2014 triggering kill switch", "logger": "sibyl.execution.live_trader", "level": "error", "timestamp": "2026-05-21T14:07:19.983487Z"}
+May 21 10:07:19 gmk sibyl[10148]: {"event": "[WARNING] Risk Breach: reconciliation: 1 critical discrepancies (consecutive=11) (contract: )", "logger": "sibyl.monitoring.alert_manager", "level": "warning", "timestamp": "2026-05-21T14:07:19.983546Z"}
+May 21 11:07:19 gmk sibyl[10148]: {"event": "Reconciliation found 1 discrepancies (1 critical)", "logger": "sibyl.execution.reconciliation", "level": "warning", "timestamp": "2026-05-21T15:07:19.995308Z"}
+May 21 11:07:19 gmk sibyl[10148]: {"event": "Reconciliation: ISSUES (1 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T15:07:19.995391Z"}
+May 21 11:07:19 gmk sibyl[10148]: {"event": "Reconciliation: 12 consecutive critical rounds \u2014 triggering kill switch", "logger": "sibyl.execution.live_trader", "level": "error", "timestamp": "2026-05-21T15:07:19.995435Z"}
+May 21 11:07:19 gmk sibyl[10148]: {"event": "[WARNING] Risk Breach: reconciliation: 1 critical discrepancies (consecutive=12) (contract: )", "logger": "sibyl.monitoring.alert_manager", "level": "warning", "timestamp": "2026-05-21T15:07:19.995492Z"}
+May 21 12:07:20 gmk sibyl[10148]: {"event": "Reconciliation found 1 discrepancies (1 critical)", "logger": "sibyl.execution.reconciliation", "level": "warning", "timestamp": "2026-05-21T16:07:20.007348Z"}
+May 21 12:07:20 gmk sibyl[10148]: {"event": "Reconciliation: ISSUES (1 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T16:07:20.007426Z"}
+May 21 12:07:20 gmk sibyl[10148]: {"event": "Reconciliation: 13 consecutive critical rounds \u2014 triggering kill switch", "logger": "sibyl.execution.live_trader", "level": "error", "timestamp": "2026-05-21T16:07:20.007464Z"}
+May 21 12:07:20 gmk sibyl[10148]: {"event": "[WARNING] Risk Breach: reconciliation: 1 critical discrepancies (consecutive=13) (contract: )", "logger": "sibyl.monitoring.alert_manager", "level": "warning", "timestamp": "2026-05-21T16:07:20.007516Z"}
+May 21 13:07:20 gmk sibyl[10148]: {"event": "Reconciliation found 1 discrepancies (1 critical)", "logger": "sibyl.execution.reconciliation", "level": "warning", "timestamp": "2026-05-21T17:07:20.009743Z"}
+May 21 13:07:20 gmk sibyl[10148]: {"event": "Reconciliation: ISSUES (1 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T17:07:20.009856Z"}
+May 21 13:07:20 gmk sibyl[10148]: {"event": "Reconciliation: 14 consecutive critical rounds \u2014 triggering kill switch", "logger": "sibyl.execution.live_trader", "level": "error", "timestamp": "2026-05-21T17:07:20.009925Z"}
+May 21 13:07:20 gmk sibyl[10148]: {"event": "[WARNING] Risk Breach: reconciliation: 1 critical discrepancies (consecutive=14) (contract: )", "logger": "sibyl.monitoring.alert_manager", "level": "warning", "timestamp": "2026-05-21T17:07:20.010006Z"}
+
+=== paper-nhl recent halts/trips ===
+May 21 09:07:13 gmk sibyl[10028]: {"event": "Reconciliation found 1 discrepancies (1 critical)", "logger": "sibyl.execution.reconciliation", "level": "warning", "timestamp": "2026-05-21T13:07:13.603375Z"}
+May 21 09:07:13 gmk sibyl[10028]: {"event": "Reconciliation: ISSUES (1 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T13:07:13.603470Z"}
+May 21 09:07:13 gmk sibyl[10028]: {"event": "Reconciliation: 3 consecutive critical rounds \u2014 triggering kill switch", "logger": "sibyl.execution.live_trader", "level": "error", "timestamp": "2026-05-21T13:07:13.603529Z"}
+May 21 09:07:13 gmk sibyl[10028]: {"event": "[WARNING] Risk Breach: reconciliation: 1 critical discrepancies (consecutive=3) (contract: )", "logger": "sibyl.monitoring.alert_manager", "level": "warning", "timestamp": "2026-05-21T13:07:13.603598Z"}
+May 21 10:07:13 gmk sibyl[10028]: {"event": "Reconciliation found 1 discrepancies (1 critical)", "logger": "sibyl.execution.reconciliation", "level": "warning", "timestamp": "2026-05-21T14:07:13.615329Z"}
+May 21 10:07:13 gmk sibyl[10028]: {"event": "Reconciliation: ISSUES (1 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T14:07:13.615412Z"}
+May 21 10:07:13 gmk sibyl[10028]: {"event": "Reconciliation: 4 consecutive critical rounds \u2014 triggering kill switch", "logger": "sibyl.execution.live_trader", "level": "error", "timestamp": "2026-05-21T14:07:13.615454Z"}
+May 21 10:07:13 gmk sibyl[10028]: {"event": "[WARNING] Risk Breach: reconciliation: 1 critical discrepancies (consecutive=4) (contract: )", "logger": "sibyl.monitoring.alert_manager", "level": "warning", "timestamp": "2026-05-21T14:07:13.615508Z"}
+May 21 11:07:13 gmk sibyl[10028]: {"event": "Reconciliation found 1 discrepancies (1 critical)", "logger": "sibyl.execution.reconciliation", "level": "warning", "timestamp": "2026-05-21T15:07:13.627544Z"}
+May 21 11:07:13 gmk sibyl[10028]: {"event": "Reconciliation: ISSUES (1 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T15:07:13.627631Z"}
+May 21 11:07:13 gmk sibyl[10028]: {"event": "Reconciliation: 5 consecutive critical rounds \u2014 triggering kill switch", "logger": "sibyl.execution.live_trader", "level": "error", "timestamp": "2026-05-21T15:07:13.627890Z"}
+May 21 11:07:13 gmk sibyl[10028]: {"event": "[WARNING] Risk Breach: reconciliation: 1 critical discrepancies (consecutive=5) (contract: )", "logger": "sibyl.monitoring.alert_manager", "level": "warning", "timestamp": "2026-05-21T15:07:13.627956Z"}
+May 21 12:07:13 gmk sibyl[10028]: {"event": "Reconciliation found 1 discrepancies (1 critical)", "logger": "sibyl.execution.reconciliation", "level": "warning", "timestamp": "2026-05-21T16:07:13.639719Z"}
+May 21 12:07:13 gmk sibyl[10028]: {"event": "Reconciliation: ISSUES (1 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T16:07:13.640906Z"}
+May 21 12:07:13 gmk sibyl[10028]: {"event": "Reconciliation: 6 consecutive critical rounds \u2014 triggering kill switch", "logger": "sibyl.execution.live_trader", "level": "error", "timestamp": "2026-05-21T16:07:13.641137Z"}
+May 21 12:07:13 gmk sibyl[10028]: {"event": "[WARNING] Risk Breach: reconciliation: 1 critical discrepancies (consecutive=6) (contract: )", "logger": "sibyl.monitoring.alert_manager", "level": "warning", "timestamp": "2026-05-21T16:07:13.641268Z"}
+May 21 13:07:13 gmk sibyl[10028]: {"event": "Reconciliation found 1 discrepancies (1 critical)", "logger": "sibyl.execution.reconciliation", "level": "warning", "timestamp": "2026-05-21T17:07:13.648425Z"}
+May 21 13:07:13 gmk sibyl[10028]: {"event": "Reconciliation: ISSUES (1 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T17:07:13.648536Z"}
+May 21 13:07:13 gmk sibyl[10028]: {"event": "Reconciliation: 7 consecutive critical rounds \u2014 triggering kill switch", "logger": "sibyl.execution.live_trader", "level": "error", "timestamp": "2026-05-21T17:07:13.648606Z"}
+May 21 13:07:13 gmk sibyl[10028]: {"event": "[WARNING] Risk Breach: reconciliation: 1 critical discrepancies (consecutive=7) (contract: )", "logger": "sibyl.monitoring.alert_manager", "level": "warning", "timestamp": "2026-05-21T17:07:13.648685Z"}
+
+=== paper-mlb recent halts/trips ===
+May 21 05:06:47 gmk sibyl[4030596]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T09:06:47.535458Z"}
+May 21 05:06:47 gmk sibyl[4030596]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T09:06:47.535538Z"}
+May 21 06:06:47 gmk sibyl[4030596]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T10:06:47.543038Z"}
+May 21 06:06:47 gmk sibyl[4030596]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T10:06:47.543184Z"}
+May 21 07:06:47 gmk sibyl[4030596]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T11:06:47.564281Z"}
+May 21 07:06:47 gmk sibyl[4030596]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T11:06:47.564447Z"}
+May 21 08:06:47 gmk sibyl[4030596]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T12:06:47.567386Z"}
+May 21 08:06:47 gmk sibyl[4030596]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T12:06:47.567460Z"}
+May 21 09:06:47 gmk sibyl[4030596]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T13:06:47.579446Z"}
+May 21 09:06:47 gmk sibyl[4030596]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T13:06:47.579532Z"}
+May 21 10:06:47 gmk sibyl[4030596]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T14:06:47.592151Z"}
+May 21 10:06:47 gmk sibyl[4030596]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T14:06:47.592261Z"}
+May 21 11:06:47 gmk sibyl[4030596]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T15:06:47.603530Z"}
+May 21 11:06:47 gmk sibyl[4030596]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T15:06:47.603625Z"}
+May 21 12:06:47 gmk sibyl[4030596]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T16:06:47.615719Z"}
+May 21 12:06:47 gmk sibyl[4030596]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T16:06:47.615805Z"}
+May 21 13:06:47 gmk sibyl[4030596]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T17:06:47.617875Z"}
+May 21 13:06:47 gmk sibyl[4030596]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T17:06:47.617986Z"}

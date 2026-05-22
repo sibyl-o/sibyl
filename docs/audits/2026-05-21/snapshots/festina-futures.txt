@@ -1,0 +1,68 @@
+=== festina source freshness ===
+May 21 13:21 /home/sibyl/sibyl/data/festina/accumulation.json
+May 21 13:32 /home/sibyl/sibyl/data/festina/analyst.json
+May 20 21:17 /home/sibyl/sibyl/data/festina/dark_pool.json
+May 19 09:02 /home/sibyl/sibyl/data/festina/equities_v7.json
+May 21 13:48 /home/sibyl/sibyl/data/festina/fundamentals.json
+May 20 21:12 /home/sibyl/sibyl/data/festina/insider.json
+May 21 08:42 /home/sibyl/sibyl/data/festina/nightly_2026-05-21.json
+May 20 21:20 /home/sibyl/sibyl/data/festina/options_flow.json
+May 21 08:42 /home/sibyl/sibyl/data/festina/stress_headroom.json
+May 21 08:42 /home/sibyl/sibyl/data/festina/vol_term.json
+May 21 08:42 /home/sibyl/sibyl/data/festina/vrp.json
+
+=== festina-uw-scoring last run ===
+● sibyl-festina-uw-scoring.timer - Sibyl Festina UW daily scoring (21:00 ET, ahead of v7-bootstrap at 22:00)
+     Loaded: loaded (/home/sibyl/.config/systemd/user/sibyl-festina-uw-scoring.timer; enabled; preset: enabled)
+     Active: active (waiting) since Mon 2026-05-11 04:02:27 EDT; 1 week 3 days ago
+ Invocation: e2e52fc420ac4843916d18a33b09e88c
+    Trigger: Thu 2026-05-21 21:07:01 EDT; 7h left
+   Triggers: ● sibyl-festina-uw-scoring.service
+
+May 21 13:10:32 gmk systemd[1257]: /home/sibyl/.config/systemd/user/sibyl-festina-uw-scoring.timer:12: Unknown key 'Timezone' in section [Timer], ignoring.
+May 21 13:12:21 gmk systemd[1257]: /home/sibyl/.config/systemd/user/sibyl-festina-uw-scoring.timer:12: Unknown key 'Timezone' in section [Timer], ignoring.
+May 21 13:24:03 gmk systemd[1257]: /home/sibyl/.config/systemd/user/sibyl-festina-uw-scoring.timer:12: Unknown key 'Timezone' in section [Timer], ignoring.
+
+=== festina-uw-scoring journal ===
+-- No entries --
+
+=== paper-futures activity ===
+=== paper-futures status ===
+● sibyl-paper-futures.service - Sibyl futures paper trader (TSMOM overlay — ADR-003 Phase 1)
+     Loaded: loaded (/home/sibyl/.config/systemd/user/sibyl-paper-futures.service; disabled; preset: enabled)
+     Active: active (running) since Mon 2026-05-18 14:03:28 EDT; 2 days ago
+ Invocation: 36cd2ca314d4463eb210b7457988918a
+TriggeredBy: ● sibyl-paper-futures.timer
+   Main PID: 1844335 (sibyl)
+      Tasks: 17 (limit: 71858)
+     Memory: 14.3M (peak: 155.5M, swap: 140.9M, swap peak: 144.9M)
+        CPU: 8.300s
+     CGroup: /user.slice/user-1000.slice/user@1000.service/app.slice/sibyl-paper-futures.service
+             └─1844335 /home/sibyl/sibyl/.venv/bin/python3 /home/sibyl/sibyl/.venv/bin/sibyl run --paper --config configs/paper_futures.toml --strategy futures --domain futures --exchange ibkr --yes
+
+May 21 09:03:30 gmk sibyl[1844335]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T13:03:30.662600Z"}
+May 21 09:03:30 gmk sibyl[1844335]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T13:03:30.662685Z"}
+May 21 10:03:30 gmk sibyl[1844335]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T14:03:30.664140Z"}
+
+=== paper-futures journal last 30 ===
+May 21 05:03:30 gmk sibyl[1844335]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T09:03:30.640081Z"}
+May 21 05:03:30 gmk sibyl[1844335]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T09:03:30.640202Z"}
+May 21 06:03:30 gmk sibyl[1844335]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T10:03:30.647934Z"}
+May 21 06:03:30 gmk sibyl[1844335]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T10:03:30.648002Z"}
+May 21 07:03:30 gmk sibyl[1844335]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T11:03:30.655649Z"}
+May 21 07:03:30 gmk sibyl[1844335]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T11:03:30.656574Z"}
+May 21 08:03:30 gmk sibyl[1844335]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T12:03:30.659293Z"}
+May 21 08:03:30 gmk sibyl[1844335]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T12:03:30.659368Z"}
+May 21 09:03:30 gmk sibyl[1844335]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T13:03:30.662600Z"}
+May 21 09:03:30 gmk sibyl[1844335]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T13:03:30.662685Z"}
+May 21 10:03:30 gmk sibyl[1844335]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T14:03:30.664140Z"}
+May 21 10:03:30 gmk sibyl[1844335]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T14:03:30.664228Z"}
+May 21 11:03:30 gmk sibyl[1844335]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T15:03:30.691559Z"}
+May 21 11:03:30 gmk sibyl[1844335]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T15:03:30.692606Z"}
+May 21 12:03:30 gmk sibyl[1844335]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T16:03:30.719436Z"}
+May 21 12:03:30 gmk sibyl[1844335]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T16:03:30.719547Z"}
+May 21 13:03:30 gmk sibyl[1844335]: {"event": "Reconciliation CLEAN \u2014 all state matches exchange", "logger": "sibyl.execution.reconciliation", "level": "info", "timestamp": "2026-05-21T17:03:30.743365Z"}
+May 21 13:03:30 gmk sibyl[1844335]: {"event": "Reconciliation: CLEAN (0 discrepancies)", "logger": "sibyl.execution.live_trader", "level": "info", "timestamp": "2026-05-21T17:03:30.743485Z"}
+
+=== festina-uw-scoring last actual run ===
+-- No entries --
