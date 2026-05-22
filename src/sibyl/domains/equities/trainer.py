@@ -740,9 +740,12 @@ class EquitiesModelTrainer:
         cfg = self.config
         primary_h = cfg.target_horizon_days
 
-        # Define sibling horizons based on primary
+        # Define sibling horizons based on primary. For the v9/E2 multi-
+        # horizon shadow (task #37) we want 21d + 63d as siblings of the
+        # canonical 252d so the operator can compare monthly + quarterly
+        # alongside annual on a single --multi-horizon invocation.
         if primary_h >= 252:
-            siblings = [63]  # Value backbone + earnings catalyst
+            siblings = [21, 63]  # E2 shadow slate
         elif primary_h >= 126:
             siblings = [21, 252]
         else:
@@ -2236,6 +2239,24 @@ class EquitiesModelTrainer:
             ndcg_scores.append(float(_ndcg_score([a], [p])))
         avg_ndcg = float(np.mean(ndcg_scores)) if ndcg_scores else 0.0
 
+        # Sharpe of the long-short portfolio — DSR input for the
+        # overfitting_gate (sibyl.autopilot.overfitting_gate.check_overfitting).
+        # Annualized by sqrt(252/horizon) so the magnitude is comparable
+        # across horizons. n_trials=1 is the honest value when there is
+        # no hyperparameter search (the current trainer fixes xgb_params),
+        # making the DSR adjustment a no-op per Bailey-Lopez de Prado.
+        ls = ic_result.long_short_returns
+        if ls and len(ls) > 1:
+            ls_mean = float(np.mean(ls))
+            ls_std = float(np.std(ls, ddof=1))
+            # Default to 21 if config attribute missing (e.g. legacy path).
+            horizon = max(int(getattr(getattr(self, "config", None), "target_horizon_days", 21)), 1)
+            sharpe = (ls_mean / ls_std * np.sqrt(252.0 / horizon)) if ls_std > 0 else 0.0
+            n_observations = int(len(ls))
+        else:
+            sharpe = 0.0
+            n_observations = 0
+
         metrics: dict[str, Any] = {
             "rank_ic": ic_result.rank_ic,
             "rank_ic_std": ic_result.rank_ic_std,
@@ -2250,6 +2271,14 @@ class EquitiesModelTrainer:
             "n_test": int(len(y_test)),
             # RMSE for regression quality
             "rmse": round(float(np.sqrt(np.mean((predicted - actual) ** 2))), 6),
+            # ── DSR substrate (#39): consumed by overfitting_gate.check_overfitting ──
+            "sharpe": round(float(sharpe), 4),
+            "n_observations": n_observations,
+            # 1 = no hyperparameter search performed this run. Bump when a
+            # search loop is introduced. Honest value preserves DSR-gate
+            # semantics (Bailey-Lopez de Prado: searched models incur a
+            # multiple-testing adjustment; un-searched models do not).
+            "n_trials": 1,
         }
 
         logger.info(

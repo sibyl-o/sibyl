@@ -258,8 +258,15 @@ class TestPriorActuals:
 
 
 class TestFredSeriesConstant:
-    def test_series_list_has_17_entries(self):
-        assert len(ECONOMICS_FRED_SERIES) == 22
+    def test_series_list_has_26_entries(self):
+        # 22 original (pre-EC1) + 4 commodities (audit 2026-05-21 EC1:
+        # DCOILBRENTEU, GOLDAMGBD228NLBM, WPU0121, WPU0122)
+        assert len(ECONOMICS_FRED_SERIES) == 26
+
+    def test_commodity_series_included(self):
+        """EC1: Brent + Gold + corn + wheat FRED series ingested."""
+        for s in ("DCOILBRENTEU", "GOLDAMGBD228NLBM", "WPU0121", "WPU0122"):
+            assert s in ECONOMICS_FRED_SERIES
 
     def test_original_series_included(self):
         for s in ["DFF", "DGS10", "DGS2", "VIXCLS", "DTWEXBGS"]:
