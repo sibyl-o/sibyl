@@ -1,0 +1,36 @@
+# Example NFL cohort shadow config — copy to /etc/sibyl/paper-nfl-cohort.toml
+# on gmk after the operator runbook steps:
+#
+#   1. uv run python scripts/seed_nfl_cohort.py
+#   2. (optional) Rscript src/sibyl/domains/nfl/bayesian/train_nfl.R
+#      models/nfl_bayesian_v2/bayesian
+#   3. ssh gmk && scripts/sync_user_units.sh
+#   4. systemctl --user enable --now sibyl-paper-nfl-cohort.service
+
+cohort_version = "v1"
+models_root = "/home/sibyl/sibyl/models"
+decisions_path = "/home/sibyl/sibyl/data/validator_decisions.jsonl"
+cycle_seconds = 1800  # 30 min — NFL contracts settle weekly; faster cycles waste cycles
+
+# Each [[predictors]] entry maps to one challenger registered by
+# scripts/seed_nfl_cohort.py. model_kind disambiguates the loader.
+[[predictors]]
+model_id = "nfl_v3"
+model_kind = "xgboost_binary"
+
+[[predictors]]
+model_id = "nfl_v4"
+model_kind = "xgboost_binary"
+
+# Bayesian member is loaded by run_nfl_cohort_shadow.py with NFLBayesianExpert
+# as bayesian_loader_cls — substrate is ready to consume the artifact when
+# the operator runs the brms retrain.
+[[predictors]]
+model_id = "nfl_bayesian"
+model_kind = "bayesian"
+
+# Default base signal threaded onto every synthetic Signal the runner
+# emits. The runner re-applies contract-specific side/price/edge from
+# the scanner result; this is just the fallback envelope.
+[base_signal]
+side = "yes"

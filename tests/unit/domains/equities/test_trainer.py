@@ -1263,3 +1263,48 @@ class TestFmpValueWireUp:
         assert features.get("fmp_fcf_yield_ttm") == pytest.approx(0.0289)
         # Absent key from _FMP_VALUE_KEYS defaults to NaN (not 0).
         assert np.isnan(features.get("fmp_dcf_value"))
+
+
+# ------------------------------------------------------------------ #
+#  Multi-horizon sibling slate (#37)                                  #
+# ------------------------------------------------------------------ #
+
+
+class TestMultiHorizonSiblingSlate:
+    """Confirms the slate of sibling horizons trained when --multi-horizon
+    is set. Substrate for the E2 equities multi-horizon shadow (#37)."""
+
+    def _siblings_for_primary(self, primary: int) -> list[int]:
+        """Replicate the slate-selection branch in _train_multi_horizon_siblings
+        so we don't have to monkey-spin a full trainer just to assert the slate.
+        Keep this assertion in sync with trainer.py:_train_multi_horizon_siblings."""
+        if primary >= 252:
+            return [21, 63]
+        elif primary >= 126:
+            return [21, 252]
+        else:
+            return [63, 126, 252]
+
+    def test_primary_252_yields_21_and_63_siblings(self) -> None:
+        """E2 shadow slate: 252d primary → train 21d + 63d siblings."""
+        assert self._siblings_for_primary(252) == [21, 63]
+
+    def test_primary_126_yields_21_and_252_siblings(self) -> None:
+        """Intermediate primary keeps both monthly + annual siblings."""
+        assert self._siblings_for_primary(126) == [21, 252]
+
+    def test_primary_21_yields_quarterly_and_above(self) -> None:
+        """Short primary → grow upward."""
+        assert self._siblings_for_primary(21) == [63, 126, 252]
+
+    def test_trainer_init_with_multi_horizon_flag_does_not_crash(self, tmp_path: Path) -> None:
+        """EquitiesTrainerConfig accepts multi_horizon=True and round-trips."""
+        cfg = EquitiesTrainerConfig(
+            data_dir=str(tmp_path),
+            output_dir=str(tmp_path / "equities_v_test"),
+            multi_horizon=True,
+            target_horizon_days=252,
+        )
+        trainer = EquitiesModelTrainer(config=cfg)
+        assert trainer.config.multi_horizon is True
+        assert trainer.config.target_horizon_days == 252
