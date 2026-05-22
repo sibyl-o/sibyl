@@ -16,8 +16,8 @@ Plan: `/root/.claude/plans/system-reminder-you-re-running-in-velvet-charm.md`. B
 
 **Operator follow-ups (after this PR deploys to gmk)**:
 - [ ] **AU-22-OP-1** Refresh gmk dashboard-audit baseline (one-time, ~30s): `ssh gmk; rm -rf /home/sibyl/sibyl/data/dashboard-audit/baseline; systemctl --user start sibyl-dashboard-audit-hourly.service`. Then verify `ls data/dashboard-audit/baseline/screenshots/` shows 17 PNGs. See `docs/audits/2026-05-22/04-tier4-tooling-drift.md`.
-- [ ] **AU-22-OP-2** Enable `reconciliation_auto_fix` to close AU-FOLLOWUP-1 (4th-pass): add `reconciliation_auto_fix = true` under `[risk]` in `configs/paper_crypto.toml` + `configs/paper_nhl.toml`, push, then `systemctl --user restart sibyl-paper-crypto.service sibyl-paper-nhl.service` on gmk. See `docs/audits/2026-05-22/01-tier1-runtime-verification.md §1.5`.
-- [ ] **AU-22-OP-3** Wire `check_innerhtml_escapes.py` into `.github/workflows/test.yml`. The GitHub App authoring this PR cannot modify workflow files; the stanza to paste is in `docs/audits/2026-05-22/03-tier3-xss-resweep.md §CI wiring`. Until wired, linter is local + pre-push only (`uv run python scripts/check_innerhtml_escapes.py`).
+- [x] **AU-22-OP-2** Enabled in TOMLs under `[trader]` — not `[risk]` as the audit doc + `factory.py:2254` comment claim. `reconciliation_auto_fix` lives on `TraderConfig` (`schema.py:765`); `live_trader.py:1531` reads it from `self._config` which is the trader config. A `[risk]` key would have been silently dropped. gmk restart still operator-side: `systemctl --user restart sibyl-paper-crypto.service sibyl-paper-nhl.service` after this PR lands. Stale doc comments tracked as a separate cleanup.
+- [x] **AU-22-OP-3** Stanza pasted into `.github/workflows/test.yml` between `Test-time API drift lint` and `Pane → FastAPI route drift lint`. Linter exits 0 against the audit branch (`18 in-scope sink(s), all grandfathered (18 baseline entries)`).
 
 ---
 

@@ -38,6 +38,7 @@ contract_refresh_interval_seconds = 3600.0  # Refresh game list every hour
 checkpoint_path = "data/paper_nhl_state.json"
 allocation_path = "data/allocation.json"
 empty_cycle_warn_threshold = 10
+reconciliation_auto_fix = true
 # Process-liveness heartbeat consumed by sibyl-heartbeat-watcher.timer.
 # Each paper trader uses a unique path so the watcher can attribute
 # staleness to a specific service.

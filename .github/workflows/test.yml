@@ -103,6 +103,15 @@ jobs:
         # → tick()). UNIMPORTABLE entries are surfaced but don't block.
         run: uv run python scripts/check_test_api_drift.py
 
+      - name: Portal innerHTML escape lint
+        # Catches the recurring ``${err}``-style anti-pattern (PRs #141 /
+        # #302) where an interpolation lands in innerHTML without going
+        # through App.escapeHtml(). Scoped to pages/*.html plus the two
+        # infra-JS files the 2026-05-22 audit (5th-pass) flagged. A
+        # baseline file grandfathers the 18 sinks audited safe-by-
+        # construction; new sinks fail.
+        run: uv run python scripts/check_innerhtml_escapes.py
+
       - name: Pane → FastAPI route drift lint
         # Catches /api/... URLs in portal JS/HTML that don't match any
         # declared route — the pane silently 404s in production.
