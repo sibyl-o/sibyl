@@ -405,3 +405,108 @@ def test_append_audit_is_atomic_line_appends(tmp_path: Path) -> None:
     assert len(lines) == 2
     assert json.loads(lines[0])["event"] == "a"
     assert json.loads(lines[1])["event"] == "b"
+
+
+# ── F11.equities: per-domain backtester dispatch (audit 2026-05-21) ─
+
+
+class TestEquitiesDispatch:
+    """F11.equities (audit 2026-05-21): _run_walk_forward must dispatch
+    domain=equities to EquityBacktester (the generic loader doesn't know
+    the fundamentals-parquet layout). Other domains stay on the generic
+    WalkForwardLiveBacktester."""
+
+    def test_equities_dispatches_to_equities_backtester(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        from sibyl.autopilot.retrain_loop import _run_walk_forward
+
+        mock_result = MagicMock()
+        mock_result.sharpe_ratio = 1.2
+        mock_result.hit_rate = 0.55
+        mock_result.information_ratio = 0.8
+
+        mock_backtester = MagicMock()
+        mock_backtester.run.return_value = mock_result
+
+        with patch(
+            "sibyl.domains.equities.backtest.EquityBacktester",
+            return_value=mock_backtester,
+        ) as mock_cls:
+            with patch(
+                "sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester"
+            ) as mock_generic:
+                metrics = _run_walk_forward(
+                    domain="equities",
+                    model_dir="models/equities_v7",
+                    backtest_window_days=90,
+                )
+
+        mock_cls.assert_called_once()
+        mock_backtester.run.assert_called_once()
+        mock_generic.assert_not_called()
+        assert metrics["sharpe"] == 1.2
+        assert metrics["hit_rate"] == 0.55
+        assert metrics["ic"] == 0.8
+
+    def test_non_equities_uses_generic_backtester(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        from sibyl.autopilot.retrain_loop import _run_walk_forward
+
+        with patch(
+            "sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester"
+        ) as mock_generic:
+            mock_inst = MagicMock()
+            mock_generic.return_value = mock_inst
+
+            with patch(
+                "sibyl.domains.equities.backtest.EquityBacktester"
+            ) as mock_equities:
+                with patch("asyncio.run", return_value=None):
+                    _run_walk_forward(
+                        domain="crypto",
+                        model_dir="models/crypto_v16b",
+                        backtest_window_days=30,
+                    )
+
+        mock_generic.assert_called_once()
+        mock_equities.assert_not_called()
+
+    def test_config_runner_overrides_dispatch(self) -> None:
+        from sibyl.autopilot.retrain_loop import _run_walk_forward
+
+        calls: list[tuple] = []
+
+        def runner(domain: str, model_dir: str, window: int) -> dict[str, float]:
+            calls.append((domain, model_dir, window))
+            return {"sharpe": 0.5, "hit_rate": 0.5, "ic": 0.05}
+
+        result = _run_walk_forward(
+            domain="equities",
+            model_dir="models/x",
+            backtest_window_days=30,
+            config_runner=runner,
+        )
+
+        assert len(calls) == 1
+        assert calls[0] == ("equities", "models/x", 30)
+        assert result == {"sharpe": 0.5, "hit_rate": 0.5, "ic": 0.05}
+
+    def test_equities_metrics_mapping_missing_fields_dropped(self) -> None:
+        from sibyl.autopilot.retrain_loop import _equities_metrics_from_result
+
+        class _PartialResult:
+            sharpe_ratio = 1.5
+            hit_rate = None
+            information_ratio = 0.3
+
+        metrics = _equities_metrics_from_result(_PartialResult())
+        assert metrics["sharpe"] == 1.5
+        assert "hit_rate" not in metrics  # None → dropped
+        assert metrics["ic"] == 0.3
+
+    def test_equities_metrics_mapping_none_result_returns_empty(self) -> None:
+        from sibyl.autopilot.retrain_loop import _equities_metrics_from_result
+
+        assert _equities_metrics_from_result(None) == {}

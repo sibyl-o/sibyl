@@ -434,6 +434,60 @@ def _backtest_metrics_from_result(result: Any) -> dict[str, float]:
     return out
 
 
+def _equities_metrics_from_result(result: Any) -> dict[str, float]:
+    """Map ``EquityBacktester.BacktestResult`` → canary gate metric shape.
+
+    Audit 2026-05-21 F11.equities (PR #?? — equities sub-item). The
+    generic ``WalkForwardLiveBacktester`` doesn't know the equities data
+    layout (13,896 fundamentals parquets, no OHLC in the generic loader)
+    so equities runs through the domain-specific backtester. Field
+    mapping into the gate's ``(ic, sharpe, hit_rate)`` canary triple:
+
+    - ``ic`` ← ``information_ratio``  — Excess-return / tracking-error.
+      The closest portfolio analogue to predictive Spearman IC; both
+      measure systematic skill relative to a benchmark. NOT the same
+      thing — IC is prediction-vs-outcome, IR is portfolio-vs-benchmark
+      — but both are scale-free skill measures and behave directionally
+      similarly in the canary gate.
+    - ``sharpe`` ← ``sharpe_ratio`` — direct.
+    - ``hit_rate`` ← ``hit_rate`` — direct.
+    """
+    if result is None:
+        return {}
+    out: dict[str, float] = {}
+    sharpe = getattr(result, "sharpe_ratio", None)
+    if isinstance(sharpe, (int, float)):
+        out["sharpe"] = float(sharpe)
+    hit_rate = getattr(result, "hit_rate", None)
+    if isinstance(hit_rate, (int, float)):
+        out["hit_rate"] = float(hit_rate)
+    ir = getattr(result, "information_ratio", None)
+    if isinstance(ir, (int, float)):
+        out["ic"] = float(ir)
+    return out
+
+
+def _run_equities_walk_forward(model_dir: str, window_days: int) -> dict[str, float]:
+    """Run the equities-specific backtester for the canary gate.
+
+    Wraps ``sibyl.domains.equities.backtest.EquityBacktester`` (the same
+    code path the ``sibyl backtest equities`` CLI drives). Window is
+    expressed in days; we map to YYYY-MM-DD endpoints for the
+    backtester's date-range API.
+    """
+    from sibyl.domains.equities.backtest import BacktestConfig, EquityBacktester
+
+    end = datetime.now(UTC).date()
+    start = end - timedelta(days=int(window_days))
+    backtester = EquityBacktester(
+        config=BacktestConfig(),
+        model_dir=model_dir,
+        data_dir="data/equities",
+    )
+    result = backtester.run(start=start.isoformat(), end=end.isoformat())
+    return _equities_metrics_from_result(result)
+
+
 def _run_walk_forward(
     *,
     domain: str,
@@ -444,11 +498,21 @@ def _run_walk_forward(
     """Run one walk-forward backtest for the given (domain, model_dir).
 
     ``config_runner`` is a hook that lets tests bypass the heavyweight
-    backtester. When None, we import + call ``WalkForwardLiveBacktester``.
+    backtester. When None, we dispatch per-domain (F11):
+
+      - ``equities`` → ``EquityBacktester`` (data/equities/* parquets)
+      - everything else → generic ``WalkForwardLiveBacktester``
+
+    The generic loader doesn't know equities' fundamentals-only layout;
+    routing through the domain-specific backtester is the F11 fix per
+    audit 2026-05-21.
     """
     if config_runner is not None:
         runner_result: dict[str, float] = config_runner(domain, model_dir, backtest_window_days)
         return runner_result
+
+    if domain == "equities":
+        return _run_equities_walk_forward(model_dir, backtest_window_days)
 
     from sibyl.backtesting.walk_forward_live import (
         LiveBacktestConfig,
