@@ -1,0 +1,22 @@
+{
+  "model_id": "nhl_v1",
+  "domain": "nhl",
+  "window_days": 252,
+  "computed_at": "2026-05-21T21:32:45.698995+00:00",
+  "metrics": {
+    "spread_mae": 2.14,
+    "spread_rmse": 2.57,
+    "total_mae": 1.91,
+    "total_rmse": 2.34,
+    "win_accuracy": 0.5985,
+    "win_auc": 0.6295,
+    "win_brier": 0.2332,
+    "n_features": 54.0,
+    "n_features_original": 89.0,
+    "n_pruned": 35.0,
+    "n_val_es": 791.0,
+    "n_val_cal": 528.0,
+    "training_time_seconds": 73.5,
+    "hit_rate": 0.5985
+  }
+}

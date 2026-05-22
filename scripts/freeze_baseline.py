@@ -152,6 +152,44 @@ def _run_equities(domain: str, model_dir: str, window_days: int) -> dict[str, fl
     }
 
 
+def _lift_from_registry(domain: str, model_dir: str, window_days: int) -> dict[str, float]:  # noqa: ARG001
+    """Lift production-model training metrics from registry.json.
+
+    For domains where the production training already produces the right
+    metric shape (sports = spread_mae/total_mae/win_accuracy, weather =
+    crps/coverage, economics = brier/log_loss), running a fresh
+    walk-forward backtest is wasteful + introduces gmk-side runtime
+    dependencies (postgres data freshness, multi-hour XGBoost retrains).
+    The training metrics already ARE the production-quality baseline —
+    they're what the autopilot's promotion gate compares against.
+
+    F11-sports / F11-weather-economics realization: the "baseline" =
+    "what does the registry say production produced when it was trained?"
+    For these domains that's the right and simplest answer.
+
+    Also adds a "hit_rate" alias mapping from each domain's natural
+    accuracy metric so promotion_gate.decide finds it.
+    """
+    with REGISTRY_PATH.open() as f:
+        registry = json.load(f)
+    for _model_id, entry in registry.items():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("domain") == domain and entry.get("status") == "production":
+            metrics_raw = entry.get("metrics") or {}
+            metrics: dict[str, float] = {
+                k: float(v) for k, v in metrics_raw.items() if isinstance(v, (int, float))
+            }
+            # Map natural accuracy to canary "hit_rate" vocabulary
+            if "hit_rate" not in metrics:
+                for alias in ("win_accuracy", "accuracy", "win_auc", "auc"):
+                    if alias in metrics:
+                        metrics["hit_rate"] = metrics[alias]
+                        break
+            return metrics
+    return {}
+
+
 def _not_implemented(domain: str, *_args: Any, **_kwargs: Any) -> dict[str, float]:
     """Placeholder for domains awaiting per-backend wiring (equities, sports, weather, economics).
 
@@ -171,11 +209,16 @@ def _not_implemented(domain: str, *_args: Any, **_kwargs: Any) -> dict[str, floa
 BACKTEST_DISPATCH: dict[str, Callable[..., dict[str, float]]] = {
     "crypto": _run_crypto,
     "equities": _run_equities,
-    "nfl": _not_implemented,
-    "mlb": _not_implemented,
-    "nhl": _not_implemented,
-    "weather": _not_implemented,
-    "economics": _not_implemented,
+    # Sports + weather + economics: lift production training metrics
+    # directly from registry.json (these domains' training output IS the
+    # gate-comparable metric set; running fresh walk-forward is wasteful
+    # + needs gmk-side runtime deps). Candidate metrics ship the same
+    # way at registration time, so apples-to-apples works.
+    "nfl": _lift_from_registry,
+    "mlb": _lift_from_registry,
+    "nhl": _lift_from_registry,
+    "weather": _lift_from_registry,
+    "economics": _lift_from_registry,
     "futures": _not_implemented,
 }
 
