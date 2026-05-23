@@ -3,10 +3,17 @@ Description=Sibyl Festina — score OCaml vol-term / vrp / stress-headroom daily
 After=network-online.target postgresql.service
 Wants=network-online.target
 # Daily OCaml scoring: produces the three FileBackedSource artifacts the
-# Festina composite consumes. Default is --stub (deterministic synthetic
-# scores) since the OCaml-side IPC writers (Live_surface.write_to_ipc
-# etc.) do not exist yet. Operator flips FESTINA_OCAML_MODE=--live in
-# /etc/sibyl/env once the OCaml writers ship.
+# Festina composite consumes. FESTINA_OCAML_MODE selects the mode:
+#   (unset)   — skip (fail-closed per ADR-002, default)
+#   --stub    — deterministic synthetic scores for dev wiring tests
+#   --live    — read OCaml IPC artifacts, write to data/festina/ for the
+#               production composite to consume (weights still 0.0 in
+#               DEFAULT_WEIGHTS until promoted)
+#   --shadow  — read OCaml IPC artifacts, write to data/festina_shadow/
+#               and additionally append per-cycle verdict deltas to
+#               data/festina_shadow/conviction_deltas.jsonl so an
+#               operator can measure what the composite would have done
+#               at promotion weights. See docs/runbooks/festina_ocaml_shadow_soak.md.
 #
 # Timer fires every evening 22:30 ET (30min after the UW timer at
 # 22:00 ET) so OCaml-derived signals are fresh for the next Festina
@@ -21,10 +28,7 @@ WorkingDirectory=/home/sibyl/sibyl
 # Festina's composite sees missing sources (gracefully — they're
 # weight 0.0 in DEFAULT_WEIGHTS until promoted out of shadow).
 # This is fail-closed per ADR-002: better no composite than a composite
-# built on --stub noise masquerading as signal. Operator sets
-# FESTINA_OCAML_MODE=--live in /etc/sibyl/env once the OCaml IPC
-# writers land + are quota-tested, or FESTINA_OCAML_MODE=--stub for
-# explicit dev runs.
+# built on --stub noise masquerading as signal.
 ExecStart=/bin/bash -c '\
   MODE="${FESTINA_OCAML_MODE:-}"; \
   if [[ -z "$MODE" ]]; then \
@@ -36,12 +40,22 @@ ExecStart=/bin/bash -c '\
     exit 0; \
   fi; \
   UV=/home/sibyl/sibyl/.venv/bin/sibyl; \
+  PYBIN=/home/sibyl/sibyl/.venv/bin/python; \
   UNIVERSE=/home/sibyl/sibyl/configs/festina_universe.txt; \
-  DATA=/home/sibyl/sibyl/data/festina; \
+  if [[ "$MODE" == "--shadow" ]]; then \
+    DATA=/home/sibyl/sibyl/data/festina_shadow; \
+    READ_MODE=--live; \
+  else \
+    DATA=/home/sibyl/sibyl/data/festina; \
+    READ_MODE="$MODE"; \
+  fi; \
   mkdir -p "$DATA" && \
-  "$UV" score-ocaml-vol-term        --universe "$UNIVERSE" --out "$DATA/vol_term.json"        $MODE && \
-  "$UV" score-ocaml-vrp             --universe "$UNIVERSE" --out "$DATA/vrp.json"             $MODE && \
-  "$UV" score-ocaml-stress-headroom --universe "$UNIVERSE" --out "$DATA/stress_headroom.json" $MODE \
+  "$UV" score-ocaml-vol-term        --universe "$UNIVERSE" --out "$DATA/vol_term.json"        $READ_MODE && \
+  "$UV" score-ocaml-vrp             --universe "$UNIVERSE" --out "$DATA/vrp.json"             $READ_MODE && \
+  "$UV" score-ocaml-stress-headroom --universe "$UNIVERSE" --out "$DATA/stress_headroom.json" $READ_MODE && \
+  if [[ "$MODE" == "--shadow" ]]; then \
+    cd /home/sibyl/sibyl && "$PYBIN" scripts/festina_shadow_emit.py emit --universe "$UNIVERSE"; \
+  fi \
 '
 
 TimeoutStartSec=3600
