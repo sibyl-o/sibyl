@@ -4,6 +4,31 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-05-23 (substrate-activation cascade — 4 tracks)
+
+Plan: `~/.claude/plans/system-reminder-you-re-running-in-gentle-wirth.md` (Tracks 1-4: E1 v8c verdict + O1 Festina OCaml shadow + B1 DirichletStacker safe-flag + F11 sports/weather/economics backtester dispatch). Branch: `claude/plan-next-steps-8mwYJ`. Predecessors: 2026-05-19 backlog (per-area landscape), 2026-05-18 v17 fix plan.
+
+**Shipped this session:**
+- [x] **O1 (Track 2)** — Festina OCaml shadow mode + delta emitter. New `src/sibyl/trading/festina/ocaml_shadow.py` (pure helpers: `shadow_weights_from`, `compute_verdict_deltas`, `append_deltas_jsonl`), `scripts/festina_shadow_emit.py` (CLI orchestrator), systemd-unit branches on `FESTINA_OCAML_MODE=--shadow` to route OCaml artifacts to `data/festina_shadow/` + run the emitter. Runbook at `docs/runbooks/festina_ocaml_shadow_soak.md`. 17 unit tests.
+- [x] **B1 (Track 3)** — DirichletStacker Brier-skill gate on top of safe-flag. New `src/sibyl/domains/crypto/stacker_gate.py` checks `CryptoTournament.compute_leaderboard` for v17 cohort members with `mean_ic > baseline + 0.0` AND `n_observations ≥ 30`; only then does `SIBYL_CRYPTO_STACKER_ENABLED=1` actually engage the stacker. Cache TTL 15min → auto-activates without operator restart when soak crosses threshold. `SIBYL_CRYPTO_STACKER_BYPASS_GATE` escape hatch. Runbook at `docs/runbooks/crypto_stacker_brier_gate.md`. 10 unit tests.
+- [x] **E1 (Track 1) — diagnostic phase** — operator SSH investigation 2026-05-23 confirmed: canary timer fired on schedule 2026-05-21 12:00 UTC but service exited 127 (PATH issue under `bash -lc 'uv run ...'`). Decision doc never written. Fix shipped: `deploy/systemd/sibyl-equities-v8c-canary.service` switched to absolute `/home/sibyl/sibyl/.venv/bin/python` (matches every other Sibyl unit).
+
+**Operator follow-ups (after this PR deploys to gmk):**
+
+- [ ] **E1-OP-1 (P1) — BLOCKED on E1-OP-2** Manual rerun of canary decision deferred. Soak monitor has filed RECOMMENDED_DEMOTE 5 days running (2026-05-19 → 2026-05-23) but with `n_fills=0` for BOTH `equities_baseline` and `equities_v8c_shadow` variants — IC=0.0 because nothing scored, not because v8c lost. Running `scripts/equities_v8c_canary_decision.py run --force` now would record an early-stop DEMOTE on broken pipeline data. **Don't run until E1-OP-2 resolves.**
+
+- [ ] **E1-OP-2 (P0) — upstream fill→soak pipeline rot** Both variants show `n_fills=0` in `data/validation/equities_v8c_soak.parquet` through 2026-05-23. Soak monitor reads `RecommendationQueue.current_state().values()` filtered by `rec.strategy in {"equities_baseline", "equities_v8c_shadow"}` and `rec.status == "filled"` (see `scripts/equities_v8c_soak_monitor.py:204`). Either (a) the paper-equities-v8c-shadow daemon stopped producing fills, (b) the strategy tag drifted away from those two strings, or (c) the RecommendationQueue is empty entirely. **Diagnostic on gmk:** `(1) systemctl --user status sibyl-paper-equities-v8c.service` — is the shadow daemon alive? `(2) python -c "from sibyl.monitoring.recommendations import RecommendationQueue; q = RecommendationQueue(); recs = list(q.current_state().values()); print(f'total={len(recs)} filled={sum(1 for r in recs if r.status==\"filled\")} strategies={set(r.strategy for r in recs[-50:])}"` — what's in the queue? `(3) journalctl --user -u sibyl-paper-equities-v8c --since "7 days ago" | grep -iE "fill|filled|reject"` — are fills happening but not landing in the queue? Branch from there.
+
+- [ ] **E1-OP-3 (P2) — canary timer restart** After E1-OP-2 resolves, deploy the absolute-python-path fix from this PR (`scripts/sync_user_units.sh` per CLAUDE.md), then rerun the canary against fresh soak data: `ssh gmk 'cd /home/sibyl/sibyl && /home/sibyl/sibyl/.venv/bin/python scripts/equities_v8c_canary_decision.py run --force | tee /tmp/v8c_canary_2026-05-XX.json'`. Auto-commits decision doc + jsonl row.
+
+- [ ] **O1-OP-1 (P1) — Festina OCaml shadow soak activation** After this PR deploys: `ssh gmk; sudo sed -i 's/^FESTINA_OCAML_MODE=.*/FESTINA_OCAML_MODE=--shadow/' /etc/sibyl/env; sudo systemctl restart sibyl-festina-ocaml-scoring.service`. Watch `data/festina_shadow/conviction_deltas.jsonl` accumulate for 2 weeks. After 14+ daily cycles, decide bump-weights vs demote vs restage-smaller per `docs/runbooks/festina_ocaml_shadow_soak.md` §Step 3.
+
+- [ ] **B1-OP-1 (P1) — DirichletStacker safe-flag activation** After this PR deploys + v17 cohort accumulates ≥30 settlements per arch: `ssh gmk; echo 'SIBYL_CRYPTO_STACKER_ENABLED=1' | sudo tee -a /etc/sibyl/env; sudo systemctl --user restart sibyl-paper-crypto.service`. Inspect `journalctl --user -u sibyl-paper-crypto.service | grep stacker` for activation/skip decisions. Soak vs disabled baseline 2 weeks per `docs/runbooks/crypto_stacker_brier_gate.md` §Step 3.
+
+- [ ] **F11 (Track 4) remaining domains** — MLB/NHL/Weather/Economics backtester dispatch still partial-stub per PR #340. Plan reserves ~1 day per domain. Will land as separate commits on this branch or follow-up PRs.
+
+---
+
 ## Open — Session 2026-05-22 (dashboard 5th-pass audit)
 
 Plan: `/root/.claude/plans/system-reminder-you-re-running-in-velvet-charm.md`. Branch: `claude/dashboard-audit-rtyYK`. Predecessors: 4 prior audits (2026-05-02, -05-13, -05-14, -05-21). Findings: `docs/audits/2026-05-22/00-summary.md`.
