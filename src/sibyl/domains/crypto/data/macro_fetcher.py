@@ -78,10 +78,10 @@ MACRO_SERIES = [
     # Commodity coverage (audit 2026-05-21 EC1). Brent crude + gold +
     # ag grains for any future commodity-prefix Kalshi contracts.
     # WTI (DCOILWTICO) was already in ECONOMICS_FRED_SERIES.
-    "DCOILBRENTEU",   # Brent crude oil ($/barrel, daily)
+    "DCOILBRENTEU",  # Brent crude oil ($/barrel, daily)
     "GOLDAMGBD228NLBM",  # London Bullion Market gold AM fix ($/oz, daily)
-    "WPU0121",        # Producer price index — corn (monthly)
-    "WPU0122",        # Producer price index — wheat (monthly)
+    "WPU0121",  # Producer price index — corn (monthly)
+    "WPU0122",  # Producer price index — wheat (monthly)
 ]
 
 
