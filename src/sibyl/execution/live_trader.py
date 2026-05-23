@@ -1790,6 +1790,24 @@ class LiveTrader:
 
         for contract_id, favorable in settlements:
             pnl = self._pnl_tracker.settle_contract(contract_id, favorable)
+            # AU-FOLLOWUP-4 (audit 2026-05-21): mirror the close on the
+            # paper market client. Without this, PnLTracker drops the
+            # position from its dict but the paper client's
+            # `self._positions` still carries quantity > 0, so the next
+            # reconciliation flags it as a phantom on the broker side
+            # (`local=none exchange='YES N'`). Real exchanges don't
+            # expose a settle hook — their `get_positions()` reflects
+            # settlement at the venue, so the hasattr-gate scopes this
+            # to PaperMarketClient.
+            if hasattr(self._client, "settle_contract"):
+                try:
+                    self._client.settle_contract(contract_id, favorable)
+                except Exception:
+                    logger.warning(
+                        "paper settle_contract failed for %s",
+                        contract_id,
+                        exc_info=True,
+                    )
             if pnl is not None:
                 outcome = "WIN" if favorable else "LOSS"
                 logger.info(

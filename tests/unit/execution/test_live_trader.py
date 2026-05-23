@@ -896,6 +896,56 @@ class TestAutoSettlement:
         await trader._poll_cycle()  # Should not raise
         await trader.stop()
 
+    async def test_paper_client_settle_mirrored_on_expiry(self):
+        """AU-FOLLOWUP-4: when a contract expires, both PnLTracker AND the
+        paper market client must drop the position.
+
+        Pre-fix: only `pnl_tracker.settle_contract` was called; the paper
+        client's `_positions` dict still showed quantity > 0, so the
+        next reconciliation cycle flagged it as a phantom on the broker
+        side (`local=none exchange='YES N'`) and tripped the kill switch.
+        """
+        trader, mocks = _make_trader(contract_ids=["KXBTC-EXPIRED"])
+        mocks["pnl_tracker"].open_position_ids = {"KXBTC-EXPIRED"}
+        mocks["pnl_tracker"].settle_contract.return_value = 500
+        # Attach the paper-only `settle_contract` method to the client mock
+        # so the `hasattr` gate inside `_settle_expired` lights up.
+        mocks["client"].settle_contract = MagicMock(return_value=[("KXBTC-EXPIRED", 50000)])
+
+        trader._contract_settler = MagicMock(return_value=[("KXBTC-EXPIRED", True)])
+
+        await trader.start()
+        await trader._poll_cycle()
+
+        mocks["pnl_tracker"].settle_contract.assert_called_once_with("KXBTC-EXPIRED", True)
+        mocks["client"].settle_contract.assert_called_once_with("KXBTC-EXPIRED", True)
+        await trader.stop()
+
+    async def test_real_client_settle_not_called(self):
+        """Real-exchange clients without `settle_contract` must not be invoked.
+
+        Production market clients (Kalshi, IBKR, Polymarket) don't expose
+        a settle hook — settlement happens venue-side and reflects via
+        `get_positions()`. The fix must hasattr-gate the paper-only call.
+        """
+        trader, mocks = _make_trader(contract_ids=["KXBTC-EXPIRED"])
+        mocks["pnl_tracker"].open_position_ids = {"KXBTC-EXPIRED"}
+        mocks["pnl_tracker"].settle_contract.return_value = 500
+        # The default MagicMock auto-attributes any name; explicitly delete
+        # `settle_contract` so hasattr returns False (mirrors a real-exchange
+        # client that only inherits the abstract MarketClient surface).
+        if hasattr(mocks["client"], "settle_contract"):
+            del mocks["client"].settle_contract
+
+        trader._contract_settler = MagicMock(return_value=[("KXBTC-EXPIRED", True)])
+
+        await trader.start()
+        await trader._poll_cycle()
+
+        mocks["pnl_tracker"].settle_contract.assert_called_once_with("KXBTC-EXPIRED", True)
+        assert not hasattr(mocks["client"], "settle_contract")
+        await trader.stop()
+
     async def test_settler_error_doesnt_crash(self):
         """Exception in settler should be caught and logged."""
         trader, mocks = _make_trader()
