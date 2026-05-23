@@ -563,18 +563,17 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | 967 files, ~302K LOC |
-| R scripts | 39 files |
+| Python source | 977 files, ~313K LOC |
+| R scripts | 40 files |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 202 files lib+test (~16K + ~18.5K LOC) |
-| Unit tests | 19,902 Python + ~1153 OCaml |
-| Integration tests | 613 |
-| Alembic migrations | 19 |
+| Tests collected | 21,633 Python (20,949 selected + 684 deselected) + ~1153 OCaml |
+| Alembic migrations | 22 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
-| Research items | 407 (across 22 categories) |
-| Trained models | 99 registered (6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v1 + NHL v1 + Weather v2; 1 shadow: Equities v8c soaking against v7 since 2026-04-23). Retention policy: `models/CLEANUP_POLICY.md` |
+| Research items | 408 (across 22 categories) |
+| Trained models | 106 registered (6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v1 + NHL v1 + Weather v2; 1 shadow: Equities v8c soaking against v7 since 2026-04-23). Retention policy: `models/CLEANUP_POLICY.md` |
 | Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist) |
-| Systemd units | 318 (218 system-scope + 100 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
+| Systemd units | 365 (226 system-scope + 139 user-scope) |
 | Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
 | Latest release | v0.4.0 (2026-05-16) — v1.0 GA shipped via PR #188 (2026-05-18), tag pending |
 

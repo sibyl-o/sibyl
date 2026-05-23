@@ -6,7 +6,7 @@ At the start of every session, activate Serena for code intelligence:
 ```
 call mcp__plugin_serena_serena__activate_project with project="sibyl"
 ```
-Use Serena's symbolic tools (`find_symbol`, `get_symbols_overview`, `find_referencing_symbols`) for navigating the 941-file codebase instead of grepping entire files.
+Use Serena's symbolic tools (`find_symbol`, `get_symbols_overview`, `find_referencing_symbols`) for navigating the 977-file codebase instead of grepping entire files.
 
 ## Overview
 
@@ -84,7 +84,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, Glicko-2 ratings, CPCV splitter, TailGAN/VAE augmentors, MacroDataProvider, GNN/LSTM/PageRank/Hawkes ranking models, JaccardDedup. |
 | `src/sibyl/models/` | Model registry (JSON or PG via `SIBYL_REGISTRY_BACKEND`). Retention policy: `models/CLEANUP_POLICY.md`. |
 | `src/sibyl/cli/` | Typer CLI split into 15 sub-modules. Top-level: `sibyl run/train/model/research/scan/calibrate/logs/monitor/dashboard/allocate/copy/kol/rank/report-equities/freshness/backtest/walk-forward/reconcile`. |
-| `src/sibyl/research/` | Research registry (407 items, 22 categories), ResearchScout (35 sources), digest pipeline, ResearchQueue (PG, 6 ticket kinds), EquityTournament with walk-forward IC scoring. |
+| `src/sibyl/research/` | Research registry (408 items, 22 categories), ResearchScout (35 sources), digest pipeline, ResearchQueue (PG, 6 ticket kinds), EquityTournament with walk-forward IC scoring. |
 | `src/sibyl/serving/` | gRPC model serving (server/client/manifest/loader + .proto). |
 | `src/sibyl/config/` | TOML config loader + schemas (TraderConfig, MonitorConfig, PPOTunerConfig, AllocationConfig). |
 | `src/sibyl/supervisor/` | Autonomous paper-trading oversight: Watcher / Retrainer / Analyst / InterventionTracker. |
@@ -105,7 +105,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/db.py` | PG connection pool (SibylDatabase). |
 | `src/sibyl/cache.py` | TTLCache (monotonic). |
 | `src/sibyl/log_config.py` | structlog config + log_timing() context manager. |
-| `deploy/` | 290 systemd units (215 system + 75 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
+| `deploy/` | 365 systemd units (226 system + 139 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
 
 ## Key ABCs & Hierarchies
 
@@ -242,14 +242,14 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 967 Python source files + 39 R + 7 SQL + 6 Stan + 202 OCaml (lib+test) + 318 deploy units (218 in `deploy/systemd/` + 100 in `deploy/systemd-user/`), ~302K LOC src, ~301K LOC tests, 19 alembic migrations
-- 19,902 unit tests + 613 integration tests collected (20,515 total), CI green
+- 977 Python source files + 40 R + 7 SQL + 6 Stan + 202 OCaml (lib+test) + 365 deploy units (226 in `deploy/systemd/` + 139 in `deploy/systemd-user/`), ~313K LOC src, ~315K LOC tests, 22 alembic migrations
+- 21,633 tests collected (20,949 selected + 684 deselected via `.github/deselect-ttls.yaml`)
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (primary brokerage, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - **Full codebase audit (2026-04-05 to 2026-04-10):** Claude+Gemini dual-model review of 152K LOC found 410 bugs (87 CRITICAL, 97 HIGH, 118 MEDIUM, 82 LOW). All 410 fixed across 46 commits. Audit findings in `data/audit_findings_*.md` (8 files).
-- **Production models** (6): Crypto v16b (53 ft, 84.49% acc, 0.934 AUC), NFL v3 (418 ft, 61.8% acc), Equities v7 (97 ft, IC=0.139, IR=1.056, LightGBM LambdaRank 252d), Economics Bayesian v3 (15 ft, Rhat 1.004), MLB v1, NHL v1 (+ NHLFuturesModel for Cup/conference/division via Elo + 10k MC bracket), Weather v2 (bias-corrected GFS). **Shadow** (1): Equities v8c (102 ft, IC=0.112, 4-week soak vs v7 since 2026-04-23). 99 total registry: 6 prod / 1 shadow / 4 candidate / 38 experimental / 50 deprecated. Retention: `models/CLEANUP_POLICY.md`.
+- **Production models** (6): Crypto v16b (53 ft, 84.49% acc, 0.934 AUC), NFL v3 (418 ft, 61.8% acc), Equities v7 (97 ft, IC=0.139, IR=1.056, LightGBM LambdaRank 252d), Economics Bayesian v3 (15 ft, Rhat 1.004), MLB v1, NHL v1 (+ NHLFuturesModel for Cup/conference/division via Elo + 10k MC bracket), Weather v2 (bias-corrected GFS). **Shadow** (1): Equities v8c (102 ft, IC=0.112, 4-week soak vs v7 since 2026-04-23). 106 total registry: 6 prod / 1 shadow / 4 candidate / 45 experimental / 50 deprecated. Retention: `models/CLEANUP_POLICY.md`.
 - **Production hardening** (load-bearing — see `docs/KEY_CLASSES.md` for details): PredictionQualityGate, should_trade fail-closed, kill switch vol scaling + velocity trigger + sibyl_events persistence (audit R-P0-1, postmortem 2026-05-13 P1 §7), settlement bus retry + cross-process trace_id (audit R-P1-1), IPC staleness hardening, shadow mode, concentration limits, DataAccessor (equities point-in-time), scale-factor caps, group Kelly hard cap, order-gateway circuit breakers, heartbeat dead-man's switch, Brier+accuracy drift monitoring, RBAC auth (fail-closed), HTTPS-only webhooks, 9-type audit trail (SIGNAL, RISK_CHECK, ORDER_SENT, ORDER_FILL, ORDER_REJECTED, SETTLEMENT, KILL_SWITCH, OPERATOR_OVERRIDE, MARKET_SNAPSHOT — all 9 wired into LiveTrader per PR #78), daily reconciliation, async settlement, recession-probability gating, regime-conditional covariance, FF5+Mom alpha orthogonalization, Garleanu-Pedersen cost-aware rebalancing.
-- **Production infra** (gmk): 292 deploy units in repo (215 system-scope + 77 user-scope). User-scope is the active growth lane — newly added per-domain ingest timers, allocate timer (PR #84 follow-up), zombie-check timer (PM #13), paper-trader unit guards (PM #14). Install via `scripts/sync_user_units.sh` after `git pull`. Single SOT in pyproject.toml `prod` extra; drift detector at `scripts/check-deploy-extras.sh`.
+- **Production infra** (gmk): 365 deploy units in repo (226 system-scope + 139 user-scope). User-scope is the active growth lane — newly added per-domain ingest timers, allocate timer (PR #84 follow-up), zombie-check timer (PM #13), paper-trader unit guards (PM #14). Install via `scripts/sync_user_units.sh` after `git pull`. Single SOT in pyproject.toml `prod` extra; drift detector at `scripts/check-deploy-extras.sh`. Cross-scope drift caught by `scripts/audit_unit_drift.py` + `docs/runbooks/unit-drift-cleanup.md` (post-2026-05-21 cleanup: zero double-fires).
 - Research registry: 408 items across 22 categories
 - Research scout: 35 configured sources in `configs/research_sources.toml`, 6 types (arxiv, reddit, web, github, hackernews, twitter), IDF-weighted dedup
 

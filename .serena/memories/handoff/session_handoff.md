@@ -1,159 +1,95 @@
-# Session Handoff — 2026-05-17 (Festina + Futures + empty-scores closeout)
+# Session Handoff — 2026-05-22 / 2026-05-23 (dashboard 5th-pass audit + AU follow-ups + red-main fixes)
 
-Mac-side session focused on closing Phase B #15 (OCaml IPC writers for Festina sources) end-to-end. Started from session plan `~/.claude/plans/2026-05-17_session-1-festina-and-futures.md` (Items 1 + 3 of `make-sure-we-re-on-functional-manatee.md`). Discovered an empty-scores blocker live on gmk, root-caused it to the Alpaca free-tier Greeks gap ($99/mo OPRA), and shipped the workaround. Prior handoff archived at `handoff/_archive/session_handoff_2026-05-16_17_phase_b.md`.
+Mac-side session that consumed the remote `/ultraplan` dashboard audit (PR #356), shipped the three operator follow-ups it spawned, and then did a deep clean: red-main fixes (PR #358), AU-FOLLOWUP-4 root-cause fix (PR #360), plus a couple of latent bugs surfaced along the way. The prior handoff at 2026-05-17 is archived at `handoff/_archive/session_handoff_2026-05-17_festina_empty_scores.md`.
 
 ## PRs — what landed, what's open
 
-| PR | Status | Title |
-|---|---|---|
-| #157 | MERGED `330e2ff2` | feat(futures): FuturesDomainPlugin + boot-kick timer (PR #153 follow-up #3) |
-| #160 | MERGED `7fe8749e` | feat(ocaml): Festina vol_term IPC writer (session-1 item 1) |
-| #162 | MERGED `e8384e63` | feat(ocaml): festina-write CLI + vrp/stress_headroom writers (Phase B #15 closeout) |
-| #167 | OPEN (CI green) | feat(ipc): spot_prices.json IPC feed — free Alpaca quotes → OCaml festina-write |
-| #171 | OPEN (CI green) | feat(ocaml): IV inversion from bid/ask in live_surface (closes empty-scores) |
+| PR  | Status                  | Title |
+|----:|:-----------------------:|:------|
+| #356 | MERGED `8c4acff1` | XSS linter + infra-JS sink fixes + visual-audit registry drift |
+| #358 | OPEN (CI green expected) | fix(red-main): lint F821/F401 + typecheck + non-domain tests |
+| #360 | OPEN (depends on #358) | fix(live-trader): mirror settle_contract on paper client (AU-FOLLOWUP-4) |
 
-Operator is handling merges; the two open PRs above need a squash-merge to fully close the empty-scores investigation. Once both land, the Tue 22:07 ET gmk verify timer should report 3× SUCCESS on the festina source rows (was 3× WARN).
+Operator handles merges; #358 should land first (unblocks main CI), then #360 (AU-FOLLOWUP-4 root-cause fix).
 
 ## What got built
 
-### Item 3 — Futures paper service (PR #157, follow-up to PR #153)
+### Operator follow-ups from the remote `/ultraplan` audit (PR #356)
 
-PR #153 (other-session) had shipped the bulk of the futures paper wiring (`configs/paper_futures.toml`, `create_strategy("futures", ...)`, `sibyl-paper-futures.service`) but explicitly punted three follow-ups in its body. This PR closed follow-up #3 (the `FuturesDomainPlugin`) plus shipped the boot-kick timer.
+The remote session shipped the 5th-pass dashboard audit (`docs/audits/2026-05-22/00-summary.md`) and produced three operator follow-ups it could not perform itself. All three closed in this session, on top of the same PR branch.
 
-- `src/sibyl/domains/futures/{__init__,parser,model,plugin}.py` — DomainPlugin matching `{ROOT}{year}{CME_month_code}` (ES, MES, NQ, MNQ, RTY, M2K, YM, MYM, ZN, ZB, ZF, ZT, VX). Stub `FuturesPredictionModel` returns `prob=0.5 + confidence=0.0` so any accidental probability-gate path safely rejects — TSMOM / beta-hedge emit Signals directly.
-- `src/sibyl/cli/factory.py` — adds `domain == "futures"` branch in `create_domain_plugin` (additive; no overlap with #153's `create_strategy("futures")`).
-- `src/sibyl/trading/futures/__init__.py` — exports `TSMOMStrategy / TSMOMConfig / EquityIndexBetaHedge / EquityIndexBetaHedgeConfig` (public surface that `factory.py` imports).
-- `deploy/systemd-user/sibyl-paper-futures.timer` — boot-time re-kick at Mon..Fri 14:30 UTC (09:30 ET CME cash open). The service is `Restart=always + WantedBy=default.target`, but if an operator manually halts during an IBKR Gateway outage, the timer brings it back at the next cash-open boundary.
-- 17 alcotest cases in `tests/unit/domains/futures/test_parser_plugin.py`.
+- **AU-22-OP-1 — refresh gmk dashboard-audit baseline.** Hit two surprises: (a) the unit is **system-scope** at `/etc/systemd/system/sibyl-dashboard-audit-hourly.service`, not `--user` as the TODOS instruction said; (b) the runner script crashed every hour since PR #70918794 (the unit's first commit) with `HOME: unbound variable` because systemd doesn't propagate HOME to root system-scope services and `set -u` aborts. **No audit cycle had ever produced output.** Fixed `scripts/dashboard_audit_runner.sh` with a one-line `: "${HOME:=/home/sibyl}"` default. Baseline refreshed at `data/dashboard-audit/20260522T193906Z/` (sym-linked as `baseline`) via `sudo -u sibyl HOME=/home/sibyl bash …/runner.sh`. Only 12 PNGs landed on first run (gmk's main was pre-AU-22-3 still hardcoded at 12 pages); next hourly cycle picked up the full 17 once gmk pulled main.
 
-### Item 1 — Festina source writers (PRs #160, #162)
+- **AU-22-OP-2 — `reconciliation_auto_fix = true` in paper-crypto/nhl TOMLs.** Audit doc + `factory.py:2254` comment both say `[risk]`, but `reconciliation_auto_fix` lives on `TraderConfig` (`schema.py:765`) and `live_trader.py:1531` reads it from `self._config` which is the trader config. A `[risk]` key would have been silently dropped. Placed under `[trader]` where the code actually reads it. Operator restart of `sibyl-paper-{crypto,nhl}.service` was the post-merge step.
 
-`sibyl-festina-ocaml-scoring.service` (existing) has `FESTINA_OCAML_MODE` env-var gating: empty (default) → skip fail-closed, `--stub` → deterministic synthetic, `--live` → read OCaml-side IPC artifacts. PR #160 + #162 made `--live` actually work by writing the OCaml-side artifacts.
+- **AU-22-OP-3 — wire `check_innerhtml_escapes.py` into CI.** 9-line stanza pasted into `.github/workflows/test.yml` between `Test-time API drift lint` and `Pane → FastAPI route drift lint`. Linter exits 0 against the branch (18 grandfathered in-scope sinks). GitHub App couldn't modify workflow files; that's why this was an operator follow-up in the first place.
 
-**New OCaml module: `ocaml/lib/trading/festina_writer.ml`**
+### Red-main fixes (PR #358)
 
-Pure-functional library that produces three JSON artifacts matching the Python adapter contract in `src/sibyl/cli/score_ocaml_festina_cli.py`:
+`origin/main` was failing on lint, typecheck, and the test (non-domains) shard. All six failures were merge-time artifacts that slipped through because `ruff check` exited 1 on the first two and short-circuited the rest of the lint/format/typecheck/test pipeline.
 
-- `vol_term.json` — front-month ATM IV minus back-month ATM IV, interpolated from a calibrated SVI surface at 30d / 90d default tenors. Python adapter negates so positive output = bullish (contango). Real math from `Sibyl_pricing.Vol_surface.interpolate_vol`.
-- `vrp.json` — fit-residual proxy `mean(fitted_iv - market_iv)` across all contracts. Python adapter negates so positive = bullish (vol-sellers earning premium). **PROXY**: true VRP needs realized vol from a spot-history feed; the proxy is sign-consistent. Replace once that lands.
-- `stress_headroom.json` — `-b * (1 - rho)` SVI left-wing slope (proxy for Heston tail-loss budget). Python adapter does NOT negate; negative = more tail risk than baseline (typical equity skew sign). **PROXY**: replace once a Heston/Rough-Heston tail simulator is wired in.
+| Bug | Site | Root |
+|---|---|---|
+| F821 `_run_equities_walk_forward` undefined | `retrain_loop.py:534` | PR #340 wired the call; helper was never defined. Mirrored `scripts/freeze_baseline.py::_run_equities` so freeze step + autopilot canary produce identical metrics. |
+| F401 `Position` unused | `cli/factory.py:30` | Dead import. |
+| `compute_shadow_pnl`/`write_shadow_pnl` missing | `festina_cli.py:471` | PR #351 chose #334's class-based `shadow_pnl` API; CLI still imported #316's function-based one. Removed the broken `backfill-shadow-pnl` subcommand (had zero callers; the maturity flow at `sibyl festina mature` covers realized P&L). |
+| `train_impl(horizons=…)` rejected | `cli/__init__.py:738` + 2 tests | PR #347/#351 shipped the `--horizons` CLI flag + tests but not the function signature. Added `horizons: str \| None` to `train_impl`, parse comma string → sorted-unique tuple → `multi_horizon_set` on `EquitiesTrainerConfig`, flip `multi_horizon=True` when set. |
+| `paper-book` 404 | `test_each_page_fragment_returns_200[paper-book]` | PR #351 consolidation dropped `paper-book.html` for `paper-trading.html`. Parametrize entry was leftover; removed. |
+| `db.transaction.call_count != 1` | `test_single_transaction_spans_run_and_shadow` | 2026-05-21 audit added `FestinaShadowPnL.seed_run` outside the I6 atomic block (intentionally best-effort — its failure must not poison the run-row write). Test now mocks `FestinaShadowPnL` so the I6 invariant assertion holds. |
 
-All three writers go through `Sibyl_ipc.Bridge.atomic_write` (tmp + rename, matches the rest of the codebase). The JSON shape is `{"as_of": "...", "source": "...", "scores": {"AAPL": {field: val}, ...}}` — dict-keyed scores, NOT `ppx_yojson_conv`'s default list-of-pairs. Encoded by hand-rolled `Yojson.Safe.t` builders.
+Also formatted 8 unrelated files where `ruff format` drift had accumulated while `ruff check` was short-circuiting CI. Pure cosmetic reflow; without this, `ruff format --check` would have been the next CI red after the lint fixes.
 
-**New CLI subcommand: `sibyl-dx festina-write`**
+### AU-FOLLOWUP-4 root-cause fix (PR #360)
 
-`ocaml/bin/main.ml`. Reads `options_chain.json` from IPC, derives per-underlying spot, calibrates SVI per ticker via `Live_surface.calibrate_all`, calls `Festina_writer.write_all`. Exits 1 if chain is missing, 2 on read error. Spot is approximated from the median chain strike when no spot feed exists — see #167 below for the real-quote path.
+`LiveTrader._settle_expired` called `pnl_tracker.settle_contract` on expiry but never the matching paper-client method. PnL dropped the position; the paper client's `_positions` dict still showed `quantity > 0`; the next hourly reconciliation flagged it as a phantom on the broker side (`local=none exchange='YES N'`) and tripped the kill switch.
 
-**New systemd unit (system-scope): `sibyl-dx-festina-writer.{service,timer}`**
+Same root cause as AU-FOLLOWUP-1's symptom AND AU-FOLLOWUP-4's documented divergence ("PaperMarketClient ended up with 1 phantom position during a single paper-crypto session while PnLTracker shows 0").
 
-Fires at 22:15 ET daily (21:15 Central), 15 minutes before `sibyl-festina-ocaml-scoring.service` consumes the artifacts. `Before=` ordering directive enforces the relationship.
+Fix: `hasattr(self._client, "settle_contract")`-gated mirror call inside `_settle_expired`. Real exchanges (Kalshi/IBKR/Polymarket) don't expose a settle hook — their `get_positions()` reflects settlement venue-side — so the gate scopes the call to `PaperMarketClient`. Two regression tests (`test_paper_client_settle_mirrored_on_expiry` + `test_real_client_settle_not_called`) cover both branches.
 
-### The empty-scores diagnosis (live on gmk)
+### Audit page errors triaged
 
-Initial gmk smoke after deploying PR #162: `festina-write: calibrated 0 underlyings from 18 total in chain`. Inspection of `/tmp/sibyl-dx/options_chain.json` showed 991 SPY contracts with `bid > 0` but `iv = 0.0, delta = 0.0` for **every** contract. Root cause: **Alpaca's options snapshot endpoint returns the chain on the free tier but tier-gates Greeks at $99/mo (OPRA subscription)**.
+The post-merge audit run flagged three page errors. None were real bugs:
 
-Two-PR workaround that gets all 18 underlyings calibrating from free data:
+- **cicd** ok→error regression: `ERR_NETWORK_CHANGED` × 10 — Playwright/Chromium startup flake. Cleared on rerun.
+- **paper-soak** + **paper-trading** 404 on `/pages/{name}`: dashboard service was running 2-day-old code (last restart May 21; PAGES dict added these in PR #351 on May 21). `systemctl --user restart sibyl-dashboard.service` fixed it. Lesson: dashboard service doesn't auto-bounce on `git pull`; the post-receive hook might be worth a follow-up audit.
 
-**PR #167 — `spot_prices.json` IPC feed (C track)**
+### AU-FOLLOWUP-1 verification — CLEAN
 
-- `scripts/spot_prices_service.py` — long-running, polls Alpaca's free `/v2/stocks/quotes/latest` batch endpoint every 5min, writes `/tmp/sibyl-dx/spot_prices.json` atomically. Universe = `configs/festina_universe.txt` ∪ tickers in `options_chain.json`.
-- `ocaml/lib/ipc/bridge.ml::read_spot_prices` — fail-soft reader, returns `[]` on missing or malformed file.
-- `ocaml/bin/main.ml::festina_write_command` — prefers real quotes, falls back to median-strike approximation per-ticker only when a real quote is absent. Logs both counts.
-- `deploy/systemd/sibyl-spot-prices-service.service` — system-scope, `Restart=always`, `Before=sibyl-dx-festina-writer.service`.
-- Tests: 7 Python + 4 OCaml.
+Paper-nhl fired its first post-restart reconciliation cycle at 16:07:31 EDT and logged `Reconciliation CLEAN — all state matches exchange (0 discrepancies)`. Auto_fix had nothing to heal; the divergence pattern simply wasn't present this cycle. Combined with PR #360 (settle_contract mirror, prevents the divergence at its root), the audit thread is fully closed: AU-FOLLOWUP-1 self-heals if it ever fires, and AU-FOLLOWUP-4 stops it from arising in the first place.
 
-**PR #171 — IV inversion from bid/ask (B track)**
+## gmk deploy state (live as of session end, 2026-05-23 ~16:10 EDT)
 
-`ocaml/lib/trading/live_surface.ml` gets two new helpers:
-
-- `effective_iv ~spot ~rate c` — prefers `c.iv` when sane (`0 < iv ≤ 3`); else inverts from `(c.bid + c.ask) / 2` via the existing `Sibyl_pricing.Black_scholes.implied_vol` Newton-Raphson solver. Returns `None` for illiquid / no-vega / expired.
-- `tte_years_of_expiry expiry` — returns `None` for past dates (previously a hard-coded 30d fallback let expired contracts poison the fit).
-- `calibrate_underlying` rewired through `effective_iv` for both the vol_points feed AND the z-score loop, so the inverted IV is what the fit + z-score actually consume.
-- Default risk-free rate is 0.05 (static; ~5bp of IV per 100bp of rate at 30d — fine for now).
-- Tests: 7 alcotest cases including a BS-roundtrip (target IV 0.30 recovered within 1% absolute from a generated bid-ask).
-
-### Live gmk verification (both open PRs running together)
-
-```
-festina-write: loaded 195 spot prices from spot_prices.json
-festina-write: 7 underlying(s) fell back to median-strike spot (no real quote)
-festina-write: calibrated 18 underlyings from 18 total in chain    ← was 0/18
-
-vol_term:        SPY +0.062, QQQ +0.093, AAPL +0.380   (front > back, contango)
-vrp:             SPY +0.009, AAPL +0.142                (small positive mispricing)
-stress_headroom: SPY -0.099, AAPL -0.186                (equity-skew typical, more tail risk)
-```
-
-All sign conventions match the Python adapter contract from PR #162. **Cost: $0/mo** vs $99/mo OPRA subscription. Calibration runs in ~3-5ms per 1000-strike chain.
-
-## gmk deploy state (live as of session end)
-
-Everything from #157, #160, #162 deployed. #167 + #171 contents push-tested on gmk via temporary copy (not yet via the post-receive git-pull workflow, which is the operator's path once those PRs merge).
-
-System-scope timers running:
-- `sibyl-dx-festina-writer.timer` — daily 22:15 ET (21:15 Central)
-- `sibyl-festina-ocaml-scoring.timer` — daily 22:30 ET (21:30 Central), `FESTINA_OCAML_MODE=--live` set in `/etc/sibyl/env`
-
-User-scope (sibyl@gmk):
-- `sibyl-paper-futures.service` — **active running** (PID 2849566)
-- `sibyl-paper-futures.timer` — re-kick at Mon..Fri 14:30 UTC
-
-Transient (`systemd-run --user --on-calendar`):
-- `festina-verify.service / .timer` — scheduled Tue 2026-05-19 22:07 EDT. Runs `/tmp/festina_verify.sh` (5-check verify, pipes to `claude --print`, writes `/tmp/festina_deploy_verify_<TS>.txt` + symlink `/tmp/festina_deploy_verify_latest.txt`).
-
-Mac-side session-only CronCreate (id `9b42db19`):
-- Fires Tue 2026-05-19 22:33 EDT. SSH-reads the gmk verify report and relays to the user. May not survive my session closing; the gmk-side artifact is the durable copy.
-
-## Test count
-
-This session added 46 new tests:
-- 17 futures domain (parser + plugin)
-- 11 OCaml festina_writer alcotest (vol_term + vrp + stress + write_all)
-- 7 OCaml spot_prices (Bridge.read_spot_prices)
-- 7 OCaml live_surface (IV inversion + calibrate end-to-end)
-- 7 Python spot_prices_service (universe load, fetch filter, payload shape, atomic write)
-
-Total OCaml festina + live_surface alcotest count is now 22 (15 festina_writer + 7 live_surface). Build clean, all green locally.
-
-## Reading order for next session
-
-1. `TODOS.md` "Open — Session 2026-05-17 (Festina + empty-scores closeout)" — punch list with backlinks.
-2. Auto-memory `project_2026-05-17_festina_empty_scores_closeout.md` — design rationale + the OPRA-gate workaround pattern.
-3. PR bodies #167 and #171 — design notes + sign-convention chain.
-4. `~/.claude/plans/2026-05-17_session-1-festina-and-futures.md` — original session plan for context on what got dropped (vrp/stress_headroom proxies vs real math).
+- `git pull` brought `8c4acff1` onto main; ran into a non-fast-forward conflict from a local `sibyl-bot` cleanup_models commit + three untracked `data/backtests/*_production_baseline.json` files (identical to the rebased-in tracked versions; backed up + discarded).
+- `sibyl-dashboard.service` restarted; 17/17 pages audit ok, 0 errors, 0 regressions after restart.
+- `sibyl-paper-crypto.service` + `sibyl-paper-nhl.service` restarted with `reconciliation_auto_fix = true`. NHL ran its first reconciliation cycle CLEAN. Paper-crypto was bounced again at 15:45 EDT by something else (not me); first cycle now lands ~16:45 EDT but the trader was healthy at cycle 50 with no kill switch.
+- `sibyl-dashboard-audit-hourly.timer` will start producing audit output for the first time since installation (was crashing on `HOME: unbound variable` every hour).
 
 ## Open follow-ups created this session
 
-| Item | Owner | Notes |
-|---|---|---|
-| Replace `vrp` proxy with realized-vol calculation | OCaml | needs a spot-history IPC feed (similar to spot_prices but with rolling lookback). Not blocking — the proxy is sign-honest. |
-| Replace `stress_headroom` proxy with Heston tail simulator | OCaml | months of work; defer until real Heston is wired for pricing. The SVI-wing-slope proxy correlates with Heston's tail-loss measure directionally. |
-| FRED `DGS3MO` for IV-inversion rate | small | Replace the static 0.05 once SVI rate sensitivity becomes a concern. Currently negligible (~5bp of IV per 100bp of rate at 30d). |
-| Cache last-good spot per ticker | small | The 195/307 coverage gap (after-hours Alpaca bid=0) is benign on weekdays but ugly on Sunday. Falling back to last-good price would close it. |
-| Subscribe Alpaca OPRA ($99/mo)? | operator-only | Would obsolete PR #171's IV inversion. Currently NO — IV inversion gives us the same data for free with `~3-5ms` cost. Re-evaluate if we ever need Greeks (delta/gamma/vega) beyond what BS gives us analytically post-inversion. |
+- **`[risk]` vs `[trader]` config doc cleanup.** The audit doc at `docs/audits/2026-05-22/01-tier1-runtime-verification.md §1.5` and the comment at `src/sibyl/cli/factory.py:2254` both say `reconciliation_auto_fix` lives under `[risk]`. They don't. Should be `[trader]`. A `[risk]` placement would silently no-op. Tracked inline in `TODOS.md` under AU-22-OP-2.
+- **`compute_shadow_pnl`/`write_shadow_pnl` reconstruction.** Removed the broken `sibyl festina backfill-shadow-pnl` subcommand because its module-level functions don't exist post-#351 consolidation. The class-based `FestinaShadowPnL.seed_run` + `.mature` flow lives on (covers realized P&L via the maturity sweep), but if anyone needs the top-half-by-composite NAV roll-up across a window, that's a fresh implementation. Inlined the rationale into a comment block where the subcommand used to be.
+- **Old SESSION_LOG.md backlog.** Last entry was 2026-05-10 (crypto trader unblock). 13 days of work uncatalogued in that file specifically — not worth backfilling speculatively. Today's entry is appended; future operators should add their own as work lands.
 
-## Parallel-session etiquette
+## Reading order for next session
 
-Three other Mac-side sessions are running concurrently. Their PRs landed during this session: #158 (Session B: PG dedup + cohort seed), #159 (Session C: paper-soak panel + linters), #161 (Session 4 closeout), #163–#166 + #168–#170 + #172–#174 (v17 cohort B/C/D Phases 1-4 + ancillary).
-
-Avoided collisions because:
-- All my new code lives under `ocaml/lib/trading/festina_writer.ml`, `ocaml/bin/main.ml` (festina-write subcommand only), `src/sibyl/domains/futures/` (new dir), `scripts/spot_prices_service.py` (new file), `deploy/systemd/sibyl-{dx-festina-writer,spot-prices-service}.*` (new units).
-- The only shared file edits were `src/sibyl/cli/factory.py` (add-only domain branch), `ocaml/test/dune` (one-line `(names …)` append), `deploy/README.md` (two-row insert), `TODOS.md` (top-of-file new section). All add-only — no rebase conflicts.
-
-The v17 cohort work in #163-#174 lives entirely under `src/sibyl/domains/crypto/` and is disjoint from my surface.
+1. `.serena/memories/handoff/session_handoff.md` — this file
+2. `TODOS.md` — open items, especially the 4 unfinished items from 2026-05-19 backlog (Tier 1: E1, O1, F1; Tier 4: B1, O3)
+3. `docs/audits/2026-05-22/00-summary.md` — 5th-pass audit findings (all shipped, retained for the pattern catalog)
+4. PR #358 + #360 — likely landing while you're reading
 
 ## Branch hygiene
 
-Worktree at `/Users/dro/rice/sibyl-festina-and-futures/`. Branches this session:
-- `claude/festina-and-futures-2026-05-16` (PR #157 — merged)
-- `claude/festina-ocaml-writer-2026-05-17` (PR #160 — merged)
-- `claude/festina-finish-2026-05-17` (PR #162 — merged)
-- `claude/spot-prices-feed-2026-05-17` (PR #167 — OPEN)
-- `claude/iv-inversion-fallback-2026-05-17` (PR #171 — OPEN)
+This session created two short-lived branches off main:
+- `claude/red-main-fixes-2026-05-23` (PR #358)
+- `claude/fill-divergence-fix-2026-05-23` (PR #360)
 
-`git stash list` empty. No uncommitted work in this worktree.
+Both will be auto-deleted on merge by GitHub (repo has `delete_branch_on_merge = true`). The merged PR #356 branch `claude/dashboard-audit-rtyYK` was deleted at merge time.
 
 ## Auto-memories worth carrying forward
 
-- `feedback_uv_run_worktree_venv_leak.md` — the `unset VIRTUAL_ENV && .venv/bin/python -m pytest` pattern. Hit it again this session.
-- New: `project_2026-05-17_festina_empty_scores_closeout.md` — the OPRA-gate workaround pattern (free chain → BS-invert IV → calibrate SVI), worth carrying as a template for "missing tier-gated data ≠ blocked" decisions.
+Added or updated under `~/.claude/projects/-Users-dro-rice-sibyl/memory/` this session:
+- `feedback_settle_contract_mirror_pattern.md` — paper-mode-only client extensions need hasattr-gating so real-exchange paths stay clean; the `_settle_expired` pattern is the canonical example
+- `feedback_systemd_root_no_home.md` — system-scope services run as root don't get HOME set by systemd; scripts using `$HOME` with `set -u` will crash
+- `feedback_dashboard_no_auto_reload.md` — `sibyl-dashboard.service` doesn't restart on `git pull` post-receive; manual `systemctl --user restart` required for portal_routes / PAGES changes to take effect
+- `project_2026-05-22_audit_closeout.md` — PRs #356/#358/#360 + the three open follow-ups

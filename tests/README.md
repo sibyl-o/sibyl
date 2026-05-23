@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 949 test files, covering 18,222 unit tests + 391 integration tests (18,613 total) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
+Test suite for Sibyl. 1,123 test files, covering 21,633 tests collected (20,949 selected + 684 deselected via `.github/deselect-ttls.yaml`) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
 
 ## Stats
 
 ```
-~12897 Unit Tests       ████████████████████████████████████████  98%
-   299 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   2%
+20,949 Selected         ████████████████████████████████████████  97%
+   684 Deselected       █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%   (TTL'd in .github/deselect-ttls.yaml)
   ─────────────────────────────────────────────────────────────────
-~13196 Total Tests       763 test files — 100% green post-Round-9
+21,633 Total Collected   1,123 test files
 ```
 
 ## Directory Structure
