@@ -925,8 +925,16 @@ class TestStackerSafeFlag:
         assert "stacker_combined_prob" not in result
 
     def test_flag_on_engages_loaded_stacker(self, tmp_path, monkeypatch):
-        """SIBYL_CRYPTO_STACKER_ENABLED=1 + loaded stacker → combine() drives prob."""
+        """SIBYL_CRYPTO_STACKER_ENABLED=1 + loaded stacker → combine() drives prob.
+
+        Brier-skill gate (added on top of the safe-flag) also requires
+        tournament-leaderboard skill to pass. Without real tournament
+        data in tests, set SIBYL_CRYPTO_STACKER_BYPASS_GATE=1 — the
+        operator escape hatch documented in src/sibyl/domains/crypto/
+        stacker_gate.py for experiment paths.
+        """
         monkeypatch.setenv("SIBYL_CRYPTO_STACKER_ENABLED", "1")
+        monkeypatch.setenv("SIBYL_CRYPTO_STACKER_BYPASS_GATE", "1")
         model_dir = _make_model_with_features(tmp_path)
         model = CryptoPredictionModel(model_dir=str(model_dir))
         model.load()
@@ -969,8 +977,14 @@ class TestStackerSafeFlag:
         assert result.get("stacker_disabled") is True
 
     def test_stacker_exception_falls_back_safely(self, tmp_path, monkeypatch):
-        """Stacker.combine raising must not abort predict_full; flag records error."""
+        """Stacker.combine raising must not abort predict_full; flag records error.
+
+        Brier-gate bypass needed so engagement is attempted at all
+        (otherwise combine() never runs, the test can't assert the
+        crash-recovery branch).
+        """
         monkeypatch.setenv("SIBYL_CRYPTO_STACKER_ENABLED", "1")
+        monkeypatch.setenv("SIBYL_CRYPTO_STACKER_BYPASS_GATE", "1")
         model_dir = _make_model_with_features(tmp_path)
         model = CryptoPredictionModel(model_dir=str(model_dir))
         model.load()
