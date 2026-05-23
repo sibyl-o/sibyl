@@ -17,6 +17,7 @@ import json
 import logging
 import math
 import os
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -271,6 +272,22 @@ def _normal_cdf(x: float) -> float:
     return 0.5 * math.erfc(-x / math.sqrt(2.0))
 
 
+# B1 stacker gate: re-evaluate at most every 15 minutes so the v17
+# cohort crossing the threshold mid-process auto-engages the stacker
+# without an operator restart, but the per-cycle predict path doesn't
+# pay the tournament-state-file IO cost.
+_STACKER_GATE_TTL_S = 900
+
+
+def _stacker_safe_flag_set() -> bool:
+    """True if SIBYL_CRYPTO_STACKER_ENABLED is set to a truthy value."""
+    return os.environ.get("SIBYL_CRYPTO_STACKER_ENABLED", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
 class CryptoPredictionModel(PredictionModel):
     """Crypto prediction model — XGBoost ML with Black-Scholes fallback.
 
@@ -353,6 +370,11 @@ class CryptoPredictionModel(PredictionModel):
         self._feature_history: FeatureHistoryBuffer = FeatureHistoryBuffer(maxlen=30)
         self._last_features: dict[str, float] = {}  # Cached for feature health checks
         self.calibration_tracker: BayesianCalibrationTracker | None = None
+        # B1 stacker Brier-skill gate cache. Re-evaluated every 15min
+        # so the v17 cohort crossing the threshold mid-process auto-
+        # engages the stacker without an operator restart.
+        self._stacker_gate_decision: Any | None = None
+        self._stacker_gate_checked_mono: float | None = None
         # Phase B #22 / audit F3: predict-time drift guard. Populated by
         # ``load()`` via ``read_feature_schema(model_dir)`` — None for legacy
         # model directories that pre-date the per-trainer schema wiring.
@@ -652,6 +674,46 @@ class CryptoPredictionModel(PredictionModel):
             self._vols["ETH"] * 100,
         )
 
+    def _check_stacker_brier_gate(self):
+        """Cached Brier-skill gate check (B1).
+
+        Uses an instance-level cache with a 15-minute TTL so the v17
+        cohort crossing the threshold mid-process auto-engages the
+        stacker without an operator restart, while keeping the per-
+        predict cost amortised. Local import keeps the predict path
+        light when the safe-flag is off (gate is only consulted in
+        the safe-flag-on branch, but caching survives flag toggles).
+        """
+        from sibyl.domains.crypto.stacker_gate import (
+            StackerGateDecision,
+            evaluate_stacker_brier_gate,
+        )
+
+        mono = time.monotonic()
+        cached = self._stacker_gate_decision
+        checked_mono = self._stacker_gate_checked_mono
+        if (
+            cached is not None
+            and checked_mono is not None
+            and mono - checked_mono < _STACKER_GATE_TTL_S
+        ):
+            return cached
+        try:
+            decision = evaluate_stacker_brier_gate()
+        except Exception as exc:  # noqa: BLE001 — fail-safe
+            logger.warning(
+                "stacker brier gate evaluation failed; treating as gate hold: %s",
+                exc,
+            )
+            decision = StackerGateDecision(
+                passed=False,
+                reason="gate_error",
+                detail={"error": str(exc)},
+            )
+        self._stacker_gate_decision = decision
+        self._stacker_gate_checked_mono = mono
+        return decision
+
     def unload(self) -> None:
         self._loaded = False
         self._xgb_model = None
@@ -669,6 +731,8 @@ class CryptoPredictionModel(PredictionModel):
         self._catboost_stacker = None
         self._regime_moe_stacker = None
         self._regime_conformal = None
+        self._stacker_gate_decision = None
+        self._stacker_gate_checked_mono = None
         for spec in _EXPERT_SPECS:
             setattr(self, spec.attr, None)
 
@@ -939,27 +1003,30 @@ class CryptoPredictionModel(PredictionModel):
                 result["expert_failures_unexpected"] = len(_unexpected_failed)
                 result["active_experts"] = _active
 
-                # ── Stacker safe-flag (task #31 / B1) ──────────────────
+                # ── Stacker safe-flag + Brier-skill gate (B1) ──────────
                 # By default the stacker is DISABLED because it was trained
                 # on 16 expert inputs but in production only receives {ml,
                 # bs} (0/15 DL experts are trained). With 2 inputs the
                 # weights re-normalize but the calibration drifts — false
-                # confidence in either direction. Per ADR-005, re-enable
-                # only after ≥5 diverse DL experts have shipped and soaked.
+                # confidence in either direction.
                 #
-                # The safe flag SIBYL_CRYPTO_STACKER_ENABLED=1 in the env
-                # lets an operator turn the path back on without a code
-                # change — useful for offline experiments and for the
-                # eventual production re-enable. The default-off behavior
-                # below is unchanged from pre-flag main.
+                # SIBYL_CRYPTO_STACKER_ENABLED=1 turns the safe-flag on.
+                # The Brier-skill gate (B1, src/sibyl/domains/crypto/
+                # stacker_gate.py) then checks the v17 cohort tournament:
+                # the stacker only engages if at least one cohort member
+                # has earned positive Brier-skill on ≥30 settlements
+                # vs the v16b baseline. This auto-activates the moment
+                # the cohort soak crosses the threshold — no operator
+                # restart needed. Cache TTL 15min.
+                #
+                # SIBYL_CRYPTO_STACKER_BYPASS_GATE=1 is the operator
+                # escape hatch for experiments where you know the
+                # calibration mismatch is acceptable.
                 result["ml_prob"] = ml_prob
                 result["bs_prob"] = bs_prob
-                stacker_flag = os.environ.get("SIBYL_CRYPTO_STACKER_ENABLED", "").lower() in (
-                    "1",
-                    "true",
-                    "yes",
-                )
-                if stacker_flag and self._stacker is not None:
+                gate_decision = self._check_stacker_brier_gate()
+                stacker_flag = _stacker_safe_flag_set()
+                if stacker_flag and self._stacker is not None and gate_decision.passed:
                     # Build the expert→prob dict the stacker expects. Drop
                     # None entries (the stacker filters by membership but
                     # explicit drop keeps the log line accurate). Add the
@@ -992,9 +1059,17 @@ class CryptoPredictionModel(PredictionModel):
                             exc_info=True,
                         )
                         result["stacker_disabled"] = True
+                        result["stacker_disabled_reason"] = "combine_error"
                         result["stacker_error"] = True
                 else:
                     result["stacker_disabled"] = True
+                    if not stacker_flag:
+                        result["stacker_disabled_reason"] = "flag_off"
+                    elif self._stacker is None:
+                        result["stacker_disabled_reason"] = "no_artifact"
+                    else:
+                        result["stacker_disabled_reason"] = gate_decision.reason
+                        result["stacker_gate_detail"] = gate_decision.detail
                 result["should_trade"] = True
                 # Propagate cross-asset correlation from live context
                 # (computed by EWMACorrelationTracker in plugin)

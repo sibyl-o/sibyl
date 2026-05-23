@@ -14,7 +14,12 @@ WorkingDirectory=/home/sibyl/sibyl
 # `sibyl autopilot canary --domain equities` to execute the promotion
 # via the shared round-2 machinery.  Refuses to run before 2026-05-21
 # UTC unless --force is passed.
-ExecStart=/usr/bin/env bash -lc 'uv run python scripts/equities_v8c_canary_decision.py run'
+# Absolute path to the venv interpreter — the original `uv run` under
+# `bash -lc` exited 127 in the 2026-05-21 12:00 UTC firing because
+# systemd does not source the operator's interactive login shell PATH
+# (where `uv` lives). The pattern below matches every other Sibyl
+# systemd unit (see sibyl-festina-accumulation.service etc.).
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/equities_v8c_canary_decision.py run
 TimeoutStartSec=1800
 MemoryMax=2G
 Nice=5
