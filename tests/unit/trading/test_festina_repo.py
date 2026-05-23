@@ -61,13 +61,21 @@ class TestInsertRunAndShadow:
         # Regression for I6: insert_run + record_run as separate calls could
         # leave an orphan festina_runs row if the shadow insert fails. Now
         # both happen inside one db.transaction().
+        #
+        # The audit-added FestinaShadowPnL.seed_run runs OUTSIDE the I6
+        # transaction (best-effort — its failure must not poison the
+        # run-row write). Mock it so the I6 transaction-count assertion
+        # below stays at exactly 1.
         from unittest.mock import patch
 
         cur = MagicMock()
         cur.fetchone.return_value = (99,)
         db = _mock_db_with_cursor(cur)
         repo = FestinaRunRepository(db=db)
-        with patch("sibyl.trading.festina.repo.execute_values") as xv:
+        with (
+            patch("sibyl.trading.festina.repo.execute_values") as xv,
+            patch("sibyl.trading.festina.shadow_pnl.FestinaShadowPnL"),
+        ):
             run_id = repo.insert_run_and_shadow(_sample_result())
 
         assert run_id == 99

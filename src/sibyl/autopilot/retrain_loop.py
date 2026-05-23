@@ -463,26 +463,58 @@ def _nfl_metrics_from_report(report: Any) -> dict[str, float]:
     if not season_reports:
         return {}
 
-    all_preds = [
-        p for sr in season_reports for p in getattr(sr, "predictions", []) or []
-    ]
+    all_preds = [p for sr in season_reports for p in getattr(sr, "predictions", []) or []]
     if not all_preds:
         return {}
 
     n = len(all_preds)
-    correct = sum(
-        1 for p in all_preds if (p.predicted_win_prob >= 0.5) == bool(p.home_won)
-    )
+    correct = sum(1 for p in all_preds if (p.predicted_win_prob >= 0.5) == bool(p.home_won))
     hit_rate = correct / n
 
-    brier_sum = sum(
-        (p.predicted_win_prob - (1.0 if p.home_won else 0.0)) ** 2
-        for p in all_preds
-    )
+    brier_sum = sum((p.predicted_win_prob - (1.0 if p.home_won else 0.0)) ** 2 for p in all_preds)
     brier = brier_sum / n if n > 0 else 0.0
     skill = 1.0 - brier / 0.25
 
     return {"hit_rate": float(hit_rate), "ic": float(skill)}
+
+
+def _run_equities_walk_forward(model_dir: str, window_days: int) -> dict[str, float]:
+    """Run equities walk-forward backtest via EquityBacktester.
+
+    Mirrors scripts/freeze_baseline.py::_run_equities so the autopilot
+    and the freeze step produce identical metrics. Window is today−N
+    days → today, where N = backtest_window_days (defaults match the
+    canary gate's BACKTEST_WINDOW_DAYS = 252).
+    """
+    from datetime import date
+
+    from sibyl.domains.equities.backtest import BacktestConfig, EquityBacktester
+
+    end = date.today()
+    start = end - timedelta(days=window_days)
+
+    config = BacktestConfig(
+        top_n_stocks=20,
+        rebalance_frequency_days=63,  # quarterly — matches production
+        benchmark_ticker="VTI",
+        transaction_cost_bps=5,
+        equal_weight=True,
+        use_regime=False,
+    )
+    bt = EquityBacktester(config=config, model_dir=model_dir, use_value_scorer=True)
+    result = bt.run(start=start.isoformat(), end=end.isoformat())
+
+    return {
+        "sharpe": float(result.sharpe_ratio),
+        "hit_rate": float(result.hit_rate),
+        "information_ratio": float(result.information_ratio),
+        "annualized_return": float(result.annualized_return),
+        "annualized_vol": float(result.annualized_vol),
+        "max_drawdown": float(result.max_drawdown),
+        "excess_return": float(result.excess_return),
+        "tracking_error": float(result.tracking_error),
+        "n_periods": float(result.n_periods),
+    }
 
 
 def _run_nfl_walk_forward(model_dir: str) -> dict[str, float]:

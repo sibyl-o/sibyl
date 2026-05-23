@@ -749,6 +749,7 @@ def _train_equities(
     expanding_window: bool = False,
     use_causal: bool = False,
     multi_horizon: bool = False,
+    multi_horizon_set: tuple[int, ...] | None = None,
     quality_gate_pct: float = 0.0,
     residualize_target: bool = False,
     rank_normalize: bool = False,
@@ -849,6 +850,7 @@ def _train_equities(
             rank_normalize=rank_normalize,
             use_meta_features=use_meta_features,
             compute_pbo=compute_pbo,
+            multi_horizon_set=multi_horizon_set,
         )
 
     console.print("[bold green]Sibyl Train[/] -- Equities domain")
@@ -973,8 +975,18 @@ def train_impl(
     rank_normalize: bool = False,
     use_meta_features: bool = False,
     use_mev_features: bool = False,
+    horizons: str | None = None,
 ) -> None:
     """Implementation of the 'train' command."""
+    # `--horizons 21,42,63` (equities multi-horizon sibling training, #37).
+    # Parses to a sorted unique tuple of ints and flips `multi_horizon` on
+    # so the equities branch takes the sibling-training path.
+    multi_horizon_set: tuple[int, ...] | None = None
+    if horizons:
+        parsed = sorted({int(part.strip()) for part in horizons.split(",") if part.strip()})
+        if parsed:
+            multi_horizon_set = tuple(parsed)
+            multi_horizon = True
     # --bayesian-test implies --bayesian
     if bayesian_test:
         bayesian = True
@@ -1109,6 +1121,7 @@ def train_impl(
             expanding_window=expanding,
             use_causal=causal,
             multi_horizon=multi_horizon,
+            multi_horizon_set=multi_horizon_set,
             quality_gate_pct=quality_gate,
             compute_pbo=compute_pbo,
             pretrain_only=pretrain_only,

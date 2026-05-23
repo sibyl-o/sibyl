@@ -1,0 +1,23 @@
+# Baseline of grandfathered ``innerHTML`` interpolation sinks.
+# Audited safe-by-construction during the 2026-05-22 dashboard
+# 5th-pass audit (docs/audits/2026-05-22/03-tier3-xss-resweep.md).
+# Each entry: ``<repo-relative-path>::<expression-text>``.
+# Regenerate after fixes: scripts/check_innerhtml_escapes.py --write-baseline
+src/sibyl/monitoring/static/portal/js/portal.js::res.status
+src/sibyl/monitoring/static/portal/pages/architect.html::ageString(latest.created_at)
+src/sibyl/monitoring/static/portal/pages/cicd.html::headerLines
+src/sibyl/monitoring/static/portal/pages/cicd.html::logTail
+src/sibyl/monitoring/static/portal/pages/festina.html::segments
+src/sibyl/monitoring/static/portal/pages/live.html::accounts
+src/sibyl/monitoring/static/portal/pages/live.html::ageS
+src/sibyl/monitoring/static/portal/pages/live.html::dotColor
+src/sibyl/monitoring/static/portal/pages/live.html::last
+src/sibyl/monitoring/static/portal/pages/live.html::state
+src/sibyl/monitoring/static/portal/pages/live.html::u.exit_code
+src/sibyl/monitoring/static/portal/pages/markets.html::active
+src/sibyl/monitoring/static/portal/pages/markets.html::dataAge
+src/sibyl/monitoring/static/portal/pages/markets.html::modeColor
+src/sibyl/monitoring/static/portal/pages/markets.html::svc
+src/sibyl/monitoring/static/portal/pages/prs.html::bodyExcerpt
+src/sibyl/monitoring/static/portal/pages/prs.html::headerLines
+src/sibyl/monitoring/static/portal/pages/risk.html::tiles

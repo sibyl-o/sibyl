@@ -420,9 +420,7 @@ class PnLTracker:
         self._positions[position.contract_id] = _PositionState(
             side=position.side,
             quantity=position.quantity,
-            fills_fifo=deque(
-                [(position.avg_entry_cents or 0, position.quantity)]
-            ),
+            fills_fifo=deque([(position.avg_entry_cents or 0, position.quantity)]),
         )
 
     def settle_contract(

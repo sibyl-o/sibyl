@@ -152,8 +152,36 @@ def _run_equities(domain: str, model_dir: str, window_days: int) -> dict[str, fl
     }
 
 
+_HIT_RATE_ALIASES = ("win_accuracy", "accuracy", "win_auc", "auc", "directional_accuracy")
+
+
+def _alias_hit_rate(metrics: dict[str, float]) -> dict[str, float]:
+    """Project each domain's natural accuracy metric into ``hit_rate``.
+
+    promotion_gate.decide expects ``hit_rate`` (the canary vocabulary
+    that emerged from NFL + crypto). Sports use ``win_accuracy``,
+    weather uses ``directional_accuracy``, economics uses
+    ``directional_accuracy``. This is the one-line bridge.
+    """
+    if "hit_rate" not in metrics:
+        for alias in _HIT_RATE_ALIASES:
+            if alias in metrics:
+                metrics["hit_rate"] = metrics[alias]
+                break
+    return metrics
+
+
+def _metrics_for_entry(entry: dict) -> dict[str, float]:
+    """Extract the gate-comparable metrics dict from a registry entry."""
+    metrics_raw = entry.get("metrics") or {}
+    metrics: dict[str, float] = {
+        k: float(v) for k, v in metrics_raw.items() if isinstance(v, (int, float))
+    }
+    return _alias_hit_rate(metrics)
+
+
 def _lift_from_registry(domain: str, model_dir: str, window_days: int) -> dict[str, float]:  # noqa: ARG001
-    """Lift production-model training metrics from registry.json.
+    """Lift training metrics from registry.json for the given context.
 
     For domains where the production training already produces the right
     metric shape (sports = spread_mae/total_mae/win_accuracy, weather =
@@ -163,30 +191,43 @@ def _lift_from_registry(domain: str, model_dir: str, window_days: int) -> dict[s
     The training metrics already ARE the production-quality baseline —
     they're what the autopilot's promotion gate compares against.
 
-    F11-sports / F11-weather-economics realization: the "baseline" =
-    "what does the registry say production produced when it was trained?"
-    For these domains that's the right and simplest answer.
+    F11 realization: the "baseline" = "what does the registry say
+    production produced when it was trained?". For sports/weather/
+    economics that's the right and simplest answer.
 
-    Also adds a "hit_rate" alias mapping from each domain's natural
+    F11 follow-up (2026-05-23 substrate-activation): this function is
+    called from both the baseline-freeze path AND the candidate-eval
+    path (via ci_backtest_candidate). When called for the candidate,
+    `model_dir` is the candidate's registered path — we need that
+    entry's metrics, not production's. Match by ``path == model_dir``
+    when ``model_dir`` is supplied; fall back to ``status="production"``
+    when it isn't (legacy baseline-freeze callers without a path).
+
+    Adds a ``hit_rate`` alias mapping from each domain's natural
     accuracy metric so promotion_gate.decide finds it.
     """
     with REGISTRY_PATH.open() as f:
         registry = json.load(f)
+    # Pass 1 — match by exact path. Required for candidate-eval so the
+    # gate compares apples-to-apples (candidate metrics, not production
+    # metrics returned blindly).
+    target = Path(model_dir).resolve() if model_dir else None
+    if target is not None:
+        for _model_id, entry in registry.items():
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("domain") != domain:
+                continue
+            entry_path = entry.get("path")
+            if entry_path and Path(entry_path).resolve() == target:
+                return _metrics_for_entry(entry)
+    # Pass 2 — fall back to the production entry for the domain. This
+    # is the baseline-freeze use case.
     for _model_id, entry in registry.items():
         if not isinstance(entry, dict):
             continue
         if entry.get("domain") == domain and entry.get("status") == "production":
-            metrics_raw = entry.get("metrics") or {}
-            metrics: dict[str, float] = {
-                k: float(v) for k, v in metrics_raw.items() if isinstance(v, (int, float))
-            }
-            # Map natural accuracy to canary "hit_rate" vocabulary
-            if "hit_rate" not in metrics:
-                for alias in ("win_accuracy", "accuracy", "win_auc", "auc"):
-                    if alias in metrics:
-                        metrics["hit_rate"] = metrics[alias]
-                        break
-            return metrics
+            return _metrics_for_entry(entry)
     return {}
 
 
