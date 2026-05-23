@@ -71,24 +71,55 @@ except ImportError:
 
 # ─── Page registry ─────────────────────────────────────────────────────
 
-# Order matters: this is the order the operator typically scans them in,
-# and the order they appear in the index.html summary. Keep "live" first
-# so /api/portal/halts/active is exercised early — it's the most-edited
-# endpoint in the current rebuild.
-DEFAULT_PAGES: list[str] = [
-    "live",
-    "strategies",
-    "risk",
-    "festina",
-    "models",
-    "markets",
-    "audit",
-    "chatops",
-    "alpha-health",  # Wedge 2C: stagnation scorecard + alpha funnel
-    "architect",  # repurposed Synthesis page
-    "cicd",  # Phase L.10: self-hosted GH Actions runner panel
-    "settings",
-]
+# Source-of-truth: every ``*.html`` under the portal's ``pages/`` directory.
+# Derived from the filesystem so adding a new page doesn't silently leave it
+# unaudited — the 2026-05-22 5th-pass audit caught this drift when 5 newer
+# pages (paper-soak, paper-trading, prs, sports, tomorrow) had shipped without
+# a registry update and the hourly Telegram alerter therefore couldn't
+# regress them.
+#
+# Pinned head: ``live`` first so /api/portal/halts/active is exercised early —
+# it's the most-edited endpoint in the current rebuild. The remainder are
+# alphabetical so audit summary output is stable session-to-session.
+_PORTAL_PAGES_DIR = (
+    Path(__file__).resolve().parent.parent
+    / "src"
+    / "sibyl"
+    / "monitoring"
+    / "static"
+    / "portal"
+    / "pages"
+)
+
+
+def _discover_pages() -> list[str]:
+    """Return all ``*.html`` page slugs from the portal directory."""
+    if not _PORTAL_PAGES_DIR.is_dir():
+        # Fallback to the historical 12-page list if the layout ever moves.
+        # The downstream registry-drift assertion test catches this case in CI.
+        return [
+            "live",
+            "strategies",
+            "risk",
+            "festina",
+            "models",
+            "markets",
+            "audit",
+            "chatops",
+            "alpha-health",
+            "architect",
+            "cicd",
+            "settings",
+        ]
+    discovered = sorted(p.stem for p in _PORTAL_PAGES_DIR.glob("*.html"))
+    pinned = "live"
+    if pinned in discovered:
+        discovered.remove(pinned)
+        return [pinned, *discovered]
+    return discovered
+
+
+DEFAULT_PAGES: list[str] = _discover_pages()
 
 # Pages whose primary reason for existing is to display third-party
 # embedded content (Grafana iframes, etc.). They legitimately produce

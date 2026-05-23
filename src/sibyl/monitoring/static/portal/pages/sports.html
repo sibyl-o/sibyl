@@ -923,7 +923,7 @@
       if (team && (team === home || team === away)) {
         span.innerHTML += `<span class="ctype-tag">YES ${App.escapeHtml(team)}</span>`;
       } else if (op.event_type) {
-        span.innerHTML += `<span class="ctype-tag">${op.event_type.replace(/_/g, " ")}</span>`;
+        span.innerHTML += `<span class="ctype-tag">${App.escapeHtml(String(op.event_type || "").replace(/_/g, " "))}</span>`;
       }
     } else if (op.title) {
       span.textContent = op.title;
@@ -1108,7 +1108,7 @@
       const next = dom.next_milestone || dom.season_label || "—";
       meta.innerHTML = `<strong>OFFSEASON</strong> · next: ${App.escapeHtml(String(next))}`;
     } else if ((dom.opportunities || []).length === 0) {
-      meta.innerHTML = `<strong>${humanStatus(dom.status, dom.season_label).toUpperCase()}</strong> · no active markets`;
+      meta.innerHTML = `<strong>${App.escapeHtml(humanStatus(dom.status, dom.season_label).toUpperCase())}</strong> · no active markets`;
     } else {
       meta.textContent = "—";
     }

@@ -292,7 +292,14 @@
               if (W.GrafanaEmbed) {
                 W.GrafanaEmbed.render(body, { url: item.url, title: item.title, height: 380 });
               } else {
-                body.innerHTML = `<iframe src="${item.url}" style="width:100%;height:380px;border:0"></iframe>`;
+                // Reject non-http(s) URLs (rejects ``javascript:`` schemes the
+                // /grafana-embeds endpoint should never return but we don't
+                // trust attribute-context interpolation either — defense in
+                // depth per audit 2026-05-22 Tier 3).
+                const safeUrl = /^https?:\/\//i.test(item.url || "")
+                  ? item.url
+                  : "about:blank";
+                body.innerHTML = `<iframe src="${App.escapeHtml(safeUrl)}" style="width:100%;height:380px;border:0"></iframe>`;
               }
               return;
             }
