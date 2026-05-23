@@ -69,6 +69,7 @@
   test_slippage
   test_sabr
   test_heston
+  test_bates
   test_rough_heston
   test_metrics
   test_nn_inference
