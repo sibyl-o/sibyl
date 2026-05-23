@@ -290,8 +290,7 @@ class LessonsStore:
         where = " AND ".join(clauses)
         with self._db.get_connection() as conn, conn.cursor() as cur:
             cur.execute(
-                f"SELECT {_COLUMNS} FROM lessons WHERE {where} "
-                "ORDER BY created_at DESC LIMIT %s",
+                f"SELECT {_COLUMNS} FROM lessons WHERE {where} ORDER BY created_at DESC LIMIT %s",
                 (*params, limit),
             )
             return [Lesson.from_row(r) for r in cur.fetchall()]

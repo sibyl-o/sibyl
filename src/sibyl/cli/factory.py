@@ -27,7 +27,7 @@ from sibyl.domains.base import DomainPlugin
 from sibyl.domains.registry import DomainRegistry
 from sibyl.execution.live_trader import LiveTrader, LiveTraderConfig
 from sibyl.execution.trade_executor import TradeExecutor
-from sibyl.markets.base import MarketClient, Position
+from sibyl.markets.base import MarketClient
 from sibyl.monitoring.alert_manager import AlertManager
 from sibyl.monitoring.pnl_tracker import PnLTracker
 from sibyl.monitoring.trade_logger import TradeLogger, TradeLoggerConfig

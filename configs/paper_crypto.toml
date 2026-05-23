@@ -74,6 +74,7 @@ auto_generate_contracts = true
 contract_refresh_interval_seconds = 3600.0
 checkpoint_path = "data/paper_crypto_state.json"
 empty_cycle_warn_threshold = 10
+reconciliation_auto_fix = true
 
 [monitor]
 enabled = true

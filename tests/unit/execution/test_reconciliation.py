@@ -453,9 +453,7 @@ class TestAutoFixMissingPosition:
         """auto_fix=False (default) → adopter never called even if set."""
         client = _mock_client(positions=[_position("C-1", Side.YES, 10)])
         adopted: list = []
-        recon = Reconciler(
-            client, local_positions=[], position_adopter=lambda p: adopted.append(p)
-        )
+        recon = Reconciler(client, local_positions=[], position_adopter=lambda p: adopted.append(p))
 
         report = await recon.run()  # auto_fix=False
 
@@ -492,9 +490,7 @@ class TestAutoFixMissingPosition:
         def raising_adopter(p):
             raise RuntimeError("simulated adopter failure")
 
-        recon = Reconciler(
-            client, local_positions=[], position_adopter=raising_adopter
-        )
+        recon = Reconciler(client, local_positions=[], position_adopter=raising_adopter)
 
         caplog.set_level(logging.ERROR, logger="sibyl.execution.reconciliation")
         report = await recon.run(auto_fix=True)  # must not raise

@@ -20,6 +20,10 @@
 #   data/dashboard-audit/last_alert.state   epoch of last regression alert sent
 
 set -euo pipefail
+# systemd system-scope services run as root with no HOME set by default,
+# which crashes the line below under `set -u`. Default to the deploy
+# user's home so $HOME/.local/bin still resolves for the audit binary.
+: "${HOME:=/home/sibyl}"
 export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:$PATH"
 
 REPO=${SIBYL_REPO:-/home/sibyl/sibyl}
