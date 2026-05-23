@@ -264,6 +264,159 @@ let test_write_stress_headroom_round_trip () =
   let path = Sibyl_ipc.Bridge.path_of bridge "stress_headroom.json" in
   Alcotest.(check bool) "file exists" true (Sys_unix.file_exists_exn path)
 
+(* ── Stress-headroom 3-path coverage (O4 / Bates) ───────────────────── *)
+
+(* Proxy value for the default fake_surface (a=0.04, b=0.1, rho=-0.2):
+   tail_headroom_proxy = -b*(1-rho) = -0.1 * 1.2 = -0.12.  Tests that
+   want to assert "Bates path triggered" check the score is *not*
+   exactly this value (Bates output is data-driven and won't match the
+   wing-slope formula except by coincidence). *)
+let proxy_headroom_value = -0.12
+
+let test_stress_headroom_proxy_when_bates_disabled () =
+  (* enable_bates=false (default) MUST yield the proxy regardless of
+     what's in realized_tail_lookup — operator hasn't flipped the flag
+     yet, so the writer keeps shipping the documented proxy value. *)
+  let surface = fake_surface ~underlying:"AAPL" ~spot:200.0 ~a:0.04 in
+  let lookup = [ "AAPL", (-0.04, -0.025) ] in
+  match
+    Sibyl_trading.Festina_writer.stress_headroom_score_of_surface
+      ~realized_tail_lookup:lookup
+      ~enable_bates:false
+      surface
+  with
+  | None -> Alcotest.fail "expected proxy fallback"
+  | Some s ->
+    Alcotest.(check (float 1e-9))
+      "proxy value emitted when bates disabled"
+      proxy_headroom_value
+      s.tail_headroom
+
+let test_stress_headroom_proxy_when_lookup_empty () =
+  (* enable_bates=true but no baseline for this underlying → falls back
+     to proxy.  Critical guarantee: deploying [enable_bates] before
+     realized_tail.json is fresh doesn't break the writer. *)
+  let surface = fake_surface ~underlying:"AAPL" ~spot:200.0 ~a:0.04 in
+  match
+    Sibyl_trading.Festina_writer.stress_headroom_score_of_surface
+      ~realized_tail_lookup:[]
+      ~enable_bates:true
+      surface
+  with
+  | None -> Alcotest.fail "expected proxy fallback"
+  | Some s ->
+    Alcotest.(check (float 1e-9))
+      "proxy value emitted when baseline missing"
+      proxy_headroom_value
+      s.tail_headroom
+
+let test_stress_headroom_proxy_when_baseline_nonnegative () =
+  (* Defensive: a non-negative q025 is a sign the baseline is bogus
+     (real-world equity tails are always negative), so reject and use
+     proxy instead. *)
+  let surface = fake_surface ~underlying:"AAPL" ~spot:200.0 ~a:0.04 in
+  let lookup = [ "AAPL", (0.01, 0.02) ] in
+  match
+    Sibyl_trading.Festina_writer.stress_headroom_score_of_surface
+      ~realized_tail_lookup:lookup
+      ~enable_bates:true
+      surface
+  with
+  | None -> Alcotest.fail "expected proxy fallback"
+  | Some s ->
+    Alcotest.(check (float 1e-9))
+      "proxy value emitted when baseline nonnegative"
+      proxy_headroom_value
+      s.tail_headroom
+
+let test_stress_headroom_uncalibrated_returns_none_even_with_bates () =
+  (* Both paths require SVI calibration; if it's missing the score must
+     be None regardless of the Bates flag.  Otherwise we'd silently
+     emit a score from a surface that doesn't actually have a fit. *)
+  let surface = fake_surface_uncalibrated ~underlying:"FAILED" in
+  let lookup = [ "FAILED", (-0.04, -0.025) ] in
+  Alcotest.(check bool)
+    "uncalibrated → None even with bates+lookup"
+    true
+    (Option.is_none
+       (Sibyl_trading.Festina_writer.stress_headroom_score_of_surface
+          ~realized_tail_lookup:lookup
+          ~enable_bates:true
+          surface))
+
+let test_stress_headroom_bates_path_smoke () =
+  (* Smoke test: with enable_bates=true + present baseline, the writer
+     must always produce some Some headroom — either a true Bates value
+     when calibration succeeds, or the proxy when it doesn't.  This
+     guarantees we never silently return None just because we asked for
+     the Bates path.  (The "Bates value differs from proxy" assertion
+     is intentionally NOT made: synthetic SVI surfaces routinely fail
+     Bates calibration on the warm-start, and falling through to proxy
+     is documented behavior, not a bug.) *)
+  let surface = fake_surface ~underlying:"AAPL" ~spot:200.0 ~a:0.04 in
+  let lookup = [ "AAPL", (-0.04, -0.025) ] in
+  match
+    Sibyl_trading.Festina_writer.stress_headroom_score_of_surface
+      ~realized_tail_lookup:lookup
+      ~enable_bates:true
+      ~mc_seed:(Some 99)
+      surface
+  with
+  | None -> Alcotest.fail "enable_bates path must not return None when SVI calibrated"
+  | Some _ -> ()
+
+let test_write_stress_headroom_with_bates_reads_artifact () =
+  (* End-to-end: write a realized_tail.json into the bridge dir, then
+     call write_stress_headroom with the Bates flag.  Should still
+     produce stress_headroom.json regardless of whether calibration
+     succeeded for each surface (proxy fallback per-surface). *)
+  let bridge = make_bridge () in
+  let write_tail base_dir rts =
+    let body =
+      `Assoc
+        [ "as_of", `String "2026-05-22T02:00:00.000Z"
+        ; "source", `String "realized_tail"
+        ; "window_days", `Int 252
+        ; "horizon_days", `Int 1
+        ; ( "scores"
+          , `Assoc
+              (List.map rts ~f:(fun (k, (q025, q050)) ->
+                 ( k
+                 , `Assoc
+                     [ "realized_tail_q025_1d", `Float q025
+                     ; "realized_tail_q050_1d", `Float q050
+                     ; "n_observations", `Int 252
+                     ] ))) )
+        ]
+    in
+    Out_channel.write_all
+      (base_dir ^/ "realized_tail.json")
+      ~data:(Yojson.Safe.pretty_to_string body)
+  in
+  write_tail bridge.base_dir [ "AAPL", (-0.04, -0.025) ];
+  let surfaces = [ fake_surface ~underlying:"AAPL" ~spot:200.0 ~a:0.04 ] in
+  (match
+     Sibyl_trading.Festina_writer.write_stress_headroom
+       ~enable_bates:true
+       bridge
+       surfaces
+   with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail (sprintf "write_stress_headroom failed: %s" e));
+  let path = Sibyl_ipc.Bridge.path_of bridge "stress_headroom.json" in
+  Alcotest.(check bool) "file exists" true (Sys_unix.file_exists_exn path);
+  (* Schema parity: top-level keys must match what Python expects. *)
+  let body = In_channel.read_all path |> Yojson.Safe.from_string in
+  match body with
+  | `Assoc kvs ->
+    Alcotest.(check bool) "has 'source'" true
+      (List.Assoc.mem ~equal:String.equal kvs "source");
+    Alcotest.(check bool) "has 'as_of'" true
+      (List.Assoc.mem ~equal:String.equal kvs "as_of");
+    Alcotest.(check bool) "has 'scores'" true
+      (List.Assoc.mem ~equal:String.equal kvs "scores")
+  | _ -> Alcotest.fail "json root must be Assoc"
+
 (* ── Bridge.read_spot_prices tests ─────────────────────────────────── *)
 
 let write_spot_prices_file (base_dir : string) (prices : (string * float) list) =
@@ -322,6 +475,92 @@ let test_read_realized_variance_malformed_returns_empty () =
     ~data:"{not valid json";
   let result = Sibyl_ipc.Bridge.read_realized_variance bridge in
   Alcotest.(check int) "empty list on malformed json" 0 (List.length result)
+
+(* ── Realized tail reader (O4 / Bates stress_headroom) ── *)
+
+let write_realized_tail_file
+  (base_dir : string)
+  (rts : (string * (float * float)) list)
+  =
+  let body =
+    `Assoc
+      [ "as_of", `String "2026-05-22T02:00:00.000Z"
+      ; "source", `String "realized_tail"
+      ; "window_days", `Int 252
+      ; "horizon_days", `Int 1
+      ; ( "scores"
+        , `Assoc
+            (List.map rts ~f:(fun (k, (q025, q050)) ->
+               ( k
+               , `Assoc
+                   [ "realized_tail_q025_1d", `Float q025
+                   ; "realized_tail_q050_1d", `Float q050
+                   ; "n_observations", `Int 252
+                   ] ))) )
+      ]
+  in
+  let path = base_dir ^/ "realized_tail.json" in
+  Out_channel.write_all path ~data:(Yojson.Safe.pretty_to_string body)
+
+let test_read_realized_tail_happy_path () =
+  let bridge = make_bridge () in
+  write_realized_tail_file
+    bridge.base_dir
+    [ "AAPL", (-0.0421, -0.0287); "MSFT", (-0.0388, -0.0254) ];
+  let result = Sibyl_ipc.Bridge.read_realized_tail bridge in
+  Alcotest.(check int) "2 entries loaded" 2 (List.length result);
+  let q025, q050 = List.Assoc.find_exn ~equal:String.equal result "AAPL" in
+  Alcotest.(check (float 0.0001)) "AAPL q025" (-0.0421) q025;
+  Alcotest.(check (float 0.0001)) "AAPL q050" (-0.0287) q050
+
+let test_read_realized_tail_missing_file_returns_empty () =
+  let bridge = make_bridge () in
+  let result = Sibyl_ipc.Bridge.read_realized_tail bridge in
+  Alcotest.(check int) "empty list when file missing" 0 (List.length result)
+
+let test_read_realized_tail_malformed_returns_empty () =
+  let bridge = make_bridge () in
+  Out_channel.write_all
+    (bridge.base_dir ^/ "realized_tail.json")
+    ~data:"{not valid json";
+  let result = Sibyl_ipc.Bridge.read_realized_tail bridge in
+  Alcotest.(check int) "empty list on malformed json" 0 (List.length result)
+
+let test_read_realized_tail_partial_fields_dropped () =
+  (* Ticker with only q025 (missing q050) must be dropped — the
+     Bates consumer needs both percentiles to do a proper baseline. *)
+  let bridge = make_bridge () in
+  let body =
+    `Assoc
+      [ "as_of", `String "2026-05-22T02:00:00.000Z"
+      ; "source", `String "realized_tail"
+      ; "window_days", `Int 252
+      ; "horizon_days", `Int 1
+      ; ( "scores"
+        , `Assoc
+            [ ( "AAPL"
+              , `Assoc
+                  [ "realized_tail_q025_1d", `Float (-0.04)
+                  ; "n_observations", `Int 252
+                  ] )
+            ; ( "MSFT"
+              , `Assoc
+                  [ "realized_tail_q025_1d", `Float (-0.035)
+                  ; "realized_tail_q050_1d", `Float (-0.022)
+                  ; "n_observations", `Int 252
+                  ] )
+            ] )
+      ]
+  in
+  Out_channel.write_all
+    (bridge.base_dir ^/ "realized_tail.json")
+    ~data:(Yojson.Safe.pretty_to_string body);
+  let result = Sibyl_ipc.Bridge.read_realized_tail bridge in
+  Alcotest.(check int) "only MSFT survives" 1 (List.length result);
+  Alcotest.(check bool)
+    "MSFT present"
+    true
+    (List.Assoc.mem ~equal:String.equal result "MSFT")
 
 let test_vrp_uses_realized_path_when_lookup_present () =
   (* Calibrated SVI (a=0.04, b=0.1, m=0.0) → ATM total variance = 0.04
@@ -525,6 +764,24 @@ let () =
             `Quick
             test_read_realized_variance_malformed_returns_empty
         ] )
+    ; ( "realized_tail"
+      , [ Alcotest.test_case
+            "happy path: 2 entries loaded"
+            `Quick
+            test_read_realized_tail_happy_path
+        ; Alcotest.test_case
+            "missing file → empty"
+            `Quick
+            test_read_realized_tail_missing_file_returns_empty
+        ; Alcotest.test_case
+            "malformed json → empty"
+            `Quick
+            test_read_realized_tail_malformed_returns_empty
+        ; Alcotest.test_case
+            "partial fields → row dropped, others kept"
+            `Quick
+            test_read_realized_tail_partial_fields_dropped
+        ] )
     ; ( "stress_headroom"
       , [ Alcotest.test_case "equity skew → negative headroom" `Quick
             test_stress_headroom_sign_equity_skew
@@ -532,6 +789,18 @@ let () =
             test_stress_headroom_dropped_uncalibrated
         ; Alcotest.test_case "write round-trip" `Quick
             test_write_stress_headroom_round_trip
+        ; Alcotest.test_case "proxy when bates disabled" `Quick
+            test_stress_headroom_proxy_when_bates_disabled
+        ; Alcotest.test_case "proxy when lookup empty" `Quick
+            test_stress_headroom_proxy_when_lookup_empty
+        ; Alcotest.test_case "proxy when baseline nonneg" `Quick
+            test_stress_headroom_proxy_when_baseline_nonnegative
+        ; Alcotest.test_case "uncalibrated returns None with bates" `Quick
+            test_stress_headroom_uncalibrated_returns_none_even_with_bates
+        ; Alcotest.test_case "bates path smoke (Some returned)" `Slow
+            test_stress_headroom_bates_path_smoke
+        ; Alcotest.test_case "write w/ bates reads realized_tail" `Slow
+            test_write_stress_headroom_with_bates_reads_artifact
         ] )
     ; ( "spot_prices"
       , [ Alcotest.test_case "happy path: 3 prices loaded" `Quick

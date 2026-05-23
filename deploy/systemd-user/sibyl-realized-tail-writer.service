@@ -1,0 +1,33 @@
+[Unit]
+Description=Sibyl realized-tail writer — IPC artifact for OCaml Bates stress_headroom (task O4)
+After=network-online.target
+Wants=network-online.target
+# Computes 252-day empirical 2.5th and 5th percentile of daily log returns
+# from data/equities/prices/<TICKER>.parquet for every ticker in the
+# Festina universe. Writes ${IPC_BASE_DIR:-/tmp/sibyl-dx}/realized_tail.json
+# which the OCaml festina_writer.ml::stress_headroom_score_of_surface
+# reads as the historical baseline tail for the Bates Monte Carlo.
+#
+# OCaml falls back to the existing SVI left-wing-slope proxy when the
+# artifact is missing or stale, so this writer is safe to fire
+# independently.
+#
+# Timer ordering: 21:45 ET — must precede sibyl-dx-festina-writer.timer
+# (22:15 ET) so the stress_headroom score for that night's Festina
+# cadence is based on a fresh tail baseline.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/realized_tail_service.py --once
+
+TimeoutStartSec=600
+MemoryMax=1G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-realized-tail-writer
+
+[Install]
+WantedBy=default.target

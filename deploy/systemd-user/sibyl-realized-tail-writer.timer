@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily timer for sibyl-realized-tail-writer (21:45 ET, before dx-festina-writer at 22:15 ET)
+
+[Timer]
+# 21:45 America/New_York. systemd doesn't have native tz; we use the
+# UTC offset and accept the EDT/EST drift (matches the pattern used by
+# sibyl-realized-variance-writer.timer at 22:00 ET).
+OnCalendar=*-*-* 01:45:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
