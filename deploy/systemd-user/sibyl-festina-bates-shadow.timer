@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily timer for festina-bates shadow soak (23:00 ET, after festina consumer at 22:30)
+
+[Timer]
+# 23:00 America/New_York — picks the proxy that's been read by the
+# 22:30 consumer (sibyl-festina-ocaml-scoring), runs Bates against
+# today's already-fresh surface, restores the proxy. 23h before the
+# next production cycle clobbers anything.
+OnCalendar=*-*-* 03:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -516,6 +516,57 @@ let read_realized_variance (t : t) : (string * float) list =
     with
     | _ -> []
 
+(* ── Realized tail percentiles (Python writes, OCaml reads) — task O4 ── *)
+
+(** Read [realized_tail.json] (Python writes via
+    `scripts/realized_tail_service.py`) and return a `(string * (float * float))
+    list` of underlying → (q025_1d, q050_1d) — the empirical 2.5th and 5th
+    percentile of daily log returns over the trailing 252 trading days.
+
+    Schema (matches scripts/realized_tail_service.py's [build_payload]):
+        { "as_of": "...", "source": "realized_tail",
+          "window_days": 252, "horizon_days": 1,
+          "scores": {
+            "AAPL": {"realized_tail_q025_1d": -0.0421,
+                     "realized_tail_q050_1d": -0.0287,
+                     "n_observations": 252}, ... } }
+
+    Returns [[]] when the file is missing, malformed, or empty so
+    callers (festina_writer.stress_headroom_score_of_surface) can fall
+    back to the existing SVI left-wing-slope proxy without crashing.
+
+    Both percentiles are returned in **log-return space at the 1-day
+    horizon**, matching the Bates Monte Carlo simulator's natural unit. *)
+let read_realized_tail (t : t) : (string * (float * float)) list =
+  let path = path_of t "realized_tail.json" in
+  if not (Sys_unix.file_exists_exn path)
+  then []
+  else
+    try
+      let content = In_channel.read_all path in
+      let json = Yojson.Safe.from_string content in
+      match json with
+      | `Assoc top ->
+        (match List.Assoc.find ~equal:String.equal top "scores" with
+         | Some (`Assoc kvs) ->
+           List.filter_map kvs ~f:(fun (ticker, v) ->
+             match v with
+             | `Assoc fields ->
+               let extract key =
+                 match List.Assoc.find ~equal:String.equal fields key with
+                 | Some (`Float f) -> Some f
+                 | Some (`Int i) -> Some (Float.of_int i)
+                 | _ -> None
+               in
+               (match extract "realized_tail_q025_1d", extract "realized_tail_q050_1d" with
+                | Some q025, Some q050 -> Some (ticker, (q025, q050))
+                | _ -> None)
+             | _ -> None)
+         | _ -> [])
+      | _ -> []
+    with
+    | _ -> []
+
 (* ── Festina conviction (Python writes, OCaml reads) ── *)
 
 (** Read Festina's HOLD/WATCH conviction set.  Returns Ok None if the file

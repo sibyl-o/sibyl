@@ -2011,6 +2011,16 @@ let festina_write_command =
          "-tte-back-days"
          (optional_with_default 90.0 float)
          ~doc:"FLOAT Back-month TTE in days (default: 90)"
+     and enable_bates =
+       flag
+         "-enable-bates"
+         no_arg
+         ~doc:
+           " Compute stress_headroom via Bates Monte Carlo against the \
+            realized_tail baseline (default: SVI left-wing-slope proxy). \
+            Used during the shadow soak to compare real-MC vs proxy values \
+            side-by-side in the journal; flip on in production after one \
+            week of agreement."
      in
      fun () ->
        let bridge = Sibyl_ipc.Bridge.create ~base_dir:ipc_base () in
@@ -2063,6 +2073,7 @@ let festina_write_command =
            Sibyl_trading.Festina_writer.write_all
              ~tte_front_days
              ~tte_back_days
+             ~enable_bates
              bridge
              surfaces
          with

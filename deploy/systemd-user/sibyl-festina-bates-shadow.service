@@ -1,0 +1,23 @@
+[Unit]
+Description=Festina Bates stress_headroom shadow-soak — runs --enable-bates against today's surface, archives proxy + bates outputs, restores proxy
+After=network-online.target sibyl-dx-festina-writer.service
+# Documents the relationship; we don't actually require the writer to
+# have run *successfully* — if the proxy is missing the script aborts
+# cleanly with a journal warning.
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/scripts/festina_bates_shadow_soak.sh
+
+TimeoutStartSec=900
+MemoryMax=2G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-festina-bates-shadow
+
+[Install]
+WantedBy=default.target

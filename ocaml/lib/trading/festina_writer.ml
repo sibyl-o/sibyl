@@ -2,11 +2,17 @@
 
     Produces the JSON artifacts that the Python-side scoring CLIs
     ([src/sibyl/cli/score_ocaml_festina_cli.py]) read when invoked with
-    [--live]. As of 2026-05, this module ships the [vol_term] writer
-    only; [vrp] (variance risk premium) and [stress_headroom] (Heston
-    tail-risk) writers are explicit follow-ups because their inputs
-    (realized vol series, Heston/Rough-Heston tail simulator) are not
-    yet wired into the OCaml live-surface job.
+    [--live]. Three sources ship:
+    - [vol_term]        — front/back SVI ATM-IV term-structure.
+    - [vrp]             — true VRP (realized − implied) when the
+                          Python-side [realized_variance.json] is
+                          present (PR #336/#341); fit-residual proxy
+                          otherwise.
+    - [stress_headroom] — Bates Monte Carlo tail compared against the
+                          1y rolling baseline from [realized_tail.json]
+                          (O4 / `claude/bates-writer-2026-05-22`) when
+                          [--enable-bates] is on; SVI left-wing-slope
+                          proxy otherwise.
 
     JSON schema (matches [_live_scores] in the Python CLI):
     {
@@ -266,53 +272,163 @@ let stress_headroom_payload_to_json (p : stress_headroom_payload) : Yojson.Safe.
     ; "scores", scores_obj
     ]
 
-(** [stress_headroom_score_of_surface s]:
+(* ── Bates calibration grid (used by the preferred stress_headroom path) ── *)
 
-    PROXY ONLY. True stress headroom would compare the SVI/Heston tail
-    against a historical baseline (e.g. mean tail-loss over the last
-    year). OCaml doesn't have a tail simulator wired in yet, so we use
-    the SVI left-wing slope as a faster proxy:
+let _bates_n_strikes = 15
+let _bates_log_m_min = -0.30
+let _bates_log_m_max = 0.10
+let _bates_front_tte = 30.0 /. 365.0
+let _bates_back_tte = 90.0 /. 365.0
 
-        left_wing_slope  = b * (1 - rho)   (steep left tail = high)
-        right_wing_slope = b * (1 + rho)   (steep right tail = high)
-        tail_headroom    = -(left_wing_slope) = -b * (1 - rho)
+(** Synthesize a 2-tenor × 15-strike vol-point grid by evaluating the
+    already-calibrated SVI surface.  Two tenors break the λ/μ_J
+    collinearity inherent in single-tenor Bates calibration. *)
+let _synthesize_vol_grid_from_svi
+    (svi : Sibyl_pricing.Vol_surface.params) (spot : float)
+  : Sibyl_pricing.Vol_surface.vol_point list
+  =
+  let pts = ref [] in
+  List.iter [ _bates_front_tte; _bates_back_tte ] ~f:(fun tte ->
+    for i = 0 to _bates_n_strikes - 1 do
+      let frac = Float.of_int i /. Float.of_int (_bates_n_strikes - 1) in
+      let log_m = _bates_log_m_min +. (frac *. (_bates_log_m_max -. _bates_log_m_min)) in
+      let strike = spot *. Float.exp log_m in
+      match
+        Sibyl_pricing.Vol_surface.interpolate_vol svi ~log_moneyness:log_m ~tte
+      with
+      | Some iv when Float.(iv > 0.0) ->
+        pts :=
+          { Sibyl_pricing.Vol_surface.strike
+          ; tte_years = tte
+          ; iv
+          ; log_moneyness = log_m
+          }
+          :: !pts
+      | _ -> ()
+    done);
+  !pts
 
-    Sign mapping (Python adapter does NOT negate this source):
-    - rho < 0 (typical equity skew, left-skewed surface) and b large:
-      left wing steep, tail_headroom negative → bearish (more tail risk
-      than baseline). ✓
-    - rho ≈ 0, b small: shallow wings → tail_headroom near zero →
-      neutral. ✓
+(** [stress_headroom_score_of_surface ?realized_tail_lookup ?enable_bates s]:
 
-    Replace with a real Heston/Rough-Heston tail comparison once that
-    simulator is wired in.
+    Three-path scorer.
 
-    Returns [None] when the surface didn't calibrate. *)
-let stress_headroom_score_of_surface (surface : Live_surface.underlying_surface)
+    1. PREFERRED (Bates Monte Carlo) — when [enable_bates = true] AND
+       the realized-tail baseline is present for this underlying AND
+       the SVI surface is calibrated:
+
+       a. Synthesize a 2-tenor × 15-strike vol-point grid from the
+          calibrated SVI.
+       b. Calibrate Bates ([Bates.calibrate]) to the grid using the
+          live-surface default rate.
+       c. Run [Bates.simulate_tail_loss] at the 1-day horizon at the
+          1% quantile.
+       d. Return [tail_headroom = simulated_tail - baseline_q025] —
+          both are negative log-returns; their difference is negative
+          when simulated tail risk exceeds the trailing-year baseline.
+
+    2. PROXY (SVI left-wing slope) — otherwise:
+
+           tail_headroom = -b·(1 - rho)
+
+       Sign-consistent with path 1: more-negative wing slope or wider
+       baseline-vs-current gap both push the score down → bearish.
+
+    3. [None] when [s.svi_params] is uncalibrated, since both paths
+       require an SVI fit.
+
+    Python adapter does NOT negate this source: positive = bullish
+    (more headroom than baseline / shallow wings), negative = bearish.
+
+    The [mc_seed] knob exists for deterministic-replay testing; in
+    production leave it [None] for system-entropy seeding. *)
+let stress_headroom_score_of_surface
+    ?(realized_tail_lookup : (string * (float * float)) list = [])
+    ?(enable_bates = false)
+    ?(rate = Live_surface.default_rate)
+    ?(mc_seed : int option = None)
+    (surface : Live_surface.underlying_surface)
   : stress_headroom_score option
   =
-  match surface.svi_params with
-  | None -> None
-  | Some p -> Some { tail_headroom = -.(p.b *. (1.0 -. p.rho)) }
+  let bates_path () =
+    if not enable_bates
+    then None
+    else
+      match
+        ( List.Assoc.find
+            ~equal:String.equal
+            realized_tail_lookup
+            surface.underlying
+        , surface.svi_params )
+      with
+      | Some (q025, _q050), Some svi when Float.(q025 < 0.0) ->
+        let pts = _synthesize_vol_grid_from_svi svi surface.spot in
+        if List.length pts < 8
+        then None
+        else begin
+          match Sibyl_pricing.Bates.calibrate pts ~spot:surface.spot ~rate with
+          | None -> None
+          | Some bates ->
+            (match
+               Sibyl_pricing.Bates.simulate_tail_loss
+                 bates
+                 ~rate
+                 ~tte:(1.0 /. 252.0)
+                 ~quantile:0.01
+                 ~seed:mc_seed
+                 ()
+             with
+             | None -> None
+             | Some simulated_tail ->
+               Some { tail_headroom = simulated_tail -. q025 })
+        end
+      | _ -> None
+  in
+  match bates_path () with
+  | Some _ as r -> r
+  | None ->
+    (match surface.svi_params with
+     | None -> None
+     | Some p -> Some { tail_headroom = -.(p.b *. (1.0 -. p.rho)) })
 
 let compute_stress_headroom_payload
-      (surfaces : Live_surface.underlying_surface list)
+    ?(realized_tail_lookup : (string * (float * float)) list = [])
+    ?(enable_bates = false)
+    ?(rate = Live_surface.default_rate)
+    (surfaces : Live_surface.underlying_surface list)
   : stress_headroom_payload
   =
   let scores =
     List.filter_map surfaces ~f:(fun s ->
-      match stress_headroom_score_of_surface s with
+      match
+        stress_headroom_score_of_surface
+          ~realized_tail_lookup
+          ~enable_bates
+          ~rate
+          s
+      with
       | Some score -> Some (s.underlying, score)
       | None -> None)
   in
   { as_of = now_iso (); source = "stress_headroom"; scores }
 
 let write_stress_headroom
+      ?(enable_bates = false)
+      ?(rate = Live_surface.default_rate)
       (bridge : Sibyl_ipc.Bridge.t)
       (surfaces : Live_surface.underlying_surface list)
   : (unit, string) Result.t
   =
-  let payload = compute_stress_headroom_payload surfaces in
+  (* Read the Python-side realized-tail artifact (O4 / Phase 1). Empty
+     list when missing/malformed → stress_headroom_score_of_surface
+     falls back to the SVI-wing proxy cleanly. *)
+  let realized_tail_lookup = Sibyl_ipc.Bridge.read_realized_tail bridge in
+  let payload =
+    compute_stress_headroom_payload
+      ~realized_tail_lookup
+      ~enable_bates
+      ~rate
+      surfaces
+  in
   let json = stress_headroom_payload_to_json payload in
   let content = Yojson.Safe.pretty_to_string json ^ "\n" in
   let path = Sibyl_ipc.Bridge.path_of bridge "stress_headroom.json" in
@@ -324,10 +440,15 @@ let write_stress_headroom
     [Ok ()] only if every writer succeeded; on first error returns
     [Error msg] without rolling back already-written artifacts (atomic
     writes are per-file; cross-file atomicity isn't a contract the
-    Python adapters expect). *)
+    Python adapters expect).
+
+    [enable_bates] gates the true-Bates path inside the
+    [stress_headroom] writer; when [false] the writer still emits
+    [stress_headroom.json] using the documented SVI-wing proxy. *)
 let write_all
       ?(tte_front_days = 30.0)
       ?(tte_back_days = 90.0)
+      ?(enable_bates = false)
       (bridge : Sibyl_ipc.Bridge.t)
       (surfaces : Live_surface.underlying_surface list)
   : (unit, string) Result.t
@@ -337,4 +458,4 @@ let write_all
   | Ok () ->
     (match write_vrp bridge surfaces with
      | Error e -> Error e
-     | Ok () -> write_stress_headroom bridge surfaces)
+     | Ok () -> write_stress_headroom ~enable_bates bridge surfaces)
