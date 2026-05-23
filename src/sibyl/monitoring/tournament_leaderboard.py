@@ -59,6 +59,10 @@ class VariantStats:
     sharpe_30d: float = 0.0
     max_dd_pct: float = 0.0
     last_fill_at: str = ""
+    # Count of 30d fills with realized_pnl_cents > 0. Drives the
+    # autopilot canary `hit_rate` lookup which scans
+    # data/tournament/leaderboard_latest.json by model_id (§3).
+    wins_30d: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -192,5 +196,6 @@ def compute_leaderboard(
             sharpe_30d=sharpe_30d,
             max_dd_pct=_max_dd_pct(b["fills_30d_with_ts"], bankroll_usd),
             last_fill_at=b["last_fill_at"],
+            wins_30d=sum(1 for p in b["fills_30d_amounts"] if p > 0),
         )
     return out

@@ -2316,6 +2316,11 @@ def create_live_trader(
         ipc_heartbeat_interval_seconds=getattr(tc, "ipc_heartbeat_interval_seconds", 30.0),
         heartbeat_path=getattr(tc, "heartbeat_path", ""),
         heartbeat_alert_path=getattr(tc, "heartbeat_alert_path", "data/alerts.jsonl"),
+        # Tournament harness — empty when not running under
+        # sibyl-tournament@<variant>.service. See configs/tournament.toml +
+        # scripts/tournament_runner.py for how the [tournament] block lands.
+        tournament_variant=config.tournament.variant_name,
+        tournament_model_id=config.tournament.model_id,
     )
 
     # Seed paper contracts with BS-derived prices where possible

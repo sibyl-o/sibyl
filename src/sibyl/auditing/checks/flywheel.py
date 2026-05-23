@@ -220,3 +220,396 @@ def check_per_domain_tournament_liveness() -> list[Finding]:
             )
 
     return findings
+
+
+# ---------------------------------------------------------------------------
+# Three new checks (2026-05-23). The tournament rec publisher was silent for
+# 13 days: configs/tournament.toml declared variants, sibyl-tournament@*.service
+# stayed Active, the leaderboard `last_updated` was fresh — but no rec ever
+# landed in data/recommendations/recommendations.jsonl because LiveTrader had
+# no publisher. The three checks below would have tripped on day 1.
+# ---------------------------------------------------------------------------
+
+
+_REC_FRESHNESS_THRESHOLD_S = 48 * 3600  # 48 hours
+_OUTCOMES_FRESHNESS_THRESHOLD_S = 30 * 86400  # 30 days
+
+
+def _parse_iso(s: str) -> datetime | None:
+    """Tolerant ISO-8601 parser (accepts rec.updated_at + outcomes settled_at)."""
+    if not s:
+        return None
+    for fmt in ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ"):
+        try:
+            return datetime.strptime(s, fmt).replace(tzinfo=UTC)
+        except (TypeError, ValueError):
+            continue
+    try:
+        ts = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=UTC)
+    return ts
+
+
+@register_check(
+    surface="flywheel/rec_queue_freshness",
+    check_id="rec_queue_per_variant_freshness",
+    description=(
+        "every variant in configs/tournament.toml has at least one rec in "
+        "data/recommendations/recommendations.jsonl within the last 48h — "
+        "catches the publisher-gap regression class (the rec queue was "
+        "structurally empty for 13 days before the 2026-05-23 fix)"
+    ),
+)
+def check_rec_queue_per_variant_freshness() -> list[Finding]:
+    """Emit one Finding per declared variant; WARN when no recent rec."""
+    try:
+        try:
+            import tomllib
+        except ImportError:  # pragma: no cover — Py<3.11
+            import tomli as tomllib  # type: ignore[no-redef]
+        from sibyl.monitoring.recommendations import RecommendationQueue
+    except Exception as exc:  # noqa: BLE001
+        return [
+            Finding(
+                surface="flywheel/rec_queue_freshness",
+                check_id="rec_queue_per_variant_freshness",
+                severity="info",
+                ok=True,
+                summary=f"rec-queue check skipped (off-host?): {type(exc).__name__}",
+                actual=str(exc)[:200],
+            )
+        ]
+
+    cfg_path = Path("configs/tournament.toml")
+    if not cfg_path.is_file():
+        return [
+            Finding(
+                surface="flywheel/rec_queue_freshness",
+                check_id="rec_queue_per_variant_freshness",
+                severity="info",
+                ok=True,
+                summary="configs/tournament.toml absent — no variants to check",
+            )
+        ]
+    try:
+        with cfg_path.open("rb") as fh:
+            cfg = tomllib.load(fh)
+    except Exception as exc:  # noqa: BLE001
+        return [
+            Finding(
+                surface="flywheel/rec_queue_freshness",
+                check_id="rec_queue_per_variant_freshness",
+                severity="warn",
+                ok=False,
+                summary="configs/tournament.toml unparseable",
+                actual=f"{type(exc).__name__}: {exc}"[:200],
+            )
+        ]
+
+    variants: list[tuple[str, str]] = []  # (variant_name, domain)
+    for domain, rows in (cfg.get("variants") or {}).items():
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if isinstance(row, dict) and row.get("name"):
+                variants.append((str(row["name"]), str(domain)))
+    if not variants:
+        return [
+            Finding(
+                surface="flywheel/rec_queue_freshness",
+                check_id="rec_queue_per_variant_freshness",
+                severity="info",
+                ok=True,
+                summary="no variants declared in configs/tournament.toml",
+            )
+        ]
+
+    now = datetime.now(UTC)
+    queue = RecommendationQueue()
+    try:
+        snapshot = queue.current_state()
+    except Exception as exc:  # noqa: BLE001
+        return [
+            Finding(
+                surface="flywheel/rec_queue_freshness",
+                check_id="rec_queue_per_variant_freshness",
+                severity="warn",
+                ok=False,
+                summary="RecommendationQueue.current_state() raised",
+                actual=f"{type(exc).__name__}: {exc}"[:200],
+            )
+        ]
+
+    latest_by_variant: dict[str, datetime] = {}
+    for rec in snapshot.values():
+        ts = _parse_iso(rec.updated_at)
+        if ts is None:
+            continue
+        prev = latest_by_variant.get(rec.strategy)
+        if prev is None or ts > prev:
+            latest_by_variant[rec.strategy] = ts
+
+    findings: list[Finding] = []
+    for variant_name, domain in variants:
+        latest = latest_by_variant.get(variant_name)
+        if latest is None:
+            findings.append(
+                Finding(
+                    surface="flywheel/rec_queue_freshness",
+                    check_id=f"rec_queue:{variant_name}",
+                    severity="warn",
+                    ok=False,
+                    summary=f"no recs ever published for variant {variant_name!r}",
+                    expected="at least one rec.strategy == variant_name in the queue",
+                    actual="0 recs",
+                    detail={"variant": variant_name, "domain": domain},
+                    remediation=(
+                        "verify sibyl-tournament@<variant>.service is running and "
+                        "LiveTraderConfig.tournament_variant is wired through the "
+                        "factory (configs/tournament.toml → tournament_runner.py "
+                        "[tournament] block → SibylConfig.tournament.variant_name "
+                        "→ LiveTraderConfig.tournament_variant → "
+                        "_publish_tournament_rec). 2026-05-23 publisher fix."
+                    ),
+                )
+            )
+            continue
+        age_s = int((now - latest).total_seconds())
+        if age_s > _REC_FRESHNESS_THRESHOLD_S:
+            findings.append(
+                Finding(
+                    surface="flywheel/rec_queue_freshness",
+                    check_id=f"rec_queue:{variant_name}",
+                    severity="warn",
+                    ok=False,
+                    summary=(
+                        f"latest rec for {variant_name!r} is {age_s}s old "
+                        f"(threshold {_REC_FRESHNESS_THRESHOLD_S}s)"
+                    ),
+                    detail={
+                        "variant": variant_name,
+                        "domain": domain,
+                        "age_seconds": age_s,
+                        "latest_at": latest.isoformat(),
+                    },
+                )
+            )
+        else:
+            findings.append(
+                Finding(
+                    surface="flywheel/rec_queue_freshness",
+                    check_id=f"rec_queue:{variant_name}",
+                    severity="info",
+                    ok=True,
+                    summary=f"variant {variant_name!r} fresh (age {age_s}s)",
+                    detail={
+                        "variant": variant_name,
+                        "domain": domain,
+                        "age_seconds": age_s,
+                    },
+                )
+            )
+    return findings
+
+
+@register_check(
+    surface="flywheel/binary_tournament_outcomes",
+    check_id="binary_tournament_outcomes_freshness",
+    description=(
+        "every binary domain (NFL, MLB, NHL, weather, economics, crypto) has "
+        ">0 rows in data/validator_outcomes.jsonl within the last 30 days — "
+        "catches the bridge-gap regression class (score_round_for_binary_"
+        "challenger returned ic=None for years because nothing in the trader "
+        "path wrote validator_outcomes.jsonl)"
+    ),
+)
+def check_binary_tournament_outcomes_freshness() -> list[Finding]:
+    """One Finding per binary domain. WARN when no outcomes in 30d."""
+    try:
+        from sibyl.research.tournament_registry import SUPPORTED_DOMAINS
+    except Exception as exc:  # noqa: BLE001
+        return [
+            Finding(
+                surface="flywheel/binary_tournament_outcomes",
+                check_id="binary_tournament_outcomes_freshness",
+                severity="info",
+                ok=True,
+                summary=f"check skipped (off-host?): {type(exc).__name__}",
+                actual=str(exc)[:200],
+            )
+        ]
+
+    binary_domains = sorted(SUPPORTED_DOMAINS - {"equities"})
+    outcomes_path = Path("data/validator_outcomes.jsonl")
+    counts: dict[str, int] = {d: 0 for d in binary_domains}
+    cutoff = datetime.now(UTC).timestamp() - _OUTCOMES_FRESHNESS_THRESHOLD_S
+
+    if outcomes_path.is_file():
+        with outcomes_path.open() as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                d = str(row.get("domain") or "")
+                if d not in counts:
+                    continue
+                ts = _parse_iso(str(row.get("settled_at") or ""))
+                if ts is None or ts.timestamp() < cutoff:
+                    continue
+                counts[d] += 1
+
+    findings: list[Finding] = []
+    for d in binary_domains:
+        n = counts[d]
+        if n == 0:
+            findings.append(
+                Finding(
+                    surface="flywheel/binary_tournament_outcomes",
+                    check_id=f"binary_outcomes:{d}",
+                    severity="warn",
+                    ok=False,
+                    summary=(
+                        f"no validator-outcome rows for {d!r} in the last 30 days"
+                    ),
+                    expected=">0 rows with matching domain",
+                    actual="0 rows",
+                    detail={"domain": d, "path": str(outcomes_path)},
+                    remediation=(
+                        "verify the LiveTrader settlement bridge "
+                        "(_write_validator_outcome_row) is firing for this "
+                        "domain and that tournament_model_id is set in the "
+                        "variant TOML so the bridge can attribute model_id. "
+                        "2026-05-23 §2 bridge fix."
+                    ),
+                )
+            )
+        else:
+            findings.append(
+                Finding(
+                    surface="flywheel/binary_tournament_outcomes",
+                    check_id=f"binary_outcomes:{d}",
+                    severity="info",
+                    ok=True,
+                    summary=f"{d!r} outcomes fresh: {n} rows in 30d",
+                    detail={"domain": d, "rows_30d": n},
+                )
+            )
+    return findings
+
+
+@register_check(
+    surface="flywheel/autopilot_canary",
+    check_id="autopilot_canary_lookup_resolves",
+    description=(
+        "for every domain with a shadow_production model, the autopilot "
+        "canary metric lookup resolves to a non-None value — catches the "
+        "case where shadow models exist but no per-model rolling metric "
+        "is reachable, freezing canary promotion silently"
+    ),
+)
+def check_autopilot_canary_lookup_resolves() -> list[Finding]:
+    """One Finding per shadow_production model. WARN when sharpe is None."""
+    try:
+        from sibyl.autopilot.retrain_loop import _attribution_proxy_metric
+        from sibyl.models.registry import ModelRegistry
+    except Exception as exc:  # noqa: BLE001
+        return [
+            Finding(
+                surface="flywheel/autopilot_canary",
+                check_id="autopilot_canary_lookup_resolves",
+                severity="info",
+                ok=True,
+                summary=f"check skipped (off-host?): {type(exc).__name__}",
+                actual=str(exc)[:200],
+            )
+        ]
+
+    try:
+        registry = ModelRegistry()
+        shadows = [e for e in registry.list_all() if e.status == "shadow_production"]
+    except Exception as exc:  # noqa: BLE001
+        return [
+            Finding(
+                surface="flywheel/autopilot_canary",
+                check_id="autopilot_canary_lookup_resolves",
+                severity="warn",
+                ok=False,
+                summary="ModelRegistry read failed",
+                actual=f"{type(exc).__name__}: {exc}"[:200],
+            )
+        ]
+
+    if not shadows:
+        return [
+            Finding(
+                surface="flywheel/autopilot_canary",
+                check_id="autopilot_canary_lookup_resolves",
+                severity="info",
+                ok=True,
+                summary="no shadow_production models — nothing to check",
+            )
+        ]
+
+    findings: list[Finding] = []
+    for entry in shadows:
+        try:
+            sharpe = _attribution_proxy_metric(entry.domain, entry.model_id, "sharpe")
+        except Exception as exc:  # noqa: BLE001
+            findings.append(
+                Finding(
+                    surface="flywheel/autopilot_canary",
+                    check_id=f"canary_lookup:{entry.model_id}",
+                    severity="warn",
+                    ok=False,
+                    summary=f"_attribution_proxy_metric raised for {entry.model_id!r}",
+                    actual=f"{type(exc).__name__}: {exc}"[:200],
+                )
+            )
+            continue
+        if sharpe is None:
+            findings.append(
+                Finding(
+                    surface="flywheel/autopilot_canary",
+                    check_id=f"canary_lookup:{entry.model_id}",
+                    severity="warn",
+                    ok=False,
+                    summary=(
+                        f"no canary sharpe resolvable for {entry.model_id!r} "
+                        f"(domain={entry.domain})"
+                    ),
+                    expected="non-None float via leaderboard / attribution / metrics.json",
+                    actual="None",
+                    detail={"domain": entry.domain, "model_id": entry.model_id},
+                    remediation=(
+                        "make sure the model has either a tournament leaderboard row "
+                        "(needs tournament_runner.materialize + a variant pointing at "
+                        "this model) or a populated models/<id>/metrics.json. "
+                        "2026-05-23 §3 leaderboard fallback fix."
+                    ),
+                )
+            )
+        else:
+            findings.append(
+                Finding(
+                    surface="flywheel/autopilot_canary",
+                    check_id=f"canary_lookup:{entry.model_id}",
+                    severity="info",
+                    ok=True,
+                    summary=(
+                        f"canary sharpe resolved for {entry.model_id!r}: {sharpe:.4f}"
+                    ),
+                    detail={
+                        "domain": entry.domain,
+                        "model_id": entry.model_id,
+                        "sharpe_30d": sharpe,
+                    },
+                )
+            )
+    return findings

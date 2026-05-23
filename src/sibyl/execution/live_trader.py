@@ -119,6 +119,17 @@ class LiveTraderConfig:
     # a specific service. Example: "/tmp/sibyl-heartbeat-nhl".
     heartbeat_path: str = ""
     heartbeat_alert_path: str = "data/alerts.jsonl"
+    # Tournament harness (configs/tournament.toml → tournament_runner.py →
+    # /tmp/sibyl-tournament/<variant>.toml [tournament] block). When
+    # ``tournament_variant`` is non-empty the trader publishes one
+    # TradeRecommendation per executed signal so the leaderboard +
+    # autopilot canary can attribute fills to this variant. Empty means
+    # the trader is NOT running under the harness (regular per-domain
+    # paper trader, autopilot, etc.) — the publisher path is a no-op.
+    # ``tournament_model_id`` is required for the §2 validator-outcome
+    # bridge so binary-domain tournament scorers can scope rows.
+    tournament_variant: str = ""
+    tournament_model_id: str = ""
 
 
 class LiveTrader:
@@ -921,6 +932,17 @@ class LiveTrader:
                     "domain": getattr(signal, "domain", ""),
                     "metadata": getattr(signal, "metadata", {}),
                 }
+                # Tournament rec publisher (cycle-signal path — TSMOM weekly
+                # futures rebalance, etc.). Same semantics as the tick path
+                # in _handle_market_data.
+                rec_id = self._publish_tournament_rec(signal)
+                if rec_id:
+                    signal.metadata["rec_request_id"] = rec_id
+                    self._signal_registry[signal.contract_id]["rec_request_id"] = rec_id
+                if self._config.tournament_model_id:
+                    self._signal_registry[signal.contract_id]["model_id"] = (
+                        self._config.tournament_model_id
+                    )
                 order = await self._executor.submit_signal(result.signal)
                 if self._audit is not None:
                     try:
@@ -1183,6 +1205,17 @@ class LiveTrader:
                     "domain": getattr(signal, "domain", ""),
                     "metadata": getattr(signal, "metadata", {}),
                 }
+                # Tournament rec publisher (no-op unless tournament_variant set).
+                # Stash request_id + model_id in the registry so the fill
+                # callback and the settlement bridge can attribute later.
+                rec_id = self._publish_tournament_rec(signal)
+                if rec_id:
+                    signal.metadata["rec_request_id"] = rec_id
+                    self._signal_registry[signal.contract_id]["rec_request_id"] = rec_id
+                if self._config.tournament_model_id:
+                    self._signal_registry[signal.contract_id]["model_id"] = (
+                        self._config.tournament_model_id
+                    )
                 # NOTE: Signal metadata is modified below AFTER risk check approval.
                 # This is a known issue (audit C18): the risk-checked parameters
                 # may not match execution. Only metadata (execution_style) is
@@ -1293,6 +1326,104 @@ class LiveTrader:
                     )
 
     # ------------------------------------------------------------------
+    # Tournament rec publisher (LiveTraderConfig.tournament_variant)
+    # ------------------------------------------------------------------
+
+    def _publish_tournament_rec(self, signal: Signal) -> str | None:
+        """Publish a pending TradeRecommendation tagged with the tournament variant.
+
+        Returns the rec request_id on success, None when tournament mode
+        is off or publishing fails. The id is stored in signal.metadata
+        + signal_registry so the fill callback and settlement path can
+        mark the same rec across the lifecycle:
+
+            signal-approval → pending
+            fill            → filled (broker_order_id, fill_price)
+            settlement      → filled (realized_pnl_cents)
+        """
+        variant = self._config.tournament_variant
+        if not variant:
+            return None
+        try:
+            from sibyl.monitoring.recommendations import (
+                TradeRecommendation,
+                publish_recommendation,
+            )
+
+            rec = TradeRecommendation.create(
+                strategy=variant,
+                ticker=signal.contract_id,
+                side=signal.side.value,
+                qty=float(signal.quantity),
+                est_price=float(signal.price_cents) / 100.0,
+                reason=(
+                    f"tournament:{variant} edge={signal.edge_cents}¢ "
+                    f"prob={signal.model_prob:.3f}"
+                ),
+                confidence=float(signal.confidence),
+                risk_cents=0,
+            )
+            publish_recommendation(rec)
+            return rec.request_id
+        except Exception:
+            logger.warning(
+                "Failed to publish tournament rec for %s",
+                signal.contract_id,
+                exc_info=True,
+            )
+            return None
+
+    def _write_validator_outcome_row(
+        self,
+        *,
+        contract_id: str,
+        domain: str,
+        model_id: str,
+        outcome_yes: bool,
+        realized_pnl_cents: int,
+        sig_data: dict[str, Any],
+    ) -> None:
+        """Write a synthetic validator-outcome row for binary-domain tournament scoring.
+
+        Mirrors ``trading/validator_outcome_ledger._build_outcome_row`` so
+        ``research.tournament.score_round_for_binary_challenger`` consumes
+        it without scorer changes. Pre-fix (2026-05-23): the only
+        producers of validator_outcomes.jsonl were the cohort runners
+        and the optional ClaudeSignalValidator path; LiveTrader signals
+        never landed in the file, so every binary tournament round
+        returned ic=None.
+        """
+        import json as _json
+        from pathlib import Path as _Path
+
+        out_path = _Path("data/validator_outcomes.jsonl")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        side = str(sig_data.get("side", "yes")).lower()
+        outcome_correct = (("yes" in side) and outcome_yes) or (
+            ("no" in side) and not outcome_yes
+        )
+        now_iso = datetime.now(UTC).isoformat()
+        row = {
+            "decided_at": now_iso,
+            "settled_at": now_iso,
+            "contract_id": contract_id,
+            "domain": domain,
+            "model_id": model_id,
+            "decision": "approve",
+            "decision_confidence": float(sig_data.get("confidence", 0.0)),
+            "decision_reasoning": "auto:settlement_bridge",
+            "suggested_quantity": int(sig_data.get("quantity", 0) or 0),
+            "signal_quantity": int(sig_data.get("quantity", 0) or 0),
+            "signal_predicted_prob": float(sig_data.get("model_prob", 0.0) or 0.0),
+            "actual_outcome_yes": bool(outcome_yes),
+            "outcome_correct": outcome_correct,
+            "realized_pnl_cents": int(realized_pnl_cents),
+            "from_cache": False,
+        }
+        with out_path.open("a") as fh:
+            fh.write(_json.dumps(row, default=str) + "\n")
+
+    # ------------------------------------------------------------------
     # Fill handling
     # ------------------------------------------------------------------
 
@@ -1397,6 +1528,25 @@ class LiveTrader:
                 self._audit.log_order_fill(order, signal, fill_price, order.filled_quantity)
             except Exception:
                 logger.debug("Audit order fill log failed", exc_info=True)
+
+        # Tournament rec lifecycle: mark filled at broker confirmation.
+        # No-op when tournament_variant is empty or the rec wasn't tagged
+        # (cycle-signal paths without rec_request_id). The settlement
+        # path later updates the same rec with realized_pnl_cents.
+        rec_id = (signal.metadata or {}).get("rec_request_id")
+        if rec_id:
+            try:
+                from sibyl.monitoring.recommendations import RecommendationQueue
+
+                RecommendationQueue().mark(
+                    rec_id,
+                    "filled",
+                    broker_order_id=getattr(order, "order_id", ""),
+                    fill_price=float(fill_price) / 100.0,
+                    fill_qty=float(order.filled_quantity),
+                )
+            except Exception:
+                logger.debug("Tournament rec mark(filled) failed", exc_info=True)
 
         # Log
         if self._trade_logger:
@@ -1879,6 +2029,60 @@ class LiveTrader:
                             "domain resolved via static ticker prefix: %s -> %s",
                             contract_id,
                             domain,
+                        )
+
+                # Tournament rec lifecycle: mark settled with realized PnL.
+                # For equities the fill callback already marked filled with
+                # broker price; this re-mark updates realized_pnl_cents which
+                # the soak monitor + StrategyAttribution read.
+                rec_id = sig_data.get("rec_request_id", "")
+                if rec_id:
+                    try:
+                        from sibyl.monitoring.recommendations import (
+                            RecommendationQueue,
+                        )
+
+                        RecommendationQueue().mark(
+                            rec_id,
+                            "filled",
+                            realized_pnl_cents=int(pnl),
+                        )
+                    except Exception:
+                        logger.debug(
+                            "Tournament rec mark(settled) failed",
+                            exc_info=True,
+                        )
+
+                # §2 Settlement → ValidatorOutcome bridge. Binary-domain
+                # tournament scorers (NFL/MLB/NHL/weather/economics/crypto)
+                # read data/validator_outcomes.jsonl; without this bridge
+                # they returned ic=None forever because nothing in the
+                # LiveTrader path wrote that file.
+                _model_id_for_bridge = (
+                    sig_data.get("model_id", "")
+                    or self._config.tournament_model_id
+                )
+                if _model_id_for_bridge and domain in {
+                    "nfl",
+                    "mlb",
+                    "nhl",
+                    "weather",
+                    "economics",
+                    "crypto",
+                }:
+                    try:
+                        self._write_validator_outcome_row(
+                            contract_id=contract_id,
+                            domain=domain,
+                            model_id=_model_id_for_bridge,
+                            outcome_yes=favorable,
+                            realized_pnl_cents=pnl,
+                            sig_data=sig_data,
+                        )
+                    except Exception:
+                        logger.debug(
+                            "Validator outcome bridge failed",
+                            exc_info=True,
                         )
 
                 if self._trade_logger:

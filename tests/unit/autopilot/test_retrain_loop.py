@@ -419,6 +419,13 @@ class TestNFLDispatch:
         from types import SimpleNamespace
         from unittest.mock import MagicMock, patch
 
+        # Pre-import so the ``patch("sibyl.domains.nfl.db.…")`` lookups
+        # can resolve `db` as an attribute of `sibyl.domains.nfl`
+        # (Python 3.13 stricter about submodule attribute resolution
+        # after importing the parent package alone).
+        import sibyl.domains.nfl.backtest  # noqa: F401
+        import sibyl.domains.nfl.db  # noqa: F401
+
         from sibyl.autopilot.retrain_loop import _run_walk_forward
 
         preds = [
@@ -509,3 +516,121 @@ class TestPartialDomainsDispatch:
                 backtest_window_days=30,
             )
         mock_generic.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# §3 Leaderboard-based canary lookup
+# ---------------------------------------------------------------------------
+
+
+class TestLeaderboardCanaryLookup:
+    """The 2026-05-23 publisher fix tags recs with the variant name
+    (``equities_v8c_shadow``), not the model id (``equities_v8c``). The
+    StrategyAttribution lookup keyed by model_id therefore returns nothing.
+    The leaderboard fallback (data/tournament/leaderboard_latest.json) is
+    the canonical per-model rollup post-fix.
+    """
+
+    def _write_leaderboard(self, tmp_path: Path, rows: list[dict]) -> None:
+        out = tmp_path / "data" / "tournament" / "leaderboard_latest.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps({"ranking": rows}))
+
+    def test_leaderboard_metric_resolves_sharpe(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from sibyl.autopilot.retrain_loop import _leaderboard_metric
+
+        monkeypatch.chdir(tmp_path)
+        self._write_leaderboard(
+            tmp_path,
+            [
+                {
+                    "name": "equities_v8c_shadow",
+                    "domain": "equities",
+                    "model_id": "equities_v8c",
+                    "sharpe_30d": 1.42,
+                    "n_filled": 20,
+                    "wins_30d": 14,
+                }
+            ],
+        )
+
+        sharpe = _leaderboard_metric("equities", "equities_v8c", "sharpe")
+        assert sharpe == pytest.approx(1.42)
+        hit_rate = _leaderboard_metric("equities", "equities_v8c", "hit_rate")
+        assert hit_rate == pytest.approx(14 / 20)
+        # IC is intentionally not in the variant leaderboard.
+        assert _leaderboard_metric("equities", "equities_v8c", "ic") is None
+
+    def test_leaderboard_metric_missing_returns_none(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from sibyl.autopilot.retrain_loop import _leaderboard_metric
+
+        monkeypatch.chdir(tmp_path)
+        # No file written → None
+        assert _leaderboard_metric("equities", "equities_v8c", "sharpe") is None
+        # File present but no matching row
+        self._write_leaderboard(
+            tmp_path,
+            [
+                {
+                    "name": "crypto_baseline",
+                    "domain": "crypto",
+                    "model_id": "crypto_v16b",
+                    "sharpe_30d": 0.7,
+                    "n_filled": 10,
+                    "wins_30d": 5,
+                }
+            ],
+        )
+        assert _leaderboard_metric("equities", "equities_v8c", "sharpe") is None
+
+    def test_attribution_proxy_prefers_leaderboard_over_metrics_json(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Leaderboard wins over metrics.json when both are present."""
+        from sibyl.autopilot.retrain_loop import _attribution_proxy_metric
+
+        monkeypatch.chdir(tmp_path)
+        self._write_leaderboard(
+            tmp_path,
+            [
+                {
+                    "name": "equities_v8c_shadow",
+                    "domain": "equities",
+                    "model_id": "equities_v8c",
+                    "sharpe_30d": 1.42,
+                    "n_filled": 20,
+                    "wins_30d": 14,
+                }
+            ],
+        )
+        # Also write a metrics.json with a different sharpe — should be ignored.
+        mp = tmp_path / "models" / "equities_v8c"
+        mp.mkdir(parents=True)
+        (mp / "metrics.json").write_text(json.dumps({"sharpe": 0.05}))
+
+        sharpe = _attribution_proxy_metric("equities", "equities_v8c", "sharpe")
+        assert sharpe == pytest.approx(1.42)
+
+    def test_attribution_proxy_falls_back_to_metrics_json_when_no_leaderboard(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from sibyl.autopilot.retrain_loop import _attribution_proxy_metric
+
+        monkeypatch.chdir(tmp_path)
+        # Force the rec-queue lookup into a tmp dir so we don't read whatever
+        # the real repo's data/recommendations contains.
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path / "sibyl_data"))
+        mp = tmp_path / "models" / "equities_v8c"
+        mp.mkdir(parents=True)
+        (mp / "metrics.json").write_text(json.dumps({"sharpe": 0.42}))
+
+        sharpe = _attribution_proxy_metric("equities", "equities_v8c", "sharpe")
+        assert sharpe == pytest.approx(0.42)

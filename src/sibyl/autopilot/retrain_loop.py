@@ -807,20 +807,64 @@ def _shadow_age_weeks(entry: ModelEntry, now: datetime) -> float:
     return max(0.0, (now - ts).total_seconds() / (7 * 86_400))
 
 
+def _leaderboard_metric(
+    domain: str,
+    model_id: str,
+    metric: str,
+) -> float | None:
+    """Per-variant metric from ``data/tournament/leaderboard_latest.json`` by model_id.
+
+    Returns None if the file is missing, no row matches ``(domain, model_id)``,
+    or the requested metric isn't carried in the variant rollup. Added 2026-05-23
+    because the rec-queue publisher (§1) tags recs with the *variant name* —
+    ``compute_attribution`` rolls up by variant, not model_id, so the
+    StrategyAttribution lookup below silently misses every tournament row.
+    """
+    path = Path("data") / "tournament" / "leaderboard_latest.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    for row in data.get("ranking", []):
+        if not isinstance(row, dict):
+            continue
+        if row.get("domain") != domain or row.get("model_id") != model_id:
+            continue
+        if metric == "sharpe":
+            return float(row.get("sharpe_30d", 0.0) or 0.0)
+        if metric == "hit_rate":
+            n = int(row.get("n_filled", 0) or 0)
+            wins = int(row.get("wins_30d", 0) or 0)
+            return (wins / n) if n else None
+        if metric == "ic":
+            # Variant leaderboard doesn't track IC; let the lookup fall through
+            # to the static metrics.json so v7-style IC values still surface.
+            return None
+    return None
+
+
 def _attribution_proxy_metric(
     domain: str,
     model_id: str,
     canary_metric: str,
 ) -> float | None:
-    """Best-effort per-model rolling metric from the rec queue + metrics.json.
+    """Best-effort per-model rolling metric from leaderboard + rec queue + metrics.json.
 
-    1. If StrategyAttribution has a per-model breakdown, prefer that.
-    2. Otherwise read ``models/<id>/metrics.json`` for the canary metric.
+    1. Tournament leaderboard rollup (data/tournament/leaderboard_latest.json),
+       keyed by (domain, model_id). This is the primary source after the
+       2026-05-23 publisher fix — every variant landed in the leaderboard has
+       fresh per-model Sharpe and hit-rate.
+    2. StrategyAttribution rollup keyed by rec.strategy. Useful for non-
+       tournament strategies (put_write, funding_harvest) that publish recs
+       under names matching their model_id.
+    3. Static models/<id>/metrics.json snapshot (training-time metrics).
     """
-    # 1. StrategyAttribution lookup. The current attribution module rolls
-    #    up by *strategy*, not per-model — so for now we just probe to see
-    #    if a strategy named after the model exists. If yes, surface its
-    #    sharpe/win_rate as appropriate.
+    leaderboard = _leaderboard_metric(domain, model_id, canary_metric)
+    if leaderboard is not None:
+        return leaderboard
+
     try:
         from sibyl.monitoring.strategy_attribution import compute_attribution
 
@@ -839,7 +883,6 @@ def _attribution_proxy_metric(
     except Exception:  # noqa: BLE001 — best-effort
         logger.debug("StrategyAttribution lookup failed for %s/%s", domain, model_id)
 
-    # 2. Fall back to the static metrics.json.
     metrics_path = Path("models") / model_id / "metrics.json"
     metrics = _read_metrics_json(metrics_path)
     return metrics.get(canary_metric)

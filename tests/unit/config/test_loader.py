@@ -129,6 +129,33 @@ class TestBuildConfig:
         config = _build_config({"risk": {"bankroll_cents": 100, "unknown_field": True}})
         assert config.risk.bankroll_cents == 100
 
+    def test_tournament_block_parses(self):
+        """[tournament] from a materialized variant TOML lands in cfg.tournament.
+
+        Regression guard: pre-fix (2026-05-23) the loader silently dropped
+        this section because no TournamentConfig dataclass existed, so the
+        tournament rec publisher had no variant name to attach.
+        """
+        config = _build_config(
+            {
+                "tournament": {
+                    "variant_name": "equities_baseline",
+                    "domain": "equities",
+                    "model_id": "equities_v7",
+                }
+            }
+        )
+        assert config.tournament.variant_name == "equities_baseline"
+        assert config.tournament.domain == "equities"
+        assert config.tournament.model_id == "equities_v7"
+
+    def test_tournament_default_empty(self):
+        """Without a [tournament] block, fields default to empty strings."""
+        config = _build_config({})
+        assert config.tournament.variant_name == ""
+        assert config.tournament.domain == ""
+        assert config.tournament.model_id == ""
+
 
 # ============================================================
 # Full load_config with TOML file

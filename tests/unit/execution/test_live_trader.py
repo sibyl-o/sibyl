@@ -1467,3 +1467,203 @@ class TestPositionsRefreshGate:
         # Exactly 1 — no fill = no refresh, even though a signal was approved.
         assert mocks["client"].get_positions.call_count == 1
         await trader.stop()
+
+
+# ============================================================
+# Tournament rec publisher (LiveTraderConfig.tournament_variant)
+# ============================================================
+
+
+class TestTournamentPublisher:
+    """Per the 2026-05-23 publisher fix: every tournament variant must publish
+    one TradeRecommendation per executed signal, transition through fill
+    (broker confirmation) → settled (realized PnL). Without this the
+    leaderboard + soak monitor + autopilot canary see zero data.
+    """
+
+    @staticmethod
+    def _patch_queue(monkeypatch, tmp_path):
+        """Redirect the rec queue to tmp_path so concurrent tests don't collide."""
+        from sibyl.monitoring import recommendations as rec_mod
+
+        queue_dir = tmp_path / "recs"
+        queue_dir.mkdir()
+
+        original = rec_mod.RecommendationQueue
+
+        def factory(queue_dir_arg=queue_dir):
+            return original(queue_dir=queue_dir_arg)
+
+        monkeypatch.setattr(rec_mod, "RecommendationQueue", factory)
+        return factory
+
+    async def test_signal_approval_publishes_pending_rec(self, tmp_path, monkeypatch):
+        signal = _make_signal()
+        trader, mocks = _make_trader(signals=[signal], risk_approved=True)
+        trader._config.tournament_variant = "equities_baseline"
+        trader._config.tournament_model_id = "equities_v7"
+        queue_factory = self._patch_queue(monkeypatch, tmp_path)
+
+        await trader.start()
+        await trader._poll_cycle()
+        await trader.stop()
+
+        recs = list(queue_factory().current_state().values())
+        assert len(recs) == 1
+        rec = recs[0]
+        assert rec.strategy == "equities_baseline"
+        assert rec.status == "pending"
+        assert rec.confidence == pytest.approx(signal.confidence)
+        assert signal.metadata is not None
+        assert signal.metadata.get("rec_request_id") == rec.request_id
+        # signal_registry now carries the rec_request_id + model_id so
+        # the fill callback + settlement bridge can attribute later.
+        sr = trader._signal_registry[signal.contract_id]
+        assert sr["rec_request_id"] == rec.request_id
+        assert sr["model_id"] == "equities_v7"
+
+    async def test_fill_marks_filled_with_broker_price(self, tmp_path, monkeypatch):
+        signal = _make_signal()
+        trader, mocks = _make_trader(signals=[signal])
+        trader._config.tournament_variant = "equities_baseline"
+        trader._config.tournament_model_id = "equities_v7"
+        queue_factory = self._patch_queue(monkeypatch, tmp_path)
+
+        # Manually publish a rec so the fill callback finds an id to mark.
+        rec_id = trader._publish_tournament_rec(signal)
+        assert rec_id is not None
+        signal.metadata = {"rec_request_id": rec_id}
+
+        await trader.start()
+        order = _make_order(signal)
+        trader._on_fill_callback(order, signal)
+        await trader.stop()
+
+        rec = queue_factory().get(rec_id)
+        assert rec is not None
+        assert rec.status == "filled"
+        assert rec.broker_order_id == order.order_id
+        # fill_price in dollars (cents / 100)
+        assert rec.fill_price == pytest.approx(order.avg_fill_price_cents / 100.0)
+        assert rec.fill_qty == pytest.approx(float(order.filled_quantity))
+
+    async def test_settlement_marks_realized_pnl(self, tmp_path, monkeypatch):
+        from sibyl.learning.settlement_bus import SettlementBus
+
+        contract_id = "KXBTC-25DEC-100K"
+        signal = _make_signal(contract_id=contract_id)
+        bus = SettlementBus()
+        trader, mocks = _make_trader(
+            signals=[signal], contract_ids=[contract_id], settlement_bus=bus
+        )
+        trader._config.tournament_variant = "crypto_baseline"
+        trader._config.tournament_model_id = "crypto_v16b"
+        queue_factory = self._patch_queue(monkeypatch, tmp_path)
+
+        rec_id = trader._publish_tournament_rec(signal)
+        assert rec_id is not None
+        # Seed signal_registry the way _handle_market_data would.
+        trader._signal_registry[contract_id] = {
+            "model_prob": signal.model_prob,
+            "confidence": signal.confidence,
+            "side": signal.side.value,
+            "price_cents": signal.price_cents,
+            "edge_cents": signal.edge_cents,
+            "quantity": signal.quantity,
+            "strategy": signal.strategy,
+            "domain": "crypto",
+            "metadata": {},
+            "rec_request_id": rec_id,
+            "model_id": "crypto_v16b",
+        }
+
+        # Pin a fake settler so _settle_expired picks up this contract.
+        trader._contract_settler = lambda ids: [(contract_id, True)]
+        # Pin pnl_tracker.open_position_ids + settle_contract behavior.
+        mocks["pnl_tracker"].open_position_ids = {contract_id}
+        mocks["pnl_tracker"].settle_contract = MagicMock(return_value=42)
+
+        # Run the settlement path synchronously in the test thread.
+        trader._settle_expired()
+
+        rec = queue_factory().get(rec_id)
+        assert rec is not None
+        assert rec.status == "filled"
+        assert rec.realized_pnl_cents == 42
+
+    async def test_settlement_writes_validator_outcome_for_binary_domain(
+        self, tmp_path, monkeypatch
+    ):
+        """§2 bridge: binary-domain settlements append to validator_outcomes.jsonl."""
+        import json as _json
+        import os as _os
+
+        from sibyl.learning.settlement_bus import SettlementBus
+
+        contract_id = "KXBTC-25DEC-100K"
+        signal = _make_signal(contract_id=contract_id)
+        bus = SettlementBus()
+        trader, mocks = _make_trader(
+            signals=[signal], contract_ids=[contract_id], settlement_bus=bus
+        )
+        trader._config.tournament_variant = "crypto_baseline"
+        trader._config.tournament_model_id = "crypto_v16b"
+        self._patch_queue(monkeypatch, tmp_path)
+
+        # Redirect data/validator_outcomes.jsonl to the tmp dir via cwd.
+        monkeypatch.chdir(tmp_path)
+
+        rec_id = trader._publish_tournament_rec(signal)
+        trader._signal_registry[contract_id] = {
+            "model_prob": signal.model_prob,
+            "confidence": signal.confidence,
+            "side": signal.side.value,
+            "price_cents": signal.price_cents,
+            "edge_cents": signal.edge_cents,
+            "quantity": signal.quantity,
+            "strategy": signal.strategy,
+            "domain": "crypto",
+            "metadata": {},
+            "rec_request_id": rec_id,
+            "model_id": "crypto_v16b",
+        }
+        trader._contract_settler = lambda ids: [(contract_id, True)]
+        mocks["pnl_tracker"].open_position_ids = {contract_id}
+        mocks["pnl_tracker"].settle_contract = MagicMock(return_value=42)
+
+        trader._settle_expired()
+
+        out_path = tmp_path / "data" / "validator_outcomes.jsonl"
+        assert out_path.is_file(), "binary-domain bridge must append a row"
+        rows = [
+            _json.loads(line)
+            for line in out_path.read_text().splitlines()
+            if line.strip()
+        ]
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["domain"] == "crypto"
+        assert row["model_id"] == "crypto_v16b"
+        assert row["contract_id"] == contract_id
+        assert row["actual_outcome_yes"] is True
+        assert row["realized_pnl_cents"] == 42
+        assert row["decision"] == "approve"
+        assert row["decision_reasoning"] == "auto:settlement_bridge"
+        assert row["signal_predicted_prob"] == pytest.approx(signal.model_prob)
+        _ = _os  # silence unused-import
+
+    async def test_no_publish_when_variant_empty(self, tmp_path, monkeypatch):
+        """Non-tournament traders (regular paper trader) must NOT publish recs."""
+        signal = _make_signal()
+        trader, mocks = _make_trader(signals=[signal], risk_approved=True)
+        # tournament_variant defaults to "" — no publishing should happen.
+        queue_factory = self._patch_queue(monkeypatch, tmp_path)
+
+        await trader.start()
+        await trader._poll_cycle()
+        await trader.stop()
+
+        recs = list(queue_factory().current_state().values())
+        assert recs == []
+        # signal.metadata should not contain rec_request_id
+        assert "rec_request_id" not in (signal.metadata or {})

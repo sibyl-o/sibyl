@@ -9,6 +9,11 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, patch
 
+# Pre-import so ``patch("sibyl.db.get_db")`` can resolve `sibyl.db` as an
+# attribute of `sibyl` (Python 3.13 stricter about submodule attribute
+# resolution after `import sibyl` alone).
+import sibyl.db  # noqa: F401
+
 from sibyl.auditing.checks.config import (
     check_openclaw_auth_state,
     check_openclaw_model_primary,
