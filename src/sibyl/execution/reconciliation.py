@@ -420,8 +420,7 @@ class Reconciler:
                 self._position_adopter(exch_pos)
             except Exception:
                 logger.exception(
-                    "Auto-fix: position_adopter raised for %s; "
-                    "discrepancy remains",
+                    "Auto-fix: position_adopter raised for %s; discrepancy remains",
                     exch_pos.contract_id,
                 )
                 continue

@@ -428,138 +428,16 @@ def backtest_composite(
         console.print(f"[green]Persisted {n} rows into festina_composite_stats[/]")
 
 
-@festina_app.command("backfill-shadow-pnl")
-def backfill_shadow_pnl(
-    start: str = typer.Option(..., "--start", help="Window start (ISO date or datetime)."),
-    end: str = typer.Option(..., "--end", help="Window end (ISO date or datetime)."),
-    horizon_days: int = typer.Option(
-        90, "--horizon-days", help="Forward-return horizon in days (90d production default)."
-    ),
-    benchmark: str = typer.Option("SPY", "--benchmark", help="Hedge / excess-return reference."),
-    notional: int = typer.Option(
-        100_000, "--notional", help="Long-side gross notional in dollars (default $100k)."
-    ),
-    top_fraction: float = typer.Option(
-        0.5, "--top-fraction", help="Fraction of cohort to hold long (default 0.5)."
-    ),
-    max_slippage_days: int = typer.Option(
-        5, "--max-slippage-days", help="Trading-day snap tolerance."
-    ),
-    data_dir: str = typer.Option("data/equities", "--data", help="EquityDataStore base directory."),
-    persist: bool = typer.Option(
-        True, "--persist/--no-persist", help="Write rows into festina_shadow_equity (default on)."
-    ),
-) -> None:
-    """Synthesize Festina shadow-portfolio NAV per run and persist to PG.
-
-    Answers the audit question _is Festina profitable?_ by building a
-    long-only top-half-by-composite book with a notional-matched short
-    SPY hedge, then forward-marking at T+horizon. Writes one row per
-    (run, horizon, benchmark) into ``festina_shadow_equity``.
-
-    Idempotent — re-running over the same window upserts via PK
-    (run_id, horizon_days, benchmark, snapshot_at).
-    """
-    start_dt = _parse_iso(start, "start")
-    end_dt = _parse_iso(end, "end")
-    if end_dt <= start_dt:
-        console.print(f"[red]end must be > start, got {start_dt} .. {end_dt}[/]")
-        raise typer.Exit(code=2)
-
-    from sibyl.domains.equities.data.store import EquityDataStore
-    from sibyl.trading.festina.repo import FestinaRunRepository
-    from sibyl.trading.festina.shadow_pnl import compute_shadow_pnl, write_shadow_pnl
-
-    console.print(
-        f"[bold]Festina shadow-PnL backfill[/] — {start_dt.date()} .. {end_dt.date()}  "
-        f"(horizon={horizon_days}d, benchmark={benchmark}, notional=${notional:,})"
-    )
-
-    repo = FestinaRunRepository()
-    try:
-        runs = repo.iter_runs_in_window(start_dt, end_dt)
-    except Exception as exc:  # noqa: BLE001 — CLI boundary
-        console.print(f"[red]festina_runs query failed:[/] {exc}")
-        raise typer.Exit(code=1) from exc
-
-    if not runs:
-        console.print("[yellow]No festina_runs rows in window[/]")
-        raise typer.Exit(code=1)
-
-    store = EquityDataStore(data_dir=data_dir)
-    notional_cents = notional * 100
-    rows = []
-    skipped = 0
-    for run in runs:
-        run_id = run.get("run_id")
-        run_at = run.get("run_at")
-        scores = run.get("scores") or {}
-        if run_id is None or run_at is None or not scores:
-            skipped += 1
-            continue
-        if isinstance(run_at, str):
-            from datetime import UTC as _UTC
-
-            try:
-                run_at = datetime.fromisoformat(run_at)
-            except ValueError:
-                skipped += 1
-                continue
-            if run_at.tzinfo is None:
-                run_at = run_at.replace(tzinfo=_UTC)
-        try:
-            row = compute_shadow_pnl(
-                run_id=int(run_id),
-                run_at=run_at,
-                scores_by_ticker=scores,
-                store=store,
-                horizon_days=horizon_days,
-                benchmark=benchmark,
-                notional_cents=notional_cents,
-                max_slippage_days=max_slippage_days,
-                top_fraction=top_fraction,
-            )
-        except Exception as exc:  # noqa: BLE001 — CLI boundary
-            console.print(f"[yellow]run_id={run_id} skipped: {exc}[/]")
-            skipped += 1
-            continue
-        if row is None:
-            skipped += 1
-            continue
-        rows.append(row)
-
-    table = Table(title="Festina shadow NAV per run")
-    table.add_column("run_id", justify="right")
-    table.add_column("run_at")
-    table.add_column("n", justify="right")
-    table.add_column("nav", justify="right")
-    table.add_column("excess_pnl", justify="right")
-    for r in rows:
-        table.add_row(
-            str(r.run_id),
-            r.run_at.date().isoformat(),
-            str(r.n_positions),
-            f"${r.nav_cents / 100:,.0f}",
-            f"{'+' if r.excess_pnl_cents >= 0 else ''}${r.excess_pnl_cents / 100:,.0f}",
-        )
-    console.print(table)
-
-    total_excess_cents = sum(r.excess_pnl_cents for r in rows)
-    avg_n = (sum(r.n_positions for r in rows) / len(rows)) if rows else 0.0
-    profitable = total_excess_cents > 0
-    badge = "[green]PROFITABLE[/]" if profitable else "[red]UNPROFITABLE[/]"
-    console.print(
-        f"[bold]{badge}[/]  n_rows={len(rows)}  skipped={skipped}  "
-        f"avg_positions={avg_n:.1f}  cumulative_excess=${total_excess_cents / 100:+,.0f}"
-    )
-
-    if persist:
-        try:
-            n_written = write_shadow_pnl(rows)
-        except Exception as exc:  # noqa: BLE001 — CLI boundary
-            console.print(f"[red]festina_shadow_equity upsert failed:[/] {exc}")
-            raise typer.Exit(code=1) from exc
-        console.print(f"[green]Persisted {n_written} rows into festina_shadow_equity[/]")
+# `backfill-shadow-pnl` subcommand removed by PR #351 consolidation
+# fallout: it imported `compute_shadow_pnl` / `write_shadow_pnl` from
+# `sibyl.trading.festina.shadow_pnl`, but the consolidation chose
+# #334's class-based shadow_pnl module (FestinaShadowPnL.seed_run +
+# .mature) over #316's function-based one. Reconstructing the
+# top-half-by-composite + SPY-hedge NAV computation belongs in a
+# follow-up PR; the maturity-based realized-P&L flow lives in
+# `sibyl festina mature` (sibyl-festina-mature.timer, daily) and
+# the `/api/portal/festina/shadow-pnl` endpoint already reads
+# `festina_shadow_equity` once that flow populates it.
 
 
 @festina_app.command("allocate")

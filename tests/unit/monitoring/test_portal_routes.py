@@ -104,10 +104,11 @@ class TestShellAndPages:
             "cicd",
             "prs",
             "paper-soak",
-            "paper-book",
             "settings",
-            # 2026-05-21 paper-trading audit additions.
-            "paper-soak",
+            # 2026-05-21 paper-trading audit additions. PR #351
+            # consolidation chose paper-trading.html over paper-book.html;
+            # the JSON /api/portal/paper-book/* endpoints remain but no
+            # /pages/paper-book fragment ships.
             "paper-trading",
         ],
     )

@@ -749,9 +749,7 @@ class TestLessonsConsultOnTrip:
 
         # manual_trigger prefixes reason with "manual: "; the consult
         # passes the prefixed reason through verbatim.
-        mock_lookup.assert_called_once_with(
-            topic="manual: reconciliation_escalation", limit=5
-        )
+        mock_lookup.assert_called_once_with(topic="manual: reconciliation_escalation", limit=5)
         msgs = [r.getMessage() for r in caplog.records]
         assert any("KILL SWITCH consult: 1 prior lessons" in m for m in msgs)
         assert any("prior reconciliation_escalation incident" in m for m in msgs)

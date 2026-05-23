@@ -434,14 +434,15 @@ class TestNFLDispatch:
         mock_backtester = MagicMock()
         mock_backtester.run.return_value = mock_report
 
-        with patch(
-            "sibyl.domains.nfl.backtest.NFLBacktester",
-            return_value=mock_backtester,
-        ) as mock_cls, patch(
-            "sibyl.domains.nfl.db.NFLDatabaseConfig.from_env"
-        ), patch("sibyl.domains.nfl.db.NFLDatabase"), patch(
-            "sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester"
-        ) as mock_generic:
+        with (
+            patch(
+                "sibyl.domains.nfl.backtest.NFLBacktester",
+                return_value=mock_backtester,
+            ) as mock_cls,
+            patch("sibyl.domains.nfl.db.NFLDatabaseConfig.from_env"),
+            patch("sibyl.domains.nfl.db.NFLDatabase"),
+            patch("sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester") as mock_generic,
+        ):
             metrics = _run_walk_forward(
                 domain="nfl",
                 model_dir="models/nfl_v3",
@@ -501,9 +502,7 @@ class TestPartialDomainsDispatch:
 
         from sibyl.autopilot.retrain_loop import _run_walk_forward
 
-        with patch(
-            "sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester"
-        ) as mock_generic:
+        with patch("sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester") as mock_generic:
             _run_walk_forward(
                 domain="mlb",
                 model_dir="models/x",
