@@ -58,7 +58,9 @@ class TestFeatureNames:
 
     def test_feature_names_count(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
-        assert len(names) == 323
+        assert (
+            len(names) == 325
+        )  # +2 for llm_lead_time_weeks, llm_lead_time_x_capex_ratio (Phase 2B)
 
     def test_feature_names_are_strings(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
@@ -76,7 +78,8 @@ class TestEmptyFeatures:
 
     def test_correct_count(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor._empty_features()
-        assert len(features) == 323
+        # +2 for Phase 2B lead-time features
+        assert len(features) == 325
 
 
 # ------------------------------------------------------------------ #
@@ -91,8 +94,10 @@ class TestExtractNoData:
         # 4 UW inst expansion (top10/smart_money/total_value/pct_of_float) +
         # 30 ADR-004 fan-out (uw_etf_passive 2 + uw_insiderflow 7 +
         # fmp_div 3 + fmp_split 2 + fmp_ipo 1 + sec_8k 6 + sec_13d 4 +
-        # finnhub_earn 5) = 479.
-        assert len(features) == 479
+        # finnhub_earn 5) +
+        # 2 Phase 2B lead-time (llm_lead_time_weeks, llm_lead_time_x_capex_ratio)
+        # = 481.
+        assert len(features) == 481
         assert all(np.isnan(v) for v in features.values())
 
     def test_none_prices_all_nan_technical(self, extractor: EquitiesFeatureExtractor) -> None:

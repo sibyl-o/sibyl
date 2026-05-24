@@ -29,7 +29,12 @@ for aggressive revenue recognition, unusual accruals, related-party \
 transactions, auditor changes)
 - "forward_guidance_confidence": float 0.0-1.0 (0=vague/absent, \
 1=specific and credible; assess specificity of guidance and management \
-track record of meeting prior guidance)"""
+track record of meeting prior guidance)
+- "lead_time_weeks": integer 0-104 (longest *binding* lead-time on \
+inputs in the CapEx note or risk factors — e.g. "12-month commitment \
+for HBM3e" → 52, "supplier agreement of 6 weeks" → 6. 0 if no binding \
+lead-time disclosed. Cap at 104. Be conservative: only count contractually \
+or capacity-bound commitments, not aspirational guidance)"""
 
 _NEWS_FIELDS = """\
 - "competitive_position_delta": float -1.0 to 1.0 (-1=major competitive \
