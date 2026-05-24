@@ -282,3 +282,209 @@ class TestFullSubscriberWiring:
         tracker = next(s for s in subscribers if isinstance(s, PerModelTracker))
         assert tracker.get_metrics("crypto") is not None
         assert tracker.get_metrics("crypto").n_predictions == 1
+
+
+# ---------------------------------------------------------------------
+# Per-domain settler emits SettlementEvent (closes the flywheel gap
+# from the 2026-05-24 audit — 5/8 domains had no settler wired).
+# ---------------------------------------------------------------------
+
+
+class TestPerDomainSettlerEmitsEvent:
+    """End-to-end: settler returns (cid, favorable) → LiveTrader emits
+    a SettlementEvent on the bus tagged with the right domain.
+
+    The emit path lives in ``LiveTrader._settle_expired`` (live_trader.py
+    around line 1921). Exercising the full method requires too much
+    plumbing for an integration test; instead we drive the emit path via
+    the same publish helper the trader uses (``bus.publish``) so a
+    regression in the settler's return shape surfaces here.
+    """
+
+    @staticmethod
+    def _publish_for_settler(
+        bus: SettlementBus,
+        settlements: list[tuple[str, bool]],
+        domain: str,
+    ) -> int:
+        from datetime import UTC as _UTC
+        from datetime import datetime as _dt
+
+        from sibyl.learning.settlement_bus import SettlementEvent
+
+        count = 0
+        for cid, favorable in settlements:
+            bus.publish(
+                SettlementEvent(
+                    contract_id=cid,
+                    predicted_prob=0.5,
+                    outcome=favorable,
+                    realized_pnl_cents=50 if favorable else -50,
+                    side="yes",
+                    domain=domain,
+                    settled_at=_dt.now(_UTC),
+                )
+            )
+            count += 1
+        return count
+
+    def test_mlb_settler_round_trip(self):
+        from sibyl.cli import factory as fmod
+
+        class _DB:
+            def fetch_one(self, sql, params):  # noqa: ARG002, D401
+                return (5, 2, "Final")
+
+        settle = fmod._make_mlb_settler(db=_DB())
+        bus = SettlementBus()
+        captured: list = []
+        bus.subscribe(type("L", (), {"on_settlement": lambda self, e: captured.append(e)})())
+        n = self._publish_for_settler(
+            bus,
+            settle({"KXMLBGAME-26MAY112210SFLAD-LAD"}),
+            "mlb",
+        )
+        assert n == 1
+        assert captured and captured[0].domain == "mlb"
+
+    def test_nfl_settler_round_trip(self):
+        # NFL settler is intentionally a no-op until NFLContractParser
+        # surfaces kickoff metadata — see _make_nfl_settler docstring.
+        # The round-trip assertion is therefore "settler returns nothing
+        # and no SettlementEvent is published," which keeps this test
+        # honest with the documented behavior and will fail loudly when
+        # the settler is re-enabled (the assertion will need to flip).
+        from sibyl.cli import factory as fmod
+
+        settle = fmod._make_nfl_settler()
+        bus = SettlementBus()
+        captured: list = []
+        bus.subscribe(type("L", (), {"on_settlement": lambda self, e: captured.append(e)})())
+        n = self._publish_for_settler(bus, settle({"KXNFL-26-WIN-KC"}), "nfl")
+        assert n == 0
+        assert captured == []
+
+    def test_weather_settler_round_trip(self, monkeypatch):
+        from datetime import UTC as _UTC
+        from datetime import datetime as _dt
+        from datetime import timedelta as _td
+
+        from sibyl.cli import factory as fmod
+        from sibyl.domains.weather.data.nws_fetcher import NWSFetcher, ObservationData
+
+        kalshi_date = (_dt.now(_UTC).date() - _td(days=5)).strftime("%y%b%d").upper()
+        iso = (_dt.now(_UTC).date() - _td(days=5)).isoformat()
+        cid = f"KXHIGHNYC-{kalshi_date}-T70"
+        obs = ObservationData(
+            city="NYC",
+            target_date=iso,
+            observed_high_f=85.0,
+            observed_low_f=60.0,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+
+        async def _fake(self, city, target_date):  # noqa: ARG001
+            return obs
+
+        async def _close(self):  # noqa: ARG001
+            return None
+
+        monkeypatch.setattr(NWSFetcher, "fetch_observation", _fake, raising=True)
+        monkeypatch.setattr(NWSFetcher, "close", _close, raising=True)
+
+        settle = fmod._make_weather_settler()
+        bus = SettlementBus()
+        captured: list = []
+        bus.subscribe(type("L", (), {"on_settlement": lambda self, e: captured.append(e)})())
+        n = self._publish_for_settler(bus, settle({cid}), "weather")
+        assert n == 1
+        assert captured and captured[0].domain == "weather"
+
+    def test_equities_settler_round_trip(self, monkeypatch):
+        from datetime import UTC as _UTC
+        from datetime import datetime as _dt
+        from datetime import timedelta as _td
+
+        import pandas as pd
+
+        from sibyl.cli import factory as fmod
+        from sibyl.domains.equities.data import store as eq_store_mod
+
+        class _Store:
+            def __init__(self, *a, **kw):
+                pass
+
+            def load_prices(self, ticker, start=None, end=None):  # noqa: ARG002
+                return pd.DataFrame(
+                    {
+                        "date": [(_dt.now(_UTC).date() - _td(days=5)).isoformat()],
+                        "open": [110.0],
+                        "high": [112.0],
+                        "low": [108.0],
+                        "close": [110.0],
+                        "volume": [1_000_000],
+                        "vwap": [110.0],
+                    }
+                )
+
+        monkeypatch.setattr(eq_store_mod, "EquityDataStore", _Store, raising=True)
+
+        signal_registry = {
+            "AAPL": {
+                "side": "buy",
+                "price_cents": 10000,
+                "registered_at": (_dt.now(_UTC) - _td(days=30)).isoformat(),
+                "metadata": {},
+            }
+        }
+        settle = fmod._make_equities_settler(signal_registry)
+        bus = SettlementBus()
+        captured: list = []
+        bus.subscribe(type("L", (), {"on_settlement": lambda self, e: captured.append(e)})())
+        n = self._publish_for_settler(bus, settle({"AAPL"}), "equities")
+        assert n == 1
+        assert captured and captured[0].domain == "equities"
+
+    def test_futures_settler_round_trip(self, monkeypatch):
+        from datetime import date as _date
+        from datetime import timedelta as _td
+
+        from sibyl.cli import factory as fmod
+        from sibyl.markets import futures_registry as freg
+        from sibyl.trading.futures import parquet_series_fetcher as pqsf
+
+        expiry = _date.today() - _td(days=30)
+
+        class _Pt:
+            def __init__(self, d, c):
+                self.observation_date = d
+                self.raw_settle_cents = c
+                self.adjusted_settle_cents = c
+                self.front_month = ""
+
+        def _fake_builder(base_dir):  # noqa: ARG001
+            return lambda root: [_Pt(expiry, 510000)] if root == "MES" else None
+
+        class _Reg:
+            def expiry_for(self, root, year, month_code):  # noqa: D401, ARG002
+                return expiry
+
+        monkeypatch.setattr(freg, "FuturesContractRegistry", lambda: _Reg(), raising=True)
+        monkeypatch.setattr(pqsf, "build_parquet_series_fetcher", _fake_builder, raising=True)
+
+        signal_registry = {
+            "MES26H": {
+                "side": "buy",
+                "price_cents": 500000,
+                "registered_at": "",
+            }
+        }
+        settle = fmod._make_futures_settler(signal_registry)
+        bus = SettlementBus()
+        captured: list = []
+        bus.subscribe(type("L", (), {"on_settlement": lambda self, e: captured.append(e)})())
+        n = self._publish_for_settler(bus, settle({"MES26H"}), "futures")
+        assert n == 1
+        assert captured and captured[0].domain == "futures"
+        assert captured[0].outcome is True

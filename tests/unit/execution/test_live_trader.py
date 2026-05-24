@@ -1091,6 +1091,64 @@ class TestSettlementBusIntegration:
         mocks["pnl_tracker"].settle_contract.return_value = 500
         trader._settle_expired()  # should not raise
 
+    async def test_new_factory_settler_emits_event_with_domain(self):
+        """End-to-end: a settler built by the factory plugged into LiveTrader
+        emits a SettlementEvent tagged with the correct domain.
+
+        Follows up the PR-#375 code-review ask. The integration tests in
+        ``test_settlement_loop.py`` exercise the settler in isolation +
+        manually publish; this confirms the LiveTrader call chain
+        (open_position_ids → settler → settle_contract → emit) flows
+        through with the domain field intact when one of the new factory
+        settlers is wired in.
+        """
+        from sibyl.cli.factory import _make_mlb_settler
+
+        received: list[SettlementEvent] = []
+
+        class _Collector:
+            def on_settlement(self, event: SettlementEvent) -> None:
+                received.append(event)
+
+        # Stub DB: returns a finalised MLB game so the MLB settler resolves YES.
+        class _DB:
+            def fetch_one(self, sql, params):  # noqa: ARG002, D401
+                return (5, 2, "Final")
+
+        cid = "KXMLBGAME-26MAY112210SFLAD-LAD"
+        bus = SettlementBus()
+        bus.subscribe(_Collector())
+
+        trader, mocks = _make_trader(
+            contract_ids=[cid],
+            settlement_bus=bus,
+        )
+        # Static ticker resolver returns "mlb" for KXMLBGAME so we don't
+        # need to populate sig_data["domain"] — exercises the resolver
+        # fallback path described at live_trader.py:2020-2032.
+        trader._contract_settler = _make_mlb_settler(db=_DB())
+        trader._signal_registry[cid] = {
+            "model_prob": 0.55,
+            "confidence": 0.7,
+            "side": "yes",
+            "price_cents": 50,
+            "edge_cents": 5,
+            "metadata": {},
+        }
+        mocks["pnl_tracker"].open_position_ids = {cid}
+        mocks["pnl_tracker"].settle_contract.return_value = 500
+
+        trader._settle_expired()
+
+        assert len(received) == 1
+        event = received[0]
+        assert event.contract_id == cid
+        assert event.outcome is True
+        assert event.domain == "mlb", (
+            f"SettlementEvent.domain must be tagged so AnomalyToTicketSubscriber "
+            f"can classify the event; got {event.domain!r}"
+        )
+
 
 # ============================================================
 # Price history tracker integration
