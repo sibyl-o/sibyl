@@ -25,6 +25,10 @@ from sibyl.learning.ensemble_base import BaseLearner
 from sibyl.learning.feature_drift import PCADriftDetector
 from sibyl.learning.hmm_regime import HMMRegimeDetector
 from sibyl.learning.hurst_regime import HurstConfig, HurstRegimeDetector
+from sibyl.learning.kill_switch_investigator import (
+    KillSwitchInvestigatorDaemon,
+    KillSwitchInvestigatorSubscriber,
+)
 from sibyl.learning.lascal import LaSCalConfig, LaSCalRecalibrator
 from sibyl.learning.macro_regime import MacroRegimeConfig, MacroRegimeDetector
 from sibyl.learning.meta_labeler import MetaLabeler
@@ -61,6 +65,8 @@ __all__ = [
     "HMMRegimeDetector",
     "HurstConfig",
     "HurstRegimeDetector",
+    "KillSwitchInvestigatorDaemon",
+    "KillSwitchInvestigatorSubscriber",
     "LaSCalConfig",
     "LaSCalRecalibrator",
     "MacroRegimeConfig",
