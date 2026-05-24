@@ -1837,8 +1837,16 @@ class TestPaperTradingEndpoint:
 class TestValidatorProgressEndpoint:
     """Smoke tests for /api/portal/validator_progress (Phase 5)."""
 
-    def test_validator_progress_empty_state(self, client):
-        """No outcomes file → empty rows, 200 OK."""
+    def test_validator_progress_empty_state(
+        self, client, project_root: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """No outcomes file → empty rows, 200 OK.
+
+        `load_outcomes` reads the hardcoded relative path
+        `data/validator_outcomes.jsonl`; chdir into the empty project_root so
+        a stale workspace file from another shard's test cannot pollute this.
+        """
+        monkeypatch.chdir(project_root)
         r = client.get("/api/portal/validator_progress")
         assert r.status_code == 200, r.text
         payload = r.json()

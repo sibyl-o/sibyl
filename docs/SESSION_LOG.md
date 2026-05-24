@@ -1392,3 +1392,36 @@ points).
 knob defaulting to off. Re-baseline of stats:
 - 226 system + 145 user systemd units (was 215+75 = "290" in CLAUDE.md, drifted)
 - 22 alembic migrations (was 19)
+
+## Session 2026-05-13 — Kill-switch auto-investigation flywheel
+
+Closes the manual loop the operator runs after every critical kill-switch trip:
+gather context, run claude, propose a fix, open a draft PR. Subscribes to PG
+`NOTIFY sibyl_kill_switch` (auto-fanned by migration 003's trigger), filters to
+the critical-reason set per the Kalshi-correlation feedback rule
+(`reconciliation_escalation`, `daily_loss`, `drawdown_breach`,
+`consecutive_loss`, `consecutive_error`), and dedupes 24h on
+(domain, reason).
+
+New artifacts:
+
+- `src/sibyl/learning/kill_switch_investigator.py` — `KillSwitchInvestigatorSubscriber`
+  + `KillSwitchInvestigatorDaemon` + `python -m` entrypoint. Reuses
+  `claude_print_invoker.call_llm` (Max-plan auth + Ollama fallback) and the
+  `DispatchTasksListener` LISTEN/NOTIFY shape.
+- `deploy/systemd-user/sibyl-killswitch-investigator.service` — Type=simple,
+  MemoryMax=2G, picked up by `scripts/sync_user_units.sh`.
+- `scripts/replay_kill_switch_investigations.py` — operator one-shot for
+  backfilling historical trips (e.g. the three open trips on gmk:
+  crypto/`reconciliation_escalation`, NHL/`reconciliation_escalation`,
+  MLB/`daily_loss`).
+- `tests/unit/learning/test_kill_switch_investigator.py` — 17 tests covering
+  filter, dedup, packet shape, LLM-dispatch outcomes (`investigation_only`
+  / `pr_opened` / `llm_unavailable`), patch-apply-check, and PR-creation
+  subprocess wiring.
+- `tests/integration/test_kill_switch_investigator_e2e.py` — PG-backed
+  daemon round-trip test; auto-skipped without devdb01.
+
+No new migration: the trigger from migration 003 already emits `NOTIFY
+sibyl_kill_switch` for every `kill_switch/*` row written by
+`PgEventBus.publish_kill_switch`.

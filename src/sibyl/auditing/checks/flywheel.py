@@ -475,9 +475,7 @@ def check_binary_tournament_outcomes_freshness() -> list[Finding]:
                     check_id=f"binary_outcomes:{d}",
                     severity="warn",
                     ok=False,
-                    summary=(
-                        f"no validator-outcome rows for {d!r} in the last 30 days"
-                    ),
+                    summary=(f"no validator-outcome rows for {d!r} in the last 30 days"),
                     expected=">0 rows with matching domain",
                     actual="0 rows",
                     detail={"domain": d, "path": str(outcomes_path)},
@@ -602,9 +600,7 @@ def check_autopilot_canary_lookup_resolves() -> list[Finding]:
                     check_id=f"canary_lookup:{entry.model_id}",
                     severity="info",
                     ok=True,
-                    summary=(
-                        f"canary sharpe resolved for {entry.model_id!r}: {sharpe:.4f}"
-                    ),
+                    summary=(f"canary sharpe resolved for {entry.model_id!r}: {sharpe:.4f}"),
                     detail={
                         "domain": entry.domain,
                         "model_id": entry.model_id,

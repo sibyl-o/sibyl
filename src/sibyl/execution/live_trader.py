@@ -1357,8 +1357,7 @@ class LiveTrader:
                 qty=float(signal.quantity),
                 est_price=float(signal.price_cents) / 100.0,
                 reason=(
-                    f"tournament:{variant} edge={signal.edge_cents}¢ "
-                    f"prob={signal.model_prob:.3f}"
+                    f"tournament:{variant} edge={signal.edge_cents}¢ prob={signal.model_prob:.3f}"
                 ),
                 confidence=float(signal.confidence),
                 risk_cents=0,
@@ -1399,9 +1398,7 @@ class LiveTrader:
         out_path = _Path("data/validator_outcomes.jsonl")
         out_path.parent.mkdir(parents=True, exist_ok=True)
         side = str(sig_data.get("side", "yes")).lower()
-        outcome_correct = (("yes" in side) and outcome_yes) or (
-            ("no" in side) and not outcome_yes
-        )
+        outcome_correct = (("yes" in side) and outcome_yes) or (("no" in side) and not outcome_yes)
         now_iso = datetime.now(UTC).isoformat()
         row = {
             "decided_at": now_iso,
@@ -2059,8 +2056,7 @@ class LiveTrader:
                 # they returned ic=None forever because nothing in the
                 # LiveTrader path wrote that file.
                 _model_id_for_bridge = (
-                    sig_data.get("model_id", "")
-                    or self._config.tournament_model_id
+                    sig_data.get("model_id", "") or self._config.tournament_model_id
                 )
                 if _model_id_for_bridge and domain in {
                     "nfl",

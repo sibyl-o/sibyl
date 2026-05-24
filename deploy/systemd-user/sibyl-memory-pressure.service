@@ -15,7 +15,7 @@ Type=simple
 WorkingDirectory=/home/sibyl/sibyl
 ExecStartPre=/bin/sh -c '[ "$$PWD" = "/home/sibyl/sibyl" ] || exit 1'
 ExecStart=/home/sibyl/sibyl/.venv/bin/python -m sibyl.monitoring.memory_pressure
-Restart=on-failure
+Restart=always
 RestartSec=10
 # Probe itself uses very little memory; cap defensively so a runaway leak
 # in the monitor doesn't make the thing it monitors worse.
