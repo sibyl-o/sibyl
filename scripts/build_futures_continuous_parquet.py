@@ -93,6 +93,18 @@ ROOT_TO_YF: dict[str, str] = {
     "HO": "HO=F",
     "RB": "RB=F",
     "BZ": "BZ=F",
+    # FU1 PR-2 (2026-05-24): the remaining 9 roots in configs/futures_specs.json
+    # that were spec'd but not yet mapped to yfinance. All standard CME/COMEX/
+    # NYMEX/CBOT contracts with clean =F symbols.
+    "6B": "6B=F",  # GBP/USD futures
+    "6E": "6E=F",  # EUR/USD futures
+    "6J": "6J=F",  # JPY/USD futures
+    "CL": "CL=F",  # WTI crude oil
+    "GC": "GC=F",  # COMEX gold
+    "HG": "HG=F",  # COMEX copper
+    "NG": "NG=F",  # NYMEX natural gas
+    "SI": "SI=F",  # COMEX silver
+    "VXM": "^VIX",  # Micro VIX shares the ^VIX spot index proxy with VX
 }
 
 
