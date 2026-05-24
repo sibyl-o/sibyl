@@ -5,6 +5,17 @@ _See AGENTS.md for the read/write protocol._
 
 ## Persistent context
 
+- **2026-05-24 consolidation (8 PRs)**: Web-orchestrated multi-phase cleanup
+  in response to operator-day-end ask. PRs #364-#371 cover: (1) v8c pipeline
+  rot diagnostic CLI, (2) parallel-session 4× stress test, (3) memory-pressure
+  probe + 5 MemoryMax drop-ins, (4) settlement→lessons writeback subscriber,
+  (5) horizon alignment scoring (Phase 2A), (6) lead-time signal extractor
+  (Phase 2B — $MU pattern feature), (7) Festina long-horizon verdict override
+  (Phase 2C — MU pattern decision closure), (8) cross-domain Bayesian prior
+  sharing registry. All net-additive: every behavior change gated by a config
+  knob defaulting to off. Operator drives merges + gmk deploys.
+  Plan: `~/.claude/plans/system-reminder-you-re-running-in-stateful-diffie.md`.
+
 - **Stale auto-issue gotcha (2026-05-15)**: GH issue #49 was filed by the
   cloud-side validator `trig_01KEfLNnJx6wupJwp76D7nFu` looking for
   `models/equities_v8_levers_2026-05-02/metadata.json`. The retrain ran on
