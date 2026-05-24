@@ -73,8 +73,56 @@ from starting before Tailscale comes up):
    implemented — would need a follow-up PR if this ever becomes
    actually-needed).
 
+## SSH-survives-reboot procedure (post-2026-05-24)
+
+After the production-bullet-proofing pass, the canonical safe-reboot recipe
+over SSH is:
+
+```bash
+# Schedule reboot for +20 minutes; if SSH wedges mid-cutover the box
+# still reboots cleanly. Cancel any time within the window.
+sudo systemd-run --on-active=20min --unit=sibyl-test-reboot.service \
+    /sbin/shutdown -r now "scheduled SSH-survives-reboot"
+
+# Confirm:
+systemctl list-timers sibyl-test-reboot.timer
+
+# Cancel during the 20-min window:
+sudo systemctl stop sibyl-test-reboot.timer sibyl-test-reboot.service
+sudo shutdown -c
+```
+
+Post-reboot, from your laptop within ~90 seconds:
+
+```bash
+ssh sibyl@192.168.1.5 'systemctl is-system-running; cat data/post_boot_sanity.json | jq .overall'
+ssh sibyl@<tailscale-name> 'tailscale status --self'
+```
+
+Both should return; `post_boot_sanity.json.overall` should be `"PASS"`. If
+either probe fails, the `sibyl-network-postboot.service` JSON
+(`data/network_postboot.json`) tells you which layer broke (routable IPv4
+/ tailscale / sshd). Roll back the network-postboot probe via
+`sudo systemctl mask sibyl-network-postboot.service` if it's the regression
+— the box still comes up, the JSON just stops updating.
+
+## Backup layers (post-2026-05-24)
+
+3-2-1 lite (off-site deferred):
+
+| Layer | Repo | Unit | When |
+|---|---|---|---|
+| TrueNAS (primary) | `ssh://borgwarehouse@truenas-scale/./<id>` | `sibyl-borg-backup.service` | Daily 03:30 local ± 5m |
+| External USB | `/mnt/sibyl-external/borg-repo` | `sibyl-borg-backup-external.service` | Daily 04:30 local ± 5m |
+| Drill (TrueNAS) | — | `sibyl-borg-restore-drill.service` | 2nd Sunday/month 04:00 UTC |
+| Drill (external) | — | `sibyl-borg-restore-drill-external.service` | 3rd Sunday/month 04:00 UTC |
+
+External-drive layer skips cleanly (ConditionPathIsMountPoint) when the
+drive is unplugged; the TrueNAS layer keeps running. Re-plug the drive and
+the next 04:30 fire writes the missed snapshot.
+
 ## Out of scope here
 
-- Backups (Tier 4) — see `docs/runbooks/restore-from-backup.md` once shipped.
+- Off-site cloud backup (rclone+GDrive crypt, BorgBase, Hetzner) — deferred.
 - UPS (Tier 5) — see `docs/runbooks/ups-graceful-shutdown.md` once shipped.
 - Monitoring dashboard (Tier 6) — see `dashboards/grafana/gmk-host.json`.

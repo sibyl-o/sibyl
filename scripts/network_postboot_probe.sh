@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Post-boot network reachability probe.
+#
+# Runs once after boot (via sibyl-network-postboot.service, ordered after
+# network-online.target + tailscaled.service). Writes data/network_postboot.json
+# with PASS/FAIL per check. Consumed by scripts/post_boot_sanity.sh so the
+# /api/portal/health endpoint surfaces "box came up but is unreachable."
+#
+# Why this exists: the 2026-05-13 postmortem cascade started with an
+# unattended-upgrades reboot. The box came back, but several layers were
+# silently broken. There was no single probe asserting "the box is fully
+# reachable from the LAN AND from Tailscale AND sshd is bound." This script
+# is that probe.
+#
+# Checks:
+#   1. Routable IPv4 toward 1.1.1.1 (LAN gateway is functional).
+#   2. Tailscale daemon online (tailscale status reports Self.Online=true).
+#   3. sshd listening on :22 (so the operator can actually SSH in).
+#   4. Optional: external HTTP reachability (curl -fsS https://api.kalshi.com)
+#      — flagged as warning-only since brief upstream blips shouldn't FAIL boot.
+#
+# Exit 0 if all REQUIRED checks pass (1, 2, 3). Exit 1 if any fail.
+# Check 4 is logged but never fails the script.
+
+set -uo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUTPUT_DIR="${SIBYL_DATA_DIR:-$REPO_ROOT/data}"
+mkdir -p "$OUTPUT_DIR" 2>/dev/null
+OUTPUT="$OUTPUT_DIR/network_postboot.json"
+NOW=$(date -u +%FT%TZ)
+
+# ─── Helpers ─────────────────────────────────────────────────────────
+results_json=""
+overall="PASS"
+
+append_result() {
+    local name="$1" status="$2" detail="$3"
+    local entry
+    entry=$(printf '{"name":"%s","status":"%s","detail":"%s"}' \
+        "$name" "$status" "${detail//\"/\\\"}")
+    if [ -z "$results_json" ]; then
+        results_json="$entry"
+    else
+        results_json="$results_json,$entry"
+    fi
+    if [ "$status" = "FAIL" ]; then overall="FAIL"; fi
+}
+
+# ─── Check 1: routable IPv4 ──────────────────────────────────────────
+# `ip route get` returns the route the kernel would use to reach the
+# destination — fast, no packets sent. If the wired interface has no
+# default route, this exits non-zero.
+if route_out=$(ip route get 1.1.1.1 2>&1); then
+    iface=$(echo "$route_out" | grep -oP 'dev \K\S+' | head -1)
+    src=$(echo "$route_out" | grep -oP 'src \K\S+' | head -1)
+    append_result "routable_ipv4" "PASS" "via $iface src $src"
+else
+    append_result "routable_ipv4" "FAIL" "$(echo "$route_out" | head -1)"
+fi
+
+# ─── Check 2: tailscale online ───────────────────────────────────────
+# Use --json so we don't parse human-readable output. `Self.Online` is the
+# canonical flag.
+if command -v tailscale >/dev/null 2>&1; then
+    if ts_json=$(tailscale status --json 2>&1); then
+        if command -v jq >/dev/null 2>&1; then
+            online=$(echo "$ts_json" | jq -r '.Self.Online // false')
+            ip=$(echo "$ts_json" | jq -r '.Self.TailscaleIPs[0] // "none"')
+            if [ "$online" = "true" ]; then
+                append_result "tailscale" "PASS" "online ip=$ip"
+            else
+                append_result "tailscale" "FAIL" "Self.Online=$online ip=$ip"
+            fi
+        else
+            # No jq → degrade to substring check (less precise).
+            if echo "$ts_json" | grep -q '"Online":true'; then
+                append_result "tailscale" "PASS" "online (substring match, jq absent)"
+            else
+                append_result "tailscale" "FAIL" "Self.Online not true (substring)"
+            fi
+        fi
+    else
+        append_result "tailscale" "FAIL" "tailscale status failed: $(echo "$ts_json" | head -1)"
+    fi
+else
+    # No tailscale binary at all — production gmk should have it.
+    append_result "tailscale" "FAIL" "tailscale binary not installed"
+fi
+
+# ─── Check 3: sshd listening on :22 ──────────────────────────────────
+# ss is in iproute2 — present on every modern Debian.
+if ss_out=$(ss -tln 2>&1); then
+    if echo "$ss_out" | awk '$1 == "LISTEN" {print $4}' | grep -qE '(^|:)22$'; then
+        append_result "sshd_listen" "PASS" "sshd bound on :22"
+    else
+        append_result "sshd_listen" "FAIL" "no LISTEN on :22"
+    fi
+else
+    append_result "sshd_listen" "FAIL" "ss failed: $(echo "$ss_out" | head -1)"
+fi
+
+# ─── Check 4 (warning-only): external HTTPS reachable ────────────────
+# We don't FAIL boot for this — Kalshi could be down. But it's worth
+# recording.
+if curl -fsS -m 5 -o /dev/null https://api.kalshi.com/trade-api/v2/exchange/status 2>/dev/null; then
+    append_result "external_https" "PASS" "kalshi reachable"
+else
+    append_result "external_https" "WARN" "kalshi unreachable (warning only)"
+fi
+
+# ─── Emit JSON ────────────────────────────────────────────────────────
+cat > "$OUTPUT" <<EOF
+{
+  "ts": "$NOW",
+  "overall": "$overall",
+  "checks": [$results_json]
+}
+EOF
+
+echo "network-postboot: $overall  ($OUTPUT)" >&2
+[ "$overall" = "PASS" ] && exit 0 || exit 1
