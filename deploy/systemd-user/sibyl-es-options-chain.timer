@@ -1,0 +1,13 @@
+[Unit]
+Description=Restart sibyl-es-options-chain.service if it's idle (defense in depth)
+
+[Timer]
+# The service is Restart=always, so this timer is a safety net rather
+# than the primary scheduler. Fires every 5min during ES regular-hours
+# (Mon-Fri 9:30-16:00 ET) to kick the service in case it deadlocks
+# without crashing. Holiday calendar handled at the IB Gateway level.
+OnCalendar=Mon..Fri *-*-* 14,15,16,17,18,19,20:00/5:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target

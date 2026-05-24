@@ -1,0 +1,13 @@
+[Unit]
+Description=Trigger sibyl-weather-ensemble.service ~15min after each GFS run window
+
+[Timer]
+# GFS runs at 00/06/12/18 UTC; the ~15min lag covers the Open-Meteo refresh.
+# NWS NDFD updates on a similar cadence; NAM Open-Meteo aggregate refreshes
+# hourly. Four polls a day is enough resolution for the daily-high/low signal
+# the substrate publishes.
+OnCalendar=*-*-* 00,06,12,18:15:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

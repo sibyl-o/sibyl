@@ -22,6 +22,18 @@ Roots covered (TSMOM enabled-roots from ``configs/paper_futures.toml``):
     MES, MNQ, M2K, MYM     — micro contracts, mirror parent series
                              (TSMOM signal-agnostic to contract size)
 
+FU1 substrate expansion (2026-05-24, yfinance-covered tier):
+
+    ZC, ZW, ZS, ZL, ZM     — grain complex (CBOT)
+    6A, 6C, 6S             — FX cross majors (CME)
+    PL, PA                 — platinum / palladium (NYMEX)
+    HO, RB, BZ             — refined products + Brent (NYMEX)
+
+The ~24 roots that are yfinance-uncovered (softs, livestock, SOFR, lumber,
+BTC/ETH futures, AUD/NZD/MXN cross-pairs) are enumerated in
+``docs/scoping/2026-05-24_fu1_root_list.md`` with proposed IBKR contract
+IDs — they land in FU1 PR-2 alongside the operator-driven 252d backfill.
+
 Usage::
 
     uv run python scripts/build_futures_continuous_parquet.py
@@ -66,6 +78,21 @@ ROOT_TO_YF: dict[str, str] = {
     # signal generation (substrate-only; live trade should use real
     # VX futures data once the IBKR ingest path lands).
     "VX": "^VIX",
+    # FU1 substrate (2026-05-24): grains, FX cross majors, metals,
+    # refined products. Per docs/scoping/2026-05-24_fu1_root_list.md.
+    "ZC": "ZC=F",
+    "ZW": "ZW=F",
+    "ZS": "ZS=F",
+    "ZL": "ZL=F",
+    "ZM": "ZM=F",
+    "6A": "6A=F",
+    "6C": "6C=F",
+    "6S": "6S=F",
+    "PL": "PL=F",
+    "PA": "PA=F",
+    "HO": "HO=F",
+    "RB": "RB=F",
+    "BZ": "BZ=F",
 }
 
 
