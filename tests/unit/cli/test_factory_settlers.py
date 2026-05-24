@@ -84,37 +84,30 @@ class TestMLBSettler:
 
 
 class TestNFLSettler:
-    def test_settles_completed_win_team_home_won(self):
-        # KXNFL-26-WIN-KC; latest finalised game: KC home beat BUF 24-21
-        db = _StubDB(row=("KC", "BUF", 24, 21))
-        settle = factory_mod._make_nfl_settler(db=db)
-        cid = "KXNFL-26-WIN-KC"
-        assert settle({cid}) == [(cid, True)]
+    # The NFL settler is intentionally a no-op until NFLContractParser
+    # surfaces kickoff metadata — KXNFL-{YY}-WIN-{TEAM} on its own can't
+    # be settled deterministically against `games`. These tests pin that
+    # contract so a future re-enable can't be done without updating them.
 
-    def test_settles_completed_win_team_away_lost(self):
-        # KC played as away vs BUF, BUF 27 KC 10 → KC lost.
-        db = _StubDB(row=("BUF", "KC", 27, 10))
-        settle = factory_mod._make_nfl_settler(db=db)
-        assert settle({"KXNFL-26-WIN-KC"}) == [("KXNFL-26-WIN-KC", False)]
-
-    def test_skips_when_no_completed_game(self):
-        db = _StubDB(row=None)
-        settle = factory_mod._make_nfl_settler(db=db)
+    def test_returns_empty_for_win_contract(self):
+        settle = factory_mod._make_nfl_settler()
         assert settle({"KXNFL-26-WIN-KC"}) == []
 
-    def test_skips_futures_contracts(self):
-        # Super Bowl futures aren't resolvable from `games`.
-        db = _StubDB(row=("KC", "SF", 31, 24))
-        settle = factory_mod._make_nfl_settler(db=db)
+    def test_returns_empty_for_futures_contract(self):
+        settle = factory_mod._make_nfl_settler()
         assert settle({"KXSB-26-KC"}) == []
 
-    def test_db_exception_is_logged_and_skipped(self, caplog):
-        db = _StubDB(raise_exc=RuntimeError("connection lost"))
+    def test_returns_empty_for_empty_input(self):
+        settle = factory_mod._make_nfl_settler()
+        assert settle(set()) == []
+
+    def test_db_argument_is_accepted_but_unused(self):
+        # Signature parity with NHL/MLB settlers — db is reserved for the
+        # date-keyed lookup the re-enable will need. A failing db proves
+        # the settler never queries: it would raise if it did.
+        db = _StubDB(raise_exc=RuntimeError("db must not be touched"))
         settle = factory_mod._make_nfl_settler(db=db)
-        with caplog.at_level("WARNING"):
-            result = settle({"KXNFL-26-WIN-KC"})
-        assert result == []
-        assert any("nfl_settler query failed" in r.message for r in caplog.records)
+        assert settle({"KXNFL-26-WIN-KC"}) == []
 
 
 # ---------------------------------------------------------------------
@@ -434,3 +427,45 @@ class TestFuturesSettler:
         settle = factory_mod._make_futures_settler(signal_registry)
         # No series for MES → skip
         assert settle({"MES26H"}) == []
+
+    def test_missing_parquet_is_retried_not_cached(self, monkeypatch):
+        # Regression for the cache-empty trap: cleanup_models wipes
+        # data/futures/<root>_continuous.parquet on gmk. If the settler
+        # cached the empty result from the first miss, subsequent expiries
+        # would silently skip until the worker restarts, breaking the
+        # flywheel for futures.
+        from datetime import date as _date
+
+        expiry = self._past_expiry(30)
+
+        call_count = {"n": 0}
+
+        def _fake_builder(base_dir):  # noqa: ARG001
+            def _fetch(root):
+                call_count["n"] += 1
+                # First call: parquet missing (cleanup_models just ran).
+                # Second call: rebuilt out-of-band, data is back.
+                if call_count["n"] == 1:
+                    return []
+                return [_StubPoint(expiry, 510000)]
+
+            return _fetch
+
+        from sibyl.markets import futures_registry as freg
+        from sibyl.trading.futures import parquet_series_fetcher as pqsf
+
+        class _Reg:
+            def expiry_for(self, root, year, month_code):  # noqa: ARG002
+                return expiry if isinstance(expiry, _date) else _date.fromisoformat(expiry)
+
+        monkeypatch.setattr(freg, "FuturesContractRegistry", lambda: _Reg(), raising=True)
+        monkeypatch.setattr(pqsf, "build_parquet_series_fetcher", _fake_builder, raising=True)
+
+        signal_registry = {"MES26H": {"side": "buy", "price_cents": 500000, "registered_at": ""}}
+        settle = factory_mod._make_futures_settler(signal_registry)
+
+        # First call: empty parquet → skip. Cache must NOT pin [].
+        assert settle({"MES26H"}) == []
+        # Second call: parquet now populated → should settle.
+        assert settle({"MES26H"}) == [("MES26H", True)]
+        assert call_count["n"] == 2

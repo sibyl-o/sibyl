@@ -3350,64 +3350,25 @@ def _make_mlb_settler(db=None):
 def _make_nfl_settler(db=None):
     """Create a settler callback for expired NFL paper contracts.
 
-    Resolves win-pool contracts (KXNFL-{YY}-WIN-{TEAM}) against final
-    scores in the ``games`` table (NFL's table is unprefixed — see
-    ``domains/nfl/ingestion/schema.sql``). The KXNFL win contract
-    doesn't encode a week, so we pick the most recent finalised game
-    for the team in that season — Kalshi lists one win contract per
-    team per week, and only the closest finalised game can be the
-    one Kalshi just settled.
+    ``KXNFL-{YY}-WIN-{TEAM}`` is a game-level moneyline, but the contract
+    ID alone carries no week or kickoff date — Kalshi expresses that via
+    the surrounding ``event_ticker``, which the parser does not yet
+    extract. Settling against the "most recent finalised game in the
+    season" silently mis-settles when a contract for week N is still
+    live but week N+1 has already played out, so the safer behavior is
+    to return no settlements until parser coverage catches up. Spread /
+    total / futures (KXSB / KXAFC / KXNFC / KXNFLDIV / KXNFLMVP) need
+    bracketing not in ``games`` and stay unsettled the same way.
 
-    Spread/total/futures (KXSB / KXAFC / KXNFC / KXNFLDIV / KXNFLMVP)
-    are skipped — they need playoff bracketing not present in
-    ``games``.
+    Tracking follow-up: extend ``NFLContractParser`` to surface kickoff
+    metadata, then re-enable a date-keyed lookup like the NHL settler.
     """
-    from sibyl.db import get_db
-    from sibyl.domains.nfl.parser import NFLContractParser
-
-    parser = NFLContractParser()
-    database = db or get_db()
+    # db kept in signature for future use + test parity with sibling settlers
+    del db
 
     def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
-        settlements: list[tuple[str, bool]] = []
-
-        for cid in position_ids:
-            meta = parser.parse(cid)
-            if meta is None or meta.contract_type != "win":
-                continue
-            extra = meta.extra
-            team = extra.get("team")
-            season = extra.get("season")
-            if not team or season is None:
-                continue
-
-            try:
-                row = database.fetch_one(
-                    "SELECT home_team, away_team, home_score, away_score "
-                    "FROM games "
-                    "WHERE season = %s "
-                    "AND (home_team = %s OR away_team = %s) "
-                    "AND home_score IS NOT NULL AND away_score IS NOT NULL "
-                    "ORDER BY kickoff DESC LIMIT 1",
-                    (season, team, team),
-                )
-            except Exception:
-                logger.warning("nfl_settler query failed for %s", cid, exc_info=True)
-                continue
-
-            if row is None:
-                continue
-            home_team, away_team, home_score, away_score = row
-            if home_score is None or away_score is None:
-                continue
-            if home_score == away_score:
-                continue  # tie — extremely rare in NFL, but skip until resolved
-
-            home_won = home_score > away_score
-            team_won = (team == home_team and home_won) or (team == away_team and not home_won)
-            settlements.append((cid, team_won))
-
-        return settlements
+        del position_ids
+        return []
 
     return _settle
 
@@ -3717,10 +3678,18 @@ def _make_futures_settler(
     _series_cache: dict[str, list] = {}
 
     def _series_for(root: str):
-        if root not in _series_cache:
-            series = fetch_series(root)
-            _series_cache[root] = series or []
-        return _series_cache[root]
+        # Cache only non-empty results: `data/futures/<root>_continuous.parquet`
+        # is rebuilt out-of-band (see feedback_cleanup_models_wipes_futures —
+        # gmk's cleanup_models job wipes data/futures/*.parquet). A permanent
+        # empty cache would silently swallow every settlement after the wipe
+        # until the worker restarts.
+        cached = _series_cache.get(root)
+        if cached:
+            return cached
+        series = fetch_series(root) or []
+        if series:
+            _series_cache[root] = series
+        return series
 
     def _resolve_year(root: str, year_digits: str, today_year: int) -> int | None:
         """CME's contract-year convention: 1-digit means closest year whose
