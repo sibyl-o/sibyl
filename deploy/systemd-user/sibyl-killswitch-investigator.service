@@ -1,0 +1,33 @@
+[Unit]
+Description=Sibyl kill-switch auto-investigator (LISTEN sibyl_kill_switch -> claude --print -> draft PR)
+Documentation=file:/home/sibyl/sibyl/src/sibyl/learning/kill_switch_investigator.py
+After=network-online.target docker.service
+Wants=network-online.target
+StartLimitBurst=5
+StartLimitIntervalSec=300
+
+# Closes the manual loop the operator used to run by hand after every
+# critical kill-switch trip: gather context, run claude, propose a fix,
+# open a draft PR. Daemon subscribes to PG NOTIFY sibyl_kill_switch
+# (auto-fanned by migration 003's trg_sibyl_event_notify trigger) and
+# only dispatches on the critical-reason set (reconciliation_escalation,
+# daily_loss, drawdown_breach, consecutive_loss, consecutive_error).
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+ExecStartPre=/bin/sh -c '[ "$$PWD" = "/home/sibyl/sibyl" ] || exit 1'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python -m sibyl.learning.kill_switch_investigator
+Restart=on-failure
+RestartSec=30
+# Claude subprocess + LLM responses with bundled diffs can briefly spike;
+# 2 GiB is generous enough that the daemon itself never OOMs the trader.
+MemoryMax=2G
+Nice=10
+StandardOutput=journal
+StandardError=journal
+
+EnvironmentFile=-/etc/sibyl/env
+
+[Install]
+WantedBy=default.target

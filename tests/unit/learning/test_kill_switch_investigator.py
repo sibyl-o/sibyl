@@ -1,0 +1,404 @@
+"""Unit tests for the kill-switch auto-investigation flywheel.
+
+Covers the subscriber's filter / dedup / packet / LLM-dispatch / patch-
+apply / PR-creation paths with all subprocess calls mocked. Daemon
+LISTEN/NOTIFY plumbing is exercised at the integration layer (PG
+required) — here we test only the synchronous handle() pipeline.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from sibyl.learning.kill_switch_investigator import (
+    CRITICAL_REASONS,
+    InvestigationResult,
+    KillSwitchInvestigatorSubscriber,
+    reset_subscriber,
+)
+
+
+@pytest.fixture(autouse=True)
+def _clear_singleton():
+    reset_subscriber()
+    yield
+    reset_subscriber()
+
+
+@pytest.fixture
+def tmp_repo(tmp_path: Path) -> Path:
+    """Init a tiny git repo so ``git apply --check`` etc. work."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@sibyl"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "test"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=repo, check=True)
+    # Seed one file we can patch in tests.
+    (repo / "TARGET.md").write_text("alpha\nbeta\ngamma\n")
+    subprocess.run(["git", "add", "TARGET.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+    # Mirror .claude/rules/risk.md so prompt builder has something to read.
+    rules_dir = repo / ".claude" / "rules"
+    rules_dir.mkdir(parents=True)
+    (rules_dir / "risk.md").write_text("# Risk rules\n- never bypass\n")
+    (rules_dir / "kalshi-betting.md").write_text("# Kalshi\n- dedup\n")
+    return repo
+
+
+@pytest.fixture
+def artifact_dir(tmp_path: Path) -> Path:
+    d = tmp_path / "artifacts"
+    d.mkdir()
+    return d
+
+
+def _make_subscriber(
+    *,
+    repo: Path,
+    artifact_dir: Path,
+    llm_response: str | None = None,
+    llm_provider: str = "claude",
+    subprocess_returns: dict[str, subprocess.CompletedProcess[str]] | None = None,
+    audit_jsonl: Path | None = None,
+    trade_log: Path | None = None,
+) -> tuple[KillSwitchInvestigatorSubscriber, MagicMock, MagicMock]:
+    """Helper that injects a mock LLM caller + mock subprocess runner."""
+
+    llm_caller = MagicMock(return_value=(llm_response, llm_provider))
+
+    # Default subprocess: real git for the repo, dummy success for gh /
+    # journalctl / telegram. Tests that need to override specific cmds
+    # pass `subprocess_returns` keyed by argv[0] or a (argv[0], argv[1]) tuple.
+    subprocess_returns = subprocess_returns or {}
+
+    def _fake_run(cmd, **kwargs):
+        argv = list(cmd) if not isinstance(cmd, str) else cmd.split()
+        key0 = argv[0] if argv else ""
+        key1 = (argv[0], argv[1]) if len(argv) >= 2 else None
+        override = subprocess_returns.get(key1) or subprocess_returns.get(key0)
+        if override is not None:
+            if kwargs.get("check") and override.returncode != 0:
+                raise subprocess.CalledProcessError(
+                    override.returncode, cmd, override.stdout, override.stderr
+                )
+            return override
+        # Real `git` for read-only / local ops inside the test repo; `git push`
+        # is stubbed because the test repo has no remote.
+        if key0 == "git":
+            if len(argv) >= 2 and argv[1] == "push":
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            return subprocess.run(cmd, **kwargs)
+        if key0 == "journalctl":
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if key0 == "bash":  # telegram
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if key0 == "gh":
+            return subprocess.CompletedProcess(cmd, 0, stdout="https://example/pr/1\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    runner = MagicMock(side_effect=_fake_run)
+    sub = KillSwitchInvestigatorSubscriber(
+        repo_dir=repo,
+        artifact_dir=artifact_dir,
+        audit_jsonl_path=audit_jsonl or (repo / "data" / "audit" / "trading_audit.jsonl"),
+        trade_log_path=trade_log or (repo / "logs" / "trading" / "trades.jsonl"),
+        llm_caller=llm_caller,
+        subprocess_runner=runner,
+        db=None,  # explicit opt-out → no PG lookup attempted
+        telegram_lib_path=str(repo / "nope.sh"),  # missing → telegram is no-op
+    )
+    return sub, llm_caller, runner
+
+
+def _trip_payload(
+    *,
+    reason: str = "reconciliation_escalation",
+    domain: str = "crypto",
+    trace_id: str = "trace0001",
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    base = {
+        "reason": reason,
+        "value": 3.0,
+        "threshold": 3.0,
+        "equity_at_trigger_cents": 100_000,
+        "peak_equity_cents": 120_000,
+        "positions_open": 2,
+        "orders_open": 0,
+        "trace_id": trace_id,
+    }
+    if extra:
+        base.update(extra)
+    return base
+
+
+# ── filter ────────────────────────────────────────────────────────────
+
+
+class TestFilter:
+    def test_critical_reason_enters_pipeline(self, tmp_repo, artifact_dir):
+        sub, llm, _ = _make_subscriber(
+            repo=tmp_repo,
+            artifact_dir=artifact_dir,
+            llm_response="root cause: x\n\n_no diff_\n",
+        )
+        result = sub.handle(
+            trip_id=101, payload=_trip_payload(reason="reconciliation_escalation"), domain="crypto"
+        )
+        # No diff block → investigation_only, but the LLM WAS called and
+        # the packet WAS written.
+        assert result.status == "investigation_only"
+        assert llm.call_count == 1
+        assert (artifact_dir / "101.json").is_file()
+
+    @pytest.mark.parametrize("reason", ["manual_halt", "flash_crash_cooldown", "operator_override"])
+    def test_non_critical_reason_is_filtered(self, tmp_repo, artifact_dir, reason):
+        sub, llm, _ = _make_subscriber(repo=tmp_repo, artifact_dir=artifact_dir)
+        result = sub.handle(trip_id=102, payload=_trip_payload(reason=reason), domain="crypto")
+        assert result.status == "filtered"
+        llm.assert_not_called()
+        # No artifact for filtered trips
+        assert not (artifact_dir / "102.json").exists()
+
+    def test_critical_reasons_constant_matches_spec(self):
+        # Lock the policy: any addition needs a test + audit-log entry.
+        assert "reconciliation_escalation" in CRITICAL_REASONS
+        assert "daily_loss" in CRITICAL_REASONS
+        assert "manual_halt" not in CRITICAL_REASONS
+
+
+# ── dedup ─────────────────────────────────────────────────────────────
+
+
+class TestDedup:
+    def test_second_trip_same_domain_reason_is_deduped(self, tmp_repo, artifact_dir):
+        sub, llm, _ = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response="no diff\n"
+        )
+        # First call writes an artifact.
+        sub.handle(trip_id=201, payload=_trip_payload(), domain="crypto")
+        assert (artifact_dir / "201.json").is_file()
+        first_call_count = llm.call_count
+        # Second call within 24h → deduped, no LLM call.
+        result = sub.handle(trip_id=202, payload=_trip_payload(), domain="crypto")
+        assert result.status == "deduped"
+        assert llm.call_count == first_call_count
+        assert not (artifact_dir / "202.json").exists()
+
+    def test_force_bypasses_dedup(self, tmp_repo, artifact_dir):
+        sub, llm, _ = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response="no diff\n"
+        )
+        sub.handle(trip_id=210, payload=_trip_payload(), domain="crypto")
+        n = llm.call_count
+        result = sub.handle(trip_id=211, payload=_trip_payload(), domain="crypto", force=True)
+        assert result.status == "investigation_only"
+        assert llm.call_count == n + 1
+        assert (artifact_dir / "211.json").is_file()
+
+    def test_different_domain_not_deduped(self, tmp_repo, artifact_dir):
+        sub, llm, _ = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response="no diff\n"
+        )
+        sub.handle(trip_id=220, payload=_trip_payload(), domain="crypto")
+        n = llm.call_count
+        result = sub.handle(trip_id=221, payload=_trip_payload(), domain="nhl")
+        assert result.status == "investigation_only"
+        assert llm.call_count == n + 1
+
+    def test_aged_artifact_does_not_block(self, tmp_repo, artifact_dir, monkeypatch):
+        sub, llm, _ = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response="no diff\n"
+        )
+        sub.handle(trip_id=230, payload=_trip_payload(), domain="crypto")
+        # Age the artifact past the 24h window.
+        artifact = artifact_dir / "230.json"
+        old = (datetime.now(UTC) - timedelta(hours=25)).timestamp()
+        import os
+
+        os.utime(artifact, (old, old))
+        n = llm.call_count
+        result = sub.handle(trip_id=231, payload=_trip_payload(), domain="crypto")
+        assert result.status == "investigation_only"
+        assert llm.call_count == n + 1
+
+
+# ── packet shape ──────────────────────────────────────────────────────
+
+
+class TestPacket:
+    def test_packet_contains_trip_and_metadata(self, tmp_repo, artifact_dir):
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response="no diff\n"
+        )
+        sub.handle(trip_id=301, payload=_trip_payload(), domain="crypto")
+        data = json.loads((artifact_dir / "301.json").read_text())
+        assert data["trip_id"] == 301
+        assert data["domain"] == "crypto"
+        assert data["trip_payload"]["reason"] == "reconciliation_escalation"
+        assert data["trace_id"] == "trace0001"
+        assert "generated_at" in data
+        assert "schema_version" in data
+
+    def test_audit_tail_filters_by_event_type_and_window(self, tmp_repo, artifact_dir):
+        # Plant an audit jsonl with a mix of in-window + out-of-window rows.
+        audit_path = tmp_repo / "audit.jsonl"
+        now = datetime.now(UTC)
+        rows = [
+            # In-window RISK_CHECK
+            {
+                "event_type": "RISK_CHECK",
+                "timestamp": now.isoformat(),
+                "data": {"layer": "PositionLimits"},
+                "domain": "crypto",
+            },
+            # In-window ORDER_FILL different domain → filtered out
+            {
+                "event_type": "ORDER_FILL",
+                "timestamp": now.isoformat(),
+                "data": {},
+                "domain": "nhl",
+            },
+            # Out-of-window event (way in the past)
+            {
+                "event_type": "RISK_CHECK",
+                "timestamp": (now - timedelta(hours=48)).isoformat(),
+                "data": {},
+                "domain": "crypto",
+            },
+            # In-window but wrong event_type
+            {
+                "event_type": "SETTLEMENT",
+                "timestamp": now.isoformat(),
+                "data": {},
+                "domain": "crypto",
+            },
+        ]
+        audit_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo,
+            artifact_dir=artifact_dir,
+            llm_response="no diff\n",
+            audit_jsonl=audit_path,
+        )
+        sub.handle(
+            trip_id=310,
+            payload=_trip_payload(),
+            domain="crypto",
+            created_at=now,
+        )
+        data = json.loads((artifact_dir / "310.json").read_text())
+        tail = data["audit_tail"]
+        # Only the one RISK_CHECK from crypto inside the window survives.
+        assert len(tail) == 1
+        assert tail[0]["event_type"] == "RISK_CHECK"
+        assert tail[0]["data"]["layer"] == "PositionLimits"
+
+    def test_packet_response_and_prompt_files_written(self, tmp_repo, artifact_dir):
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response="root cause: foo\n"
+        )
+        sub.handle(trip_id=320, payload=_trip_payload(), domain="crypto")
+        assert (artifact_dir / "320.json").is_file()
+        assert (artifact_dir / "320.response.md").is_file()
+        assert (artifact_dir / "320.prompt.md").is_file()
+        body = (artifact_dir / "320.response.md").read_text()
+        assert "root cause: foo" in body
+
+
+# ── LLM dispatch / patch extraction ───────────────────────────────────
+
+
+class TestDispatch:
+    def test_llm_unavailable_returns_status(self, tmp_repo, artifact_dir):
+        sub, llm, runner = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response=None, llm_provider="none"
+        )
+        result = sub.handle(trip_id=401, payload=_trip_payload(), domain="crypto")
+        assert result.status == "llm_unavailable"
+        # PR creation never invoked.
+        gh_calls = [c for c in runner.call_args_list if c.args[0][0:2] == ["gh", "pr"]]
+        assert gh_calls == []
+
+    def test_no_diff_block_yields_investigation_only(self, tmp_repo, artifact_dir):
+        sub, _, runner = _make_subscriber(
+            repo=tmp_repo,
+            artifact_dir=artifact_dir,
+            llm_response="Root cause: the trader was confused.\n",
+        )
+        result = sub.handle(trip_id=410, payload=_trip_payload(), domain="crypto")
+        assert result.status == "investigation_only"
+        assert result.note == "no_diff_block"
+        gh_pr_create = [c for c in runner.call_args_list if c.args[0][:3] == ["gh", "pr", "create"]]
+        assert gh_pr_create == []
+
+    def test_diff_that_fails_apply_yields_investigation_only(self, tmp_repo, artifact_dir):
+        # A diff that references a path that doesn't exist in the repo.
+        bad = (
+            "```diff\n"
+            "--- a/DOES_NOT_EXIST.md\n"
+            "+++ b/DOES_NOT_EXIST.md\n"
+            "@@ -1 +1 @@\n"
+            "-old\n"
+            "+new\n"
+            "```\n"
+        )
+        sub, _, runner = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response=bad
+        )
+        result = sub.handle(trip_id=420, payload=_trip_payload(), domain="crypto")
+        assert result.status == "investigation_only"
+        assert result.note == "patch_apply_check_failed"
+        gh_pr_create = [c for c in runner.call_args_list if c.args[0][:3] == ["gh", "pr", "create"]]
+        assert gh_pr_create == []
+
+    def test_clean_diff_opens_draft_pr(self, tmp_repo, artifact_dir):
+        # Build a real, applies-cleanly diff against TARGET.md:
+        # modify, capture diff, restore working copy.
+        target = tmp_repo / "TARGET.md"
+        original = target.read_text()
+        target.write_text("alpha\nBETA\ngamma\n")
+        diff = subprocess.run(
+            ["git", "diff", "HEAD"],
+            cwd=tmp_repo,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        target.write_text(original)
+        assert "diff --git" in diff
+
+        response = f"Root cause: BETA matters.\n\n```diff\n{diff}```\n\nTest plan: vibes\n"
+        sub, _, runner = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response=response
+        )
+        result = sub.handle(trip_id=430, payload=_trip_payload(), domain="crypto")
+        assert result.status == "pr_opened"
+        assert result.pr_url == "https://example/pr/1"
+        gh_pr_create = [c for c in runner.call_args_list if c.args[0][:3] == ["gh", "pr", "create"]]
+        assert len(gh_pr_create) == 1
+        argv = gh_pr_create[0].args[0]
+        assert "--draft" in argv
+        assert any("auto-investigate killswitch" in a for a in argv)
+        # And the commit landed (then we restored HEAD).
+        # The remote-push call should have happened.
+        push_calls = [c for c in runner.call_args_list if c.args[0][:2] == ["git", "push"]]
+        assert push_calls, "expected a git push call"
+
+    def test_handle_returns_result_dataclass(self, tmp_repo, artifact_dir):
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response="no diff\n"
+        )
+        result = sub.handle(trip_id=440, payload=_trip_payload(), domain="crypto")
+        assert isinstance(result, InvestigationResult)
+        as_dict = result.to_dict()
+        assert as_dict["status"] == "investigation_only"
+        assert as_dict["trip_id"] == 440
