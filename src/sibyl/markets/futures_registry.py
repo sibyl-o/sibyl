@@ -186,6 +186,26 @@ def _wednesday_before_third_friday_30d_out(year: int, month: int) -> date:
     return target_friday - timedelta(days=30)
 
 
+def _business_day_before_15th(year: int, month: int) -> date:
+    """Grains rule (ZC, ZW, ZS, ZL, ZM): business day prior to the 15th of the
+    contract month. CBOT uses this for all the grain complex contracts."""
+    target = date(year, month, 15)
+    d = target - timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
+def _last_business_day_of_prior_month(year: int, month: int) -> date:
+    """NYMEX refined products (HO, RB): last business day of the month *prior*
+    to the contract month. Same calendar pattern as natural gas but the
+    NG-specific rule (`three_business_days_before_first_of_month`) doesn't
+    line up exactly — HO/RB settle one business day later."""
+    prior_month = month - 1 if month > 1 else 12
+    prior_year = year if month > 1 else year - 1
+    return _last_business_day_of_month(prior_year, prior_month)
+
+
 _EXPIRY_RULES = {
     "third_friday": _third_friday,
     "last_business_day_of_month": _last_business_day_of_month,
@@ -195,6 +215,8 @@ _EXPIRY_RULES = {
     "three_business_days_before_first_of_month": _three_business_days_before_first_of_month,
     "second_business_day_before_third_wed": _second_business_day_before_third_wed,
     "wednesday_before_third_friday_30d_out": _wednesday_before_third_friday_30d_out,
+    "business_day_before_15th": _business_day_before_15th,
+    "last_business_day_of_prior_month": _last_business_day_of_prior_month,
 }
 
 

@@ -31,28 +31,21 @@ def registry() -> FuturesContractRegistry:
 
 
 def test_all_seed_families_load(registry: FuturesContractRegistry) -> None:
-    """All 20 Phase 0 seed contracts should load successfully."""
+    """All 34 families load — 20 Phase 0 seeds + 14 FU1 substrate additions."""
     expected = {
-        "ES",
-        "MES",
-        "NQ",
-        "MNQ",
-        "RTY",
-        "M2K",
-        "ZB",
-        "ZN",
-        "ZF",
-        "ZT",
-        "CL",
-        "NG",
-        "GC",
-        "SI",
-        "HG",
-        "6E",
-        "6J",
-        "6B",
-        "VX",
-        "VXM",
+        # Phase 0 seeds (2026-05-02)
+        "ES", "MES", "NQ", "MNQ", "RTY", "M2K",
+        "ZB", "ZN", "ZF", "ZT",
+        "CL", "NG",
+        "GC", "SI", "HG",
+        "6E", "6J", "6B",
+        "VX", "VXM",
+        # FU1 substrate (2026-05-24) — see docs/scoping/2026-05-24_fu1_root_list.md
+        "YM", "MYM",
+        "ZC", "ZW", "ZS", "ZL", "ZM",
+        "6A", "6C", "6S",
+        "PL", "PA",
+        "HO", "RB", "BZ",
     }
     actual = set(registry.all_roots())
     assert actual == expected, f"missing: {expected - actual}, extra: {actual - expected}"
