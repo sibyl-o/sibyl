@@ -1,0 +1,14 @@
+[Unit]
+Description=Trigger external-repo restore drill on the third Sunday of every month
+Documentation=file:/home/sibyl/sibyl/scripts/borg_restore_drill.sh
+
+[Timer]
+# Third Sunday of every month, 04:00 UTC.
+# TrueNAS drill runs on the second Sunday; staggering them gives two
+# weekends of restore proof per month, one per backup target.
+OnCalendar=Sun *-*-15..21 04:00:00 UTC
+Persistent=true
+Unit=sibyl-borg-restore-drill-external.service
+
+[Install]
+WantedBy=timers.target

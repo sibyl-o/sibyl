@@ -20,16 +20,30 @@ the cleartext archives.**
   password manager (1Password, Bitwarden, KeePass) and a paper copy in a
   fireproof location.
 
+## Backup targets
+
+| Target | Repo | Timer | Restore-drill timer |
+|---|---|---|---|
+| **TrueNAS** (primary) | from `/etc/sibyl/borg.env` `BORG_REPO=` | `sibyl-borg-backup.timer` (03:30) | `sibyl-borg-restore-drill.timer` (2nd Sun) |
+| **External USB** | `/mnt/sibyl-external/borg-repo` | `sibyl-borg-backup-external.timer` (04:30) | `sibyl-borg-restore-drill-external.timer` (3rd Sun) |
+
+Both repos share `BORG_PASSPHRASE` from `/etc/sibyl/env` so a single
+passphrase recovers either.
+
 ## Daily Operating Verification
 
-Verify the timer is running and the most recent backup succeeded.
+Verify both timers are running and the most recent backup succeeded:
 
 ```bash
-systemctl status sibyl-borg-backup.timer
-systemctl list-timers sibyl-borg-backup.timer
-journalctl -u sibyl-borg-backup.service --since "24 hours ago"
+systemctl status sibyl-borg-backup.timer sibyl-borg-backup-external.timer
+systemctl list-timers sibyl-borg-backup.timer sibyl-borg-backup-external.timer
+journalctl -u sibyl-borg-backup.service -u sibyl-borg-backup-external.service \
+    --since "24 hours ago" | tail -50
 tail -n 5 /var/log/sibyl-borg-backup.jsonl
 ```
+
+External-drive layer is mount-conditional; skips cleanly with the drive
+unplugged. Plug back in → next 04:30 fire writes the missed snapshot.
 
 ## Enumerate Archives
 

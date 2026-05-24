@@ -1,0 +1,18 @@
+[Unit]
+Description=Daily Sibyl borgbackup to external USB drive (04:30 local, +/- 5m jitter)
+Documentation=file:///home/sibyl/sibyl/docs/runbooks/restore_from_borg.md
+
+[Timer]
+# Daily at 04:30 local — 1 hour after the TrueNAS backup (03:30) so the
+# two copies never compete for source-side I/O. Both repos snapshot the
+# same data; staggering also catches mid-night data churn (intraday paper
+# trader state writes) twice.
+OnCalendar=*-*-* 04:30:00
+# Catch up if the box was off when the timer should have fired.
+Persistent=true
+# Spread load if multiple boxes share infrastructure.
+RandomizedDelaySec=300
+Unit=sibyl-borg-backup-external.service
+
+[Install]
+WantedBy=timers.target
