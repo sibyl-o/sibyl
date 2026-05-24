@@ -17,11 +17,18 @@ set -uo pipefail
 
 REPO=/home/sibyl/sibyl
 DRILL_DATE=$(date -u +%F)
+# BORG_DRILL_TAG (e.g. "external") suffixes the throwaway dir, container,
+# log filename, and lessons rows so the TrueNAS drill and external-USB
+# drill can run on the same day without colliding. Empty = canonical
+# TrueNAS drill (no suffix, preserves the old log/container names).
+TAG="${BORG_DRILL_TAG:-}"
+TAG_SFX=""
+[ -n "$TAG" ] && TAG_SFX="-$TAG"
 # /tmp is a 2.7G partition on gmk; a sibyl archive is ~2.6G original.
 # Use /home (790G) to avoid space-exhaustion mid-extract. F12 fix.
-DRILL_DIR=/home/sibyl/borg-drill-$DRILL_DATE
-DRILL_CONTAINER=pg-drill-$DRILL_DATE
-LOGFILE=/home/sibyl/claude-routines/logs/borg-drill-$DRILL_DATE.log
+DRILL_DIR=/home/sibyl/borg-drill-${DRILL_DATE}${TAG_SFX}
+DRILL_CONTAINER=pg-drill-${DRILL_DATE}${TAG_SFX}
+LOGFILE=/home/sibyl/claude-routines/logs/borg-drill-${DRILL_DATE}${TAG_SFX}.log
 
 mkdir -p "$(dirname "$LOGFILE")"
 exec > >(tee -a "$LOGFILE") 2>&1
@@ -35,7 +42,7 @@ cd "$REPO"
 # ─── 0. Pull lessons-emit helper + sibyl bin path ──────────────────────────
 # shellcheck disable=SC1091
 source deploy/claude-routines/_lib_lessons.sh
-ROUTINE=borg-restore-drill
+ROUTINE="borg-restore-drill${TAG_SFX}"
 LESSON_DOMAIN=infra
 
 # Track outcome via STATUS for the final lessons row.
@@ -84,9 +91,15 @@ if [ ! -r /etc/sibyl/borg.env ]; then
     echo "✗ /etc/sibyl/borg.env not readable; aborting"
     exit 1
 fi
+# Preserve a pre-set BORG_REPO (set by the unit's Environment= override)
+# across the source. This lets the external-USB drill point at a
+# different repo than the TrueNAS canonical one without forking the
+# script. BORG_PASSPHRASE still comes from the file.
+PRE_BORG_REPO="${BORG_REPO:-}"
 # shellcheck disable=SC1091
 set -a; source /etc/sibyl/borg.env; set +a
-echo "✓ borg env loaded (repo=$BORG_REPO)"
+if [ -n "$PRE_BORG_REPO" ]; then BORG_REPO="$PRE_BORG_REPO"; fi
+echo "✓ borg env loaded (repo=$BORG_REPO${TAG:+, tag=$TAG})"
 
 # ─── 2. Pick latest archive ────────────────────────────────────────────────
 LAST=$(borg list --short --last 1 2>&1 | tail -1)

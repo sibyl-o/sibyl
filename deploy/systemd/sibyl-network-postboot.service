@@ -1,0 +1,27 @@
+[Unit]
+Description=Sibyl post-boot network reachability probe
+Documentation=file:/home/sibyl/sibyl/scripts/network_postboot_probe.sh
+Documentation=file:/home/sibyl/sibyl/docs/runbooks/gmk-resilience.md
+# Run after network-online AND tailscaled, so both paths are exercised
+# in the steady state we actually care about.
+After=network-online.target tailscaled.service ssh.service
+Wants=network-online.target tailscaled.service
+# Don't run on hosts that don't carry the sibyl /etc layout — this unit
+# is gmk-specific.
+ConditionPathExists=/etc/sibyl
+
+[Service]
+Type=oneshot
+User=sibyl
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/network_postboot_probe.sh
+# Probe is fast (<10s). Cap at 60s to catch tailscale hangs.
+TimeoutStartSec=60
+# Don't fail the whole boot if the probe trips — the JSON is the record,
+# and post_boot_sanity.sh raises the alarm via the dashboard /health path.
+SuccessExitStatus=0 1
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

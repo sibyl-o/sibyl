@@ -1,0 +1,34 @@
+[Unit]
+Description=Monthly borg restore drill against the external USB repo (3-2-1 backup verification)
+Documentation=file:/home/sibyl/sibyl/scripts/borg_restore_drill.sh
+Documentation=file:/home/sibyl/sibyl/docs/runbooks/restore-from-backup.md
+After=network-online.target docker.service
+Wants=network-online.target
+# Skip if drive is unplugged — the TrueNAS drill still covers monthly proof.
+ConditionPathIsMountPoint=/mnt/sibyl-external
+RequiresMountsFor=/mnt/sibyl-external
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/borg.env
+EnvironmentFile=-/etc/sibyl/env
+# Override BORG_REPO to drill against the external repo specifically.
+# The drill script (post-edit) preserves a pre-set BORG_REPO over the
+# value sourced from /etc/sibyl/borg.env.
+Environment=BORG_REPO=/mnt/sibyl-external/borg-repo
+# Drill-specific cache so it doesn't poison the backup cache.
+Environment=BORG_CONFIG_DIR=/mnt/sibyl-external/borg-drill-config
+Environment=BORG_CACHE_DIR=/mnt/sibyl-external/borg-drill-cache
+Environment=BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes
+# Tag passes a suffix to the drill script so the throwaway container,
+# scratch dir, and lessons rows are distinguishable from the TrueNAS drill.
+Environment=BORG_DRILL_TAG=external
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/borg_restore_drill.sh
+TimeoutStartSec=900
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

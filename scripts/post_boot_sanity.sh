@@ -130,6 +130,24 @@ else
     record "ibkr_gateway" skip "ibkr_connectivity.json not present"
 fi
 
+# ─── Check 7: network reachability (post-boot) ────────────────────
+# Surfaces "box came up but is unreachable" — see scripts/network_postboot_probe.sh.
+# Required checks: routable IPv4, tailscale online, sshd listening.
+net_json="$REPO_ROOT/data/network_postboot.json"
+if [ -f "$net_json" ] && command -v jq >/dev/null 2>&1; then
+    net_overall=$(jq -r '.overall // "unknown"' "$net_json")
+    if [ "$net_overall" = "PASS" ]; then
+        record "network_postboot" pass "overall=PASS"
+    else
+        # Pluck the first failed check for the summary.
+        failed=$(jq -r '.checks[] | select(.status=="FAIL") | .name' "$net_json" \
+            2>/dev/null | head -3 | tr '\n' ',' | sed 's/,$//')
+        record "network_postboot" fail "overall=$net_overall failed=${failed:-unknown}"
+    fi
+else
+    record "network_postboot" skip "network_postboot.json not present (probe hasn't run yet?)"
+fi
+
 # ─── Emit JSON + exit ──────────────────────────────────────────────
 pass_count="${#checks_passed[@]}"
 fail_count="${#checks_failed[@]}"

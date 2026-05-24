@@ -1,0 +1,45 @@
+[Unit]
+Description=Sibyl borgbackup snapshot to external USB drive (second-copy layer)
+Documentation=file:///home/sibyl/sibyl/docs/runbooks/restore_from_borg.md
+After=docker.service network-online.target
+Wants=network-online.target
+# Skip cleanly if the external drive isn't plugged in. The mount unit
+# (from /etc/fstab) is automount-backed so a missing drive doesn't fail
+# boot; this condition makes the backup skip-not-fail when it's not there.
+ConditionPathIsMountPoint=/mnt/sibyl-external
+# Wait for the automount path to materialize before ExecStart fires.
+RequiresMountsFor=/mnt/sibyl-external
+# Match the TrueNAS unit: don't fight the trader for I/O on battery.
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/borg.env
+# Override BORG_REPO from borg.env to point at the external repo. systemd
+# applies Environment= AFTER EnvironmentFile=, so this wins over the file.
+# The borg_backup.sh script honors `${BORG_REPO:-default}`.
+Environment=BORG_REPO=/mnt/sibyl-external/borg-repo
+# Separate cache/config dirs ON the external drive so the external repo's
+# chunk cache doesn't collide with the TrueNAS repo's cache.
+Environment=BORG_CONFIG_DIR=/mnt/sibyl-external/borg-config
+Environment=BORG_CACHE_DIR=/mnt/sibyl-external/borg-cache
+Environment=BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes
+ExecStartPre=/bin/mkdir -p /mnt/sibyl-external/borg-config /mnt/sibyl-external/borg-cache
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/borg_backup.sh
+TimeoutStartSec=3600
+# Be a polite background job — same nice-level as the TrueNAS unit.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+NoNewPrivileges=true
+PrivateTmp=false
+ProtectSystem=full
+ProtectHome=read-only
+# RW grants for the external mount, the cache locations, and the log.
+ReadWritePaths=/mnt/sibyl-external /home/sibyl/backups /var/log /tmp /home/sibyl/sibyl/data/logs
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
