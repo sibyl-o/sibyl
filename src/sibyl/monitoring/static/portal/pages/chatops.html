@@ -288,18 +288,31 @@
     if (!root) return;
     try {
       const data = await App.fetchJSON("/api/portal/chatops/actions?status=recent&limit=50");
+      const isAuto = a => {
+        // ADR-005 §"PROMOTE auto-execution asymmetry": auto:tournament
+        // and supervisor-deploy rows are post-hoc audit, NOT pending
+        // work. Mark them visually so operators don't misread the
+        // Recent table as a queue.
+        if (a.consumed_outcome && a.consumed_outcome.auto_executed) return true;
+        if (typeof a.resolved_by === "string" && a.resolved_by.startsWith("auto:")) return true;
+        return false;
+      };
       const rows = (data.actions || []).map(a => ({
         ...a,
         age: ageString(a.resolved_at || a.requested_at),
         verdict: a.status,
         actor: a.resolved_by || "—",
+        auto: isAuto(a),
         summary: payloadSummary(a.payload),
       }));
       W.DenseTable.render(root, {
         pageSize: 25,
         search: rows.length > 10,
         columns: [
-          { key: "kind", label: "Kind" },
+          { key: "kind", label: "Kind",
+            render: r => r.auto
+              ? `${App.escapeHtml(r.kind)} <span class="badge" style="background:#3a5a40;color:#fff" title="auto-executed (ADR-005): post-hoc audit, not a pending approval">AUTO</span>`
+              : App.escapeHtml(r.kind) },
           { key: "action_id", label: "ID", num: true },
           { key: "verdict", label: "Status",
             render: r => `<span class="badge ${r.status}">${App.escapeHtml(r.status)}</span>` },

@@ -559,9 +559,11 @@ class Tournament:
                             "consecutive_lead_rounds": entry.consecutive_lead_rounds,
                             "n_rounds": entry.n_rounds,
                             "gate_reason": reason,
+                            "source_ticket_id": entry.source_ticket_id,
                         },
                         links={"model_id": model_id},
                         confidence=entry.deflated_sharpe,
+                        caused_by_ticket_id=entry.source_ticket_id,
                     )
                 except Exception:  # noqa: BLE001
                     logger.debug("lesson write failed", exc_info=True)

@@ -75,6 +75,7 @@ class TestBelowThreshold:
         ca.session_cumulative_notional.return_value = 100.0
         gate = TradeApprovalGate(
             "s",
+            mode="live",
             threshold_usd=1000.0,
             timeout_seconds=60,
             chat_actions=ca,
@@ -94,6 +95,7 @@ class TestBelowThreshold:
         ca.session_cumulative_notional.return_value = 800.0
         gate = TradeApprovalGate(
             "s",
+            mode="live",
             threshold_usd=1000.0,
             chat_actions=ca,
             sleep_fn=sleep,
@@ -120,6 +122,7 @@ class TestAboveThresholdApproval:
         ]
         gate = TradeApprovalGate(
             "s",
+            mode="live",
             threshold_usd=1000.0,
             timeout_seconds=60,
             poll_interval_seconds=5,
@@ -147,6 +150,7 @@ class TestAboveThresholdApproval:
         ca.get.return_value = _action(11, "denied", resolved_by="telegram:user")
         gate = TradeApprovalGate(
             "s",
+            mode="live",
             threshold_usd=1000.0,
             timeout_seconds=60,
             poll_interval_seconds=5,
@@ -166,6 +170,7 @@ class TestAboveThresholdApproval:
         ca.get.return_value = _action(22, "pending")
         gate = TradeApprovalGate(
             "s",
+            mode="live",
             threshold_usd=1000.0,
             timeout_seconds=10,
             poll_interval_seconds=5,
@@ -184,6 +189,7 @@ class TestAboveThresholdApproval:
         ca.get.return_value = None
         gate = TradeApprovalGate(
             "s",
+            mode="live",
             threshold_usd=1000.0,
             chat_actions=ca,
             sleep_fn=sleep,
@@ -212,6 +218,7 @@ class TestCumulativeBookkeeping:
         ca.get.return_value = _action(1, "confirmed")
         gate = TradeApprovalGate(
             "s",
+            mode="live",
             threshold_usd=1000.0,
             chat_actions=ca,
             sleep_fn=sleep,
@@ -229,6 +236,7 @@ class TestCumulativeBookkeeping:
         ca.session_cumulative_notional.return_value = 0.0
         gate = TradeApprovalGate(
             "s",
+            mode="live",
             threshold_usd=1000.0,
             chat_actions=ca,
             sleep_fn=sleep,
@@ -246,6 +254,7 @@ class TestCumulativeBookkeeping:
         ca.get.return_value = _action(99, "confirmed")
         gate = TradeApprovalGate(
             "s",
+            mode="live",
             threshold_usd=1000.0,
             chat_actions=ca,
             sleep_fn=sleep,
@@ -253,3 +262,78 @@ class TestCumulativeBookkeeping:
         )
         gate.check(notional_usd=1500.0, ticker="A", side="BUY")
         ca.request.assert_called_once()
+
+
+# ---- mode dispatch: off + observe ----------------------------------
+
+
+class TestOffMode:
+    def test_off_mode_short_circuits(self) -> None:
+        """`off` is the default for paper traders — gate never touches DB."""
+        ca = MagicMock()
+        gate = TradeApprovalGate("s", mode="off", chat_actions=ca)
+        result = gate.check(notional_usd=5000.0, ticker="X", side="BUY")
+        assert result["approved"] is True
+        assert result["mode"] == "off"
+        # Critically — no PG roundtrip, no chat_action write.
+        ca.session_cumulative_notional.assert_not_called()
+        ca.request.assert_not_called()
+        ca.record_auto_executed.assert_not_called()
+
+    def test_off_is_env_default_when_unset(self, monkeypatch) -> None:
+        monkeypatch.delenv("SIBYL_TRADE_APPROVAL_MODE", raising=False)
+        gate = TradeApprovalGate("s", chat_actions=MagicMock())
+        assert gate.mode == "off"
+
+
+class TestObserveMode:
+    def test_observe_below_threshold_no_chat_action(self) -> None:
+        ca = MagicMock()
+        ca.session_cumulative_notional.return_value = 100.0
+        gate = TradeApprovalGate("s", mode="observe", threshold_usd=1000.0, chat_actions=ca)
+        result = gate.check(notional_usd=200.0, ticker="AAPL", side="BUY")
+        assert result["approved"] is True
+        assert result["below_threshold"] is True
+        ca.record_auto_executed.assert_not_called()
+
+    def test_observe_above_threshold_records_auto_executed(self) -> None:
+        ca = MagicMock()
+        ca.session_cumulative_notional.return_value = 900.0
+        ca.record_auto_executed.return_value = 42
+        gate = TradeApprovalGate("s", mode="observe", threshold_usd=1000.0, chat_actions=ca)
+        result = gate.check(notional_usd=300.0, ticker="BTC-USD", side="BUY")
+        assert result["approved"] is True
+        assert result["below_threshold"] is False
+        assert result["mode"] == "observe"
+        assert result["action_id"] == 42
+        ca.record_auto_executed.assert_called_once()
+        kwargs = ca.record_auto_executed.call_args.kwargs
+        assert kwargs["kind"] == "TRADE"
+        assert kwargs["actor"] == "auto:paper"
+        assert kwargs["payload"]["ticker"] == "BTC-USD"
+        assert kwargs["payload"]["mode"] == "observe"
+        # Critically — `request` (the blocking-pending path) is NEVER called.
+        ca.request.assert_not_called()
+
+    def test_observe_substrate_failure_does_not_block(self) -> None:
+        """ChatActions outage must not stop the paper trader."""
+        ca = MagicMock()
+        ca.session_cumulative_notional.return_value = 900.0
+        ca.record_auto_executed.side_effect = RuntimeError("PG down")
+        gate = TradeApprovalGate("s", mode="observe", threshold_usd=1000.0, chat_actions=ca)
+        result = gate.check(notional_usd=300.0, ticker="X", side="BUY")
+        assert result["approved"] is True
+        assert result["action_id"] == -1
+
+
+class TestModeValidation:
+    def test_invalid_mode_raises(self) -> None:
+        with pytest.raises(ValueError, match="invalid mode"):
+            TradeApprovalGate("s", mode="banana", chat_actions=MagicMock())
+
+    def test_invalid_env_mode_falls_back_to_default(self, monkeypatch, caplog) -> None:
+        monkeypatch.setenv("SIBYL_TRADE_APPROVAL_MODE", "yolo")
+        with caplog.at_level("WARNING"):
+            gate = TradeApprovalGate("s", chat_actions=MagicMock())
+        assert gate.mode == "off"
+        assert any("invalid SIBYL_TRADE_APPROVAL_MODE" in r.message for r in caplog.records)

@@ -728,10 +728,19 @@ async def sibyl_lessons_search(
     by every LessonsStore.write. Use before producing new synthesis or
     triaging an anomaly to find prior matching lessons.
 
-    Returns ``{hits: [{id, created_at, source, kind, domain, summary,
-    distance}, ...], count: int}``. Lower distance = more similar.
-    Empty hits when the embedding endpoint or LanceDB is unavailable —
-    fall back to ``sibyl_lessons`` (PG-backed exact filter).
+    Returns ``{hits: [...], count: int, query, embeddings: {status, ...}}``.
+    Lower distance = more similar. The ``embeddings`` block carries the
+    health check from ``lessons_vector.health_check()``:
+
+      - ``ok``                — index live, recent, populated
+      - ``embed_down``        — embedding endpoint unreachable / wrong shape
+      - ``lancedb_missing``   — sidecar missing or unreadable
+      - ``empty``             — table exists but no rows
+      - ``stale``             — newest row older than the staleness threshold
+
+    Callers should treat empty ``hits`` with ``status != "ok"`` as
+    "search layer degraded" rather than "no matches", and fall back to
+    ``sibyl_lessons`` (PG-backed exact filter).
 
     Args:
         query: free-form text. e.g. "kill switch trip on equities".
@@ -743,10 +752,16 @@ async def sibyl_lessons_search(
         raise ValueError("query is required")
     if not 1 <= k <= 100:
         raise ValueError("k must be in [1, 100]")
-    from sibyl.learning.lessons_vector import search
+    from sibyl.learning.lessons_vector import health_check, search
 
+    embeddings = health_check()
     hits = search(query, k=k, kind=kind, domain=domain)
-    return {"hits": hits, "count": len(hits), "query": query}
+    return {
+        "hits": hits,
+        "count": len(hits),
+        "query": query,
+        "embeddings": embeddings,
+    }
 
 
 @mcp.tool()

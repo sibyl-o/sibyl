@@ -144,6 +144,117 @@ def index_lesson(
         return False
 
 
+STALE_AFTER_SECONDS = int(os.environ.get("SIBYL_LESSONS_VECTOR_STALE_AFTER_S", str(7 * 24 * 3600)))
+
+
+def health_check() -> dict[str, Any]:
+    """Probe the embedding endpoint + LanceDB table; return a status dict.
+
+    Used by the MCP tool ``sibyl_lessons_search`` and the dashboard tile
+    ``/api/portal/lessons/embeddings_status`` so callers can distinguish
+    "no matches" from "search layer is down".
+
+    Returns::
+
+        {
+            "status": "ok" | "embed_down" | "lancedb_missing" |
+                      "empty" | "stale",
+            "n_rows": int | None,
+            "last_indexed_at": str | None,  # ISO8601 UTC
+            "stale_after_seconds": int,
+            "embed_url": str,
+            "embed_model": str,
+            "checked_at": str,  # ISO8601 UTC
+            "detail": str,
+        }
+
+    Cheap-ish: one HTTP probe + one LanceDB metadata read. Safe to call
+    on every MCP search; safe to call from a 60s dashboard refresh.
+    """
+    checked_at = datetime.now(UTC).isoformat()
+    result: dict[str, Any] = {
+        "status": "ok",
+        "n_rows": None,
+        "last_indexed_at": None,
+        "stale_after_seconds": STALE_AFTER_SECONDS,
+        "embed_url": EMBED_URL,
+        "embed_model": EMBED_MODEL,
+        "checked_at": checked_at,
+        "detail": "",
+    }
+
+    # Probe the embedding endpoint with the model name + a one-byte
+    # prompt. Cheaper than a real embed and lets us distinguish "ollama
+    # down" from "model not pulled" via the response body.
+    try:
+        probe = httpx.post(
+            EMBED_URL,
+            json={"model": EMBED_MODEL, "prompt": "."},
+            timeout=EMBED_TIMEOUT_S,
+        )
+        probe.raise_for_status()
+        vec = probe.json().get("embedding")
+        if not isinstance(vec, list) or len(vec) != EMBED_DIMS:
+            result["status"] = "embed_down"
+            result["detail"] = (
+                f"embed shape mismatch: got "
+                f"{len(vec) if isinstance(vec, list) else type(vec).__name__}, "
+                f"expected {EMBED_DIMS}"
+            )
+            return result
+    except (httpx.HTTPError, ValueError) as exc:
+        result["status"] = "embed_down"
+        result["detail"] = f"embed probe failed: {exc!s}"
+        return result
+
+    # Open the table and read row count + newest row's created_at.
+    try:
+        with _lock:
+            table = _open_table()
+            if table is None:
+                result["status"] = "lancedb_missing"
+                result["detail"] = "lancedb/pyarrow not installed or open failed"
+                return result
+            try:
+                n_rows = int(table.count_rows())
+            except Exception:  # noqa: BLE001 — fall back to len(to_list)
+                n_rows = len(table.to_pandas())
+            result["n_rows"] = n_rows
+            if n_rows == 0:
+                result["status"] = "empty"
+                result["detail"] = "LanceDB table exists but is empty"
+                return result
+            try:
+                last = table.search().select(["created_at"]).limit(1).to_list()
+            except Exception:  # noqa: BLE001 — fall back to fuller scan
+                last = []
+            if last:
+                result["last_indexed_at"] = last[0].get("created_at")
+    except Exception as exc:  # noqa: BLE001
+        result["status"] = "lancedb_missing"
+        result["detail"] = f"lancedb access failed: {exc!s}"
+        return result
+
+    # Staleness: if newest row is older than STALE_AFTER_SECONDS, flag
+    # so the dashboard tile lights up amber.
+    last_iso = result["last_indexed_at"]
+    if isinstance(last_iso, str):
+        try:
+            last_dt = datetime.fromisoformat(last_iso.replace("Z", "+00:00"))
+            if last_dt.tzinfo is None:
+                last_dt = last_dt.replace(tzinfo=UTC)
+            age_s = (datetime.now(UTC) - last_dt).total_seconds()
+            if age_s > STALE_AFTER_SECONDS:
+                result["status"] = "stale"
+                result["detail"] = (
+                    f"newest indexed row is {int(age_s)}s old (threshold {STALE_AFTER_SECONDS}s)"
+                )
+        except ValueError:
+            pass
+
+    return result
+
+
 def search(
     query: str,
     *,

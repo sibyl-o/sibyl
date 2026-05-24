@@ -86,6 +86,55 @@ uv run python -c "import json; r=json.load(open('models/registry.json')); \
   print(f'DL experts trained: {len(dl)} / 5 needed for PPO+hedger NN unfreeze')"
 ```
 
+## PROMOTE auto-execution asymmetry
+
+The `chat_actions` substrate supports six kinds — `HALT`, `GATE`,
+`TRADE`, `PROMOTE`, `DEPRECATE`, `ALERT`. Five of them (everything
+except `PROMOTE`/`DEPRECATE`) write a *pending* row and block the
+producer until the operator confirms via Telegram. `PROMOTE` and
+`DEPRECATE`, when emitted by `EquityTournament.auto_promote_eligible`,
+deliberately do **not** block.
+
+The path is:
+
+1. Tournament's strict gate (IC ratio, deflated Sharpe, lead rounds)
+   passes → registry mutation flips the challenger to
+   `shadow_production` *immediately*.
+2. `LessonsStore.write(kind='auto_promotion', caused_by_ticket_id=…)`
+   records the decision (migration 023 closes the loop back to the
+   HYPOTHESIS ticket that spawned the challenger).
+3. `ChatActions.record_auto_executed(kind='PROMOTE', …)` inserts a
+   chat_actions row with `status='consumed'` and `actor='auto:tournament'`
+   so operators can scroll the portal's "Recent" pane and see what the
+   tournament did overnight.
+
+This asymmetry is intentional and load-bearing:
+
+- **`paper → shadow_production` is autonomous.** The whole point of
+  ADR-005 §4 is to lift the per-week operator intervention budget from
+  ~5 to ~0.5; blocking on Telegram before flipping a challenger to
+  shadow would re-introduce the very latency the ADR removed.
+- **`shadow_production → live_routing` remains gated.** That step is
+  not done by `auto_promote_eligible`; it requires the operator's
+  `/promote_from_shadow` slash command plus the §7 criteria (4-week
+  paper soak, 100+ settlement events, manual reconciliation). The two
+  steps share a ticket-kind name (`PROMOTE`) but live at different
+  trust levels.
+
+**Implication for operators reading the dashboard:** rows with
+`auto_executed=true` (chat_actions where `actor='auto:tournament'` and
+`status='consumed'`) are *post-hoc audit trail*, not pending approvals.
+The portal's chat_actions pane renders these with a distinct badge —
+do not treat them as work-to-do. The auto-demote / 24h rollback path
+inside `auto_promote_eligible` is the safety net if the shadow soak
+turns up bad.
+
+**Revert criterion.** If more than one `shadow_production` model in a
+quarter ends up auto-demoted because the soak tracker missed obvious
+degradation, the auto-promote-to-shadow gate is broken — revert §4 and
+re-require operator approval at paper → shadow. (Tracked in §Revisit
+triggers below.)
+
 ## Revisit triggers
 
 - **Unfreeze PPO RL execution + deep hedger NN training:** once §5's two preconditions are both met. At that point write a focused ADR-006 (or an §5 amendment) describing the rollout of the deferred pieces.

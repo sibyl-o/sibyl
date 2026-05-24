@@ -10,6 +10,11 @@ StartLimitBurst=5
 Type=simple
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
+# TRADE approval gate: `observe` records every above-threshold paper
+# order as an auto-executed chat_action so the dashboard's Recent table
+# populates with cumulative-notional telemetry without blocking the
+# trader. Flip to `live` only after `/promote_from_shadow` + ADR-004 §7.
+Environment=SIBYL_TRADE_APPROVAL_MODE=observe
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl (postmortem 2026-05-13 #14)"; exit 1; }'
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --paper --config /etc/sibyl/paper-crypto.toml --domain crypto --yes
 Restart=always
