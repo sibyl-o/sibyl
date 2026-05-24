@@ -49,8 +49,8 @@ def test_paper_service_has_pwd_guard(service_path: Path) -> None:
     content = service_path.read_text()
     assert _has_pwd_guard(content), (
         f"{service_path.name} is missing the ExecStartPre pwd-guard "
-        f"line. Add: ExecStartPre=/bin/sh -c '[ \"$$PWD\" = "
-        f"/home/sibyl/sibyl ] || {{ echo \"ZOMBIE GUARD: ...\"; exit 1; }}'"
+        f'line. Add: ExecStartPre=/bin/sh -c \'[ "$$PWD" = '
+        f'/home/sibyl/sibyl ] || {{ echo "ZOMBIE GUARD: ..."; exit 1; }}\''
     )
 
 
