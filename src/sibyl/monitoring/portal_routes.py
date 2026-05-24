@@ -5185,7 +5185,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             for lesson in recent_anomalies:
                 if lesson.created_at and lesson.created_at < cutoff:
                     continue
-                detail = lesson.detail or {}
+                # Use getattr so test fakes (or future Lesson subclasses
+                # that may not carry a `detail` field) don't trip the
+                # broad except below and silently swallow the whole
+                # anomaly block.
+                detail = getattr(lesson, "detail", None) or {}
                 dedup_key = detail.get("dedup_key") if isinstance(detail, dict) else None
                 if dedup_key:
                     if dedup_key in seen_dedup_keys:
