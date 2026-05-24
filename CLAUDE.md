@@ -19,6 +19,9 @@ Sibyl started as a domain-agnostic prediction-market trading system — a fork o
 - **Autonomous learning (ADR-005)**: Settlement events drive anomaly→ticket→tournament→shadow-promotion without daily operator supervision. PPO RL execution agent and OCaml deep hedger NN training are explicitly deferred until ≥5 diverse DL experts ship (DirichletStacker re-enable threshold).
 - **Futures overlay (ADR-003)**: ES/MES on IBKR with TSMOM + beta overlay, in phased rollout. Allocated via `PortfolioOrchestrator` at a configurable `futures_share` (default 0.30) alongside Festina at `equity_share` (default 0.70).
 - **OCaml DX engine**: Greeks library + edge harvester for equity-option overlays (covered calls on holds, cash-secured puts on watches). Standalone retail options market-taking remains retired per ADR-002 §1's microstructure argument.
+- **Long-horizon overlay (2026-05-24 consolidation)**: `horizon_alignment.py` + `lead_time_signal.py` surface the **MU pattern** (1w weak / 52w strong + multi-quarter binding lead-time) for Festina's `long_horizon_override` to optionally promote EXIT→TRIM. Off by default (`long_horizon_alignment_weight=0.0`). Mirror demote on the inverse momentum-fade pattern. See PRs #368 / #369 / #370.
+- **Cross-domain Bayesian priors (2026-05-24 consolidation)**: `cross_domain_priors.py` + `configs/cross_domain_priors.toml` ship 3 named bridges (economics→equities, weather→economics, economics→futures) gated bridge-by-bridge with 4-week per-bridge soak per `docs/runbooks/cross_domain_priors.md`. All disabled by default. See PR #371.
+- **Memory-pressure probe (2026-05-24 consolidation)**: `monitoring/memory_pressure.py` + `sibyl-memory-pressure.{service,timer}` + 5 MemoryMax drop-ins. PSI + MemAvailable hysteresis. See PR #366.
 - **Revisit triggers**: see ADR-005 §Revisit triggers and ADR-002's preserved trigger (v7 rolling Rank IC < 0.08 for 2 quarters, or new retail venue with inside-quote fills).
 
 ### Equities model version policy
@@ -105,7 +108,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/db.py` | PG connection pool (SibylDatabase). |
 | `src/sibyl/cache.py` | TTLCache (monotonic). |
 | `src/sibyl/log_config.py` | structlog config + log_timing() context manager. |
-| `deploy/` | 290 systemd units (215 system + 75 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
+| `deploy/` | 371 systemd units (226 system + 145 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
 
 ## Key ABCs & Hierarchies
 
@@ -242,14 +245,14 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 967 Python source files + 39 R + 7 SQL + 6 Stan + 202 OCaml (lib+test) + 318 deploy units (218 in `deploy/systemd/` + 100 in `deploy/systemd-user/`), ~302K LOC src, ~301K LOC tests, 19 alembic migrations
+- 967 Python source files + 39 R + 7 SQL + 6 Stan + 202 OCaml (lib+test) + 371 deploy units (226 in `deploy/systemd/` + 145 in `deploy/systemd-user/`), ~302K LOC src, ~301K LOC tests, 22 alembic migrations
 - 19,902 unit tests + 613 integration tests collected (20,515 total), CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (primary brokerage, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - **Full codebase audit (2026-04-05 to 2026-04-10):** Claude+Gemini dual-model review of 152K LOC found 410 bugs (87 CRITICAL, 97 HIGH, 118 MEDIUM, 82 LOW). All 410 fixed across 46 commits. Audit findings in `data/audit_findings_*.md` (8 files).
 - **Production models** (6): Crypto v16b (53 ft, 84.49% acc, 0.934 AUC), NFL v3 (418 ft, 61.8% acc), Equities v7 (97 ft, IC=0.139, IR=1.056, LightGBM LambdaRank 252d), Economics Bayesian v3 (15 ft, Rhat 1.004), MLB v1, NHL v1 (+ NHLFuturesModel for Cup/conference/division via Elo + 10k MC bracket), Weather v2 (bias-corrected GFS). **Shadow** (1): Equities v8c (102 ft, IC=0.112, 4-week soak vs v7 since 2026-04-23). 99 total registry: 6 prod / 1 shadow / 4 candidate / 38 experimental / 50 deprecated. Retention: `models/CLEANUP_POLICY.md`.
 - **Production hardening** (load-bearing — see `docs/KEY_CLASSES.md` for details): PredictionQualityGate, should_trade fail-closed, kill switch vol scaling + velocity trigger + sibyl_events persistence (audit R-P0-1, postmortem 2026-05-13 P1 §7), settlement bus retry + cross-process trace_id (audit R-P1-1), IPC staleness hardening, shadow mode, concentration limits, DataAccessor (equities point-in-time), scale-factor caps, group Kelly hard cap, order-gateway circuit breakers, heartbeat dead-man's switch, Brier+accuracy drift monitoring, RBAC auth (fail-closed), HTTPS-only webhooks, 9-type audit trail (SIGNAL, RISK_CHECK, ORDER_SENT, ORDER_FILL, ORDER_REJECTED, SETTLEMENT, KILL_SWITCH, OPERATOR_OVERRIDE, MARKET_SNAPSHOT — all 9 wired into LiveTrader per PR #78), daily reconciliation, async settlement, recession-probability gating, regime-conditional covariance, FF5+Mom alpha orthogonalization, Garleanu-Pedersen cost-aware rebalancing.
-- **Production infra** (gmk): 292 deploy units in repo (215 system-scope + 77 user-scope). User-scope is the active growth lane — newly added per-domain ingest timers, allocate timer (PR #84 follow-up), zombie-check timer (PM #13), paper-trader unit guards (PM #14). Install via `scripts/sync_user_units.sh` after `git pull`. Single SOT in pyproject.toml `prod` extra; drift detector at `scripts/check-deploy-extras.sh`.
+- **Production infra** (gmk): 371 deploy units in repo (226 system-scope + 145 user-scope). User-scope is the active growth lane — newly added per-domain ingest timers, allocate timer (PR #84 follow-up), zombie-check timer (PM #13), paper-trader unit guards (PM #14), memory-pressure probe (PR #366). Install via `scripts/sync_user_units.sh` after `git pull`. Single SOT in pyproject.toml `prod` extra; drift detector at `scripts/check-deploy-extras.sh`.
 - Research registry: 408 items across 22 categories
 - Research scout: 35 configured sources in `configs/research_sources.toml`, 6 types (arxiv, reddit, web, github, hackernews, twitter), IDF-weighted dedup
 

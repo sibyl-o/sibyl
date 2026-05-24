@@ -1308,3 +1308,87 @@ End-to-end inspection of every paper book × every horizon × every derivative v
 7. `sibyl paper status` → terminal rollup.
 
 **Files changed:** 5 new configs, 11 new systemd units (10 horizons + festina-mature + crypto-DX + kalshi-DX + ibkr-DX), 1 migration, 1 new Python module (`shadow_pnl.py`), 1 new CLI module (`paper_cli.py`), 1 new dashboard page, 2 new OCaml subcommands, 7 edits across `trainer.py`/`model.py`/`ops_dashboard.py`/`portal_routes.py`/`festina_cli.py`/`repo.py`/`festina.html`/`index.html`/`tournament.toml`/`cli/__init__.py`, 30+ new tests.
+
+
+## Session 2026-05-24 (web-orchestrated consolidation — 9 PRs)
+
+Operator triggered a single-prompt end-of-day consolidation covering 12+
+distinct questions across architecture, infra, learning loop, OCaml/R/Bayesian,
+git/PR workflow, and long-horizon equity signal capture (the operator's $MU
+lead-time thesis). Plan written + approved at
+`~/.claude/plans/system-reminder-you-re-running-in-stateful-diffie.md`. 9 PRs
+shipped from the web session in dependency order; operator drives merges +
+gmk deploys (gmk unreachable during session, so SSH ops queued as teleport
+points).
+
+**PRs shipped (in plan order):**
+
+- **PR #364 — Phase 1: v8c pipeline rot diagnostic CLI.** `scripts/equities_v8c_pipeline_diagnose.py`
+  + 14 tests. Read-only diagnostic that classifies the post-PR-#361 pipeline
+  state into one of six branch points (`branch_3_queue_empty`,
+  `branch_2_strategy_tag_drift`, `branch_1_daemon_down`, `branch_1_or_2_v8c_specific`,
+  `queue_unreadable`, `looks_healthy`). Hints list per branch point. Closes
+  E1-OP-2 diagnostic path.
+
+- **PR #365 — Phase 5: parallel-session 4× stress test.** `scripts/test_parallel_sessions.sh`
+  (10-case bash) + `tests/unit/scripts/test_parallel_sessions_stress.py` (pytest
+  wrapper, jq-skip fallback). Tests every guard layer of `_session-guard.sh`
+  against the 2026-05-14 branch-hijack bug class. Nightly CI wiring documented
+  in PR body — couldn't push due to App workflow permission.
+
+- **PR #366 — Phase 4B: memory-pressure probe + MemoryMax drop-ins.**
+  `src/sibyl/monitoring/memory_pressure.py` mirrors `IbkrConnectivityMonitor`
+  pattern (60s cadence, /proc/meminfo + /proc/pressure/memory PSI, hysteresis-driven
+  webhook transitions GREEN/YELLOW/RED). `sibyl-memory-pressure.{service,timer}`
+  + 5 MemoryMax=2G drop-ins (paper-equities/crypto/dx-paper/festina-execute/anomaly-triage).
+  27 unit tests.
+
+- **PR #367 — Phase 4A: settlement → lessons writeback.**
+  `src/sibyl/learning/lessons_settlement_writeback.py` implements `SettlementSubscriber`
+  protocol. Every settled position with |realized_pnl_cents| > $5 lands in the
+  cross-side lessons table with prediction_error computed. Source="auto:settlement_writeback",
+  kind="routine_outcome" (no migration needed). Fail-soft + lazy LessonsStore
+  resolution. 14 tests.
+
+- **PR #368 — Phase 2A: horizon alignment scoring.**
+  `src/sibyl/domains/equities/horizon_alignment.py` ships `HORIZON_PRESET_LEAD_TIME = (5, 21, 63, 252)`,
+  `AlignmentState` StrEnum (ALIGNED_LONG/ALIGNED_SHORT/LEAD_TIME_LONG/MOMENTUM_FADE/MIXED),
+  `score_alignment()` returning monotonic_score (Spearman-like) + disagreement
+  + per-horizon ranks. Multi-horizon training already supported in `trainer.py`
+  via `multi_horizon_set`; this PR ships the *analysis* layer that classifies
+  per-horizon shape. 24 tests.
+
+- **PR #369 — Phase 2B: LeadTimeSignal extractor (MU pattern feature).**
+  `src/sibyl/domains/equities/lead_time_signal.py` bridges LLM analyst + SEC
+  filing-text regex + supply_chain_analyzer proxy (precedence LLM > SEC > proxy)
+  to emit `llm_lead_time_weeks` + `llm_lead_time_x_capex_ratio` features.
+  LLM filing prompt gains a `lead_time_weeks` field. Extractor feature count
+  rises 323→325 / 479→481. 26 new tests + 4 updated count assertions.
+
+- **PR #370 — Phase 2C: Festina long-horizon verdict override (MU pattern closure).**
+  `src/sibyl/trading/festina/long_horizon_override.py` consumes Phase 2A + 2B
+  to modify (not replace) `verdict_from_score` output. LEAD_TIME_LONG + ≥26w
+  binding lead-time promotes one tier toward HOLD (e.g. EXIT→TRIM); MOMENTUM_FADE
+  + mean_rank<0.4 demotes one tier toward EXIT. **Off by default** behind
+  `alignment_weight=0.0`. 22 tests covering the full $MU scenario end-to-end.
+
+- **PR #371 — Phase 3: cross-domain Bayesian prior sharing.**
+  `src/sibyl/learning/cross_domain_priors.py` ships declarative `PriorBridge`
+  registry with named transforms (no TOML eval), TOML loader, `read_bridged_prior` +
+  `all_bridged_priors` read-side API. `configs/cross_domain_priors.toml` ships
+  3 bridges (economics→equities, weather→economics, economics→futures), **all
+  disabled**. `docs/runbooks/cross_domain_priors.md` documents the 4-week
+  per-bridge soak policy. 29 tests.
+
+- **PR #372 — Phase 6: post-consolidation handoff sync.** This PR.
+
+**Teleport points queued (operator drives):**
+- T1: merge existing #361 + #352 + #362 in order
+- T3: after #361 deploys, run `scripts/equities_v8c_pipeline_diagnose.py` on gmk
+- T4: after #366 merges, deploy memory-pressure probe + apply MemoryMax drop-ins
+- T5: after Phase 6 merges, full gmk redeploy + restart + dashboard verify
+
+**Net effect**: 9 PRs net-additive, every behavior change gated behind a config
+knob defaulting to off. Re-baseline of stats:
+- 226 system + 145 user systemd units (was 215+75 = "290" in CLAUDE.md, drifted)
+- 22 alembic migrations (was 19)

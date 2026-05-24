@@ -4,6 +4,32 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-05-24 (web-orchestrated consolidation — 9 PRs)
+
+Plan: `~/.claude/plans/system-reminder-you-re-running-in-stateful-diffie.md`. Branch: `claude/post-consolidation-sync-2026-05-24`. Triggered by operator-end-of-day prompt covering 12 distinct questions across infra, learning loop, OCaml/R/Bayesian, git/PR workflow, and long-horizon equity signal capture (the $MU lead-time thesis).
+
+**Shipped this session (9 PRs):**
+- [x] **Phase 1: PR #364** — `scripts/equities_v8c_pipeline_diagnose.py` + 14 tests. Read-only diagnostic for the post-PR-#361 pipeline state, six-branch classifier.
+- [x] **Phase 5: PR #365** — `scripts/test_parallel_sessions.sh` + pytest wrapper. 10-case stress test against `_session-guard.sh` covering the 2026-05-14 branch-hijack bug class at 4× concurrent worktrees.
+- [x] **Phase 4B: PR #366** — `src/sibyl/monitoring/memory_pressure.py` + systemd-user unit/timer + 5 MemoryMax=2G drop-ins. PSI + MemAvailable hysteresis. 27 tests.
+- [x] **Phase 4A: PR #367** — `src/sibyl/learning/lessons_settlement_writeback.py` `SettlementSubscriber` writes lesson rows for every |pnl|>$5 settlement. 14 tests.
+- [x] **Phase 2A: PR #368** — `src/sibyl/domains/equities/horizon_alignment.py` AlignmentState classifier (ALIGNED_LONG / ALIGNED_SHORT / LEAD_TIME_LONG / MOMENTUM_FADE / MIXED). 24 tests.
+- [x] **Phase 2B: PR #369** — `src/sibyl/domains/equities/lead_time_signal.py` LLM > SEC text > supply-chain proxy fallback chain. Emits `llm_lead_time_weeks` + `llm_lead_time_x_capex_ratio`. Extractor count 323→325 / 479→481. 26 new + 4 updated tests.
+- [x] **Phase 2C: PR #370** — `src/sibyl/trading/festina/long_horizon_override.py` modifies (not replaces) `verdict_from_score`. LEAD_TIME_LONG + ≥26w → promote; MOMENTUM_FADE + mean_rank<0.4 → demote. Off by default. 22 tests.
+- [x] **Phase 3: PR #371** — `src/sibyl/learning/cross_domain_priors.py` declarative `PriorBridge` registry + named transforms (no eval) + 4-week soak policy. 3 bridges shipped, all disabled. 29 tests + runbook.
+- [x] **Phase 6: PR #372** — this PR. Docs/Serena/MEMORY/SESSION_LOG/KEY_CLASSES sync.
+
+**Operator follow-ups (gmk currently unreachable — queue for next SSH window):**
+- [ ] **CON-OP-1 (P1) — merge existing #361 + #352 + #362** in dependency order (361 first — closes 13-day silent flywheel failure).
+- [ ] **CON-OP-2 (P0) — after #361 deploys**, run `.venv/bin/python scripts/equities_v8c_pipeline_diagnose.py | tee /tmp/v8c_diag_2026-05-XX.json` on gmk, paste JSON back into a follow-up web session to branch from the diagnosed state.
+- [ ] **CON-OP-3 (P2) — after #366 merges**, `scripts/sync_user_units.sh && systemctl --user daemon-reload && systemctl --user enable --now sibyl-memory-pressure.timer`. Watch `/tmp/sibyl-memory-pressure.json` for 24h to decide whether 16 GiB /tmp + MemoryMax drop-ins close the OOM gap.
+- [ ] **CON-OP-4 (P2) — after #367 merges**, single-line wire of `LessonsWritebackSubscriber()` into `bus.subscribe(...)` in `factory.py`.
+- [ ] **CON-OP-5 (P3) — after Phase 2A/B/C merge**, retrain equities (`uv run sibyl train equities`) to let the model see the new `llm_lead_time_weeks` feature. Then operator opts in to Festina override by setting `[festina] long_horizon_alignment_weight = 1.0` in `config.paper-equities.toml`.
+- [ ] **CON-OP-6 (P3) — after #371 merges**, decide first bridge to soak. Recommended: economics→equities rate_sensitive (lowest risk; equities v7 already neutral to FOMC posterior). Flip `enabled = true`, snapshot pre-flip metrics, 4-week soak, compare.
+- [ ] **CON-OP-7 (P3) — nightly.yml wiring for #365**. App token couldn't push the workflow change. Operator adds a `parallel-session-stress` job manually (one-shot push direct to main).
+
+---
+
 ## Open — Session 2026-05-23 (substrate-activation cascade — 4 tracks)
 
 Plan: `~/.claude/plans/system-reminder-you-re-running-in-gentle-wirth.md` (Tracks 1-4: E1 v8c verdict + O1 Festina OCaml shadow + B1 DirichletStacker safe-flag + F11 sports/weather/economics backtester dispatch). Branch: `claude/plan-next-steps-8mwYJ`. Predecessors: 2026-05-19 backlog (per-area landscape), 2026-05-18 v17 fix plan.
