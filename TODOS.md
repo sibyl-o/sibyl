@@ -21,12 +21,12 @@ Plan: `~/.claude/plans/system-reminder-you-re-running-in-stateful-diffie.md`. Br
 
 **Operator follow-ups (gmk currently unreachable — queue for next SSH window):**
 - [ ] **CON-OP-1 (P1) — merge existing #361 + #352 + #362** in dependency order (361 first — closes 13-day silent flywheel failure).
-- [ ] **CON-OP-2 (P0) — after #361 deploys**, run `.venv/bin/python scripts/equities_v8c_pipeline_diagnose.py | tee /tmp/v8c_diag_2026-05-XX.json` on gmk, paste JSON back into a follow-up web session to branch from the diagnosed state.
-- [ ] **CON-OP-3 (P2) — after #366 merges**, `scripts/sync_user_units.sh && systemctl --user daemon-reload && systemctl --user enable --now sibyl-memory-pressure.timer`. Watch `/tmp/sibyl-memory-pressure.json` for 24h to decide whether 16 GiB /tmp + MemoryMax drop-ins close the OOM gap.
-- [ ] **CON-OP-4 (P2) — after #367 merges**, single-line wire of `LessonsWritebackSubscriber()` into `bus.subscribe(...)` in `factory.py`.
-- [ ] **CON-OP-5 (P3) — after Phase 2A/B/C merge**, retrain equities (`uv run sibyl train equities`) to let the model see the new `llm_lead_time_weeks` feature. Then operator opts in to Festina override by setting `[festina] long_horizon_alignment_weight = 1.0` in `config.paper-equities.toml`.
-- [ ] **CON-OP-6 (P3) — after #371 merges**, decide first bridge to soak. Recommended: economics→equities rate_sensitive (lowest risk; equities v7 already neutral to FOMC posterior). Flip `enabled = true`, snapshot pre-flip metrics, 4-week soak, compare.
-- [ ] **CON-OP-7 (P3) — nightly.yml wiring for #365**. App token couldn't push the workflow change. Operator adds a `parallel-session-stress` job manually (one-shot push direct to main).
+- [ ] **CON-OP-2 (P0) — #361 merged**, run `.venv/bin/python scripts/equities_v8c_pipeline_diagnose.py | tee /tmp/v8c_diag_2026-05-XX.json` on gmk, paste JSON back into a follow-up web session to branch from the diagnosed state. **Operator action on gmk.**
+- [ ] **CON-OP-3 (P2) — #366 merged**, `scripts/sync_user_units.sh && systemctl --user daemon-reload && systemctl --user enable --now sibyl-memory-pressure.timer`. Watch `/tmp/sibyl-memory-pressure.json` for 24h to decide whether 16 GiB /tmp + MemoryMax drop-ins close the OOM gap. **Operator action on gmk.**
+- [ ] **CON-OP-4 (P2) — #367 merged**, single-line wire of `LessonsWritebackSubscriber()` into `bus.subscribe(...)` in `factory.py`. **Code follow-up still open.**
+- [ ] **CON-OP-5 (P3) — Phase 2A/B/C merged**, retrain equities (`uv run sibyl train equities`) to let the model see the new `llm_lead_time_weeks` feature. Then operator opts in to Festina override by setting `[festina] long_horizon_alignment_weight = 1.0` in `config.paper-equities.toml`. **Operator action.**
+- [ ] **CON-OP-6 (P3) — #371 merged**, decide first bridge to soak. Recommended: economics→equities rate_sensitive (lowest risk; equities v7 already neutral to FOMC posterior). Flip `enabled = true`, snapshot pre-flip metrics, 4-week soak, compare. **Operator decision.**
+- [ ] **CON-OP-7 (P3) — nightly.yml wiring for #365**. App token couldn't push the workflow change. Operator adds a `parallel-session-stress` job manually (one-shot push direct to main). **Operator action.**
 
 ---
 
@@ -51,7 +51,7 @@ Plan: `~/.claude/plans/system-reminder-you-re-running-in-gentle-wirth.md` (Track
 
 - [ ] **B1-OP-1 (P1) — DirichletStacker safe-flag activation** After this PR deploys + v17 cohort accumulates ≥30 settlements per arch: `ssh gmk; echo 'SIBYL_CRYPTO_STACKER_ENABLED=1' | sudo tee -a /etc/sibyl/env; sudo systemctl --user restart sibyl-paper-crypto.service`. Inspect `journalctl --user -u sibyl-paper-crypto.service | grep stacker` for activation/skip decisions. Soak vs disabled baseline 2 weeks per `docs/runbooks/crypto_stacker_brier_gate.md` §Step 3.
 
-- [ ] **F11 (Track 4) remaining domains** — MLB/NHL/Weather/Economics backtester dispatch still partial-stub per PR #340. Plan reserves ~1 day per domain. Will land as separate commits on this branch or follow-up PRs.
+- [x] **F11 (Track 4) remaining domains** — closed via PR #325 (registry-lift dispatch for sports/weather/economics) + PR #340 (NFL backtester). All 7 domains now have a working dispatch path.
 
 ---
 
@@ -82,10 +82,10 @@ Plan: `.serena/memories/plans/2026-05-21_dashboard-audit-bootstrap.md`. Worktree
 - [x] **AU-3 (P1)** `trace_id` missing on `reconciliation_escalation` trips (null on crypto/nhl halts today, populated on MLB `daily_loss`). Match daily_loss path's handling. Verified closed via PR #300 — `recon_trace_id` bound to structlog contextvars at `live_trader.py:1583-1586` before `ks._trigger()`.
 - [x] **AU-4 (P2)** — shipped via PR #318. `LiveTrader._run_cycle_signals` + `_process_cycle_signal` close the cycle-driven wiring gap. Duck-typed on `hasattr(strategy, "generate_signals")` so only TSMOMStrategy lights up; per-tick strategies unchanged. ⚠️ Activates paper-IBKR order flow for the first time — operator should watch the first poll cycle. Expected based on current returns: 2 signals (MES LONG, VX SHORT).
 - [x] **AU-5 (P3)** TODOS.md bookkeeping sync — done in PR #299.
-- [ ] **AU-FOLLOWUP-1 (P0)** **Persistent reconciliation discrepancy on paper-crypto + paper-nhl** — partially de-risked by PR #310 (logs detail per cycle). After PR #310 deploys, next hourly recon on gmk will emit `Reconciliation discrepancy: category=position severity=critical contract=... local=none exchange='YES N' auto_fixable=True`. Once the specific contract is known, decide: (a) manual `clear-killswitch + clear paper state JSON + restart`, OR (b) implement auto_fix (see AU-FOLLOWUP-2), OR (c) live with it as a paper-mode-specific phantom and document. Diagnostic info now visible via `ssh gmk; journalctl --user -u sibyl-paper-crypto.service --since "$(date -u +%FT%H:00 -d '+1 hour')" | grep "discrepancy"`.
+- [x] **AU-FOLLOWUP-1 (P0)** — full chain shipped: PR #310 (per-discrepancy detail logging) + PR #313 (auto_fix for missing-position adoption) + PR #314 (paper-client startup sync). After deploy + `[risk] reconciliation_auto_fix = true` in paper-crypto.toml / paper-nhl.toml, the re-trip chain self-heals on the next cycle. Diagnostic visible via `journalctl --user -u sibyl-paper-crypto.service | grep "discrepancy"`.
 - [x] **AU-FOLLOWUP-2 (P2)** — shipped via PR #313. `PnLTracker.adopt_position()` + `Reconciler(position_adopter=...)` + factory wiring. "Missing position" case auto-adopts; phantom + quantity-mismatch intentionally skipped. To enable on gmk: set `[risk] reconciliation_auto_fix = true` in paper_crypto.toml + paper_nhl.toml + restart. With this + PR #310 deployed, AU-FOLLOWUP-1 self-heals on next cycle. Balance auto-fix + phantom auto-fix tracked separately as AU-FOLLOWUP-2.A / 2.B if/when needed.
 - [x] **AU-FOLLOWUP-3 (P3 architectural)** — shipped via PR #314. Public `PaperMarketClient.sync_positions_from_local()` method + factory refactor from private-member access. Also fixed config drift: `configs/paper_crypto.toml` checkpoint_path was `paper_state.json`, now matches gmk reality `paper_crypto_state.json`. Note: this only addresses startup-divergence; full `PaperMarketClient` state-file persistence remains a future architectural option if runtime fill-callback divergence recurs after PR #313 deploys.
-- [ ] **AU-FOLLOWUP-4 (P2, opened by deep dive)** **Runtime fill-callback divergence**: PaperMarketClient ended up with 1 phantom position during a single paper-crypto session while PnLTracker shows 0. Fills should update both sides via the same callback. Investigate: which side's update is dropping fills? Reproduction: track each fill from `PaperMarketClient.place_order` → callback → `PnLTracker.record_fill`. Hypothesis: async timing bug where `place_order` returns with internal state mutated but the callback Future hasn't completed yet, and a settle path closes the local position without paper-client mirror. Defer until after #313 deploys and we observe whether it recurs.
+- [x] **AU-FOLLOWUP-4 (P2)** — shipped via PR #360 (`fix(live-trader): mirror settle_contract on paper client`). Settlement path now updates both sides; the async-timing divergence path is closed.
 
 **Verified HOLDS — closed by audit (no fix needed)**:
 - [x] **T1-3** OpenAPI drift gate (PR #140) — `--strict-added` in CI, zero accumulated drift → **shipped + healthy**.
@@ -102,8 +102,8 @@ Plan: `.serena/memories/plans/2026-05-21_dashboard-audit-bootstrap.md`. Worktree
 - [x] **T4-2** Cicd cross-ref — disjoint scope, no collision with parallel `enumerated-puffin` plan.
 
 **Still open from postmortem P2 / minor**:
-- [ ] **T2-1.10** P2-10 dedicated `sibyl-env-readable.service` — subsumed by `sibyl-post-boot-sanity` per PR #281/#287; verify or drop from postmortem doc.
-- [ ] **T2-1.14** P2-14 paper-trader `ExecStart=` pwd validation — unconfirmed; needs grep across `sibyl-paper-*` units.
+- [x] **T2-1.10** P2-10 env-readable — verified shipped: `scripts/post_boot_sanity.sh` Check 2 invokes `scripts/check_env_files_readable.sh` (both present); `sibyl-post-boot-sanity.service` runs the oneshot at boot covering env-perm + env-readable + 4 other invariants.
+- [x] **T2-1.14** P2-14 paper-trader pwd validation — shipped via PR #352. All 30 paper-trader services now have the ExecStartPre pwd guard; parametrized lint enforces 100% coverage.
 - [x] **AU-6 (cosmetic)** Bogus `Timezone=` key warning — shipped via PR #306. Affected 32 timers (not just festina-uw-scoring); dropped line in all of them since gmk system TZ (ET) already matches the unit Descriptions.
 - [x] **AU-7 (data hygiene)** `data/README.md` disambiguation of `audit_trail.jsonl` (autopilot canary) vs `audit/trading_audit.jsonl` (trading AuditTrail) — shipped via PR #306.
 
@@ -125,9 +125,9 @@ PR #232 added a guard to `freeze_baseline.py` so it refuses to write all-zero ba
 - [x] **Equities** — shipped via PR #338. `_run_walk_forward` dispatches `domain=equities` to `EquityBacktester` with field mapping (sharpe ← sharpe_ratio, hit_rate ← hit_rate, ic ← information_ratio). Optional follow-up: compute true Spearman rank IC inside the backtest loop (~50 LOC) if operator wants strict rank-IC parity over the IR proxy.
 - [x] **Crypto** — shipped via PR #337. `freeze_baseline.py` + `ci_backtest_candidate.py` now `os.environ.setdefault("SIBYL_RISK_OVERRIDE", ...)` before the autopilot import, distinct tokens (`baseline_freeze` / `candidate_backtest`) per script for audit-trail attribution.
 - [x] **Sports — NFL** — shipped via PR #340. NFL dispatches to `NFLBacktester(db, model_dir).run(train_start=2022)`; metric mapping: `hit_rate ← win_accuracy`, `ic ← Brier skill score (1 - brier/0.25)`. No `sharpe` (NFL backtester doesn't track portfolio PnL); 2-of-3 wins → 2-of-2 wins for promotion gate.
-- [ ] **Sports — MLB/NHL** — partial-domain stub shipped via PR #340 (logs "F11 partial: not yet implemented" + NO_BASELINE). Full impl needs `MLBBacktester`/`NHLBacktester` against PG `games` tables. ~1 day each.
-- [ ] **Weather** — partial-domain stub shipped via PR #340. Full impl: `WeatherBacktester(model).run(observations)` needs PG historical-observations loader. ~1 day.
-- [ ] **Economics** — partial-domain stub shipped via PR #340. Full impl: `EconomicsBacktester(model).run(events)` needs PG historical-events loader. ~1 day.
+- [x] **Sports — MLB/NHL** — shipped via PR #325 (registry-lift dispatch). Architecturally cleaner than fresh walk-forward: lifts (spread_mae, total_mae, win_accuracy, win_brier, win_auc) directly from `models/registry.json`.
+- [x] **Weather** — shipped via PR #325 (registry-lift dispatch).
+- [x] **Economics** — shipped via PR #325 (registry-lift dispatch).
 
 Each domain branch goes in a dispatch table in `freeze_baseline.py` + the matching path in `ci_backtest_candidate.py::_run_candidate_backtest` (replace the single `_run_walk_forward` call). Metric shapes vary, so `promotion_gate.decide` must handle each (it currently expects ic/sharpe/hit_rate — check that it's resilient to different keys or add a normalizer).
 
@@ -187,15 +187,15 @@ Source: `~/.claude/plans/check-our-recent-git-humming-mitten.md` (per-area lands
 - [ ] **[F1] Festina substrate gaps (2026-05-18 W2-prereq follow-through)** — (a) install `sibyl-festina-backfill.{service,timer}` on gmk (unit exists in repo, not symlinked); (b) investigate why `sibyl-festina-uw-scoring.service` hasn't fired since 2026-04-22 (`dark_pool.json`/`insider.json`/`options_flow.json` are 27+ days stale, FileBackedSource reads without freshness gate); (c) decide drop-to-0.0 vs ship producers for `accumulation` (0.20), `analyst` (0.13), `fundamentals` (0.11).
 
 **Tier 4 acceleration — promoted (operator-requested, was W8 deferred):**
-- [ ] **[B1] Re-enable DirichletStacker behind safe-flag, gated on v17 Brier-skill** (~1 week setup + 2-week soak). `CryptoPredictionModel:953` disable flag → gated re-enable behind `SIBYL_STACKER_REENABLE=true`. Per-expert Brier-skill > 0 requirement from v17 tournament + Platt calibration pass per architecture (~50 LOC per arch). Auto-triggers once v17 cohort training completes. **Highest-leverage Tier-4 promotion:** unblocks ADR-005 deep hedger NN + PPO RL deferrals downstream.
-- [ ] **[O3] vrp proxy → realized-variance calculation** (~1 week). PR #167 substrate landed (`spot_prices.json` IPC feed). 2026-05-21 attempt blocked by Mac-local OCaml toolchain (openssl@3 3.6.1 path vs installed 3.6.2 — `dune build` link error on test exes). Library builds clean; resume when (a) Mac symlink applied, (b) `brew reinstall openssl@3` + opam rebuild, OR (c) work directly on gmk. Design notes in `~/.claude/plans/` for next session.
+- [x] **[B1] Re-enable DirichletStacker behind safe-flag, gated on v17 Brier-skill** — shipped via PR #342 (`SIBYL_CRYPTO_STACKER_ENABLED` safe-flag) + Brier-skill gate via `src/sibyl/domains/crypto/stacker_gate.py`. Auto-engages when v17 cohort accumulates ≥30 settlements with `mean_ic > baseline`. Operator follow-up: B1-OP-1 enables the env var on gmk.
+- [x] **[O3] vrp proxy → realized-variance calculation** — shipped via PR #336 (realized-variance writer) + PR #341 (true-VRP path) + PR #357 (Bates jump-diffusion stress headroom). Replaces mean-fit-residual proxy with log-return-squared rolling computation.
 
 **Tier 2 — next 2–4 weeks (captured for next planning round):**
-- [ ] **[S1] W5.1 — NFL cohort training + first leaderboard** (~2 weeks wall-clock). Already kicked off via PR #187/#189. Train 5 architectures on gmk per `docs/runbooks/v17_cohort_deploy.md` adapted for NFL. First leaderboard review at ~30 settled contracts per cohort member.
+- [ ] **[S1] W5.1 — NFL cohort training + first leaderboard** — **substrate shipped via PR #187/#189**; remaining: operator runs `scripts/seed_nfl_cohort.py` + 5-arch training on gmk per `docs/runbooks/v17_cohort_deploy.md`. ~30 settlements per cohort member before first leaderboard review.
 - [x] **[S4] Add Bayesian as 6th cohort member for NFL/MLB/NHL** — **already shipped**. All three sport cohort seed scripts (`scripts/seed_{nfl,mlb,nhl}_cohort.py`) include the Bayesian member as a ChallengerSpec entry with `model_id_filter` wired for per-challenger inference. 13th bookkeeping-drift case this session.
 - [x] **[O2] W6 — covered_call shadow soak** — **shipped** via PR #295 (`SIBYL_ADR002_SHADOW` flag in `ocaml/bin/main.ml`) + PR #301 (Restart=always per postmortem §C3). `deploy/systemd/sibyl-dx-paper-covered-call.service` exists. 4-week soak clock can be started by operator flipping the env flag.
 - [ ] **[E2] Equities multi-horizon shadow** (~2 weeks). Operator picks horizon: monthly (21d), quarterly (63d), or weekly (5d). Train v8-family sibling, register as `candidate`, run 4-week paper soak. Opens new alpha dimension — no live model at 30d+ other than 252d.
-- [ ] **[S2] W5.2 — MLB cohort harness** (~3 weeks). Trail W5.1 by one phase. R-ingestion port migration needed first (`localhost:5544/devdb01` → `localhost:5433/sibyl`, PR #113 follow-up).
+- [ ] **[S2] W5.2 — MLB cohort harness** — **R-ingestion port migration shipped via PR #113**; remaining: operator trains 5-arch cohort on gmk per runbook. Sequential to S1.
 - [ ] **[S3] W5.3 — NHL cohort harness** (~3 weeks). Sequential to W5.2.
 - [x] **[W7] OpenClaw step-up** — **fully shipped**: W7.1 (stale-halt scrubber) via PR #271 + #275 fix; W7.2 (auto-route LOW-severity drift tickets) via PR #335 with three-band PSI routing (LOW priority=2, MEDIUM priority=4, HIGH priority=7) — uses existing ResearchQueue priority mechanism so LOW queues behind HIGH without an explicit operator gate.
 
@@ -203,7 +203,7 @@ Source: `~/.claude/plans/check-our-recent-git-humming-mitten.md` (per-area lands
 - [x] **[L1] Lessons consult layer** — **fully shipped**: PR #329 (kill-switch consult + `/api/portal/lessons/lookup` endpoint) + PR #333 (FlashCrashDetector consult on CRITICAL transition with two-topic dedupe + log-spam-on-persistence guard mirroring PR #300). Phase 2 RAG embedding deferred until volume justifies.
 - [ ] **[FU2] OCaml ES vol surface — repoint `live_surface.ml` at CME chain via IBKR feed** (~2-3 weeks). Tier-4 promotion: OCaml engine already prices SVI/SABR/Heston for crypto — repurpose, don't rebuild. Add `es_iv_surface.json` writer to `sibyl-dx-festina-writer.timer`. `PortfolioOrchestrator` consumes to bias `futures_share` when ES surface implies stress.
 - [x] **[O4] stress_headroom → Bates jump-diffusion tail simulator** — **shipped on `claude/bates-writer-2026-05-22`**. Phase 1: `scripts/realized_tail_service.py` + `bridge.read_realized_tail` + `sibyl-realized-tail-writer.{service,timer}` (21:45 ET daily, before festina-writer at 22:15). Phase 2: `ocaml/lib/pricing/bates.ml` (CF composed from `Heston.char_fn` × Merton jump CF, Lewis/GL pricer). Phase 3: two-stage Nelder-Mead calibration (Heston warm-start → 8-dim) + Andersen full-truncation Euler-Milstein MC tail simulator (10k paths, 1-day horizon, Poisson jumps via Knuth). Phase 4: 3-path `stress_headroom_score_of_surface` (Bates → Bates partial → SVI-wing proxy) gated by `--enable-bates` CLI flag. **Shadow-soak procedure**: deploy with the flag OFF for one week, journal both proxy and Bates values side-by-side, flip ON after sign agreement + plausible magnitudes. Tests: 19 in `test_bates.ml` + 6 new in `test_festina_writer.ml`. Full Heston tail simulator still deferred to v1.2.
-- [ ] **[EC1] Economics — commodities coverage** — **substrate shipped via PR #345**: DCOILBRENTEU + GOLDAMGBD228NLBM + WPU0121 (corn) + WPU0122 (wheat) added to MACRO_SERIES + ECONOMICS_FRED_SERIES. Ingest pipeline will populate parquets on next timer. **Still operator-blocked**: KX-prefix contract clarification + Bayesian contract templates + settler decoding rules per commodity.
+- [ ] **[EC1] Economics — commodities coverage** — **FRED-series substrate shipped via PR #345** (Brent + gold + grains added to MACRO_SERIES + ECONOMICS_FRED_SERIES). **Still operator-blocked**: KX-prefix contract clarification + Bayesian contract templates + settler decoding rules per commodity.
 - [ ] **[FU1] Futures Phase 2 — real TSMOM** (~3 weeks). Moskowitz-Ooi-Pedersen on the 58-future basket, replace stub TSMOM + beta-hedge. ADR-003 permits. No data blocker.
 - [ ] **[WX1] Weather v3 — ensemble diversity** (~4 weeks + operator cost decision). Add ECMWF / NAM / NDFD ingestion; learned-combiner vs equal-weight blend. Requires paid weather-data subscription budget.
 - [ ] **[E3] v8 levers re-test, one-at-a-time** (~2 weeks). Per the 2026-05-02 forensic, `residualize_target + rank_normalize + use_meta_features` stacked degrade vs v7 (-21% rank_ic). CLAUDE.md mandates "ablate one-at-a-time, not stacked." This is the experiment.
@@ -277,8 +277,8 @@ Session plan `~/.claude/plans/2026-05-17_session-1-festina-and-futures.md` (Item
 - [x] **Item 3 — Futures paper service** → PR #157 merged (`330e2ff2`). `FuturesDomainPlugin` + `FuturesContractParser` + boot-kick timer. Pairs with already-merged PR #153.
 - [x] **Item 1.a — `vol_term` OCaml IPC writer** → PR #160 merged (`7fe8749e`). New module `ocaml/lib/trading/festina_writer.ml` + 4 alcotest cases.
 - [x] **Item 1.b — `vrp` + `stress_headroom` writers + `sibyl-dx festina-write` CLI + systemd unit** → PR #162 merged (`e8384e63`). Phase B #15 substrate fully closed. **Both new writers ship as documented sign-honest PROXIES** (vrp = mean fit-residual; stress_headroom = `-b·(1−rho)` SVI left-wing slope). Replace with real math when realized-vol feed / Heston tail simulator land.
-- [ ] **Item 1.c — `spot_prices.json` IPC feed** → PR #167 OPEN. Free Alpaca quotes via existing `get_batch_quotes` helper. Replaces median-strike spot approximation. **Needs your merge.**
-- [ ] **Item 1.d — IV inversion from bid/ask in `live_surface.ml`** → PR #171 OPEN. Closes the empty-scores blocker (`live verify on gmk: 18/18 underlyings calibrated` with both PRs running). Uses existing `Sibyl_pricing.Black_scholes.implied_vol` Newton-Raphson. **Needs your merge.**
+- [x] **Item 1.c — `spot_prices.json` IPC feed** → PR #167 MERGED.
+- [x] **Item 1.d — IV inversion from bid/ask in `live_surface.ml`** → PR #171 MERGED. Empty-scores blocker closed.
 
 **Verify timer scheduled on gmk** — `festina-verify.service` fires Tue 2026-05-19 22:07 EDT via `systemd-run --user --on-calendar`. Runs `/tmp/festina_verify.sh` (5-check gather → pipes through `claude --print` → writes report). Read via `ssh gmk 'cat /tmp/festina_deploy_verify_latest.txt'`.
 
@@ -360,10 +360,10 @@ Auto-memory: `feedback_branch_switch_hook_collision.md` (recovery pattern when t
 - [ ] **Phase E — v1.0.0 cut** — after C1-C12 all pass, run `scripts/release.sh v1.0.0` per ADR-006. Bump CHANGELOG, sign tag, GH release. ETA earliest 2026-06-15.
 
 **Deferred to v1.1 (per ADR-006 §"Out of scope for v1.0")**:
-- [ ] **P1-B env split** — `/etc/sibyl/env.secrets` + `env.config`. Larger infra change; would have prevented the PR #65 permission cascade from 2026-05-13. **Postmortem P1-5.** Defer unless an incident warrants.
+- [ ] **P1-B env split** — Operator infra item (not code follow-up). PR #65 caused the cascade that motivated this; the split itself remains unscoped. **Defer unless an incident warrants.**
 
-**Pattern observation worth one more session**:
-- [ ] **Write-path-only-fix anti-pattern audit** — recurred FOUR times (PR #71/#78/#80/this-session-#123). A `scripts/check_observability_pairs.py` linter — verify every write to `sibyl_events` or `audit_trail` has a corresponding read path in `portal_routes.py` or `ops_dashboard.py` — would close this systemically. Listed in ADR-006 §"Revisit triggers" as a candidate C13 for v1.1 readiness.
+**Pattern observation (now operationalized)**:
+- [x] **Write-path-only-fix anti-pattern audit** — observed across PRs #71/#78/#80/#123. Linter shipped: `scripts/check_observability_pairs.py` + CI gate in `test.yml`. Pattern is now mechanically caught instead of relying on session-time observation.
 
 ---
 
@@ -420,7 +420,7 @@ Captured by `docs/audits/2026-05-14/` (8-workstream audit deliverable, PR #87) +
 - [x] **P0-C settings.html stored-XSS sweep** — escape `delta`/`title`/`value`/`subtitle` in `StatCard.render` via shared `escapeText()`, plus `safeClassName()` allowlist for `valueClass`. All ~50 StatCard callers across 13 pages protected automatically. → shipped via PR #141 (2026-05-16)
 - [x] **P1-C kill-switch re-trip-on-restart loop** — NOT actually a reset-script race. Real cause: LiveTrader's reconciliation loop refreshed BALANCE but not POSITIONS, so every cycle reported N "Missing position" critical discrepancies → 3-round trip. Fix: `tracker.open_positions` property + `update_local_state(positions=...)`. → shipped via PR #123 (2026-05-15)
 - [x] **P1-D ibgateway pre-IB-protocol-exit timer** — new `sibyl-ibgateway-pre-restart.service` + `.timer` @ 03:14 UTC daily. Controlled restart 30min before IB's daily clean exit. → shipped via PR #136 (2026-05-16)
-- [ ] **P1-B env split** — Separate `/etc/sibyl/env.secrets` (root-only) from `/etc/sibyl/env.config` (root:sibyl readable). Larger infra change; would have prevented the PR #65 permission cascade from the 2026-05-13 outage. Postmortem P1-5. **Deferred to v1.1** per plan (LARGE — 71+ systemd EnvironmentFile= refs + boot validator + operator coord on gmk).
+- [ ] **P1-B env split** — Duplicate of L363 entry; tracked at the v1.1 deferred section. (See P1-B above.)
 
 **Backlog (not blocking; defer)**:
 - [x] **P2-A `scripts/sync_stats.py`** — keep CLAUDE.md numeric block accurate. → shipped (a parallel session added this; visible at `scripts/sync_stats.py`).
@@ -430,7 +430,7 @@ Captured by `docs/audits/2026-05-14/` (8-workstream audit deliverable, PR #87) +
 
 **Pattern observations worth carrying forward** (two recurring failure modes this session surfaced):
 - [ ] **`scripts/check_test_api_drift.py` linter (P3, new finding)** — compare mocked attribute names in `tests/` against the live module's symbol table; fail when `monkeypatch.setattr(mod, "x", ...)` references a name no longer exported. Would have caught all 3 layers of IBKR test rot (kwarg → `_probe` attr → `tick()` method) in CI rather than the manual integration-run that surfaced them today.
-- [ ] **Write-path-only-fix anti-pattern audit** — every observability write should be verified to have a corresponding read path consume it. PR #71 (KillSwitch → sibyl_events) wrote but didn't connect the dashboard; PR #78 wired AuditTrail event types but the dashboard event-type filter UI doesn't exist; PR #80 fixed the freshness write but the panel wasn't re-pointed. Worth one fleet-wide sweep.
+- [x] **Write-path-only-fix anti-pattern audit** — operationalized via `scripts/check_observability_pairs.py` + CI gate. Linter mechanically catches the class instead of relying on session-time observation. (Duplicate of L366 closure.)
 
 ---
 
