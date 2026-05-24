@@ -315,9 +315,10 @@ def _repo_root() -> Path:
 def _read_json(path: Path) -> dict[str, Any] | None:
     try:
         with path.open("rb") as f:
-            return json.load(f)
+            data = json.load(f)
     except (OSError, json.JSONDecodeError):
         return None
+    return data if isinstance(data, dict) else None
 
 
 def _dotted_get(d: dict[str, Any], dotted: str) -> Any:
