@@ -154,7 +154,14 @@ class RecommendationQueue:
     safely write concurrently.
     """
 
-    def __init__(self, queue_dir: Path | str = DEFAULT_QUEUE_DIR) -> None:
+    def __init__(self, queue_dir: Path | str | None = None) -> None:
+        # Resolve the default lazily so SIBYL_DATA_DIR changes after
+        # module import (e.g., test monkeypatching, late env load) are
+        # honored. Pre-fix, `DEFAULT_QUEUE_DIR` baked at import time and
+        # subsequent env overrides were silently ignored — the v8c
+        # pipeline-diagnose test catches this regression.
+        if queue_dir is None:
+            queue_dir = _default_queue_dir()
         self._dir = Path(queue_dir)
         self._dir.mkdir(parents=True, exist_ok=True)
         self._path = self._dir / "recommendations.jsonl"
