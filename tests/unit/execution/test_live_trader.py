@@ -1635,11 +1635,7 @@ class TestTournamentPublisher:
 
         out_path = tmp_path / "data" / "validator_outcomes.jsonl"
         assert out_path.is_file(), "binary-domain bridge must append a row"
-        rows = [
-            _json.loads(line)
-            for line in out_path.read_text().splitlines()
-            if line.strip()
-        ]
+        rows = [_json.loads(line) for line in out_path.read_text().splitlines() if line.strip()]
         assert len(rows) == 1
         row = rows[0]
         assert row["domain"] == "crypto"

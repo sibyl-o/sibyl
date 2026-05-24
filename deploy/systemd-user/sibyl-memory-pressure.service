@@ -15,6 +15,7 @@ Type=simple
 WorkingDirectory=/home/sibyl/sibyl
 ExecStartPre=/bin/sh -c '[ "$$PWD" = "/home/sibyl/sibyl" ] || exit 1'
 ExecStart=/home/sibyl/sibyl/.venv/bin/python -m sibyl.monitoring.memory_pressure
+# allow-restart-on-failure: self-contained probe loop; crashes mean code bugs, not transient OS conditions. StartLimitBurst=5 above bounds restart storms; Restart=always would silently mask repeat crashes.
 Restart=on-failure
 RestartSec=10
 # Probe itself uses very little memory; cap defensively so a runaway leak

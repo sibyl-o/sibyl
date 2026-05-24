@@ -114,9 +114,7 @@ class TestRecQueueFreshnessCheck:
         assert f.ok is False
         assert "equities_baseline" in f.summary
 
-    def test_info_when_rec_is_fresh(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_info_when_rec_is_fresh(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.chdir(tmp_path)
         queue_dir = tmp_path / "recs"
         _redirect_default_queue(monkeypatch, queue_dir)
@@ -141,9 +139,7 @@ class TestRecQueueFreshnessCheck:
         assert per_variant[0].severity == "info"
         assert per_variant[0].ok is True
 
-    def test_warns_when_rec_is_stale(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_warns_when_rec_is_stale(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.chdir(tmp_path)
         queue_dir = tmp_path / "recs"
         _redirect_default_queue(monkeypatch, queue_dir)
@@ -159,9 +155,7 @@ class TestRecQueueFreshnessCheck:
                 ]
             },
         )
-        old = (datetime.now(UTC) - timedelta(days=3)).strftime(
-            "%Y-%m-%dT%H:%M:%S.%fZ"
-        )
+        old = (datetime.now(UTC) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         _write_rec(queue_dir, strategy="equities_baseline", updated_at=old)
 
         findings = check_rec_queue_per_variant_freshness()
@@ -200,9 +194,7 @@ def _write_outcome(path: Path, *, domain: str, settled_at: str) -> None:
 
 
 class TestBinaryTournamentOutcomesCheck:
-    def test_warns_when_no_outcomes(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_warns_when_no_outcomes(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.chdir(tmp_path)
         findings = check_binary_tournament_outcomes_freshness()
         warns = [f for f in findings if f.severity == "warn"]
@@ -226,9 +218,7 @@ class TestBinaryTournamentOutcomesCheck:
         assert crypto_f.severity == "info"
         assert crypto_f.ok is True
 
-    def test_old_rows_dont_count(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_old_rows_dont_count(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Rows older than 30 days are ignored."""
         monkeypatch.chdir(tmp_path)
         old = (datetime.now(UTC) - timedelta(days=60)).isoformat()

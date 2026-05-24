@@ -396,9 +396,7 @@ class TestFuturesSettler:
         series = [_StubPoint(expiry - _td(days=1), 500000), _StubPoint(expiry, 510000)]
         self._patch(monkeypatch, series_map={"MES": series}, expiry=expiry)
 
-        signal_registry = {
-            "MES26H": {"side": "buy", "price_cents": 500000, "registered_at": ""}
-        }
+        signal_registry = {"MES26H": {"side": "buy", "price_cents": 500000, "registered_at": ""}}
         settle = factory_mod._make_futures_settler(signal_registry)
         # settle (510_000) > entry (500_000) and side=buy → favorable
         assert settle({"MES26H"}) == [("MES26H", True)]
@@ -408,9 +406,7 @@ class TestFuturesSettler:
         series = [_StubPoint(expiry, 520000)]
         self._patch(monkeypatch, series_map={"MES": series}, expiry=expiry)
 
-        signal_registry = {
-            "MES26H": {"side": "sell", "price_cents": 500000, "registered_at": ""}
-        }
+        signal_registry = {"MES26H": {"side": "sell", "price_cents": 500000, "registered_at": ""}}
         settle = factory_mod._make_futures_settler(signal_registry)
         assert settle({"MES26H"}) == [("MES26H", False)]
 
@@ -419,9 +415,7 @@ class TestFuturesSettler:
         series = [_StubPoint(self._past_expiry(180), 500000)]
         self._patch(monkeypatch, series_map={"MES": series}, expiry=expiry)
 
-        signal_registry = {
-            "MES30H": {"side": "buy", "price_cents": 500000, "registered_at": ""}
-        }
+        signal_registry = {"MES30H": {"side": "buy", "price_cents": 500000, "registered_at": ""}}
         settle = factory_mod._make_futures_settler(signal_registry)
         assert settle({"MES30H"}) == []
 
@@ -436,9 +430,7 @@ class TestFuturesSettler:
     def test_unknown_root_returns_empty(self, monkeypatch):
         self._patch(monkeypatch, series_map={}, expiry=self._past_expiry(30))
 
-        signal_registry = {
-            "MES26H": {"side": "buy", "price_cents": 500000, "registered_at": ""}
-        }
+        signal_registry = {"MES26H": {"side": "buy", "price_cents": 500000, "registered_at": ""}}
         settle = factory_mod._make_futures_settler(signal_registry)
         # No series for MES → skip
         assert settle({"MES26H"}) == []

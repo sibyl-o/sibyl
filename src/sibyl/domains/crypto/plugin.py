@@ -190,9 +190,7 @@ class CryptoDomainPlugin(DomainPlugin):
                     load_supplementary_context,
                 )
 
-                supplementary = load_supplementary_context(
-                    self._data_store, asset, ctx["as_of"]
-                )
+                supplementary = load_supplementary_context(self._data_store, asset, ctx["as_of"])
                 # Existing ctx entries take precedence — the price service
                 # is closer to live than the parquet store for the keys
                 # they overlap on (funding_rates, open_interest,
