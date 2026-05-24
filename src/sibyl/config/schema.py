@@ -800,6 +800,24 @@ class TraderConfig:
 
 
 @dataclass
+class TournamentConfig:
+    """Materialized by ``scripts/tournament_runner.py`` into each variant TOML
+    as the ``[tournament]`` block. Empty ``variant_name`` means this trader
+    is NOT running under the tournament harness — the publisher path in
+    ``LiveTrader`` is a no-op and nothing is appended to the rec queue.
+
+    Pre-fix (2026-05-23): the block was silently dropped because no
+    dataclass existed here, so every variant ran for 13 days emitting
+    zero recs. The leaderboard + soak monitor read zero fills and the
+    autopilot canary couldn't compare shadow vs production.
+    """
+
+    variant_name: str = ""
+    domain: str = ""
+    model_id: str = ""
+
+
+@dataclass
 class SibylConfig:
     """Top-level configuration for the Sibyl trading system.
 
@@ -840,6 +858,7 @@ class SibylConfig:
     architect: ArchitectConfig = field(default_factory=ArchitectConfig)
     event_bus: EventBusConfig = field(default_factory=EventBusConfig)
     festina: FestinaConfig = field(default_factory=FestinaConfig)
+    tournament: TournamentConfig = field(default_factory=TournamentConfig)
     paper_mode: bool = True  # Default to paper trading (safe)
 
     # Hot-reload tracking (not part of TOML — runtime-only)

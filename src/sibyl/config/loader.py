@@ -68,6 +68,7 @@ from sibyl.config.schema import (
     StatArbStrategyConfig,
     StrategyConfigs,
     StreamingConfig,
+    TournamentConfig,
     TraderConfig,
 )
 from sibyl.llm_budget import LLMBudgetConfig
@@ -311,6 +312,7 @@ def _build_config(raw: dict[str, Any], *, strict: bool = False) -> SibylConfig:
         CharacterRegimeConfig, raw.get("character_regime", {}), strict=strict
     )
     festina = _build_dataclass(FestinaConfig, raw.get("festina", {}), strict=strict)
+    tournament = _build_dataclass(TournamentConfig, raw.get("tournament", {}), strict=strict)
 
     # Strategies
     strat_raw = raw.get("strategy", {})
@@ -390,6 +392,7 @@ def _build_config(raw: dict[str, Any], *, strict: bool = False) -> SibylConfig:
         device=device,
         character_regime=character_regime,
         festina=festina,
+        tournament=tournament,
         paper_mode=raw.get("paper_mode", True),
     )
 
