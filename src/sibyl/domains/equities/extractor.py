@@ -903,6 +903,9 @@ class EquitiesFeatureExtractor:
             "llm_overall_conviction",
             "llm_used_llm",
             "llm_analysis_age_days",
+            # Phase 2B (consolidation 2026-05-24): long-horizon lead-time signal
+            "llm_lead_time_weeks",
+            "llm_lead_time_x_capex_ratio",
             # --- Insider (7) ---
             "insider_net_buys_90d",
             "insider_buy_ratio",
@@ -1780,6 +1783,12 @@ class EquitiesFeatureExtractor:
             "llm_overall_conviction",
             "llm_used_llm",
             "llm_analysis_age_days",
+            # Phase 2B (consolidation 2026-05-24): long-horizon lead-time signal.
+            # Population happens at the end of this method via
+            # lead_time_signal.extract_lead_time_features; keys listed here so
+            # the feature manifest matches the emit set.
+            "llm_lead_time_weeks",
+            "llm_lead_time_x_capex_ratio",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -1859,6 +1868,22 @@ class EquitiesFeatureExtractor:
                     out["llm_analysis_age_days"] = age
                 except (ValueError, TypeError):
                     pass
+
+            # Phase 2B (consolidation 2026-05-24): long-horizon lead-time signal.
+            # Populated from LLM > SEC text > supply-chain proxy. Fail-soft —
+            # any extraction error leaves the feature as NaN (default).
+            try:
+                from sibyl.domains.equities.lead_time_signal import (
+                    extract_lead_time_features,
+                )
+
+                lt = extract_lead_time_features(llm_analysis=llm_analysis)
+                if lt.llm_lead_time_weeks == lt.llm_lead_time_weeks:
+                    out["llm_lead_time_weeks"] = lt.llm_lead_time_weeks
+                if lt.llm_lead_time_x_capex_ratio == lt.llm_lead_time_x_capex_ratio:
+                    out["llm_lead_time_x_capex_ratio"] = lt.llm_lead_time_x_capex_ratio
+            except Exception:  # noqa: BLE001 - feature is additive, never break extractor
+                logger.debug("lead-time feature extraction skipped", exc_info=True)
 
         except Exception:
             logger.warning("LLM feature extraction failed", exc_info=True)
