@@ -434,6 +434,41 @@ let write_stress_headroom
   let path = Sibyl_ipc.Bridge.path_of bridge "stress_headroom.json" in
   Sibyl_ipc.Bridge.atomic_write ~path ~content
 
+(* ── ES futures stress headroom (FU2 PR-3) ──────────────────────────── *)
+
+(** [write_es_stress_headroom ?enable_bates bridge es_surface]: writes
+    [es_stress_headroom.json] alongside [stress_headroom.json]. The ES
+    artifact uses the SAME Bates-vs-proxy machinery as the equities
+    path — only the surface input and the output file path differ.
+
+    Defaulted to [enable_bates = false] so the substrate ships safe; the
+    CLI flips it on under the [SIBYL_FESTINA_ES_BATES_ENABLED=1] env
+    gate. See [docs/runbooks/es_bates_shadow_soak.md] for the soak
+    procedure. *)
+let write_es_stress_headroom
+      ?(enable_bates = false)
+      ?(rate = Live_surface.default_rate)
+      (bridge : Sibyl_ipc.Bridge.t)
+      (es_surface : Live_surface.underlying_surface)
+  : (unit, string) Result.t
+  =
+  let realized_tail_lookup = Sibyl_ipc.Bridge.read_realized_tail bridge in
+  let base =
+    compute_stress_headroom_payload
+      ~realized_tail_lookup
+      ~enable_bates
+      ~rate
+      [ es_surface ]
+  in
+  (* Differentiate from the equities artifact so consumers (Python
+     PortfolioOrchestrator in PR-4) can tell which surface produced
+     the score. *)
+  let payload = { base with source = "es_stress_headroom" } in
+  let json = stress_headroom_payload_to_json payload in
+  let content = Yojson.Safe.pretty_to_string json ^ "\n" in
+  let path = Sibyl_ipc.Bridge.path_of bridge "es_stress_headroom.json" in
+  Sibyl_ipc.Bridge.atomic_write ~path ~content
+
 (* ── Write-all driver ───────────────────────────────────────────────── *)
 
 (** Write all three Festina source artifacts in a single pass. Returns

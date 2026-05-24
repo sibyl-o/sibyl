@@ -417,6 +417,89 @@ let test_write_stress_headroom_with_bates_reads_artifact () =
       (List.Assoc.mem ~equal:String.equal kvs "scores")
   | _ -> Alcotest.fail "json root must be Assoc"
 
+(* ── FU2 PR-3: ES stress_headroom writer ───────────────────────────── *)
+
+let test_write_es_stress_headroom_round_trip () =
+  let bridge = make_bridge () in
+  let es = fake_surface ~underlying:"ES" ~spot:5400.0 ~a:0.04 in
+  (match
+     Sibyl_trading.Festina_writer.write_es_stress_headroom bridge es
+   with
+   | Ok () -> ()
+   | Error e ->
+     Alcotest.fail (sprintf "write_es_stress_headroom failed: %s" e));
+  let path = Sibyl_ipc.Bridge.path_of bridge "es_stress_headroom.json" in
+  Alcotest.(check bool) "file exists" true (Sys_unix.file_exists_exn path)
+
+let test_write_es_stress_headroom_does_not_clobber_equity_artifact () =
+  (* The equities writer + ES writer must hit different files. If a
+     refactor ever points es_stress_headroom at the equities path,
+     this catches it. *)
+  let bridge = make_bridge () in
+  let aapl = fake_surface ~underlying:"AAPL" ~spot:200.0 ~a:0.04 in
+  let es = fake_surface ~underlying:"ES" ~spot:5400.0 ~a:0.04 in
+  (match
+     Sibyl_trading.Festina_writer.write_stress_headroom bridge [ aapl ]
+   with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail (sprintf "equity writer failed: %s" e));
+  (match
+     Sibyl_trading.Festina_writer.write_es_stress_headroom bridge es
+   with
+   | Ok () -> ()
+   | Error e -> Alcotest.fail (sprintf "es writer failed: %s" e));
+  let equity_path =
+    Sibyl_ipc.Bridge.path_of bridge "stress_headroom.json"
+  in
+  let es_path =
+    Sibyl_ipc.Bridge.path_of bridge "es_stress_headroom.json"
+  in
+  Alcotest.(check bool) "equity file exists" true
+    (Sys_unix.file_exists_exn equity_path);
+  Alcotest.(check bool) "es file exists" true
+    (Sys_unix.file_exists_exn es_path);
+  let equity_body = In_channel.read_all equity_path in
+  let es_body = In_channel.read_all es_path in
+  Alcotest.(check bool)
+    "ES body has source=es_stress_headroom (not equity's stress_headroom)"
+    true
+    (String.is_substring es_body ~substring:"es_stress_headroom");
+  Alcotest.(check bool)
+    "equity body has source=stress_headroom"
+    true
+    (String.is_substring equity_body ~substring:"\"stress_headroom\"")
+
+let test_write_es_stress_headroom_schema_parity () =
+  (* The Python PortfolioOrchestrator consumer (PR-4) will read this
+     artifact with the same parser as stress_headroom.json — so the
+     top-level keys must match. *)
+  let bridge = make_bridge () in
+  let es = fake_surface ~underlying:"ES" ~spot:5400.0 ~a:0.04 in
+  (match
+     Sibyl_trading.Festina_writer.write_es_stress_headroom bridge es
+   with
+   | Ok () -> ()
+   | Error e ->
+     Alcotest.fail (sprintf "write_es_stress_headroom failed: %s" e));
+  let path = Sibyl_ipc.Bridge.path_of bridge "es_stress_headroom.json" in
+  let body = In_channel.read_all path |> Yojson.Safe.from_string in
+  match body with
+  | `Assoc kvs ->
+    Alcotest.(check bool) "has 'source'" true
+      (List.Assoc.mem ~equal:String.equal kvs "source");
+    Alcotest.(check bool) "has 'as_of'" true
+      (List.Assoc.mem ~equal:String.equal kvs "as_of");
+    Alcotest.(check bool) "has 'scores'" true
+      (List.Assoc.mem ~equal:String.equal kvs "scores");
+    (* source label must distinguish from equities artifact *)
+    (match List.Assoc.find ~equal:String.equal kvs "source" with
+     | Some (`String s) ->
+       Alcotest.(check string)
+         "source label is es_stress_headroom"
+         "es_stress_headroom" s
+     | _ -> Alcotest.fail "source must be a string")
+  | _ -> Alcotest.fail "json root must be Assoc"
+
 (* ── Bridge.read_spot_prices tests ─────────────────────────────────── *)
 
 let write_spot_prices_file (base_dir : string) (prices : (string * float) list) =
@@ -801,6 +884,14 @@ let () =
             test_stress_headroom_bates_path_smoke
         ; Alcotest.test_case "write w/ bates reads realized_tail" `Slow
             test_write_stress_headroom_with_bates_reads_artifact
+        ] )
+    ; ( "es_stress_headroom"
+      , [ Alcotest.test_case "write round-trip" `Quick
+            test_write_es_stress_headroom_round_trip
+        ; Alcotest.test_case "does not clobber equity artifact" `Quick
+            test_write_es_stress_headroom_does_not_clobber_equity_artifact
+        ; Alcotest.test_case "schema parity (source=es_stress_headroom)"
+            `Quick test_write_es_stress_headroom_schema_parity
         ] )
     ; ( "spot_prices"
       , [ Alcotest.test_case "happy path: 3 prices loaded" `Quick
