@@ -290,6 +290,7 @@ class TestDLExpertContext:
         plugin._model = MagicMock()
         plugin._parsers = [MagicMock()]
         plugin._price_service = MagicMock()
+        plugin._data_store = None
 
         prices = _make_prices(100)
         plugin._price_service.get_prices.return_value = prices
@@ -322,6 +323,7 @@ class TestDLExpertContext:
         plugin._model = MagicMock()
         plugin._parsers = [MagicMock()]
         plugin._price_service = MagicMock()
+        plugin._data_store = None
 
         prices = _make_prices(30)
         plugin._price_service.get_prices.return_value = prices
