@@ -14,7 +14,6 @@ from sibyl.auditing.checks.flywheel import (
     check_rec_queue_per_variant_freshness,
 )
 
-
 # ---------------------------------------------------------------------------
 # rec_queue_per_variant_freshness
 # ---------------------------------------------------------------------------
@@ -255,7 +254,9 @@ class TestCanaryLookupCheck:
         """No shadow models registered → single info finding."""
         from sibyl.models.registry import ModelRegistry
 
-        reg_path = tmp_path / "registry.json"
+        # tmp_path retained as the implicit pytest fixture scope; we don't
+        # consult the path because the EmptyReg sentinel bypasses I/O.
+        _ = tmp_path
         monkeypatch.setattr(
             ModelRegistry,
             "__init__",
@@ -264,7 +265,6 @@ class TestCanaryLookupCheck:
         # Easier: patch the constructor used inside the check to return a
         # known-empty registry. Use a sentinel via monkeypatch on the
         # checks module's import path.
-        import sibyl.auditing.checks.flywheel as fly
 
         class _EmptyReg:
             def list_all(self):

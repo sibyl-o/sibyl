@@ -425,7 +425,6 @@ class TestNFLDispatch:
         # after importing the parent package alone).
         import sibyl.domains.nfl.backtest  # noqa: F401
         import sibyl.domains.nfl.db  # noqa: F401
-
         from sibyl.autopilot.retrain_loop import _run_walk_forward
 
         preds = [

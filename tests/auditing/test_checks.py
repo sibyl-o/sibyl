@@ -13,7 +13,6 @@ from unittest.mock import MagicMock, patch
 # attribute of `sibyl` (Python 3.13 stricter about submodule attribute
 # resolution after `import sibyl` alone).
 import sibyl.db  # noqa: F401
-
 from sibyl.auditing.checks.config import (
     check_openclaw_auth_state,
     check_openclaw_model_primary,
