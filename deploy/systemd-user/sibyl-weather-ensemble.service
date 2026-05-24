@@ -1,0 +1,22 @@
+[Unit]
+Description=Sibyl multi-source weather ensemble (GFS+ECMWF+NDFD+NAM → /tmp/sibyl-dx/weather_ensemble.json)
+Documentation=file:/home/sibyl/sibyl/scripts/multi_model_ensemble_service.py
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+# WX1 substrate (PR-1): fans out GFS / ECMWF / NDFD / NAM in parallel for the
+# next-day target across the 15-city Kalshi weather universe, equal-weight
+# blends, and atomic-writes the result. Cadence aligns with the four daily
+# GFS runs (00/06/12/18 UTC + ~15min lag) — see the .timer next to this unit.
+# Substrate uses Type=oneshot driven by the timer rather than a long-lived
+# Restart=always loop; the four GFS run windows are predictable enough that
+# polling more often than 6h burns API quota without forecast skill gain.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/multi_model_ensemble_service.py --once
+
+[Install]
+WantedBy=default.target
