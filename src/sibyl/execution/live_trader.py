@@ -1459,6 +1459,43 @@ class LiveTrader:
     # Fill handling
     # ------------------------------------------------------------------
 
+    def _infer_side_from_contract(self, contract_id: str, domain: str) -> str | None:
+        """Best-effort recovery of trade side when sig_data lost it.
+
+        Returns the inferred ``Side`` value (string from the StrEnum) for
+        Kalshi-style binary prediction-market contracts, where the
+        dominant pattern is "buy the YES side of one contract" and a
+        position with missing ``side`` field is overwhelmingly a YES
+        position. Returns None when the inference isn't safe — caller
+        will skip publishing rather than risk a corrupt SettlementEvent.
+
+        This is the post-`sig_data` fallback for audit 2026-05-24 §1.3.
+        The function intentionally takes the conservative path:
+
+        - Binary-market domains (nfl, mlb, nhl, weather, economics, crypto
+          when traded on Kalshi) → default to ``"yes"``.
+        - Equities → default to ``"buy"`` (sig_data being absent for
+          equities is rarer because the Festina path persists per-order
+          metadata; default is for completeness).
+        - Anything else (futures, options, unknown) → return None and
+          let the caller skip publish + warn.
+        """
+        if not contract_id or not domain:
+            return None
+        binary_kalshi_domains = {
+            "nfl",
+            "mlb",
+            "nhl",
+            "weather",
+            "economics",
+            "crypto",
+        }
+        if domain in binary_kalshi_domains and contract_id.startswith("KX"):
+            return "yes"
+        if domain == "equities":
+            return "buy"
+        return None
+
     def _trade_approval_check(self, signal: Signal) -> bool:
         """Run the TRADE approval gate; return True if the order should
         proceed, False if it must be skipped.
@@ -2234,18 +2271,41 @@ class LiveTrader:
                     except Exception:  # pragma: no cover — defensive
                         pass
 
-                    self._settlement_bus.publish(
-                        SettlementEvent(
-                            contract_id=contract_id,
-                            predicted_prob=sig_data.get("model_prob", 0.5),
-                            outcome=favorable,
-                            realized_pnl_cents=pnl,
-                            side=sig_data.get("side", ""),
-                            domain=domain,
-                            settled_at=datetime.now(UTC),
-                            trace_id=settlement_trace_id,
+                    # Audit 2026-05-24 §1.3: when sig_data lost the `side`
+                    # field (typically from positions checkpointed before
+                    # side-tracking was added), publishing with side=""
+                    # caused EXPLAIN consumers to flag every such settlement
+                    # as anomalous — engine of the MLB cascade producing
+                    # 22 tickets/hour. Fallback: try the static
+                    # ticker→domain resolver to infer YES for Kalshi binary
+                    # contracts (the dominant pattern: a position is opened
+                    # by buying the YES side of one contract). If even that
+                    # can't resolve, skip publish + log a warning rather
+                    # than publishing a corrupt event.
+                    side = sig_data.get("side", "") or ""
+                    if not side:
+                        side = self._infer_side_from_contract(contract_id, domain) or ""
+                    if not side:
+                        logger.warning(
+                            "settlement.publish_skipped contract=%s domain=%s "
+                            "reason=empty_side (audit trail still recorded; "
+                            "bus event suppressed to avoid EXPLAIN cascade)",
+                            contract_id,
+                            domain,
                         )
-                    )
+                    else:
+                        self._settlement_bus.publish(
+                            SettlementEvent(
+                                contract_id=contract_id,
+                                predicted_prob=sig_data.get("model_prob", 0.5),
+                                outcome=favorable,
+                                realized_pnl_cents=pnl,
+                                side=side,
+                                domain=domain,
+                                settled_at=datetime.now(UTC),
+                                trace_id=settlement_trace_id,
+                            )
+                        )
 
                 # Remove from active contract list
                 if contract_id in self._config.contract_ids:
