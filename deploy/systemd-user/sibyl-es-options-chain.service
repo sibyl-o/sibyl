@@ -1,0 +1,29 @@
+[Unit]
+Description=Sibyl ES options chain feed (IBKR → /tmp/sibyl-dx/es_options_chain.json)
+Documentation=file:/home/sibyl/sibyl/scripts/es_options_chain_fetcher.py
+After=network-online.target ibgateway.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+# FU2 substrate (PR-1): pulls ES futures-options chain via ib_async from
+# the bare-metal IB Gateway running under ibgateway.service. Output JSON
+# mirrors the Alpaca-equities options_chain.json shape so the OCaml
+# live_surface.ml reader can be reused as the surface fitter template
+# in PR-2 (es_surface.ml).
+#
+# Long-lived loop (Restart=always), not timer-driven — the front-month
+# chain shifts continuously during the trading session and the substrate
+# only re-emits when it has fresh top-of-book + greeks; the 5-min
+# interval is the script default.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/es_options_chain_fetcher.py --interval 300
+Restart=always
+RestartSec=30
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Install]
+WantedBy=default.target

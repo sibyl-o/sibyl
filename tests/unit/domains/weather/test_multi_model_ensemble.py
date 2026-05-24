@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from sibyl.domains.weather.data.multi_model_ensemble import (
-    MultiSourceEnsemble,
     MultiSourceEnsembleAggregator,
     SourceForecast,
     _extract_ndfd_high_low,
     _mean_std,
 )
-from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData
 
 
 class TestMeanStd:

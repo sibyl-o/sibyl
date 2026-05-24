@@ -13,7 +13,7 @@ bug (the v8 preset defaults residualize_target=True, so the CLI flag-merge
 path can produce a 2-lever-stacked config when the operator wanted isolation).
 
 Usage:
-    python scripts/train_equities_v8_lever_ablation.py --lever residualize_target [--dry-run] [--date 2026-05-24]
+    python scripts/train_equities_v8_lever_ablation.py --lever residualize_target [--dry-run]
     python scripts/train_equities_v8_lever_ablation.py --lever rank_normalize
     python scripts/train_equities_v8_lever_ablation.py --lever use_meta_features
 
@@ -34,7 +34,6 @@ import json
 import logging
 import sys
 import traceback
-from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -129,11 +128,16 @@ def register_model(
     from sibyl.models.registry import ModelEntry, ModelRegistry
 
     now_iso = datetime.now(UTC).isoformat()
+    rel_path = (
+        str(output_dir.relative_to(PROJECT_ROOT))
+        if output_dir.is_absolute()
+        else str(output_dir)
+    )
     entry = ModelEntry(
         model_id=output_dir.name,
         domain="equities",
         version=8,
-        path=str(output_dir.relative_to(PROJECT_ROOT)) if output_dir.is_absolute() else str(output_dir),
+        path=rel_path,
         status="experimental",
         trained_at=now_iso,
         registered_at=now_iso,
