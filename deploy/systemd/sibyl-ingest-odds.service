@@ -7,16 +7,24 @@ Conflicts=sibyl-ingest-bulk.service
 
 [Service]
 Type=oneshot
+# Audit 2026-05-24 §1.1: pre-fix this ran as root with ExecStart pointing
+# at /opt/sibyl/scripts/ingest-odds-smart.sh — a path that doesn't exist
+# anywhere in the repo (exit 203 ENOEXEC for hours). The script does
+# live at deploy/scripts/ingest-odds-smart.sh and is shipped under
+# /home/sibyl/sibyl/. Pin to sibyl user + fix the path.
+User=sibyl
+Group=sibyl
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-ExecStart=/opt/sibyl/scripts/ingest-odds-smart.sh
+ExecStart=/home/sibyl/sibyl/deploy/scripts/ingest-odds-smart.sh
 TimeoutStartSec=300
 MemoryMax=512M
 NoNewPrivileges=yes
 ProtectSystem=strict
 PrivateTmp=yes
-ReadWritePaths=/home/sibyl/sibyl/logs
-ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl /opt/sibyl/scripts
+# data/ for parquet ingest + .last_check sidecars; logs/ for structlog.
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-ingest-odds

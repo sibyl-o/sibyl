@@ -13,5 +13,10 @@ Environment=PATH=/home/sibyl/.nvm/versions/node/v24.15.0/bin:/home/sibyl/sibyl/.
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/dispatch_worker.py --max-tasks 1
 TimeoutStartSec=1800
-# Exit 2 = "queue empty, no-op" (worker-level signal, not a failure).
-SuccessExitStatus=2
+# Per scripts/dispatch_worker.py:
+#   exit 2 — queue empty, no-op (normal idle case)
+#   exit 3 — worker disabled by SIBYL_DISPATCH_WORKER!=1 (opt-in not flipped)
+# Both are expected, neither is a failure. Pre-fix, only `2` was listed
+# here so every fire while the opt-in stayed default-off (the typical
+# case) reported `failed` on the live page (audit 2026-05-24 §1.1).
+SuccessExitStatus=2 3
