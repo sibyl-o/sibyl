@@ -18,6 +18,7 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl (postmortem 2026-05-13 #14)"; exit 1; }'
 ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
 ExecStartPre=/home/sibyl/sibyl/scripts/clear_shutdown_halt.sh
 ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
