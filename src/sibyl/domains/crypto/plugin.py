@@ -29,12 +29,22 @@ class CryptoDomainPlugin(DomainPlugin):
         model_dir: str = "",
         config: dict[str, Any] | None = None,
         price_service: CryptoPriceService | None = None,
+        data_store: Any = None,
     ) -> None:
         self._model_dir = model_dir
         self._config = config or {}
         self._parser = CryptoContractParser()
         self._model: PredictionModel | None = None
         self._price_service = price_service
+        # Supplementary data store (CryptoDataStore). Wired by the
+        # factory for the production paper trader so the supplementary
+        # feature slice (coinmetrics / exchange_flow / onchain / macro
+        # / fear_greed / options_chain) loads alongside the price-
+        # service-resident inputs. When unset, get_prediction_context
+        # silently omits these keys and the extractor NaN-fills them
+        # — the legacy behaviour that drove the 64% NaN ratio in
+        # production (audit 2026-05-24).
+        self._data_store = data_store
         self._correlation_tracker = EWMACorrelationTracker()
 
     @property
@@ -167,6 +177,30 @@ class CryptoDomainPlugin(DomainPlugin):
                 ctx["options_summaries"] = summaries
         except (AttributeError, Exception):
             pass  # options fetcher may not be configured
+
+        # Supplementary store-backed context (coinmetrics / exchange_flow
+        # / onchain / macro / fear_greed / options_chain). When data_store
+        # is None this is a no-op — the extractor NaN-fills the keys.
+        # Shared loader keeps production paper trader + cohort daemon
+        # in lockstep (audit 2026-05-24: 138/214 NaN features traced
+        # back to this slice not being wired).
+        if self._data_store is not None:
+            try:
+                from sibyl.domains.crypto.data.store_loaders import (
+                    load_supplementary_context,
+                )
+
+                supplementary = load_supplementary_context(
+                    self._data_store, asset, ctx["as_of"]
+                )
+                # Existing ctx entries take precedence — the price service
+                # is closer to live than the parquet store for the keys
+                # they overlap on (funding_rates, open_interest,
+                # options_chain).
+                for key, value in supplementary.items():
+                    ctx.setdefault(key, value)
+            except Exception:
+                logger.debug("supplementary context load failed", exc_info=True)
 
         return ctx
 

@@ -1,0 +1,444 @@
+"""Per-domain settler factories — happy / skip / error paths.
+
+Covers the 5 settlers added 2026-05-24 to close the flywheel gap
+where 5/8 domains held paper positions that never emitted
+``SettlementEvent``: mlb, nfl, weather, equities, futures.
+
+The existing crypto / nhl / economics settlers are covered elsewhere
+(``tests/unit/monitoring/test_pnl_settlement.py`` for crypto, the
+``TestEconomicsSettlerRateCuts`` class in ``test_factory.py`` for
+economics, and the NHL pattern is mirrored by MLB below).
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pandas as pd
+
+from sibyl.cli import factory as factory_mod
+
+# ---------------------------------------------------------------------
+# MLB settler — mirror of NHL pattern, queries mlb_games
+# ---------------------------------------------------------------------
+
+
+class _StubDB:
+    """Minimal stand-in for ``SibylDatabase`` exposing only fetch_one."""
+
+    def __init__(self, row=None, *, raise_exc: Exception | None = None) -> None:
+        self._row = row
+        self._raise = raise_exc
+
+    def fetch_one(self, sql, params):  # noqa: D401 — match db.SibylDatabase
+        if self._raise is not None:
+            raise self._raise
+        return self._row
+
+
+class TestMLBSettler:
+    def test_settles_completed_game_home_winner(self):
+        # KXMLBGAME-26MAY112210SFLAD-LAD → LAD home, SF away, betting on LAD.
+        # Score 5-2 LAD wins → favorable=True.
+        db = _StubDB(row=(5, 2, "Final"))
+        settle = factory_mod._make_mlb_settler(db=db)
+        cid = "KXMLBGAME-26MAY112210SFLAD-LAD"
+        result = settle({cid})
+        assert result == [(cid, True)]
+
+    def test_settles_completed_game_away_winner_picked_home(self):
+        # Same game, betting on home (LAD). Score 2-5 → away won, favorable=False.
+        db = _StubDB(row=(2, 5, "Final"))
+        settle = factory_mod._make_mlb_settler(db=db)
+        cid = "KXMLBGAME-26MAY112210SFLAD-LAD"
+        assert settle({cid}) == [(cid, False)]
+
+    def test_skips_unfinished_game(self):
+        db = _StubDB(row=(3, 3, "In Progress"))
+        settle = factory_mod._make_mlb_settler(db=db)
+        assert settle({"KXMLBGAME-26MAY112210SFLAD-LAD"}) == []
+
+    def test_skips_tied_game(self):
+        db = _StubDB(row=(4, 4, "Final"))
+        settle = factory_mod._make_mlb_settler(db=db)
+        assert settle({"KXMLBGAME-26MAY112210SFLAD-LAD"}) == []
+
+    def test_skips_legacy_win_contract_without_date(self):
+        # KXMLB-26-WIN-NYY parses but has no game_date — settler must skip.
+        db = _StubDB(row=None)
+        settle = factory_mod._make_mlb_settler(db=db)
+        assert settle({"KXMLB-26-WIN-NYY"}) == []
+
+    def test_db_exception_is_logged_and_skipped(self, caplog):
+        db = _StubDB(raise_exc=RuntimeError("connection lost"))
+        settle = factory_mod._make_mlb_settler(db=db)
+        with caplog.at_level("WARNING"):
+            result = settle({"KXMLBGAME-26MAY112210SFLAD-LAD"})
+        assert result == []
+        assert any("mlb_settler query failed" in r.message for r in caplog.records)
+
+
+# ---------------------------------------------------------------------
+# NFL settler — queries `games` (unprefixed) for win-pool contracts
+# ---------------------------------------------------------------------
+
+
+class TestNFLSettler:
+    def test_settles_completed_win_team_home_won(self):
+        # KXNFL-26-WIN-KC; latest finalised game: KC home beat BUF 24-21
+        db = _StubDB(row=("KC", "BUF", 24, 21))
+        settle = factory_mod._make_nfl_settler(db=db)
+        cid = "KXNFL-26-WIN-KC"
+        assert settle({cid}) == [(cid, True)]
+
+    def test_settles_completed_win_team_away_lost(self):
+        # KC played as away vs BUF, BUF 27 KC 10 → KC lost.
+        db = _StubDB(row=("BUF", "KC", 27, 10))
+        settle = factory_mod._make_nfl_settler(db=db)
+        assert settle({"KXNFL-26-WIN-KC"}) == [("KXNFL-26-WIN-KC", False)]
+
+    def test_skips_when_no_completed_game(self):
+        db = _StubDB(row=None)
+        settle = factory_mod._make_nfl_settler(db=db)
+        assert settle({"KXNFL-26-WIN-KC"}) == []
+
+    def test_skips_futures_contracts(self):
+        # Super Bowl futures aren't resolvable from `games`.
+        db = _StubDB(row=("KC", "SF", 31, 24))
+        settle = factory_mod._make_nfl_settler(db=db)
+        assert settle({"KXSB-26-KC"}) == []
+
+    def test_db_exception_is_logged_and_skipped(self, caplog):
+        db = _StubDB(raise_exc=RuntimeError("connection lost"))
+        settle = factory_mod._make_nfl_settler(db=db)
+        with caplog.at_level("WARNING"):
+            result = settle({"KXNFL-26-WIN-KC"})
+        assert result == []
+        assert any("nfl_settler query failed" in r.message for r in caplog.records)
+
+
+# ---------------------------------------------------------------------
+# Weather settler — monkey-patches NWSFetcher.fetch_observation
+# ---------------------------------------------------------------------
+
+
+class TestWeatherSettler:
+    @staticmethod
+    def _patch_fetch(monkeypatch, observation_map):
+        from sibyl.domains.weather.data.nws_fetcher import NWSFetcher
+
+        async def _fake(self, city, target_date):  # noqa: ARG001
+            return observation_map[(city, target_date)]
+
+        async def _close(self):  # noqa: ARG001
+            return None
+
+        monkeypatch.setattr(NWSFetcher, "fetch_observation", _fake, raising=True)
+        monkeypatch.setattr(NWSFetcher, "close", _close, raising=True)
+
+    def _past_date_str(self, days_back: int = 7) -> tuple[str, str]:
+        """Return (kalshi_date_str, iso_date_str) for a past date."""
+        d = datetime.now(UTC).date() - timedelta(days=days_back)
+        return d.strftime("%y%b%d").upper(), d.isoformat()
+
+    def test_daily_high_above_threshold_resolves_yes(self, monkeypatch):
+        from sibyl.domains.weather.data.nws_fetcher import ObservationData
+
+        kalshi_date, iso = self._past_date_str(7)
+        cid = f"KXHIGHNYC-{kalshi_date}-T79"
+        obs = ObservationData(
+            city="NYC",
+            target_date=iso,
+            observed_high_f=82.0,
+            observed_low_f=58.0,
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+        self._patch_fetch(monkeypatch, {("NYC", iso): obs})
+
+        settle = factory_mod._make_weather_settler()
+        assert settle({cid}) == [(cid, True)]
+
+    def test_daily_low_below_threshold_compact_b(self, monkeypatch):
+        from sibyl.domains.weather.data.nws_fetcher import ObservationData
+
+        kalshi_date, iso = self._past_date_str(8)
+        cid = f"KXLOWDEN-{kalshi_date}-B38.5"
+        obs = ObservationData(
+            city="DEN",
+            target_date=iso,
+            observed_high_f=72.0,
+            observed_low_f=35.0,  # below threshold
+            precipitation_in=None,
+            snowfall_in=None,
+        )
+        self._patch_fetch(monkeypatch, {("DEN", iso): obs})
+        settle = factory_mod._make_weather_settler()
+        # observed_low (35) < threshold (38.5) AND direction="B" → favorable=True
+        assert settle({cid}) == [(cid, True)]
+
+    def test_skips_future_target_date(self, monkeypatch):
+        """target_date >= today → settler must not even fetch."""
+        from sibyl.domains.weather.data.nws_fetcher import NWSFetcher
+
+        called = {"n": 0}
+
+        async def _fake(self, city, target_date):  # noqa: ARG001
+            called["n"] += 1
+            raise AssertionError("fetch should not run for future dates")
+
+        monkeypatch.setattr(NWSFetcher, "fetch_observation", _fake, raising=True)
+
+        # Target date in the far future relative to wall-clock "now".
+        future_date = (datetime.now(UTC) + timedelta(days=14)).strftime("%y%b%d").upper()
+        cid = f"KXHIGHNYC-{future_date}-T70"
+        settle = factory_mod._make_weather_settler()
+        assert settle({cid}) == []
+        assert called["n"] == 0
+
+    def test_skips_unknown_city(self, monkeypatch):
+        # ZZZ is not in CITY_STATIONS — settler must skip without fetching.
+        from sibyl.domains.weather.data.nws_fetcher import NWSFetcher
+
+        async def _fake(self, city, target_date):  # noqa: ARG001
+            raise AssertionError("should not fetch unknown city")
+
+        monkeypatch.setattr(NWSFetcher, "fetch_observation", _fake, raising=True)
+
+        # Use a past date so the today-gate doesn't short-circuit first.
+        past = (datetime.now(UTC) - timedelta(days=3)).strftime("%y%b%d").upper()
+        cid = f"KXHIGHZZZ-{past}-T70"
+        settle = factory_mod._make_weather_settler()
+        assert settle({cid}) == []
+
+    def test_wind_contracts_are_skipped(self, monkeypatch):
+        # KXWIND parses with contract_type="wind_speed" → settler refuses
+        # to fabricate an outcome from data NWSFetcher doesn't expose.
+        from sibyl.domains.weather.data.nws_fetcher import NWSFetcher
+
+        async def _fake(self, city, target_date):  # noqa: ARG001
+            raise AssertionError("wind contracts must not hit the fetcher")
+
+        monkeypatch.setattr(NWSFetcher, "fetch_observation", _fake, raising=True)
+        past = (datetime.now(UTC) - timedelta(days=3)).strftime("%y%b%d").upper()
+        cid = f"KXWIND-{past}-CHI-W25"
+        settle = factory_mod._make_weather_settler()
+        assert settle({cid}) == []
+
+
+# ---------------------------------------------------------------------
+# Equities settler — horizon-based synthetic settlement
+# ---------------------------------------------------------------------
+
+
+class _StubStore:
+    """In-memory stand-in for EquityDataStore.load_prices."""
+
+    def __init__(self, frames: dict[str, pd.DataFrame]):
+        self._frames = {k.upper(): v for k, v in frames.items()}
+
+    def load_prices(self, ticker, start=None, end=None):  # noqa: ARG002
+        return self._frames.get(ticker.upper(), pd.DataFrame())
+
+
+class TestEquitiesSettler:
+    @staticmethod
+    def _build_settler(monkeypatch, signal_registry, store):
+        # Replace the EquityDataStore class with a factory returning our stub.
+        import sibyl.cli.factory as fmod
+        from sibyl.domains.equities.data import store as eq_store_mod
+
+        monkeypatch.setattr(eq_store_mod, "EquityDataStore", lambda data_dir: store, raising=True)
+        # The factory function imports inside its body — re-import the
+        # symbol there too.
+        return fmod._make_equities_settler(signal_registry)
+
+    def test_buy_signal_price_up_favorable(self, monkeypatch):
+        registered = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+        # Frame with entry close at $100 yesterday and exit close at $110 today.
+        # Settlement only fires for horizon-day-elapsed positions; default
+        # horizon is 21d so 30d-old positions resolve.
+        frame = pd.DataFrame(
+            {
+                "date": [
+                    (datetime.now(UTC) - timedelta(days=30)).date().isoformat(),
+                    (datetime.now(UTC) - timedelta(days=5)).date().isoformat(),
+                ],
+                "open": [100.0, 110.0],
+                "high": [101.0, 112.0],
+                "low": [99.0, 108.0],
+                "close": [100.0, 110.0],
+                "volume": [1_000_000, 1_000_000],
+                "vwap": [100.0, 110.0],
+            }
+        )
+        store = _StubStore({"AAPL": frame})
+        signal_registry = {
+            "AAPL": {
+                "side": "buy",
+                "price_cents": 10000,  # $100.00
+                "registered_at": registered,
+                "metadata": {},
+            }
+        }
+        settle = self._build_settler(monkeypatch, signal_registry, store)
+        assert settle({"AAPL"}) == [("AAPL", True)]
+
+    def test_sell_signal_price_up_unfavorable(self, monkeypatch):
+        registered = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+        frame = pd.DataFrame(
+            {
+                "date": [
+                    (datetime.now(UTC) - timedelta(days=5)).date().isoformat(),
+                ],
+                "open": [120.0],
+                "high": [121.0],
+                "low": [118.0],
+                "close": [120.0],
+                "volume": [1_000_000],
+                "vwap": [120.0],
+            }
+        )
+        store = _StubStore({"AAPL": frame})
+        signal_registry = {
+            "AAPL": {
+                "side": "sell",
+                "price_cents": 10000,  # entry $100
+                "registered_at": registered,
+                "metadata": {},
+            }
+        }
+        settle = self._build_settler(monkeypatch, signal_registry, store)
+        # Short signal but price went up → unfavorable
+        assert settle({"AAPL"}) == [("AAPL", False)]
+
+    def test_skips_before_horizon(self, monkeypatch):
+        registered = (datetime.now(UTC) - timedelta(days=5)).isoformat()
+        store = _StubStore({"AAPL": pd.DataFrame()})
+        signal_registry = {
+            "AAPL": {
+                "side": "buy",
+                "price_cents": 10000,
+                "registered_at": registered,
+                "metadata": {"horizon_days": 21},
+            }
+        }
+        settle = self._build_settler(monkeypatch, signal_registry, store)
+        assert settle({"AAPL"}) == []
+
+    def test_skips_missing_signal(self, monkeypatch):
+        store = _StubStore({})
+        settle = self._build_settler(monkeypatch, {}, store)
+        assert settle({"AAPL"}) == []
+
+
+# ---------------------------------------------------------------------
+# Futures settler — parquet-backed continuous series
+# ---------------------------------------------------------------------
+
+
+class _StubPoint:
+    def __init__(self, observation_date, raw_settle_cents):
+        from datetime import date as _date
+
+        self.observation_date = (
+            observation_date
+            if isinstance(observation_date, _date)
+            else _date.fromisoformat(observation_date)
+        )
+        self.raw_settle_cents = int(raw_settle_cents)
+        self.adjusted_settle_cents = int(raw_settle_cents)
+        self.front_month = ""
+
+
+class TestFuturesSettler:
+    @staticmethod
+    def _patch(monkeypatch, *, series_map, expiry):
+        from datetime import date as _date
+
+        def _fake_builder(base_dir):  # noqa: ARG001
+            def _fetch(root):
+                return series_map.get(root)
+
+            return _fetch
+
+        # Stub the registry to return a fixed expiry.
+        from sibyl.markets import futures_registry as freg
+
+        class _Reg:
+            def expiry_for(self, root, year, month_code):  # noqa: D401, ARG002
+                return expiry if isinstance(expiry, _date) else _date.fromisoformat(expiry)
+
+        monkeypatch.setattr(freg, "FuturesContractRegistry", lambda: _Reg(), raising=True)
+
+        # Monkeypatch the parquet series fetcher module path used by the
+        # settler's local import.
+        from sibyl.trading.futures import parquet_series_fetcher as pqsf
+
+        monkeypatch.setattr(pqsf, "build_parquet_series_fetcher", _fake_builder, raising=True)
+
+    @staticmethod
+    def _past_expiry(days_back: int = 30):
+        from datetime import date as _date
+
+        return _date.today() - timedelta(days=days_back)
+
+    @staticmethod
+    def _future_expiry(days_ahead: int = 90):
+        from datetime import date as _date
+
+        return _date.today() + timedelta(days=days_ahead)
+
+    def test_long_position_settle_up_favorable(self, monkeypatch):
+        from datetime import timedelta as _td
+
+        expiry = self._past_expiry(30)
+        series = [_StubPoint(expiry - _td(days=1), 500000), _StubPoint(expiry, 510000)]
+        self._patch(monkeypatch, series_map={"MES": series}, expiry=expiry)
+
+        signal_registry = {
+            "MES26H": {"side": "buy", "price_cents": 500000, "registered_at": ""}
+        }
+        settle = factory_mod._make_futures_settler(signal_registry)
+        # settle (510_000) > entry (500_000) and side=buy → favorable
+        assert settle({"MES26H"}) == [("MES26H", True)]
+
+    def test_short_position_settle_up_unfavorable(self, monkeypatch):
+        expiry = self._past_expiry(30)
+        series = [_StubPoint(expiry, 520000)]
+        self._patch(monkeypatch, series_map={"MES": series}, expiry=expiry)
+
+        signal_registry = {
+            "MES26H": {"side": "sell", "price_cents": 500000, "registered_at": ""}
+        }
+        settle = factory_mod._make_futures_settler(signal_registry)
+        assert settle({"MES26H"}) == [("MES26H", False)]
+
+    def test_skips_before_expiry(self, monkeypatch):
+        expiry = self._future_expiry(90)
+        series = [_StubPoint(self._past_expiry(180), 500000)]
+        self._patch(monkeypatch, series_map={"MES": series}, expiry=expiry)
+
+        signal_registry = {
+            "MES30H": {"side": "buy", "price_cents": 500000, "registered_at": ""}
+        }
+        settle = factory_mod._make_futures_settler(signal_registry)
+        assert settle({"MES30H"}) == []
+
+    def test_skips_when_signal_registry_empty(self, monkeypatch):
+        expiry = self._past_expiry(30)
+        series = [_StubPoint(expiry, 500000)]
+        self._patch(monkeypatch, series_map={"MES": series}, expiry=expiry)
+
+        settle = factory_mod._make_futures_settler({})
+        assert settle({"MES26H"}) == []
+
+    def test_unknown_root_returns_empty(self, monkeypatch):
+        self._patch(monkeypatch, series_map={}, expiry=self._past_expiry(30))
+
+        signal_registry = {
+            "MES26H": {"side": "buy", "price_cents": 500000, "registered_at": ""}
+        }
+        settle = factory_mod._make_futures_settler(signal_registry)
+        # No series for MES → skip
+        assert settle({"MES26H"}) == []

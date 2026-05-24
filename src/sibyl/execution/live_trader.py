@@ -931,6 +931,7 @@ class LiveTrader:
                     "strategy": signal.strategy,
                     "domain": getattr(signal, "domain", ""),
                     "metadata": getattr(signal, "metadata", {}),
+                    "registered_at": datetime.now(UTC).isoformat(),
                 }
                 # Tournament rec publisher (cycle-signal path — TSMOM weekly
                 # futures rebalance, etc.). Same semantics as the tick path
@@ -1204,6 +1205,7 @@ class LiveTrader:
                     "strategy": signal.strategy,
                     "domain": getattr(signal, "domain", ""),
                     "metadata": getattr(signal, "metadata", {}),
+                    "registered_at": datetime.now(UTC).isoformat(),
                 }
                 # Tournament rec publisher (no-op unless tournament_variant set).
                 # Stash request_id + model_id in the registry so the fill

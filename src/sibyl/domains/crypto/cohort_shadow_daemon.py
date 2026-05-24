@@ -57,6 +57,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sibyl.domains.crypto.data.store_loaders import (
+    COINMETRICS_METRICS as _COINMETRICS_METRICS,
+)
+from sibyl.domains.crypto.data.store_loaders import (
+    EXCHANGE_FLOW_METRICS as _EXCHANGE_FLOW_METRICS,
+)
+from sibyl.domains.crypto.data.store_loaders import (
+    MACRO_SERIES as _MACRO_SERIES,
+)
+from sibyl.domains.crypto.data.store_loaders import (
+    ONCHAIN_METRICS as _ONCHAIN_METRICS,
+)
+from sibyl.domains.crypto.data.store_loaders import (
+    load_supplementary_context as _load_supplementary_context,
+)
 from sibyl.domains.crypto.feature_history import FeatureHistoryBuffer
 
 if TYPE_CHECKING:
@@ -70,28 +85,19 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-
-# E10 — metric lists mirror sample_generation.py + the production
-# CryptoPredictionModel. Keeping them here as private constants makes
-# the cohort daemon's feature space match the trainer's without
-# introducing a cross-module import for what is essentially a data
-# inventory. Update both lists together when adding a new metric.
-_MACRO_SERIES: tuple[str, ...] = ("VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF")
-_ONCHAIN_METRICS: tuple[str, ...] = ("hash-rate", "mempool-size", "n-transactions")
-_COINMETRICS_METRICS: tuple[str, ...] = (
-    "AdrActCnt",
-    "NVTAdj",
-    "CapRealUSD",
-    "CapMVRVCur",
-    "SplyActPct",
-)
-_EXCHANGE_FLOW_METRICS: tuple[str, ...] = (
-    "exchange_reserve",
-    "exchange_inflow",
-    "exchange_outflow",
-    "exchange_netflow",
-    "miner_outflow",
-)
+# The five _* aliases above are re-exported on this module for tests
+# that reference ``csd._MACRO_SERIES`` etc. directly. Keep them as the
+# explicit shadow-imports above (ruff `F401` is silenced via __all__).
+__all__ = [
+    "CohortShadowConfig",
+    "CohortShadowDaemon",
+    "CycleResult",
+    "_COINMETRICS_METRICS",
+    "_EXCHANGE_FLOW_METRICS",
+    "_MACRO_SERIES",
+    "_ONCHAIN_METRICS",
+    "_load_supplementary_context",
+]
 
 
 # How many OHLCV bars to fetch per asset per cycle. Has to cover the
@@ -286,94 +292,12 @@ class CohortShadowDaemon:
     def _load_context(self, asset: str, as_of: datetime) -> dict[str, Any]:
         """Build the supplementary-data context dict (E10).
 
-        Loads the 8 highest-impact optional feature inputs the production
-        ``CryptoPredictionModel`` passes to ``extractor.extract(...)``.
-        Each loader filters by ``end=as_of`` for point-in-time
-        correctness. Returns an empty dict when ``data_store is None``
-        so the daemon stays usable with the legacy 3-arg call.
-
-        Keys: ``funding_rates``, ``open_interest``, ``macro``,
-        ``fear_greed``, ``coinmetrics_data``, ``exchange_flow_data``,
-        ``onchain_data``, ``options_chain``. Each loader's failure is
-        logged at DEBUG and swallowed — a missing parquet shouldn't
-        kill the whole cycle; the extractor NaN-fills the missing
-        slice. Plan item E10.
+        Delegates to ``store_loaders.load_supplementary_context`` so the
+        production paper trader and the cohort daemon share one loader
+        — without this hoist the daemon saw the full feature complement
+        while the paper trader NaN-fed the supplementary slice.
         """
-        if self._data_store is None:
-            return {}
-        ctx: dict[str, Any] = {}
-
-        def _try(key: str, fn: Callable[[], Any]) -> None:
-            try:
-                ctx[key] = fn()
-            except Exception:  # noqa: BLE001
-                logger.debug("E10 context load failed for %s/%s", asset, key, exc_info=True)
-
-        store = self._data_store
-        _try("funding_rates", lambda: store.load_funding_rates(asset, end=as_of))
-        _try("open_interest", lambda: store.load_open_interest(asset, end=as_of))
-        _try("fear_greed", lambda: store.load_fear_greed(end=as_of))
-        _try("options_chain", lambda: store.load_options_chain(asset, end=as_of))
-
-        # Per-metric loaders need the metric-name dim. Mirror the
-        # ``sample_generation.py`` lists so train + inference see the
-        # same key set. Each loader returns a (possibly-empty)
-        # DataFrame; empty entries are dropped so the extractor's
-        # ``key in dict`` checks behave as in production.
-        def _load_dict(
-            loader: Callable[[str, str], Any], metrics: tuple[str, ...]
-        ) -> dict[str, Any]:
-            out: dict[str, Any] = {}
-            for m in metrics:
-                try:
-                    df = loader(asset, m)
-                except Exception:  # noqa: BLE001
-                    logger.debug("E10 dict-load failed %s/%s", m, asset, exc_info=True)
-                    continue
-                if df is not None and not df.empty:
-                    out[m] = df
-            return out
-
-        def _load_macro() -> dict[str, Any]:
-            out: dict[str, Any] = {}
-            for sid in _MACRO_SERIES:
-                try:
-                    df = store.load_macro(sid, end=as_of)
-                except Exception:  # noqa: BLE001
-                    logger.debug("E10 macro load failed %s", sid, exc_info=True)
-                    continue
-                if df is not None and not df.empty:
-                    out[sid] = df
-            return out
-
-        def _load_onchain() -> dict[str, Any]:
-            out: dict[str, Any] = {}
-            for m in _ONCHAIN_METRICS:
-                try:
-                    df = store.load_onchain(m, end=as_of)
-                except Exception:  # noqa: BLE001
-                    logger.debug("E10 onchain load failed %s", m, exc_info=True)
-                    continue
-                if df is not None and not df.empty:
-                    out[m] = df
-            return out
-
-        _try("macro", _load_macro)
-        _try("onchain_data", _load_onchain)
-        _try(
-            "coinmetrics_data",
-            lambda: _load_dict(
-                lambda a, mt: store.load_coinmetrics(a, mt, end=as_of), _COINMETRICS_METRICS
-            ),
-        )
-        _try(
-            "exchange_flow_data",
-            lambda: _load_dict(
-                lambda a, mt: store.load_exchange_flow(a, mt, end=as_of),
-                _EXCHANGE_FLOW_METRICS,
-            ),
-        )
-        return ctx
+        return _load_supplementary_context(self._data_store, asset, as_of)
 
     def _extract_features(
         self,

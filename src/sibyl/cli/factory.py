@@ -320,6 +320,7 @@ def create_domain_plugin(
     config: SibylConfig,
     *,
     price_service: Any | None = None,
+    data_store: Any | None = None,
 ) -> DomainPlugin:
     """Create and configure a domain plugin.
 
@@ -327,6 +328,12 @@ def create_domain_plugin(
         domain: Domain name ("nfl", "crypto").
         config: Sibyl configuration.
         price_service: Optional CryptoPriceService for crypto domain.
+        data_store: Optional CryptoDataStore for crypto domain.
+            Wired so the production paper trader's
+            ``get_prediction_context`` can populate the supplementary
+            feature slice (coinmetrics / exchange_flow / onchain /
+            macro / fear_greed / options_chain). Without it the
+            extractor NaN-fills ~138 of 214 features (audit 2026-05-24).
 
     Returns:
         A configured DomainPlugin.
@@ -348,7 +355,10 @@ def create_domain_plugin(
         from sibyl.domains.crypto.plugin import CryptoDomainPlugin
 
         domain_cfg = config.domains.get("crypto")
-        crypto_plugin = CryptoDomainPlugin(price_service=price_service)
+        crypto_plugin = CryptoDomainPlugin(
+            price_service=price_service,
+            data_store=data_store,
+        )
         if domain_cfg:
             crypto_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
         return crypto_plugin
@@ -441,6 +451,7 @@ def create_domain_registry(
     domains: list[str] | None = None,
     *,
     price_service: Any | None = None,
+    data_store: Any | None = None,
 ) -> DomainRegistry:
     """Create a DomainRegistry with the specified domains registered.
 
@@ -449,6 +460,9 @@ def create_domain_registry(
         domains: Domain names to register. If None, registers all
                  enabled domains from config.
         price_service: Optional CryptoPriceService for crypto domain.
+        data_store: Optional CryptoDataStore for crypto domain (drives
+            the supplementary feature slice in
+            ``get_prediction_context``).
 
     Returns:
         A configured DomainRegistry.
@@ -465,6 +479,7 @@ def create_domain_registry(
                 domain_name,
                 config,
                 price_service=price_service,
+                data_store=data_store,
             )
             registry.register(plugin)
         except ValueError:
@@ -1859,6 +1874,16 @@ def _wire_optional_modules(
         settlers.append(_make_crypto_settler(crypto_price_service))
     if paper and "nhl" in domain_names:
         settlers.append(_make_nhl_settler())
+    if paper and "mlb" in domain_names:
+        settlers.append(_make_mlb_settler())
+    if paper and "nfl" in domain_names:
+        settlers.append(_make_nfl_settler())
+    if paper and "weather" in domain_names:
+        settlers.append(_make_weather_settler())
+    if paper and "equities" in domain_names:
+        settlers.append(_make_equities_settler(trader._signal_registry))
+    if paper and "futures" in domain_names:
+        settlers.append(_make_futures_settler(trader._signal_registry))
     if paper and "economics" in domain_names:
         settlers.append(_make_economics_settler())
 
@@ -1906,13 +1931,31 @@ def create_live_trader(
 
     # Create price service for crypto domain (paper mode)
     crypto_price_service = None
+    crypto_data_store: Any = None
     if paper and "crypto" in domain_names:
         crypto_price_service = _setup_crypto_price_service(config, domain_names)
+        # Mirror the data_dir resolution in _setup_crypto_price_service so the
+        # plugin sees the same parquet root the price service reads from.
+        crypto_cfg = config.domains.get("crypto")
+        data_dir = "data/crypto"
+        if crypto_cfg and "data_dir" in crypto_cfg.extra:
+            data_dir = crypto_cfg.extra["data_dir"]
+        try:
+            from sibyl.domains.crypto.data.store import CryptoDataStore
+
+            crypto_data_store = CryptoDataStore(data_dir)
+        except Exception:
+            logger.warning(
+                "Failed to construct CryptoDataStore for plugin context; "
+                "supplementary features will be NaN-filled",
+                exc_info=True,
+            )
 
     registry = create_domain_registry(
         config,
         domain_names,
         price_service=crypto_price_service,
+        data_store=crypto_data_store,
     )
 
     # Register Polymarket parser for crypto domain when using polymarket exchange
@@ -3223,6 +3266,532 @@ def _make_economics_settler():
 
             outcome_yes = (actual >= threshold) if direction == "above" else (actual <= threshold)
             settlements.append((cid, outcome_yes))
+
+        return settlements
+
+    return _settle
+
+
+# Kalshi MLB ticker codes mostly match the mlb_games TEAM_MAP from
+# domains/mlb/data/fetcher.py. No known divergences today; the placeholder
+# stays so adding a one-line override is the same pattern as NHL.
+_MLB_KALSHI_TO_DB: dict[str, str] = {}
+
+
+def _make_mlb_settler(db=None):
+    """Create a settler callback for expired MLB paper contracts.
+
+    Resolves per-game moneyline contracts (KXMLBGAME-...) against final
+    scores in ``mlb_games``. Spread/total + futures (World Series,
+    pennant, division) are skipped — they need bracket / season-state
+    machinery this V1 cut doesn't provide.
+
+    Returns a function: (position_ids: set[str]) -> list[tuple[str, bool]].
+    """
+    from sibyl.db import get_db
+    from sibyl.domains.mlb.parser import MLBContractParser
+
+    parser = MLBContractParser()
+    database = db or get_db()
+
+    def _kalshi_to_db(team: str) -> str:
+        return _MLB_KALSHI_TO_DB.get(team, team)
+
+    def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
+        settlements: list[tuple[str, bool]] = []
+
+        for cid in position_ids:
+            meta = parser.parse(cid)
+            if meta is None or meta.contract_type != "win":
+                continue
+            extra = meta.extra
+            # Only KXMLBGAME contracts carry game_date + home/away; the
+            # legacy KXMLB-{YY}-WIN-{TEAM} form lacks the date, so we
+            # cannot mechanically resolve which game just settled.
+            game_date = extra.get("game_date")
+            home_raw = extra.get("home_team")
+            away_raw = extra.get("away_team")
+            team_raw = extra.get("team")
+            if not game_date or not home_raw or not away_raw or not team_raw:
+                continue
+
+            home_db = _kalshi_to_db(home_raw)
+            away_db = _kalshi_to_db(away_raw)
+            team_db = _kalshi_to_db(team_raw)
+
+            try:
+                row = database.fetch_one(
+                    "SELECT home_score, away_score, status FROM mlb_games "
+                    "WHERE game_date = %s AND home_team = %s AND away_team = %s "
+                    "LIMIT 1",
+                    (game_date, home_db, away_db),
+                )
+            except Exception:
+                logger.warning("mlb_settler query failed for %s", cid, exc_info=True)
+                continue
+
+            if row is None:
+                continue
+            home_score, away_score, status = row
+            if status != "Final" or home_score is None or away_score is None:
+                continue
+            if home_score == away_score:
+                continue  # tie / extra innings still in progress — try again next pass
+
+            home_won = home_score > away_score
+            team_won = (team_db == home_db and home_won) or (team_db == away_db and not home_won)
+            settlements.append((cid, team_won))
+
+        return settlements
+
+    return _settle
+
+
+def _make_nfl_settler(db=None):
+    """Create a settler callback for expired NFL paper contracts.
+
+    Resolves win-pool contracts (KXNFL-{YY}-WIN-{TEAM}) against final
+    scores in the ``games`` table (NFL's table is unprefixed — see
+    ``domains/nfl/ingestion/schema.sql``). The KXNFL win contract
+    doesn't encode a week, so we pick the most recent finalised game
+    for the team in that season — Kalshi lists one win contract per
+    team per week, and only the closest finalised game can be the
+    one Kalshi just settled.
+
+    Spread/total/futures (KXSB / KXAFC / KXNFC / KXNFLDIV / KXNFLMVP)
+    are skipped — they need playoff bracketing not present in
+    ``games``.
+    """
+    from sibyl.db import get_db
+    from sibyl.domains.nfl.parser import NFLContractParser
+
+    parser = NFLContractParser()
+    database = db or get_db()
+
+    def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
+        settlements: list[tuple[str, bool]] = []
+
+        for cid in position_ids:
+            meta = parser.parse(cid)
+            if meta is None or meta.contract_type != "win":
+                continue
+            extra = meta.extra
+            team = extra.get("team")
+            season = extra.get("season")
+            if not team or season is None:
+                continue
+
+            try:
+                row = database.fetch_one(
+                    "SELECT home_team, away_team, home_score, away_score "
+                    "FROM games "
+                    "WHERE season = %s "
+                    "AND (home_team = %s OR away_team = %s) "
+                    "AND home_score IS NOT NULL AND away_score IS NOT NULL "
+                    "ORDER BY kickoff DESC LIMIT 1",
+                    (season, team, team),
+                )
+            except Exception:
+                logger.warning("nfl_settler query failed for %s", cid, exc_info=True)
+                continue
+
+            if row is None:
+                continue
+            home_team, away_team, home_score, away_score = row
+            if home_score is None or away_score is None:
+                continue
+            if home_score == away_score:
+                continue  # tie — extremely rare in NFL, but skip until resolved
+
+            home_won = home_score > away_score
+            team_won = (team == home_team and home_won) or (team == away_team and not home_won)
+            settlements.append((cid, team_won))
+
+        return settlements
+
+    return _settle
+
+
+# Open-Meteo / NWS fetchers are async. The settler runs inside
+# asyncio.to_thread (live_trader.py:_settle_expired), so a worker
+# thread has no running event loop — asyncio.run() is safe per call.
+def _make_weather_settler():
+    """Settler for expired Kalshi / ForecastEx weather contracts.
+
+    Resolves the four mechanically-decidable types against NWS
+    observed weather:
+
+      * daily_high  → observed_high_f vs threshold
+      * daily_low   → observed_low_f  vs threshold
+      * precipitation → precipitation_in vs threshold
+      * snowfall      → snowfall_in vs threshold
+
+    Wind contracts (KXWIND) skip — NWS doesn't surface a daily-max
+    wind. Skipping is honest: returning the wrong outcome would
+    poison the flywheel.
+
+    Returns a function: (position_ids: set[str]) -> list[tuple[str, bool]].
+    """
+    import asyncio
+    from datetime import UTC, datetime
+
+    from sibyl.domains.weather.data.nws_fetcher import CITY_STATIONS, NWSFetcher
+    from sibyl.domains.weather.parser import WeatherContractParser
+
+    parser = WeatherContractParser()
+
+    def _resolve_outcome(ctype: str, direction: str, threshold: float, obs) -> bool | None:
+        """Return YES/NO or None when the required observation is missing."""
+        if ctype == "daily_high":
+            if obs.observed_high_f is None:
+                return None
+            return bool(
+                obs.observed_high_f >= threshold
+                if direction == "T"
+                else obs.observed_high_f < threshold
+            )
+        if ctype == "daily_low":
+            if obs.observed_low_f is None:
+                return None
+            return bool(
+                obs.observed_low_f >= threshold
+                if direction == "T"
+                else obs.observed_low_f < threshold
+            )
+        if ctype == "precipitation":
+            if obs.precipitation_in is None:
+                return None
+            return bool(obs.precipitation_in >= threshold)
+        if ctype == "snowfall":
+            if obs.snowfall_in is None:
+                return None
+            return bool(obs.snowfall_in >= threshold)
+        return None
+
+    def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
+        from datetime import date
+
+        settlements: list[tuple[str, bool]] = []
+        today = datetime.now(UTC).date()
+
+        # Group contracts by (city, target_date) so each (city, date)
+        # incurs at most one NWS round-trip even when multiple strikes
+        # share an observation.
+        grouped: dict[tuple[str, str], list] = {}
+        for cid in position_ids:
+            meta = parser.parse(cid)
+            if meta is None:
+                continue
+            ctype = meta.contract_type
+            if ctype not in {"daily_high", "daily_low", "precipitation", "snowfall"}:
+                continue  # wind_speed and any future types intentionally skip
+            extra = meta.extra
+            city = extra.get("city")
+            target_date = extra.get("target_date")
+            if not city or not target_date or city not in CITY_STATIONS:
+                continue
+            try:
+                td = date.fromisoformat(target_date)
+            except ValueError:
+                continue
+            if td >= today:
+                continue  # observation window not closed
+            grouped.setdefault((city, target_date), []).append((cid, meta))
+
+        if not grouped:
+            return settlements
+
+        fetcher = NWSFetcher()
+
+        async def _fetch_all() -> dict[tuple[str, str], object]:
+            out: dict[tuple[str, str], object] = {}
+            try:
+                for city, target_date in grouped:
+                    try:
+                        out[(city, target_date)] = await fetcher.fetch_observation(
+                            city, target_date
+                        )
+                    except Exception:
+                        logger.warning(
+                            "weather_settler: NWS fetch failed for %s/%s",
+                            city,
+                            target_date,
+                            exc_info=True,
+                        )
+            finally:
+                await fetcher.close()
+            return out
+
+        try:
+            observations = asyncio.run(_fetch_all())
+        except RuntimeError:
+            # No event loop / nested loop. Surface as a warning and skip;
+            # the next cycle's worker thread will retry.
+            logger.warning("weather_settler: asyncio.run failed", exc_info=True)
+            return settlements
+
+        for (city, target_date), entries in grouped.items():
+            obs = observations.get((city, target_date))
+            if obs is None:
+                continue
+            for cid, meta in entries:
+                extra = meta.extra
+                direction = str(extra.get("direction", "T")).upper()
+                threshold = extra.get("threshold")
+                if threshold is None:
+                    continue
+                outcome = _resolve_outcome(meta.contract_type, direction, threshold, obs)
+                if outcome is None:
+                    continue
+                settlements.append((cid, outcome))
+
+        return settlements
+
+    return _settle
+
+
+def _make_equities_settler(
+    signal_registry: dict[str, dict],
+    *,
+    data_dir: str = "data/equities",
+    default_horizon_days: int = 21,
+):
+    """Settler for paper equities positions held past their model horizon.
+
+    Equities don't settle the binary YES/NO way Kalshi contracts do
+    (they close via SELL — see ``PnLTracker.record_settlement``'s
+    equity-side guard). But the autonomous flywheel still needs a
+    ``SettlementEvent`` so the tournament scorer and the
+    ``validator_outcomes.jsonl`` bridge can attribute outcomes. This
+    settler synthesises one at the horizon boundary: ``favorable``
+    is true when the price moved in the predicted direction over the
+    model's prediction horizon.
+
+    Inputs:
+        signal_registry: ``LiveTrader._signal_registry`` — read for
+            ``registered_at``, ``side``, ``price_cents``, and
+            ``metadata.horizon_days`` (falls back to
+            ``default_horizon_days``).
+        data_dir: location of the parquet store consumed by
+            ``EquityDataStore``.
+        default_horizon_days: applied when the signal metadata doesn't
+            carry an explicit horizon.
+
+    A position is skipped when:
+        * the signal isn't in the registry (cold restart, no
+          ``registered_at`` to anchor),
+        * ``registered_at + horizon`` is still in the future,
+        * ``EquityDataStore.load_prices`` has no row on or after the
+          horizon date (data ingest hasn't caught up).
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from sibyl.domains.equities.data.store import EquityDataStore
+    from sibyl.domains.equities.parser import EquitiesContractParser
+
+    parser = EquitiesContractParser()
+    store = EquityDataStore(data_dir)
+
+    def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
+        settlements: list[tuple[str, bool]] = []
+        now = datetime.now(UTC)
+
+        for cid in position_ids:
+            meta = parser.parse(cid)
+            if meta is None:
+                continue
+            sig = signal_registry.get(cid)
+            if not sig:
+                continue
+            registered_raw = sig.get("registered_at")
+            if not registered_raw:
+                continue
+            try:
+                registered_at = datetime.fromisoformat(str(registered_raw))
+            except ValueError:
+                continue
+            if registered_at.tzinfo is None:
+                registered_at = registered_at.replace(tzinfo=UTC)
+
+            sig_meta = sig.get("metadata") or {}
+            try:
+                horizon_days = int(sig_meta.get("horizon_days", default_horizon_days))
+            except (TypeError, ValueError):
+                horizon_days = default_horizon_days
+
+            horizon_date = (registered_at + timedelta(days=horizon_days)).date()
+            if now.date() < horizon_date:
+                continue
+
+            try:
+                prices = store.load_prices(meta.raw_id)
+            except Exception:
+                logger.warning("equities_settler: price load failed for %s", cid, exc_info=True)
+                continue
+            if prices is None or prices.empty:
+                continue
+
+            # First trading-day close at-or-after the horizon date.
+            try:
+                date_col = prices["date"]
+                exit_rows = prices[date_col >= horizon_date.isoformat()]
+                if exit_rows.empty:
+                    continue
+                exit_close = float(exit_rows["close"].iloc[0])
+            except Exception:
+                logger.warning(
+                    "equities_settler: exit close lookup failed for %s",
+                    cid,
+                    exc_info=True,
+                )
+                continue
+
+            # Entry reference: prefer the signal's recorded fill price in cents
+            # (paper book), else fall back to the last close on or before
+            # registered_at.date().
+            entry_close: float | None = None
+            price_cents = sig.get("price_cents")
+            if isinstance(price_cents, (int, float)) and price_cents:
+                # PnLTracker stores prediction-market price in cents; for
+                # equities the same field is filled with dollars-as-cents
+                # (price_cents = round(usd * 100)). Convert back.
+                entry_close = float(price_cents) / 100.0
+            if entry_close is None or entry_close <= 0:
+                try:
+                    entry_rows = prices[prices["date"] <= registered_at.date().isoformat()]
+                    if entry_rows.empty:
+                        continue
+                    entry_close = float(entry_rows["close"].iloc[-1])
+                except Exception:
+                    continue
+            if entry_close is None or entry_close <= 0:
+                continue
+
+            side = str(sig.get("side", "")).lower()
+            went_up = exit_close > entry_close
+            if side in ("yes", "buy"):
+                favorable = went_up
+            elif side in ("no", "sell"):
+                favorable = not went_up
+            else:
+                continue  # unknown side — refuse rather than guess
+
+            settlements.append((cid, favorable))
+
+        return settlements
+
+    return _settle
+
+
+def _make_futures_settler(
+    signal_registry: dict[str, dict],
+    *,
+    data_dir: str = "data/futures",
+):
+    """Settler for expired CME / CBOT futures paper positions.
+
+    Resolves at the contract's last trading day per
+    :class:`FuturesContractRegistry`. The settle reference comes from
+    ``data/futures/<ROOT>_continuous.parquet`` (the same parquet the
+    TSMOM strategy reads) — we take the ``raw_settle_cents`` row whose
+    ``observation_date`` is on or just before the expiry date.
+
+    A position resolves YES when the move from entry to settle is in
+    the predicted direction. The side comes from
+    ``signal_registry[cid]["side"]`` (``"buy"`` long, ``"sell"`` short).
+    """
+    from datetime import UTC, datetime
+
+    from sibyl.domains.futures.parser import FuturesContractParser
+    from sibyl.markets.futures_registry import FuturesContractRegistry
+    from sibyl.trading.futures.parquet_series_fetcher import build_parquet_series_fetcher
+
+    parser = FuturesContractParser()
+    try:
+        registry = FuturesContractRegistry()
+    except Exception:
+        logger.warning("futures_settler: FuturesContractRegistry load failed", exc_info=True)
+        registry = None  # type: ignore[assignment]
+
+    fetch_series = build_parquet_series_fetcher(Path(data_dir))
+    _series_cache: dict[str, list] = {}
+
+    def _series_for(root: str):
+        if root not in _series_cache:
+            series = fetch_series(root)
+            _series_cache[root] = series or []
+        return _series_cache[root]
+
+    def _resolve_year(root: str, year_digits: str, today_year: int) -> int | None:
+        """CME's contract-year convention: 1-digit means closest year whose
+        last digit matches; 2-digit means literal ``20YY``.
+        """
+        if len(year_digits) == 2:
+            return 2000 + int(year_digits)
+        digit = int(year_digits)
+        for offset in range(-1, 3):  # accept last year through +2y
+            cand = today_year + offset
+            if cand % 10 == digit:
+                return cand
+        return None
+
+    def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
+        if registry is None:
+            return []
+
+        settlements: list[tuple[str, bool]] = []
+        today = datetime.now(UTC).date()
+
+        for cid in position_ids:
+            meta = parser.parse(cid)
+            if meta is None:
+                continue
+            extra = meta.extra
+            root = extra.get("root")
+            year_digits = extra.get("year_digits")
+            month_code = extra.get("month_code")
+            if not root or not year_digits or not month_code:
+                continue
+
+            year = _resolve_year(root, year_digits, today.year)
+            if year is None:
+                continue
+            try:
+                expiry = registry.expiry_for(root, year, month_code)
+            except (KeyError, ValueError):
+                continue
+            if today < expiry:
+                continue
+
+            series = _series_for(root)
+            if not series:
+                continue
+            # Take the last point at-or-before expiry.
+            settle_cents: int | None = None
+            for point in series:
+                if point.observation_date <= expiry:
+                    settle_cents = point.raw_settle_cents
+                else:
+                    break
+            if settle_cents is None:
+                continue
+
+            sig = signal_registry.get(cid)
+            if not sig:
+                continue
+            entry_cents = sig.get("price_cents")
+            side = str(sig.get("side", "")).lower()
+            if not isinstance(entry_cents, (int, float)) or not entry_cents:
+                continue
+            went_up = settle_cents > entry_cents
+            if side in ("buy", "yes"):
+                favorable = went_up
+            elif side in ("sell", "no"):
+                favorable = not went_up
+            else:
+                continue
+
+            settlements.append((cid, favorable))
 
         return settlements
 
