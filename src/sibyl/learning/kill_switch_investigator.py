@@ -552,7 +552,8 @@ class KillSwitchInvestigatorSubscriber:
         if path is None or not path.is_file():
             return None
         try:
-            return json.loads(path.read_text())
+            data: dict[str, Any] = json.loads(path.read_text())
+            return data
         except (OSError, json.JSONDecodeError):
             return None
 

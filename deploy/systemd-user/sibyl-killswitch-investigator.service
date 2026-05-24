@@ -18,7 +18,7 @@ Type=simple
 WorkingDirectory=/home/sibyl/sibyl
 ExecStartPre=/bin/sh -c '[ "$$PWD" = "/home/sibyl/sibyl" ] || exit 1'
 ExecStart=/home/sibyl/sibyl/.venv/bin/python -m sibyl.learning.kill_switch_investigator
-Restart=on-failure
+Restart=always
 RestartSec=30
 # Claude subprocess + LLM responses with bundled diffs can briefly spike;
 # 2 GiB is generous enough that the daemon itself never OOMs the trader.
