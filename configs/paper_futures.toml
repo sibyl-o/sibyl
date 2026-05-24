@@ -54,6 +54,11 @@ domain = "futures"
 poll_interval_seconds = 86400.0         # Monthly rebalance — daily wakeups suffice
 paper_spread_cents = 1
 paper_slippage_cents = 1
+# Checkpoint persistence — without this the trader has no state file,
+# so the /api/portal/paper_trading dashboard endpoint can't see it
+# (it discovers paper books by file presence + _PAPER_STATE_REGISTRY).
+# Filename matches the registry entry in ops_dashboard.py.
+checkpoint_path = "data/paper_futures_state.json"
 # Front-month contracts for the 5 enabled_roots above. PaperMarketClient
 # requires explicit registration before accepting orders — without these
 # the TSMOM signals trip "Contract VXM26 not registered" at cycle 1.

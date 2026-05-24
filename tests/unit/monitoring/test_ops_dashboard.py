@@ -122,6 +122,29 @@ class TestReadPaperStates:
         states = reader.read_paper_states()
         assert states[0]["total_pnl_pct"] == pytest.approx(5.0)
 
+    def test_futures_state_discovered(self, reader: DashboardDataReader, project_root: Path):
+        """Futures paper state shows up on the dashboard (registry coverage).
+
+        Without this entry the dashboard had no row for the new futures
+        paper trader enabled 2026-05-24. The check is per-filename
+        because the discovery loop reads ``_PAPER_STATE_REGISTRY`` directly.
+        """
+        _write_paper_state(
+            project_root / "data",
+            0,
+            filename="paper_futures_state.json",
+            cash_cents=10_050_000,
+            realized_pnl_cents=50_000,
+            trade_count=2,
+            winning_trades=1,
+        )
+        states = reader.read_paper_states()
+        futures_rows = [s for s in states if s.get("domain") == "futures"]
+        assert len(futures_rows) == 1, "futures row missing from dashboard discovery"
+        assert futures_rows[0]["label"] == "Futures"
+        assert futures_rows[0]["file"] == "paper_futures_state.json"
+        assert futures_rows[0]["total_pnl_cents"] == 50_000
+
 
 # ============================================================
 # DashboardDataReader — trade logs
