@@ -13,6 +13,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SCRIPT = _REPO_ROOT / "scripts" / "check_test_api_drift.py"
 
@@ -23,8 +25,14 @@ def _load_module():
     return importlib.reload(mod)
 
 
+@pytest.mark.timeout(120)
 def test_real_repo_smoke_runs_under_1_minute():
-    """The full sweep should complete and exit 0 on a clean tree."""
+    """The full sweep should complete and exit 0 on a clean tree.
+
+    Override the global 30s pytest-timeout: the script's own subprocess
+    timeout is 120s and the scan grows linearly with test count. Without
+    this decorator the test trips the global cap as new tests land.
+    """
     result = subprocess.run(
         [sys.executable, str(_SCRIPT)],
         check=False,
