@@ -94,7 +94,8 @@
   test_put_write_strategy
   test_weights_loader
   test_festina_writer
-  test_live_surface)
+  test_live_surface
+  test_es_surface)
  (libraries
   alcotest
   core

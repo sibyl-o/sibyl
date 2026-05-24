@@ -436,6 +436,14 @@ let read_options_chain t =
     ~path:(path_of t "options_chain.json")
     ~of_yojson:Message.options_chain_queue_of_yojson
 
+(* FU2: ES futures options chain — same schema as equity options chain, but
+   sourced from IBKR (via scripts/es_options_chain_fetcher.py) instead of
+   Alpaca. Separate file path so equity + futures surfaces don't collide. *)
+let read_es_options_chain t =
+  read_json
+    ~path:(path_of t "es_options_chain.json")
+    ~of_yojson:Message.options_chain_queue_of_yojson
+
 (* ── Spot prices (Python writes, OCaml reads) ── *)
 
 (** Read [spot_prices.json] (Python writes via
