@@ -2077,14 +2077,46 @@ let festina_write_command =
              bridge
              surfaces
          with
+         | Error e ->
+           eprintf "festina-write: writer failed: %s\n" e;
+           exit 1
          | Ok () ->
            printf
              "festina-write: wrote vol_term.json + vrp.json + \
               stress_headroom.json to %s\n"
-             ipc_base
-         | Error e ->
-           eprintf "festina-write: writer failed: %s\n" e;
-           exit 1)
+             ipc_base;
+           (* FU2 PR-3: optional ES futures stress headroom (Bates path).
+              Gated by env flag so the substrate ships defaulted-off; the
+              soak runbook flips it on after a week of side-by-side
+              journaling against the equity path. *)
+           let es_enabled =
+             match Sys.getenv "SIBYL_FESTINA_ES_BATES_ENABLED" with
+             | Some ("1" | "true" | "TRUE") -> true
+             | _ -> false
+           in
+           if es_enabled
+           then (
+             match Sibyl_trading.Es_surface.calibrate ~bridge with
+             | None ->
+               printf
+                 "festina-write: ES surface unavailable (no chain or fit \
+                  failed) — skipping es_stress_headroom.json\n"
+             | Some es_surface ->
+               (match
+                  Sibyl_trading.Festina_writer.write_es_stress_headroom
+                    ~enable_bates
+                    bridge
+                    es_surface
+                with
+                | Ok () ->
+                  printf
+                    "festina-write: wrote es_stress_headroom.json to %s\n"
+                    ipc_base
+                | Error e ->
+                  eprintf
+                    "festina-write: es_stress_headroom writer failed: %s\n"
+                    e;
+                  exit 1)))
 
 (* ── Main ────────────────────────────────────── *)
 
