@@ -120,7 +120,11 @@
     if (!verb) return;
 
     if (!last) {
-      verb.textContent = "—";
+      // Audit 2026-05-24 §1.10: an em-dash empty state made the recap
+      // bar look frozen on every page. Use an explicit "(no actions
+      // yet today)" so operators stop reading the dashboard as dead.
+      verb.textContent = "(no actions yet today)";
+      verb.className = "recap-verb verb-muted";
       target.textContent = "";
       lat.textContent = "";
       time.textContent = "";

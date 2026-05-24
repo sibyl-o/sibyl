@@ -439,9 +439,20 @@
           const cell = document.getElementById("topbar-ci-cell");
           if (cell) cell.title = `CI ${conclusion || "?"} ${ago} ago · ${(lastMain.headSha||"").slice(0,8)} · click for /cicd`;
         }
-      } catch (_) {
-        // 401 / network failure — leave the dot in its previous state
-        // rather than blinking; user might just be on a bad network.
+      } catch (err) {
+        // 401 / network failure. Per audit 2026-05-24 §1.11, the initial
+        // `CI —` placeholder used to stick forever when the very first
+        // poll failed — operator read "dashboard is frozen". Promote the
+        // first failure to a visible `CI ?` so the badge communicates
+        // "endpoint unreachable" rather than "no data yet". On subsequent
+        // failures keep the previous good state intact so a transient
+        // blip doesn't flap a healthy badge.
+        if (txt.textContent === "CI —" || txt.textContent === "—" || !txt.textContent.trim()) {
+          dot.className = "conn-dot";
+          txt.textContent = "CI ?";
+          const cell = document.getElementById("topbar-ci-cell");
+          if (cell) cell.title = `CI endpoint unreachable: ${(err && err.message) || err}`;
+        }
       }
     },
 

@@ -398,9 +398,21 @@ class TestFreshnessState:
         )
 
     def test_stale_above_stale_threshold(self):
+        # Audit 2026-05-24 §2.1: stale boundary now uses
+        # `STALE_GRACE_FACTOR=1.5` (threshold × 1.5). 4000s on a 3600s
+        # threshold is only 1.11× — within grace, so the cell is `warn`,
+        # not `stale`. Going to 6000s (1.67×) puts us past grace.
         assert (
-            self._state(age_s=4000, threshold_s=3600, warn_threshold_s=2700, sidecar=None)
+            self._state(age_s=6000, threshold_s=3600, warn_threshold_s=2700, sidecar=None)
             == "stale"
+        )
+
+    def test_warn_within_grace_band(self):
+        # Regression guard for §2.1: pre-fix, any age > threshold returned
+        # `stale` (the bug that painted ~17 cells red every day). Post-fix,
+        # the grace band (threshold..threshold×1.5) returns `warn`.
+        assert (
+            self._state(age_s=4000, threshold_s=3600, warn_threshold_s=2700, sidecar=None) == "warn"
         )
 
     def test_writer_empty_takes_precedence_over_warn_when_both_zero(self):
@@ -1111,7 +1123,10 @@ class TestDataFreshness:
     def test_stale_file(self, reader: DashboardDataReader, project_root: Path):
         p = project_root / "models" / "registry.json"
         p.write_text("{}")
-        old_time = time.time() - 700_000  # ~8 days
+        # Audit 2026-05-24 §2.1: stale boundary uses 1.5× grace factor.
+        # Model registry is weekly cadence (604800s); 1.5× = 907200s.
+        # 1_100_000s (~12.7 days) is comfortably past grace → stale.
+        old_time = time.time() - 1_100_000
         os.utime(p, (old_time, old_time))
         result = reader.read_data_freshness()
         registry_entry = next((s for s in result["sources"] if s["name"] == "Model Registry"), None)

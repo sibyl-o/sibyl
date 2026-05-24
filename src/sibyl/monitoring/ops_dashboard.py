@@ -81,6 +81,22 @@ _KNOWN_DOMAINS: tuple[str, ...] = tuple(
     sorted({domain for (domain, _label) in _PAPER_STATE_REGISTRY.values()})
 )
 
+# Freshness-classification grace factor.
+#
+# `_DATA_SOURCES` declares per-source thresholds in seconds (e.g. 86400 for a
+# daily source). Without a grace factor, a daily source that ingests at
+# midnight UTC turns red at the *next* midnight UTC — even though "running
+# once per day" is on-cadence. The pre-fix dashboard painted ~17 cells red
+# every day under normal operation (audit 2026-05-24 §2.1).
+#
+# A 1.5× factor on the stale boundary means a daily source is red only after
+# 36h (one full cadence + half), which matches "the daily writer is now late
+# enough to investigate". The warn boundary (75% of threshold; line 1430)
+# remains unchanged so the amber band still fires at the same point and
+# operators get an early signal before stale.
+STALE_GRACE_FACTOR: float = 1.5
+
+
 # Data sources to check for freshness
 _DATA_SOURCES: list[tuple[str, str, int, str]] = [
     # (display_name, relative_path, stale_threshold_seconds, responsible_unit)
@@ -243,8 +259,11 @@ def _freshness_state(
     explicitly zero (not absent) for writer-empty to fire — keeps the
     classification backwards-compatible with sidecars that don't carry
     counters yet.
+
+    The stale boundary uses :data:`STALE_GRACE_FACTOR` (1.5×) so a daily
+    source that ran on cadence doesn't flash red at the next midnight.
     """
-    if age_s > threshold_s:
+    if age_s > threshold_s * STALE_GRACE_FACTOR:
         return "stale"
     # Writer-empty: only flag when both counters present AND both zero.
     # Either field absent → fall through to time-based classification,
@@ -1479,7 +1498,11 @@ class DashboardDataReader:
                 age_s = time.time() - mtime
                 entry["exists"] = True
                 entry["age_s"] = round(age_s, 1)
-                entry["stale"] = age_s > threshold_s
+                # Keep the boolean consistent with `_freshness_state`'s
+                # stale boundary so `stale_count`, `_severity` sort, and
+                # the per-cell `state` field never disagree (audit
+                # 2026-05-24 §2.1).
+                entry["stale"] = age_s > threshold_s * STALE_GRACE_FACTOR
                 entry["last_updated"] = datetime.fromtimestamp(mtime, tz=UTC).isoformat()
                 entry["state"] = _freshness_state(
                     age_s=age_s,

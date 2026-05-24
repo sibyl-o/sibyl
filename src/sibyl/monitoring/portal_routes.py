@@ -5173,9 +5173,28 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 limit=20,
             )
             cutoff = datetime.now(UTC) - timedelta(hours=1)
+            # Audit 2026-05-24 §1.5: a cascade like the MLB empty-side
+            # bug can write 10+ near-identical anomaly lessons in a
+            # minute. Each one already carries `detail['dedup_key']`
+            # (written by anomaly_to_ticket.py:366), but the worklist
+            # didn't consult it — operator saw 13 worklist rows for 1
+            # logical problem. Group by dedup_key here so each unique
+            # cause appears once. Lessons without a dedup_key still
+            # render (no grouping key available — best to surface).
+            seen_dedup_keys: set[str] = set()
             for lesson in recent_anomalies:
                 if lesson.created_at and lesson.created_at < cutoff:
                     continue
+                # Use getattr so test fakes (or future Lesson subclasses
+                # that may not carry a `detail` field) don't trip the
+                # broad except below and silently swallow the whole
+                # anomaly block.
+                detail = getattr(lesson, "detail", None) or {}
+                dedup_key = detail.get("dedup_key") if isinstance(detail, dict) else None
+                if dedup_key:
+                    if dedup_key in seen_dedup_keys:
+                        continue
+                    seen_dedup_keys.add(dedup_key)
                 # Audit 2026-05-04 atomic-trace BUG #7: indicate
                 # truncation visibly with `…` so the operator knows the
                 # summary was cut. Without this, a 200-char summary
@@ -5196,6 +5215,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                         "link": f"architect#lesson-{lesson.id}",
                         "ts": lesson.created_at.isoformat() if lesson.created_at else None,
                         "lesson_id": lesson.id,
+                        "dedup_key": dedup_key,
                     }
                 )
         except Exception as exc:  # noqa: BLE001
