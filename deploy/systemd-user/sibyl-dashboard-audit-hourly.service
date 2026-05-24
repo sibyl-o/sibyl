@@ -6,6 +6,12 @@ After=network-online.target sibyl-dashboard.service
 Type=oneshot
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
+# User scope: the runner needs Playwright Chromium under
+# ~/.cache/ms-playwright (only present in the sibyl user's cache)
+# AND `systemctl --user show sibyl-dashboard.service` to learn the
+# dashboard's start time. Running as root in system scope had neither.
+# Audit 2026-05-24 §1.1: the hourly audit had been silently failing
+# for hours producing empty data/dashboard-audit/<ts>/ directories.
 ExecStart=/home/sibyl/sibyl/scripts/dashboard_audit_runner.sh
 StandardOutput=journal
 StandardError=journal

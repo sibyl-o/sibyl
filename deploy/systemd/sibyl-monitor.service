@@ -5,6 +5,11 @@ Wants=network-online.target postgresql.service
 
 [Service]
 Type=oneshot
+# Audit 2026-05-24 §1.1: pre-fix, this ran as root which conflicted
+# with PG creds + data/ ownership. Pin to sibyl user (consistent with
+# every other paper-trading-adjacent unit).
+User=sibyl
+Group=sibyl
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl monitor check \

@@ -7,6 +7,13 @@ Conflicts=sibyl-ingest-bulk.service
 
 [Service]
 Type=oneshot
+# Audit 2026-05-24 §1.1: pre-fix, this ran as root by default. The
+# ingest writes to /home/sibyl/sibyl/data/ (parquet sidecars + freshness
+# markers) and reads PG via sibyl-user-owned credentials. Running as
+# root + ProtectSystem=strict + ReadWritePaths=...logs only meant the
+# ingest exited 1 trying to write to data/. Pin to sibyl user.
+User=sibyl
+Group=sibyl
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl ingest nfl news --backfill
@@ -15,7 +22,9 @@ MemoryMax=512M
 NoNewPrivileges=yes
 ProtectSystem=strict
 PrivateTmp=yes
-ReadWritePaths=/home/sibyl/sibyl/logs
+# data/ writes for parquet ingest + .last_check sidecars (freshness
+# panel reads these); logs/ for structlog output.
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data
 ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
 StandardOutput=journal
 StandardError=journal
