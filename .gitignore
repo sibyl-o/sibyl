@@ -69,7 +69,6 @@ data/equities_earnings_features/
 
 # Operator-local scripts
 scripts/*.local
-scripts/deploy-local.sh
 
 # Ephemeral watch outputs
 watch_*
