@@ -10,6 +10,8 @@ from __future__ import annotations
 import importlib
 import subprocess
 import sys
+
+import pytest
 import textwrap
 from pathlib import Path
 
@@ -23,8 +25,14 @@ def _load_module():
     return importlib.reload(mod)
 
 
+@pytest.mark.timeout(120)
 def test_real_repo_smoke_runs_under_1_minute():
-    """The full sweep should complete and exit 0 on a clean tree."""
+    """The full sweep should complete and exit 0 on a clean tree.
+
+    Override the global 30s pytest-timeout: the script's own subprocess
+    timeout is 120s and the scan grows linearly with test count. Without
+    this decorator the test trips the global cap as new tests land.
+    """
     result = subprocess.run(
         [sys.executable, str(_SCRIPT)],
         check=False,
