@@ -37,6 +37,26 @@ class TestRootMapping:
         assert builder.ROOT_TO_YF["MNQ"] == builder.ROOT_TO_YF["NQ"]
         assert builder.ROOT_TO_YF["M2K"] == builder.ROOT_TO_YF["RTY"]
         assert builder.ROOT_TO_YF["MYM"] == builder.ROOT_TO_YF["YM"]
+        # VXM (Micro VIX) also shares the ^VIX proxy with VX.
+        assert builder.ROOT_TO_YF["VXM"] == builder.ROOT_TO_YF["VX"]
+
+    def test_all_specs_mapped(self, builder):
+        """Every root in configs/futures_specs.json must have a yfinance
+        mapping (FU1 PR-2, audit 2026-05-24). Catches the recurring
+        "spec adds a root but builder forgets the mapping" drift."""
+        import json
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parents[3]
+        specs = json.loads((repo / "configs" / "futures_specs.json").read_text())
+        spec_roots = set(specs["families"].keys())
+        mapped = set(builder.ROOT_TO_YF.keys())
+        missing = spec_roots - mapped
+        assert not missing, (
+            f"{len(missing)} root(s) in configs/futures_specs.json have no yfinance "
+            f"mapping in ROOT_TO_YF: {sorted(missing)}. Add =F mapping or document the "
+            f"IBKR-fallback case in docs/scoping/2026-05-24_fu1_root_list.md."
+        )
 
 
 class TestWriteParquet:
