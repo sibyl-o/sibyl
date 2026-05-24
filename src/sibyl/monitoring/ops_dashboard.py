@@ -63,6 +63,10 @@ _PAPER_STATE_REGISTRY: dict[str, tuple[str, str]] = {
     "paper_equities_state.json": ("equities", "Equities"),
     "paper_weather_fx_state.json": ("weather", "Weather FX"),
     "paper_vrp_state.json": ("vrp", "VRP Harvest"),
+    # Futures (CME ES/MES/ZN/ZB/VX via TSMOM + beta overlay). Paper
+    # trader was enabled 2026-05-24 with checkpoint_path wired in the
+    # same PR that registered front-month contracts (#378).
+    "paper_futures_state.json": ("futures", "Futures"),
 }
 
 
