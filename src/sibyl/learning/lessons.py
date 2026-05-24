@@ -73,6 +73,7 @@ class Lesson:
     links: dict[str, Any] | None = None
     confidence: float | None = None
     superseded_by: int | None = None
+    caused_by_ticket_id: int | None = None
 
     @classmethod
     def from_row(cls, row: tuple[Any, ...]) -> Lesson:
@@ -87,6 +88,7 @@ class Lesson:
             links=(row[7] if row[7] is None or isinstance(row[7], dict) else json.loads(row[7])),
             confidence=row[8],
             superseded_by=row[9],
+            caused_by_ticket_id=row[10] if len(row) > 10 else None,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -102,10 +104,14 @@ class Lesson:
             "links": self.links,
             "confidence": self.confidence,
             "superseded_by": self.superseded_by,
+            "caused_by_ticket_id": self.caused_by_ticket_id,
         }
 
 
-_COLUMNS = "id, created_at, source, kind, domain, summary, detail, links, confidence, superseded_by"
+_COLUMNS = (
+    "id, created_at, source, kind, domain, summary, detail, links, confidence, "
+    "superseded_by, caused_by_ticket_id"
+)
 
 
 class LessonsStore:
@@ -124,12 +130,19 @@ class LessonsStore:
         domain: str | None = None,
         links: dict[str, Any] | None = None,
         confidence: float | None = None,
+        caused_by_ticket_id: int | None = None,
     ) -> int:
         """Insert a lesson row; return the new id.
 
         Best-effort schema validation: kind must be in VALID_KINDS,
         confidence (if set) must be in [0, 1]. PG also enforces these
         via CHECK constraints — this raises before the DB roundtrip.
+
+        ``caused_by_ticket_id`` closes the learning loop: when the
+        tournament (or any consumer) finishes a HYPOTHESIS ticket and
+        writes a lesson summarizing the outcome, this FK points back to
+        the ticket that motivated it. Symmetric with
+        ``ResearchQueue.enqueue(..., caused_by_lesson_id=...)``.
         """
         if kind not in VALID_KINDS:
             raise ValueError(f"invalid kind: {kind!r} (valid: {sorted(VALID_KINDS)})")
@@ -145,8 +158,8 @@ class LessonsStore:
         with self._db.transaction() as conn, conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO lessons "
-                "(source, kind, domain, summary, detail, links, confidence) "
-                "VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s) "
+                "(source, kind, domain, summary, detail, links, confidence, caused_by_ticket_id) "
+                "VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s) "
                 "RETURNING id",
                 (
                     source,
@@ -156,6 +169,7 @@ class LessonsStore:
                     json.dumps(detail),
                     json.dumps(links) if links is not None else None,
                     confidence,
+                    caused_by_ticket_id,
                 ),
             )
             (lesson_id,) = cur.fetchone()

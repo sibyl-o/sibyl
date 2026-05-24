@@ -3230,6 +3230,34 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             "anomaly_to_ticket_subscriber": anom_state,
         }
 
+    @router.get("/api/portal/lessons/embeddings_status")
+    async def api_lessons_embeddings_status(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Health of the lessons-vector LanceDB sidecar.
+
+        Surfaces the same payload as ``sibyl_lessons_search``'s
+        ``embeddings`` block so the dashboard can render a green/amber/
+        red tile next to the Live page's listener-health dot. Silent
+        embedding outages had been the failure mode — Mac sessions would
+        ask "what did we learn about kill-switch trips" and get an empty
+        result while the embedding endpoint was actually down.
+        """
+        try:
+            from sibyl.learning.lessons_vector import health_check
+
+            return health_check()
+        except Exception as exc:  # noqa: BLE001 — never break the dashboard
+            from datetime import UTC, datetime
+
+            return {
+                "status": "lancedb_missing",
+                "n_rows": None,
+                "last_indexed_at": None,
+                "checked_at": datetime.now(UTC).isoformat(),
+                "detail": f"health_check import failed: {exc!s}",
+            }
+
     # -- Risk time-series (audit visual-pass: bare-Python equity/drawdown) ---
     #
     # Phase L.10 visual review found the lower half of the Risk page was

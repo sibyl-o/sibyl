@@ -3515,6 +3515,26 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
 
+  /api/portal/lessons/embeddings_status:
+    get:
+      tags: [portal]
+      summary: LanceDB lessons-vector sidecar health
+      description: |
+        Surfaces the same payload as `sibyl_lessons_search`'s
+        `embeddings` block so the dashboard can render a green/amber/
+        red tile next to the listener-health dot. Five-state probe
+        (`ok` / `embed_down` / `lancedb_missing` / `empty` / `stale`).
+        Silent embedding outages had been the failure mode — Mac
+        sessions would ask "what did we learn about kill-switch
+        trips" and get an empty result while the Ollama embedding
+        endpoint was actually down.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
   /api/portal/opportunities/snapshot:
     get:
       tags: [portal]

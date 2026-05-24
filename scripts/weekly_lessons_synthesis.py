@@ -497,7 +497,13 @@ def _enqueue_hypotheses(
             "source_synthesis_lesson_id": synth_lesson_id,
         }
         try:
-            ticket_id = int(queue.enqueue("HYPOTHESIS", payload))
+            ticket_id = int(
+                queue.enqueue(
+                    "HYPOTHESIS",
+                    payload,
+                    caused_by_lesson_id=synth_lesson_id,
+                )
+            )
             enqueued.append(ticket_id)
             logger.info(
                 "enqueued HYPOTHESIS ticket %d from synthesis: %s",

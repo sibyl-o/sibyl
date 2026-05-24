@@ -218,6 +218,35 @@ class LiveTrader:
         self._trade_logger = trade_logger
         self._alert_manager = alert_manager
         self._reconciler = reconciler
+
+        # TRADE approval gate (ADR-005 §"PROMOTE auto-execution
+        # asymmetry" sibling). Constructed unconditionally so paper
+        # traders can opt into "observe" mode without LiveTrader
+        # rewiring — the gate's own SIBYL_TRADE_APPROVAL_MODE env knob
+        # picks between off/observe/live. Default `off` is a fast no-op
+        # for paper trades.
+        self._approval_gate: Any = None
+        try:
+            from sibyl.execution.trade_approval import (
+                ApprovalDenied,
+                TradeApprovalGate,
+                _env_mode,
+            )
+
+            mode = _env_mode("live" if self._config.mode == "live" else "off")
+            if mode != "off":
+                session_id = f"{self._config.mode}:{self._primary_venue}:{int(time.time())}"
+                self._approval_gate = TradeApprovalGate(session_id=session_id, mode=mode)
+                self._approval_denied_cls = ApprovalDenied
+                logger.info(
+                    "trade-approval gate active: mode=%s threshold=$%.2f session=%s",
+                    self._approval_gate.mode,
+                    self._approval_gate.threshold_usd,
+                    session_id,
+                )
+        except Exception as exc:  # noqa: BLE001 — gate must never block startup
+            logger.warning("trade-approval gate disabled (init failed: %s)", exc)
+            self._approval_gate = None
         self._price_feed = price_feed
         self._price_history = price_history
         self._on_cycle: Any = None  # Optional callback(trader) after each cycle
@@ -944,6 +973,8 @@ class LiveTrader:
                     self._signal_registry[signal.contract_id]["model_id"] = (
                         self._config.tournament_model_id
                     )
+                if not self._trade_approval_check(result.signal):
+                    continue
                 order = await self._executor.submit_signal(result.signal)
                 if self._audit is not None:
                     try:
@@ -1279,6 +1310,8 @@ class LiveTrader:
                             exc_info=True,
                         )
 
+                if not self._trade_approval_check(result.signal):
+                    continue
                 order = await self._executor.submit_signal(result.signal)
 
                 # Audit: log order sent
@@ -1425,6 +1458,65 @@ class LiveTrader:
     # ------------------------------------------------------------------
     # Fill handling
     # ------------------------------------------------------------------
+
+    def _trade_approval_check(self, signal: Signal) -> bool:
+        """Run the TRADE approval gate; return True if the order should
+        proceed, False if it must be skipped.
+
+        Mode dispatch lives inside the gate itself — this caller only
+        cares about the boolean. Failures from the gate (PG outage,
+        chat_actions hiccup) MUST NOT block the trader; in that case we
+        log + proceed. This is consistent with the rest of the
+        chat_actions surface: substrate availability never gates the
+        actual decision path.
+        """
+        gate = self._approval_gate
+        if gate is None:
+            return True
+        denied_cls = getattr(self, "_approval_denied_cls", None)
+        # Estimate notional from signal. Prices are cents (cf. CLAUDE.md
+        # "All monetary values in cents") so dollars = (price_cents *
+        # quantity) / 100.
+        try:
+            price_cents = float(getattr(signal, "price_cents", 0) or 0)
+            qty = float(getattr(signal, "quantity", 0) or 0)
+            notional_usd = max(0.0, (price_cents * qty) / 100.0)
+        except (TypeError, ValueError):
+            notional_usd = 0.0
+        side = getattr(signal, "side", None)
+        if side is None:
+            side_str = ""
+        elif hasattr(side, "value"):
+            side_str = str(side.value)
+        else:
+            side_str = str(side)
+        try:
+            gate.check(
+                notional_usd=notional_usd,
+                ticker=getattr(signal, "contract_id", "?"),
+                side=side_str,
+                extra={
+                    "strategy": getattr(signal, "strategy", ""),
+                    "domain": getattr(signal, "domain", ""),
+                    "edge_cents": getattr(signal, "edge_cents", None),
+                },
+            )
+            return True
+        except Exception as exc:  # noqa: BLE001
+            if denied_cls is not None and isinstance(exc, denied_cls):
+                logger.warning(
+                    "trade-approval skipped order: ticker=%s notional=$%.2f (%s)",
+                    getattr(signal, "contract_id", "?"),
+                    notional_usd,
+                    exc,
+                )
+                return False
+            # Substrate hiccup — proceed but log.
+            logger.warning(
+                "trade-approval gate raised non-denial (%s); proceeding",
+                exc,
+            )
+            return True
 
     def _on_fill_callback(self, order: Order, signal: Signal) -> None:
         """Sync callback from executor on fill events.

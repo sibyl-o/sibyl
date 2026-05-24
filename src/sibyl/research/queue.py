@@ -58,6 +58,7 @@ class Ticket:
     outcome: dict[str, Any] | None = None
     evidence_uri: str | None = None
     error_message: str | None = None
+    caused_by_lesson_id: int | None = None
 
     @classmethod
     def from_row(cls, row: tuple[Any, ...]) -> Ticket:
@@ -77,12 +78,14 @@ class Ticket:
             ),
             evidence_uri=row[11],
             error_message=row[12],
+            caused_by_lesson_id=row[13] if len(row) > 13 else None,
         )
 
 
 _COLUMNS = (
     "ticket_id, kind, payload, status, priority, retry_count, created_at, "
-    "claimed_at, completed_at, claimed_by, outcome, evidence_uri, error_message"
+    "claimed_at, completed_at, claimed_by, outcome, evidence_uri, error_message, "
+    "caused_by_lesson_id"
 )
 
 
@@ -100,20 +103,35 @@ class ResearchQueue:
         payload: dict[str, Any],
         *,
         priority: int = 5,
+        caused_by_lesson_id: int | None = None,
     ) -> int:
-        """Insert a new ticket; return the assigned ticket_id."""
+        """Insert a new ticket; return the assigned ticket_id.
+
+        ``caused_by_lesson_id`` is the FK back to the lesson that
+        motivated this ticket (set by the weekly synthesizer when it
+        spawns HYPOTHESIS tickets, anomaly subscriber when a settlement
+        loss triggers an audit, etc.). Lets the tournament close the
+        loop by writing a follow-up lesson with the symmetric
+        ``caused_by_ticket_id`` pointer.
+        """
         if kind not in VALID_KINDS:
             raise ValueError(f"invalid kind: {kind!r} (valid: {sorted(VALID_KINDS)})")
         if not isinstance(payload, dict):
             raise TypeError(f"payload must be dict, got {type(payload).__name__}")
         with self._db.transaction() as conn, conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO research_queue (kind, payload, priority) "
-                "VALUES (%s, %s::jsonb, %s) RETURNING ticket_id",
-                (kind, json.dumps(payload), priority),
+                "INSERT INTO research_queue (kind, payload, priority, caused_by_lesson_id) "
+                "VALUES (%s, %s::jsonb, %s, %s) RETURNING ticket_id",
+                (kind, json.dumps(payload), priority, caused_by_lesson_id),
             )
             (ticket_id,) = cur.fetchone()
-            logger.info("enqueued ticket %d kind=%s priority=%d", ticket_id, kind, priority)
+            logger.info(
+                "enqueued ticket %d kind=%s priority=%d caused_by_lesson=%s",
+                ticket_id,
+                kind,
+                priority,
+                caused_by_lesson_id,
+            )
             return int(ticket_id)
 
     def claim_next(
