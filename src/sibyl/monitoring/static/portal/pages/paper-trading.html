@@ -49,6 +49,36 @@
   </div>
 </div>
 
+<!-- Multi-horizon equities: per-horizon paper-trader sparklines so the
+     operator can see how the 21/42/63/84/175/252-day cohorts compare
+     to the canonical 252d trader. Closes audit 2026-05-24 §3c: the
+     /api/portal/equities-horizons endpoint already exists but had no
+     consumer; the comparison ADR-002's revisit trigger cares about
+     (rolling Rank IC across horizons) was invisible. -->
+<div class="widget" data-widget-id="paper-trading-horizons" style="margin-top: 8px">
+  <div class="widget-header">
+    <span class="title">Equities · multi-horizon comparison</span>
+    <span class="muted">21 / 42 / 63 / 84 / 175 / 252 day cohorts</span>
+  </div>
+  <div class="widget-body">
+    <div id="paper-trading-horizons-mount"></div>
+  </div>
+</div>
+
+<!-- DX paper strategies: per-OCaml-strategy NAV checkpoints. Closes
+     audit 2026-05-24 §3d: /api/portal/dx-strategies already returns
+     {strategy, nav_cents, realized_pnl_cents, unrealized_pnl_cents,
+     n_positions, age_s} but had no consumer. -->
+<div class="widget" data-widget-id="paper-trading-dx" style="margin-top: 8px">
+  <div class="widget-header">
+    <span class="title">DX paper strategies</span>
+    <span class="muted">delta-hedge · vol-arb · market-maker · per-strategy NAV</span>
+  </div>
+  <div class="widget-body">
+    <div id="paper-trading-dx-mount"></div>
+  </div>
+</div>
+
 <!-- Validator progress: per-architecture Brier scores -->
 <div class="widget" data-widget-id="paper-trading-validator" style="margin-top: 8px">
   <div class="widget-header">
@@ -426,14 +456,101 @@
     }
   }
 
+  // ─────────── 3c: multi-horizon equities sparklines ───────────
+  // One row per horizon (21/42/63/84/175/252-day cohort) sorted by
+  // horizon. Each row shows the inline sparkline of pnl_history,
+  // current equity, and open-positions count. The endpoint returns
+  // pnl_history as either {ts, equity_cents} entries OR raw cent
+  // values; handle both so an older paper_state format doesn't
+  // hide the widget.
+  function renderHorizons(horizons) {
+    const root = document.getElementById("paper-trading-horizons-mount");
+    if (!root) return;
+    if (!horizons || horizons.length === 0) {
+      root.innerHTML = `<div class="muted" style="font-size:11px">
+        no horizon cohort data — paper_state.json missing for all of
+        data/equities*/. The 252d trader writes data/paper_state.json
+        on every cycle; cohort traders write data/equities_h&lt;H&gt;/.
+      </div>`;
+      return;
+    }
+    const rows = horizons.map(h => {
+      const series = Array.isArray(h.pnl_history) ? h.pnl_history.map(p => {
+        if (typeof p === "number") return p;
+        if (p && typeof p === "object") return p.equity_cents ?? p.equity ?? 0;
+        return 0;
+      }) : [];
+      return {
+        horizon_days: h.horizon_days,
+        equity_cents: h.equity_cents,
+        open_positions: h.open_positions,
+        sparkline_values: series,
+        n_points: series.length,
+      };
+    });
+    W.DenseTable.render(root, {
+      pageSize: 25,
+      search: false,
+      columns: [
+        { key: "horizon_days", label: "Horizon",
+          render: r => `<strong>${r.horizon_days}d</strong>` },
+        { key: "equity_cents", label: "Equity",
+          render: r => fmtCents(r.equity_cents) },
+        { key: "open_positions", label: "Open" },
+        { key: "n_points", label: "Samples" },
+        { key: "sparkline_values", label: "Equity curve",
+          render: r => sparkline(r.sparkline_values) },
+      ],
+      rows,
+    });
+  }
+
+  // ─────────── 3d: DX per-strategy NAV table ───────────
+  // One row per OCaml DX paper strategy. Mirrors the existing
+  // /api/portfolio-greeks Δ Γ ν Θ aggregate but per-strategy so the
+  // operator can answer "which DX book is up today" without parsing
+  // dx_paper_*_checkpoint.json by hand.
+  function renderDxStrategies(strategies) {
+    const root = document.getElementById("paper-trading-dx-mount");
+    if (!root) return;
+    if (!strategies || strategies.length === 0) {
+      root.innerHTML = `<div class="muted" style="font-size:11px">
+        no DX strategy checkpoints found — data/dx_paper_*_checkpoint.json
+        absent. The OCaml DX engine writes these on every cycle when
+        delta-hedge / vol-arb / market-maker strategies are active.
+      </div>`;
+      return;
+    }
+    W.DenseTable.render(root, {
+      pageSize: 25,
+      search: false,
+      columns: [
+        { key: "strategy", label: "Strategy",
+          render: r => `<strong>${App.escapeHtml(String(r.strategy || ""))}</strong>` },
+        { key: "nav_cents", label: "NAV",
+          render: r => fmtCents(r.nav_cents) },
+        { key: "realized_pnl_cents", label: "Realized P&L",
+          render: r => `<span class="${pnlClass(r.realized_pnl_cents)}">${App.fmtUSDDelta((r.realized_pnl_cents||0)/100)}</span>` },
+        { key: "unrealized_pnl_cents", label: "Unrealized",
+          render: r => `<span class="${pnlClass(r.unrealized_pnl_cents)}">${App.fmtUSDDelta((r.unrealized_pnl_cents||0)/100)}</span>` },
+        { key: "n_positions", label: "Pos" },
+        { key: "age_s", label: "Age",
+          render: r => r.age_s == null ? "—" : App.fmtAge(r.age_s) },
+      ],
+      rows: strategies,
+    });
+  }
+
   async function loadPaperTrading() {
     try {
-      const [bookData, tournamentData, validatorData, tradesData, freshnessData] = await Promise.all([
+      const [bookData, tournamentData, validatorData, tradesData, freshnessData, horizonsData, dxData] = await Promise.all([
         App.fetchJSON("/api/portal/paper_trading").catch(() => ({ rows: [], summary: {} })),
         App.fetchJSON("/api/tournament").catch(() => ({ variants: [] })),
         App.fetchJSON("/api/portal/validator_progress").catch(() => ({ rows: [] })),
         App.fetchJSON("/api/trades?limit=50").catch(() => []),
         App.fetchJSON("/api/data-freshness").catch(() => ({ sources: [] })),
+        App.fetchJSON("/api/portal/equities-horizons").catch(() => ({ horizons: [] })),
+        App.fetchJSON("/api/portal/dx-strategies").catch(() => ({ strategies: [] })),
       ]);
       renderStrip(bookData.summary || {});
       renderFreshness(freshnessData);
@@ -444,6 +561,8 @@
       const variants = Array.isArray(tournamentData) ? tournamentData
         : (tournamentData.variants || tournamentData.rows || []);
       renderTournament(variants);
+      renderHorizons(horizonsData.horizons || []);
+      renderDxStrategies(dxData.strategies || []);
       renderValidator(validatorData.rows || []);
       renderActivity(Array.isArray(tradesData) ? tradesData : (tradesData.trades || []));
     } catch (err) {
