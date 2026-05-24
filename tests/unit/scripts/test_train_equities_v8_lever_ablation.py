@@ -42,7 +42,9 @@ class TestBuildConfig:
         for lever in mod.LEVERS:
             actual = getattr(cfg, lever)
             expected = lever == on_lever
-            assert actual is expected, f"lever={lever} on_run={on_lever}: got {actual}, want {expected}"
+            assert actual is expected, (
+                f"lever={lever} on_run={on_lever}: got {actual}, want {expected}"
+            )
 
     def test_output_dir_encodes_lever_and_date(self):
         cfg = mod.build_config("rank_normalize", "2026-05-24")
@@ -134,7 +136,7 @@ class TestRunTrainingFailure:
             rc = mod.run("use_meta_features", "2026-05-24", dry_run=False)
 
         assert rc == 1
-        comp = (tmp_path / "data" / "equities_v8_lever_ablation_use_meta_features.json")
+        comp = tmp_path / "data" / "equities_v8_lever_ablation_use_meta_features.json"
         assert comp.exists()
         payload = json.loads(comp.read_text())
         assert "simulated training crash" in payload["error"]

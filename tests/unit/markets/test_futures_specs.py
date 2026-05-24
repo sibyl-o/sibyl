@@ -62,8 +62,21 @@ class TestRootCoverage:
     ) -> None:
         """Specific guard against accidentally reverting the FU1 PR-1 additions."""
         fu1_additions = {
-            "YM", "MYM", "ZC", "ZW", "ZS", "ZL", "ZM",
-            "6A", "6C", "6S", "PL", "PA", "HO", "RB", "BZ",
+            "YM",
+            "MYM",
+            "ZC",
+            "ZW",
+            "ZS",
+            "ZL",
+            "ZM",
+            "6A",
+            "6C",
+            "6S",
+            "PL",
+            "PA",
+            "HO",
+            "RB",
+            "BZ",
         }
         # Spec coverage
         missing_in_spec = fu1_additions - set(registry.all_roots())

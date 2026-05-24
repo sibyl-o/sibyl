@@ -66,8 +66,21 @@ _NAM_DAILY_VARS = ",".join(
 # NDFD is US-only; matches the HRRR support list. Cities outside the CONUS
 # silently report `n_sources_available - 1` rather than failing the run.
 _US_CITIES = {
-    "ATL", "BOS", "CHI", "DCA", "DEN", "DFW", "DTW", "LAX",
-    "MIA", "MSP", "NYC", "PHX", "SEA", "SFO", "STL",
+    "ATL",
+    "BOS",
+    "CHI",
+    "DCA",
+    "DEN",
+    "DFW",
+    "DTW",
+    "LAX",
+    "MIA",
+    "MSP",
+    "NYC",
+    "PHX",
+    "SEA",
+    "SFO",
+    "STL",
 }
 
 

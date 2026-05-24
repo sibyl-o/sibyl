@@ -96,12 +96,14 @@ class TestResolveFrontMonth:
     async def test_picks_earliest_future_expiry(self, stub_ib_async):
         # Mix of past, near, and far expirations — fetcher must pick the
         # earliest one that's >= today
-        ib = _make_ib_mock_for_resolve([
-            "20200101",  # past — must be ignored
-            "29990101",  # far future
-            "20999999",  # garbage — must be ignored
-            "29990115",  # near-far — should win over the 0101 one only if earlier
-        ])
+        ib = _make_ib_mock_for_resolve(
+            [
+                "20200101",  # past — must be ignored
+                "29990101",  # far future
+                "20999999",  # garbage — must be ignored
+                "29990115",  # near-far — should win over the 0101 one only if earlier
+            ]
+        )
         result = await mod.resolve_front_month_es(ib)
         assert result.lastTradeDateOrContractMonth == "29990101"
 
@@ -149,40 +151,47 @@ class TestRunOnceWiring:
 
         # Mock resolve + fetch_chain to inject deterministic data
         monkeypatch.setattr(
-            mod, "resolve_front_month_es",
-            AsyncMock(return_value=SimpleNamespace(
-                lastTradeDateOrContractMonth="20260619",
-                conId=12345678,
-            )),
+            mod,
+            "resolve_front_month_es",
+            AsyncMock(
+                return_value=SimpleNamespace(
+                    lastTradeDateOrContractMonth="20260619",
+                    conId=12345678,
+                )
+            ),
         )
         monkeypatch.setattr(
-            mod, "fetch_chain",
-            AsyncMock(return_value={
-                "underlying": "ES",
-                "front_month": "20260619",
-                "spot": 5382.0,
-                "contracts": [
-                    {
-                        "occ_symbol": "ES_20260619_C_5400",
-                        "underlying": "ES",
-                        "strike": 5400.0,
-                        "expiry": "20260619",
-                        "type": "call",
-                        "bid": 12.5, "ask": 12.75, "last": 12.6,
-                        "iv": 0.15, "delta": 0.45,
-                        "gamma": 0.001, "theta": -0.5, "vega": 8.2,
-                    },
-                ],
-            }),
+            mod,
+            "fetch_chain",
+            AsyncMock(
+                return_value={
+                    "underlying": "ES",
+                    "front_month": "20260619",
+                    "spot": 5382.0,
+                    "contracts": [
+                        {
+                            "occ_symbol": "ES_20260619_C_5400",
+                            "underlying": "ES",
+                            "strike": 5400.0,
+                            "expiry": "20260619",
+                            "type": "call",
+                            "bid": 12.5,
+                            "ask": 12.75,
+                            "last": 12.6,
+                            "iv": 0.15,
+                            "delta": 0.45,
+                            "gamma": 0.001,
+                            "theta": -0.5,
+                            "vega": 8.2,
+                        },
+                    ],
+                }
+            ),
         )
 
         with pytest.MonkeyPatch.context() as m:
-            m.setitem(
-                sys.modules, "sibyl.exchanges.ibkr.gateway", mock_gateway_module
-            )
-            m.setitem(
-                sys.modules, "sibyl.exchanges.ibkr.auth", mock_auth_module
-            )
+            m.setitem(sys.modules, "sibyl.exchanges.ibkr.gateway", mock_gateway_module)
+            m.setitem(sys.modules, "sibyl.exchanges.ibkr.auth", mock_auth_module)
             n = await mod.run_once(host="127.0.0.1", port=4002, client_id=99)
 
         assert n == 1
