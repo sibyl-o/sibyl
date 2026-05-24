@@ -58,7 +58,9 @@ class TestFeatureNames:
 
     def test_feature_names_count(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
-        assert len(names) == 325  # +2 for llm_lead_time_weeks, llm_lead_time_x_capex_ratio (Phase 2B)
+        assert (
+            len(names) == 325
+        )  # +2 for llm_lead_time_weeks, llm_lead_time_x_capex_ratio (Phase 2B)
 
     def test_feature_names_are_strings(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
