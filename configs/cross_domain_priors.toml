@@ -1,0 +1,47 @@
+# Cross-domain Bayesian prior sharing (Phase 3 of consolidation 2026-05-24).
+#
+# Each [[bridge]] declaratively maps a source domain's posterior field to
+# a target domain's prior. Read by sibyl.learning.cross_domain_priors at
+# trader startup. All bridges OFF by default — set enabled=true per-bridge
+# after a 4-week soak (compare with-bridge vs without-bridge metrics).
+#
+# transform: must be one of the named transforms in
+# sibyl.learning.cross_domain_priors.NAMED_TRANSFORMS.
+# Common choices: "identity", "negate", "negate_half", "half", "third",
+# "tenth", "clip_0_1", "clip_neg1_1", "signed_square".
+
+# ------------------------------------------------------------ economics → equities
+
+[[bridge]]
+source_domain   = "economics"
+source_artifact = "models/economics_bayesian_v3/posterior.json"
+source_field    = "regime_posterior_hawkish_prob"
+target_domain   = "equities"
+target_field    = "sector_regime_rate_sensitive_loading"
+transform       = "negate_half"
+enabled         = false
+description     = "FOMC hawkish posterior → down-weight rate-sensitive equity sectors"
+
+# ------------------------------------------------------------ weather → economics
+
+[[bridge]]
+source_domain   = "weather"
+source_artifact = "models/weather_v2/posterior.json"
+source_field    = "extreme_event_prob_30d"
+target_domain   = "economics"
+target_field    = "supply_disruption_prior"
+transform       = "third"
+enabled         = false
+description     = "Extreme-weather probability → supply-chain disruption prior for economics"
+
+# ------------------------------------------------------------ economics → futures
+
+[[bridge]]
+source_domain   = "economics"
+source_artifact = "models/economics_bayesian_v3/posterior.json"
+source_field    = "regime_posterior_hawkish_prob"
+target_domain   = "futures"
+target_field    = "rate_vol_prior"
+transform       = "half"
+enabled         = false
+description     = "FOMC hawkish posterior → elevated rate-vol prior on ZN/ZB futures"
