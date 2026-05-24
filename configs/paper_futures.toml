@@ -15,6 +15,13 @@ max_daily_loss_pct = 0.05
 max_drawdown_pct = 0.20
 max_consecutive_errors = 10
 max_total_exposure_pct = 0.50
+# Per-contract cap. Default 0.05 (5%) targets binary prediction
+# markets where positions sit at $1-$100 notional; vol-targeted futures
+# routinely take 10-20% notional per leg (MES @ ~$7500/contract × 2 =
+# 15% of $100k). Raised to 0.25 so the TSMOM/beta-overlay sizing isn't
+# clipped to zero on every signal. The 0.50 max_total_exposure_pct
+# remains the aggregate brake.
+max_position_pct = 0.25
 enforce_feature_health = false
 enforce_kill_switch = true
 enforce_position_limits = true
@@ -47,3 +54,17 @@ domain = "futures"
 poll_interval_seconds = 86400.0         # Monthly rebalance — daily wakeups suffice
 paper_spread_cents = 1
 paper_slippage_cents = 1
+# Front-month contracts for the 5 enabled_roots above. PaperMarketClient
+# requires explicit registration before accepting orders — without these
+# the TSMOM signals trip "Contract VXM26 not registered" at cycle 1.
+# When a contract rolls (~3rd-friday-of-month for ES/MES/VX, quarterly
+# for ZN/ZB) update this list to the next expiry. ROOT + YEAR-2-digit +
+# MONTH-CODE: H=Mar M=Jun U=Sep Z=Dec; ES/MES/VX use front-month, ZN/ZB
+# use front-quarter.
+contract_ids = [
+    "ESM26",   # E-mini S&P, Jun 2026
+    "MESM26",  # Micro E-mini S&P, Jun 2026
+    "ZNM26",   # 10Y Treasury, Jun 2026 (quarterly)
+    "ZBM26",   # 30Y Treasury, Jun 2026 (quarterly)
+    "VXM26",   # VIX, Jun 2026
+]
