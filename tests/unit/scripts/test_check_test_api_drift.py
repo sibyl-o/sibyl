@@ -10,10 +10,10 @@ from __future__ import annotations
 import importlib
 import subprocess
 import sys
-
-import pytest
 import textwrap
 from pathlib import Path
+
+import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SCRIPT = _REPO_ROOT / "scripts" / "check_test_api_drift.py"
