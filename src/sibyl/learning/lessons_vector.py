@@ -224,12 +224,22 @@ def health_check() -> dict[str, Any]:
                 result["status"] = "empty"
                 result["detail"] = "LanceDB table exists but is empty"
                 return result
+            # `table.search()` without a query vector returns rows in
+            # whatever physical layout LanceDB picks — NOT ordered by
+            # any column. Sorting by `created_at` requires either a
+            # newer LanceDB's `.order_by()` (not in every version we
+            # support) or a pandas-side max. Pandas-side is cheap when
+            # we project to just the one column (no 768-dim vector
+            # payload) and robust across LanceDB versions.
+            last_iso: str | None = None
             try:
-                last = table.search().select(["created_at"]).limit(1).to_list()
-            except Exception:  # noqa: BLE001 — fall back to fuller scan
-                last = []
-            if last:
-                result["last_indexed_at"] = last[0].get("created_at")
+                ts_df = table.search().select(["created_at"]).limit(n_rows).to_pandas()
+                if not ts_df.empty and "created_at" in ts_df.columns:
+                    last_iso = str(ts_df["created_at"].max())
+            except Exception:  # noqa: BLE001 — fall back to None
+                last_iso = None
+            if last_iso:
+                result["last_indexed_at"] = last_iso
     except Exception as exc:  # noqa: BLE001
         result["status"] = "lancedb_missing"
         result["detail"] = f"lancedb access failed: {exc!s}"
