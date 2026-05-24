@@ -1,0 +1,32 @@
+[Unit]
+Description=Sibyl memory-pressure probe (PSI + MemAvailable, hysteresis-driven webhooks)
+Documentation=file:/home/sibyl/sibyl/src/sibyl/monitoring/memory_pressure.py
+StartLimitBurst=5
+StartLimitIntervalSec=300
+
+# Postmortem 2026-05-13 §X + /tmp resize 2026-05-24 — gmk has had OOM
+# cascades. This probe reads /proc/meminfo + /proc/pressure/memory each
+# minute and emits webhook alerts at YELLOW (1 GiB) / RED (256 MiB) so
+# the operator sees memory drift before the OOM killer fires.
+# Companion to per-unit MemoryMax= drop-ins under .service.d/.
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+ExecStartPre=/bin/sh -c '[ "$$PWD" = "/home/sibyl/sibyl" ] || exit 1'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python -m sibyl.monitoring.memory_pressure
+Restart=on-failure
+RestartSec=10
+# Probe itself uses very little memory; cap defensively so a runaway leak
+# in the monitor doesn't make the thing it monitors worse.
+MemoryMax=128M
+Nice=10
+StandardOutput=journal
+StandardError=journal
+
+# Pass-through tunables — leave empty in the unit; operator sets via
+# /etc/sibyl/env if defaults need adjustment.
+EnvironmentFile=-/etc/sibyl/env
+
+[Install]
+WantedBy=default.target
