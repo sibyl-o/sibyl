@@ -1,0 +1,15 @@
+[Unit]
+Description=Boot-kick for sibyl-memory-pressure.service (re-arm if service stopped)
+
+# The service is Restart=on-failure and runs forever, so this timer is
+# mostly a safety net — if the operator manually stops the probe, the
+# next OnBootSec / OnUnitInactiveSec fires it back up.
+# Probe cadence is in-process (SIBYL_MEMORY_PROBE_INTERVAL_S, default 60s).
+
+[Timer]
+OnBootSec=1m
+OnUnitInactiveSec=5m
+Unit=sibyl-memory-pressure.service
+
+[Install]
+WantedBy=timers.target
