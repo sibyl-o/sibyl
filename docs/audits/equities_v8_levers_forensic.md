@@ -89,3 +89,61 @@ v7-tuned hyperparameters, they hurt. The right ablation is one-at-a-time.
   CostAwareRebalancer would give bigger Sharpe lift via decorrelation. The
   prep agent (`trig_01TmZMXmbTVZRhp66emCgzzF`, fires 2026-05-06T10:00Z)
   publishes the implementation blueprint for the OpenAI path.
+
+---
+
+## PR-2.E3 — one-at-a-time ablation results (TEMPLATE)
+
+This section is filled in by the operator after running the three
+ablations on gmk. The ablation script (`scripts/train_equities_v8_lever_ablation.py`,
+shipped in PR #380 substrate) is invoked once per lever:
+
+```bash
+ssh gmk
+cd /home/sibyl/sibyl && git pull
+for lever in residualize_target rank_normalize use_meta_features; do
+  .venv/bin/python scripts/train_equities_v8_lever_ablation.py --lever $lever \
+    --model-id-suffix "$(date -u +%Y%m%d)" \
+    | tee /tmp/v8_lever_${lever}_$(date -u +%Y%m%d).log
+done
+```
+
+Each run writes:
+- `data/equities_v8_lever_ablation_<lever>.json` — comparison row vs v7
+- `models/equities_v8_<lever>_<date>/` — model directory
+- `models/registry.json` entry with status=`experimental`
+
+### Per-lever verdict table
+
+Fill in after each run completes. v7 baseline (frozen):
+`rank_ic=0.1391, rank_ic_ir=1.0559, hit_rate=0.8986`.
+
+Classification thresholds:
+- **NEUTRAL** (|Δrank_ic| < 1%): safe to enable but default False
+- **ADDITIVE** (Δrank_ic > +2%): promote as v9 candidate
+- **DEGRADES** (Δrank_ic < −2%): permanently disable in `v8_alpha_preset()`
+
+| Lever | Date | rank_ic | Δ | Δ% | rank_ic_ir | hit_rate | Verdict |
+|---|---|---|---|---|---|---|---|
+| `residualize_target` | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
+| `rank_normalize` | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
+| `use_meta_features` | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
+
+### Decisions captured
+
+For each row above:
+
+- **NEUTRAL**: leave defaults alone; document the harmless lever.
+- **ADDITIVE**: open a follow-up PR registering the model as a v9
+  candidate with status=`shadow_production`, then 4-week soak per
+  ADR-005 §"Autonomous promotion" before any live routing.
+- **DEGRADES**: open a follow-up PR pinning the lever to `False` in
+  `EquitiesTrainerConfig.v8_alpha_preset()` with a comment pointing
+  at this section.
+
+### Cross-references
+
+- Stacked-levers result (above): the original 2026-05-02 forensic that
+  motivated this one-at-a-time pass.
+- Substrate PR: #380 (lands `train_equities_v8_lever_ablation.py`).
+- Tracking: TODOS #44 (PR-2.E3).
