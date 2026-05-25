@@ -1,0 +1,170 @@
+{
+  "positions": [
+    {
+      "instrument": [
+        "Future",
+        {
+          "underlying": "AXON",
+          "expiry": [ "Perpetual" ],
+          "multiplier": 1,
+          "tick_size_cents": 1,
+          "exchange": [ "Alpaca" ]
+        }
+      ],
+      "quantity": 1,
+      "avg_price_cents": 40429,
+      "unrealized_pnl_cents": -1829
+    },
+    {
+      "instrument": [
+        "Future",
+        {
+          "underlying": "CPRT",
+          "expiry": [ "Perpetual" ],
+          "multiplier": 1,
+          "tick_size_cents": 1,
+          "exchange": [ "Alpaca" ]
+        }
+      ],
+      "quantity": 15,
+      "avg_price_cents": 3320,
+      "unrealized_pnl_cents": 885
+    },
+    {
+      "instrument": [
+        "Future",
+        {
+          "underlying": "DRI",
+          "expiry": [ "Perpetual" ],
+          "multiplier": 1,
+          "tick_size_cents": 1,
+          "exchange": [ "Alpaca" ]
+        }
+      ],
+      "quantity": 2,
+      "avg_price_cents": 19250,
+      "unrealized_pnl_cents": 2202
+    },
+    {
+      "instrument": [
+        "Future",
+        {
+          "underlying": "FOXA",
+          "expiry": [ "Perpetual" ],
+          "multiplier": 1,
+          "tick_size_cents": 1,
+          "exchange": [ "Alpaca" ]
+        }
+      ],
+      "quantity": 7,
+      "avg_price_cents": 6320,
+      "unrealized_pnl_cents": 546
+    },
+    {
+      "instrument": [
+        "Future",
+        {
+          "underlying": "RMD",
+          "expiry": [ "Perpetual" ],
+          "multiplier": 1,
+          "tick_size_cents": 1,
+          "exchange": [ "Alpaca" ]
+        }
+      ],
+      "quantity": 2,
+      "avg_price_cents": 20526,
+      "unrealized_pnl_cents": 558
+    },
+    {
+      "instrument": [
+        "Future",
+        {
+          "underlying": "SYK",
+          "expiry": [ "Perpetual" ],
+          "multiplier": 1,
+          "tick_size_cents": 1,
+          "exchange": [ "Alpaca" ]
+        }
+      ],
+      "quantity": 1,
+      "avg_price_cents": 34280,
+      "unrealized_pnl_cents": -2632
+    },
+    {
+      "instrument": [
+        "Future",
+        {
+          "underlying": "TJX",
+          "expiry": [ "Perpetual" ],
+          "multiplier": 1,
+          "tick_size_cents": 1,
+          "exchange": [ "Alpaca" ]
+        }
+      ],
+      "quantity": 3,
+      "avg_price_cents": 15649,
+      "unrealized_pnl_cents": 534
+    },
+    {
+      "instrument": [
+        "Future",
+        {
+          "underlying": "VRSK",
+          "expiry": [ "Perpetual" ],
+          "multiplier": 1,
+          "tick_size_cents": 1,
+          "exchange": [ "Alpaca" ]
+        }
+      ],
+      "quantity": 2,
+      "avg_price_cents": 18438,
+      "unrealized_pnl_cents": -2654
+    }
+  ],
+  "available_cents": 19371016,
+  "total_equity_cents": 9850375,
+  "cycle_count": 29,
+  "total_orders": 0,
+  "saved_at": "2026-05-25T15:50:40.966707Z",
+  "kill_switch_state": {
+    "killed": false,
+    "reason": null,
+    "peak_equity_cents": 9850375,
+    "current_equity_cents": 9850375,
+    "day_start_equity_cents": 9850375,
+    "current_day": "2026-05-25",
+    "consecutive_errors": 0,
+    "events": []
+  },
+  "slippage_state": {
+    "mean_bps": 0.0,
+    "worst_bps": 0.0,
+    "count": 0,
+    "total_slippage_cents": 0,
+    "buy_mean_bps": 0.0,
+    "sell_mean_bps": 0.0
+  },
+  "order_tracker_state": {
+    "total_submitted": 0,
+    "total_filled": 0,
+    "total_cancelled": 0,
+    "total_stale": 0,
+    "in_flight_count": 0,
+    "in_flight": []
+  },
+  "pnl_tracker_state": {
+    "session_realized_cents": 0,
+    "session_unrealized_cents": -2390,
+    "total_fills": 0,
+    "last_equity_cents": 9850375,
+    "peak_equity_cents": 9850375,
+    "trough_equity_cents": 9850375
+  },
+  "greeks_snapshot": {
+    "delta": 0.0,
+    "gamma": 0.0,
+    "theta": 0.0,
+    "vega": 0.0,
+    "rho": 0.0
+  }
+}

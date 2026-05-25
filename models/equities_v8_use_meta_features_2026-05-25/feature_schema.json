@@ -1,0 +1,738 @@
+{
+  "schema_version": 1,
+  "model_id": "equities_v8_use_meta_features_2026-05-25",
+  "model_version": "252",
+  "written_at": "2026-05-25T15:21:29.440948+00:00",
+  "features": [
+    {
+      "name": "sma_50_ratio",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sma_200_ratio",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sma_20_50_cross",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sma_50_200_cross",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "macd_signal",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "atr_14",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "atr_ratio",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "ret_63d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "ret_126d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "ret_252d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "vol_21d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "vol_63d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "vol_ratio",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "high_52w_pct",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "drawdown_from_high",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "adv_20",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "illiquidity_amihud",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "turnover_1m",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "max_ret_1m",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "dollar_volume_1m",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "pe_ratio",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "pb_ratio",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "ps_ratio",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "ev_ebitda",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "roe",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "roa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "roic",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gross_margin",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "operating_margin",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "net_margin",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "debt_to_equity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "current_ratio",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "payout_ratio",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "revenue_per_share",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "margin_expansion",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "ev_to_revenue",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "std_turn_60",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "investment_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "pe_vs_5y_avg",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "pb_vs_5y_avg",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "ev_ebitda_vs_5y_avg",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "margin_mean_reversion",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "roic_stability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "revenue_growth_3y",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "eps_growth_3y",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "fcf_growth_3y",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "margin_expansion_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "growth_stability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "growth_acceleration",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "peer_avg_momentum_1m",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "peer_avg_momentum_3m",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "peer_relative_valuation",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sr_pe_ratio",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sr_pb_ratio",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sr_ev_ebitda",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sr_roic",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sr_roe",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sr_gross_margin",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sr_operating_margin",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sr_debt_to_equity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sr_ret_3m",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "regime_duration_days",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "month_seasonal_return",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "value_momentum_intersectional",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "momentum_blend_3m_12m",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "reinvestment_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "capital_turnover_trend",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gross_margin_stability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "market_share_proxy",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "intangible_asset_ratio",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "intangible_adjusted_bm",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "roic_wacc_persistence",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "uw_insiderflow_buy_premium_total",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "uw_insiderflow_sell_premium_total",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "uw_insiderflow_avg_uniq_insiders_buy",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "uw_insiderflow_max_buy_premium_day",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "uw_insiderflow_recent_5d_buy_share",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "uw_insiderflow_cluster_day_count",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "value_composite",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "quality_composite",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "value_x_quality",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "quality_x_momentum",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_ret_6m",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_ret_12_1m",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_acceleration",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_realized_vol_3m",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_idiosyncratic_vol",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_downside_vol",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_vol_of_vol",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_max_daily_return",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_skewness",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_amihud_illiquidity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_turnover",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_dollar_volume",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_roll_spread",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_bid_ask_est",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_price_impact",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_turnover_volatility",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_beta",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_beta_squared",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_coskewness",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_downside_beta",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_tail_risk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_max_drawdown",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "uw_insiderflow_sell_premium_total_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "uw_insiderflow_sell_premium_total_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "uw_insiderflow_buy_premium_total_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "uw_insiderflow_buy_premium_total_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "adv_20_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "dollar_volume_1m_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "dollar_volume_1m_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_dollar_volume_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_dollar_volume_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "fcf_growth_3y_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "fcf_growth_3y_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_turnover_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_turnover_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_turnover_volatility_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "gkx_turnover_volatility_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "revenue_per_share_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "revenue_per_share_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "eps_growth_3y_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "eps_growth_3y_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sr_pe_ratio_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sr_pe_ratio_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "pe_ratio_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "pe_ratio_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "pb_ratio_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "pb_ratio_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sr_pb_ratio_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sr_pb_ratio_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "ev_ebitda_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "ev_ebitda_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sr_ev_ebitda_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sr_ev_ebitda_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "growth_stability_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "growth_stability_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "williams_r_14_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "williams_r_14_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "stochastic_d_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "regime_duration_days_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "regime_duration_days_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "roic_wacc_persistence_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "roic_wacc_persistence_instability",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "ev_to_revenue_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "ev_to_revenue_instability",
+      "dtype": "float",
+      "nullable": true
+    }
+  ]
+}

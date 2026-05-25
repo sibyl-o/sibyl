@@ -1,0 +1,2133 @@
+{
+  "schema_version": 1,
+  "model_id": "fold_2024",
+  "model_version": "3",
+  "written_at": "2026-05-21T21:30:57.878100+00:00",
+  "features": [
+    {
+      "name": "home_off_epa_per_play",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_success_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_explosive_play_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_stuff_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_first_down_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_third_down_conv_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_pass_epa_per_play",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_pass_success_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_avg_yds_per_pass",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_completion_pct",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_sack_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_rush_epa_per_play",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_rush_success_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_avg_yds_per_rush",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_turnover_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_penalty_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_red_zone_td_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_plays_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_points_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_yds_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_pass_yds_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_rush_yds_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_scoring_drives_pct",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_time_of_possession",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_epa_std_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_scoring_std_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_off_epa_consistency_score",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_epa_allowed_per_play",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_success_rate_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_pass_epa_allowed_per_play",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_rush_epa_allowed_per_play",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_turnover_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_explosive_play_rate_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_stuff_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_first_down_rate_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_third_down_conv_rate_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_red_zone_td_rate_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_avg_yds_per_pass_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_completion_pct_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_pass_success_rate_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_sack_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_pressure_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_avg_yds_per_rush_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_rush_success_rate_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_penalty_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_blitz_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_points_allowed_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_yds_allowed_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_pass_yds_allowed_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_rush_yds_allowed_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_scoring_drives_pct_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_epa_std_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_points_allowed_std_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_epa_consistency_score",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_avg_starting_field_position",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_avg_possession_value",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_pace_factor",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_possessions_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_fourth_down_go_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_fourth_down_conversion_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_fourth_down_aggressiveness_index",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_fourth_down_attempts_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_deep_pass_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_deep_pass_epa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_deep_pass_success_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_air_yards_per_attempt",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_q4_wpa_sum",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_high_leverage_wpa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_clutch_performance",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_trailing_wpa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_leading_wpa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_wpa_per_play",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_motion_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_motion_pass_epa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_ngs_time_to_throw",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_ngs_cpoe",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_ngs_aggressiveness",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_ngs_adot",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_ngs_team_qb_count",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_ngs_rb_efficiency",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_ngs_ryoe",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_ngs_stacked_box_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_ngs_team_rb_count",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_ngs_separation",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_ngs_yac_above_exp",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_ngs_cushion",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_ngs_team_wr_count",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_ngs_cpoe_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_ngs_time_to_throw_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_ngs_separation_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_ngs_yac_above_exp_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_ngs_cushion_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_ngs_ryoe_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_ngs_efficiency_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_ngs_stacked_box_rate_against",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_ngs_adot_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_def_ngs_aggressiveness_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_qbr_4wk_avg",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_qbr_pts_added_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_qbr_season_avg",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_qbr_season_pts_added",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_qbr_pass_component_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_qbr_run_component_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_qbr_sack_component_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_qbr_consistency",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_qb_any_a_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_qb_qualified",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_epa_per_play",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_success_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_explosive_play_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_stuff_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_first_down_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_third_down_conv_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_pass_epa_per_play",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_pass_success_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_avg_yds_per_pass",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_completion_pct",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_sack_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_rush_epa_per_play",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_rush_success_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_avg_yds_per_rush",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_turnover_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_penalty_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_red_zone_td_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_plays_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_points_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_yds_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_pass_yds_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_rush_yds_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_scoring_drives_pct",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_time_of_possession",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_epa_std_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_scoring_std_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_epa_consistency_score",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_epa_allowed_per_play",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_success_rate_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_pass_epa_allowed_per_play",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_rush_epa_allowed_per_play",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_turnover_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_explosive_play_rate_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_stuff_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_first_down_rate_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_third_down_conv_rate_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_red_zone_td_rate_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_avg_yds_per_pass_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_completion_pct_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_pass_success_rate_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_sack_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_pressure_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_avg_yds_per_rush_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_rush_success_rate_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_penalty_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_blitz_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_points_allowed_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_yds_allowed_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_pass_yds_allowed_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_rush_yds_allowed_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_scoring_drives_pct_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_epa_std_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_points_allowed_std_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_epa_consistency_score",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_avg_starting_field_position",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_avg_possession_value",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_pace_factor",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_possessions_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_fourth_down_go_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_fourth_down_conversion_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_fourth_down_aggressiveness_index",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_fourth_down_attempts_per_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_deep_pass_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_deep_pass_epa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_deep_pass_success_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_air_yards_per_attempt",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_q4_wpa_sum",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_high_leverage_wpa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_clutch_performance",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_trailing_wpa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_leading_wpa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_wpa_per_play",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_motion_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_motion_pass_epa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_ngs_time_to_throw",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_ngs_cpoe",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_ngs_aggressiveness",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_ngs_adot",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_ngs_team_qb_count",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_ngs_rb_efficiency",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_ngs_ryoe",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_ngs_stacked_box_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_ngs_team_rb_count",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_ngs_separation",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_ngs_yac_above_exp",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_ngs_cushion",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_ngs_team_wr_count",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_ngs_cpoe_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_ngs_time_to_throw_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_ngs_separation_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_ngs_yac_above_exp_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_ngs_cushion_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_ngs_ryoe_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_ngs_efficiency_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_ngs_stacked_box_rate_against",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_ngs_adot_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_def_ngs_aggressiveness_allowed",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_qbr_4wk_avg",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_qbr_pts_added_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_qbr_season_avg",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_qbr_season_pts_added",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_qbr_pass_component_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_qbr_run_component_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_qbr_sack_component_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_qbr_consistency",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_qb_any_a_4wk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_qb_qualified",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_turnover_luck_last_3",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_turnover_luck_last_5",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_turnover_margin_l3",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_turnover_margin_l5",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_fumble_recovery_rate_l5",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_fumble_recovery_luck",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_int_regression_indicator",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_expected_regression_points",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_turnovers_committed_l3",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_turnovers_forced_l3",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_turnover_luck_last_3",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_turnover_luck_last_5",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_turnover_margin_l3",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_turnover_margin_l5",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_fumble_recovery_rate_l5",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_fumble_recovery_luck",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_int_regression_indicator",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_expected_regression_points",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_turnovers_committed_l3",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_turnovers_forced_l3",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "turnover_luck_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "turnover_margin_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "fumble_recovery_luck_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "expected_regression_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "composite_luck_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "off_epa_opponent_adjusted",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "pass_epa_opponent_adjusted",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "rush_epa_opponent_adjusted",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "dvoa_off_approx",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "dvoa_pass_approx",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "dvoa_rush_approx",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "dvoa_def_approx",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_off_epa_opponent_adj",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_pass_epa_opponent_adj",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_rush_epa_opponent_adj",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_dvoa_off_approx",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_dvoa_pass_approx",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_dvoa_rush_approx",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_dvoa_def_approx",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sov_home",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sos_home",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "win_rate_l6_home",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "avg_margin_l6_home",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sov_indicator_home",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "games_played_home",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sov_away",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sos_away",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "win_rate_l6_away",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "avg_margin_l6_away",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sov_indicator_away",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "games_played_away",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sov_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sos_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "win_rate_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_pass_epa_1d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_rush_epa_1d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_pass_epa_2d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_rush_epa_2d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_pass_epa_3d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_rush_epa_3d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_pass_epa_4d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_rush_epa_4d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_rz_td_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_rz_epa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_rz_pass_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_rz_rush_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_3d_conv_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_3d_epa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_3d_pass_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_3d_rush_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_early_down_epa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_early_down_pass_epa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_early_down_rush_epa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_late_down_epa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_late_down_pass_epa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_late_down_rush_epa",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_pts_per_drive",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_td_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_fg_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_turnover_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_pass_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_neutral_pass_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_pass_over_expected",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_rush_efficiency",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_home_away_off_epa_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_home_away_pass_epa_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_home_away_rush_epa_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_home_away_success_rate_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_home_rz_td_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_away_rz_td_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_home_3d_conv_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opp_adj_away_3d_conv_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "is_thursday_night",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "is_sunday_night",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "is_monday_night",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "is_primetime",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "game_slot",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "is_early_sunday",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "is_late_afternoon",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "is_national_broadcast",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "is_tnf_home_disadvantage",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_oc_continuity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_dc_continuity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_hc_new",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_oc_continuity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_dc_continuity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_hc_new",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "coaching_stability_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "oc_continuity_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "dc_continuity_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_days_since_last_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_is_short_week",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_is_post_bye",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_days_since_last_game",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_is_short_week",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_is_post_bye",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "home_injury_severity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "away_injury_severity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "injury_advantage",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "spread_movement",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "total_movement",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "spread_movement_pct",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "movement_direction",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sharp_indicator",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "reverse_line_move",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "consensus_spread",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "spread_dispersion",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "total_dispersion",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "books_count",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "opening_consensus",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "closing_vs_opening_consensus",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_sentiment_24h",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_sentiment_7d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_sentiment_trend",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_sentiment_confidence",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_injury_mentions",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_injury_severity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_key_player_risk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_media_buzz_volume",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_media_buzz_trend",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_coaching_mentions",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_overreaction_indicator",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_sentiment_velocity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_sentiment_acceleration",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_sentiment_halflife",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_injury_ner_count",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_injury_ner_severity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_home_narrative_momentum",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_sentiment_24h",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_sentiment_7d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_sentiment_trend",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_sentiment_confidence",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_injury_mentions",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_injury_severity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_key_player_risk",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_media_buzz_volume",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_media_buzz_trend",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_coaching_mentions",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_overreaction_indicator",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_sentiment_velocity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_sentiment_acceleration",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_sentiment_halflife",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_injury_ner_count",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_injury_ner_severity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_away_narrative_momentum",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_sentiment_differential",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_injury_advantage",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_media_ratio",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "sem_narrative_momentum_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "syn_home_qb_ol_synergy",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "syn_away_qb_ol_synergy",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "syn_home_defensive_balance_index",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "syn_away_defensive_balance_index",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "syn_explosive_mismatch_home",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "syn_explosive_mismatch_away",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "syn_home_coaching_confidence",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "syn_away_coaching_confidence",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "syn_qb_ol_synergy_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "syn_coaching_confidence_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "mom_home_form_intensity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "mom_away_form_intensity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "mom_home_pressure_consistency",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "mom_away_pressure_consistency",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "mom_home_turnover_momentum",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "mom_away_turnover_momentum",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "mom_home_rz_efficiency",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "mom_home_momentum_direction",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "mom_away_rz_efficiency",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "mom_away_momentum_direction",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "mom_form_intensity_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "mom_pressure_consistency_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "mom_turnover_momentum_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_home_nfelo_epa_weight",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_away_nfelo_epa_weight",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_home_coaching_rationality",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_away_coaching_rationality",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_home_rookie_qb_adj",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_home_career_year_regression",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_home_injury_recovery",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_home_yac_over_expected",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_home_2pt_aggressiveness",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_home_1st_down_pass_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_away_rookie_qb_adj",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_away_career_year_regression",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_away_injury_recovery",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_away_yac_over_expected",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_away_2pt_aggressiveness",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_away_1st_down_pass_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_nfelo_epa_weight_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_coaching_rationality_diff",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "res_yac_over_expected_diff",
+      "dtype": "float",
+      "nullable": true
+    }
+  ]
+}

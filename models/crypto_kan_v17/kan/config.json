@@ -1,0 +1,12 @@
+{
+  "input_dim": 214,
+  "lookback": 30,
+  "grid_size": 5,
+  "spline_order": 3,
+  "hidden_dims": [
+    64,
+    32
+  ],
+  "dropout": 0.1,
+  "fitted": true
+}

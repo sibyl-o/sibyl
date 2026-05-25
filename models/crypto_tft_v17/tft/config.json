@@ -1,0 +1,12 @@
+{
+  "input_dim": 214,
+  "lookback": 30,
+  "hidden_dim": 64,
+  "n_heads": 4,
+  "n_layers": 2,
+  "dropout": 0.1,
+  "fitted": true,
+  "use_variable_selection": false,
+  "multi_horizon": false,
+  "use_quantiles": false
+}

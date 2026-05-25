@@ -1,0 +1,855 @@
+{
+  "schema_version": 1,
+  "trip_id": 177,
+  "domain": "intg_test_1779724210",
+  "trip_payload": {
+    "value": 3.0,
+    "reason": "reconciliation_escalation",
+    "trace_id": "intgrtest",
+    "threshold": 3.0,
+    "orders_open": 0,
+    "positions_open": 0,
+    "peak_equity_cents": 120000,
+    "equity_at_trigger_cents": 100000
+  },
+  "trip_created_at": "2026-05-25T15:50:10.802012+00:00",
+  "generated_at": "2026-05-25T15:50:10.821278+00:00",
+  "trace_id": "intgrtest",
+  "related_events": [
+    {
+      "id": 177,
+      "channel": "kill_switch",
+      "event_type": "trip",
+      "domain": "intg_test_1779724210",
+      "payload": {
+        "value": 3.0,
+        "reason": "reconciliation_escalation",
+        "trace_id": "intgrtest",
+        "threshold": 3.0,
+        "orders_open": 0,
+        "positions_open": 0,
+        "peak_equity_cents": 120000,
+        "equity_at_trigger_cents": 100000
+      },
+      "created_at": "2026-05-25T15:50:10.802012+00:00"
+    }
+  ],
+  "audit_tail": [
+    {
+      "timestamp": "2026-05-25T15:45:49.995599+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.5",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 4,
+      "model_prob": 0.98,
+      "market_price": 4,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-25T15:46:53.308790+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.3",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-25T15:46:53.311398+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.4",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-25T15:46:53.313694+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.5",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 4,
+      "model_prob": 0.98,
+      "market_price": 4,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-25T15:47:56.741931+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.3",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-25T15:47:56.750927+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.4",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-25T15:47:56.762110+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.5",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 4,
+      "model_prob": 0.98,
+      "market_price": 4,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-25T15:49:00.095959+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.3",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-25T15:49:00.097985+00:00",
+      "event_type": "RISK_CHECK",
+      "contract_id": "KXCPI-26JUL-T0.3",
+      "approved": false,
+      "reason": "Correlation limit: group 'economics' would be 407885\u00a2 (37.9%), max 107556\u00a2 (10%)",
+      "layer": "correlation",
+      "reduced": false,
+      "original_quantity": 50,
+      "side": "no",
+      "quantity": 50,
+      "strategy": "directional",
+      "layer_details": {
+        "layer": "correlation",
+        "reason": "Correlation limit: group 'economics' would be 407885\u00a2 (37.9%), max 107556\u00a2 (10%)"
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:49:00.111438+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.4",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-25T15:49:00.114193+00:00",
+      "event_type": "RISK_CHECK",
+      "contract_id": "KXCPI-26JUL-T0.4",
+      "approved": false,
+      "reason": "Correlation limit: group 'economics' would be 407885\u00a2 (37.9%), max 107556\u00a2 (10%)",
+      "layer": "correlation",
+      "reduced": false,
+      "original_quantity": 50,
+      "side": "no",
+      "quantity": 50,
+      "strategy": "directional",
+      "layer_details": {
+        "layer": "correlation",
+        "reason": "Correlation limit: group 'economics' would be 407885\u00a2 (37.9%), max 107556\u00a2 (10%)"
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:49:00.130460+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.5",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 4,
+      "model_prob": 0.98,
+      "market_price": 4,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-25T15:49:00.132969+00:00",
+      "event_type": "RISK_CHECK",
+      "contract_id": "KXCPI-26JUL-T0.5",
+      "approved": false,
+      "reason": "Correlation limit: group 'economics' would be 407935\u00a2 (37.9%), max 107556\u00a2 (10%)",
+      "layer": "correlation",
+      "reduced": false,
+      "original_quantity": 50,
+      "side": "no",
+      "quantity": 50,
+      "strategy": "directional",
+      "layer_details": {
+        "layer": "correlation",
+        "reason": "Correlation limit: group 'economics' would be 407935\u00a2 (37.9%), max 107556\u00a2 (10%)"
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:50:03.707478+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.3",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-25T15:50:03.715447+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.4",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-25T15:50:03.728803+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.5",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 4,
+      "model_prob": 0.98,
+      "market_price": 4,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    }
+  ],
+  "paper_state": null,
+  "journalctl_tail": "-- No entries --\n",
+  "recent_fills": [
+    {
+      "timestamp": "2026-05-25T15:23:59.613702+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1075565,
+        "realized_pnl_cents": 60726,
+        "unrealized_pnl_cents": 14839,
+        "trade_count": 318
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:24:05.234485+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 97878,
+        "realized_pnl_cents": -1427,
+        "unrealized_pnl_cents": -695,
+        "trade_count": 102
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:24:07.972740+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 102216,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -551,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:24:17.669055+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:24:20.113069+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:24:30.565060+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:24:45.752964+00:00",
+      "event": "signal",
+      "data": {
+        "contract_id": "KXCPI-26JUL-T0.3",
+        "side": "no",
+        "quantity": 50,
+        "price_cents": 3,
+        "edge_cents": 0,
+        "model_prob": 0.98,
+        "confidence": 0.65,
+        "strategy": "directional",
+        "risk_approved": false,
+        "risk_layer": "correlation",
+        "risk_reason": "Correlation limit: group 'economics' would be 407885\u00a2 (37.9%), max 107556\u00a2 (10%)",
+        "metadata": {
+          "model_type": "per_indicator_bayesian_cpi",
+          "spot": null,
+          "strike": null,
+          "vol": null,
+          "tte_years": null,
+          "top_features": {}
+        },
+        "trace_id": "53cff735a5cb",
+        "cycle": 1050
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:24:45.753004+00:00",
+      "event": "risk_breach",
+      "data": {
+        "layer": "correlation",
+        "reason": "Correlation limit: group 'economics' would be 407885\u00a2 (37.9%), max 107556\u00a2 (10%)",
+        "contract_id": "KXCPI-26JUL-T0.3",
+        "side": "no",
+        "quantity": 50,
+        "original_quantity": 50,
+        "trace_id": "53cff735a5cb",
+        "cycle": 1050
+      },
+      "level": "WARNING"
+    },
+    {
+      "timestamp": "2026-05-25T15:24:45.757309+00:00",
+      "event": "signal",
+      "data": {
+        "contract_id": "KXCPI-26JUL-T0.4",
+        "side": "no",
+        "quantity": 50,
+        "price_cents": 3,
+        "edge_cents": 0,
+        "model_prob": 0.98,
+        "confidence": 0.65,
+        "strategy": "directional",
+        "risk_approved": false,
+        "risk_layer": "correlation",
+        "risk_reason": "Correlation limit: group 'economics' would be 407885\u00a2 (37.9%), max 107556\u00a2 (10%)",
+        "metadata": {
+          "model_type": "per_indicator_bayesian_cpi",
+          "spot": null,
+          "strike": null,
+          "vol": null,
+          "tte_years": null,
+          "top_features": {}
+        },
+        "trace_id": "52bda084d5a3",
+        "cycle": 1050
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:24:45.757341+00:00",
+      "event": "risk_breach",
+      "data": {
+        "layer": "correlation",
+        "reason": "Correlation limit: group 'economics' would be 407885\u00a2 (37.9%), max 107556\u00a2 (10%)",
+        "contract_id": "KXCPI-26JUL-T0.4",
+        "side": "no",
+        "quantity": 50,
+        "original_quantity": 50,
+        "trace_id": "52bda084d5a3",
+        "cycle": 1050
+      },
+      "level": "WARNING"
+    },
+    {
+      "timestamp": "2026-05-25T15:24:45.762709+00:00",
+      "event": "signal",
+      "data": {
+        "contract_id": "KXCPI-26JUL-T0.5",
+        "side": "no",
+        "quantity": 50,
+        "price_cents": 4,
+        "edge_cents": 0,
+        "model_prob": 0.98,
+        "confidence": 0.65,
+        "strategy": "directional",
+        "risk_approved": false,
+        "risk_layer": "correlation",
+        "risk_reason": "Correlation limit: group 'economics' would be 407935\u00a2 (37.9%), max 107556\u00a2 (10%)",
+        "metadata": {
+          "model_type": "per_indicator_bayesian_cpi",
+          "spot": null,
+          "strike": null,
+          "vol": null,
+          "tte_years": null,
+          "top_features": {}
+        },
+        "trace_id": "149073b6e114",
+        "cycle": 1050
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:24:45.762739+00:00",
+      "event": "risk_breach",
+      "data": {
+        "layer": "correlation",
+        "reason": "Correlation limit: group 'economics' would be 407935\u00a2 (37.9%), max 107556\u00a2 (10%)",
+        "contract_id": "KXCPI-26JUL-T0.5",
+        "side": "no",
+        "quantity": 50,
+        "original_quantity": 50,
+        "trace_id": "149073b6e114",
+        "cycle": 1050
+      },
+      "level": "WARNING"
+    },
+    {
+      "timestamp": "2026-05-25T15:24:47.537069+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 92922,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -9845,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:24:59.633382+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1075565,
+        "realized_pnl_cents": 60726,
+        "unrealized_pnl_cents": 14839,
+        "trade_count": 318
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:25:05.265073+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 97878,
+        "realized_pnl_cents": -1427,
+        "unrealized_pnl_cents": -695,
+        "trade_count": 102
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:25:07.997060+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 102216,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -551,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:25:17.705078+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:25:20.137607+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:25:30.574142+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:25:47.542742+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 92922,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -9845,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:26:05.300877+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 97878,
+        "realized_pnl_cents": -1427,
+        "unrealized_pnl_cents": -695,
+        "trade_count": 102
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:26:08.009655+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 102216,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -551,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:26:17.738805+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:26:20.149338+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:26:30.581672+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:26:47.557500+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 92922,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -9845,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:27:05.318294+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 97878,
+        "realized_pnl_cents": -1427,
+        "unrealized_pnl_cents": -695,
+        "trade_count": 102
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:27:08.043247+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 102216,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -551,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:27:17.769069+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:27:20.165094+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:27:30.588682+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:27:47.563824+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 92922,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -9845,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:28:05.345071+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 97878,
+        "realized_pnl_cents": -1427,
+        "unrealized_pnl_cents": -695,
+        "trade_count": 102
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:28:08.057061+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 102216,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -551,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:28:17.797087+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:28:20.181070+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:28:30.612559+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:28:47.589170+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 92922,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -9845,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:29:05.371829+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 97878,
+        "realized_pnl_cents": -1427,
+        "unrealized_pnl_cents": -695,
+        "trade_count": 102
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:29:08.067671+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 102216,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -551,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:29:17.821324+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:29:20.197151+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:29:30.621279+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:29:47.603572+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 92922,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -9845,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:30:05.393142+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 97878,
+        "realized_pnl_cents": -1427,
+        "unrealized_pnl_cents": -695,
+        "trade_count": 102
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:30:08.080834+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 102216,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -551,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:30:17.848032+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:30:20.209133+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:30:30.653069+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-25T15:30:47.633065+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 92922,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -9845,
+        "trade_count": 76
+      }
+    }
+  ]
+}

@@ -1,0 +1,220 @@
+#!/bin/bash
+# borg_backup.sh — Sibyl backup + DR (item 5).
+#
+# Daily borg snapshot of working data + a fresh pg_dump of the `sibyl`
+# database from the `sibyl-db-1` Docker container. Retention: 7 daily,
+# 4 weekly, 6 monthly. Archive name: sibyl-<ISO8601 timestamp>.
+#
+# Reads /etc/sibyl/borg.env (mode 0600):
+#   BORG_REPO              path to repo (default /home/sibyl/backups/borg-repo)
+#   BORG_PASSPHRASE        repokey passphrase (NEVER logged)
+#   BACKUP_SIZE_WARN_GB    soft cap, default 45
+#
+# Exit codes:
+#   0  success
+#   1  pg_dump failed
+#   2  borg create failed
+#   3  borg prune failed
+#   4  missing required env (BORG_PASSPHRASE)
+#   5  required tool missing (live mode only)
+#
+# --dry-run: report what WOULD be backed up + estimated sizes; do not
+# call borg or pg_dump. Safe to invoke without borg installed.
+#
+set -euo pipefail
+
+DRY_RUN=0
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run) DRY_RUN=1 ;;
+        -h|--help)
+            sed -n '2,30p' "$0"
+            exit 0
+            ;;
+        *) echo "unknown arg: $arg" >&2; exit 64 ;;
+    esac
+done
+
+# ---------------------------------------------------------------------------
+# Logging helpers (NEVER print BORG_PASSPHRASE).
+# ---------------------------------------------------------------------------
+log() {
+    local lvl="$1"; shift
+    printf '%s [%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$lvl" "$*" >&2
+}
+
+abort() {
+    log ERROR "$*"
+    exit "${2:-1}"
+}
+
+# ---------------------------------------------------------------------------
+# Env loading.
+# ---------------------------------------------------------------------------
+ENV_FILE="${SIBYL_BORG_ENV:-/etc/sibyl/borg.env}"
+if [ -f "$ENV_FILE" ]; then
+    # Tracing OFF while sourcing to avoid leaking the passphrase.
+    set +x
+    # shellcheck disable=SC1090
+    . "$ENV_FILE"
+fi
+
+BORG_REPO="${BORG_REPO:-/home/sibyl/backups/borg-repo}"
+BACKUP_SIZE_WARN_GB="${BACKUP_SIZE_WARN_GB:-45}"
+export BORG_REPO
+
+# BORG_PASSPHRASE is required for encrypted repos. For `--encryption=none`
+# repos (operator choice), set BORG_UNENCRYPTED=1 in /etc/sibyl/borg.env to
+# skip the passphrase requirement. Borg itself will error if the repo is
+# actually encrypted and we forgot to set a passphrase.
+if [ "$DRY_RUN" -eq 0 ]; then
+    if [ -z "${BORG_PASSPHRASE:-}" ] && [ "${BORG_UNENCRYPTED:-0}" != "1" ]; then
+        abort "BORG_PASSPHRASE not set (load /etc/sibyl/borg.env) or set BORG_UNENCRYPTED=1" 4
+    fi
+    export BORG_PASSPHRASE
+fi
+
+# ---------------------------------------------------------------------------
+# Source paths (whitelist — explicit, not recursive globs).
+# ---------------------------------------------------------------------------
+SOURCE_PATHS=(
+    "/home/sibyl/sibyl/data"
+    "/home/sibyl/sibyl/models"
+    "/home/sibyl/sibyl/configs"
+    "/home/sibyl/.config/sibyl"
+    "/home/sibyl/.claude"
+)
+
+TS="$(date -u +%Y-%m-%dT%H:%M:%S)"
+PG_DUMP_FILE="/tmp/sibyl-pg-dump-${TS}.dump"
+# Remove the temp pg_dump on ANY exit (success, abort, or set -e trip),
+# not just the explicit cleanup step below. Prevents leaked dumps if the
+# script exits early (e.g. a borg prune/compact/size-check failure).
+trap 'rm -f "$PG_DUMP_FILE"' EXIT
+ARCHIVE_NAME="sibyl-${TS}"
+
+# Log destination (jsonl). Fall back to data/logs if /var/log not writable.
+LOG_FILE="/var/log/sibyl-borg-backup.jsonl"
+if ! { [ -w "$(dirname "$LOG_FILE")" ] || [ -w "$LOG_FILE" ]; } 2>/dev/null; then
+    LOG_FILE="/home/sibyl/sibyl/data/logs/borg-backup.jsonl"
+    mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
+fi
+
+START_EPOCH=$(date +%s)
+
+# ---------------------------------------------------------------------------
+# Dry-run path: report and exit 0.
+# ---------------------------------------------------------------------------
+if [ "$DRY_RUN" -eq 1 ]; then
+    log INFO "dry run: borg backup plan"
+    log INFO "dry run: repo=${BORG_REPO}"
+    log INFO "dry run: archive=${ARCHIVE_NAME}"
+    log INFO "dry run: pg_dump target=${PG_DUMP_FILE} (sibyl-db-1: sibyl)"
+    log INFO "dry run: retention 7d / 4w / 6m"
+    log INFO "dry run: soft cap ${BACKUP_SIZE_WARN_GB} GB"
+    log INFO "dry run: log file ${LOG_FILE}"
+    log INFO "dry run: source paths:"
+    for p in "${SOURCE_PATHS[@]}"; do
+        if [ -e "$p" ]; then
+            sz=$(du -sh "$p" 2>/dev/null | awk '{print $1}')
+            log INFO "  - $p (size=${sz})"
+        else
+            log INFO "  - $p (MISSING — would skip on real run)"
+        fi
+    done
+    log INFO "dry run: complete (no borg or pg_dump invoked)"
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Live path. Verify required tools.
+# ---------------------------------------------------------------------------
+command -v borg   >/dev/null 2>&1 || abort "borg not installed (apt-get install -y borgbackup)" 5
+command -v docker >/dev/null 2>&1 || abort "docker not installed (need sibyl-db-1 container)" 5
+
+log INFO "borg backup starting (archive=${ARCHIVE_NAME}, repo=${BORG_REPO})"
+
+# 1) pg_dump from the sibyl-db-1 Docker container.
+log INFO "step 1/5 pg_dump (sibyl-db-1 → ${PG_DUMP_FILE})"
+PG_START=$(date +%s)
+if ! docker exec sibyl-db-1 pg_dump -Fc -U sibyl sibyl > "$PG_DUMP_FILE"; then
+    abort "pg_dump failed" 1
+fi
+PG_DURATION=$(( $(date +%s) - PG_START ))
+PG_SIZE=$(du -sh "$PG_DUMP_FILE" 2>/dev/null | awk '{print $1}')
+log INFO "pg_dump complete (size=${PG_SIZE}, dur=${PG_DURATION}s)"
+
+# Build the borg create source list (only existing paths + the dump).
+CREATE_SOURCES=()
+for p in "${SOURCE_PATHS[@]}"; do
+    if [ -e "$p" ]; then
+        CREATE_SOURCES+=("$p")
+    else
+        log WARN "source missing — skipping: $p"
+    fi
+done
+CREATE_SOURCES+=("$PG_DUMP_FILE")
+
+# 2) borg create.
+log INFO "step 2/5 borg create"
+CREATE_START=$(date +%s)
+if ! borg create --stats --compression zstd,6 \
+        "${BORG_REPO}::${ARCHIVE_NAME}" \
+        "${CREATE_SOURCES[@]}"; then
+    abort "borg create failed" 2
+fi
+CREATE_DURATION=$(( $(date +%s) - CREATE_START ))
+log INFO "borg create complete (dur=${CREATE_DURATION}s)"
+
+# 3) borg prune.
+log INFO "step 3/5 borg prune (keep 7d/4w/6m)"
+PRUNE_START=$(date +%s)
+if ! borg prune --keep-daily=7 --keep-weekly=4 --keep-monthly=6 "$BORG_REPO"; then
+    abort "borg prune failed" 3
+fi
+PRUNE_DURATION=$(( $(date +%s) - PRUNE_START ))
+log INFO "borg prune complete (dur=${PRUNE_DURATION}s)"
+
+# 4) borg compact.
+log INFO "step 4/5 borg compact"
+COMPACT_START=$(date +%s)
+borg compact "$BORG_REPO" || log WARN "borg compact returned non-zero (continuing)"
+COMPACT_DURATION=$(( $(date +%s) - COMPACT_START ))
+log INFO "borg compact complete (dur=${COMPACT_DURATION}s)"
+
+# 5) Repo size check + soft cap warning.
+log INFO "step 5/5 repo size check"
+if [[ "$BORG_REPO" == ssh://* ]]; then
+    REPO_BYTES=$(borg info --json "$BORG_REPO" 2>/dev/null | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d["cache"]["stats"]["unique_csize"])' 2>/dev/null)
+else
+    REPO_BYTES=$(du -sb "$BORG_REPO" 2>/dev/null | awk '{print $1}')
+fi
+REPO_BYTES="${REPO_BYTES:-0}"
+REPO_GB=$(awk -v b="$REPO_BYTES" 'BEGIN { printf "%.2f", b/1024/1024/1024 }')
+log INFO "repo size: ${REPO_GB} GB (cap=${BACKUP_SIZE_WARN_GB} GB)"
+OVER_CAP=$(awk -v g="$REPO_GB" -v c="$BACKUP_SIZE_WARN_GB" 'BEGIN { print (g > c) ? 1 : 0 }')
+if [ "$OVER_CAP" = "1" ]; then
+    log WARN "repo (${REPO_GB} GB) exceeds soft cap (${BACKUP_SIZE_WARN_GB} GB) — consider tightening retention"
+fi
+
+# Count archives after prune.
+ARCHIVES_AFTER=$(borg list --short "$BORG_REPO" 2>/dev/null | wc -l | tr -d ' ')
+
+
+TOTAL_DURATION=$(( $(date +%s) - START_EPOCH ))
+
+# Summary JSONL line — single line, no secrets.
+SUMMARY=$(printf '{"ts":"%s","archive_name":"%s","repo_size_gb":%s,"archives_after_prune":%s,"durations_sec":{"pg_dump":%s,"create":%s,"prune":%s,"compact":%s,"total":%s}}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    "$ARCHIVE_NAME" \
+    "$REPO_GB" \
+    "$ARCHIVES_AFTER" \
+    "$PG_DURATION" \
+    "$CREATE_DURATION" \
+    "$PRUNE_DURATION" \
+    "$COMPACT_DURATION" \
+    "$TOTAL_DURATION")
+printf '%s' "$SUMMARY" >> "$LOG_FILE" 2>/dev/null || log WARN "could not append summary to ${LOG_FILE}"
+
+log INFO "backup complete (total=${TOTAL_DURATION}s, archives=${ARCHIVES_AFTER}, size=${REPO_GB} GB)"
+exit 0

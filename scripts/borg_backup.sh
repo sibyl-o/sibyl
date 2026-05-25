@@ -87,6 +87,10 @@ SOURCE_PATHS=(
 
 TS="$(date -u +%Y-%m-%dT%H:%M:%S)"
 PG_DUMP_FILE="/tmp/sibyl-pg-dump-${TS}.dump"
+# Remove the temp pg_dump on ANY exit (success, abort, or set -e trip),
+# not just the explicit cleanup step below. Prevents leaked dumps if the
+# script exits early (e.g. a borg prune/compact/size-check failure).
+trap 'rm -f "$PG_DUMP_FILE"' EXIT
 ARCHIVE_NAME="sibyl-${TS}"
 
 # Log destination (jsonl). Fall back to data/logs if /var/log not writable.
@@ -131,10 +135,9 @@ command -v docker >/dev/null 2>&1 || abort "docker not installed (need sibyl-db-
 log INFO "borg backup starting (archive=${ARCHIVE_NAME}, repo=${BORG_REPO})"
 
 # 1) pg_dump from the sibyl-db-1 Docker container.
-log INFO "step 1/6 pg_dump (sibyl-db-1 → ${PG_DUMP_FILE})"
+log INFO "step 1/5 pg_dump (sibyl-db-1 → ${PG_DUMP_FILE})"
 PG_START=$(date +%s)
 if ! docker exec sibyl-db-1 pg_dump -Fc -U sibyl sibyl > "$PG_DUMP_FILE"; then
-    rm -f "$PG_DUMP_FILE"
     abort "pg_dump failed" 1
 fi
 PG_DURATION=$(( $(date +%s) - PG_START ))
@@ -153,36 +156,45 @@ done
 CREATE_SOURCES+=("$PG_DUMP_FILE")
 
 # 2) borg create.
-log INFO "step 2/6 borg create"
+log INFO "step 2/5 borg create"
 CREATE_START=$(date +%s)
 if ! borg create --stats --compression zstd,6 \
         "${BORG_REPO}::${ARCHIVE_NAME}" \
         "${CREATE_SOURCES[@]}"; then
-    rm -f "$PG_DUMP_FILE"
     abort "borg create failed" 2
 fi
 CREATE_DURATION=$(( $(date +%s) - CREATE_START ))
 log INFO "borg create complete (dur=${CREATE_DURATION}s)"
 
 # 3) borg prune.
-log INFO "step 3/6 borg prune (keep 7d/4w/6m)"
+# truenas (ssh) repo keeps hourly granularity; local/USB repos use
+# the original daily/weekly/monthly policy only.
+PRUNE_ARGS=(--keep-daily=7 --keep-weekly=4 --keep-monthly=6)
+if [[ "$BORG_REPO" == ssh://* ]]; then
+    PRUNE_ARGS=(--keep-hourly=48 "${PRUNE_ARGS[@]}")
+fi
+log INFO "step 3/5 borg prune (${PRUNE_ARGS[*]})"
 PRUNE_START=$(date +%s)
-if ! borg prune --keep-daily=7 --keep-weekly=4 --keep-monthly=6 "$BORG_REPO"; then
+if ! borg prune "${PRUNE_ARGS[@]}" "$BORG_REPO"; then
     abort "borg prune failed" 3
 fi
 PRUNE_DURATION=$(( $(date +%s) - PRUNE_START ))
 log INFO "borg prune complete (dur=${PRUNE_DURATION}s)"
 
 # 4) borg compact.
-log INFO "step 4/6 borg compact"
+log INFO "step 4/5 borg compact"
 COMPACT_START=$(date +%s)
 borg compact "$BORG_REPO" || log WARN "borg compact returned non-zero (continuing)"
 COMPACT_DURATION=$(( $(date +%s) - COMPACT_START ))
 log INFO "borg compact complete (dur=${COMPACT_DURATION}s)"
 
 # 5) Repo size check + soft cap warning.
-log INFO "step 5/6 repo size check"
-REPO_BYTES=$(du -sb "$BORG_REPO" 2>/dev/null | awk '{print $1}')
+log INFO "step 5/5 repo size check"
+if [[ "$BORG_REPO" == ssh://* ]]; then
+    REPO_BYTES=$(borg info --json "$BORG_REPO" 2>/dev/null | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d["cache"]["stats"]["unique_csize"])' 2>/dev/null)
+else
+    REPO_BYTES=$(du -sb "$BORG_REPO" 2>/dev/null | awk '{print $1}')
+fi
 REPO_BYTES="${REPO_BYTES:-0}"
 REPO_GB=$(awk -v b="$REPO_BYTES" 'BEGIN { printf "%.2f", b/1024/1024/1024 }')
 log INFO "repo size: ${REPO_GB} GB (cap=${BACKUP_SIZE_WARN_GB} GB)"
@@ -194,9 +206,6 @@ fi
 # Count archives after prune.
 ARCHIVES_AFTER=$(borg list --short "$BORG_REPO" 2>/dev/null | wc -l | tr -d ' ')
 
-# 6) Cleanup the pg dump.
-log INFO "step 6/6 cleanup tmp dump"
-rm -f "$PG_DUMP_FILE"
 
 TOTAL_DURATION=$(( $(date +%s) - START_EPOCH ))
 

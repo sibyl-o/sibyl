@@ -1,0 +1,18 @@
+{
+  "expert_names": [
+    "ml",
+    "bs",
+    "itransformer",
+    "chronos_lite"
+  ],
+  "alphas": {
+    "ml": 212.84353680170082,
+    "bs": 97.61673951795255,
+    "itransformer": 98.97685855769363,
+    "chronos_lite": 104.56286512265281
+  },
+  "eta": 1.0,
+  "cache_size": 10000,
+  "n_updates": 510,
+  "fitted": true
+}

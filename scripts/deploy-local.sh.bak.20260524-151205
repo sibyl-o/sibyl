@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Local deploy: run smoke tests, sync env, restart active paper trading services.
+# Usage: ./scripts/deploy-local.sh
+set -euo pipefail
+
+log() { echo "==> $*"; }
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+cd /home/sibyl/sibyl
+
+# Step 1: Smoke tests
+log "Running smoke tests..."
+uv run pytest tests/unit/markets/ tests/unit/config/ -q || fail "Smoke tests failed"
+
+# Step 2: Sync environment
+log "Syncing Python environment..."
+uv sync --extra dashboard
+
+# Step 3: Restart active paper trading services
+SERVICES=(sibyl-paper-crypto)
+
+for svc in "${SERVICES[@]}"; do
+    if systemctl is-enabled "$svc.service" &>/dev/null; then
+        log "Restarting $svc..."
+        sudo systemctl restart "$svc.service"
+        sleep 2
+        if systemctl is-active "$svc.service" &>/dev/null; then
+            log "$svc: active"
+        else
+            log "$svc: WARNING — not active after restart"
+            journalctl -u "$svc" --no-pager -n 10
+        fi
+    else
+        log "$svc: not enabled, skipping"
+    fi
+done
+
+# Step 4: Restart dashboard (user service)
+log "Restarting dashboard..."
+systemctl --user restart sibyl-dashboard.service
+sleep 2
+if systemctl --user is-active sibyl-dashboard.service &>/dev/null; then
+    log "Dashboard: active"
+else
+    log "Dashboard: WARNING — not active after restart"
+fi
+
+log "Deploy complete."

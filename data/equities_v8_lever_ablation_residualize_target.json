@@ -1,0 +1,54 @@
+{
+  "lever": "residualize_target",
+  "date": "2026-05-25",
+  "output_dir": "/home/sibyl/sibyl/models/equities_v8_residualize_target_2026-05-25",
+  "v7_baseline": {
+    "rank_ic": 0.1391,
+    "rank_ic_ir": 1.0559,
+    "hit_rate": 0.8986
+  },
+  "started_at": "2026-05-25T13:46:22.377408+00:00",
+  "finished_at": "2026-05-25T14:19:08.665131+00:00",
+  "metrics": {
+    "rank_ic": 0.144518,
+    "rank_ic_std": 0.160424,
+    "rank_ic_ir": 0.9009,
+    "ndcg": 0.9163204762851416,
+    "n_periods": 148,
+    "hit_rate": 0.8041,
+    "long_short_return": 0.127819,
+    "long_return": 0.587656,
+    "short_return": 0.459837,
+    "monotonicity": 0.9,
+    "n_test": 21318,
+    "rmse": 1.235202,
+    "pbo": 0.0,
+    "pbo_n_splits": 0,
+    "pbo_gate_passed": true,
+    "residualize_target": true,
+    "rank_normalize": false,
+    "use_meta_features": false,
+    "quality_gate_pct": 0.0
+  },
+  "deltas_vs_v7": {
+    "rank_ic": {
+      "baseline": 0.1391,
+      "candidate": 0.144518,
+      "delta": 0.005418,
+      "pct": 0.039
+    },
+    "rank_ic_ir": {
+      "baseline": 1.0559,
+      "candidate": 0.9009,
+      "delta": -0.155,
+      "pct": -0.1468
+    },
+    "hit_rate": {
+      "baseline": 0.8986,
+      "candidate": 0.8041,
+      "delta": -0.0945,
+      "pct": -0.1052
+    }
+  },
+  "n_features": 109
+}

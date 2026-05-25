@@ -1,0 +1,6 @@
+{
+  "strategy": "equities_alpaca",
+  "halted_at": "2026-05-24T21:01:24.474184Z",
+  "reason": "reconciliation_escalation",
+  "cleared_at": null
+}

@@ -1,0 +1,132 @@
+{
+  "generated_at": "2026-05-24T12:47:05.975686+00:00",
+  "ic_drift_vs_prior": {},
+  "refit": {
+    "n_runs": 8,
+    "posterior": {
+      "accumulation": 0.2,
+      "analyst": 0.13,
+      "dark_pool": 0.15,
+      "equities_v7": 0.2,
+      "fundamentals": 0.11,
+      "insider": 0.1,
+      "options_flow": 0.11,
+      "stress_headroom": 0.0,
+      "vol_term": 0.0,
+      "vrp": 0.0
+    },
+    "prior": {
+      "accumulation": 0.2,
+      "analyst": 0.13,
+      "dark_pool": 0.15,
+      "equities_v7": 0.2,
+      "fundamentals": 0.11,
+      "insider": 0.1,
+      "options_flow": 0.11,
+      "stress_headroom": 0.0,
+      "vol_term": 0.0,
+      "vrp": 0.0
+    },
+    "source_stats": {},
+    "status": "ok",
+    "weight_deltas": {
+      "accumulation": 0.0,
+      "analyst": 0.0,
+      "dark_pool": 0.0,
+      "equities_v7": 0.0,
+      "fundamentals": 0.0,
+      "insider": 0.0,
+      "options_flow": 0.0,
+      "stress_headroom": 0.0,
+      "vol_term": 0.0,
+      "vrp": 0.0
+    },
+    "window": {
+      "end": "2026-05-24T12:47:05.975686+00:00",
+      "start": "2026-02-23T12:47:05.975686+00:00"
+    }
+  },
+  "status": "ok",
+  "top_10_shadow": [
+    {
+      "acceleration": -0.023202280195034595,
+      "composite": 0.45477518130448447,
+      "recorded_at": "2026-05-21T18:26:17.704097+00:00",
+      "run_id": 12,
+      "ticker": "BRK.B",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.19164330526362897,
+      "composite": 0.2931344627999029,
+      "recorded_at": "2026-05-21T18:26:17.704097+00:00",
+      "run_id": 12,
+      "ticker": "HD",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.02301440311557601,
+      "composite": 0.24762338950596338,
+      "recorded_at": "2026-05-21T18:26:17.704097+00:00",
+      "run_id": 12,
+      "ticker": "MA",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.17355637352824002,
+      "composite": 0.24351103761500187,
+      "recorded_at": "2026-05-21T18:26:17.704097+00:00",
+      "run_id": 12,
+      "ticker": "CMG",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.02632908560466799,
+      "composite": 0.21098725743882668,
+      "recorded_at": "2026-05-21T18:26:17.704097+00:00",
+      "run_id": 12,
+      "ticker": "MLM",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.030396569250815953,
+      "composite": 0.19410392050473443,
+      "recorded_at": "2026-05-21T18:26:17.704097+00:00",
+      "run_id": 12,
+      "ticker": "ISRG",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": 0.06794828159731461,
+      "composite": 0.19372373003181123,
+      "recorded_at": "2026-05-21T18:26:17.704097+00:00",
+      "run_id": 12,
+      "ticker": "NKE",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.5073456634223922,
+      "composite": 0.19203608871746217,
+      "recorded_at": "2026-05-21T18:26:17.704097+00:00",
+      "run_id": 12,
+      "ticker": "NFLX",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.08879840446749436,
+      "composite": 0.17848014014864663,
+      "recorded_at": "2026-05-21T18:26:17.704097+00:00",
+      "run_id": 12,
+      "ticker": "CPRT",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.2369166098191441,
+      "composite": 0.167395760519329,
+      "recorded_at": "2026-05-21T18:26:17.704097+00:00",
+      "run_id": 12,
+      "ticker": "IT",
+      "verdict": "HOLD"
+    }
+  ]
+}

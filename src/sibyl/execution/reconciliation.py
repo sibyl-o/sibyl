@@ -448,7 +448,21 @@ class Reconciler:
         diff = abs(local - exchange_balance)
 
         if diff > self._balance_tolerance:
-            severity = "critical" if diff > 1000 else "warning"  # >$10 is critical
+            # Critical requires BOTH an absolute floor (>$10) AND a
+            # non-trivial fraction of equity (>0.5% of larger side).
+            # Without the relative gate, a $10 absolute trips "critical"
+            # on a $100k account, and a structural ledger mismatch —
+            # e.g. paper PnL cash (entry-cost basis) vs. broker NLV
+            # (mark-to-market + margin/fees) on an open futures
+            # position — escalates to a kill-switch trip in 3 cycles
+            # despite no real loss. See `MEMORY.md →
+            # project_reconciliation_escalation_noise` and lessons
+            # #3492/#3496/#3709/#3713 (17 recurrences 2026-05-14→24).
+            # Warning-level still alerts the operator and is still
+            # visible in the discrepancy log.
+            reference = max(abs(local), abs(exchange_balance), 1)
+            relative_critical = diff * 200 > reference  # diff/ref > 0.5%
+            severity = "critical" if diff > 1000 and relative_critical else "warning"
             report.discrepancies.append(
                 Discrepancy(
                     category="balance",

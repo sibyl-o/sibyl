@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "run_id": 12,
+  "run_at": "2026-05-21T18:26:16.574798+00:00",
+  "prev_run_id": 11,
+  "prev_run_at": "2026-05-19T13:02:17.535815+00:00",
+  "config_hash": "10f3aa864fa81c29",
+  "n_tickers": 299,
+  "n_sources": 4,
+  "notes": "weekly-systemd",
+  "triggered_at": "2026-05-21T18:26:19.847791+00:00",
+  "top_movers": [
+    {
+      "ticker": "RSG",
+      "prev": 0.2223,
+      "curr": -0.2772,
+      "delta": -0.4995
+    },
+    {
+      "ticker": "DRI",
+      "prev": 0.2774,
+      "curr": -0.2069,
+      "delta": -0.4842
+    },
+    {
+      "ticker": "NSC",
+      "prev": -0.2088,
+      "curr": -0.6907,
+      "delta": -0.4819
+    },
+    {
+      "ticker": "SRE",
+      "prev": -0.1027,
+      "curr": -0.5833,
+      "delta": -0.4806
+    },
+    {
+      "ticker": "BAX",
+      "prev": 0.1149,
+      "curr": -0.3581,
+      "delta": -0.473
+    },
+    {
+      "ticker": "MTB",
+      "prev": -0.1449,
+      "curr": -0.6034,
+      "delta": -0.4585
+    },
+    {
+      "ticker": "FE",
+      "prev": -0.2052,
+      "curr": -0.6277,
+      "delta": -0.4225
+    },
+    {
+      "ticker": "CRM",
+      "prev": -0.0399,
+      "curr": -0.4529,
+      "delta": -0.413
+    },
+    {
+      "ticker": "PHM",
+      "prev": 0.1156,
+      "curr": -0.2863,
+      "delta": -0.4019
+    },
+    {
+      "ticker": "ADBE",
+      "prev": 0.1112,
+      "curr": -0.2873,
+      "delta": -0.3984
+    }
+  ],
+  "new_arrivals": [],
+  "departures": [
+    "BK",
+    "CTRA",
+    "IPG",
+    "K",
+    "MMC"
+  ],
+  "lesson_count": 40,
+  "prompt": "# Festina post-run review (run #12, 2026-05-21T18:26:16.574798+00:00)\n\nYou are the operator's pre-shift briefing for this week's Festina\nconviction-composite run. Compare the new leaderboard against\nprior run #11 at 2026-05-19T13:02:17.535815+00:00, factor in lessons from the last 14 days, and write\na 3-paragraph review tuned for a human glancing at it before\ndeciding whether to override the engine's verdicts.\n\nLength: ~3 paragraphs, max ~250 words.\nAudience: the operator (familiar with Festina, doesn't need definitions).\nTone: terse, opinionated, surface concrete tickers + the *why*.\nRequired structure:\n  P1: what shifted vs last week (which names moved + why it likely matters).\n  P2: cross-reference vs the recent lessons \u2014 does anything in the leaderboard\n       reinforce or contradict an open hypothesis? Name the lesson id if so.\n  P3: one specific recommendation \u2014 either 'no override needed', or\n       'consider overriding HOLD\u2192TRIM on TICKER because X' with the rationale.\n\nDo NOT include a summary list of every ticker; this is a review, not a dump.\nDo NOT speculate beyond what the data + lessons support.\n\n--- run metadata ---\nrun_id: 12\nrun_at: 2026-05-21T18:26:16.574798+00:00\nconfig_hash: 10f3aa864fa81c29\nn_tickers: 299, n_sources: 4\n\n--- top movers vs prior run #11 at 2026-05-19T13:02:17.535815+00:00 ---\n  - RSG    +0.222 \u2192 -0.277 (-0.499)\n  - DRI    +0.277 \u2192 -0.207 (-0.484)\n  - NSC    -0.209 \u2192 -0.691 (-0.482)\n  - SRE    -0.103 \u2192 -0.583 (-0.481)\n  - BAX    +0.115 \u2192 -0.358 (-0.473)\n  - MTB    -0.145 \u2192 -0.603 (-0.459)\n  - FE     -0.205 \u2192 -0.628 (-0.422)\n  - CRM    -0.040 \u2192 -0.453 (-0.413)\n  - PHM    +0.116 \u2192 -0.286 (-0.402)\n  - ADBE   +0.111 \u2192 -0.287 (-0.398)\n\nnew in this run: (none)\ndropped from this run: BK, CTRA, IPG, K, MMC\n\n--- lessons (last 14d, oldest first) ---\n  - [2026-05-21T12:40:03] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T12:50:05] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T13:00:06] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T13:10:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T13:20:03] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T13:30:23] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T13:40:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T13:50:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T14:00:05] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T14:10:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T14:20:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T14:30:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T14:30:32] [synthesis] [auto:weekly_synthesizer] Quiet week \u2014 positions-reconcile is the only signal; 288 positions clean across paper/alpaca/kalshi/ibkr with zero drift\n  - [2026-05-21T14:30:39] [routine_outcome] [gmk:14-daily-lessons-synthesis] 14-daily-lessons-synthesis 2026-05-21: ok (n=200)\n  - [2026-05-21T14:30:56] [manual] [auto:daily-memory-sync] daily-memory-sync: +1 ~1 memory edits (34 inputs)\n  - [2026-05-21T14:31:00] [routine_outcome] [gmk:16-daily-memory-sync] 16-memory-sync: +1 ~1 -0 memory edits\n  - [2026-05-21T14:40:03] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T14:50:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T15:00:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T15:10:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T15:20:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T15:30:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T15:40:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T15:50:06] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T16:00:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T16:00:07] [routine_outcome] [gmk:11-research-digest] research-digest delivered=1 size=469b\n  - [2026-05-21T16:10:05] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T16:20:03] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T16:30:05] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T16:40:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T16:50:02] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T17:00:03] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T17:10:03] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T17:20:05] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T17:30:03] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T17:40:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T17:50:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T18:00:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T18:10:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n  - [2026-05-21T18:20:04] [routine_outcome] [auto:positions-reconcile] positions-reconcile: reconciled 288 positions\n--- end lessons ---\n\nWrite the review to data/festina/review_12.md (overwriting if present), then\nprint to stdout. Do not include any commentary outside the review itself.\n",
+  "review_path": "data/festina/review_12.md"
+}

@@ -10,9 +10,45 @@
       "created_at": "2026-05-10T19:30:54.190991+00:00",
       "notes": "Canonical baseline for nhl. Scores against outcomes where model_id == 'nhl_v1' so the leaderboard reflects the production model's actual real-time skill once outcomes accumulate. Substrate validation for the per-challenger model_id_filter chain (ADR-005 Stage 2). Seeded by scripts/seed_tournament_challengers.py \u2014 real challengers spawn from HYPOTHESIS tickets, not from this script.",
       "active": true
+    },
+    "nhl_v1": {
+      "name": "nhl_v1",
+      "parent_model_id": "nhl_v1",
+      "feature_subset": null,
+      "feature_additions": [],
+      "hyperparams": {},
+      "source_ticket_id": null,
+      "created_at": "2026-05-25T13:46:22.000812+00:00",
+      "notes": "NHL cohort member (xgboost_binary) \u2014 Production XGBoost (~54 features) \u2014 baseline for cohort comparison. Scored only against validator-outcome rows whose model_id == 'nhl_v1'. Will show n=0 until NHLCohortShadowDaemon writes decisions tagged with that model_id.",
+      "model_id_filter": "nhl_v1",
+      "active": true
+    },
+    "nhl_v2": {
+      "name": "nhl_v2",
+      "parent_model_id": "nhl_v1",
+      "feature_subset": null,
+      "feature_additions": [],
+      "hyperparams": {},
+      "source_ticket_id": null,
+      "created_at": "2026-05-25T13:46:22.001224+00:00",
+      "notes": "NHL cohort member (xgboost_binary) \u2014 Experimental XGBoost (~54 features, updated calibration) \u2014 candidate. Scored only against validator-outcome rows whose model_id == 'nhl_v2'. Will show n=0 until NHLCohortShadowDaemon writes decisions tagged with that model_id.",
+      "model_id_filter": "nhl_v2",
+      "active": true
+    },
+    "nhl_bayesian_v1": {
+      "name": "nhl_bayesian_v1",
+      "parent_model_id": "nhl_v1",
+      "feature_subset": null,
+      "feature_additions": [],
+      "hyperparams": {},
+      "source_ticket_id": null,
+      "created_at": "2026-05-25T13:46:22.001834+00:00",
+      "notes": "NHL cohort member (bayesian) \u2014 Hierarchical brms \u2014 32 team random effects + goalie quality + rest. 2y decay half-life per NHL Elo literature. Scored only against validator-outcome rows whose model_id == 'nhl_bayesian_v1'. Will show n=0 until NHLCohortShadowDaemon writes decisions tagged with that model_id.",
+      "model_id_filter": "nhl_bayesian_v1",
+      "active": true
     }
   },
   "rounds": [],
-  "last_updated": "2026-05-10T19:30:54.191003+00:00",
+  "last_updated": "2026-05-25T13:46:22.001885+00:00",
   "schema_version": 1
 }

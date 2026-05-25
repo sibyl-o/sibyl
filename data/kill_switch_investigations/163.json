@@ -1,0 +1,1678 @@
+{
+  "schema_version": 1,
+  "trip_id": 163,
+  "domain": "futures",
+  "trip_payload": {
+    "value": 3.0,
+    "reason": "reconciliation_escalation",
+    "trace_id": "0b5b4c6ff1a9",
+    "threshold": 3.0,
+    "orders_open": 0,
+    "positions_open": 0,
+    "peak_equity_cents": 10000000,
+    "equity_at_trigger_cents": 10000000
+  },
+  "trip_created_at": "2026-05-24T21:25:18.777826+00:00",
+  "generated_at": "2026-05-24T21:25:18.792957+00:00",
+  "trace_id": "0b5b4c6ff1a9",
+  "related_events": [
+    {
+      "id": 163,
+      "channel": "kill_switch",
+      "event_type": "trip",
+      "domain": "futures",
+      "payload": {
+        "value": 3.0,
+        "reason": "reconciliation_escalation",
+        "trace_id": "0b5b4c6ff1a9",
+        "threshold": 3.0,
+        "orders_open": 0,
+        "positions_open": 0,
+        "peak_equity_cents": 10000000,
+        "equity_at_trigger_cents": 10000000
+      },
+      "created_at": "2026-05-24T21:25:18.777826+00:00"
+    }
+  ],
+  "audit_tail": [
+    {
+      "timestamp": "2026-05-24T21:20:45.088401+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.3",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-24T21:20:45.090509+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.4",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-24T21:20:45.092556+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.5",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 4,
+      "model_prob": 0.98,
+      "market_price": 4,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-24T21:21:48.310339+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.3",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-24T21:21:48.314853+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.4",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-24T21:21:48.320909+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.5",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 4,
+      "model_prob": 0.98,
+      "market_price": 4,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-24T21:22:51.578143+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.3",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-24T21:22:51.585692+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.4",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-24T21:22:51.587959+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.5",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 4,
+      "model_prob": 0.98,
+      "market_price": 4,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-24T21:23:54.850169+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.3",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-24T21:23:54.852360+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.4",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-24T21:23:54.854362+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.5",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 4,
+      "model_prob": 0.98,
+      "market_price": 4,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-24T21:24:58.145691+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.3",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-24T21:24:58.147582+00:00",
+      "event_type": "RISK_CHECK",
+      "contract_id": "KXCPI-26JUL-T0.3",
+      "approved": false,
+      "reason": "Correlation limit: group 'economics' would be 407885\u00a2 (38.0%), max 107396\u00a2 (10%)",
+      "layer": "correlation",
+      "reduced": false,
+      "original_quantity": 50,
+      "side": "no",
+      "quantity": 50,
+      "strategy": "directional",
+      "layer_details": {
+        "layer": "correlation",
+        "reason": "Correlation limit: group 'economics' would be 407885\u00a2 (38.0%), max 107396\u00a2 (10%)"
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:24:58.149813+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.4",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 3,
+      "model_prob": 0.98,
+      "market_price": 3,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-24T21:24:58.151805+00:00",
+      "event_type": "RISK_CHECK",
+      "contract_id": "KXCPI-26JUL-T0.4",
+      "approved": false,
+      "reason": "Correlation limit: group 'economics' would be 407885\u00a2 (38.0%), max 107396\u00a2 (10%)",
+      "layer": "correlation",
+      "reduced": false,
+      "original_quantity": 50,
+      "side": "no",
+      "quantity": 50,
+      "strategy": "directional",
+      "layer_details": {
+        "layer": "correlation",
+        "reason": "Correlation limit: group 'economics' would be 407885\u00a2 (38.0%), max 107396\u00a2 (10%)"
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:24:58.154034+00:00",
+      "event_type": "SIGNAL",
+      "contract_id": "KXCPI-26JUL-T0.5",
+      "side": "no",
+      "quantity": 50,
+      "price_cents": 4,
+      "model_prob": 0.98,
+      "market_price": 4,
+      "edge_cents": 0,
+      "confidence": 0.65,
+      "strategy": "directional",
+      "domain": "",
+      "kelly_fraction": 0.0
+    },
+    {
+      "timestamp": "2026-05-24T21:24:58.156120+00:00",
+      "event_type": "RISK_CHECK",
+      "contract_id": "KXCPI-26JUL-T0.5",
+      "approved": false,
+      "reason": "Correlation limit: group 'economics' would be 407935\u00a2 (38.0%), max 107396\u00a2 (10%)",
+      "layer": "correlation",
+      "reduced": false,
+      "original_quantity": 50,
+      "side": "no",
+      "quantity": 50,
+      "strategy": "directional",
+      "layer_details": {
+        "layer": "correlation",
+        "reason": "Correlation limit: group 'economics' would be 407935\u00a2 (38.0%), max 107396\u00a2 (10%)"
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:25:18.768479+00:00",
+      "event_type": "KILL_SWITCH",
+      "contract_id": "",
+      "reason": "reconciliation_escalation",
+      "equity_cents": 10000000,
+      "trigger_value": 3.0,
+      "threshold": 3.0,
+      "domain": "futures"
+    },
+    {
+      "timestamp": "2026-05-24T21:25:18.772482+00:00",
+      "event_type": "RISK_CHECK",
+      "contract_id": "",
+      "layer": "KillSwitch",
+      "approved": false,
+      "reason": "reconciliation_escalation",
+      "trigger_value": 3.0,
+      "threshold": 3.0,
+      "domain": "futures"
+    }
+  ],
+  "paper_state": {
+    "initial_equity_cents": 10000000,
+    "cash_cents": 9999900,
+    "realized_pnl_cents": 0,
+    "unrealized_pnl_cents": 0,
+    "day_start_equity_cents": 10000000,
+    "trade_count": 0,
+    "winning_trades": 0,
+    "positions": {
+      "MESM26": {
+        "side": "buy",
+        "quantity": 2,
+        "fills_fifo": [
+          [
+            50,
+            2
+          ]
+        ]
+      }
+    },
+    "start_time": "2026-05-24T18:25:17.707747+00:00",
+    "pnl_history": [
+      {
+        "ts": "2026-05-24T18:25:18.905898+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:26:18.737168+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:27:18.771355+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:28:18.801123+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:29:18.829124+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:30:18.861367+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:31:18.893074+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:32:18.921104+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:33:18.949169+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:34:18.980337+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:35:18.992405+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:36:19.021061+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:37:19.046280+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:38:19.077414+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:39:19.105111+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:40:19.141164+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:41:19.169104+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:42:19.202857+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:43:19.233050+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:44:19.264205+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:45:19.293067+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:46:19.321069+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:47:19.349171+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:48:19.358230+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:49:19.389066+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:50:19.421127+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:51:19.449047+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:52:19.480436+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:53:19.509099+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:54:19.540291+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:55:19.569066+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:56:19.597087+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:57:19.633115+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:58:19.665133+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T18:59:19.697070+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:00:19.728194+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:01:19.757105+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:02:19.785099+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:03:19.817097+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:04:19.849131+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:05:19.877089+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:06:19.908274+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:07:19.937500+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:08:19.968176+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:09:19.981773+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:10:20.012894+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:11:20.041065+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:12:20.072037+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:13:20.095592+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:14:20.125043+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:15:20.154704+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:16:20.185129+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:17:20.213105+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:18:20.241226+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:19:20.269130+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:20:20.300344+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:21:20.325359+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:22:20.357054+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:23:20.387661+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:24:20.419905+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:25:20.421102+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:26:20.449098+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:27:20.477197+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:28:20.505080+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:29:20.536140+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:30:20.553430+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:31:20.583819+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:32:20.609461+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:33:20.641042+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:34:20.672421+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:35:20.704066+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:36:20.733059+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:37:20.764553+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:38:20.777786+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:39:20.805059+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:40:20.833152+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:41:20.861134+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:42:20.889149+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:43:20.921103+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:44:20.949084+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:45:20.982815+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:46:21.013902+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:47:21.046168+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:48:21.073139+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:49:21.105221+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:50:21.137043+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:51:21.169050+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:52:21.197089+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:53:21.225241+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:54:21.256542+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:55:21.289818+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:56:21.322248+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:57:21.353501+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:58:21.385745+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T19:59:21.413046+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:00:21.443606+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:01:21.450628+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:02:21.482542+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:03:21.513067+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:04:21.544864+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:05:21.572246+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:06:21.601184+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:07:21.629115+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:08:21.651269+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:09:21.681102+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:10:21.688333+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:11:21.717066+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:12:21.745066+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:13:21.777084+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:14:21.805132+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:15:21.836734+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:16:21.865109+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:17:21.881615+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:18:21.911706+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:19:21.942996+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:20:21.965571+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:21:21.997601+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:22:22.014041+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:23:22.045532+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:24:22.073070+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:25:22.077609+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:26:22.105091+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:27:22.129293+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:28:22.148793+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:29:22.159283+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:30:22.191627+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:31:22.221073+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:32:22.249047+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:33:22.260545+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:34:22.289097+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:35:22.321369+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:36:22.353613+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:37:22.381044+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:38:22.413985+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:39:22.417126+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:40:22.448221+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:41:22.477096+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:42:22.500089+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:43:22.529055+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:44:22.544489+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:45:22.577249+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:46:22.605042+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:47:22.635335+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:48:22.665047+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:49:22.696065+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:50:22.708749+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:51:22.737046+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:52:22.764649+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:53:22.794371+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:54:22.825048+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:55:22.853043+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:56:22.883821+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:57:22.913056+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:58:22.942590+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T20:59:22.973081+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:00:23.003648+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:01:23.033193+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:02:23.063254+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:03:23.072791+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:04:23.103101+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:05:23.133138+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:06:23.167209+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:07:23.198336+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:08:23.229159+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:09:23.258949+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:10:23.289139+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:11:23.317030+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:12:23.345123+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:13:23.373805+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:14:23.404038+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:15:23.437209+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:16:23.469120+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:17:23.505129+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:18:23.533072+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:19:23.561054+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:20:23.593000+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:21:23.606603+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:22:23.613734+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:23:23.641059+00:00",
+        "equity_cents": 10000000
+      },
+      {
+        "ts": "2026-05-24T21:24:23.657864+00:00",
+        "equity_cents": 10000000
+      }
+    ],
+    "kill_switch": {
+      "triggered": false,
+      "peak_equity_cents": 10000000,
+      "current_equity_cents": 10000000,
+      "day_start_equity_cents": 10000000,
+      "current_day": "2026-05-24",
+      "consecutive_errors": 0
+    },
+    "drawdown": {
+      "peak_equity_cents": 10000000,
+      "current_equity_cents": 10000000,
+      "max_drawdown_pct": 0.0,
+      "last_day_equity": 10000000
+    },
+    "tracked_orders": [
+      {
+        "order_id": "5f7d9748-70d4-4b09-b7bc-a16b9119dba2",
+        "contract_id": "VXM26",
+        "side": "sell",
+        "price_cents": 1670,
+        "quantity": 5,
+        "edge_cents": 19,
+        "model_prob": 0.6998083373263057,
+        "strategy": "tsmom",
+        "status": "open",
+        "submitted_at": "2026-05-24T18:25:18.909800+00:00",
+        "attempts": 1
+      }
+    ]
+  },
+  "journalctl_tail": "2026-05-24T17:25:18-04:00 gmk sibyl[1657117]: {\"event\": \"Reconciliation found 1 discrepancies (1 critical)\", \"logger\": \"sibyl.execution.reconciliation\", \"level\": \"warning\", \"timestamp\": \"2026-05-24T21:25:18.767778Z\"}\n2026-05-24T17:25:18-04:00 gmk sibyl[1657117]: {\"event\": \"Reconciliation discrepancy: category=balance severity=critical contract=(none) desc='Balance mismatch (off by 8345\\u00a2 = $83.45)' local='9999900\\u00a2' exchange='9991555\\u00a2' auto_fixable=True\", \"logger\": \"sibyl.execution.reconciliation\", \"level\": \"warning\", \"timestamp\": \"2026-05-24T21:25:18.767954Z\"}\n2026-05-24T17:25:18-04:00 gmk sibyl[1657117]: {\"event\": \"Reconciliation: ISSUES (1 discrepancies)\", \"logger\": \"sibyl.execution.live_trader\", \"level\": \"info\", \"timestamp\": \"2026-05-24T21:25:18.768054Z\"}\n2026-05-24T17:25:18-04:00 gmk sibyl[1657117]: {\"event\": \"Reconciliation: 3 consecutive critical rounds \\u2014 triggering kill switch\", \"trace_id\": \"0b5b4c6ff1a9\", \"logger\": \"sibyl.execution.live_trader\", \"level\": \"error\", \"timestamp\": \"2026-05-24T21:25:18.768360Z\"}\n2026-05-24T17:25:18-04:00 gmk sibyl[1657117]: {\"event\": \"KILL SWITCH TRIGGERED: reconciliation_escalation (value=3.00%, threshold=3.00%, equity=$100000.00)\", \"trace_id\": \"0b5b4c6ff1a9\", \"logger\": \"sibyl.risk.kill_switch\", \"level\": \"critical\", \"timestamp\": \"2026-05-24T21:25:18.768455Z\"}\n2026-05-24T17:25:18-04:00 gmk sibyl[1657117]: {\"event\": \"KILL SWITCH consult: 5 prior lessons for reason='reconciliation_escalation'\", \"trace_id\": \"0b5b4c6ff1a9\", \"logger\": \"sibyl.risk.kill_switch\", \"level\": \"info\", \"timestamp\": \"2026-05-24T21:25:18.801700Z\"}\n2026-05-24T17:25:18-04:00 gmk sibyl[1657117]: {\"event\": \"  lesson #3713 (2026-05-24T16:00:26.036125+00:00): triage WATCH: anomaly 3709 \\u2014 Kill_switch triggered at exactly its threshold on a reconciliation escalation with zero open positions, minimal equity change (~$0.01%), and no active loss risk\", \"trace_id\": \"0b5b4c6ff1a9\", \"logger\": \"sibyl.risk.kill_switch\", \"level\": \"info\", \"timestamp\": \"2026-05-24T21:25:18.801805Z\"}\n2026-05-24T17:25:18-04:00 gmk sibyl[1657117]: {\"event\": \"  lesson #3709 (2026-05-24T15:49:38.275798+00:00): kill_switch: reconciliation_escalation (value=300.00%, threshold=300.00%, equity=$982.19)\", \"trace_id\": \"0b5b4c6ff1a9\", \"logger\": \"sibyl.risk.kill_switch\", \"level\": \"info\", \"timestamp\": \"2026-05-24T21:25:18.801870Z\"}\n2026-05-24T17:25:18-04:00 gmk sibyl[1657117]: {\"event\": \"  lesson #3496 (2026-05-23T03:15:43.040794+00:00): triage DISMISS: anomaly 3491 \\u2014 Matches very similar prior lessons ([87] d=0.65, [3295] d=1.08, [2302] d=1.08) with identical reconciliation_escalation trigger at 300% threshold; no positions \", \"trace_id\": \"0b5b4c6ff1a9\", \"logger\": \"sibyl.risk.kill_switch\", \"level\": \"info\", \"timestamp\": \"2026-05-24T21:25:18.801918Z\"}\n2026-05-24T17:25:18-04:00 gmk sibyl[1657117]: {\"event\": \"  lesson #3495 (2026-05-23T03:15:27.861440+00:00): triage WATCH: anomaly 3492 \\u2014 Recurring reconciliation_escalation pattern at exactly 300% threshold with all positions/orders already closed; consistent with prior similar lessons but warran\", \"trace_id\": \"0b5b4c6ff1a9\", \"logger\": \"sibyl.risk.kill_switch\", \"level\": \"info\", \"timestamp\": \"2026-05-24T21:25:18.801960Z\"}\n2026-05-24T17:25:18-04:00 gmk sibyl[1657117]: {\"event\": \"  lesson #3492 (2026-05-23T03:06:59.197816+00:00): kill_switch: reconciliation_escalation (value=300.00%, threshold=300.00%, equity=$966.49)\", \"trace_id\": \"0b5b4c6ff1a9\", \"logger\": \"sibyl.risk.kill_switch\", \"level\": \"info\", \"timestamp\": \"2026-05-24T21:25:18.802003Z\"}\n2026-05-24T17:25:18-04:00 gmk sibyl[1657117]: {\"event\": \"lesson written: id=3816 source=auto:kill_switch kind=anomaly domain=meta\", \"trace_id\": \"0b5b4c6ff1a9\", \"logger\": \"sibyl.learning.lessons\", \"level\": \"info\", \"timestamp\": \"2026-05-24T21:25:18.802932Z\"}\n",
+  "recent_fills": [
+    {
+      "timestamp": "2026-05-24T20:55:36.301827+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:55:40.173732+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:55:42.766148+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:56:00.957102+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 98219,
+        "realized_pnl_cents": -1427,
+        "unrealized_pnl_cents": -354,
+        "trade_count": 102
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:56:11.307911+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1073965,
+        "realized_pnl_cents": 60726,
+        "unrealized_pnl_cents": 13239,
+        "trade_count": 318
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:56:29.477859+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 92922,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -9845,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:56:36.325105+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:56:40.193143+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:56:42.793116+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:57:00.989124+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 98219,
+        "realized_pnl_cents": -1427,
+        "unrealized_pnl_cents": -354,
+        "trade_count": 102
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:57:05.829112+00:00",
+      "event": "signal",
+      "data": {
+        "contract_id": "KXCPI-26JUL-T0.3",
+        "side": "no",
+        "quantity": 50,
+        "price_cents": 3,
+        "edge_cents": 0,
+        "model_prob": 0.98,
+        "confidence": 0.65,
+        "strategy": "directional",
+        "risk_approved": false,
+        "risk_layer": "correlation",
+        "risk_reason": "Correlation limit: group 'economics' would be 407885\u00a2 (38.0%), max 107396\u00a2 (10%)",
+        "metadata": {
+          "model_type": "per_indicator_bayesian_cpi",
+          "spot": null,
+          "strike": null,
+          "vol": null,
+          "tte_years": null,
+          "top_features": {}
+        },
+        "trace_id": "7321d6c58bf1",
+        "cycle": 320
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:57:05.829179+00:00",
+      "event": "risk_breach",
+      "data": {
+        "layer": "correlation",
+        "reason": "Correlation limit: group 'economics' would be 407885\u00a2 (38.0%), max 107396\u00a2 (10%)",
+        "contract_id": "KXCPI-26JUL-T0.3",
+        "side": "no",
+        "quantity": 50,
+        "original_quantity": 50,
+        "trace_id": "7321d6c58bf1",
+        "cycle": 320
+      },
+      "level": "WARNING"
+    },
+    {
+      "timestamp": "2026-05-24T20:57:05.837900+00:00",
+      "event": "signal",
+      "data": {
+        "contract_id": "KXCPI-26JUL-T0.4",
+        "side": "no",
+        "quantity": 50,
+        "price_cents": 3,
+        "edge_cents": 0,
+        "model_prob": 0.98,
+        "confidence": 0.65,
+        "strategy": "directional",
+        "risk_approved": false,
+        "risk_layer": "correlation",
+        "risk_reason": "Correlation limit: group 'economics' would be 407885\u00a2 (38.0%), max 107396\u00a2 (10%)",
+        "metadata": {
+          "model_type": "per_indicator_bayesian_cpi",
+          "spot": null,
+          "strike": null,
+          "vol": null,
+          "tte_years": null,
+          "top_features": {}
+        },
+        "trace_id": "37c3411461c2",
+        "cycle": 320
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:57:05.837974+00:00",
+      "event": "risk_breach",
+      "data": {
+        "layer": "correlation",
+        "reason": "Correlation limit: group 'economics' would be 407885\u00a2 (38.0%), max 107396\u00a2 (10%)",
+        "contract_id": "KXCPI-26JUL-T0.4",
+        "side": "no",
+        "quantity": 50,
+        "original_quantity": 50,
+        "trace_id": "37c3411461c2",
+        "cycle": 320
+      },
+      "level": "WARNING"
+    },
+    {
+      "timestamp": "2026-05-24T20:57:05.843671+00:00",
+      "event": "signal",
+      "data": {
+        "contract_id": "KXCPI-26JUL-T0.5",
+        "side": "no",
+        "quantity": 50,
+        "price_cents": 4,
+        "edge_cents": 0,
+        "model_prob": 0.98,
+        "confidence": 0.65,
+        "strategy": "directional",
+        "risk_approved": false,
+        "risk_layer": "correlation",
+        "risk_reason": "Correlation limit: group 'economics' would be 407935\u00a2 (38.0%), max 107396\u00a2 (10%)",
+        "metadata": {
+          "model_type": "per_indicator_bayesian_cpi",
+          "spot": null,
+          "strike": null,
+          "vol": null,
+          "tte_years": null,
+          "top_features": {}
+        },
+        "trace_id": "fa40fd8a2da6",
+        "cycle": 320
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:57:05.843729+00:00",
+      "event": "risk_breach",
+      "data": {
+        "layer": "correlation",
+        "reason": "Correlation limit: group 'economics' would be 407935\u00a2 (38.0%), max 107396\u00a2 (10%)",
+        "contract_id": "KXCPI-26JUL-T0.5",
+        "side": "no",
+        "quantity": 50,
+        "original_quantity": 50,
+        "trace_id": "fa40fd8a2da6",
+        "cycle": 320
+      },
+      "level": "WARNING"
+    },
+    {
+      "timestamp": "2026-05-24T20:57:11.317064+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1073965,
+        "realized_pnl_cents": 60726,
+        "unrealized_pnl_cents": 13239,
+        "trade_count": 318
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:57:29.501145+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 92922,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -9845,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:57:36.341138+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:57:40.209107+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:57:42.813067+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:58:01.025094+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 98219,
+        "realized_pnl_cents": -1427,
+        "unrealized_pnl_cents": -354,
+        "trade_count": 102
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:58:11.329165+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1073965,
+        "realized_pnl_cents": 60726,
+        "unrealized_pnl_cents": 13239,
+        "trade_count": 318
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:58:29.525102+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 92922,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -9845,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:58:36.357090+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:58:40.228325+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:58:42.833133+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:59:01.057150+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 98219,
+        "realized_pnl_cents": -1427,
+        "unrealized_pnl_cents": -354,
+        "trade_count": 102
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:59:11.336303+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1073965,
+        "realized_pnl_cents": 60726,
+        "unrealized_pnl_cents": 13239,
+        "trade_count": 318
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:59:29.531387+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 92922,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -9845,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:59:36.369139+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:59:40.237129+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T20:59:42.853134+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:00:01.093166+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 98219,
+        "realized_pnl_cents": -1427,
+        "unrealized_pnl_cents": -354,
+        "trade_count": 102
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:00:11.373122+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1073965,
+        "realized_pnl_cents": 60726,
+        "unrealized_pnl_cents": 13239,
+        "trade_count": 318
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:00:29.561326+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 92922,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -9845,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:00:36.377404+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:00:41.527692+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:00:42.865134+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:01:01.129122+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 98219,
+        "realized_pnl_cents": -1427,
+        "unrealized_pnl_cents": -354,
+        "trade_count": 102
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:01:29.577108+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 92922,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -9845,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:01:36.413074+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:01:41.561106+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:01:42.877822+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:02:01.169088+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 98219,
+        "realized_pnl_cents": -1427,
+        "unrealized_pnl_cents": -354,
+        "trade_count": 102
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:02:29.613146+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 92922,
+        "realized_pnl_cents": 2767,
+        "unrealized_pnl_cents": -9845,
+        "trade_count": 76
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:02:36.441136+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:02:41.597116+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:02:42.913099+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 1000000,
+        "realized_pnl_cents": 0,
+        "unrealized_pnl_cents": 0,
+        "trade_count": 0
+      }
+    },
+    {
+      "timestamp": "2026-05-24T21:03:01.202563+00:00",
+      "event": "equity_snapshot",
+      "data": {
+        "equity_cents": 98219,
+        "realized_pnl_cents": -1427,
+        "unrealized_pnl_cents": -354,
+        "trade_count": 102
+      }
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+[
+  {
+    "week": "2026-W21",
+    "as_of": "2026-05-24T12:47:05.651003+00:00",
+    "n_predictions": 3,
+    "brier": 0.30203253612503816,
+    "accuracy": 0.0,
+    "beta_posterior_mean": 0.38461538461538464,
+    "realized_pnl_cents": -2156
+  }
+]

@@ -1,0 +1,132 @@
+{
+  "generated_at": "2026-05-21T07:02:57.695007+00:00",
+  "ic_drift_vs_prior": {},
+  "refit": {
+    "n_runs": 7,
+    "posterior": {
+      "accumulation": 0.2,
+      "analyst": 0.13,
+      "dark_pool": 0.15,
+      "equities_v7": 0.2,
+      "fundamentals": 0.11,
+      "insider": 0.1,
+      "options_flow": 0.11,
+      "stress_headroom": 0.0,
+      "vol_term": 0.0,
+      "vrp": 0.0
+    },
+    "prior": {
+      "accumulation": 0.2,
+      "analyst": 0.13,
+      "dark_pool": 0.15,
+      "equities_v7": 0.2,
+      "fundamentals": 0.11,
+      "insider": 0.1,
+      "options_flow": 0.11,
+      "stress_headroom": 0.0,
+      "vol_term": 0.0,
+      "vrp": 0.0
+    },
+    "source_stats": {},
+    "status": "ok",
+    "weight_deltas": {
+      "accumulation": 0.0,
+      "analyst": 0.0,
+      "dark_pool": 0.0,
+      "equities_v7": 0.0,
+      "fundamentals": 0.0,
+      "insider": 0.0,
+      "options_flow": 0.0,
+      "stress_headroom": 0.0,
+      "vol_term": 0.0,
+      "vrp": 0.0
+    },
+    "window": {
+      "end": "2026-05-21T07:02:57.695007+00:00",
+      "start": "2026-02-20T07:02:57.695007+00:00"
+    }
+  },
+  "status": "ok",
+  "top_10_shadow": [
+    {
+      "acceleration": -0.08558985715238557,
+      "composite": 0.40057747743328226,
+      "recorded_at": "2026-05-19T13:02:18.182982+00:00",
+      "run_id": 11,
+      "ticker": "RMD",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.08199344391329513,
+      "composite": 0.3790520933565134,
+      "recorded_at": "2026-05-19T13:02:18.182982+00:00",
+      "run_id": 11,
+      "ticker": "CPRT",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.03171784040383828,
+      "composite": 0.35800694701745206,
+      "recorded_at": "2026-05-19T13:02:18.182982+00:00",
+      "run_id": 11,
+      "ticker": "TJX",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.07142966918353875,
+      "composite": 0.34364436076785687,
+      "recorded_at": "2026-05-19T13:02:18.182982+00:00",
+      "run_id": 11,
+      "ticker": "SHW",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.07416317534879008,
+      "composite": 0.33904599213381814,
+      "recorded_at": "2026-05-19T13:02:18.182982+00:00",
+      "run_id": 11,
+      "ticker": "PCAR",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.08670205287179135,
+      "composite": 0.32260501922572343,
+      "recorded_at": "2026-05-19T13:02:18.182982+00:00",
+      "run_id": 11,
+      "ticker": "MLM",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.05494936203268489,
+      "composite": 0.29994252487425294,
+      "recorded_at": "2026-05-19T13:02:18.182982+00:00",
+      "run_id": 11,
+      "ticker": "MTD",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.04190434588522155,
+      "composite": 0.2997377386573918,
+      "recorded_at": "2026-05-19T13:02:18.182982+00:00",
+      "run_id": 11,
+      "ticker": "CTAS",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.08090937353671564,
+      "composite": 0.28163986211637543,
+      "recorded_at": "2026-05-19T13:02:18.182982+00:00",
+      "run_id": 11,
+      "ticker": "CMG",
+      "verdict": "HOLD"
+    },
+    {
+      "acceleration": -0.028315426308495192,
+      "composite": 0.27735971340865884,
+      "recorded_at": "2026-05-19T13:02:18.182982+00:00",
+      "run_id": 11,
+      "ticker": "DRI",
+      "verdict": "HOLD"
+    }
+  ]
+}

@@ -1,0 +1,298 @@
+{
+  "initial_equity_cents": 1026200,
+  "cash_cents": 9520641,
+  "equity_cents": 9850474,
+  "realized_pnl_cents": 8826565,
+  "unrealized_pnl_cents": -2291,
+  "trade_count": 28,
+  "winning_trades": 0,
+  "positions": {
+    "AXON": {
+      "qty": "1",
+      "avg_entry_price": "404.29",
+      "market_value_cents": 38650,
+      "unrealized_pl_cents": -1779,
+      "side": "long"
+    },
+    "CPRT": {
+      "qty": "15",
+      "avg_entry_price": "33.2",
+      "market_value_cents": 50700,
+      "unrealized_pl_cents": 900,
+      "side": "long"
+    },
+    "DRI": {
+      "qty": "2",
+      "avg_entry_price": "192.5",
+      "market_value_cents": 40702,
+      "unrealized_pl_cents": 2202,
+      "side": "long"
+    },
+    "FOXA": {
+      "qty": "7",
+      "avg_entry_price": "63.2",
+      "market_value_cents": 44814,
+      "unrealized_pl_cents": 574,
+      "side": "long"
+    },
+    "RMD": {
+      "qty": "2",
+      "avg_entry_price": "205.26",
+      "market_value_cents": 41610,
+      "unrealized_pl_cents": 558,
+      "side": "long"
+    },
+    "SYK": {
+      "qty": "1",
+      "avg_entry_price": "342.8",
+      "market_value_cents": 31648,
+      "unrealized_pl_cents": -2632,
+      "side": "long"
+    },
+    "TJX": {
+      "qty": "3",
+      "avg_entry_price": "156.49",
+      "market_value_cents": 47487,
+      "unrealized_pl_cents": 540,
+      "side": "long"
+    },
+    "VRSK": {
+      "qty": "2",
+      "avg_entry_price": "184.38",
+      "market_value_cents": 34222,
+      "unrealized_pl_cents": -2654,
+      "side": "long"
+    }
+  },
+  "pnl_history": [
+    {
+      "timestamp": "2026-04-16T14:15:28.596364+00:00",
+      "equity_cents": 1026200,
+      "cash_cents": 1026200,
+      "positions": 0
+    },
+    {
+      "timestamp": "2026-04-16T14:16:24.849753+00:00",
+      "equity_cents": 1025281,
+      "cash_cents": -101344,
+      "positions": 17,
+      "unrealized_pnl_cents": -2815
+    },
+    {
+      "timestamp": "2026-04-16T20:19:37.367425+00:00",
+      "equity_cents": 1023874,
+      "cash_cents": -101344,
+      "positions": 17,
+      "unrealized_pnl_cents": -4216
+    },
+    {
+      "timestamp": "2026-04-17T00:31:09.847673+00:00",
+      "equity_cents": 1043481,
+      "cash_cents": -101344,
+      "positions": 17,
+      "unrealized_pnl_cents": 15391
+    },
+    {
+      "timestamp": "2026-04-18T00:31:09.874594+00:00",
+      "equity_cents": 1030448,
+      "cash_cents": -136350,
+      "positions": 18,
+      "unrealized_pnl_cents": 2651
+    },
+    {
+      "timestamp": "2026-04-21T00:30:09.861453+00:00",
+      "equity_cents": 9927775,
+      "cash_cents": 10053260,
+      "positions": 6,
+      "unrealized_pnl_cents": -72216
+    },
+    {
+      "timestamp": "2026-04-22T00:31:09.864897+00:00",
+      "equity_cents": 9891894,
+      "cash_cents": 9944643,
+      "positions": 10,
+      "unrealized_pnl_cents": -108082
+    },
+    {
+      "timestamp": "2026-04-23T00:30:09.850727+00:00",
+      "equity_cents": 9884692,
+      "cash_cents": 9944639,
+      "positions": 10,
+      "unrealized_pnl_cents": -115280
+    },
+    {
+      "timestamp": "2026-04-24T00:31:09.847209+00:00",
+      "equity_cents": 9848016,
+      "cash_cents": 10167556,
+      "positions": 5,
+      "unrealized_pnl_cents": -149093
+    },
+    {
+      "timestamp": "2026-04-25T00:30:22.480862+00:00",
+      "equity_cents": 9851251,
+      "cash_cents": 9818500,
+      "positions": 1,
+      "unrealized_pnl_cents": -1529
+    },
+    {
+      "timestamp": "2026-04-28T00:31:10.195927+00:00",
+      "equity_cents": 9851405,
+      "cash_cents": 9818485,
+      "positions": 1,
+      "unrealized_pnl_cents": -1360
+    },
+    {
+      "timestamp": "2026-04-29T00:31:09.908352+00:00",
+      "equity_cents": 9851405,
+      "cash_cents": 9818485,
+      "positions": 1,
+      "unrealized_pnl_cents": -1360
+    },
+    {
+      "timestamp": "2026-04-30T00:30:52.923587+00:00",
+      "equity_cents": 9851405,
+      "cash_cents": 9818485,
+      "positions": 1,
+      "unrealized_pnl_cents": -1360
+    },
+    {
+      "timestamp": "2026-05-01T00:31:09.941709+00:00",
+      "equity_cents": 9849975,
+      "cash_cents": 9818485,
+      "positions": 1,
+      "unrealized_pnl_cents": -2790
+    },
+    {
+      "timestamp": "2026-05-01T18:35:44.299133+00:00",
+      "equity_cents": 9848282,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -4483
+    },
+    {
+      "timestamp": "2026-05-02T00:31:09.858190+00:00",
+      "equity_cents": 9847927,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -4839
+    },
+    {
+      "timestamp": "2026-05-05T00:31:03.976632+00:00",
+      "equity_cents": 9848073,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -4692
+    },
+    {
+      "timestamp": "2026-05-06T00:31:07.000915+00:00",
+      "equity_cents": 9846745,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -6020
+    },
+    {
+      "timestamp": "2026-05-07T00:30:29.158255+00:00",
+      "equity_cents": 9846317,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -6448
+    },
+    {
+      "timestamp": "2026-05-08T00:30:13.787856+00:00",
+      "equity_cents": 9846716,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -6049
+    },
+    {
+      "timestamp": "2026-05-09T00:31:09.511450+00:00",
+      "equity_cents": 9845862,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -6903
+    },
+    {
+      "timestamp": "2026-05-12T07:09:47.404659+00:00",
+      "equity_cents": 9844725,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -8040
+    },
+    {
+      "timestamp": "2026-05-13T00:31:10.925648+00:00",
+      "equity_cents": 9842582,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -10183
+    },
+    {
+      "timestamp": "2026-05-14T00:30:31.395545+00:00",
+      "equity_cents": 9844314,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -8451
+    },
+    {
+      "timestamp": "2026-05-15T00:30:10.814103+00:00",
+      "equity_cents": 9839169,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -13595
+    },
+    {
+      "timestamp": "2026-05-16T00:30:52.723199+00:00",
+      "equity_cents": 9840739,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -12026
+    },
+    {
+      "timestamp": "2026-05-19T00:30:10.867657+00:00",
+      "equity_cents": 9838261,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -14503
+    },
+    {
+      "timestamp": "2026-05-20T00:30:53.122245+00:00",
+      "equity_cents": 9839239,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -13524
+    },
+    {
+      "timestamp": "2026-05-21T00:30:28.587326+00:00",
+      "equity_cents": 9840337,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -12426
+    },
+    {
+      "timestamp": "2026-05-21T00:31:10.797533+00:00",
+      "equity_cents": 9840337,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -12426
+    },
+    {
+      "timestamp": "2026-05-22T00:30:03.239595+00:00",
+      "equity_cents": 9840004,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -12760
+    },
+    {
+      "timestamp": "2026-05-23T00:30:28.016150+00:00",
+      "equity_cents": 9850474,
+      "cash_cents": 9520641,
+      "positions": 8,
+      "unrealized_pnl_cents": -2291
+    }
+  ],
+  "start_time": "2026-04-16T14:15:28.596364+00:00",
+  "last_rebalance": "2026-05-23T00:30:28.016249+00:00",
+  "kill_switch": {
+    "triggered": false,
+    "active": false
+  }
+}

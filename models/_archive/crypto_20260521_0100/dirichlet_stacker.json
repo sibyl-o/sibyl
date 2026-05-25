@@ -1,0 +1,15 @@
+{
+  "expert_names": [
+    "ml",
+    "bs"
+  ],
+  "alphas": {
+    "ml": 100.0,
+    "bs": 100.0
+  },
+  "eta": 1.0,
+  "cache_size": 10000,
+  "n_updates": 795,
+  "fitted": true,
+  "min_responsibility": 0.01
+}

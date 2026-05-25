@@ -89,6 +89,12 @@ CRITICAL_REASONS: frozenset[str] = frozenset(
     }
 )
 
+# Domain-name prefixes used by integration tests that publish synthetic
+# kill-switch trips against the real PG bus. These show up live in the
+# production daemon because LISTEN/NOTIFY fan-out is shared; without this
+# filter we burn a Claude turn per CI run (see trip 177, 2026-05-25).
+TEST_DOMAIN_PREFIXES: tuple[str, ...] = ("intg_test_", "intg_test", "test_")
+
 _DEDUP_WINDOW_S = 24 * 3600
 _ARTIFACT_DIR = Path("data/kill_switch_investigations")
 _TRADING_AUDIT_PATH = Path("data/audit/trading_audit.jsonl")
@@ -215,6 +221,17 @@ class KillSwitchInvestigatorSubscriber:
                 dom,
             )
             return InvestigationResult(status="filtered", trip_id=trip_id, note=f"reason={reason}")
+
+        if dom is not None and any(dom.startswith(p) for p in TEST_DOMAIN_PREFIXES):
+            self.filtered_count += 1
+            logger.info(
+                "kill_switch_investigator: filtered synthetic test trip_id=%s domain=%r",
+                trip_id,
+                dom,
+            )
+            return InvestigationResult(
+                status="filtered", trip_id=trip_id, note=f"test_domain={dom}"
+            )
 
         if not force and self._is_recently_investigated(reason, dom):
             self.deduped_count += 1

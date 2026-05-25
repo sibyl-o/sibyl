@@ -1,0 +1,5 @@
+{
+  "ts": "2026-05-24T15:19:54Z",
+  "overall": "PASS",
+  "checks": [{"name":"routable_ipv4","status":"PASS","detail":"via enp3s0 src 192.168.1.5"},{"name":"tailscale","status":"PASS","detail":"online ip=100.77.241.4"},{"name":"sshd_listen","status":"PASS","detail":"sshd bound on :22"},{"name":"external_https","status":"WARN","detail":"kalshi unreachable (warning only)"}]
+}

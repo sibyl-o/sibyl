@@ -10,9 +10,45 @@
       "created_at": "2026-05-10T19:30:54.190795+00:00",
       "notes": "Canonical baseline for mlb. Scores against outcomes where model_id == 'mlb_v1' so the leaderboard reflects the production model's actual real-time skill once outcomes accumulate. Substrate validation for the per-challenger model_id_filter chain (ADR-005 Stage 2). Seeded by scripts/seed_tournament_challengers.py \u2014 real challengers spawn from HYPOTHESIS tickets, not from this script.",
       "active": true
+    },
+    "mlb_v1": {
+      "name": "mlb_v1",
+      "parent_model_id": "mlb_v1",
+      "feature_subset": null,
+      "feature_additions": [],
+      "hyperparams": {},
+      "source_ticket_id": null,
+      "created_at": "2026-05-25T13:46:21.916378+00:00",
+      "notes": "MLB cohort member (xgboost_binary) \u2014 Production XGBoost (~53 features) \u2014 baseline for cohort comparison. Scored only against validator-outcome rows whose model_id == 'mlb_v1'. Will show n=0 until MLBCohortShadowDaemon writes decisions tagged with that model_id.",
+      "model_id_filter": "mlb_v1",
+      "active": true
+    },
+    "mlb_v3": {
+      "name": "mlb_v3",
+      "parent_model_id": "mlb_v1",
+      "feature_subset": null,
+      "feature_additions": [],
+      "hyperparams": {},
+      "source_ticket_id": null,
+      "created_at": "2026-05-25T13:46:21.916865+00:00",
+      "notes": "MLB cohort member (xgboost_binary) \u2014 Experimental XGBoost (~79 features, includes statcast aggregates) \u2014 candidate. Scored only against validator-outcome rows whose model_id == 'mlb_v3'. Will show n=0 until MLBCohortShadowDaemon writes decisions tagged with that model_id.",
+      "model_id_filter": "mlb_v3",
+      "active": true
+    },
+    "mlb_bayesian_v1": {
+      "name": "mlb_bayesian_v1",
+      "parent_model_id": "mlb_v1",
+      "feature_subset": null,
+      "feature_additions": [],
+      "hyperparams": {},
+      "source_ticket_id": null,
+      "created_at": "2026-05-25T13:46:21.917142+00:00",
+      "notes": "MLB cohort member (bayesian) \u2014 Hierarchical brms \u2014 pitcher random effects + park + weather. Sabermetric 3y decay half-life when retrained on 39,855 historical games. Scored only against validator-outcome rows whose model_id == 'mlb_bayesian_v1'. Will show n=0 until MLBCohortShadowDaemon writes decisions tagged with that model_id.",
+      "model_id_filter": "mlb_bayesian_v1",
+      "active": true
     }
   },
   "rounds": [],
-  "last_updated": "2026-05-10T19:30:54.190816+00:00",
+  "last_updated": "2026-05-25T13:46:21.917169+00:00",
   "schema_version": 1
 }

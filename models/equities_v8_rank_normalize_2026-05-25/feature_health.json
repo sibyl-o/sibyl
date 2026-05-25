@@ -1,0 +1,4221 @@
+{
+  "trained_at": "2026-05-25T14:51:34.424743+00:00",
+  "total_features": 544,
+  "kept": 177,
+  "pruned": 367,
+  "nan_threshold": 0.5,
+  "options_nan_threshold": 0.7,
+  "per_feature": {
+    "sma_20_ratio": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.9996894110914583,
+      "std": 0.05008204068490133,
+      "min": 0.04246684093818624,
+      "max": 1.425938160218461,
+      "p1": 0.8662502067482749,
+      "p50": 1.001568146178496,
+      "p99": 1.1251409203987828
+    },
+    "sma_50_ratio": {
+      "nan_rate": 0.0010464296276075434,
+      "kept": true,
+      "is_options": false,
+      "mean": 1.0007331704421378,
+      "std": 0.07712571539289748,
+      "min": 0.04179831727583383,
+      "max": 1.634771565303653,
+      "p1": 0.8049062028966547,
+      "p50": 1.0023000194055782,
+      "p99": 1.1906691238386073
+    },
+    "sma_200_ratio": {
+      "nan_rate": 0.004071976159603267,
+      "kept": true,
+      "is_options": false,
+      "mean": 1.0218493257117789,
+      "std": 0.14728370410328986,
+      "min": 0.04983416158457614,
+      "max": 1.923073556980098,
+      "p1": 0.6696846483972918,
+      "p50": 1.023763268817484,
+      "p99": 1.4199818786005878
+    },
+    "sma_20_50_cross": {
+      "nan_rate": 0.0010464296276075434,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.0004069321212000268,
+      "std": 0.04750261505903787,
+      "min": -0.9304705787975778,
+      "max": 0.28361649795845434,
+      "p1": -0.12179124082001341,
+      "p50": 0.0018258087678861834,
+      "p99": 0.11481178732783294
+    },
+    "sma_50_200_cross": {
+      "nan_rate": 0.004071976159603267,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.01938785105966868,
+      "std": 0.11045760771533232,
+      "min": -0.5663975437930847,
+      "max": 0.5636084180657364,
+      "p1": -0.25933785551887956,
+      "p50": 0.02343616110964375,
+      "p99": 0.3046596186328593
+    },
+    "rsi_14": {
+      "nan_rate": 0.00034122705248072066,
+      "kept": true,
+      "is_options": false,
+      "mean": 50.606067278311905,
+      "std": 11.766927635911435,
+      "min": 7.6636233423926825,
+      "max": 94.20335487450214,
+      "p1": 25.14885151507354,
+      "p50": 50.51279610458111,
+      "p99": 76.9159618990849
+    },
+    "rsi_7": {
+      "nan_rate": 0.0002274847016538138,
+      "kept": true,
+      "is_options": false,
+      "mean": 50.622913268937026,
+      "std": 16.80579162221921,
+      "min": 3.380718070679535,
+      "max": 97.46818818348402,
+      "p1": 14.903085379699831,
+      "p50": 50.87953228344109,
+      "p99": 86.08921539440828
+    },
+    "macd_signal": {
+      "nan_rate": 0.0007734479856229668,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.048271362578468896,
+      "std": 7.863150183011894,
+      "min": -563.1316885876215,
+      "max": 178.59202053242407,
+      "p1": -13.996325342029204,
+      "p50": 0.05382532661364933,
+      "p99": 13.950233256046024
+    },
+    "macd_histogram": {
+      "nan_rate": 0.0007734479856229668,
+      "kept": true,
+      "is_options": false,
+      "mean": -0.01713965257119065,
+      "std": 2.597112277621824,
+      "min": -265.04836062901586,
+      "max": 84.29731043494206,
+      "p1": -4.789892398600768,
+      "p50": 0.006045337990999489,
+      "p99": 4.53041865408749
+    },
+    "bb_pct_b": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.5061123646653298,
+      "std": 0.33345228594600884,
+      "min": -0.5794514898430975,
+      "max": 1.5275812037530363,
+      "p1": -0.18461160307178326,
+      "p50": 0.5180832526389098,
+      "p99": 1.1453930246145927
+    },
+    "bb_width": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.12736283608158513,
+      "std": 0.08441126917343798,
+      "min": 0.015379339763152177,
+      "max": 6.615015656375592,
+      "p1": 0.03320185722585411,
+      "p50": 0.10918960575666561,
+      "p99": 0.39558540722751473
+    },
+    "atr_14": {
+      "nan_rate": 0.00034122705248072066,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.02669370693558582,
+      "std": 0.017471607579336877,
+      "min": 0.007793739782547723,
+      "max": 2.201135446254972,
+      "p1": 0.012259068742707383,
+      "p50": 0.024265865995934985,
+      "p99": 0.062255189071928146
+    },
+    "atr_ratio": {
+      "nan_rate": 0.0006824541049614413,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.9953457116685854,
+      "std": 0.068141391177582,
+      "min": 0.5286812763277307,
+      "max": 1.7230461849167682,
+      "p1": 0.8597973968369229,
+      "p50": 0.9894340621472341,
+      "p99": 1.1749031094762037
+    },
+    "volume_zscore_20": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.0023602641228524673,
+      "std": 1.0522434547478086,
+      "min": -2.3901496482801954,
+      "max": 4.240418920551085,
+      "p1": -1.6271053708079817,
+      "p50": -0.24606431322948163,
+      "p99": 3.3417537338559202
+    },
+    "volume_ratio": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 1.0073213738928926,
+      "std": 0.5298254719809118,
+      "min": 0.0005582233203095181,
+      "max": 10.951685483878803,
+      "p1": 0.3157022962108199,
+      "p50": 0.8924763853352842,
+      "p99": 2.905958639024333
+    },
+    "ret_1d": {
+      "nan_rate": 0.0001137423508269069,
+      "kept": true,
+      "is_options": false,
+      "mean": -0.0008802376406923167,
+      "std": 0.02123805152623126,
+      "min": -0.9603472271365555,
+      "max": 0.27614083608126816,
+      "p1": -0.05640715915291338,
+      "p50": -0.0007220248419622902,
+      "p99": 0.05408910144104932
+    },
+    "ret_5d": {
+      "nan_rate": 0.0001137423508269069,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.0007830813335768126,
+      "std": 0.04614158305342219,
+      "min": -0.961244212184672,
+      "max": 0.4241258918180438,
+      "p1": -0.12417711739027523,
+      "p50": 0.0017035954491675708,
+      "p99": 0.12474076175269143
+    },
+    "ret_21d": {
+      "nan_rate": 0.0005687117541345345,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.0026333745676913782,
+      "std": 0.09099449372311577,
+      "min": -0.959313251401568,
+      "max": 0.7444678165755155,
+      "p1": -0.21916057582683693,
+      "p50": 0.001264230585429959,
+      "p99": 0.24711233552183495
+    },
+    "ret_63d": {
+      "nan_rate": 0.0013194112695921198,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.012420935662675941,
+      "std": 0.14369432083299896,
+      "min": -0.9573708231727411,
+      "max": 1.2217837411207575,
+      "p1": -0.31802835921674544,
+      "p50": 0.007894473868292258,
+      "p99": 0.40900562851782357
+    },
+    "ret_126d": {
+      "nan_rate": 0.0025023317181919517,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.041632058453671995,
+      "std": 0.21011761103746462,
+      "min": -0.9456226893308617,
+      "max": 1.644146767617938,
+      "p1": -0.41512022627805995,
+      "p50": 0.03459513662572079,
+      "p99": 0.6707110324072362
+    },
+    "ret_252d": {
+      "nan_rate": 0.0911303714825178,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.11264645401999691,
+      "std": 0.35365444755805836,
+      "min": -0.9538524890190336,
+      "max": 3.932709186658865,
+      "p1": -0.5148223023733679,
+      "p50": 0.060529388867263514,
+      "p99": 1.263531424884134
+    },
+    "vol_21d": {
+      "nan_rate": 0.0005687117541345345,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.3056585912808399,
+      "std": 0.1799571295097603,
+      "min": 0.0591547355315272,
+      "max": 11.19915072708562,
+      "p1": 0.1143810103924223,
+      "p50": 0.27589262137583037,
+      "p99": 0.7601149846664678
+    },
+    "vol_63d": {
+      "nan_rate": 0.0013194112695921198,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.3115918603844638,
+      "std": 0.14301612994591098,
+      "min": 0.07535069220387096,
+      "max": 6.464922480445088,
+      "p1": 0.13851884080157734,
+      "p50": 0.285797666317368,
+      "p99": 0.6927630900041706
+    },
+    "vol_ratio": {
+      "nan_rate": 0.0013194112695921198,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.9809632669961732,
+      "std": 0.20377636507359143,
+      "min": 0.03254003522799919,
+      "max": 1.7323901132090622,
+      "p1": 0.5372326391923301,
+      "p50": 0.9787553722728415,
+      "p99": 1.4631713203448518
+    },
+    "high_52w_pct": {
+      "nan_rate": 0.0911303714825178,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.5363005685561071,
+      "std": 0.29909721156769753,
+      "min": 0.0,
+      "max": 1.0,
+      "p1": 0.011463438302929303,
+      "p50": 0.552643893308376,
+      "p99": 0.993763787048533
+    },
+    "drawdown_from_high": {
+      "nan_rate": 0.0911303714825178,
+      "kept": true,
+      "is_options": false,
+      "mean": -0.1701817957961501,
+      "std": 0.13379666560471004,
+      "min": -0.9615425677942836,
+      "max": 0.0,
+      "p1": -0.575671025502466,
+      "p50": -0.1406776989755713,
+      "p99": -0.0022712819422749707
+    },
+    "adv_20": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 18365654.634753045,
+      "std": 37324687.6943516,
+      "min": 178478.598,
+      "max": 784197270.501,
+      "p1": 1538805.59018,
+      "p50": 9475148.8535,
+      "p99": 178860175.43678048
+    },
+    "price_gap": {
+      "nan_rate": 0.0001137423508269069,
+      "kept": true,
+      "is_options": false,
+      "mean": -0.0008374222924859914,
+      "std": 0.012745247355789396,
+      "min": -0.9603944047366312,
+      "max": 0.19805173435134601,
+      "p1": -0.03217260337839392,
+      "p50": -0.00034161758156814375,
+      "p99": 0.029158480136147386
+    },
+    "intraday_range": {
+      "nan_rate": 0.0001137423508269069,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.023584620660109933,
+      "std": 0.014250472069859169,
+      "min": 0.0,
+      "max": 1.0041617122473245,
+      "p1": 0.00674853637769743,
+      "p50": 0.020352651810587936,
+      "p99": 0.07249377971937707
+    },
+    "up_days_ratio_20": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.5071678918500648,
+      "std": 0.10854884837920355,
+      "min": 0.1,
+      "max": 0.9,
+      "p1": 0.25,
+      "p50": 0.5,
+      "p99": 0.75
+    },
+    "consecutive_up": {
+      "nan_rate": 0.0001137423508269069,
+      "kept": true,
+      "is_options": false,
+      "mean": -0.025412931701324113,
+      "std": 2.375460845355721,
+      "min": -13.0,
+      "max": 12.0,
+      "p1": -6.0,
+      "p50": -1.0,
+      "p99": 6.0
+    },
+    "obv_slope_20": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.001241927730365105,
+      "std": 0.038580781371246736,
+      "min": -0.08813128196433417,
+      "max": 0.09994949429750392,
+      "p1": -0.06634137875023807,
+      "p50": 0.002174945376714239,
+      "p99": 0.06823558491652
+    },
+    "williams_r_14": {
+      "nan_rate": 0.00034122705248072066,
+      "kept": true,
+      "is_options": false,
+      "mean": -48.15058879298546,
+      "std": 30.935412168830656,
+      "min": -100.00000000000001,
+      "max": -0.0,
+      "p1": -99.54545454545463,
+      "p50": -46.878643885013396,
+      "p99": -0.4452976190475913
+    },
+    "stochastic_k": {
+      "nan_rate": 0.00034122705248072066,
+      "kept": true,
+      "is_options": false,
+      "mean": 51.84941120701454,
+      "std": 30.935412168830656,
+      "min": 0.0,
+      "max": 100.00000000000001,
+      "p1": 0.45454545454536416,
+      "p50": 53.121356114986604,
+      "p99": 99.55470238095242
+    },
+    "stochastic_d": {
+      "nan_rate": 0.00034122705248072066,
+      "kept": true,
+      "is_options": false,
+      "mean": 52.2824200503064,
+      "std": 28.883461078876586,
+      "min": 0.17320650019817677,
+      "max": 99.94131455399058,
+      "p1": 3.774991197138922,
+      "p50": 53.68729639899211,
+      "p99": 96.93017500120936
+    },
+    "ret_1w": {
+      "nan_rate": 0.0001137423508269069,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.0007830813335768126,
+      "std": 0.04614158305342219,
+      "min": -0.961244212184672,
+      "max": 0.4241258918180438,
+      "p1": -0.12417711739027523,
+      "p50": 0.0017035954491675708,
+      "p99": 0.12474076175269143
+    },
+    "ret_1m": {
+      "nan_rate": 0.0005687117541345345,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.0026333745676913782,
+      "std": 0.09099449372311577,
+      "min": -0.959313251401568,
+      "max": 0.7444678165755155,
+      "p1": -0.21916057582683693,
+      "p50": 0.001264230585429959,
+      "p99": 0.24711233552183495
+    },
+    "ret_3m": {
+      "nan_rate": 0.0013194112695921198,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.012420935662675941,
+      "std": 0.14369432083299896,
+      "min": -0.9573708231727411,
+      "max": 1.2217837411207575,
+      "p1": -0.31802835921674544,
+      "p50": 0.007894473868292258,
+      "p99": 0.40900562851782357
+    },
+    "ret_6m": {
+      "nan_rate": 0.0025023317181919517,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.041632058453671995,
+      "std": 0.21011761103746462,
+      "min": -0.9456226893308617,
+      "max": 1.644146767617938,
+      "p1": -0.41512022627805995,
+      "p50": 0.03459513662572079,
+      "p99": 0.6707110324072362
+    },
+    "ret_12m": {
+      "nan_rate": 0.0911303714825178,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.11264645401999691,
+      "std": 0.35365444755805836,
+      "min": -0.9538524890190336,
+      "max": 3.932709186658865,
+      "p1": -0.5148223023733679,
+      "p50": 0.060529388867263514,
+      "p99": 1.263531424884134
+    },
+    "ret_1m_rev": {
+      "nan_rate": 0.0001137423508269069,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.0007830813335768126,
+      "std": 0.04614158305342219,
+      "min": -0.961244212184672,
+      "max": 0.4241258918180438,
+      "p1": -0.12417711739027523,
+      "p50": 0.0017035954491675708,
+      "p99": 0.12474076175269143
+    },
+    "idio_vol_1m": {
+      "nan_rate": 0.0005687117541345345,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.3056585912808399,
+      "std": 0.1799571295097603,
+      "min": 0.0591547355315272,
+      "max": 11.19915072708562,
+      "p1": 0.1143810103924223,
+      "p50": 0.27589262137583037,
+      "p99": 0.7601149846664678
+    },
+    "illiquidity_amihud": {
+      "nan_rate": 0.0005687117541345345,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.0022581557967119347,
+      "std": 0.0038780932523369465,
+      "min": 1.7944528853069105e-05,
+      "max": 0.13488228006990616,
+      "p1": 8.91817150964928e-05,
+      "p50": 0.0015939842951102757,
+      "p99": 0.010006515760042174
+    },
+    "turnover_1m": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 1.0011939476933536,
+      "std": 0.32970424197136483,
+      "min": 0.3049047651139089,
+      "max": 8.05153215640097,
+      "p1": 0.4937785656512233,
+      "p50": 0.9401444025842566,
+      "p99": 2.042259183831138
+    },
+    "max_ret_1m": {
+      "nan_rate": 0.0005687117541345345,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.038766267777439835,
+      "std": 0.023095065087976756,
+      "min": 0.0047369311453223,
+      "max": 0.3103049907578558,
+      "p1": 0.011292621302841295,
+      "p50": 0.03309496091801089,
+      "p99": 0.12710988632449183
+    },
+    "dollar_volume_1m": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 18372350.27751258,
+      "std": 37321890.202281944,
+      "min": 183393.26809523808,
+      "max": 798792309.8642856,
+      "p1": 1558304.8230285714,
+      "p50": 9469677.05095238,
+      "p99": 178238286.1991529
+    },
+    "high_52w_ratio": {
+      "nan_rate": 0.0911303714825178,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.82981820420385,
+      "std": 0.13379666560471007,
+      "min": 0.03845743220571638,
+      "max": 1.0,
+      "p1": 0.4243289744975341,
+      "p50": 0.8593223010244287,
+      "p99": 0.997728718057725
+    },
+    "buyback_yield": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "total_shareholder_yield": {
+      "nan_rate": 0.9907641211128552,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.0081835922724689,
+      "std": 0.009842218935087032,
+      "min": 0.0,
+      "max": 0.031257393784554076,
+      "p1": 0.0,
+      "p50": 0.0017100007957429443,
+      "p99": 0.027303754266211604
+    },
+    "pe_ratio": {
+      "nan_rate": 0.08303191610364204,
+      "kept": true,
+      "is_options": false,
+      "mean": 51.2176302264884,
+      "std": 607.7819164176768,
+      "min": 2.3194,
+      "max": 37049.3167,
+      "p1": 4.1319,
+      "p50": 22.9015,
+      "p99": 280.2691
+    },
+    "pe_forward": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "pb_ratio": {
+      "nan_rate": 0.07852771901089652,
+      "kept": true,
+      "is_options": false,
+      "mean": 13.413516702470599,
+      "std": 135.6669657271532,
+      "min": -228.06422169811322,
+      "max": 6515.528,
+      "p1": 0.7158,
+      "p50": 3.69,
+      "p99": 132.67
+    },
+    "ps_ratio": {
+      "nan_rate": 0.07686708068882368,
+      "kept": true,
+      "is_options": false,
+      "mean": 4.908730163919302,
+      "std": 11.722261785977642,
+      "min": 0.1206,
+      "max": 461.0085,
+      "p1": 0.2609,
+      "p50": 3.0154,
+      "p99": 22.0201
+    },
+    "ev_ebitda": {
+      "nan_rate": 0.047453308764985554,
+      "kept": true,
+      "is_options": false,
+      "mean": 25.71117173870076,
+      "std": 109.94393823810519,
+      "min": 1.9222,
+      "max": 3843.7142,
+      "p1": 3.5167,
+      "p50": 15.984,
+      "p99": 160.0017
+    },
+    "roe": {
+      "nan_rate": 0.07666234445733525,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.3007200665944458,
+      "std": 0.8479099993804743,
+      "min": -9.689268867924529,
+      "max": 21.7281,
+      "p1": -0.5981,
+      "p50": 0.1724,
+      "p99": 3.4052
+    },
+    "roa": {
+      "nan_rate": 0.007416001273914329,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.07754647707616084,
+      "std": 0.07912316843877723,
+      "min": -0.4231,
+      "max": 0.5837,
+      "p1": -0.0967,
+      "p50": 0.0626,
+      "p99": 0.3116
+    },
+    "roic": {
+      "nan_rate": 0.07666234445733525,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.11884911890632555,
+      "std": 0.11503689982126077,
+      "min": -0.537,
+      "max": 0.9387,
+      "p1": -0.1405,
+      "p50": 0.0958,
+      "p99": 0.4679
+    },
+    "gross_margin": {
+      "nan_rate": 0.16631406537910326,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.43610917654163606,
+      "std": 1.3370248343146682,
+      "min": -63.8065,
+      "max": 1.0101,
+      "p1": 0.045,
+      "p50": 0.4521,
+      "p99": 0.9493
+    },
+    "operating_margin": {
+      "nan_rate": 0.06405969198571396,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.06396513412051813,
+      "std": 5.084889310332026,
+      "min": -401.7097,
+      "max": 2.4718,
+      "p1": -0.3854,
+      "p50": 0.1651,
+      "p99": 0.6669
+    },
+    "net_margin": {
+      "nan_rate": 0.06405969198571396,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.0009414912504781753,
+      "std": 5.765831174051589,
+      "min": -442.0,
+      "max": 5.2584,
+      "p1": -0.4616,
+      "p50": 0.1206,
+      "p99": 0.6931
+    },
+    "revenue_growth_yoy": {
+      "nan_rate": 0.9876475807001979,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.0834893211252512,
+      "std": 0.12764131227931316,
+      "min": -0.1600817438692098,
+      "max": 0.3842569074806193,
+      "p1": -0.1600817438692098,
+      "p50": 0.06288537710808935,
+      "p99": 0.3842569074806193
+    },
+    "revenue_growth_qoq": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "earnings_growth_yoy": {
+      "nan_rate": 0.9876475807001979,
+      "kept": false,
+      "is_options": false,
+      "mean": -0.013477907265849326,
+      "std": 0.8848116146154391,
+      "min": -7.75,
+      "max": 5.32,
+      "p1": -2.1538461538461537,
+      "p50": 0.03539823008849561,
+      "p99": 2.0360511363636493
+    },
+    "debt_to_equity": {
+      "nan_rate": 0.07495620919493164,
+      "kept": true,
+      "is_options": false,
+      "mean": 2.190966729169473,
+      "std": 14.748673678816687,
+      "min": -27.28125,
+      "max": 871.3333,
+      "p1": 0.0,
+      "p50": 0.752,
+      "p99": 19.4737
+    },
+    "current_ratio": {
+      "nan_rate": 0.08321390386496508,
+      "kept": true,
+      "is_options": false,
+      "mean": 1.6034414651411633,
+      "std": 1.2287160332226421,
+      "min": 0.001,
+      "max": 17.5999,
+      "p1": 0.1103,
+      "p50": 1.3176,
+      "p99": 5.4115
+    },
+    "fcf_yield": {
+      "nan_rate": 0.9930617165995587,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.04446950690579437,
+      "std": 0.03504740576137939,
+      "min": -0.04247912867840641,
+      "max": 0.12314738181789475,
+      "p1": -0.04247912867840641,
+      "p50": 0.03469948573164753,
+      "p99": 0.12314738181789475
+    },
+    "dividend_yield": {
+      "nan_rate": 0.9930617165995587,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.010893568729909422,
+      "std": 0.009971679433733217,
+      "min": 0.0,
+      "max": 0.031257393784554076,
+      "p1": 0.0,
+      "p50": 0.011790975767617048,
+      "p99": 0.031099248203820297
+    },
+    "payout_ratio": {
+      "nan_rate": 0.2647011988443777,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.48633887173870827,
+      "std": 0.6219510844148096,
+      "min": -1.2501529051987768,
+      "max": 19.2579,
+      "p1": 0.0156,
+      "p50": 0.3667,
+      "p99": 2.6523
+    },
+    "revenue_per_share": {
+      "nan_rate": 0.0635137287017448,
+      "kept": true,
+      "is_options": false,
+      "mean": 141.34710014610545,
+      "std": 2473.9275708935306,
+      "min": -13.9846,
+      "max": 58649.0385,
+      "p1": 0.7968,
+      "p50": 9.019,
+      "p99": 186.315
+    },
+    "book_value_per_share": {
+      "nan_rate": 0.9930617165995587,
+      "kept": false,
+      "is_options": false,
+      "mean": 21.04673558826301,
+      "std": 21.866938907504185,
+      "min": -22.661367249602545,
+      "max": 77.99257884972171,
+      "p1": -6.919540229885057,
+      "p50": 16.04007123775601,
+      "p99": 76.29680365296804
+    },
+    "earnings_surprise_avg": {
+      "nan_rate": 0.9947451033917969,
+      "kept": false,
+      "is_options": false,
+      "mean": 14.150509415208871,
+      "std": 17.680443819638217,
+      "min": -25.0,
+      "max": 68.74279123414073,
+      "p1": -19.499999999999996,
+      "p50": 11.561424569827933,
+      "p99": 68.74279123414073
+    },
+    "earnings_surprise_streak": {
+      "nan_rate": 0.9947451033917969,
+      "kept": false,
+      "is_options": false,
+      "mean": 1.4545454545454546,
+      "std": 1.7461419924243018,
+      "min": -1.0,
+      "max": 6.0,
+      "p1": -1.0,
+      "p50": 1.0,
+      "p99": 6.0
+    },
+    "revenue_beat_rate": {
+      "nan_rate": 0.9947451033917969,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.8423520923520924,
+      "std": 0.241065868149487,
+      "min": 0.0,
+      "max": 1.0,
+      "p1": 0.10000000000000009,
+      "p50": 1.0,
+      "p99": 1.0
+    },
+    "margin_expansion": {
+      "nan_rate": 0.07272685911872427,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.1090934123270606,
+      "std": 6.525329561475704,
+      "min": -338.9493,
+      "max": 268.8233,
+      "p1": -0.482,
+      "p50": 0.00030000000000002247,
+      "p99": 0.6348999999999999
+    },
+    "tangible_book_per_share": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "working_capital_per_share": {
+      "nan_rate": 0.9930617165995587,
+      "kept": false,
+      "is_options": false,
+      "mean": 2198234072.1311474,
+      "std": 2866166548.1753983,
+      "min": -4437000000.0,
+      "max": 9361000000.0,
+      "p1": -4437000000.0,
+      "p50": 1537000000.0,
+      "p99": 9361000000.0
+    },
+    "ev_to_revenue": {
+      "nan_rate": 0.08510202688869173,
+      "kept": true,
+      "is_options": false,
+      "mean": 6.089528360435626,
+      "std": 19.79369056094159,
+      "min": 0.134,
+      "max": 865.0763,
+      "p1": 0.3549,
+      "p50": 3.898,
+      "p99": 24.9809
+    },
+    "llm_management_quality": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "llm_moat_durability": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "llm_revenue_quality": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "llm_growth_trajectory": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "llm_risk_severity": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "llm_accounting_red_flags": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "llm_forward_guidance_confidence": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "llm_competitive_position_delta": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "llm_catalyst_present": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "llm_catalyst_type_encoded": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "llm_sector_tailwind": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "llm_valuation_attractiveness": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "llm_overall_conviction": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "llm_used_llm": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "llm_analysis_age_days": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "llm_lead_time_weeks": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "llm_lead_time_x_capex_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "insider_net_buys_90d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "insider_buy_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "insider_officer_buys": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "insider_director_buys": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "insider_cluster_buy": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "insider_total_value": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "insider_recency_days": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_vix": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_vix_zscore": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_yield_curve": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_dxy_ret_21d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_credit_spread": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_days_to_fomc": {
+      "nan_rate": 0.0,
+      "kept": true,
+      "is_options": false,
+      "mean": 30.0,
+      "std": 0.0,
+      "min": 30.0,
+      "max": 30.0,
+      "p1": 30.0,
+      "p50": 30.0,
+      "p99": 30.0
+    },
+    "macro_is_fomc_week": {
+      "nan_rate": 0.0,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.0,
+      "std": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "p1": 0.0,
+      "p50": 0.0,
+      "p99": 0.0
+    },
+    "sector_relative_strength_21d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_hawkish_prob": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_regime_shift_1m": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_cpi_surprise_z": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_nfp_surprise_z": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_gdp_surprise_z": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_fed_sentiment": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_real_rate": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_breakeven_10y": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_breakeven_change": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_fed_funds": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_rate_momentum": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_hy_spread": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_icsa_4wk_avg": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_icsa_change": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_btc_vol_zscore": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_btc_vol_term_structure": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_btc_jump_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_btc_regime_conviction": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_btc_vol_of_vol": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_crypto_vol_spillover": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_btc_vol_momentum": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "macro_crypto_fear_greed": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "news_sentiment_avg_30d": {
+      "nan_rate": 0.9270456561796219,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.0,
+      "std": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "p1": 0.0,
+      "p50": 0.0,
+      "p99": 0.0
+    },
+    "news_volume_zscore_30d": {
+      "nan_rate": 0.9270456561796219,
+      "kept": false,
+      "is_options": false,
+      "mean": -1.0,
+      "std": 0.0,
+      "min": -1.0,
+      "max": -1.0,
+      "p1": -1.0,
+      "p50": -1.0,
+      "p99": -1.0
+    },
+    "news_sentiment_momentum": {
+      "nan_rate": 0.9270456561796219,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.0,
+      "std": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "p1": 0.0,
+      "p50": 0.0,
+      "p99": 0.0
+    },
+    "institutional_holders_change": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "institutional_shares_change": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "institutional_concentration": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "institutional_ownership_pct": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "short_pct_float": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "short_change_30d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "days_to_cover": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "eps_revision_pct": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "options_put_call_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "options_iv_percentile": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "options_unusual_volume": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "options_volume_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "congress_net_buys_90d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "congress_buyer_count": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "congress_bipartisan_flag": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "analyst_target_upside": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "analyst_count": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "altman_z_score": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "piotroski_f_score": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "interest_coverage": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "financial_health_composite": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "adx_14d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "cci_20d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "sector_perf_relative": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "rsqr_5": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.49368869091271095,
+      "std": 0.31813488619896396,
+      "min": 0.0,
+      "max": 0.9998764875352943,
+      "p1": 0.00037423410736184937,
+      "p50": 0.5245347662794015,
+      "p99": 0.9825567474115691
+    },
+    "rsqr_10": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.4450604181539626,
+      "std": 0.29846881681886883,
+      "min": 5.98814849352399e-31,
+      "max": 0.9926057859450816,
+      "p1": 0.000299532990644374,
+      "p50": 0.4540666461581212,
+      "p99": 0.9456815474497177
+    },
+    "rsqr_20": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.4353900301332179,
+      "std": 0.2950743095128794,
+      "min": 3.615538045210564e-09,
+      "max": 0.9820123351624266,
+      "p1": 0.00024604045605991926,
+      "p50": 0.44506857993218607,
+      "p99": 0.9356730891894436
+    },
+    "corr_close_vol_5": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": -0.05107133767008158,
+      "std": 0.5450835216827582,
+      "min": -0.9997102661968533,
+      "max": 0.9997939155464187,
+      "p1": -0.9629163221995672,
+      "p50": -0.07328717980822815,
+      "p99": 0.9522488102416092
+    },
+    "corr_close_vol_10": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": -0.07021268377977535,
+      "std": 0.4240462407937863,
+      "min": -0.9985601994626325,
+      "max": 0.9798415949527649,
+      "p1": -0.8641670351997056,
+      "p50": -0.08723219225772774,
+      "p99": 0.8115220683984444
+    },
+    "corr_close_vol_20": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": -0.08907694822170353,
+      "std": 0.3480878067152195,
+      "min": -0.9938520312663305,
+      "max": 0.9105412224652633,
+      "p1": -0.7715430016810135,
+      "p50": -0.10388600570113994,
+      "p99": 0.6880003421406116
+    },
+    "wvma_5": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.01606379054978089,
+      "std": 0.011567641480695796,
+      "min": 0.0007468158942031499,
+      "max": 0.8494695916337796,
+      "p1": 0.003309067062126975,
+      "p50": 0.013491725501861508,
+      "p99": 0.055359007660528994
+    },
+    "wvma_10": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.016596755043259987,
+      "std": 0.010464669504777212,
+      "min": 0.0019572680066548146,
+      "max": 0.7283938333658146,
+      "p1": 0.004714961488517138,
+      "p50": 0.014273492153952782,
+      "p99": 0.051834099345343186
+    },
+    "wvma_20": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.017079840614456693,
+      "std": 0.009328095983223953,
+      "min": 0.002626962351658261,
+      "max": 0.5317793803435806,
+      "p1": 0.005905399387807805,
+      "p50": 0.01497808679393513,
+      "p99": 0.04814154513649584
+    },
+    "kbar_upper_shadow": {
+      "nan_rate": 0.0005004663436383903,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.2499630125270911,
+      "std": 0.2173942179361943,
+      "min": 0.0,
+      "max": 0.9902280130293156,
+      "p1": 0.0,
+      "p50": 0.2000000000000063,
+      "p99": 0.835977489601171
+    },
+    "kbar_lower_shadow": {
+      "nan_rate": 0.0005004663436383903,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.26359724436719434,
+      "std": 0.2251395218343961,
+      "min": 0.0,
+      "max": 1.0,
+      "p1": 0.0,
+      "p50": 0.21621621621622064,
+      "p99": 0.8521173369066513
+    },
+    "kbar_body_ratio": {
+      "nan_rate": 0.0005004663436383903,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.4864397431057146,
+      "std": 0.27310382674357975,
+      "min": 0.0,
+      "max": 1.0,
+      "p1": 0.010286682671938458,
+      "p50": 0.4881889763779579,
+      "p99": 0.9903602509210367
+    },
+    "kbar_open_close_range": {
+      "nan_rate": 0.0005004663436383903,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.010545326143768989,
+      "std": 0.5577665309639072,
+      "min": -1.0,
+      "max": 1.0,
+      "p1": -0.9681470019342374,
+      "p50": 0.0093896713615005,
+      "p99": 0.9734888354919992
+    },
+    "kbar_high_low_range": {
+      "nan_rate": 0.0005004663436383903,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.023597736207125592,
+      "std": 0.014287361606583877,
+      "min": 0.0020778619349099583,
+      "max": 1.0,
+      "p1": 0.006745626038312281,
+      "p50": 0.020342857142857156,
+      "p99": 0.07310277652477824
+    },
+    "std_turn_20": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.4497329988811237,
+      "std": 0.1573363667189193,
+      "min": 0.13332314456375854,
+      "max": 2.287439840566074,
+      "p1": 0.2173529355850441,
+      "p50": 0.4185394146339735,
+      "p99": 1.014317737736261
+    },
+    "std_turn_60": {
+      "nan_rate": 0.0012284173889305944,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.5260497992127466,
+      "std": 0.1491399673066624,
+      "min": 0.21182902475950183,
+      "max": 2.2863178828025603,
+      "p1": 0.311438992004999,
+      "p50": 0.49466438101946125,
+      "p99": 1.0747262699965496
+    },
+    "max_ret_5d": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.022442602896404956,
+      "std": 0.018321990803426537,
+      "min": -0.029575228265184637,
+      "max": 0.3103049907578558,
+      "p1": -0.003785550952249719,
+      "p50": 0.018514350028137425,
+      "p99": 0.08824319923514816
+    },
+    "min_ret_5d": {
+      "nan_rate": 0.0004549694033076276,
+      "kept": true,
+      "is_options": false,
+      "mean": -0.02186537158543078,
+      "std": 0.019000017109649853,
+      "min": -0.9603472271365555,
+      "max": 0.026054289869122706,
+      "p1": -0.08519968715655706,
+      "p50": -0.018006700167504178,
+      "p99": 0.003634632458161888
+    },
+    "accruals_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "asset_growth_yoy": {
+      "nan_rate": 0.9876475807001979,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.0834893211252512,
+      "std": 0.12764131227931316,
+      "min": -0.1600817438692098,
+      "max": 0.3842569074806193,
+      "p1": -0.1600817438692098,
+      "p50": 0.06288537710808935,
+      "p99": 0.3842569074806193
+    },
+    "gross_profitability": {
+      "nan_rate": 0.16631406537910326,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.43610917654163606,
+      "std": 1.3370248343146682,
+      "min": -63.8065,
+      "max": 1.0101,
+      "p1": 0.045,
+      "p50": 0.4521,
+      "p99": 0.9493
+    },
+    "investment_rate": {
+      "nan_rate": 0.2647011988443777,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.5753758917424043,
+      "std": 0.2696617670541947,
+      "min": 0.0,
+      "max": 2.2501529051987768,
+      "p1": 0.0,
+      "p50": 0.6333,
+      "p99": 0.9844
+    },
+    "net_debt_to_ebitda": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "operating_leverage": {
+      "nan_rate": 0.9930617165995587,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.8385420336913308,
+      "std": 3.594045500614421,
+      "min": -6.832446119498846,
+      "max": 10.0,
+      "p1": -6.832446119498846,
+      "p50": 0.9280885294151686,
+      "p99": 10.0
+    },
+    "cash_flow_quality": {
+      "nan_rate": 0.9933346982415433,
+      "kept": false,
+      "is_options": false,
+      "mean": -0.053139868574084655,
+      "std": 0.5715099051798194,
+      "min": -1.2888513071062402,
+      "max": 1.703500206614731,
+      "p1": -1.2888513071062402,
+      "p50": -0.013541383896284325,
+      "p99": 1.703500206614731
+    },
+    "capex_to_depreciation": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "sue_score": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "earnings_revision_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "estimate_dispersion": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "earnings_acceleration": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "revision_breadth": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "revision_magnitude": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "eps_revision_trend": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "days_since_earnings": {
+      "nan_rate": 0.9947451033917969,
+      "kept": false,
+      "is_options": false,
+      "mean": 27.97835497835498,
+      "std": 18.31996912078418,
+      "min": 1.0,
+      "max": 71.0,
+      "p1": 1.0,
+      "p50": 26.0,
+      "p99": 66.0
+    },
+    "earnings_drift_5d": {
+      "nan_rate": 0.9952910666757661,
+      "kept": false,
+      "is_options": false,
+      "mean": -0.01016340438221502,
+      "std": 0.04461444529625279,
+      "min": -0.09831531305003782,
+      "max": 0.06184115061243656,
+      "p1": -0.09831531305003782,
+      "p50": -0.013102119460500994,
+      "p99": 0.06184115061243656
+    },
+    "earnings_drift_20d": {
+      "nan_rate": 0.9968834595873427,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.01940274197248858,
+      "std": 0.09057212561739739,
+      "min": -0.15627466456195738,
+      "max": 0.15400350672121577,
+      "p1": -0.15627466456195738,
+      "p50": 0.014280738418669392,
+      "p99": 0.15400350672121577
+    },
+    "surprise_vs_history": {
+      "nan_rate": 0.9965422325348621,
+      "kept": false,
+      "is_options": false,
+      "mean": 31.601834565452474,
+      "std": 41.57580969350953,
+      "min": -22.666666666666664,
+      "max": 98.35204258111476,
+      "p1": -22.666666666666664,
+      "p50": 10.520651293301732,
+      "p99": 98.35204258111476
+    },
+    "pe_vs_5y_avg": {
+      "nan_rate": 0.01435428467435565,
+      "kept": true,
+      "is_options": false,
+      "mean": 1.1141273245753194,
+      "std": 2.2750410334693116,
+      "min": -1.99865748880538,
+      "max": 74.32233020294065,
+      "p1": 0.05218289102580291,
+      "p50": 0.8473153629966782,
+      "p99": 5.889996888273985
+    },
+    "pb_vs_5y_avg": {
+      "nan_rate": 0.017243340385359084,
+      "kept": true,
+      "is_options": false,
+      "mean": 1.857536720563188,
+      "std": 4.048446141619142,
+      "min": -20.972199292944786,
+      "max": 68.27315536906417,
+      "p1": 0.12538932056260693,
+      "p50": 1.1364990992054864,
+      "p99": 16.288722132185708
+    },
+    "fcf_yield_vs_5y_avg": {
+      "nan_rate": 0.9264996928956528,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.9833404901186941,
+      "std": 0.3396292610956643,
+      "min": -0.70879733343441,
+      "max": 1.8061575121243758,
+      "p1": 0.043044037987015886,
+      "p50": 0.9487438750142092,
+      "p99": 1.8061575121243758
+    },
+    "ev_ebitda_vs_5y_avg": {
+      "nan_rate": 0.013489842808071157,
+      "kept": true,
+      "is_options": false,
+      "mean": 1.2774675022658757,
+      "std": 2.4521811698666425,
+      "min": 1.1543805069870865e-14,
+      "max": 61.51226162506573,
+      "p1": 0.0849930827359521,
+      "p50": 1.06116115290774,
+      "p99": 5.386607336495914
+    },
+    "margin_mean_reversion": {
+      "nan_rate": 0.0471575786528356,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.34731282921731216,
+      "std": 1.300296798572834,
+      "min": -23.56907388496666,
+      "max": 18.99265013531097,
+      "p1": -3.2918053242155874,
+      "p50": 0.3607249126209258,
+      "p99": 3.0763137050005596
+    },
+    "roic_stability": {
+      "nan_rate": 0.05666643918196501,
+      "kept": true,
+      "is_options": false,
+      "mean": 1.496321877234387,
+      "std": 6.114219207699647,
+      "min": 0.12986231908184465,
+      "max": 279.3688933199253,
+      "p1": 0.17549606839002904,
+      "p50": 0.6331044314105546,
+      "p99": 16.09518837885445
+    },
+    "consensus_rating": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "rating_change_30d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "upgrade_pct": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "revenue_growth_3y": {
+      "nan_rate": 0.002707067949680384,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.7758894184941484,
+      "std": 7.798926894241816,
+      "min": -0.6956198960653304,
+      "max": 189.20137801440657,
+      "p1": -0.3424744479219102,
+      "p50": 0.13371740448756864,
+      "p99": 4.061620288855572
+    },
+    "eps_growth_3y": {
+      "nan_rate": 0.002707067949680384,
+      "kept": true,
+      "is_options": false,
+      "mean": -12.999083639094902,
+      "std": 739.6037039966292,
+      "min": -24760.45072648419,
+      "max": 18471.116816496327,
+      "p1": -157.11403508771926,
+      "p50": 0.12994350282485856,
+      "p99": 115.89112400300824
+    },
+    "fcf_growth_3y": {
+      "nan_rate": 0.002707067949680384,
+      "kept": true,
+      "is_options": false,
+      "mean": -1491.4123538834642,
+      "std": 213280.82484236022,
+      "min": -12832824.857603017,
+      "max": 6079841.566863679,
+      "p1": -266.94441225884935,
+      "p50": -0.21188630490956062,
+      "p99": 414.1128736576818
+    },
+    "margin_expansion_rate": {
+      "nan_rate": 0.002707067949680384,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.4976283428416806,
+      "std": 5.351913803772358,
+      "min": -69.95545128288543,
+      "max": 156.1193320973966,
+      "p1": -3.4368786651460113,
+      "p50": 0.048925307476096615,
+      "p99": 9.869391334228109
+    },
+    "growth_stability": {
+      "nan_rate": 0.002707067949680384,
+      "kept": true,
+      "is_options": false,
+      "mean": -6.547601595781324,
+      "std": 42.09047950773419,
+      "min": -1143.349725424892,
+      "max": 0.9938331821007304,
+      "p1": -116.62375356626582,
+      "p50": -0.8515350249815323,
+      "p99": 0.90125380720145
+    },
+    "growth_acceleration": {
+      "nan_rate": 0.002707067949680384,
+      "kept": true,
+      "is_options": false,
+      "mean": -0.025411058068739927,
+      "std": 0.4206024283305888,
+      "min": -11.935933183547496,
+      "max": 4.072941606015848,
+      "p1": -0.5016714818517527,
+      "p50": -0.011890412994274535,
+      "p99": 0.6471132727674397
+    },
+    "peer_avg_momentum_1m": {
+      "nan_rate": 0.05523328556154598,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.003805836931023322,
+      "std": 0.07461477699552518,
+      "min": -0.3724459257245842,
+      "max": 0.526027260142119,
+      "p1": -0.1835906303903044,
+      "p50": 0.0038770631534936206,
+      "p99": 0.19764451148116172
+    },
+    "peer_avg_momentum_3m": {
+      "nan_rate": 0.056916672353784205,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.015590179089550925,
+      "std": 0.11381603794336359,
+      "min": -0.5555163727959698,
+      "max": 0.8305293393516617,
+      "p1": -0.2478530995698577,
+      "p50": 0.012892778954318595,
+      "p99": 0.3101969698136754
+    },
+    "peer_relative_valuation": {
+      "nan_rate": 0.31135831115357493,
+      "kept": true,
+      "is_options": false,
+      "mean": 1.2800584580021688,
+      "std": 6.192110734337348,
+      "min": -7.051402369363756,
+      "max": 513.8386889682986,
+      "p1": 0.10939102834356676,
+      "p50": 0.9023167825662131,
+      "p99": 7.491758589448182
+    },
+    "sr_pe_ratio": {
+      "nan_rate": 0.14443003708000637,
+      "kept": true,
+      "is_options": false,
+      "mean": 28.413533327957825,
+      "std": 628.1687118328542,
+      "min": -49.2538,
+      "max": 37006.308000000005,
+      "p1": -26.37187249999999,
+      "p50": 0.0,
+      "p99": 262.63265
+    },
+    "sr_pb_ratio": {
+      "nan_rate": 0.14254191405627972,
+      "kept": true,
+      "is_options": false,
+      "mean": 7.170371375187059,
+      "std": 120.81912886069972,
+      "min": -231.2934216981132,
+      "max": 6510.74745,
+      "p1": -7.525499999999999,
+      "p50": 0.0,
+      "p99": 85.77584999999999
+    },
+    "sr_ev_ebitda": {
+      "nan_rate": 0.11346936918492231,
+      "kept": true,
+      "is_options": false,
+      "mean": 7.356855664617369,
+      "std": 80.94513094061895,
+      "min": -26.576349999999998,
+      "max": 3834.6699,
+      "p1": -15.561800000000002,
+      "p50": 0.0,
+      "p99": 134.3308
+    },
+    "sr_roic": {
+      "nan_rate": 0.1403808093905685,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.013767478912001571,
+      "std": 0.10667028269393153,
+      "min": -0.625,
+      "max": 0.80895,
+      "p1": -0.2781455,
+      "p50": 0.0,
+      "p99": 0.3484
+    },
+    "sr_roe": {
+      "nan_rate": 0.1403808093905685,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.09811364679195633,
+      "std": 0.776292335814072,
+      "min": -9.94906886792453,
+      "max": 21.4585,
+      "p1": -0.7532,
+      "p50": 0.0,
+      "p99": 2.7289000000000003
+    },
+    "sr_gross_margin": {
+      "nan_rate": 0.23107895993994404,
+      "kept": true,
+      "is_options": false,
+      "mean": -0.038356282600733684,
+      "std": 1.38022863839089,
+      "min": -64.0877,
+      "max": 0.55875,
+      "p1": -0.49870000000000003,
+      "p50": 0.0,
+      "p99": 0.4602
+    },
+    "sr_operating_margin": {
+      "nan_rate": 0.13128142132441592,
+      "kept": true,
+      "is_options": false,
+      "mean": -0.12216655856377609,
+      "std": 5.275763257243199,
+      "min": -401.8074,
+      "max": 2.2223,
+      "p1": -0.5759000000000001,
+      "p50": 0.0,
+      "p99": 0.44058649999998417
+    },
+    "sr_debt_to_equity": {
+      "nan_rate": 0.1391523920016379,
+      "kept": true,
+      "is_options": false,
+      "mean": 1.27638270144731,
+      "std": 14.360814072471205,
+      "min": -28.02867852821056,
+      "max": 870.27685,
+      "p1": -0.8729,
+      "p50": 0.0,
+      "p99": 16.414456499999876
+    },
+    "sr_revenue_growth_yoy": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "sr_ret_3m": {
+      "nan_rate": 0.07086148456516299,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.003663342125187585,
+      "std": 0.11665844621041453,
+      "min": -0.9734869345570869,
+      "max": 1.1579612966764514,
+      "p1": -0.272663066406535,
+      "p50": 0.0,
+      "p99": 0.3354201766178617
+    },
+    "quality_momentum_interaction": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "growth_momentum_interaction": {
+      "nan_rate": 0.9876475807001979,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.005602342709434044,
+      "std": 0.12304506031236463,
+      "min": -0.9619920274609672,
+      "max": 1.2663122384490566,
+      "p1": -0.3003350264804411,
+      "p50": 0.0,
+      "p99": 0.36588140055186397
+    },
+    "momentum_vix_interaction": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "value_yield_interaction": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "quality_spread_interaction": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "leverage_rate_interaction": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "news_sentiment_earnings_proximity": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "regime_state": {
+      "nan_rate": 0.0,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.6845469642166564,
+      "std": 0.8348092164021609,
+      "min": 0.0,
+      "max": 2.0,
+      "p1": 0.0,
+      "p50": 0.0,
+      "p99": 2.0
+    },
+    "regime_prob_bull": {
+      "nan_rate": 0.0,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.23022415329949025,
+      "std": 0.2767477484496895,
+      "min": 3.2354420317466667e-24,
+      "max": 0.8803342821833726,
+      "p1": 4.408111356276523e-18,
+      "p50": 0.06554639248593845,
+      "p99": 0.8538811552832506
+    },
+    "regime_prob_bear": {
+      "nan_rate": 0.0,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.5546335262383902,
+      "std": 0.460814718560346,
+      "min": 0.0005266145773168511,
+      "max": 1.0,
+      "p1": 0.0006312803193640531,
+      "p50": 0.8340048724663439,
+      "p99": 1.0
+    },
+    "regime_duration_days": {
+      "nan_rate": 0.0,
+      "kept": true,
+      "is_options": false,
+      "mean": 20.380468163516003,
+      "std": 27.727117911896208,
+      "min": 1.0,
+      "max": 110.0,
+      "p1": 1.0,
+      "p50": 5.0,
+      "p99": 105.0
+    },
+    "correlation_regime": {
+      "nan_rate": 0.0,
+      "kept": true,
+      "is_options": false,
+      "mean": 1.3889305944175254,
+      "std": 0.7796704554437993,
+      "min": 0.0,
+      "max": 2.0,
+      "p1": 0.0,
+      "p50": 2.0,
+      "p99": 2.0
+    },
+    "iv_atm_30d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "iv_skew_25d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "iv_term_slope": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "iv_percentile_252d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "iv_realized_spread": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "pc_ratio_volume": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "pc_ratio_oi": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "filing_count_90d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "filing_recency_days": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "has_recent_10k": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "has_recent_10q": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "filing_frequency": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "ibs": {
+      "nan_rate": 0.0,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.5120845154922183,
+      "std": 0.320126957933659,
+      "min": 0.0,
+      "max": 1.0,
+      "p1": 0.0,
+      "p50": 0.5232558139534998,
+      "p99": 1.0
+    },
+    "days_to_month_end": {
+      "nan_rate": 0.0,
+      "kept": true,
+      "is_options": false,
+      "mean": 14.773447985622967,
+      "std": 8.810493498080167,
+      "min": 0.0,
+      "max": 30.0,
+      "p1": 0.0,
+      "p50": 15.0,
+      "p99": 30.0
+    },
+    "is_nov_apr_window": {
+      "nan_rate": 0.0,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.4936645510589413,
+      "std": 0.49996554723354275,
+      "min": 0.0,
+      "max": 1.0,
+      "p1": 0.0,
+      "p50": 0.0,
+      "p99": 1.0
+    },
+    "month_seasonal_return": {
+      "nan_rate": 0.0,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.006237277918060011,
+      "std": 0.0071601777606002245,
+      "min": -0.0099,
+      "max": 0.015,
+      "p1": -0.0099,
+      "p50": 0.0063,
+      "p99": 0.015
+    },
+    "gross_profit_to_assets": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gpoa_change_1y": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "ebit_to_tev": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "ebitda_to_ev": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "value_momentum_intersectional": {
+      "nan_rate": 0.08316840692463431,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.0005348910903143013,
+      "std": 0.011288877509549487,
+      "min": -0.1298188695803339,
+      "max": 0.17248291914496178,
+      "p1": -0.034341261373112025,
+      "p50": 0.00026531784937978986,
+      "p99": 0.0367775703935399
+    },
+    "near_52w_high": {
+      "nan_rate": 0.0911303714825178,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.82981820420385,
+      "std": 0.13379666560471007,
+      "min": 0.03845743220571638,
+      "max": 1.0,
+      "p1": 0.4243289744975341,
+      "p50": 0.8593223010244287,
+      "p99": 0.997728718057725
+    },
+    "alt_etf_at_5d_high": {
+      "nan_rate": 0.0001137423508269069,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.2753788051144378,
+      "std": 0.4467100388155365,
+      "min": 0.0,
+      "max": 1.0,
+      "p1": 0.0,
+      "p50": 0.0,
+      "p99": 1.0
+    },
+    "alt_etf_at_5d_low": {
+      "nan_rate": 0.0001137423508269069,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.2727169313373072,
+      "std": 0.4453615601974645,
+      "min": 0.0,
+      "max": 1.0,
+      "p1": 0.0,
+      "p50": 0.0,
+      "p99": 1.0
+    },
+    "momentum_blend_3m_12m": {
+      "nan_rate": 0.0911303714825178,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.027985553894302222,
+      "std": 0.19957986626221313,
+      "min": -3.0940909530953196,
+      "max": 1.0598741767931206,
+      "p1": -0.48933613518610314,
+      "p50": 0.030954147356833023,
+      "p99": 0.5062530857667104
+    },
+    "momentum_speed_regime": {
+      "nan_rate": 0.0911303714825178,
+      "kept": true,
+      "is_options": false,
+      "mean": 1.0,
+      "std": 0.0,
+      "min": 1.0,
+      "max": 1.0,
+      "p1": 1.0,
+      "p50": 1.0,
+      "p99": 1.0
+    },
+    "kol_consensus_sentiment": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "kol_consensus_confidence": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "kol_bullish_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "kol_regime_shift": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "kol_shift_direction_enc": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "kol_n_kols": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "ownership_buy_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "ownership_net_shares": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "ownership_institutional_change": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "ownership_n_buyers": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "ownership_n_sellers": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "ownership_hhi": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "ownership_smart_flow": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "ownership_composite": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "cash_earnings_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "accrual_persistence": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "earnings_smoothness": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "revenue_recognition_quality": {
+      "nan_rate": 0.9879205623421825,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.04768688466051337,
+      "std": 1.7333523155019643,
+      "min": -8.896907372400749,
+      "max": 4.619348190132677,
+      "p1": -8.896907372400749,
+      "p50": 0.16016469769670214,
+      "p99": 4.619348190132677
+    },
+    "roic_vs_cost_of_capital": {
+      "nan_rate": 0.07666234445733525,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.02884911890632557,
+      "std": 0.11503689982126077,
+      "min": -0.627,
+      "max": 0.8487,
+      "p1": -0.2305,
+      "p50": 0.0058,
+      "p99": 0.3779
+    },
+    "reinvestment_rate": {
+      "nan_rate": 0.2647011988443777,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.5520866085694315,
+      "std": 0.32994441162714583,
+      "min": -0.5,
+      "max": 2.2501529051987768,
+      "p1": -0.5,
+      "p50": 0.6333,
+      "p99": 0.9844
+    },
+    "capital_turnover_trend": {
+      "nan_rate": 0.1799403990081667,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.0135281531600237,
+      "std": 0.02584936290203319,
+      "min": -0.3233605817047854,
+      "max": 0.1213157451638922,
+      "p1": -0.11803094927849779,
+      "p50": 0.015202148937323062,
+      "p99": 0.06182799113836349
+    },
+    "organic_growth_ratio": {
+      "nan_rate": 0.9876475807001979,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.0834893211252512,
+      "std": 0.12764131227931316,
+      "min": -0.1600817438692098,
+      "max": 0.3842569074806193,
+      "p1": -0.1600817438692098,
+      "p50": 0.06288537710808935,
+      "p99": 0.3842569074806193
+    },
+    "gross_margin_stability": {
+      "nan_rate": 0.15969426056097727,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.7785885149709629,
+      "std": 0.22806401851895014,
+      "min": 0.0,
+      "max": 0.9846245054949984,
+      "p1": 0.0,
+      "p50": 0.8664202135901258,
+      "p99": 0.9784377827693052
+    },
+    "market_share_proxy": {
+      "nan_rate": 0.0471575786528356,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.013015563059623935,
+      "std": 0.025964972873087876,
+      "min": -0.3233605817047854,
+      "max": 0.1213157451638922,
+      "p1": -0.12319975703533781,
+      "p50": 0.0148746728782139,
+      "p99": 0.06020261279673597
+    },
+    "switching_cost_proxy": {
+      "nan_rate": 0.9953593120862622,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.8973643213275996,
+      "std": 0.05856269132177675,
+      "min": 0.7989532292718668,
+      "max": 0.9844557355152479,
+      "p1": 0.7989532292718668,
+      "p50": 0.9028501865239456,
+      "p99": 0.9844557355152479
+    },
+    "intangible_asset_ratio": {
+      "nan_rate": 0.0791646761755272,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.6400534306122047,
+      "std": 0.3064205317141173,
+      "min": -1.4600246002460024,
+      "max": 0.9998465204968807,
+      "p1": -0.3817880337156281,
+      "p50": 0.7294738265927229,
+      "p99": 0.9924625009421874
+    },
+    "customer_hhi": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "geographic_diversity": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "supplier_dependency_score": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "intangible_adjusted_bm": {
+      "nan_rate": 0.0791646761755272,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.7082380601713355,
+      "std": 0.6854333683106295,
+      "min": 0.000572248327380375,
+      "max": 8.19082377476538,
+      "p1": 0.018837784073783833,
+      "p50": 0.522220481487284,
+      "p99": 3.2448172295069964
+    },
+    "qmj_composite": {
+      "nan_rate": 0.9907641211128552,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.32629835944227814,
+      "std": 2.706083041873392,
+      "min": -9.205341374800293,
+      "max": 11.365096916455276,
+      "p1": -9.205341374800293,
+      "p50": 0.23094515063195295,
+      "p99": 11.365096916455276
+    },
+    "sue_score_latest": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fundamental_momentum_3m": {
+      "nan_rate": 0.999886257649173,
+      "kept": false,
+      "is_options": false,
+      "mean": -0.4873737373737373,
+      "std": 0.0,
+      "min": -0.4873737373737373,
+      "max": -0.4873737373737373,
+      "p1": -0.4873737373737373,
+      "p50": -0.4873737373737373,
+      "p99": -0.4873737373737373
+    },
+    "insider_cluster_signal": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "short_interest_pct": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "roic_wacc_spread": {
+      "nan_rate": 0.07666234445733525,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.02314911890632556,
+      "std": 0.11503689982126077,
+      "min": -0.6327,
+      "max": 0.843,
+      "p1": -0.23620000000000002,
+      "p50": 9.999999999998899e-05,
+      "p99": 0.3722
+    },
+    "roic_wacc_persistence": {
+      "nan_rate": 0.0,
+      "kept": true,
+      "is_options": false,
+      "mean": 9.238995427557496,
+      "std": 20.611268839118704,
+      "min": 0.0,
+      "max": 133.0,
+      "p1": 0.0,
+      "p50": 0.0,
+      "p99": 104.0
+    },
+    "cap_fade_rate": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "factor_crowding_score": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "accrual_quality_enhanced": {
+      "nan_rate": 0.9907641211128552,
+      "kept": false,
+      "is_options": false,
+      "mean": 4109.067135262573,
+      "std": 7238.353132164157,
+      "min": -10.916004739620465,
+      "max": 19660.4671,
+      "p1": -10.916004739620465,
+      "p50": -0.09883788697355371,
+      "p99": 19660.4671
+    },
+    "kelly_position_size": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "value_spread_percentile": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "dp_volume_pct": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "dp_buy_volume_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "dp_buy_volume_zscore": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "dp_avg_trade_size_pctile": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "dp_premium_discount": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "dp_volume_zscore": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "dp_block_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_flow_premium_zscore": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_flow_call_put_premium_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_flow_sweep_pct": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_flow_bullish_pct": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_flow_large_trade_pctile": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_flow_put_call_oi_zscore": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_flow_institutional_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_congress_net_buys_90d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_congress_buyer_count": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_congress_senate_buyer_count": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_congress_filing_delay_avg": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_market_tide": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_market_tide_zscore": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_sector_flow_rank": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_institutional_retail_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "dispersion_change": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "bls_jolts_quits_rate": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "bls_jolts_openings_yoy_pct": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "bls_ces_manufacturing_yoy_pct": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "bls_ces_total_nonfarm_mom_pct": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "bls_unrate_prime_age_delta": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "ais_total_vessel_count": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "ais_median_dwell_hours": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "ais_avg_container_backlog_pct": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uspto_total_grants_90d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uspto_mean_citations": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uspto_median_grant_age_days": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_dcf_value": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_dcf_upside": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_dcf_margin_of_safety": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_ev_current": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_ev_change_1y": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_ev_to_mcap": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_div_yield": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_div_growth_3y": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_div_payout_consistency": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_div_years": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_gross_margin_ttm": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_net_margin_ttm": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_roe_ttm": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_roa_ttm": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_fcf_yield_ttm": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_ev_to_ebitda_ttm": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_net_debt_to_ebitda_ttm": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_owner_earnings": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_maintenance_capex_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_overall_score": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_dcf_score": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_roe_score": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_roa_score": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_de_score": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_pe_score": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_insider_net_buys": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_insider_buy_value": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_insider_sell_value": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_insider_buy_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_insider_officer_buys": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_insider_cluster_flag": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_insider_conviction": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_net_gex": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_net_delta": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_gex_zscore": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_vanna_exposure": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_charm_exposure": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_gex_sign": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_delta_skew": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_iv_current": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_rv_current": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_iv_rv_spread": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_iv_rank": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_iv_percentile": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_iv_term_slope": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_implied_move_30d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_vol_regime": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_si_float_pct": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_days_to_cover": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_si_change": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_short_vol_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_short_vol_zscore": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_ftd_level": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_borrow_rate": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_squeeze_score": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_net_premium_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_delta_flow_direction": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_premium_velocity": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "uw_call_premium_zscore": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_premium_skew": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "uw_max_pain_distance": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "uw_max_pain_convergence": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "uw_net_oi_change": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_oi_put_call_flow": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "uw_max_oi_spike": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_pc_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_pc_premium_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_options_vol_vs_avg": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "uw_premium_concentration": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "uw_gamma_wall_distance": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": true
+    },
+    "uw_negative_gamma_pct": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_put_gamma_concentration": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_strike_gex_skew": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_inst_ownership_pct": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_inst_net_buying": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_activist_flag": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_value_investor_pct": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_inst_units_trend": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_inst_top10_concentration": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_inst_smart_money_share": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_inst_total_inst_value": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_inst_pct_of_float": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_analyst_consensus": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_upgrade_count_30d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_mean_target_vs_price": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_analyst_action_momentum": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_seasonal_return": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_seasonal_win_rate": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_market_oi_breadth": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_market_pc_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_market_total_volume": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_smart_money_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_market_insider_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_market_insider_breadth": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_fda_catalyst_count": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_avg_earnings_reaction": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_earnings_beat_rate": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_expected_move_accuracy": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_market_cap": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_mcap_momentum_1y": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_accrual_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_receivables_to_revenue": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_capex_to_depreciation": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_sector_pe": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_insider_buy_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_insider_net_value": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_insider_count": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_etf_passive_weight": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "uw_etf_passive_etf_count": {
+      "nan_rate": 0.9977024045132965,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.0,
+      "std": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "p1": 0.0,
+      "p50": 0.0,
+      "p99": 0.0
+    },
+    "uw_insiderflow_buy_premium_total": {
+      "nan_rate": 0.21369912873359267,
+      "kept": true,
+      "is_options": false,
+      "mean": 260176878.56005833,
+      "std": 4313326395.135099,
+      "min": 0.0,
+      "max": 79659973688.1958,
+      "p1": 0.0,
+      "p50": 575574.1704,
+      "p99": 471748128.9612
+    },
+    "uw_insiderflow_sell_premium_total": {
+      "nan_rate": 0.21369912873359267,
+      "kept": true,
+      "is_options": false,
+      "mean": -1150335636.9511104,
+      "std": 10794881871.55295,
+      "min": -189717288903.2158,
+      "max": 445.85,
+      "p1": -13902017577.4439,
+      "p50": -74767243.1225,
+      "p99": 0.0
+    },
+    "uw_insiderflow_buy_sell_premium_ratio": {
+      "nan_rate": 0.43187970608976545,
+      "kept": true,
+      "is_options": false,
+      "mean": 10.00767079337031,
+      "std": 0.12037945627066898,
+      "min": 10.0,
+      "max": 11.896736570595492,
+      "p1": 10.0,
+      "p50": 10.0,
+      "p99": 10.0
+    },
+    "uw_insiderflow_avg_uniq_insiders_buy": {
+      "nan_rate": 0.43187970608976545,
+      "kept": true,
+      "is_options": false,
+      "mean": 1.1292457661417317,
+      "std": 0.5072741462073157,
+      "min": 1.0,
+      "max": 8.64,
+      "p1": 1.0,
+      "p50": 1.0,
+      "p99": 2.6
+    },
+    "uw_insiderflow_max_buy_premium_day": {
+      "nan_rate": 0.43187970608976545,
+      "kept": true,
+      "is_options": false,
+      "mean": 277465008.00491893,
+      "std": 4162882406.1271167,
+      "min": 193.5,
+      "max": 65586926141.66,
+      "p1": 697.2,
+      "p50": 711252.0,
+      "p99": 420742189.7
+    },
+    "uw_insiderflow_recent_5d_buy_share": {
+      "nan_rate": 0.43187970608976545,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.18515772292842173,
+      "std": 0.31824291416014283,
+      "min": 0.0,
+      "max": 1.0,
+      "p1": 0.0,
+      "p50": 0.0,
+      "p99": 1.0
+    },
+    "uw_insiderflow_cluster_day_count": {
+      "nan_rate": 0.43187970608976545,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.3679026187234724,
+      "std": 2.3632732162585457,
+      "min": 0.0,
+      "max": 46.0,
+      "p1": 0.0,
+      "p50": 0.0,
+      "p99": 4.0
+    },
+    "fmp_div_days_until_next": {
+      "nan_rate": 0.9954275574967584,
+      "kept": false,
+      "is_options": false,
+      "mean": 1454.0497512437812,
+      "std": 211.6912315435805,
+      "min": 1084.0,
+      "max": 1819.0,
+      "p1": 1098.0,
+      "p50": 1455.0,
+      "p99": 1812.0
+    },
+    "fmp_div_amount_next": {
+      "nan_rate": 0.9954275574967584,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.667363184079602,
+      "std": 0.4761801260424577,
+      "min": 0.19,
+      "max": 1.14,
+      "p1": 0.19,
+      "p50": 1.14,
+      "p99": 1.14
+    },
+    "fmp_div_yield_implied": {
+      "nan_rate": 0.9954275574967584,
+      "kept": false,
+      "is_options": false,
+      "mean": 2.1023805686698123,
+      "std": 1.7199415200429435,
+      "min": 0.37816589540727474,
+      "max": 3.8095238095238093,
+      "p1": 0.37816589540727474,
+      "p50": 3.8095238095238093,
+      "p99": 3.8095238095238093
+    },
+    "fmp_split_days_until_next": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_split_ratio_next": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "fmp_ipo_sector_density_30d": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "sec_8k_count_90d": {
+      "nan_rate": 0.9788211742760299,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.0,
+      "std": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "p1": 0.0,
+      "p50": 0.0,
+      "p99": 0.0
+    },
+    "sec_8k_high_impact_count": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "sec_8k_earnings_releases": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "sec_8k_officer_departures": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "sec_8k_restatement_flag": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "sec_8k_avg_items_per_filing": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "sec_13d_active_filers": {
+      "nan_rate": 0.7067267226279033,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.0,
+      "std": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "p1": 0.0,
+      "p50": 0.0,
+      "p99": 0.0
+    },
+    "sec_13d_recent_amendment_count": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "sec_13d_recent_arrival_flag": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "sec_13d_days_since_last": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "finnhub_earn_days_until_next": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "finnhub_earn_eps_estimate": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "finnhub_earn_revenue_estimate": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "finnhub_earn_is_bmo": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "finnhub_earn_in_window_count": {
+      "nan_rate": 0.9908096180531859,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.0,
+      "std": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "p1": 0.0,
+      "p50": 0.0,
+      "p99": 0.0
+    },
+    "value_composite": {
+      "nan_rate": 0.07852771901089652,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.705739011218317,
+      "std": 0.6838974692560311,
+      "min": 0.000572248327380375,
+      "max": 8.19082377476538,
+      "p1": 0.01914292959175049,
+      "p50": 0.5195103994110069,
+      "p99": 3.2448172295069964
+    },
+    "quality_composite": {
+      "nan_rate": 0.0,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.856082767428804,
+      "std": 4.745346156966881,
+      "min": -20.444933333333335,
+      "max": 290.56,
+      "p1": 0.0502,
+      "p50": 0.4262333333333333,
+      "p99": 6.102799999999999
+    },
+    "momentum_composite": {
+      "nan_rate": 0.0911303714825178,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.027985553894302222,
+      "std": 0.19957986626221313,
+      "min": -3.0940909530953196,
+      "max": 1.0598741767931206,
+      "p1": -0.48933613518610314,
+      "p50": 0.030954147356833023,
+      "p99": 0.5062530857667104
+    },
+    "earnings_composite": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "value_x_quality": {
+      "nan_rate": 0.07852771901089652,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.3921618360390992,
+      "std": 1.1466061199609052,
+      "min": -43.843140618745366,
+      "max": 11.825726167646149,
+      "p1": 0.020403347273945018,
+      "p50": 0.21406780238965575,
+      "p99": 4.193403647625602
+    },
+    "quality_x_momentum": {
+      "nan_rate": 0.0911303714825178,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.01424849667733282,
+      "std": 0.6762359227803688,
+      "min": -18.01679071689133,
+      "max": 51.49476329454753,
+      "p1": -0.7288892522149174,
+      "p50": 0.011418236875356442,
+      "p99": 0.8583769994143928
+    },
+    "earnings_x_value": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_ret_1m": {
+      "nan_rate": 0.001797129143065129,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.002628920278834532,
+      "std": 0.09095905389635822,
+      "min": -0.9593132514015679,
+      "max": 0.7444678165755156,
+      "p1": -0.21914286208335634,
+      "p50": 0.0012715848937100427,
+      "p99": 0.24710293676955336
+    },
+    "gkx_ret_3m": {
+      "nan_rate": 0.0025478286585227145,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.012382938323155854,
+      "std": 0.14371790112386235,
+      "min": -0.957370823172741,
+      "max": 1.2217837411207575,
+      "p1": -0.31808711087145763,
+      "p50": 0.007838118851475784,
+      "p99": 0.4090246177841306
+    },
+    "gkx_ret_6m": {
+      "nan_rate": 0.003730749107122546,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.0415560536787989,
+      "std": 0.21019584473005304,
+      "min": -0.9456226893308617,
+      "max": 1.6441467676179378,
+      "p1": -0.4151444584987801,
+      "p50": 0.0344897545141003,
+      "p99": 0.670913025977458
+    },
+    "gkx_ret_12m": {
+      "nan_rate": 0.09217680111012534,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.11243318593798755,
+      "std": 0.35375967033432365,
+      "min": -0.9538524890190336,
+      "max": 3.9327091866588644,
+      "p1": -0.5148886722739947,
+      "p50": 0.06008504344610843,
+      "p99": 1.2636327788567345
+    },
+    "gkx_ret_12_1m": {
+      "nan_rate": 0.09217680111012534,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.11138685647211767,
+      "std": 0.33487884104907506,
+      "min": -0.9489365616542482,
+      "max": 3.5658362989323837,
+      "p1": -0.49931656516379186,
+      "p50": 0.06774193548387109,
+      "p99": 1.189558598637183
+    },
+    "gkx_industry_rel_momentum": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_momentum_reversal": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.0007827956573663982,
+      "std": 0.0461149848316955,
+      "min": -0.9612442121846722,
+      "max": 0.4241258918180437,
+      "p1": -0.12417013843618098,
+      "p50": 0.0017060340807654173,
+      "p99": 0.12461758949623773
+    },
+    "gkx_seasonality_11m": {
+      "nan_rate": 0.09217680111012534,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.014802249921179195,
+      "std": 0.08894286611369953,
+      "min": -0.5638943442858089,
+      "max": 0.7747209380989966,
+      "p1": -0.19238014581021493,
+      "p50": 0.01138427154630528,
+      "p99": 0.2782336631646546
+    },
+    "gkx_high_52w_ratio": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.8457780339709712,
+      "std": 0.132647438988969,
+      "min": 0.03849794647083072,
+      "max": 1.0,
+      "p1": 0.4360644586763343,
+      "p50": 0.8781849834596155,
+      "p99": 1.0
+    },
+    "gkx_ret_volatility_ratio": {
+      "nan_rate": 0.0025478286585227145,
+      "kept": true,
+      "is_options": false,
+      "mean": 1.17936558020151,
+      "std": 7.172812641585961,
+      "min": -21.375202308751028,
+      "max": 39.49321163842519,
+      "p1": -12.396155392334993,
+      "p50": 0.45872404541947015,
+      "p99": 20.6693988542881
+    },
+    "gkx_acceleration": {
+      "nan_rate": 0.003730749107122546,
+      "kept": true,
+      "is_options": false,
+      "mean": -0.017286398320279017,
+      "std": 0.20621880680670715,
+      "min": -1.3495420102355258,
+      "max": 1.5556468126552185,
+      "p1": -0.5288551292031825,
+      "p50": -0.021686002271733562,
+      "p99": 0.5216660974845648
+    },
+    "gkx_momentum_quality": {
+      "nan_rate": 0.001683386792238222,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.546274175864013,
+      "std": 0.1426837673547861,
+      "min": 0.0,
+      "max": 1.0,
+      "p1": 0.25,
+      "p50": 0.5833333333333334,
+      "p99": 0.8333333333333334
+    },
+    "gkx_book_to_market": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_earnings_yield": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_cash_flow_yield": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_dividend_yield": {
+      "nan_rate": 0.9930617165995587,
+      "kept": false,
+      "is_options": false,
+      "mean": 0.010893568729909422,
+      "std": 0.009971679433733217,
+      "min": 0.0,
+      "max": 0.031257393784554076,
+      "p1": 0.0,
+      "p50": 0.011790975767617048,
+      "p99": 0.031099248203820297
+    },
+    "gkx_sales_to_price": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_enterprise_value_multiple": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_book_leverage": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_net_debt_to_ebitda": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_log_market_cap": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_log_total_assets": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_log_book_equity": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_market_cap_rank": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_realized_vol_1m": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.29705378811339356,
+      "std": 0.13621868418425076,
+      "min": 0.05783286234602512,
+      "max": 3.2696151434648835,
+      "p1": 0.11171984867150478,
+      "p50": 0.2690297058957747,
+      "p99": 0.7448475388669726
+    },
+    "gkx_realized_vol_3m": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.30803907169447275,
+      "std": 0.11952534475807605,
+      "min": 0.07463543857748288,
+      "max": 1.9250982578124494,
+      "p1": 0.1374604145778294,
+      "p50": 0.28331506993430394,
+      "p99": 0.6802339291809014
+    },
+    "gkx_idiosyncratic_vol": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.31489211435798775,
+      "std": 0.10006146887128313,
+      "min": 0.13026922187690373,
+      "max": 0.9179169733503312,
+      "p1": 0.16535185062436833,
+      "p50": 0.29428057994873275,
+      "p99": 0.6409654585972853
+    },
+    "gkx_total_vol": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.31489211435798775,
+      "std": 0.10006146887128313,
+      "min": 0.13026922187690373,
+      "max": 0.9179169733503312,
+      "p1": 0.16535185062436833,
+      "p50": 0.29428057994873275,
+      "p99": 0.6409654585972853
+    },
+    "gkx_downside_vol": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.20365282339325722,
+      "std": 0.060901829978204515,
+      "min": 0.005494197747326589,
+      "max": 0.8560217710118034,
+      "p1": 0.11105797674475387,
+      "p50": 0.18974077345868384,
+      "p99": 0.4074472209647097
+    },
+    "gkx_vol_of_vol": {
+      "nan_rate": 0.0021838531358766124,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.005911528560849752,
+      "std": 0.00261509863660147,
+      "min": 0.0016293809544968175,
+      "max": 0.03352498376773835,
+      "p1": 0.002320146784299614,
+      "p50": 0.005309814021032659,
+      "p99": 0.015074474444106548
+    },
+    "gkx_max_daily_return": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.10289583422123118,
+      "std": 0.058600738541037124,
+      "min": 0.007268322228952018,
+      "max": 0.3899782135076253,
+      "p1": 0.033322225924691695,
+      "p50": 0.0879111773966359,
+      "p99": 0.3196155741744704
+    },
+    "gkx_skewness": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.158894531037961,
+      "std": 0.8941693930930256,
+      "min": -15.490821490684105,
+      "max": 6.9657225407208205,
+      "p1": -1.9023321780953635,
+      "p50": 0.06230844319162904,
+      "p99": 3.232539930814212
+    },
+    "gkx_amihud_illiquidity": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 2.6919864125424776e-09,
+      "std": 5.477430924311962e-09,
+      "min": 3.3411657415775786e-11,
+      "max": 6.272178531373601e-07,
+      "p1": 8.61530189051026e-11,
+      "p50": 1.9983613697121674e-09,
+      "p99": 1.1411262697134916e-08
+    },
+    "gkx_turnover": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 5213.558222997969,
+      "std": 25005.645786373203,
+      "min": 0.2807991770500802,
+      "max": 860935.1330225818,
+      "p1": 22.095154734398836,
+      "p50": 1115.305962902833,
+      "p99": 55471.274697489134
+    },
+    "gkx_dollar_volume": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 17440825.174335793,
+      "std": 36168504.24741093,
+      "min": 364519.9831640625,
+      "max": 471689542.5751073,
+      "p1": 1886949.4678517757,
+      "p50": 8918971.760063201,
+      "p99": 177461742.54928207
+    },
+    "gkx_bid_ask_spread": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_zero_trading_days": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.0,
+      "std": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "p1": 0.0,
+      "p50": 0.0,
+      "p99": 0.0
+    },
+    "gkx_roll_spread": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.7100490225292541,
+      "std": 2.0922179191610017,
+      "min": 0.0,
+      "max": 44.29207234344769,
+      "p1": 0.0,
+      "p50": 0.2987989960426157,
+      "p99": 5.850234276501157
+    },
+    "gkx_roe": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_roa": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_gross_profit_margin": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_operating_margin": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_asset_turnover": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_cash_flow_to_assets": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_accruals": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_earnings_quality": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_asset_growth": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_capex_to_assets": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_rd_to_sales": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_inventory_growth": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_ppe_growth": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_acquisition_activity": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_bid_ask_est": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.020690918907010192,
+      "std": 0.00655359050642697,
+      "min": 0.008145495897647322,
+      "max": 0.09332831092973369,
+      "p1": 0.011042550500317437,
+      "p50": 0.019301234814042632,
+      "p99": 0.04233912918094017
+    },
+    "gkx_price_impact": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 5.348530882658816e-06,
+      "std": 3.0559161412561142e-06,
+      "min": 6.3033426020911e-07,
+      "max": 0.0001262709341552072,
+      "p1": 1.1280547543585567e-06,
+      "p50": 4.9491144613295945e-06,
+      "p99": 1.471029521147283e-05
+    },
+    "gkx_turnover_volatility": {
+      "nan_rate": 0.001683386792238222,
+      "kept": true,
+      "is_options": false,
+      "mean": 3208.30764129142,
+      "std": 13669.88269589648,
+      "min": 0.18871946304340345,
+      "max": 423521.233018109,
+      "p1": 14.534730705273496,
+      "p50": 728.7684381936292,
+      "p99": 33925.5707752667
+    },
+    "gkx_short_interest_ratio": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_days_to_cover": {
+      "nan_rate": 1.0,
+      "kept": false,
+      "is_options": false
+    },
+    "gkx_beta": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.5307203151145466,
+      "std": 0.47713937031979003,
+      "min": -0.9050689784969709,
+      "max": 2.2329876392931873,
+      "p1": -0.10592205330600972,
+      "p50": 0.39483758389177503,
+      "p99": 1.8859041655684898
+    },
+    "gkx_beta_squared": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.5093208456623832,
+      "std": 0.786659098803153,
+      "min": 6.793248535979666e-11,
+      "max": 4.986233797236162,
+      "p1": 3.922961896759946e-05,
+      "p50": 0.15594041778309567,
+      "p99": 3.5566345220322013
+    },
+    "gkx_coskewness": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": -0.14197477251877041,
+      "std": 0.12512599881770875,
+      "min": -0.9217909535666909,
+      "max": 0.8471550708866241,
+      "p1": -0.4500300626333336,
+      "p50": -0.13274312408292196,
+      "p99": 0.11870141758954542
+    },
+    "gkx_downside_beta": {
+      "nan_rate": 0.0014786505607497897,
+      "kept": true,
+      "is_options": false,
+      "mean": 0.6520020775018041,
+      "std": 0.46417988203652205,
+      "min": -3.439447850268059,
+      "max": 5.468697495648048,
+      "p1": -0.17478444206827,
+      "p50": 0.6143536175854156,
+      "p99": 1.954205863092376
+    },
+    "gkx_tail_risk": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": -0.029774873418219657,
+      "std": 0.0090140846118042,
+      "min": -0.08322819792292949,
+      "max": -0.012779690041900693,
+      "p1": -0.057898964679445955,
+      "p50": -0.027763489613968167,
+      "p99": -0.01621929072017314
+    },
+    "gkx_max_drawdown": {
+      "nan_rate": 0.0013421597397575012,
+      "kept": true,
+      "is_options": false,
+      "mean": -0.2815779467441669,
+      "std": 0.13345928142870492,
+      "min": -0.9623745000715528,
+      "max": -0.004426559356136894,
+      "p1": -0.6916913946587532,
+      "p50": -0.2506489292667101,
+      "p99": -0.10006761325219737
+    }
+  }
+}

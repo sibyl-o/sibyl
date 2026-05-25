@@ -1,0 +1,4 @@
+{
+  "learner_type": "lightgbm",
+  "seed": 45
+}

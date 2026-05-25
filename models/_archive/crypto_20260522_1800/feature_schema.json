@@ -1,0 +1,348 @@
+{
+  "schema_version": 1,
+  "model_id": "crypto_20260522_1800",
+  "model_version": "1",
+  "written_at": "2026-05-22T18:12:36.392622+00:00",
+  "features": [
+    {
+      "name": "ret_3d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "ret_7d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "ret_30d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "ret_90d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "vol_7d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "vol_30d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "parkinson_vol",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "vol_trend",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "moneyness",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "tte_days",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "norm_distance",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "rsi_14",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "trend_strength",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "drawdown_from_ath",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "rv_ratio",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "norm_momentum",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "rv_regime",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "month_sin",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "ibs",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "return_skewness",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "micro_kyle_lambda",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "micro_kyle_lambda_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "micro_hawkes_intensity",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "micro_hawkes_branching",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "micro_trade_imbalance",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "micro_spread_info_share",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "funding_rate_7d_avg",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "oi_change_1d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "funding_term_premium",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "funding_annualized_basis",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "vix",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "vix_change_7d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "dxy",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "yield_10y",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "yield_curve",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "fed_funds_rate",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "fed_funds_rate_change_60d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "vrp_zscore",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "vrp_momentum",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "days_to_fomc",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "is_fomc_week",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "days_to_cpi",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "post_fomc_hours",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "hours_to_fomc",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "pivot_distance",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "donchian_position",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "smart_money_indicator",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "days_to_deribit_expiry",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "iv_term_structure_slope",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "iv_term_structure",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "entropy_returns_20d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "entropy_volume_20d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "renyi_entropy_q2",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "amihud_illiquidity_20d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "roll_spread_20d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "realized_vol",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "bipower_var",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "dow_cos",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "month_cos",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "stablecoin_supply_change_7d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "stablecoin_supply_zscore_30d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "eth_tvl_change_7d",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "stablecoin_tvl_ratio",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "hour_of_week",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "days_to_month_end",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "days_to_us_holiday",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "days_to_btc_futures_expiry",
+      "dtype": "float",
+      "nullable": true
+    },
+    {
+      "name": "momentum_blend_3m_12m",
+      "dtype": "float",
+      "nullable": true
+    }
+  ]
+}

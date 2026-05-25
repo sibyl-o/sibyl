@@ -1,0 +1,71 @@
+{
+  "date": "2026-05-23",
+  "clean": false,
+  "internal_positions": {},
+  "exchange_positions": {
+    "AXON": 1,
+    "CPRT": 15,
+    "DRI": 2,
+    "FOXA": 7,
+    "RMD": 2,
+    "SYK": 1,
+    "TJX": 3,
+    "VRSK": 2
+  },
+  "position_mismatches": [
+    {
+      "contract_id": "AXON",
+      "internal_qty": 0,
+      "exchange_qty": 1,
+      "diff": 1
+    },
+    {
+      "contract_id": "CPRT",
+      "internal_qty": 0,
+      "exchange_qty": 15,
+      "diff": 15
+    },
+    {
+      "contract_id": "DRI",
+      "internal_qty": 0,
+      "exchange_qty": 2,
+      "diff": 2
+    },
+    {
+      "contract_id": "FOXA",
+      "internal_qty": 0,
+      "exchange_qty": 7,
+      "diff": 7
+    },
+    {
+      "contract_id": "RMD",
+      "internal_qty": 0,
+      "exchange_qty": 2,
+      "diff": 2
+    },
+    {
+      "contract_id": "SYK",
+      "internal_qty": 0,
+      "exchange_qty": 1,
+      "diff": 1
+    },
+    {
+      "contract_id": "TJX",
+      "internal_qty": 0,
+      "exchange_qty": 3,
+      "diff": 3
+    },
+    {
+      "contract_id": "VRSK",
+      "internal_qty": 0,
+      "exchange_qty": 2,
+      "diff": 2
+    }
+  ],
+  "internal_equity_cents": 18347206,
+  "exchange_balance_cents": 9850375,
+  "balance_diff_cents": -8496831,
+  "exchange_reachable": true,
+  "errors": [],
+  "timestamp": "2026-05-23T21:00:45.543644+00:00"
+}
