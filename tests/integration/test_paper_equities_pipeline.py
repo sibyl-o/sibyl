@@ -524,8 +524,18 @@ class TestDashboardAPISchemas:
         #     401 (token set, no Authorization header).
         #     SIBYL_DASHBOARD_AUTH=off + token unset → bypass.
         #   - X-API-Key dependency: 503 (no keys configured).
-        #     SIBYL_AUTH_DISABLED=1 → ADMIN granted.
-        monkeypatch.delenv("SIBYL_DASHBOARD_TOKEN", raising=False)
+        #     SIBYL_AUTH_DISABLED=1 → ADMIN granted iff auth_enabled() is
+        #     False (no keys in env). Delete EVERY dashboard env key so
+        #     auth_enabled() reads False even after sibyl.mcp.server's
+        #     `_load_env_file()` populated them via os.environ.setdefault.
+        for _k in (
+            "SIBYL_DASHBOARD_TOKEN",
+            "SIBYL_DASHBOARD_ADMIN_KEY",
+            "SIBYL_DASHBOARD_OPENCLAW_KEY",
+            "SIBYL_DASHBOARD_ANALYST_KEY",
+            "SIBYL_DASHBOARD_PUBLIC_KEY",
+        ):
+            monkeypatch.delenv(_k, raising=False)
         monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
         monkeypatch.setenv("SIBYL_AUTH_DISABLED", "1")
 
