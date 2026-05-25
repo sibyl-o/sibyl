@@ -2326,6 +2326,30 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
 
+  /api/portal/calendar/24h:
+    get:
+      tags: [portal]
+      summary: Next-24h operational calendar — settlements + timers + macro events
+      description: |
+        Aggregates three sources for the Tomorrow page's "next 24
+        hours" widget (audit 2026-05-24 §3g):
+
+          * Settlements due — scan `data/paper_*_state.json`
+            `tracked_orders` for `expires_at` within 24h.
+          * Scheduled timer fires — `systemctl --user list-timers`.
+          * Macro events — `data/macro_calendar.json` (operator-curated
+            FOMC/CPI/NFP calendar).
+
+        Each sub-section soft-fails to a `status` field so a missing
+        macro_calendar or unavailable systemctl doesn't blank the row.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+
   /api/portal/futures:
     get:
       tags: [risk]

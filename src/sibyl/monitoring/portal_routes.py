@@ -4233,6 +4233,174 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             "contract_edges": contract_edges,
         }
 
+    @router.get("/api/portal/calendar/24h")
+    async def api_portal_calendar_24h(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Operational calendar: settlements + scheduled fires + macro
+        events for the next 24 hours.
+
+        Audit 2026-05-24 §3g. The Tomorrow page answers "what would I
+        trade tomorrow morning?" but doesn't include the operational
+        calendar the operator needs to plan around (settlements due,
+        timer fires, FOMC/CPI). This endpoint aggregates the three
+        sources into one read; each sub-section soft-fails to a
+        status field.
+        """
+        import shutil
+        import subprocess
+        from datetime import UTC, datetime, timedelta
+
+        now = datetime.now(UTC)
+        cutoff = now + timedelta(hours=24)
+
+        # ── settlements due: scan paper book state files for tracked
+        # orders whose expires_at falls within 24h.
+        settlements: list[dict[str, Any]] = []
+        data_dir = project_root / "data"
+        if data_dir.is_dir():
+            for state_path in data_dir.glob("paper_*_state.json"):
+                try:
+                    blob = json.loads(state_path.read_text())
+                except (OSError, json.JSONDecodeError):
+                    continue
+                tracked = blob.get("tracked_orders") or []
+                if not isinstance(tracked, list):
+                    continue
+                for order in tracked:
+                    if not isinstance(order, dict):
+                        continue
+                    exp_iso = order.get("expires_at") or order.get("settle_time")
+                    if not exp_iso:
+                        continue
+                    try:
+                        exp_dt = datetime.fromisoformat(str(exp_iso).replace("Z", "+00:00"))
+                        if exp_dt.tzinfo is None:
+                            exp_dt = exp_dt.replace(tzinfo=UTC)
+                    except ValueError:
+                        continue
+                    if not (now <= exp_dt <= cutoff):
+                        continue
+                    settlements.append(
+                        {
+                            "domain": state_path.stem.replace("paper_", "").replace("_state", ""),
+                            "contract_id": order.get("contract_id"),
+                            "expires_at": exp_dt.isoformat(),
+                            "hours_to_expiry": round((exp_dt - now).total_seconds() / 3600.0, 1),
+                            "quantity": order.get("quantity"),
+                            "side": order.get("side"),
+                        }
+                    )
+        settlements.sort(key=lambda s: s["expires_at"])
+
+        # ── scheduled systemd timer fires in next 24h.
+        timers: dict[str, Any] = {"status": "ok", "items": []}
+        if shutil.which("systemctl") is None:
+            timers = {
+                "status": "not_available",
+                "detail": "systemctl not on PATH (test or non-systemd host)",
+                "items": [],
+            }
+        else:
+            try:
+                proc = subprocess.run(
+                    [
+                        "systemctl",
+                        "--user",
+                        "list-timers",
+                        "--no-pager",
+                        "--no-legend",
+                        "--output=json",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if proc.returncode != 0:
+                    timers = {
+                        "status": "error",
+                        "detail": proc.stderr.strip()[:200],
+                        "items": [],
+                    }
+                else:
+                    raw_timers = json.loads(proc.stdout or "[]")
+                    if not isinstance(raw_timers, list):
+                        raw_timers = []
+                    upcoming: list[dict[str, Any]] = []
+                    for t in raw_timers:
+                        if not isinstance(t, dict):
+                            continue
+                        next_iso = t.get("next")
+                        if not next_iso or next_iso in {"n/a", "-"}:
+                            continue
+                        try:
+                            next_dt = datetime.fromisoformat(str(next_iso).replace("Z", "+00:00"))
+                            if next_dt.tzinfo is None:
+                                next_dt = next_dt.replace(tzinfo=UTC)
+                        except ValueError:
+                            continue
+                        if not (now <= next_dt <= cutoff):
+                            continue
+                        upcoming.append(
+                            {
+                                "unit": t.get("unit"),
+                                "activates": t.get("activates"),
+                                "next_at": next_dt.isoformat(),
+                                "hours_until": round((next_dt - now).total_seconds() / 3600.0, 1),
+                            }
+                        )
+                    upcoming.sort(key=lambda x: x["next_at"])
+                    timers = {"status": "ok", "items": upcoming[:50]}
+            except (
+                subprocess.TimeoutExpired,
+                json.JSONDecodeError,
+                FileNotFoundError,
+            ) as exc:
+                timers = {"status": "error", "detail": str(exc), "items": []}
+
+        # ── macro events from data/macro_calendar.json (operator-curated).
+        macro: dict[str, Any] = {"status": "missing", "items": []}
+        macro_path = data_dir / "macro_calendar.json"
+        if macro_path.is_file():
+            try:
+                raw = json.loads(macro_path.read_text())
+                events = raw if isinstance(raw, list) else raw.get("events", [])
+                upcoming_macro: list[dict[str, Any]] = []
+                for e in events:
+                    if not isinstance(e, dict):
+                        continue
+                    at_iso = e.get("at") or e.get("when") or e.get("ts")
+                    if not at_iso:
+                        continue
+                    try:
+                        at_dt = datetime.fromisoformat(str(at_iso).replace("Z", "+00:00"))
+                        if at_dt.tzinfo is None:
+                            at_dt = at_dt.replace(tzinfo=UTC)
+                    except ValueError:
+                        continue
+                    if not (now <= at_dt <= cutoff):
+                        continue
+                    upcoming_macro.append(
+                        {
+                            "event": e.get("event") or e.get("name") or "(unnamed)",
+                            "domain": e.get("domain"),
+                            "at": at_dt.isoformat(),
+                            "hours_until": round((at_dt - now).total_seconds() / 3600.0, 1),
+                        }
+                    )
+                upcoming_macro.sort(key=lambda x: x["at"])
+                macro = {"status": "ok", "items": upcoming_macro}
+            except (OSError, json.JSONDecodeError) as exc:
+                macro = {"status": "corrupt", "detail": str(exc), "items": []}
+
+        return {
+            "generated_at": now.isoformat(),
+            "window_hours": 24,
+            "settlements": settlements,
+            "timers": timers,
+            "macro": macro,
+        }
+
     @router.get("/api/portal/futures")
     async def api_portal_futures(
         _role: Role = require_role(Role.ANALYST),

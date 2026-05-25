@@ -55,6 +55,23 @@
   </div>
 </div>
 
+<!-- Repeat-offender failing jobs (audit 2026-05-24 §3h). Groups
+     the last N failed runs by workflow name + conclusion so the
+     operator can spot recurring CI flakes vs one-off failures
+     without scrolling the full run list. Data from the same
+     /api/portal/cicd payload — no new endpoint. -->
+<div class="grid cols-12" style="margin-top: 8px">
+  <div class="span-12 widget" data-widget-id="cicd-repeat-offenders">
+    <div class="widget-header">
+      <span class="title">Repeat-offender failing jobs · 7d</span>
+      <span class="muted" id="cicd-repeat-offenders-summary">grouped by workflow + conclusion</span>
+    </div>
+    <div class="widget-body">
+      <div id="cicd-repeat-offenders-mount"></div>
+    </div>
+  </div>
+</div>
+
 <div class="grid cols-12" style="margin-top: 8px">
   <div class="span-12 widget" data-widget-id="cicd-recent-runs">
     <div class="widget-header">
@@ -156,8 +173,113 @@
     bootRunnerGrid(payload);
     bootSparklines(payload);
     bootHeatmap(payload);
+    bootRepeatOffenders(payload);
     bootRunsTable(payload);
     bootLogTail(payload);
+  }
+
+  // ── 3h: Repeat-offender failing jobs ──────────────────────────────
+  // Groups the recent_runs payload's failed entries by workflow name +
+  // conclusion. Surfaces top 10 offenders so the operator can spot a
+  // flake/burst pattern without scrolling the full run list.
+  function bootRepeatOffenders(p) {
+    const mount = document.getElementById("cicd-repeat-offenders-mount");
+    const summary = document.getElementById("cicd-repeat-offenders-summary");
+    if (!mount) return;
+    mount.replaceChildren();
+    const runs = (p && p.recent_runs) || [];
+    const failedRuns = runs.filter(r =>
+      r.conclusion === "failure" || r.conclusion === "cancelled" || r.conclusion === "timed_out"
+    );
+    if (failedRuns.length === 0) {
+      const msg = document.createElement("div");
+      msg.className = "muted";
+      msg.style.fontSize = "11px";
+      msg.textContent = "no failed runs in current /api/portal/cicd window — green CI ✓";
+      mount.appendChild(msg);
+      if (summary) summary.textContent = "0 failures in window";
+      return;
+    }
+    // Group by `name` (workflow name). Track count, last-seen timestamp,
+    // and last-seen URL.
+    const byName = new Map();
+    for (const r of failedRuns) {
+      const key = String(r.name || r.workflow || "(unnamed)");
+      const existing = byName.get(key) || { name: key, count: 0, last_at: null, last_url: null, last_sha: null, last_branch: null };
+      existing.count += 1;
+      const tsCandidate = r.createdAt || r.updatedAt;
+      if (tsCandidate && (!existing.last_at || tsCandidate > existing.last_at)) {
+        existing.last_at = tsCandidate;
+        existing.last_url = r.url || null;
+        existing.last_sha = r.headSha || null;
+        existing.last_branch = r.headBranch || null;
+      }
+      byName.set(key, existing);
+    }
+    const offenders = Array.from(byName.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 10);
+    if (summary) {
+      summary.textContent = `${failedRuns.length} failures · ${offenders.length} unique workflows`;
+    }
+    // Render table via DOM construction.
+    const table = document.createElement("table");
+    table.className = "dense";
+    const thead = document.createElement("thead");
+    const trh = document.createElement("tr");
+    for (const h of ["Workflow", "Fails", "Last branch", "Last SHA", "Last failed at"]) {
+      const th = document.createElement("th");
+      th.textContent = h;
+      trh.appendChild(th);
+    }
+    thead.appendChild(trh);
+    table.appendChild(thead);
+    const tbody = document.createElement("tbody");
+    for (const o of offenders) {
+      const tr = document.createElement("tr");
+      const tdName = document.createElement("td");
+      tdName.textContent = o.name;
+      const tdCount = document.createElement("td");
+      tdCount.className = "num";
+      if (o.count >= 3) {
+        const badge = document.createElement("span");
+        badge.className = "badge bad";
+        badge.textContent = `${o.count}×`;
+        tdCount.appendChild(badge);
+      } else {
+        tdCount.textContent = `${o.count}×`;
+      }
+      const tdBranch = document.createElement("td");
+      tdBranch.textContent = o.last_branch || "—";
+      const tdSha = document.createElement("td");
+      tdSha.textContent = o.last_sha ? o.last_sha.slice(0, 8) : "—";
+      const tdLast = document.createElement("td");
+      if (o.last_url) {
+        const a = document.createElement("a");
+        a.href = o.last_url;
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.textContent = fmtAgeShort(o.last_at);
+        tdLast.appendChild(a);
+      } else {
+        tdLast.textContent = fmtAgeShort(o.last_at);
+      }
+      tr.append(tdName, tdCount, tdBranch, tdSha, tdLast);
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    mount.appendChild(table);
+  }
+
+  function fmtAgeShort(iso) {
+    if (!iso) return "—";
+    try {
+      const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+      if (s < 60) return `${Math.floor(s)}s ago`;
+      if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+      if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+      return `${Math.floor(s / 86400)}d ago`;
+    } catch { return "—"; }
   }
 
   // ── Hourly heatmap (24 cells, oldest left → newest right) ────────────

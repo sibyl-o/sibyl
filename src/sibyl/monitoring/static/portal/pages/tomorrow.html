@@ -67,6 +67,24 @@
   </div>
 </div>
 
+<!-- Row 2.5: Next-24h operational calendar (audit 2026-05-24 §3g).
+     Settlements due, scheduled timer fires, macro events — the
+     three things the operator needs to plan around for tomorrow's
+     session. Consumes /api/portal/calendar/24h. -->
+<div class="grid cols-12">
+  <div class="span-12">
+    <div class="widget" data-widget-id="tomorrow-calendar">
+      <div class="widget-header">
+        <span class="title">Next 24 hours · operational calendar</span>
+        <span class="muted" id="tomorrow-calendar-summary">
+          settlements · timers · macro events
+        </span>
+      </div>
+      <div class="widget-body" id="tomorrow-calendar-mount"></div>
+    </div>
+  </div>
+</div>
+
 <!-- Row 3: Active halts + autonomous activity -->
 <div class="grid cols-12">
   <div class="span-6">
@@ -108,6 +126,14 @@
       renderPromotion(data);
       renderHalts(data);
       renderAutonomous(data);
+      // Fetch calendar separately — independent from /tomorrow composer
+      // so a degraded calendar source doesn't blank the page.
+      try {
+        const cal = await App.fetchJSON("/api/portal/calendar/24h");
+        renderCalendar(cal);
+      } catch (calErr) {
+        renderCalendar({ _error: calErr.message || String(calErr) });
+      }
     } catch (err) {
       const msg = App.escapeHtml(err.message || String(err));
       ["tomorrow-domains-mount", "tomorrow-festina-mount", "tomorrow-promotion-mount",
@@ -369,6 +395,111 @@
       const t = new Date(iso);
       return fmtDur((Date.now() - t.getTime()) / 1000);
     } catch (e) { return "—"; }
+  }
+
+  // ── 3g: Next-24h operational calendar ─────────────────────────────
+  function renderCalendar(data) {
+    const root = document.getElementById("tomorrow-calendar-mount");
+    const sum = document.getElementById("tomorrow-calendar-summary");
+    if (!root) return;
+    root.replaceChildren();
+    if (data._error) {
+      const e = document.createElement("div");
+      e.className = "page-error";
+      e.textContent = `calendar fetch failed: ${data._error}`;
+      root.appendChild(e);
+      return;
+    }
+    const settlements = data.settlements || [];
+    const timers = (data.timers || {}).items || [];
+    const macro = (data.macro || {}).items || [];
+    if (sum) {
+      sum.textContent =
+        `${settlements.length} settlements · ${timers.length} timer fires · ${macro.length} macro events`;
+    }
+    // 3-column grid: settlements / timers / macro.
+    const grid = document.createElement("div");
+    grid.className = "grid cols-12";
+    grid.style.gap = "8px";
+
+    function buildSection(title, rows, columns, emptyText, span) {
+      const wrap = document.createElement("div");
+      wrap.className = `span-${span}`;
+      const h = document.createElement("div");
+      h.className = "muted";
+      h.style.fontSize = "10px";
+      h.style.letterSpacing = "0.5px";
+      h.style.marginBottom = "4px";
+      h.textContent = title;
+      wrap.appendChild(h);
+      if (rows.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "muted";
+        empty.style.fontSize = "11px";
+        empty.textContent = emptyText;
+        wrap.appendChild(empty);
+        return wrap;
+      }
+      const table = document.createElement("table");
+      table.className = "dense";
+      const thead = document.createElement("thead");
+      const trh = document.createElement("tr");
+      for (const c of columns) {
+        const th = document.createElement("th");
+        th.textContent = c.label;
+        trh.appendChild(th);
+      }
+      thead.appendChild(trh);
+      table.appendChild(thead);
+      const tbody = document.createElement("tbody");
+      for (const r of rows.slice(0, 25)) {
+        const tr = document.createElement("tr");
+        for (const c of columns) {
+          const td = document.createElement("td");
+          td.textContent = c.value(r);
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      return wrap;
+    }
+
+    grid.appendChild(buildSection(
+      "Settlements due",
+      settlements,
+      [
+        { label: "Contract", value: r => String(r.contract_id || "—") },
+        { label: "Domain", value: r => String(r.domain || "—") },
+        { label: "Side", value: r => String(r.side || "—") },
+        { label: "In", value: r => `${r.hours_to_expiry ?? "—"}h` },
+      ],
+      "no contract settlements due within 24h",
+      4,
+    ));
+    grid.appendChild(buildSection(
+      "Scheduled timer fires",
+      timers,
+      [
+        { label: "Unit", value: r => String(r.unit || r.activates || "—") },
+        { label: "Fires in", value: r => `${r.hours_until ?? "—"}h` },
+      ],
+      "no user-scope timers fire within 24h (or systemctl unavailable)",
+      5,
+    ));
+    grid.appendChild(buildSection(
+      "Macro events",
+      macro,
+      [
+        { label: "Event", value: r => String(r.event || "—") },
+        { label: "Domain", value: r => String(r.domain || "—") },
+        { label: "In", value: r => `${r.hours_until ?? "—"}h` },
+      ],
+      "no macro events in next 24h (or data/macro_calendar.json absent)",
+      3,
+    ));
+    root.appendChild(grid);
   }
 
   function startPolling() {
