@@ -172,7 +172,53 @@ class TestFilter:
         # Lock the policy: any addition needs a test + audit-log entry.
         assert "reconciliation_escalation" in CRITICAL_REASONS
         assert "daily_loss" in CRITICAL_REASONS
+        # Regression guard for the 2026-05-25 producer/consumer drift —
+        # the 15:43Z mlb drawdown trip was silently filtered because
+        # CRITICAL_REASONS had `drawdown_breach` while the producer in
+        # src/sibyl/risk/kill_switch.py emits bare `drawdown`. Mirror
+        # every producer reason exactly.
+        assert "drawdown" in CRITICAL_REASONS
+        assert "drawdown_breach" not in CRITICAL_REASONS  # legacy name; not used
+        assert "consecutive_errors" in CRITICAL_REASONS  # plural — matches producer
+        assert "velocity_losing_streak" in CRITICAL_REASONS
+        assert "velocity_low_sharpe" in CRITICAL_REASONS
+        assert "rolling_realized_loss" in CRITICAL_REASONS
+        # manual_* trips are NOT critical (operator already knows).
         assert "manual_halt" not in CRITICAL_REASONS
+
+    def test_critical_reasons_match_kill_switch_producer(self):
+        """Producer/consumer drift sentinel.
+
+        Walks src/sibyl/risk/kill_switch.py for every literal `reason="…"`
+        string and asserts each one is either in CRITICAL_REASONS or
+        explicitly in the SKIP_ON_PURPOSE set below. If you add a new
+        kill-switch trigger in kill_switch.py, add the reason here OR add
+        a one-line comment explaining why it's intentionally skipped.
+
+        Without this guard, every new kill-switch reason silently never
+        triggers an investigation — exactly the failure mode that hid 5
+        production reasons for weeks.
+        """
+        import re
+        from pathlib import Path
+
+        ks_path = Path(__file__).resolve().parents[3] / "src" / "sibyl" / "risk" / "kill_switch.py"
+        text = ks_path.read_text()
+        # Find every `reason="…"` literal in kill_switch.py
+        producer_reasons = set(re.findall(r"reason=[\'\"]([a-z_]+)[\'\"]", text))
+        # Filter out internal / synthetic / manual variants.
+        SKIP_ON_PURPOSE = {
+            "manual",  # bare default for emergency manual halts
+        }
+        producer_reasons -= SKIP_ON_PURPOSE
+        missing = producer_reasons - CRITICAL_REASONS
+        assert not missing, (
+            f"kill_switch.py emits these reasons that are NOT in "
+            f"CRITICAL_REASONS: {sorted(missing)}. "
+            f"Either add them to CRITICAL_REASONS in "
+            f"src/sibyl/learning/kill_switch_investigator.py, or add them "
+            f"to SKIP_ON_PURPOSE in this test with a comment explaining why."
+        )
 
 
 # ── dedup ─────────────────────────────────────────────────────────────
