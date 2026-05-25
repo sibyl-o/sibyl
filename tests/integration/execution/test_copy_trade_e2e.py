@@ -125,7 +125,7 @@ class TestCopyTradeE2E:
         sig2 = _make_signal(wallet="0xB", name="Bob", token_id="tok_2", convergence=4)
         sig_filtered = _make_signal(wallet="0xC", name="Charlie", token_id="tok_3", convergence=0)
 
-        fills = asyncio.get_event_loop().run_until_complete(
+        fills = asyncio.run(
             executor.execute_batch([sig1, sig2, sig_filtered])
         )
 
@@ -150,7 +150,7 @@ class TestCopyTradeE2E:
 
         # New signal from Alice — belief should affect sizing
         sig_alice2 = _make_signal(wallet="0xA", name="Alice", token_id="tok_4", convergence=3)
-        fill2 = asyncio.get_event_loop().run_until_complete(executor.execute_signal(sig_alice2))
+        fill2 = asyncio.run(executor.execute_signal(sig_alice2))
         assert fill2 is not None
         # Alice's belief mean > Bob's after win vs loss
         assert tracker.get_belief("0xA").mean > tracker.get_belief("0xB").mean
@@ -182,7 +182,7 @@ class TestCopyTradeE2E:
 
         # Execute initial signal and record size
         sig = _make_signal(wallet=wallet, name="Believer", token_id="tok_b0")
-        fill = asyncio.get_event_loop().run_until_complete(executor.execute_signal(sig))
+        fill = asyncio.run(executor.execute_signal(sig))
         assert fill is not None
         initial_qty = fill["quantity"]
 
@@ -191,7 +191,7 @@ class TestCopyTradeE2E:
             tid = f"tok_b{i}"
             if i > 0:
                 sig_i = _make_signal(wallet=wallet, name="Believer", token_id=tid)
-                asyncio.get_event_loop().run_until_complete(executor.execute_signal(sig_i))
+                asyncio.run(executor.execute_signal(sig_i))
             tracker.on_settlement(_make_settlement(tid, outcome=True))
 
         belief_after_wins = tracker.get_belief(wallet)
@@ -200,7 +200,7 @@ class TestCopyTradeE2E:
 
         # Execute again — should be larger
         sig_post = _make_signal(wallet=wallet, name="Believer", token_id="tok_b_post")
-        fill_post = asyncio.get_event_loop().run_until_complete(executor.execute_signal(sig_post))
+        fill_post = asyncio.run(executor.execute_signal(sig_post))
         assert fill_post is not None
         # Belief scaling means higher belief → more quantity
         assert fill_post["quantity"] >= initial_qty
@@ -209,7 +209,7 @@ class TestCopyTradeE2E:
         for i in range(3):
             tid = f"tok_b_loss{i}"
             sig_l = _make_signal(wallet=wallet, name="Believer", token_id=tid)
-            asyncio.get_event_loop().run_until_complete(executor.execute_signal(sig_l))
+            asyncio.run(executor.execute_signal(sig_l))
             tracker.on_settlement(_make_settlement(tid, outcome=False))
 
         belief_after_losses = tracker.get_belief(wallet)
@@ -248,7 +248,7 @@ class TestCopyTradeE2E:
             for i in range(5)
         ]
 
-        fills = asyncio.get_event_loop().run_until_complete(executor.execute_batch(signals))
+        fills = asyncio.run(executor.execute_batch(signals))
 
         # First fill should succeed (only 1 position allowed per token_id)
         assert len(fills) == 1  # Only first fills, rest are already_positioned
@@ -329,7 +329,7 @@ class TestCopyTradeE2E:
             model_prob_fn=model_fn,
         )
         sig = _make_signal(confidence=0.60)  # Leader less confident
-        fill_blend = asyncio.get_event_loop().run_until_complete(executor_blend.execute_signal(sig))
+        fill_blend = asyncio.run(executor_blend.execute_signal(sig))
 
         # Without model blend
         config_no = CopyExecutorConfig(
@@ -338,7 +338,7 @@ class TestCopyTradeE2E:
             enable_model_blend=False,
         )
         executor_no = CopyTradeExecutor(config=config_no, scorer=scorer)
-        fill_no = asyncio.get_event_loop().run_until_complete(executor_no.execute_signal(sig))
+        fill_no = asyncio.run(executor_no.execute_signal(sig))
 
         assert fill_blend is not None
         assert fill_no is not None
@@ -381,12 +381,12 @@ class TestCopyTradeE2E:
         )
 
         sig = _make_signal(confidence=0.75)
-        fill_bear = asyncio.get_event_loop().run_until_complete(executor.execute_signal(sig))
+        fill_bear = asyncio.run(executor.execute_signal(sig))
 
         # Switch to bull regime
         (ipc_dir / "regime.json").write_text(json.dumps({"regime": 0}))
         executor._positions.clear()  # Reset positions to allow re-entry
-        fill_bull = asyncio.get_event_loop().run_until_complete(
+        fill_bull = asyncio.run(
             executor.execute_signal(_make_signal(confidence=0.75, token_id="tok_bull"))
         )
 
@@ -417,12 +417,12 @@ class TestCopyTradeE2E:
         old_time = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
         sig = _make_signal(detected_at=old_time)
 
-        fill = asyncio.get_event_loop().run_until_complete(executor.execute_signal(sig))
+        fill = asyncio.run(executor.execute_signal(sig))
         assert fill is None
 
         # Fresh signal should pass
         fresh_sig = _make_signal(token_id="tok_fresh", detected_at=datetime.now(UTC).isoformat())
-        fill_fresh = asyncio.get_event_loop().run_until_complete(executor.execute_signal(fresh_sig))
+        fill_fresh = asyncio.run(executor.execute_signal(fresh_sig))
         assert fill_fresh is not None
 
     def test_ipc_position_sync(self, tmp_path: Path) -> None:
@@ -442,12 +442,12 @@ class TestCopyTradeE2E:
         executor = CopyTradeExecutor(config=config, scorer=scorer)
 
         sig = _make_signal(token_id="tok_existing")
-        fill = asyncio.get_event_loop().run_until_complete(executor.execute_signal(sig))
+        fill = asyncio.run(executor.execute_signal(sig))
         assert fill is None  # already_positioned via IPC sync
 
         # Different token should work
         sig2 = _make_signal(token_id="tok_new")
-        fill2 = asyncio.get_event_loop().run_until_complete(executor.execute_signal(sig2))
+        fill2 = asyncio.run(executor.execute_signal(sig2))
         assert fill2 is not None
 
     @pytest.mark.xfail(
@@ -465,7 +465,7 @@ class TestCopyTradeE2E:
 
         # First signal succeeds
         sig1 = _make_signal(token_id="tok_ks1")
-        fill1 = asyncio.get_event_loop().run_until_complete(executor.execute_signal(sig1))
+        fill1 = asyncio.run(executor.execute_signal(sig1))
         assert fill1 is not None
 
         # Simulate daily loss exceeding limit
@@ -473,7 +473,7 @@ class TestCopyTradeE2E:
         executor._daily_pnl_reset_day = datetime.now(UTC).strftime("%Y-%m-%d")
 
         sig2 = _make_signal(token_id="tok_ks2")
-        fill2 = asyncio.get_event_loop().run_until_complete(executor.execute_signal(sig2))
+        fill2 = asyncio.run(executor.execute_signal(sig2))
         assert fill2 is None
 
     def test_cross_exchange_with_write_fills_ipc(self, tmp_path: Path) -> None:
@@ -490,7 +490,7 @@ class TestCopyTradeE2E:
         executor = CopyTradeExecutor(config=config, scorer=scorer)
 
         signals = [_make_signal(token_id=f"tok_ipc{i}", convergence=2) for i in range(3)]
-        fills = asyncio.get_event_loop().run_until_complete(executor.execute_batch(signals))
+        fills = asyncio.run(executor.execute_batch(signals))
         assert len(fills) == 3
 
         executor.write_fills_ipc(fills)
@@ -524,7 +524,7 @@ class TestCopyTradeE2E:
 
         # Execute and settle to build beliefs
         sig = _make_signal(wallet="0xpersist", name="Persist", token_id="tok_p1")
-        asyncio.get_event_loop().run_until_complete(executor.execute_signal(sig))
+        asyncio.run(executor.execute_signal(sig))
         tracker.on_settlement(_make_settlement("tok_p1", outcome=True))
 
         # Force save
@@ -575,7 +575,7 @@ class TestCopyTradeE2E:
 
         # Execute with proven leader
         sig = _make_signal(wallet=wallet, name="Thompson")
-        fill = asyncio.get_event_loop().run_until_complete(executor.execute_signal(sig))
+        fill = asyncio.run(executor.execute_signal(sig))
         assert fill is not None
         assert fill["quantity"] > 0
 
@@ -673,7 +673,7 @@ class TestCopyTradeE2E:
         )
 
         sig = _make_signal(token_id="tok_route")
-        fill = asyncio.get_event_loop().run_until_complete(executor.execute_signal(sig))
+        fill = asyncio.run(executor.execute_signal(sig))
 
         assert fill is not None
         assert fill["execution_exchange"] == "kalshi"
