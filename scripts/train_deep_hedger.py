@@ -91,6 +91,27 @@ _UNDERLYING_PRESETS: dict[str, dict[str, float]] = {
         "rho": -0.7,
         "rate": 0.05,
     },
+    "SPY": {
+        "spot": 500.0,
+        "strike": 505.0,
+        "v0": 0.04,
+        "kappa": 2.0,
+        "theta": 0.04,
+        "sigma": 0.3,
+        "rho": -0.7,
+        "rate": 0.05,
+    },
+    "ES": {
+        # CME E-mini S&P 500 front month — same Heston regime as SPX/SPY.
+        "spot": 5000.0,
+        "strike": 5050.0,
+        "v0": 0.04,
+        "kappa": 2.0,
+        "theta": 0.04,
+        "sigma": 0.3,
+        "rho": -0.7,
+        "rate": 0.05,
+    },
     "BTC": {
         "spot": 95000.0,
         "strike": 100000.0,
@@ -311,6 +332,27 @@ def cmd_train(args: argparse.Namespace) -> int:
     output.parent.mkdir(parents=True, exist_ok=True)
 
     cfg = _underlying_config(args.underlying)
+
+    # Optionally re-seed the Heston regime from live observables so the policy
+    # trains under production-like vol instead of the static preset (ADR-006).
+    if getattr(args, "calibrate_from_ipc", False):
+        from sibyl.trading.hedging.heston_calibrator import calibrate_heston_seed
+
+        seed = calibrate_heston_seed(
+            args.underlying,
+            preset=cfg,
+            realized_vol=getattr(args, "realized_vol", None),
+        )
+        cfg.update(seed.as_train_kwargs())
+        logger.info(
+            "Calibrated Heston seed (%s): v0=%.4f theta=%.4f sigma=%.3f rho=%.3f",
+            seed.source,
+            seed.v0,
+            seed.theta,
+            seed.sigma,
+            seed.rho,
+        )
+
     trainer = DeepHedgeTrainer()
 
     logger.info(
@@ -579,6 +621,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_train.add_argument("--max-lots", type=int, default=10)
     p_train.add_argument("--window-size", type=int, default=10)
     p_train.add_argument("--alpha", type=float, default=0.95, help="CVaR confidence level")
+    p_train.add_argument(
+        "--calibrate-from-ipc",
+        action="store_true",
+        help="re-seed Heston params from live vol_term.json + --realized-vol (ADR-006)",
+    )
+    p_train.add_argument(
+        "--realized-vol",
+        type=float,
+        default=None,
+        help="annualized realized vol (e.g. 0.45) used as the v0 level when calibrating",
+    )
     p_train.add_argument("--output", required=True, help="path to .pt weights file")
     p_train.set_defaults(func=cmd_train)
 

@@ -5,6 +5,35 @@ _See AGENTS.md for the read/write protocol._
 
 ## Persistent context
 
+- **Deep hedger cross-domain rollout (ADR-006, 2026-05-25)**: Unfroze the
+  dormant OCaml `Deep_hedger` NN substrate behind a programmatic deploy gate
+  that mirrors ADR-005 §5 (≥5 DL experts + ≥100 settlement ticks/3 domains +
+  staged NN CVaR₉₅ beats analytical). New `src/sibyl/trading/hedging/` package:
+  `heston_calibrator` (per-underlying seed from live `vol_term.json` +
+  realized vol), `hedger_gate` (fail-closed), `promote` (staging→prod), and
+  `policy_inference` (NumPy twin of OCaml `Nn_inference`, **tanh-terminal**
+  parity — do NOT feed it the identity-terminal SBDH binary). Per-underlying
+  policies (BTC/ETH/SPY/ES) train via `scripts/run_deep_hedger_cycle.py`,
+  scheduled by `sibyl-deep-hedger-train.timer`. **No-regression invariant**:
+  the gate is enforced by *file presence* — until promotion writes
+  `models/deep_hedge/<U>/hedge_weights.json`, `Nn_inference.load` errors →
+  analytical fallback, so shipping with the gate held changes zero production
+  behavior. OCaml hosts crypto + equity-overlay books
+  (`paper_{deep_hedger,eth_hedger,equity_overlay_hedger}.toml`); Python
+  `EquityIndexBetaHedge` optionally modulates the ES beta overlay
+  (under-rebalance only, never overhedge/flip sign). Registry still shows 0 DL
+  experts → gate holds today. `SIBYL_DEEP_HEDGER_BYPASS_GATE=1` for offline.
+  Five follow-on plug-ins (same session): shared §5 gate
+  (`learning/adr005_gate.py`) reused by the deferred PPO agent
+  (`execution/rl_deploy_gate.py`, wired into `sibyl rl-train`); registry
+  registration (`registry_sync.py`); dashboard `/api/portal/deep-hedger`
+  (`status.py`); OCaml `options_composite` SPY hedge sleeve behind
+  `SIBYL_COMPOSITE_DEEP_HEDGE=1` (off by default); and `MarketMaker.policy_path`
+  learned skew (`max_skew_boost`, off by default). **OCaml caveat**: the
+  `main.ml` composite edit is compile-unverified (no toolchain in web env) —
+  CI / `just pre-push` `dune build` must pass before merge; the new path is
+  env-gated off so the default composite is unchanged.
+
 - **2026-05-24 consolidation (8 PRs)**: Web-orchestrated multi-phase cleanup
   in response to operator-day-end ask. PRs #364-#371 cover: (1) v8c pipeline
   rot diagnostic CLI, (2) parallel-session 4× stress test, (3) memory-pressure

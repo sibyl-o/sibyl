@@ -1310,6 +1310,19 @@ End-to-end inspection of every paper book × every horizon × every derivative v
 **Files changed:** 5 new configs, 11 new systemd units (10 horizons + festina-mature + crypto-DX + kalshi-DX + ibkr-DX), 1 migration, 1 new Python module (`shadow_pnl.py`), 1 new CLI module (`paper_cli.py`), 1 new dashboard page, 2 new OCaml subcommands, 7 edits across `trainer.py`/`model.py`/`ops_dashboard.py`/`portal_routes.py`/`festina_cli.py`/`repo.py`/`festina.html`/`index.html`/`tournament.toml`/`cli/__init__.py`, 30+ new tests.
 
 
+### Deep Hedger NN Cross-Domain Rollout — 2026-05-25 (ADR-006)
+
+Unfroze the dormant OCaml `Deep_hedger` NN substrate (the inference engine + crypto trainer existed since T1.3 but were deferred by ADR-005 §5 and never deployed — 0 weights anywhere → always analytical fallback). Ships the cross-domain infra behind a programmatic deploy gate so production behavior is unchanged until the §5 preconditions clear.
+
+**New package `src/sibyl/trading/hedging/`.** (1) `heston_calibrator.py` — `calibrate_heston_seed()` seeds per-underlying `v0`/`theta` from the live ATM term structure (`vol_term.json` from `festina_writer.ml`, `theta = (sqrt(v0) - front_minus_back_iv)²`) + a realized-vol level, with preset fallback. (2) `hedger_gate.py` — fail-closed `evaluate_hedger_deploy_gate()`: ≥5 DL experts + ≥100 settlement ticks/≥3 domains + staged NN CVaR₉₅ beats analytical. (3) `promote.py` — atomic staging→prod copy; the **no-regression invariant** is that `Nn_inference.load` finds no prod file → analytical fallback until promotion. (4) `policy_inference.py` — activation-aware NumPy twin of OCaml `Nn_inference` (ReLU hidden + **tanh terminal**), byte-parity for the Python host.
+
+**Trainer + cycle.** `scripts/train_deep_hedger.py` gains SPY/ES presets + `--calibrate-from-ipc`. `scripts/run_deep_hedger_cycle.py` orchestrates calibrate→train(staging)→evaluate(NumPy)→gate→promote→register per underlying, weekly via `sibyl-deep-hedger-train.{service,timer}`. OCaml `Deep_hedger` hedges crypto + the equity-option overlay (`paper_{deep_hedger,eth_hedger,equity_overlay_hedger}.toml`); Python `EquityIndexBetaHedge` gains an optional `policy_path` that under-rebalances toward the analytical beta target (never overhedge/flip sign).
+
+**Five follow-on integration points (same session).** (1) **Shared §5 gate** — preconditions factored into `learning/adr005_gate.py`; both the hedger and the deferred PPO agent (`execution/rl_deploy_gate.py`, wired into `sibyl rl-train` staging→promote) share it. (2) **Registry lifecycle** — `registry_sync.register_hedger_policy` upserts a `ModelEntry` per underlying (`shadow_production`/`experimental`; tags under `metrics`). (3) **Dashboard** — `GET /api/portal/deep-hedger` (`hedging/status.py`) reports per-underlying `active_path` (nn vs analytical_fallback). (4) **OCaml `options_composite`** — delegates its SPY auto-hedge leg to `Deep_hedger` behind `SIBYL_COMPOSITE_DEEP_HEDGE=1` (off by default). (5) **Market-maker skew** — `MarketMaker.policy_path` + `max_skew_boost` boosts inventory-clearing aggressiveness when promoted (both defaults → no-op).
+
+**Tests.** ~75 new across `tests/unit/trading/hedging/`, `test_adr005_gate.py`, `test_rl_deploy_gate.py`, `test_market_maker_policy.py` + existing beta-hedge/market-maker suites (no regressions). mypy + ruff clean. **OCaml caveat:** the `options_composite` edit (`main.ml`) is **compile-unverified** — no OCaml toolchain in the web env; must pass `dune build`/`dune test` (CI / `just pre-push`) before merge. The new path is env-gated off, so the default composite is unchanged.
+
+
 ## Session 2026-05-24 (web-orchestrated consolidation — 9 PRs)
 
 Operator triggered a single-prompt end-of-day consolidation covering 12+

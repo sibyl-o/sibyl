@@ -232,7 +232,13 @@ def test_train_smoke_no_nan(tmp_path: Path) -> None:
 
 
 def test_force_bypasses_corpus_gate(tmp_path: Path) -> None:
-    """--force allows training on an incomplete corpus (CLI path)."""
+    """--force bypasses the *corpus* gate so training runs on an incomplete corpus.
+
+    Per ADR-005 §5 the trained weights are *staged*, not promoted: --force only
+    waives the corpus-readiness training precondition, not the deploy gate. With
+    no DL experts serving the deploy gate holds fail-closed, so the weights land
+    in the staging sibling and the OCaml-consumed output path stays absent.
+    """
     corpus = tmp_path / "data/lob"
     _make_corpus(corpus, n_dates=2)  # < 30 days
     output = tmp_path / "models/rl_execution/v1/weights.bin"
@@ -254,7 +260,11 @@ def test_force_bypasses_corpus_gate(tmp_path: Path) -> None:
         ],
     )
     assert result.exit_code == 0, result.output
-    assert output.exists()
+    # Corpus gate bypassed → training ran and produced staged weights.
+    staged = output.parent / "staging" / output.name
+    assert staged.exists()
+    # Deploy gate (§5) held fail-closed → not promoted to the production path.
+    assert not output.exists()
 
 
 # ---------------------------------------------------------------------------

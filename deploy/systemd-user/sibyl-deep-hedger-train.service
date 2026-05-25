@@ -1,0 +1,30 @@
+[Unit]
+Description=Sibyl deep-hedger weekly train→eval→gate→promote cycle (ADR-006)
+After=network-online.target
+Wants=network-online.target
+# Non-blocking — failure here is recoverable. Promotion is gated by ADR-005 §5
+# (see sibyl.trading.hedging.hedger_gate): until ≥5 DL experts serve and the
+# per-domain settlement signal is rich, the cycle trains to staging and holds.
+# No production weights are written, so the OCaml Deep_hedger strategy and the
+# Python futures host stay on their analytical baselines.
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# One underlying per ExecStart — staging dirs are per-underlying and independent.
+ExecStart=/usr/bin/env bash -lc 'uv run python scripts/run_deep_hedger_cycle.py --underlying BTC --epochs 200'
+ExecStart=/usr/bin/env bash -lc 'uv run python scripts/run_deep_hedger_cycle.py --underlying ETH --epochs 200'
+ExecStart=/usr/bin/env bash -lc 'uv run python scripts/run_deep_hedger_cycle.py --underlying SPY --epochs 200 --max-lots 200 --cost-bps 2.0'
+ExecStart=/usr/bin/env bash -lc 'uv run python scripts/run_deep_hedger_cycle.py --underlying ES --epochs 200 --max-lots 5 --cost-bps 1.0'
+
+# 4 underlyings × ~30-60min ROCm each = up to ~4h budget.
+TimeoutStartSec=18000
+MemoryMax=12G
+Nice=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-deep-hedger-train
+
+[Install]
+WantedBy=default.target

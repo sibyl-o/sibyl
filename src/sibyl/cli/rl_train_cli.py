@@ -96,8 +96,29 @@ def train_cmd(
         console.print(
             f"Final epoch mean reward: {result['epoch_rewards'][-1]:.4f}",
         )
-    trainer.export_weights(output)
-    console.print(f"Wrote weights to [bold]{output}[/]")
+
+    # ADR-005 §5: stage the weights, then promote to the OCaml-consumed path
+    # only when the shared deploy gate passes. Until then the OCaml RL executor
+    # finds no file at ``output`` and runs its analytical baseline.
+    from sibyl.execution.rl_deploy_gate import evaluate_execution_deploy_gate
+
+    staging = output.parent / "staging" / output.name
+    trainer.export_weights(staging)
+    console.print(f"Staged weights to [bold]{staging}[/]")
+
+    decision = evaluate_execution_deploy_gate(corpus_ready=ready)
+    if decision.passed:
+        import shutil
+
+        output.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(staging, output)
+        console.print(f"[green]Gate {decision.reason}[/]: promoted to [bold]{output}[/]")
+    else:
+        console.print(
+            f"[yellow]Deploy gate held ({decision.reason})[/]: "
+            f"weights stay in staging, OCaml RL executor runs analytical baseline. "
+            f"{decision.detail}"
+        )
 
 
 @rl_train_app.command("eval")

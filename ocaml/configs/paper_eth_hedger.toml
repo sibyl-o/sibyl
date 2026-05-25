@@ -1,0 +1,51 @@
+# Sibyl-DX ETH Deep Hedger (ADR-006)
+#
+# ETH options book hedged with the ETH perpetual using the learned deep-hedge
+# policy. Falls back to analytical delta hedge until the deploy gate promotes
+# ETH weights.
+#
+# Usage: sibyl-dx paper -config configs/paper_eth_hedger.toml
+
+[general]
+instruments = ["ETH-PERPETUAL", "ETH-28MAR26-4000-C"]
+checkpoint_path = "data/dx_paper_eth_hedge_checkpoint.json"
+log_level = "info"
+log_path = "data/dx_paper_eth_hedge.jsonl"
+rate = 0.05
+
+[exchange]
+paper_mode = true
+testnet = true
+
+[risk]
+max_abs_delta = 100.0
+max_abs_gamma = 50.0
+max_abs_vega = 10000.0
+max_concentration = 0.30
+initial_balance_cents = 1000000
+
+[strategy]
+name = "deep_hedger"
+
+[deep_hedger]
+hedge_instrument = "ETH-PERPETUAL"
+max_hedge_lots = 10
+# Empty until the deploy gate promotes models/deep_hedge/ETH/staging/ → here.
+weights_path = "models/deep_hedge/ETH/hedge_weights.json"
+normalizer_path = "models/deep_hedge/ETH/hedge_normalizer.json"
+window_size = 10
+cost_bps = 5.0
+fallback_tolerance = 0.5
+rebalance_interval_s = 10.0
+
+[margin_gate]
+warn_threshold = 0.60
+block_threshold = 0.80
+min_scale = 0.30
+enabled = true
+
+[regime]
+max_stale_s = 30.0
+vol_short_window = 30
+vol_long_window = 720
+enabled = true

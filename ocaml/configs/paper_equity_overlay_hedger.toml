@@ -1,0 +1,61 @@
+# Sibyl-DX Equity-Option Overlay Deep Hedger (ADR-006)
+#
+# Hedges the residual delta of the Festina equity-option overlay (covered calls
+# on holds, cash-secured puts on watches, collars) with the underlying ETF/equity
+# using the learned deep-hedge policy. Falls back to analytical delta hedge when
+# the deploy gate has not yet promoted SPY weights.
+#
+# Usage: sibyl-dx paper-alpaca -config configs/paper_equity_overlay_hedger.toml
+# Requires: ALPACA_API_KEY and ALPACA_API_SECRET env vars
+
+[general]
+# The overlay's option legs + the SPY hedge instrument. Replace the option
+# tickers with the live overlay legs at deploy time.
+instruments = ["SPY", "SPY250620C00510000"]
+checkpoint_path = "data/dx_equity_overlay_hedger_checkpoint.json"
+log_level = "info"
+log_path = "data/dx_equity_overlay_hedger.jsonl"
+rate = 0.045
+
+[exchange]
+exchange = "alpaca"
+paper_mode = true
+
+[risk]
+max_abs_delta = 500.0
+max_abs_gamma = 100.0
+max_abs_vega = 25000.0
+max_concentration = 0.40
+initial_balance_cents = 2500000
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.10
+max_position_pct = 0.20
+max_exposure_pct = 0.60
+max_underlying_pct = 0.40
+min_margin_reserve_pct = 0.25
+
+[strategy]
+name = "deep_hedger"
+
+[deep_hedger]
+hedge_instrument = "SPY"
+max_hedge_lots = 200
+# Empty until the deploy gate promotes models/deep_hedge/SPY/staging/ → here.
+weights_path = "models/deep_hedge/SPY/hedge_weights.json"
+normalizer_path = "models/deep_hedge/SPY/hedge_normalizer.json"
+window_size = 10
+cost_bps = 2.0
+fallback_tolerance = 5.0
+rebalance_interval_s = 30.0
+
+[margin_gate]
+warn_threshold = 0.60
+block_threshold = 0.80
+min_scale = 0.30
+enabled = true
+
+[regime]
+max_stale_s = 30.0
+vol_short_window = 30
+vol_long_window = 720
+enabled = true

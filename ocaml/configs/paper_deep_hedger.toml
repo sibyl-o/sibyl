@@ -30,8 +30,10 @@ name = "deep_hedger"
 [deep_hedger]
 hedge_instrument = "BTC-PERPETUAL"
 max_hedge_lots = 10
-weights_path = "models/deep_hedge/hedge_weights.json"
-normalizer_path = "models/deep_hedge/hedge_normalizer.json"
+# Per-underlying layout (ADR-006). The deploy gate promotes weights from
+# models/deep_hedge/BTC/staging/ → here; absent file → analytical fallback.
+weights_path = "models/deep_hedge/BTC/hedge_weights.json"
+normalizer_path = "models/deep_hedge/BTC/hedge_normalizer.json"
 window_size = 10
 cost_bps = 5.0
 fallback_tolerance = 0.5
