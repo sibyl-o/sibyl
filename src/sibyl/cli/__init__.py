@@ -1212,11 +1212,45 @@ def allocate(
         None,
         help="Read returns from paper checkpoint JSONs in this directory",
     ),
+    book_split: bool = typer.Option(
+        True,
+        "--book-split/--no-book-split",
+        help=(
+            "Also compute the equity-vs-futures book split and write it "
+            "to book_output (PR-6c / FU2). Default True; safe because "
+            "book_bias kill-switches return the configured base until "
+            "the ES soak signal clears."
+        ),
+    ),
+    apply_book_bias: bool = typer.Option(
+        True,
+        "--apply-book-bias/--no-apply-book-bias",
+        help=(
+            "When --book-split, apply the ES stress-headroom bias "
+            "(PR-6b). Default True; the bias function refuses to bias "
+            "until ES artifact + sign-agreement are established, so "
+            "default behavior is a no-op until the soak matures."
+        ),
+    ),
+    book_output: str = typer.Option(
+        "data/book_allocation.json",
+        help="Output path for the book-split allocation (PR-6c).",
+    ),
 ) -> None:
     """Compute cross-domain portfolio allocation using HRP."""
     from sibyl.cli.trading import allocate_impl
 
-    allocate_impl(total_bankroll, log_path, output, domains, entropy_views, checkpoint_dir)
+    allocate_impl(
+        total_bankroll,
+        log_path,
+        output,
+        domains,
+        entropy_views,
+        checkpoint_dir,
+        book_split=book_split,
+        apply_book_bias=apply_book_bias,
+        book_output=book_output,
+    )
 
 
 @app.command()

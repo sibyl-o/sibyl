@@ -1021,6 +1021,10 @@ def allocate_impl(
     domains: str,
     entropy_views: bool,
     checkpoint_dir: str | None,
+    *,
+    book_split: bool = True,
+    apply_book_bias: bool = True,
+    book_output: str = "data/book_allocation.json",
 ) -> None:
     """Implementation of the 'allocate' command."""
     from sibyl.trading.portfolio_orchestrator import (
@@ -1058,6 +1062,8 @@ def allocate_impl(
         high_corr_exposure_factor=_alloc_toml.get("high_corr_exposure_factor", 0.7),
         min_weight=_alloc_toml.get("min_weight", 0.05),
         max_weight=_alloc_toml.get("max_weight", 0.60),
+        book_output_path=book_output,
+        apply_book_bias=apply_book_bias,
     )
     orch = PortfolioOrchestrator(config)
 
@@ -1110,6 +1116,25 @@ def allocate_impl(
         result = orch.allocate(returns)
 
     orch.save(result)
+
+    # PR-6c / FU2: also compute + save the equity-vs-futures book split.
+    # Independent of the per-domain allocation above; bias kill-switches
+    # make this safe regardless of ES soak state.
+    if book_split:
+        book_result = orch.allocate_book_split()
+        orch.save_book_split(book_result)
+        console.print(f"[cyan]Book split saved to {config.book_output_path}[/]")
+        for d in config.book_domains:
+            w = book_result.weights.get(d, 0.0)
+            b = book_result.bankroll_cents.get(d, 0)
+            console.print(f"  {d}: {w:.1%}  ${b / 100:,.0f}")
+        if book_result.book_bias_applied is not None:
+            bias = book_result.book_bias_applied
+            tag = "applied" if bias.biased else "skipped"
+            console.print(
+                f"  bias {tag}: reason={bias.reason}"
+                + (f"  es_mean={bias.es_mean:+.4f}" if bias.es_mean is not None else "")
+            )
 
     console.print(f"\n[bold green]Allocation saved to {output}[/]\n")
     table = Table(title="Domain Weights")
