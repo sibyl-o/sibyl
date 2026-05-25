@@ -80,8 +80,10 @@ def _read_stress_artifact(
                 val = body.get("tail_headroom")
             else:
                 val = body
+            if val is None:
+                continue
             try:
-                fv = float(val)
+                fv = float(val)  # type: ignore[arg-type]
             except (TypeError, ValueError):
                 continue
             if fv != fv:  # NaN guard

@@ -2273,6 +2273,25 @@ paths:
               schema:
                 $ref: '#/components/schemas/EquitiesHorizonsResponse'
 
+  /api/portal/festina/es-stress-soak:
+    get:
+      tags: [risk]
+      summary: ES Bates side-by-side soak comparison (FU2 PR-4 substrate)
+      description: |
+        Reads the equity `stress_headroom.json` and the ES variant
+        `es_stress_headroom.json` (FU2 PR-3, #387) from the OCaml IPC
+        directory and returns both for the 7-day soak gate in
+        `docs/runbooks/es_bates_shadow_soak.md`. Operator observability
+        only — no PortfolioOrchestrator wiring yet.
+      responses:
+        '200':
+          description: ok (artifact may be missing; `es_enabled=false` then)
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
   /api/portal/festina/shadow-pnl:
     get:
       tags: [risk]
