@@ -5,6 +5,14 @@ Wants=network-online.target
 # Chains off sibyl-festina-run — won't fire until the weekly composite
 # has completed. Reads the latest festina_runs row and executes against
 # Alpaca paper-api.alpaca.markets.
+#
+# 2026-05-23 reboot fixed (PR 1 Tier A): on cold boot the user-scope
+# units race the system-scope docker.service which hosts sibyl-db-1
+# (Postgres). festina-execute used to fire 2s into boot and crash with
+# "connection refused" before docker had finished container startup.
+# wait_for_postgres.sh ExecStartPre below polls pg_isready until ready
+# (timeout 90s) so the postgres-read at the top of `sibyl festina
+# execute` finds the DB.
 
 [Service]
 Type=oneshot
@@ -16,6 +24,10 @@ Environment=FESTINA_CAPITAL=5000
 Environment=FESTINA_MAX_POSITION=0.10
 Environment=FESTINA_MAX_POSITIONS=10
 WorkingDirectory=/home/sibyl/sibyl
+# Block until Postgres (sibyl-db-1 docker container) is accepting
+# connections. Reusable shim; safe to add to any service that fires
+# at boot and needs the DB. See scripts/wait_for_postgres.sh.
+ExecStartPre=/home/sibyl/sibyl/scripts/wait_for_postgres.sh
 # Automation rules:
 #  --paper            routes to Alpaca paper-api (safe, never touches live)
 #  --additive         preserves non-Festina positions (shared account with
