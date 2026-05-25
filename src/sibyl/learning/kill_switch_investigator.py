@@ -178,6 +178,7 @@ class KillSwitchInvestigatorSubscriber:
         db: Any | None = _DB_AUTORESOLVE,
         subprocess_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
         telegram_lib_path: str = _TELEGRAM_LIB,
+        chat_actions: Any | None = _DB_AUTORESOLVE,
     ) -> None:
         self._repo_dir = Path(repo_dir)
         self._artifact_dir = Path(artifact_dir)
@@ -190,6 +191,13 @@ class KillSwitchInvestigatorSubscriber:
         self._db = db
         self._subprocess_runner = subprocess_runner
         self._telegram_lib_path = telegram_lib_path
+        # ``chat_actions=None`` is an explicit opt-out (tests); the default
+        # (_DB_AUTORESOLVE sentinel) lazily wires a ChatActions instance on
+        # the first terminal-state callout. Operator-in-the-loop tap-to-act
+        # over Telegram only fires when sibyl-openclaw-poller.service is
+        # enabled on gmk; the row gets persisted either way so the chatops
+        # portal can render it.
+        self._chat_actions = chat_actions
 
         # Stats — exposed for ops visibility.
         self.invoked_count = 0
@@ -260,6 +268,7 @@ class KillSwitchInvestigatorSubscriber:
                 domain=dom,
                 status="llm_unavailable",
                 pr_url=None,
+                artifact_path=str(artifact_path),
             )
             return InvestigationResult(
                 status="llm_unavailable",
@@ -277,6 +286,7 @@ class KillSwitchInvestigatorSubscriber:
                 status="investigation_only",
                 pr_url=None,
                 note="LLM produced no diff",
+                artifact_path=str(artifact_path),
             )
             return InvestigationResult(
                 status="investigation_only",
@@ -294,6 +304,7 @@ class KillSwitchInvestigatorSubscriber:
                 status="investigation_only",
                 pr_url=None,
                 note="patch failed git apply --check",
+                artifact_path=str(artifact_path),
             )
             return InvestigationResult(
                 status="investigation_only",
@@ -320,6 +331,7 @@ class KillSwitchInvestigatorSubscriber:
                 status="investigation_only",
                 pr_url=None,
                 note="PR creation failed (see logs)",
+                artifact_path=str(artifact_path),
             )
             return InvestigationResult(
                 status="error",
@@ -336,6 +348,7 @@ class KillSwitchInvestigatorSubscriber:
             domain=dom,
             status="pr_opened",
             pr_url=pr_url,
+            artifact_path=str(artifact_path),
         )
         return InvestigationResult(
             status="pr_opened",
@@ -1060,7 +1073,27 @@ auto-clear kill switches or that disable risk gates.
         status: str,
         pr_url: str | None,
         note: str | None = None,
+        artifact_path: str | None = None,
     ) -> None:
+        # OpenClaw tap-to-act delivery: persist an ALERT-kind chat_action
+        # so the openclaw-poller (when enabled) renders this trip as a
+        # Telegram message with inline buttons. The poller's default
+        # confirm/deny keyboard applies; the row is always persisted so
+        # the chatops portal can render it even when the poller is off.
+        # Failures here must not break the investigator path.
+        self._enqueue_chat_action(
+            trip_id=trip_id,
+            reason=reason,
+            domain=domain,
+            status=status,
+            pr_url=pr_url,
+            note=note,
+            artifact_path=artifact_path,
+        )
+
+        # Direct telegram_notify.sh path (legacy; one-shot summary without
+        # ack semantics — left wired for parity until the operator confirms
+        # the chatops portal renders kill-switch ALERTs).
         lib = Path(self._telegram_lib_path)
         if not lib.is_file():
             return
@@ -1093,6 +1126,86 @@ auto-clear kill switches or that disable risk gates.
             return
         except Exception:  # noqa: BLE001
             logger.debug("kill_switch_investigator: telegram notify failed", exc_info=True)
+
+    # ── ChatActions tap-to-act ────────────────────────────────────
+
+    _SEVERITY_BY_STATUS = {
+        "pr_opened": "critical",
+        "investigation_only": "warning",
+        "llm_unavailable": "warning",
+        "error": "critical",
+    }
+
+    def _resolve_chat_actions(self) -> Any | None:
+        """Lazy-resolve ChatActions, mirroring the ``_resolve_db`` pattern."""
+        if self._chat_actions is None:
+            return None
+        if self._chat_actions is _DB_AUTORESOLVE:
+            try:
+                from sibyl.chat_ops.actions import ChatActions
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("kill_switch_investigator: ChatActions import failed: %s", exc)
+                self._chat_actions = None
+                return None
+            try:
+                self._chat_actions = ChatActions()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "kill_switch_investigator: ChatActions init failed (alerts disabled): %s",
+                    exc,
+                )
+                self._chat_actions = None
+                return None
+        return self._chat_actions
+
+    def _enqueue_chat_action(
+        self,
+        *,
+        trip_id: int,
+        reason: str,
+        domain: str | None,
+        status: str,
+        pr_url: str | None,
+        note: str | None,
+        artifact_path: str | None,
+    ) -> None:
+        chat_actions = self._resolve_chat_actions()
+        if chat_actions is None:
+            return
+        severity = self._SEVERITY_BY_STATUS.get(status, "info")
+        # Compact subject so Telegram's narrow viewport doesn't truncate
+        # the operator-relevant fields.
+        message_parts = [
+            f"{status} — {reason}",
+            f"domain={domain or 'global'}",
+            f"trip_id={trip_id}",
+        ]
+        if pr_url:
+            message_parts.append(f"pr={pr_url}")
+        if note:
+            message_parts.append(f"note={note}")
+        message = " · ".join(message_parts)
+        details: dict[str, Any] = {
+            "trip_id": trip_id,
+            "reason": reason,
+            "domain": domain,
+            "status": status,
+        }
+        if pr_url:
+            details["pr_url"] = pr_url
+        if artifact_path:
+            details["artifact_path"] = artifact_path
+        if note:
+            details["note"] = note
+        try:
+            chat_actions.request_alert(
+                event_type="kill_switch_trip",
+                message=message,
+                severity=severity,
+                details=details,
+            )
+        except Exception:  # noqa: BLE001 — never break the investigator on chatops failure
+            logger.debug("kill_switch_investigator: enqueue_chat_action failed", exc_info=True)
 
 
 # ── helpers ───────────────────────────────────────────────────────────

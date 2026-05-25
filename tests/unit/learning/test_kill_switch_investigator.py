@@ -513,3 +513,111 @@ class TestHandleNotifyObservability:
         with caplog.at_level("WARNING", logger="sibyl.learning.kill_switch_investigator"):
             d._handle_notify('{"id": "not-an-int", "event_type": "trip", "domain": "crypto"}')
         assert any("missing/invalid id" in r.message for r in caplog.records)
+
+
+# ────────────────────── ChatActions tap-to-act ──────────────────────
+#
+# Operator-in-the-loop wiring (2026-05-25): every terminal status of
+# handle() should also enqueue an ALERT-kind chat_action via
+# ChatActions.request_alert(). The openclaw-poller (when enabled)
+# delivers it as a Telegram message with inline buttons; if the poller
+# is off, the row is still persisted so the chatops portal can render.
+#
+# Critical contract: ChatActions failures MUST NOT break the investigator.
+
+
+class TestChatActionsEnqueue:
+    def _build(self, tmp_repo, artifact_dir, *, llm_response: str | None):
+        """Helper: build subscriber with a MagicMock chat_actions."""
+        sub, llm, _ = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response=llm_response
+        )
+        chat = MagicMock()
+        chat.request_alert = MagicMock(return_value=999)
+        sub._chat_actions = chat
+        return sub, chat, llm
+
+    def test_enqueues_on_investigation_only(self, tmp_repo, artifact_dir):
+        sub, chat, _ = self._build(
+            tmp_repo, artifact_dir, llm_response="root cause: x\n\n(no diff block)"
+        )
+        sub.handle(trip_id=701, payload=_trip_payload(), domain="crypto")
+        chat.request_alert.assert_called_once()
+        kwargs = chat.request_alert.call_args.kwargs
+        assert kwargs["event_type"] == "kill_switch_trip"
+        assert kwargs["severity"] == "warning"
+        assert kwargs["details"]["trip_id"] == 701
+        assert kwargs["details"]["status"] == "investigation_only"
+        assert kwargs["details"]["reason"] == "reconciliation_escalation"
+        assert kwargs["details"]["domain"] == "crypto"
+        assert kwargs["details"]["artifact_path"].endswith("701.json")
+        assert kwargs["details"].get("pr_url") is None
+
+    def test_enqueues_on_pr_opened_with_pr_url_and_critical_severity(self, tmp_repo, artifact_dir):
+        # Build a real unified diff against the seeded TARGET.md so
+        # _patch_applies() passes the git apply --check.
+        target = tmp_repo / "TARGET.md"
+        original = target.read_text()
+        target.write_text(original.replace("beta", "BETA-fixed"))
+        diff = subprocess.run(
+            ["git", "diff", "TARGET.md"],
+            cwd=tmp_repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        target.write_text(original)
+        response = f"Root cause: BETA.\n\n```diff\n{diff}```\n\nTest plan: yes\n"
+        sub, chat, _ = self._build(tmp_repo, artifact_dir, llm_response=response)
+        result = sub.handle(trip_id=702, payload=_trip_payload(), domain="crypto")
+        assert result.status == "pr_opened"
+        chat.request_alert.assert_called_once()
+        kwargs = chat.request_alert.call_args.kwargs
+        assert kwargs["severity"] == "critical"
+        assert kwargs["details"]["status"] == "pr_opened"
+        assert kwargs["details"]["pr_url"] == "https://example/pr/1"
+
+    def test_enqueues_on_llm_unavailable(self, tmp_repo, artifact_dir):
+        sub, chat, _ = self._build(tmp_repo, artifact_dir, llm_response=None)
+        sub.handle(trip_id=703, payload=_trip_payload(), domain="crypto")
+        chat.request_alert.assert_called_once()
+        kwargs = chat.request_alert.call_args.kwargs
+        assert kwargs["details"]["status"] == "llm_unavailable"
+        assert kwargs["severity"] == "warning"
+
+    def test_does_not_enqueue_on_filter(self, tmp_repo, artifact_dir):
+        # Non-critical reason → filtered before _notify_telegram runs.
+        sub, chat, _ = self._build(tmp_repo, artifact_dir, llm_response="ignored")
+        sub.handle(trip_id=704, payload=_trip_payload(reason="manual_halt"), domain="crypto")
+        chat.request_alert.assert_not_called()
+
+    def test_does_not_enqueue_on_dedup(self, tmp_repo, artifact_dir):
+        # Pre-seed a recent artifact so _is_recently_investigated returns True.
+        sub, chat, _ = self._build(tmp_repo, artifact_dir, llm_response="x")
+        # First trip writes the artifact + enqueues; reset the mock so the
+        # second call's assert isn't polluted.
+        sub.handle(trip_id=705, payload=_trip_payload(), domain="crypto")
+        chat.reset_mock()
+        # Same (reason, domain) within 24h → deduped → no _notify_telegram path.
+        sub.handle(trip_id=706, payload=_trip_payload(), domain="crypto")
+        chat.request_alert.assert_not_called()
+
+    def test_chat_actions_failure_does_not_raise(self, tmp_repo, artifact_dir):
+        """ChatActions outage MUST NOT propagate — the investigator owns
+        kill-switch response; chatops is best-effort delivery.
+        """
+        sub, chat, _ = self._build(tmp_repo, artifact_dir, llm_response="no diff")
+        chat.request_alert.side_effect = RuntimeError("simulated PG outage")
+        # Must not raise.
+        result = sub.handle(trip_id=707, payload=_trip_payload(), domain="crypto")
+        assert result.status == "investigation_only"
+
+    def test_chat_actions_disabled_with_none_param(self, tmp_repo, artifact_dir):
+        """Operator can opt out by passing chat_actions=None explicitly."""
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response="no diff"
+        )
+        sub._chat_actions = None
+        # Should still complete without trying to enqueue.
+        result = sub.handle(trip_id=708, payload=_trip_payload(), domain="crypto")
+        assert result.status == "investigation_only"
