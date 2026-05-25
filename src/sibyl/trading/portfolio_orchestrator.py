@@ -581,6 +581,22 @@ class PortfolioOrchestrator:
               "updated_at": str }
         """
         path = self._config.book_output_path
+        # PR-6c: persist the bias reasoning trail so the dashboard +
+        # check_book_budget.py probe can show the operator WHY a
+        # particular share was applied (or why bias was skipped).
+        bias = result.book_bias_applied
+        bias_json: dict | None = None
+        if bias is not None:
+            bias_json = {
+                "futures_share": bias.futures_share,
+                "base": bias.base,
+                "floor": bias.floor,
+                "ceil": bias.ceil,
+                "es_mean": bias.es_mean,
+                "sign_agreement": bias.sign_agreement,
+                "biased": bias.biased,
+                "reason": bias.reason,
+            }
         payload = {
             "domains": {
                 d: {
@@ -590,6 +606,7 @@ class PortfolioOrchestrator:
                 for d in result.weights
             },
             "updated_at": result.updated_at,
+            "book_bias_applied": bias_json,
         }
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         Path(path).write_text(json.dumps(payload, indent=2))
