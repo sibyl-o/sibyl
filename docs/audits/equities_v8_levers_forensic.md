@@ -125,25 +125,46 @@ Classification thresholds:
 
 | Lever | Date | rank_ic | Δ | Δ% | rank_ic_ir | hit_rate | Verdict |
 |---|---|---|---|---|---|---|---|
-| `residualize_target` | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| `rank_normalize` | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| `use_meta_features` | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
+| `residualize_target` | 2026-05-25 | 0.1445 | +0.0054 | **+3.9%** | 0.9009 (−14.7%) | 0.8041 (−10.5%) | borderline — IC up, IR + hit down |
+| `rank_normalize` | 2026-05-25 | 0.1307 | −0.0084 | **−6.1%** | 0.6814 (−35.5%) | 0.7027 (−21.8%) | **DEGRADES** — all 3 metrics down |
+| `use_meta_features` | 2026-05-25 | 0.1691 | +0.0300 | **+21.6%** | 0.908 (−14.0%) | 0.8176 (−9.0%) | IC-additive — large lift, IR trade |
+
+### Reading the verdicts
+
+The classification thresholds keyed on `rank_ic` alone give:
+
+- `use_meta_features` → ADDITIVE (+21.6% IC) — largest lift any v8 variant has produced
+- `residualize_target` → ADDITIVE (+3.9% IC) — borderline
+- `rank_normalize` → DEGRADES across all three metrics — open-and-shut
+
+But **every lever degrades `rank_ic_ir` and `hit_rate`**, even the two that lift `rank_ic`. The IC gain comes with substantially noisier IC (IR drops 14–35%) and lower hit rate (9–22% fewer correct calls).
+
+This is the headline tension: a higher IC mean is not strictly better when the variance scales faster. v7's IR=1.06 says it converts IC into return reliably; the v8-lever variants drop into IR=0.68–0.91 territory, where a positive IC stops paying out reliably.
 
 ### Decisions captured
 
-For each row above:
+1. **`rank_normalize=False` permanently** — degrades all 3 metrics, IR drop of −35.5% is catastrophic. Open follow-up PR pinning the default to False in `EquitiesTrainerConfig.v8_alpha_preset()` with a comment pointing here.
+2. **`residualize_target` — DO NOT auto-promote.** +3.9% IC lift is smaller than the IR cost (−14.7%). Per `docs/scoping/2026-05-22_multi-week-substrate.md` §E3, ADDITIVE requires Δrank_ic > +2% AND no material degradation elsewhere — the IR side fails that gate.
+3. **`use_meta_features` — candidate for v9 shadow** with caveat. +21.6% IC is the largest lift to date. But IR drops 14% and hit rate drops 9%, so the signal is directionally promising but operationally noisier. **Recommendation:** register `equities_v9_metafeats_2026-05-25` as `shadow_production`, run the 4-week ADR-005 soak. **Do not auto-promote to live until soak confirms IR recovers** — could be a sample-size artifact or a real penalty from meta-feature noise.
 
-- **NEUTRAL**: leave defaults alone; document the harmless lever.
-- **ADDITIVE**: open a follow-up PR registering the model as a v9
-  candidate with status=`shadow_production`, then 4-week soak per
-  ADR-005 §"Autonomous promotion" before any live routing.
-- **DEGRADES**: open a follow-up PR pinning the lever to `False` in
-  `EquitiesTrainerConfig.v8_alpha_preset()` with a comment pointing
-  at this section.
+### Follow-up PRs (sequenced)
+
+| # | Title | When |
+|---|---|---|
+| F1 | Pin `rank_normalize=False` default in `v8_alpha_preset()`, cite this section | Immediate |
+| F2 | Register `equities_v9_metafeats_2026-05-25` as `shadow_production` | After operator review |
+| F3 | 4-week soak verdict on F2 | ~2026-06-22 |
+| F4 | If F3 passes 6-metric gate: promote `equities_v9_metafeats` to canonical | Conditional on F3 |
+
+### Raw artifacts
+
+- `data/equities_v8_lever_ablation_residualize_target.json`
+- `data/equities_v8_lever_ablation_rank_normalize.json`
+- `data/equities_v8_lever_ablation_use_meta_features.json`
+- gmk model dirs: `models/equities_v8_{residualize_target,rank_normalize,use_meta_features}_2026-05-25/`
 
 ### Cross-references
 
-- Stacked-levers result (above): the original 2026-05-02 forensic that
-  motivated this one-at-a-time pass.
+- Stacked-levers result (above): the original 2026-05-02 forensic that motivated this one-at-a-time pass.
 - Substrate PR: #380 (lands `train_equities_v8_lever_ablation.py`).
 - Tracking: TODOS #44 (PR-2.E3).
