@@ -95,17 +95,52 @@ def _build_daemon(config_path: Path, data_dir: Path):
     price_service = CryptoPriceService(store, interval=config.interval)
     parser = CryptoContractParser()
 
-    # Eager-load all five predictors at startup. Any failure here
-    # crashes the daemon immediately rather than mid-cycle — matches
-    # how the production CryptoPredictionModel loads its experts.
-    predictors = [
-        SingleExpertPredictor(
-            model_id=entry["model_id"],
-            models_root=config.models_root,
-            architecture=entry["architecture"],
+    # Eager-load all configured predictors at startup. Skip any whose
+    # artifacts are missing or unloadable (logged with the model_id +
+    # exception class) instead of crashing the whole daemon — the v17
+    # cohort training pipeline doesn't ship config.json alongside the
+    # .pt weights yet, and the 3 architectures (mamba, itransformer,
+    # wavenet) have no weights at all. Production-style "load all or
+    # die" gives a hot Restart=always crash loop where it should give
+    # a partial cohort that scores whatever IS loadable.
+    #
+    # If 0 predictors load, _build_daemon still returns successfully —
+    # the daemon's per-cycle loop is a no-op rather than a crash, which
+    # keeps the systemd unit "active (running)" and lets ops watch the
+    # next training pass fill in the gaps.
+    predictors: list[SingleExpertPredictor] = []
+    for entry in config.predictors:
+        model_id = entry["model_id"]
+        architecture = entry["architecture"]
+        try:
+            predictors.append(
+                SingleExpertPredictor(
+                    model_id=model_id,
+                    models_root=config.models_root,
+                    architecture=architecture,
+                )
+            )
+        except (FileNotFoundError, ValueError, RuntimeError) as exc:
+            logger.warning(
+                "v17 cohort: SKIPPING %s/%s — %s: %s",
+                model_id,
+                architecture,
+                type(exc).__name__,
+                exc,
+            )
+    if not predictors:
+        logger.warning(
+            "v17 cohort: 0/%d predictors loaded — daemon will run "
+            "no-op cycles until training fills in the artifacts.",
+            len(config.predictors),
         )
-        for entry in config.predictors
-    ]
+    else:
+        logger.info(
+            "v17 cohort: %d/%d predictors loaded — %s",
+            len(predictors),
+            len(config.predictors),
+            ", ".join(p.model_id for p in predictors),
+        )
 
     daemon = CohortShadowDaemon(
         config=config,
