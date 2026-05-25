@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl deep-hedger weekly train cycle (Sundays 03:30 America/Chicago)
+
+[Timer]
+# Sun 03:30 America/Chicago — after the DL-expert retrain (02:00) so the gate's
+# DL-expert count reflects the freshest cohort. Persistent=true fires on next
+# boot if the host was down.
+OnCalendar=Sun *-*-* 03:30:00 America/Chicago
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

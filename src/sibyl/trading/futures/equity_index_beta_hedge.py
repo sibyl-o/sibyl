@@ -39,6 +39,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+import numpy as np
+
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.markets.futures_registry import FuturesContractRegistry
 from sibyl.trading.signal import Signal
@@ -73,6 +75,18 @@ class EquityIndexBetaHedgeConfig(StrategyConfig):
     # alongside other strategy state.
     state_dir: str = "data"
 
+    # ── Learned-policy modulation (ADR-006, gated) ──────────────────────
+    # When ``policy_path`` is set AND the file exists (i.e. the deploy gate has
+    # promoted ES weights into the production path), the deep-hedger policy
+    # modulates *how far* to rebalance toward the analytical dollar-beta target
+    # each cycle — a cost-aware rebalance band rather than a hard threshold. The
+    # policy can only move the hedge *between* the current position and the
+    # analytical target (never overhedge, never flip sign), so an absent or
+    # ungated path leaves behavior byte-identical to the analytical overlay.
+    policy_path: str | None = None
+    normalizer_path: str | None = None
+    assumed_iv: float = 0.18  # ATM IV feature proxy for the index (annualized)
+
 
 class EquityIndexBetaHedge(TradingStrategy):
     """Pure beta-overlay strategy.
@@ -93,6 +107,10 @@ class EquityIndexBetaHedge(TradingStrategy):
         self._cfg: EquityIndexBetaHedgeConfig = self.config  # type: ignore[assignment]
         self._registry = registry or FuturesContractRegistry()
         self._beta_fetcher = beta_fetcher
+        # Lazily-loaded learned policy (None until first use; False = load failed).
+        self._policy: object | None = None
+        self._normalizer: object | None = None
+        self._policy_loaded = False
 
     @property
     def name(self) -> str:
@@ -169,7 +187,14 @@ class EquityIndexBetaHedge(TradingStrategy):
 
         # Negative target: short hedge. Round to nearest contract.
         raw_target = -dollar_beta / dollar_per_contract
-        target_quantity = self._clamp_target(raw_target)
+        analytical_target = self._clamp_target(raw_target)
+
+        # Learned-policy modulation (ADR-006). Falls back to the analytical
+        # target when no gated policy is present.
+        target_quantity = self._policy_modulated_target(
+            analytical_target=analytical_target,
+            current_hedge_quantity=current_hedge_quantity,
+        )
         delta = target_quantity - current_hedge_quantity
 
         # Audit 2026-05-25 §3f follow-up: persist the snapshot for the
@@ -198,6 +223,7 @@ class EquityIndexBetaHedge(TradingStrategy):
             family=family,
             latest_index_price_cents=latest_index_price_cents,
             dollar_beta=dollar_beta,
+            analytical_target=analytical_target,
         )
 
     def _write_state_snapshot(
@@ -328,10 +354,22 @@ class EquityIndexBetaHedge(TradingStrategy):
         family,  # FuturesFamilySpec
         latest_index_price_cents: int,
         dollar_beta: int,
+        analytical_target: int | None = None,
     ) -> Signal:
         """Convert a delta into a Signal on the family's front-month."""
         front = self._registry.front_month(self._cfg.hedge_root, as_of=datetime.now(UTC).date())
         side = Side.BUY if delta > 0 else Side.SELL
+        metadata: dict[str, object] = {
+            "dollar_beta_cents": dollar_beta,
+            "target_hedge_quantity": target_quantity,
+            "front_month": front.contract_month,
+            "hedge_root": self._cfg.hedge_root,
+        }
+        if analytical_target is not None and analytical_target != target_quantity:
+            # Record the unmodulated target so an operator can see the policy
+            # chose to under-rebalance this cycle.
+            metadata["analytical_target_quantity"] = analytical_target
+            metadata["policy_modulated"] = True
         return Signal(
             contract_id=f"{self._cfg.hedge_root}{front.contract_month}",
             side=side,
@@ -342,10 +380,92 @@ class EquityIndexBetaHedge(TradingStrategy):
             confidence=1.0,  # Mechanical — full confidence in the hedge math
             strategy=self.name,
             domain="futures",
-            metadata={
-                "dollar_beta_cents": dollar_beta,
-                "target_hedge_quantity": target_quantity,
-                "front_month": front.contract_month,
-                "hedge_root": self._cfg.hedge_root,
-            },
+            metadata=metadata,
         )
+
+    # ------------------------------------------------------------------
+    # Learned-policy modulation (ADR-006)
+    # ------------------------------------------------------------------
+
+    def _policy_modulated_target(
+        self,
+        *,
+        analytical_target: int,
+        current_hedge_quantity: int,
+    ) -> int:
+        """Scale the move toward ``analytical_target`` by the learned policy.
+
+        Returns the analytical target unchanged when no gated policy is loaded.
+        Otherwise the policy's ``|tanh output|`` ∈ [0, 1] is a utilization that
+        decides how far to move from the current position toward the analytical
+        target this cycle. The result is clamped to the band between the current
+        position and the analytical target, so the policy can never overhedge or
+        flip the hedge's sign.
+        """
+        policy = self._load_policy()
+        if policy is None or self._normalizer is None:
+            return analytical_target
+
+        features = self._build_policy_features(
+            current_hedge_quantity=current_hedge_quantity,
+            input_dim=policy.input_dim,  # type: ignore[attr-defined]
+        )
+        x = self._normalizer.normalize(features)  # type: ignore[attr-defined]
+        frac = policy.forward_scalar(x)  # type: ignore[attr-defined]  # tanh ∈ [-1, 1]
+        util = min(abs(float(frac)), 1.0)
+
+        move = (analytical_target - current_hedge_quantity) * util
+        policy_target = current_hedge_quantity + int(round(move))
+        lo, hi = sorted((current_hedge_quantity, analytical_target))
+        return max(lo, min(hi, policy_target))
+
+    def _load_policy(self):  # type: ignore[no-untyped-def]
+        """Lazily load the promoted policy + normalizer; cache the result."""
+        if self._policy_loaded:
+            return self._policy
+        self._policy_loaded = True
+        path = self._cfg.policy_path
+        norm_path = self._cfg.normalizer_path
+        if not path or not norm_path or not Path(path).is_file() or not Path(norm_path).is_file():
+            self._policy = None
+            self._normalizer = None
+            return None
+        try:
+            from sibyl.trading.hedging.policy_inference import (
+                load_normalizer,
+                load_policy,
+            )
+
+            self._policy = load_policy(path)
+            self._normalizer = load_normalizer(norm_path)
+            logger.info("beta hedge: loaded learned policy from %s", path)
+        except (OSError, ValueError, KeyError) as exc:
+            logger.warning("beta hedge: policy load failed (%s) — analytical only", exc)
+            self._policy = None
+            self._normalizer = None
+        return self._policy
+
+    def _build_policy_features(self, *, current_hedge_quantity: int, input_dim: int) -> np.ndarray:
+        """Build the 8-feature cold-start window matching OCaml ``compute_features``.
+
+        The futures overlay is a linear (gamma=vega=0), perpetual (tte=1.0) book
+        with no maintained tick history, so only the hedge ratio carries live
+        state; the most-recent slot is populated and the rest zero-padded,
+        exactly as the OCaml strategy does on cold start. Feature order:
+        ``[log_return, iv, tte_fraction, hedge_ratio, gamma, vega, regime, spread]``.
+        """
+        out = np.zeros(input_dim, dtype=np.float64)
+        hedge_ratio = (
+            current_hedge_quantity / self._cfg.max_hedge_contracts
+            if self._cfg.max_hedge_contracts > 0
+            else 0.0
+        )
+        out[0] = 0.0  # log_return — no session-open reference here
+        out[1] = self._cfg.assumed_iv
+        out[2] = 1.0  # tte_fraction — perpetual overlay
+        out[3] = hedge_ratio
+        out[4] = 0.0  # gamma — linear book
+        out[5] = 0.0  # vega — linear book
+        out[6] = 0.5  # regime — neutral default
+        out[7] = 0.001  # spread proxy
+        return out
