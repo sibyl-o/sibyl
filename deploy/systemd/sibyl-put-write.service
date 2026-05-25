@@ -5,6 +5,10 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# Must match the OCaml DX writer that owns /tmp/sibyl-dx (uid 1000).
+# Running as root tripped the IPC defense-in-depth uid check
+# (RuntimeError: IPC base_dir /tmp/sibyl-dx is owned by uid 1000, expected 0).
+User=sibyl
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 # Reads VIX + option chain from IPC, emits a Slack recommendation.

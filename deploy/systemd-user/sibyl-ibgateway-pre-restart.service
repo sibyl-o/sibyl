@@ -28,3 +28,11 @@ TimeoutStartSec=60
 # Re-running on failure would compound the very storm we're trying to
 # avoid — better to no-op and let the next day's timer try again.
 RemainAfterExit=no
+
+# When we issue `systemctl restart ibgateway.service`, systemd briefly
+# stops ibgateway as part of the restart. Because we `Requires=ibgateway.service`,
+# the user manager propagates the stop back to THIS unit, killing the
+# in-flight ExecStart with SIGTERM. The restart still completes (next-day
+# audit confirms ibgateway is up), but systemd marks us failed (signal·15).
+# Accept SIGTERM as success so the daily timer doesn't flap the dashboard.
+SuccessExitStatus=SIGTERM

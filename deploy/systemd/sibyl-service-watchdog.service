@@ -35,7 +35,9 @@ WorkingDirectory=/home/sibyl/sibyl
 # Force the local 70B backend so the watchdog never burns Anthropic
 # credits triaging a stuck timer.
 Environment=SIBYL_LLM_BACKEND=ollama
-ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/service_watchdog.py run \
+# Typer collapses single-command apps into the root, so `… run` errors
+# with "Got unexpected extra argument (run)". Drop the subcommand name.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/service_watchdog.py \
     --config /home/sibyl/sibyl/configs/watchdog.toml \
     --output-dir /home/sibyl/sibyl/data/watchdog
 TimeoutStartSec=600
