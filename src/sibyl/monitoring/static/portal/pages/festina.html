@@ -104,6 +104,23 @@
   </div>
 </div>
 
+<!-- Row 6: ES Bates shadow-soak comparison (FU2 PR-4 substrate, #390).
+     Renders only when es_stress_headroom.json has been written (i.e.,
+     SIBYL_FESTINA_ES_BATES_ENABLED=1 is set on sibyl-dx-festina-writer
+     AND OCaml has run at least once). Otherwise shows a soak-pending
+     hint so the operator sees the path forward without an empty panel. -->
+<div class="grid cols-12">
+  <div class="span-12">
+    <div class="widget" data-widget-id="festina-es-stress-soak" id="festina-es-stress-soak-widget">
+      <div class="widget-header">
+        <span class="title">ES Bates shadow soak — equity vs ES stress_headroom side-by-side</span>
+        <span class="muted">7-day soak gate per docs/runbooks/es_bates_shadow_soak.md</span>
+      </div>
+      <div class="widget-body" id="festina-es-stress-soak-mount"></div>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   const App = window.SibylPortal;
@@ -151,6 +168,16 @@
       bootRevalidations(reval);
     } catch (err) {
       bootRevalidations({ revalidations: [], error: String(err) });
+    }
+    // FU2 PR-4 substrate: ES Bates soak comparison. Same fail-soft
+    // pattern as revalidations — endpoint may 503 if dashboard auth
+    // is down; we render the "no data" state rather than blowing up
+    // the whole page.
+    try {
+      const soak = await App.fetchJSON("/api/portal/festina/es-stress-soak");
+      bootEsStressSoak(soak);
+    } catch (err) {
+      bootEsStressSoak({ error: String(err) });
     }
   };
 
@@ -496,6 +523,111 @@
           render: r => r.config_hash ? `<code style="font-size:10px">${App.escapeHtml(r.config_hash)}</code>` : "—" },
       ],
     });
+  }
+
+  // FU2 PR-4 substrate (#390): ES Bates shadow soak renderer.
+  //
+  // Endpoint shape:
+  //   { equity: {as_of, source, scores, file_mtime} | null,
+  //     es:     {as_of, source, scores, file_mtime} | null,
+  //     es_enabled: bool,
+  //     equity_mean: float | null, es_mean: float | null,
+  //     sign_agreement: bool | null,
+  //     magnitude_ratio: float | null,
+  //     error: string  (only present on fetch failure) }
+  //
+  // Renders one of 3 states:
+  //   (1) fetch error            → muted error stripe
+  //   (2) es_enabled = false     → "soak pending" hint
+  //   (3) both artifacts present → side-by-side stat strip with
+  //       sign + magnitude verdict against the runbook criteria
+  //       (sign match + magnitude within 3× → "ready to flip").
+  function bootEsStressSoak(data) {
+    const mount = document.getElementById("festina-es-stress-soak-mount");
+    if (!mount) return;
+    if (data && data.error) {
+      mount.innerHTML = `<div class="page-error">${App.escapeHtml(data.error)}</div>`;
+      return;
+    }
+    if (!data || !data.es_enabled) {
+      mount.innerHTML = `
+        <div class="muted" style="padding:8px 12px">
+          Soak not yet writing — set <code>SIBYL_FESTINA_ES_BATES_ENABLED=1</code>
+          on <code>sibyl-dx-festina-writer.service</code> and wait for the next
+          daily cycle. See <code>docs/runbooks/es_bates_shadow_soak.md</code>.
+        </div>`;
+      return;
+    }
+
+    const eqMean = data.equity_mean;
+    const esMean = data.es_mean;
+    const signOk = data.sign_agreement;
+    const ratio  = data.magnitude_ratio;
+
+    // Runbook gate: sign matches AND magnitude within 3× → ready to flip
+    // the flag. Encode here so the operator sees the verdict, not the raw
+    // numbers. ratio null = at least one side is zero/absent — treat as
+    // not-ready rather than passing by default.
+    const ratioOk = ratio != null && ratio >= (1 / 3) && ratio <= 3;
+    const ready = signOk === true && ratioOk;
+    const verdictClass = ready ? "pos" : (signOk === false ? "neg" : "muted");
+    const verdictLabel = ready
+      ? "READY — sign matches, magnitude within 3×"
+      : signOk === false
+        ? "SIGN MISMATCH — not ready"
+        : "AWAITING DATA";
+
+    // Formatters return plain strings — color/class is applied to the
+    // wrapping <div> by the renderer below. Avoids returning HTML from
+    // the formatters, which would defeat App.escapeHtml.
+    function fmtNum(n) {
+      if (n == null) return "—";
+      const v = Number(n);
+      return (v >= 0 ? "+" : "") + v.toFixed(4);
+    }
+    function fmtRatio(r) {
+      if (r == null) return "—";
+      return Number(r).toFixed(2) + "×";
+    }
+    function fmtMtime(t) {
+      if (!t) return "—";
+      const ageSec = Math.max(0, Date.now() / 1000 - t);
+      return fmtAge(ageSec) + " ago";
+    }
+    const eqClass = eqMean == null ? "muted" : (eqMean >= 0 ? "pos" : "neg");
+    const esClass = esMean == null ? "muted" : (esMean >= 0 ? "pos" : "neg");
+    const signClass = signOk == null ? "muted" : (signOk ? "pos" : "neg");
+    const signText = signOk == null ? "—" : (signOk ? "yes" : "no");
+    const eqMtime = fmtMtime((data.equity || {}).file_mtime);
+    const esMtime = fmtMtime((data.es || {}).file_mtime);
+
+    mount.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;padding:8px">
+        <div>
+          <div class="muted" style="font-size:11px">Equity mean headroom</div>
+          <div class="${App.escapeHtml(eqClass)}" style="font-size:18px;font-weight:600">${App.escapeHtml(fmtNum(eqMean))}</div>
+          <div class="muted" style="font-size:10px">file ${App.escapeHtml(eqMtime)}</div>
+        </div>
+        <div>
+          <div class="muted" style="font-size:11px">ES mean headroom</div>
+          <div class="${App.escapeHtml(esClass)}" style="font-size:18px;font-weight:600">${App.escapeHtml(fmtNum(esMean))}</div>
+          <div class="muted" style="font-size:10px">file ${App.escapeHtml(esMtime)}</div>
+        </div>
+        <div>
+          <div class="muted" style="font-size:11px">Sign agreement</div>
+          <div class="${App.escapeHtml(signClass)}" style="font-size:18px;font-weight:600">${App.escapeHtml(signText)}</div>
+        </div>
+        <div>
+          <div class="muted" style="font-size:11px">|ES| / |equity|</div>
+          <div class="${App.escapeHtml(ratioOk ? "pos" : "muted")}" style="font-size:18px;font-weight:600">${App.escapeHtml(fmtRatio(ratio))}</div>
+          <div class="muted" style="font-size:10px">within 3× target</div>
+        </div>
+        <div>
+          <div class="muted" style="font-size:11px">Soak verdict</div>
+          <div class="${App.escapeHtml(verdictClass)}" style="font-size:13px;font-weight:600">${App.escapeHtml(verdictLabel)}</div>
+        </div>
+      </div>
+    `;
   }
 })();
 </script>
