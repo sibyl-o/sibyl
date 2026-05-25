@@ -12,8 +12,9 @@ WorkingDirectory=/home/sibyl/sibyl
 # debate league 06:00, commit review 07:00, whale narrator 08:00, SEC
 # scout 04:00 ET) has had time to finalize. Aggregates 24h of output
 # from every LLM/monitoring job into one Discord/Matrix-friendly post.
-ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/operator_brief.py run \
-    --push-webhook
+# Typer collapses single-command apps into the root, so `… run` errors
+# with "Got unexpected extra argument (run)". Drop the subcommand name.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/operator_brief.py --push-webhook
 TimeoutStartSec=600
 MemoryMax=512M
 NoNewPrivileges=yes

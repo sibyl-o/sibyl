@@ -82,16 +82,15 @@ fi
 
 # ─── Commit-back stage ────────────────────────────────────────────────
 # Phase B3 of plan 2026-05-18_v17-stack-comprehensive-fix-plan.md.
-# Mirrors retrain_equities_taskflow.sh Stages 5+6: stage the new
-# model dir + registry.json, sibyl-bot signed commit, push with
-# 3-attempt exponential backoff. Without this, gmk accumulates 78+
-# untracked model dirs and a permanently-modified registry.json
-# working tree that confuses future pulls.
+# Mirrors retrain_equities_taskflow.sh Stages 5+6: stage registry.json
+# only (the model dir matches .gitignore line 109's
+# `models/crypto_2026[0-9]*_[0-9]*/` policy — binary artifacts stay
+# on disk; registry.json is the source of truth git tracks).
 COMMIT_DIR_REL="${NEW_MODEL_DIR#$REPO/}"
 cd "$REPO"
 COMMIT_OK=0
-git add "$COMMIT_DIR_REL" models/registry.json 2>&1 | tee -a "$LOG"
-if git diff --cached --quiet -- "$COMMIT_DIR_REL" models/registry.json; then
+git add models/registry.json 2>&1 | tee -a "$LOG"
+if git diff --cached --quiet -- models/registry.json; then
     log "[commit-back] no changes to commit (training output was empty?)"
 else
     if GIT_AUTHOR_NAME="sibyl-bot" GIT_AUTHOR_EMAIL="sibyl-bot@gmk.local" \

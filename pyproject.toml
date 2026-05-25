@@ -46,6 +46,12 @@ nfl = [
     "numpy>=2.4.6",
     "scipy>=1.11",
     "pandas>=2.0",
+    # NFL news ingestion (sibyl-ingest-news.service →
+    # src/sibyl/domains/nfl/ingestion/ingest_news.py) pulls RSS via
+    # feedparser. Without this the daily ingest service errors with
+    # ModuleNotFoundError. Audit 2026-05-25 (15 failed units).
+    "feedparser>=6.0",
+    "textblob>=0.17",
 ]
 prefect = ["prefect>=3.7.0", "pydocket>=0.20.2"]
 # T3.2 scaffolding — pinned to the 2.x API surface. Prefect 2.20+ is the
