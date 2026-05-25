@@ -2433,6 +2433,26 @@ paths:
               schema: { type: object, additionalProperties: true }
 
 
+  /api/portal/deep-hedger:
+    get:
+      tags: [risk]
+      summary: Deep-hedger deploy-gate + promotion state per underlying (ADR-006)
+      description: |
+        Reads the training-cycle JSONL log + on-disk weight presence and
+        folds them into a per-underlying status dict. `active_path` is `nn`
+        only when the ADR-005 §5 deploy gate promoted weights to the
+        OCaml-consumed path; otherwise `analytical_fallback` (the
+        no-regression default). The gate holds until §5 clears (≥5 DL
+        experts + ≥100 settlement ticks across 3 domains), so an empty /
+        all-fallback view is working-as-designed today.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+
   /api/portal/festina/shadow-pnl:
     get:
       tags: [risk]
