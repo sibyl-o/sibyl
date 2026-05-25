@@ -197,6 +197,22 @@ class OrchestratorConfig:
     portfolio_kelly_cap: float = 0.25  # Cap at quarter-Kelly
     kelly_lookback_days: int = 252
 
+    # Book-share split (PR-6a / FU2). Independent of the per-domain
+    # allocation above. Splits the TOTAL bankroll between the two
+    # production books — equities (Festina) and futures (TSMOM
+    # overlay) — per ADR-003. Defaults match CLAUDE.md aspirational
+    # split. Used by ``allocate_book_split()``; the bias adjustment
+    # from PR-6b operates on these weights only, never on the paper
+    # domains above.
+    book_domains: list[str] = field(default_factory=lambda: ["equities", "futures"])
+    book_default_weights: dict[str, float] = field(
+        default_factory=lambda: {"equities": 0.70, "futures": 0.30}
+    )
+    book_output_path: str = "data/book_allocation.json"
+    # apply_book_bias gets wired in PR-6b; field declared here so the
+    # config shape is stable across PRs.
+    apply_book_bias: bool = True
+
 
 @dataclass(frozen=True)
 class AllocationResult:
@@ -400,6 +416,100 @@ class PortfolioOrchestrator:
             regime_state=regime_state,
             updated_at=now,
         )
+
+    # ------------------------------------------------------------------
+    # Book-share split (PR-6a / FU2)
+    # ------------------------------------------------------------------
+
+    def allocate_book_split(self) -> AllocationResult:
+        """Split the total bankroll between the production books.
+
+        Independent of :meth:`allocate` (which splits across paper-
+        trading domains like crypto / nfl / etc.). This method handles
+        the equities-vs-futures split per ADR-003. Defaults come from
+        :attr:`OrchestratorConfig.book_default_weights` — typically
+        ``{"equities": 0.70, "futures": 0.30}``.
+
+        Returns:
+            :class:`AllocationResult` with weights + bankroll_cents
+            keyed by ``book_domains`` only (no paper-trading domains).
+            ``correlation_regime`` is always -1 and ``exposure_factor``
+            is 1.0 — those concepts don't apply at the book level.
+
+        Notes:
+            PR-6b will add a bias-adjustment step here when
+            ``apply_book_bias`` is True. PR-6a ships the substrate;
+            until PR-6b lands, the weights are literally the
+            configured defaults.
+        """
+        weights = self._book_default_weights_normalized()
+
+        total = self._config.total_bankroll_cents
+        bankroll_cents = {d: int(total * w) for d, w in weights.items()}
+
+        # Distribute rounding remainder to the largest book — mirrors
+        # the existing allocate() convention so the dashboard sums
+        # match the configured total exactly.
+        remainder = total - sum(bankroll_cents.values())
+        if remainder > 0 and bankroll_cents:
+            largest = max(bankroll_cents, key=bankroll_cents.get)  # type: ignore[arg-type]
+            bankroll_cents[largest] += remainder
+
+        return AllocationResult(
+            weights=weights,
+            bankroll_cents=bankroll_cents,
+            correlation_regime=-1,
+            exposure_factor=1.0,
+            vol_target_leverage=1.0,
+            regime_state=None,
+            updated_at=datetime.now(UTC).isoformat(),
+        )
+
+    def _book_default_weights_normalized(self) -> dict[str, float]:
+        """Resolve + normalize the configured book default weights.
+
+        Any book domain missing from :attr:`book_default_weights` gets
+        an equal share of the remainder so the result always sums to
+        1.0. Operator misconfiguration (negative weights, all-zero) is
+        caught with a ``ValueError``.
+        """
+        defaults = dict(self._config.book_default_weights)
+        for d in self._config.book_domains:
+            defaults.setdefault(d, 0.0)
+        # Drop any keys not in book_domains so the result is exactly
+        # the configured book universe.
+        defaults = {d: defaults[d] for d in self._config.book_domains}
+
+        if any(w < 0 for w in defaults.values()):
+            raise ValueError(f"book_default_weights must be non-negative: {defaults}")
+        total_w = sum(defaults.values())
+        if total_w <= 0:
+            raise ValueError(f"book_default_weights must sum > 0: {defaults}")
+        return {d: w / total_w for d, w in defaults.items()}
+
+    def save_book_split(self, result: AllocationResult) -> None:
+        """Persist the book-split result to ``book_output_path``.
+
+        Output shape mirrors :meth:`save` so consumers (Festina CLI,
+        LiveTrader's allocation-cap reader) can use the same parser
+        with a different path. Specifically:
+
+            { "domains": { "<book>": {"weight": float, "bankroll_cents": int}},
+              "updated_at": str }
+        """
+        path = self._config.book_output_path
+        payload = {
+            "domains": {
+                d: {
+                    "weight": result.weights.get(d, 0.0),
+                    "bankroll_cents": result.bankroll_cents.get(d, 0),
+                }
+                for d in result.weights
+            },
+            "updated_at": result.updated_at,
+        }
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(json.dumps(payload, indent=2))
 
     def _compute_regime_covariance_from_state(
         self,

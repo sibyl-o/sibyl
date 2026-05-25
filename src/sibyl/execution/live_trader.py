@@ -473,22 +473,44 @@ class LiveTrader:
 
         Returns allocated bankroll_cents for the active domain, or None
         if allocation is not configured or the domain isn't found.
+
+        Falls back to ``data/book_allocation.json`` (PR-6a / FU2) for
+        the equities + futures books when not found in the primary
+        allocation file. This lets ``paper_futures.toml`` (domain=
+        "futures") + ``paper_equities.toml`` (domain="equities") opt
+        into the book-split bankroll without an explicit allocator
+        config — the PortfolioOrchestrator's ``allocate_book_split()``
+        writer is the source of truth.
         """
         if not self._config.allocation_path:
             return None
         from sibyl.trading.portfolio_orchestrator import PortfolioOrchestrator
 
-        domains = PortfolioOrchestrator.load(self._config.allocation_path)
-        if domains is None:
-            return None
-        # Determine active domain from config
+        # Determine active domain from config first — short-circuit if
+        # we can't even know what to look up.
         domain = getattr(self._config, "domain", "") or ""
         if not domain:
             return None
-        entry = domains.get(domain)
-        if entry is None:
+
+        domains = PortfolioOrchestrator.load(self._config.allocation_path)
+        if domains is not None:
+            entry = domains.get(domain)
+            if entry is not None:
+                return entry.get("bankroll_cents")
+
+        # Book-split fallback (PR-6a): equities / futures live in a
+        # separate JSON written by allocate_book_split(). Use the
+        # configured book_output_path; default is sibling of
+        # allocation.json so a stale primary doesn't suppress the
+        # book-split lookup.
+        book_path = "data/book_allocation.json"
+        book_domains = PortfolioOrchestrator.load(book_path)
+        if book_domains is None:
             return None
-        return entry.get("bankroll_cents")
+        book_entry = book_domains.get(domain)
+        if book_entry is None:
+            return None
+        return book_entry.get("bankroll_cents")
 
     # ------------------------------------------------------------------
     # Lifecycle
