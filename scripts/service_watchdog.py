@@ -87,7 +87,7 @@ Format:
 ```
 <your one-paragraph analysis>
 
-{"root_cause": "...", "severity": "...", "proposed_fix": "...", "should_auto_disable": true}
+{{"root_cause": "...", "severity": "...", "proposed_fix": "...", "should_auto_disable": true}}
 ```
 
 Do NOT wrap the JSON in code fences. Output the prose paragraph then a
@@ -140,9 +140,7 @@ class WatchdogConfig:
     time_window_s: int = DEFAULT_TIME_WINDOW_S
     journal_lines: int = DEFAULT_JOURNAL_LINES
     essential_units: frozenset[str] = field(
-        default_factory=lambda: frozenset(
-            {"sibyl-monitor.service", "sibyl-tournament-rank.timer"}
-        )
+        default_factory=lambda: frozenset({"sibyl-monitor.service", "sibyl-tournament-rank.timer"})
     )
 
     def is_essential(self, unit: str) -> bool:
@@ -231,9 +229,7 @@ def run_systemctl(args: list[str], *, timeout: float = 15.0) -> tuple[int, str, 
     """
     cmd = ["systemctl", *args]
     try:
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout, check=False
-        )
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
     except FileNotFoundError as exc:
         logger.warning("systemctl not on PATH: %s", exc)
         return 127, "", str(exc)
@@ -321,16 +317,12 @@ def journalctl_lines(unit: str, *, lines: int, since: str = "1 hour ago") -> str
         "--no-pager",
     ]
     try:
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=30, check=False
-        )
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
         logger.warning("journalctl failed for %s: %s", unit, exc)
         return ""
     if proc.returncode != 0:
-        logger.warning(
-            "journalctl %s exit=%d stderr=%s", unit, proc.returncode, proc.stderr[:200]
-        )
+        logger.warning("journalctl %s exit=%d stderr=%s", unit, proc.returncode, proc.stderr[:200])
         return ""
     return proc.stdout
 
@@ -423,9 +415,7 @@ def parse_llm_response(text: str, unit: str) -> Postmortem:
         end = start  # try an earlier closer
 
     if json_obj is None:
-        logger.warning(
-            "failed to parse LLM response for %s; fallback to alert-only", unit
-        )
+        logger.warning("failed to parse LLM response for %s; fallback to alert-only", unit)
         return Postmortem(
             unit=unit,
             timestamp=timestamp,
@@ -539,9 +529,7 @@ def disable_unit(unit: str) -> tuple[bool, str]:
     """Run ``sudo systemctl disable --now <unit>``. Returns (success, stderr)."""
     cmd = ["sudo", "systemctl", "disable", "--now", unit]
     try:
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=30, check=False
-        )
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
         return False, str(exc)
     return proc.returncode == 0, proc.stderr
@@ -653,9 +641,7 @@ def run_watchdog(
 
         is_essential = config.is_essential(state.unit)
         wants_disable = (
-            pm.should_auto_disable
-            and pm.severity in DISABLE_SEVERITIES
-            and not is_essential
+            pm.should_auto_disable and pm.severity in DISABLE_SEVERITIES and not is_essential
         )
 
         disabled = False
