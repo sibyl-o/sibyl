@@ -181,6 +181,28 @@ jobs:
           echo "OPAMTMP=$OPAMTMP_DIR" >> "$GITHUB_ENV"
           echo "TMPDIR=$OPAMTMP_DIR" >> "$GITHUB_ENV"
 
+      - name: Clean stale _opam workspace dir
+        # If a previous run died mid-way through `opam switch --no-install
+        # create .`, the partial _opam/ dir survives in the runner's
+        # workspace and the next setup-ocaml step fails with:
+        #   [ERROR] Directory "/home/sibyl/gh-runner-N/_work/sibyl/sibyl/_opam"
+        #           already exists, please choose a different name
+        # and the action exits 2. Manual operator cleanup was required
+        # every time (memory feedback_ocaml_stale_opam_dir.md).
+        # Skip cleanup if another opam process is actively holding the
+        # switch lock (lsof check) — only relevant if two ocaml shards
+        # somehow share workspace, which shouldn't happen but is cheap
+        # to guard against.
+        run: |
+          if [ -d _opam ]; then
+              if [ -f _opam/.opam-switch/lock ] && lsof _opam/.opam-switch/lock >/dev/null 2>&1; then
+                  echo "SKIP _opam cleanup: another opam process holds the lock"
+              else
+                  echo "removing stale _opam from previous run"
+                  rm -rf _opam
+              fi
+          fi
+
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@e32b06a3e831ff2fbc6f08cf35be2085e3918014 # v3
         with:
