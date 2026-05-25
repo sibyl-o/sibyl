@@ -259,7 +259,16 @@ class TestSignalCorrelationMonitor:
 class TestFullSubscriberWiring:
     """create_settlement_subscribers() → verify all subscribers receive events."""
 
-    def test_factory_wires_all_subscribers(self) -> None:
+    def test_factory_wires_all_subscribers(self, tmp_path, monkeypatch) -> None:
+        # The factory writes PerModelTracker state to
+        # ``data/per_model_tracker/<domain_key>.json`` relative to CWD.
+        # Without an isolated CWD this test inherits gmk's live tracker
+        # state (3+ n_predictions from real settlements) and the
+        # equality below fails. The chdir scopes ALL relative-path
+        # persistence to tmp_path for the duration of the test.
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "data" / "per_model_tracker").mkdir(parents=True, exist_ok=True)
+
         bus, subscribers = create_settlement_subscribers(
             domain_names=["crypto", "nfl"],
             alert_manager=None,

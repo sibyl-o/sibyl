@@ -132,11 +132,27 @@ class TestFlashCrashTriggersKillSwitch:
                 self.calls.append((kind, payload))
                 return len(self.calls)
 
+        # No-op dedup_store so the test isn't deduped against gmk's
+        # production PG state for ``flash_crash:global:<today>``. The
+        # __init__ defaults to PgDedupStore() on None, which reads
+        # ``anomaly_dedup`` rows from prod; a prior real flash-crash
+        # ticket on the same UTC day would suppress the test ticket.
+        class _NoPgDedup:
+            def is_recently_seen(self, *_a, **_k):
+                return False  # explicit "no" — fall through to in-memory window
+
+            def record(self, **_k):
+                pass
+
+            def count_in_window(self, *_a, **_k):
+                return None  # "PG unavailable" → fall through to in-memory rate
+
         queue = _StubQueue()
         subscriber = AnomalyToTicketSubscriber(
             queue=queue,
             audit=object(),
             state_path=str(tmp_path / "anomaly_state.json"),
+            dedup_store=_NoPgDedup(),  # type: ignore[arg-type]
         )
         # Bypass the LessonsStore.write call (would import psycopg2).
         original_enqueue = subscriber._enqueue

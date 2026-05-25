@@ -162,8 +162,16 @@ def smoke_run_id(sibyl_db: SibylDatabase):
         pass
 
 
+@pytest.mark.timeout(180)
 class TestFestinaSmoke:
-    """One method per CLI stage + a full-loop idempotency check."""
+    """One method per CLI stage + a full-loop idempotency check.
+
+    Override the global 30s pytest-timeout: backfill-autofit reads real
+    equity-price parquet files via ``pd.to_datetime``, and the smoke
+    fixture's 1970→2100 date window scans every ticker. 30s is too
+    tight; 180s leaves headroom for slow gmk I/O without permitting an
+    actual hang.
+    """
 
     def test_backfill_smoke(self, sibyl_db, tmp_path):
         """`sibyl festina backfill-autofit --dry-run` exits 0 against real DB.
