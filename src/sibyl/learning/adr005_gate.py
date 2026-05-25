@@ -1,0 +1,114 @@
+"""Shared ADR-005 §5 deploy-gate preconditions.
+
+ADR-005 §5 defers **both** the OCaml deep-hedger NN and the PPO RL execution
+agent behind the same two preconditions:
+
+1. **≥5 diverse DL experts** trained and serving calibrated probabilities in a
+   production prediction stack (the DirichletStacker re-enable trigger, tracked
+   by ``sibyl.domains.crypto.stacker_gate``).
+2. **≥100 settlement-conditioned scoring ticks** across ≥3 of the 7 domains.
+
+This module holds the shared check so the hedger gate
+(``sibyl.trading.hedging.hedger_gate``) and the execution gate
+(``sibyl.execution.rl_deploy_gate``) evaluate identical §5 semantics. Each
+caller layers its own domain-specific third precondition on top (NN CVaR vs
+analytical for the hedger; corpus readiness / shortfall vs baseline for
+execution).
+
+Fail-closed: any missing signal holds the gate.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_MIN_DL_EXPERTS = 5
+DEFAULT_MIN_SETTLEMENT_TICKS = 100
+DEFAULT_MIN_DOMAINS = 3
+
+# (total_ticks, n_domains_with_settlements)
+SettlementStatsFn = Callable[[], tuple[int, int]]
+DLExpertCountFn = Callable[[], int]
+
+
+@dataclass(frozen=True)
+class Adr005PreconditionResult:
+    """Outcome of the shared §5 precondition check."""
+
+    passed: bool
+    reason: str | None  # None when passed; else insufficient_dl_experts |
+    #                      insufficient_settlement_signal
+    detail: dict[str, Any] = field(default_factory=dict)
+
+
+def count_dl_experts(registry_path: str | Path = "models/registry.json") -> int:
+    """Count registry entries tagged ``dl_expert`` (ADR-005 Verification (f)).
+
+    Fail-closed: returns 0 on any read/parse error so the gate holds.
+    """
+    try:
+        blob = json.loads(Path(registry_path).read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("adr005 gate: registry read failed: %s", exc)
+        return 0
+    if isinstance(blob, dict):
+        entries = [v for v in blob.values() if isinstance(v, dict)]
+    elif isinstance(blob, list):
+        entries = [v for v in blob if isinstance(v, dict)]
+    else:
+        return 0
+    return sum(1 for v in entries if "dl_expert" in (v.get("tags") or []))
+
+
+def evaluate_adr005_preconditions(
+    *,
+    dl_expert_count_fn: DLExpertCountFn | None = None,
+    settlement_stats_fn: SettlementStatsFn | None = None,
+    min_dl_experts: int = DEFAULT_MIN_DL_EXPERTS,
+    min_settlement_ticks: int = DEFAULT_MIN_SETTLEMENT_TICKS,
+    min_domains: int = DEFAULT_MIN_DOMAINS,
+) -> Adr005PreconditionResult:
+    """Evaluate the two shared §5 preconditions.
+
+    Args:
+        dl_expert_count_fn: returns the count of serving DL experts. Defaults to
+            :func:`count_dl_experts` (reads ``models/registry.json``).
+        settlement_stats_fn: returns ``(total_ticks, n_domains)``. Defaults to a
+            fail-closed ``(0, 0)`` — production injects a ``sibyl_events`` query.
+    """
+    count_fn = dl_expert_count_fn or count_dl_experts
+    stats_fn = settlement_stats_fn or (lambda: (0, 0))
+
+    dl_experts = count_fn()
+    settlement_ticks, settlement_domains = stats_fn()
+    detail: dict[str, Any] = {
+        "dl_experts": dl_experts,
+        "min_dl_experts": min_dl_experts,
+        "settlement_ticks": settlement_ticks,
+        "settlement_domains": settlement_domains,
+        "min_settlement_ticks": min_settlement_ticks,
+        "min_domains": min_domains,
+    }
+
+    if dl_experts < min_dl_experts:
+        return Adr005PreconditionResult(False, "insufficient_dl_experts", detail)
+    if settlement_ticks < min_settlement_ticks or settlement_domains < min_domains:
+        return Adr005PreconditionResult(False, "insufficient_settlement_signal", detail)
+    return Adr005PreconditionResult(True, None, detail)
+
+
+__all__ = [
+    "DEFAULT_MIN_DL_EXPERTS",
+    "DEFAULT_MIN_DOMAINS",
+    "DEFAULT_MIN_SETTLEMENT_TICKS",
+    "Adr005PreconditionResult",
+    "count_dl_experts",
+    "evaluate_adr005_preconditions",
+]

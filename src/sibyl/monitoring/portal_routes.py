@@ -4100,6 +4100,22 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             )
         return {"strategies": out, "count": len(out)}
 
+    @router.get("/api/portal/deep-hedger")
+    async def api_portal_deep_hedger(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Deep-hedger deploy-gate + promotion state per underlying (ADR-006).
+
+        Reads the training-cycle JSONL log + on-disk weight presence. ``active_path``
+        is ``nn`` only when the deploy gate promoted weights to the OCaml-consumed
+        path; otherwise ``analytical_fallback`` (the no-regression default). The
+        gate holds until ADR-005 §5 clears (≥5 DL experts + settlement signal),
+        so an empty / all-fallback view is working-as-designed today.
+        """
+        from sibyl.trading.hedging.status import deep_hedger_status
+
+        return deep_hedger_status()
+
     @router.get("/api/portal/festina/ocaml-outputs")
     async def api_portal_festina_ocaml_outputs(
         _role: Role = require_role(Role.ANALYST),

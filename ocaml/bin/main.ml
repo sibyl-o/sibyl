@@ -604,6 +604,39 @@ let build_trading_context
       (* Track cycle-of-last-hedge to avoid ping-pong if hedge hasn't filled yet *)
       let last_hedge_cycle = ref 0 in
       let tick_counter = ref 0 in
+      (* ADR-006: optionally delegate the composite's delta-hedge leg to the
+         learned Deep_hedger (SPY). OFF by default — the env flag keeps the
+         analytical Portfolio_greeks_coordinator hedge as the baseline, so the
+         default composite is unchanged. The Deep_hedger itself falls back to
+         analytical when no SPY weights are promoted. *)
+      let use_deep_hedge =
+        match Sys.getenv "SIBYL_COMPOSITE_DEEP_HEDGE" with
+        | Some v ->
+          (match String.lowercase v with "true" | "1" | "yes" -> true | _ -> false)
+        | None -> false
+      in
+      let deep_hedge_strat =
+        if not use_deep_hedge then None
+        else begin
+          let spy_inst = Sibyl_contract.Instrument.Future
+            { underlying = "SPY"; expiry = Perpetual; multiplier = 1
+            ; tick_size_cents = 1; exchange = Alpaca } in
+          let dh_cfg : Sibyl_trading.Deep_hedger.config =
+            { hedge_instrument = spy_inst
+            ; max_hedge_lots = 50
+            ; rate = 0.05
+            ; vol_override = None
+            ; weights_path = "models/deep_hedge/SPY/hedge_weights.json"
+            ; normalizer_path = "models/deep_hedge/SPY/hedge_normalizer.json"
+            ; window_size = 10
+            ; cost_bps = 2.0
+            ; fallback_tolerance = 1.0
+            ; rebalance_interval_s = 60.0
+            } in
+          Some (Sibyl_trading.Deep_hedger.create_strategy
+                  ~config:dh_cfg ~positions:[] ~spot_price:0.0)
+        end
+      in
       let strat : Sibyl_trading.Strategy_intf.strategy =
         { name = "options_composite"
         ; on_tick = (fun orderbooks regime ->
@@ -639,7 +672,19 @@ let build_trading_context
                cooldown (hedges take a cycle or two to fill). *)
             let hedge_sigs =
               if !tick_counter - !last_hedge_cycle < 5 then []
-              else begin
+              else match deep_hedge_strat with
+              | Some dh ->
+                (* Learned hedge leg: the Deep_hedger consumes the SPY orderbook
+                   and the fills routed to it (see on_fill) and emits the hedge
+                   order, internally NN-or-analytical. *)
+                let sigs = dh.on_tick orderbooks regime in
+                if not (List.is_empty sigs) then begin
+                  last_hedge_cycle := !tick_counter;
+                  List.iter sigs ~f:(fun s ->
+                    eprintf "[auto_hedge_nn] %s\n%!" s.Sibyl_trading.Strategy_intf.reason)
+                end;
+                sigs
+              | None -> begin
                 let spy_inst = Sibyl_contract.Instrument.Future {
                   underlying = "SPY";
                   expiry = Perpetual;
@@ -661,7 +706,11 @@ let build_trading_context
             in
             approved @ hedge_sigs)
         ; on_fill = (fun fill ->
-            List.iter strategies ~f:(fun s -> s.on_fill fill))
+            List.iter strategies ~f:(fun s -> s.on_fill fill);
+            (* Route fills to the learned hedge leg so it tracks the aggregate
+               book delta. Excluded from portfolio_greeks below to avoid
+               double-counting (it rebuilds the book from these same fills). *)
+            Option.iter deep_hedge_strat ~f:(fun dh -> dh.on_fill fill))
         ; portfolio_greeks = (fun () ->
             List.fold strategies ~init:Sibyl_contract.Greeks.zero ~f:(fun acc s ->
               Sibyl_contract.Greeks.add acc (s.portfolio_greeks ())))

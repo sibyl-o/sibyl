@@ -31,6 +31,8 @@ from sibyl.trading.hedging.policy_inference import (
     load_policy,
 )
 from sibyl.trading.hedging.promote import PromoteResult, promote_if_gated
+from sibyl.trading.hedging.registry_sync import register_hedger_policy
+from sibyl.trading.hedging.status import deep_hedger_status
 
 __all__ = [
     "HedgePolicyNet",
@@ -39,9 +41,11 @@ __all__ = [
     "Normalizer",
     "PromoteResult",
     "calibrate_heston_seed",
+    "deep_hedger_status",
     "env_bypass_set",
     "evaluate_hedger_deploy_gate",
     "load_normalizer",
     "load_policy",
     "promote_if_gated",
+    "register_hedger_policy",
 ]

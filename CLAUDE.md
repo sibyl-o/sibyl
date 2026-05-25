@@ -104,7 +104,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/integrations/` | Optional: MLflow, DuckDB analytics, Prefect workflows. |
 | `src/sibyl/backtesting/` | MultiDomain + WalkForwardLive + FestinaIC backtesters. |
 | `src/sibyl/trading/festina/` | Festina operating-mode subpackage (ADR-002 production): ConvictionComposite, ConvictionAllocator (SLSQP), plan_orders, FestinaRunRepository, FestinaShadowPortfolio. Closes signals→composite→gate→allocator→broker loop. |
-| `src/sibyl/trading/hedging/` | Deep-hedger cross-domain glue (ADR-006): HestonCalibrator (per-underlying seed from live SVI term structure), hedger_gate (fail-closed ADR-005 §5 deploy gate), promote (staging→prod weight promotion), policy_inference (activation-aware NumPy twin of OCaml `Nn_inference`, tanh-terminal parity). Drives `scripts/run_deep_hedger_cycle.py`. |
+| `src/sibyl/trading/hedging/` | Deep-hedger cross-domain glue (ADR-006): HestonCalibrator (per-underlying seed from live SVI term structure), hedger_gate (fail-closed ADR-005 §5 deploy gate — shared preconditions in `learning/adr005_gate.py`), promote (staging→prod weight promotion), policy_inference (activation-aware NumPy twin of OCaml `Nn_inference`, tanh-terminal parity), registry_sync (per-underlying ModelEntry), status (dashboard summary). Drives `scripts/run_deep_hedger_cycle.py`. Plug-ins: `execution/rl_deploy_gate.py` (PPO agent shares §5 gate), `MarketMaker.policy_path` (learned skew), `options_composite` SPY hedge sleeve (`SIBYL_COMPOSITE_DEEP_HEDGE=1`). |
 | `src/sibyl/chat_ops/` | OpenClaw × Telegram approval substrate. ChatActions PG queue (5 kinds × 5 statuses), ChatActionsListener (LISTEN/NOTIFY fan-out). Drives `/api/portal/chatops/*` + `chatops.html`. |
 | `src/sibyl/learning/lessons.py` (+ anomaly_router/anomaly_to_ticket) | Self-improving flywheel. AnomalyToTicketSubscriber turns settlement losses / drift / flash-crash / alpha decay into research-queue tickets. LessonsStore = cross-side mac↔gmk knowledge store (migration 011). Weekly synthesizer auto-enqueues HYPOTHESIS tickets. |
 | `src/sibyl/learning/kill_switch_investigator.py` | Kill-switch trip auto-investigation flywheel. Subscribes to PG `NOTIFY sibyl_kill_switch`, gathers context (related `sibyl_events`, audit-jsonl tail, paper_state, journalctl, recent fills), dispatches headless `claude --print` via `call_llm`, and on a clean diff opens a draft PR via `gh pr create`. Filter: critical reasons only (`reconciliation_escalation`, `daily_loss`, `drawdown_breach`, `consecutive_loss`, `consecutive_error`); 24h artifact-file dedup. systemd unit `sibyl-killswitch-investigator.service`. |
@@ -317,6 +317,7 @@ New dashboard endpoints from the same audit (all in `portal_routes.py`):
 | `/api/portal/rolling-ic` | Per-domain rolling Rank IC with ADR-002 0.08 trigger threshold |
 | `/api/portal/calendar/24h` | Next-24h operational calendar (settlements + timers + macro events) |
 | `/api/portal/lessons/embeddings_status` | LanceDB sidecar health |
+| `/api/portal/deep-hedger` | Deep-hedger deploy-gate + promotion state per underlying (ADR-006); `active_path` = nn vs analytical_fallback |
 
 New page: `/portal/futures` (nav `g u`). Updated pages: live (Portfolio
 Greeks + DX live cards), festina (OCaml outputs strip), paper-trading

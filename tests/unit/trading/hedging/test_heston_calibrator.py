@@ -46,9 +46,7 @@ def test_no_data_falls_back_to_preset(tmp_path) -> None:
 
 
 def test_realized_vol_sets_v0_level(tmp_path) -> None:
-    seed = calibrate_heston_seed(
-        "BTC", preset=PRESET, realized_vol=0.5, ipc_dir=tmp_path
-    )
+    seed = calibrate_heston_seed("BTC", preset=PRESET, realized_vol=0.5, ipc_dir=tmp_path)
     assert seed.source == "realized_only"
     assert seed.calibrated is True
     assert math.isclose(seed.v0, 0.25, rel_tol=1e-9)  # 0.5**2
@@ -58,9 +56,7 @@ def test_term_structure_sets_theta(tmp_path) -> None:
     # BTC ticker is "BTC" in the calibrator's map. Contango (front<back) ⇒
     # front_minus_back < 0 ⇒ theta > v0.
     _write_vol_term(tmp_path, "BTC", front_minus_back=-0.1)
-    seed = calibrate_heston_seed(
-        "BTC", preset=PRESET, realized_vol=0.4, ipc_dir=tmp_path
-    )
+    seed = calibrate_heston_seed("BTC", preset=PRESET, realized_vol=0.4, ipc_dir=tmp_path)
     assert seed.source == "realized_and_term"
     assert seed.calibrated is True
     # v0 = 0.16 (0.4**2); front_iv = 0.4; back_iv = 0.4 - (-0.1) = 0.5; theta=0.25.
@@ -79,9 +75,7 @@ def test_spy_reads_spy_ticker(tmp_path) -> None:
 
 
 def test_outputs_clamped(tmp_path) -> None:
-    seed = calibrate_heston_seed(
-        "BTC", preset=PRESET, realized_vol=100.0, ipc_dir=tmp_path
-    )
+    seed = calibrate_heston_seed("BTC", preset=PRESET, realized_vol=100.0, ipc_dir=tmp_path)
     assert _MIN_VAR <= seed.v0 <= _MAX_VAR
     assert _MIN_VAR <= seed.theta <= _MAX_VAR
 

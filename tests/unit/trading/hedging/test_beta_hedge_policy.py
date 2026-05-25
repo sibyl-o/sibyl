@@ -50,8 +50,15 @@ def _write_policy(tmp_path, terminal_bias: float):
 
 def _big_book() -> list[Position]:
     # Huge dollar-beta so the analytical target clamps at -max_hedge_contracts.
-    return [Position(contract_id="AAPL", side=Side.BUY, quantity=1_000_000,
-                     avg_entry_cents=50_000, multiplier=1)]
+    return [
+        Position(
+            contract_id="AAPL",
+            side=Side.BUY,
+            quantity=1_000_000,
+            avg_entry_cents=50_000,
+            multiplier=1,
+        )
+    ]
 
 
 def _strategy(policy_path=None, normalizer_path=None):
@@ -75,9 +82,7 @@ def test_no_policy_is_analytical() -> None:
 
 def test_saturated_policy_matches_analytical(tmp_path) -> None:
     wp, npth = _write_policy(tmp_path, terminal_bias=10.0)  # tanh(10) ≈ 1 → full move
-    sig = _strategy(wp, npth).generate_hedge_signal(
-        _big_book(), 0, latest_index_price_cents=_PRICE
-    )
+    sig = _strategy(wp, npth).generate_hedge_signal(_big_book(), 0, latest_index_price_cents=_PRICE)
     assert sig is not None
     assert sig.side == Side.SELL
     assert sig.quantity == 5
@@ -85,9 +90,7 @@ def test_saturated_policy_matches_analytical(tmp_path) -> None:
 
 def test_zero_policy_suppresses_rebalance(tmp_path) -> None:
     wp, npth = _write_policy(tmp_path, terminal_bias=0.0)  # tanh(0) = 0 → no move
-    sig = _strategy(wp, npth).generate_hedge_signal(
-        _big_book(), 0, latest_index_price_cents=_PRICE
-    )
+    sig = _strategy(wp, npth).generate_hedge_signal(_big_book(), 0, latest_index_price_cents=_PRICE)
     # util=0 ⇒ policy_target == current (0) ⇒ delta 0 ⇒ no signal.
     assert sig is None
 
@@ -95,9 +98,7 @@ def test_zero_policy_suppresses_rebalance(tmp_path) -> None:
 def test_partial_policy_underhedges_within_band(tmp_path) -> None:
     bias = math.atanh(0.5)  # util = 0.5
     wp, npth = _write_policy(tmp_path, terminal_bias=bias)
-    sig = _strategy(wp, npth).generate_hedge_signal(
-        _big_book(), 0, latest_index_price_cents=_PRICE
-    )
+    sig = _strategy(wp, npth).generate_hedge_signal(_big_book(), 0, latest_index_price_cents=_PRICE)
     assert sig is not None
     assert sig.side == Side.SELL
     # Half of the -5 analytical move (round half-to-even on -2.5 → -2).
@@ -109,9 +110,9 @@ def test_partial_policy_underhedges_within_band(tmp_path) -> None:
 
 
 def test_missing_policy_file_falls_back(tmp_path) -> None:
-    sig = _strategy(str(tmp_path / "nope.json"), str(tmp_path / "nope2.json")).generate_hedge_signal(
-        _big_book(), 0, latest_index_price_cents=_PRICE
-    )
+    sig = _strategy(
+        str(tmp_path / "nope.json"), str(tmp_path / "nope2.json")
+    ).generate_hedge_signal(_big_book(), 0, latest_index_price_cents=_PRICE)
     # Absent file → analytical behavior, byte-identical to no-policy.
     assert sig is not None
     assert sig.quantity == 5

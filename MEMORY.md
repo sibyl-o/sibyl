@@ -23,6 +23,16 @@ _See AGENTS.md for the read/write protocol._
   `EquityIndexBetaHedge` optionally modulates the ES beta overlay
   (under-rebalance only, never overhedge/flip sign). Registry still shows 0 DL
   experts → gate holds today. `SIBYL_DEEP_HEDGER_BYPASS_GATE=1` for offline.
+  Five follow-on plug-ins (same session): shared §5 gate
+  (`learning/adr005_gate.py`) reused by the deferred PPO agent
+  (`execution/rl_deploy_gate.py`, wired into `sibyl rl-train`); registry
+  registration (`registry_sync.py`); dashboard `/api/portal/deep-hedger`
+  (`status.py`); OCaml `options_composite` SPY hedge sleeve behind
+  `SIBYL_COMPOSITE_DEEP_HEDGE=1` (off by default); and `MarketMaker.policy_path`
+  learned skew (`max_skew_boost`, off by default). **OCaml caveat**: the
+  `main.ml` composite edit is compile-unverified (no toolchain in web env) —
+  CI / `just pre-push` `dune build` must pass before merge; the new path is
+  env-gated off so the default composite is unchanged.
 
 - **2026-05-24 consolidation (8 PRs)**: Web-orchestrated multi-phase cleanup
   in response to operator-day-end ask. PRs #364-#371 cover: (1) v8c pipeline

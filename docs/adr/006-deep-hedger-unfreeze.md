@@ -40,6 +40,16 @@ Ship the cross-domain hedger infrastructure now, but keep every learned weight b
 
 **5. Training is scheduled, not manual.** `scripts/run_deep_hedger_cycle.py` runs calibrate → train(staging) → evaluate → gate → promote per underlying, logging one JSONL line each. Driven weekly by `deploy/systemd-user/sibyl-deep-hedger-train.{service,timer}` (Sun 03:30 CT, after the DL-expert retrain at 02:00).
 
+## Additional integration points (2026-05-25 follow-on)
+
+The same substrate plugs into five more places. All default to the existing analytical behavior — each is opt-in and reuses the shared gate / inference twin.
+
+1. **Shared §5 gate.** The DL-expert + settlement preconditions are factored into `src/sibyl/learning/adr005_gate.py::evaluate_adr005_preconditions`. Both `hedger_gate` and the new `src/sibyl/execution/rl_deploy_gate.py::evaluate_execution_deploy_gate` call it, so the deep-hedger *and* the deferred PPO RL execution agent (ADR-005 §5's other half) share identical §5 semantics. `sibyl rl-train` now stages weights and only promotes to the OCaml-consumed path when the execution gate passes (corpus-ready + §5); escape hatch `SIBYL_RL_EXECUTION_BYPASS_GATE=1`.
+2. **Model-registry lifecycle.** `registry_sync.register_hedger_policy` upserts a `ModelEntry` per underlying each cycle (`shadow_production` when promoted, else `experimental`), so hedge policies surface in `models/registry.json` like every other model. (Tags live under `metrics` — `ModelEntry` is asdict-serialized with no top-level `tags` field.)
+3. **Dashboard.** `GET /api/portal/deep-hedger` (→ `hedging/status.py::deep_hedger_status`) reports per-underlying gate reason, eval CVaR, and `active_path` (`nn` vs `analytical_fallback`) from the cycle log + on-disk weight presence.
+4. **OCaml `options_composite` hedge sleeve.** `ocaml/bin/main.ml` can delegate the composite's auto-hedge leg to the SPY `Deep_hedger` (which is itself NN-or-analytical) behind `SIBYL_COMPOSITE_DEEP_HEDGE=1`. **Off by default → composite unchanged.** *Compile-unverified in the authoring environment (no OCaml toolchain); must pass `dune build`/`dune test` before merge — CI / `just pre-push` gate it.*
+5. **Market-maker inventory skew.** `MarketMaker` (`trading/market_maker.py`) gains optional `policy_path` + `max_skew_boost`: a promoted policy's `|tanh|` boosts the inventory-clearing skew by `1 + |out|*max_skew_boost`. Both defaults (no file, `max_skew_boost=0`) → multiplier 1.0 → identical analytical skew.
+
 ## Consequences
 
 **Positive:**

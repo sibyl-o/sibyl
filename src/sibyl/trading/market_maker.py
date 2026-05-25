@@ -51,6 +51,9 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
 
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.signal import Signal
@@ -102,6 +105,16 @@ class MarketMakerConfig(StrategyConfig):
     adverse_spread_multiplier: float = 1.5  # Spread multiplier when AS is high
     pin_pause_threshold: float = 0.30  # Pause quoting when PIN > this
 
+    # ── Learned inventory-clearing skew (ADR-006, gated) ────────────────
+    # When a deep-hedger policy is promoted AND max_skew_boost > 0, the policy's
+    # |tanh output| ∈ [0,1] scales the inventory skew by 1 + |out|*max_skew_boost
+    # — a learned, cost-aware clearing aggressiveness. Both defaults keep it
+    # off (no file / boost=0 → multiplier 1.0 → identical to analytical skew).
+    policy_path: str | None = None
+    policy_normalizer_path: str | None = None
+    max_skew_boost: float = 0.0
+    policy_assumed_iv: float = 0.20
+
 
 class MarketMaker(TradingStrategy):
     """Two-sided quoting strategy for prediction market contracts.
@@ -133,6 +146,11 @@ class MarketMaker(TradingStrategy):
         # Optional microstructure models for adverse selection protection
         self._pin_model = pin_model
         self._spread_decomp = spread_decomp
+
+        # Lazily-loaded learned skew policy (None until first use).
+        self._policy: object | None = None
+        self._policy_normalizer: object | None = None
+        self._policy_loaded = False
 
         # Per-contract state
         self._fair_values: dict[str, tuple[float, float]] = {}  # contract -> (fv_cents, confidence)
@@ -418,8 +436,13 @@ class MarketMaker(TradingStrategy):
         )
         half_spread = total_spread / 2.0
 
-        # Inventory skew: pushes quotes toward reducing inventory
-        skew = inventory * self._config.skew_cents_per_lot
+        # Inventory skew: pushes quotes toward reducing inventory. A promoted
+        # deep-hedger policy can boost the clearing aggressiveness (ADR-006).
+        skew = (
+            inventory
+            * self._config.skew_cents_per_lot
+            * self._skew_multiplier(inventory, total_spread)
+        )
 
         # Raw prices (both shift by -skew)
         bid_raw = fair_value_cents - half_spread - skew
@@ -448,6 +471,74 @@ class MarketMaker(TradingStrategy):
                 return bid, None
 
         return bid, ask
+
+    # ------------------------------------------------------------------
+    # Learned skew modulation (ADR-006)
+    # ------------------------------------------------------------------
+
+    def _skew_multiplier(self, inventory: int, total_spread: float) -> float:
+        """Learned inventory-clearing multiplier ∈ [1, 1 + max_skew_boost].
+
+        Returns 1.0 (no change) when no policy is loaded or ``max_skew_boost``
+        is 0. Otherwise the policy's ``|tanh output|`` scales how hard to skew
+        quotes toward flattening inventory.
+        """
+        if self._config.max_skew_boost <= 0.0:
+            return 1.0
+        policy = self._load_policy()
+        if policy is None or self._policy_normalizer is None:
+            return 1.0
+        features = self._build_policy_features(
+            inventory=inventory,
+            total_spread=total_spread,
+            input_dim=policy.input_dim,  # type: ignore[attr-defined]
+        )
+        x = self._policy_normalizer.normalize(features)  # type: ignore[attr-defined]
+        util = min(abs(float(policy.forward_scalar(x))), 1.0)  # type: ignore[attr-defined]
+        return 1.0 + util * self._config.max_skew_boost
+
+    def _load_policy(self):  # type: ignore[no-untyped-def]
+        if self._policy_loaded:
+            return self._policy
+        self._policy_loaded = True
+        path = self._config.policy_path
+        norm = self._config.policy_normalizer_path
+        if not path or not norm or not Path(path).is_file() or not Path(norm).is_file():
+            return None
+        try:
+            from sibyl.trading.hedging.policy_inference import (
+                load_normalizer,
+                load_policy,
+            )
+
+            self._policy = load_policy(path)
+            self._policy_normalizer = load_normalizer(norm)
+            logger.info("MM: loaded learned skew policy from %s", path)
+        except (OSError, ValueError, KeyError) as exc:
+            logger.warning("MM: skew policy load failed (%s) — analytical skew only", exc)
+            self._policy = None
+            self._policy_normalizer = None
+        return self._policy
+
+    def _build_policy_features(
+        self, *, inventory: int, total_spread: float, input_dim: int
+    ) -> np.ndarray:
+        """8-feature cold-start window matching OCaml ``compute_features``.
+
+        MM is a linear (gamma=vega=0), perpetual (tte=1.0) book; only the
+        inventory ratio and spread carry live state. Slot 0 populated, rest
+        zero-padded — the OCaml cold-start convention. Order:
+        ``[log_return, iv, tte, hedge_ratio, gamma, vega, regime, spread]``.
+        """
+        out = np.zeros(input_dim, dtype=np.float64)
+        denom = max(self._config.max_inventory, 1)
+        hedge_ratio = max(-1.0, min(1.0, inventory / denom))
+        out[1] = self._config.policy_assumed_iv
+        out[2] = 1.0
+        out[3] = hedge_ratio
+        out[6] = 0.5
+        out[7] = total_spread / 100.0
+        return out
 
     def _get_pin_estimate(self) -> float:
         """Get current PIN estimate from injected PINModel.

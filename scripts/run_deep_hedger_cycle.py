@@ -49,6 +49,7 @@ from sibyl.trading.hedging.policy_inference import (  # noqa: E402
     load_policy,
 )
 from sibyl.trading.hedging.promote import promote_if_gated  # noqa: E402
+from sibyl.trading.hedging.registry_sync import register_hedger_policy  # noqa: E402
 
 logger = logging.getLogger("deep_hedger_cycle")
 
@@ -183,6 +184,15 @@ def run_cycle(args: argparse.Namespace) -> dict[str, Any]:
     decision = evaluate_hedger_deploy_gate(eval_report=eval_report)
     promote = promote_if_gated(underlying, models_root=models_root, decision=decision)
 
+    registered = register_hedger_policy(
+        underlying,
+        eval_report=eval_report,
+        promoted=promote.promoted,
+        prod_weights_path=str(promote.prod_weights_path),
+        calibration_source=seed.source,
+        window_size=args.window_size,
+    )
+
     record = {
         "ts": datetime.now(UTC).isoformat(),
         "underlying": underlying,
@@ -191,6 +201,7 @@ def run_cycle(args: argparse.Namespace) -> dict[str, Any]:
         "eval": eval_report,
         "gate": {"passed": decision.passed, "reason": decision.reason},
         "promoted": promote.promoted,
+        "registered": registered,
         "prod_weights_path": str(promote.prod_weights_path),
     }
     if args.log_path:

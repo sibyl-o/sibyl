@@ -30,22 +30,24 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from sibyl.learning.adr005_gate import (
+    DEFAULT_MIN_DL_EXPERTS,
+    DEFAULT_MIN_DOMAINS,
+    DEFAULT_MIN_SETTLEMENT_TICKS,
+    DLExpertCountFn,
+    SettlementStatsFn,
+    count_dl_experts,
+    evaluate_adr005_preconditions,
+)
+
 logger = logging.getLogger(__name__)
 
-DEFAULT_MIN_DL_EXPERTS = 5
-DEFAULT_MIN_SETTLEMENT_TICKS = 100
-DEFAULT_MIN_DOMAINS = 3
 DEFAULT_MIN_CVAR_IMPROVEMENT_PCT = 0.0  # NN must at least match analytical
-
-# (total_ticks, n_domains_with_settlements)
-SettlementStatsFn = Callable[[], tuple[int, int]]
-DLExpertCountFn = Callable[[], int]
 
 
 @dataclass(frozen=True)
@@ -66,26 +68,6 @@ def _flag_set(name: str) -> bool:
 def env_bypass_set() -> bool:
     """True if ``SIBYL_DEEP_HEDGER_BYPASS_GATE`` is truthy."""
     return _flag_set("SIBYL_DEEP_HEDGER_BYPASS_GATE")
-
-
-def count_dl_experts(registry_path: str | Path = "models/registry.json") -> int:
-    """Count registry entries tagged ``dl_expert`` (ADR-005 Verification (f)).
-
-    Fail-closed: returns 0 on any read/parse error so the gate holds.
-    """
-    try:
-        blob = json.loads(Path(registry_path).read_text())
-    except (OSError, json.JSONDecodeError) as exc:
-        logger.warning("hedger gate: registry read failed: %s", exc)
-        return 0
-    entries: list[dict[str, Any]]
-    if isinstance(blob, dict):
-        entries = [v for v in blob.values() if isinstance(v, dict)]
-    elif isinstance(blob, list):
-        entries = [v for v in blob if isinstance(v, dict)]
-    else:
-        return 0
-    return sum(1 for v in entries if "dl_expert" in (v.get("tags") or []))
 
 
 def _read_eval_report(eval_report: dict[str, Any] | str | Path | None) -> dict[str, Any] | None:
@@ -144,22 +126,8 @@ def evaluate_hedger_deploy_gate(
             checked_at=checked_at,
         )
 
-    count_fn = dl_expert_count_fn or count_dl_experts
-    stats_fn = settlement_stats_fn or (lambda: (0, 0))
-
     report = _read_eval_report(eval_report)
-    dl_experts = count_fn()
-    settlement_ticks, settlement_domains = stats_fn()
-
-    detail: dict[str, Any] = {
-        "dl_experts": dl_experts,
-        "min_dl_experts": min_dl_experts,
-        "settlement_ticks": settlement_ticks,
-        "settlement_domains": settlement_domains,
-        "min_settlement_ticks": min_settlement_ticks,
-        "min_domains": min_domains,
-        "min_cvar_improvement_pct": min_cvar_improvement_pct,
-    }
+    detail: dict[str, Any] = {"min_cvar_improvement_pct": min_cvar_improvement_pct}
 
     # Precondition 3 first — cheapest, and the most common reason to hold during
     # development is "the policy doesn't beat analytical yet".
@@ -191,20 +159,19 @@ def evaluate_hedger_deploy_gate(
             checked_at=checked_at,
         )
 
-    # Precondition 1 — DL expert cohort.
-    if dl_experts < min_dl_experts:
+    # Preconditions 1+2 — the shared ADR-005 §5 maturity check.
+    pre = evaluate_adr005_preconditions(
+        dl_expert_count_fn=dl_expert_count_fn,
+        settlement_stats_fn=settlement_stats_fn,
+        min_dl_experts=min_dl_experts,
+        min_settlement_ticks=min_settlement_ticks,
+        min_domains=min_domains,
+    )
+    detail.update(pre.detail)
+    if not pre.passed:
         return HedgerGateDecision(
             passed=False,
-            reason="insufficient_dl_experts",
-            detail=detail,
-            checked_at=checked_at,
-        )
-
-    # Precondition 2 — settlement signal richness.
-    if settlement_ticks < min_settlement_ticks or settlement_domains < min_domains:
-        return HedgerGateDecision(
-            passed=False,
-            reason="insufficient_settlement_signal",
+            reason=pre.reason or "insufficient_dl_experts",
             detail=detail,
             checked_at=checked_at,
         )
