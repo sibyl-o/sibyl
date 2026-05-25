@@ -79,13 +79,25 @@ CHANNEL = "sibyl_kill_switch"
 # operator overrides) is skipped — the operator already knows or has another path.
 # Kalshi-correlation feedback: don't dispatch on every minor reconciliation, only
 # critical-escalation.
+#
+# NAMES MUST MATCH src/sibyl/risk/kill_switch.py's `reason=` strings exactly —
+# a 2026-05-25 audit found 5/7 producer reasons were silently being filtered
+# because the names diverged. See `_check_*` and `record_error` in
+# kill_switch.py for the canonical strings. New reasons added there should be
+# mirrored here (or explicitly excluded with a comment).
 CRITICAL_REASONS: frozenset[str] = frozenset(
     {
+        # Reconciliation
         "reconciliation_escalation",
+        # P&L
         "daily_loss",
-        "drawdown_breach",
-        "consecutive_loss",
-        "consecutive_error",
+        "drawdown",  # was "drawdown_breach" — producer emits bare "drawdown"
+        "rolling_realized_loss",
+        # Velocity (kill_switch._check_velocity)
+        "velocity_losing_streak",
+        "velocity_low_sharpe",
+        # System health
+        "consecutive_errors",  # was "consecutive_error" (plural in producer)
     }
 )
 
