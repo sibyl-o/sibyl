@@ -4401,6 +4401,146 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             "macro": macro,
         }
 
+    @router.get("/api/portal/crypto-experts")
+    async def api_portal_crypto_experts(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-expert state for the v17 crypto cohort.
+
+        Audit 2026-05-24 §3f. Crypto runs a 12-expert ensemble
+        (TFT/Mamba/iTransformer/KAN/WaveNet plus the v16b XGBoost
+        baseline), but the dashboard surfaced none of it — operator
+        couldn't see which expert contributed what to the latest
+        signal or whether any architecture had degraded.
+
+        Aggregates three sources, each per-expert:
+
+        1. **`models/registry.json`** — canonical for trained_at,
+           status, n_features, val metrics (accuracy / AUC / Brier).
+        2. **`data/research/tournament_state_crypto.json`** — when
+           present, surfaces tournament leaderboard rolling metrics
+           (mean_ic / last_ic / consecutive_lead_rounds). Empty
+           until the first crypto tournament round.
+        3. **`data/validator_outcomes.jsonl`** — last-signal direction
+           per expert, derived from the most-recent settlement event
+           with a `model_id` matching the expert. Empty until the
+           shadow paper trader has settled at least one contract.
+
+        Each sub-source is best-effort; missing files yield empty
+        fields, never errors.
+        """
+        out: dict[str, Any] = {
+            "experts": [],
+            "cohort_label": "v17",
+            "baseline_model_id": "crypto_v16b",
+        }
+
+        # ── 1. Registry — canonical training state.
+        registry_path = project_root / "models" / "registry.json"
+        registry: dict[str, Any] = {}
+        if registry_path.is_file():
+            try:
+                registry = json.loads(registry_path.read_text())
+            except (OSError, json.JSONDecodeError) as exc:
+                logger.warning("crypto-experts: registry read failed: %s", exc)
+                return {**out, "status": "registry_corrupt", "detail": str(exc)}
+        else:
+            return {**out, "status": "registry_missing"}
+
+        # Cohort filter: every `crypto_*_v17` entry + the v16b baseline.
+        cohort_ids = sorted(
+            k
+            for k in registry
+            if (k.startswith("crypto_") and k.endswith("_v17") and k != "crypto_v17")
+            or k == "crypto_v16b"
+        )
+
+        # ── 2. Tournament state (optional).
+        tournament_path = project_root / "data" / "research" / "tournament_state_crypto.json"
+        leaderboard: dict[str, dict[str, Any]] = {}
+        if tournament_path.is_file():
+            try:
+                blob = json.loads(tournament_path.read_text())
+                entries = blob.get("leaderboard") or blob.get("entries") or []
+                if isinstance(entries, list):
+                    for e in entries:
+                        if not isinstance(e, dict):
+                            continue
+                        name = e.get("challenger_name") or e.get("model_id")
+                        if name:
+                            leaderboard[str(name)] = e
+            except (OSError, json.JSONDecodeError):
+                pass
+
+        # ── 3. Last-signal per expert from validator_outcomes.
+        # Read last ~1000 lines of jsonl (newest events). One pass,
+        # remember newest per model_id.
+        outcomes_path = project_root / "data" / "validator_outcomes.jsonl"
+        last_signal: dict[str, dict[str, Any]] = {}
+        if outcomes_path.is_file():
+            try:
+                lines = outcomes_path.read_text().splitlines()[-1000:]
+                for line in reversed(lines):
+                    if not line.strip():
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    mid = row.get("model_id")
+                    if mid and mid not in last_signal:
+                        last_signal[mid] = row
+            except OSError:
+                pass
+
+        # ── Compose per-expert rows.
+        for mid in cohort_ids:
+            entry = registry.get(mid) or {}
+            if not isinstance(entry, dict):
+                continue
+            metrics = entry.get("metrics") or {}
+            lb = leaderboard.get(mid) or {}
+            sig = last_signal.get(mid) or {}
+            sig_prob = sig.get("signal_predicted_prob") or sig.get("predicted_prob")
+            direction: str | None = None
+            if isinstance(sig_prob, int | float):
+                # >0.55 = long lean; <0.45 = short lean; in-between neutral.
+                if sig_prob > 0.55:
+                    direction = "long"
+                elif sig_prob < 0.45:
+                    direction = "short"
+                else:
+                    direction = "neutral"
+            out["experts"].append(
+                {
+                    "model_id": mid,
+                    "architecture": (
+                        mid.replace("crypto_", "").replace("_v17", "")
+                        if "_v17" in mid
+                        else "xgboost"
+                    ),
+                    "status": entry.get("status"),
+                    "trained_at": entry.get("trained_at"),
+                    "n_features": entry.get("n_features"),
+                    "val_brier": metrics.get("brier") if isinstance(metrics, dict) else None,
+                    "val_auc": metrics.get("auc") if isinstance(metrics, dict) else None,
+                    "val_accuracy": metrics.get("accuracy") if isinstance(metrics, dict) else None,
+                    "tournament_mean_ic": lb.get("mean_ic"),
+                    "tournament_last_ic": lb.get("last_ic"),
+                    "tournament_consecutive_lead_rounds": lb.get("consecutive_lead_rounds"),
+                    "tournament_n_rounds": lb.get("n_rounds"),
+                    "last_signal_prob": sig_prob,
+                    "last_signal_direction": direction,
+                    "last_signal_at": sig.get("settled_at") or sig.get("ts"),
+                }
+            )
+
+        out["status"] = "ok"
+        out["n_experts"] = len(out["experts"])
+        out["tournament_populated"] = bool(leaderboard)
+        out["signals_populated"] = bool(last_signal)
+        return out
+
     @router.get("/api/portal/rolling-ic")
     async def api_portal_rolling_ic(
         days: int = Query(default=365, ge=30, le=730),
