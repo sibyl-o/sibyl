@@ -133,6 +133,14 @@ dev = [
     "mypy>=1.13",
     "sibyl[nfl]",
     "sibyl[ibkr]",
+    # 2026-05-25: monitoring tests (test_metrics_expanded, test_ops_dashboard)
+    # import sibyl.monitoring.metrics + ops_dashboard at module top, which
+    # eagerly imports prometheus_client + fastapi. CI installs
+    # --extra dev --extra dashboard explicitly (.github/workflows/test.yml:78);
+    # local `uv sync --extra dev` alone would skip those tests with a
+    # collection error. Self-extra pulls dashboard in so the canonical dev
+    # workflow `uv run pytest tests/ -q` Just Works after `--extra dev`.
+    "sibyl[dashboard]",
 ]
 
 [project.scripts]

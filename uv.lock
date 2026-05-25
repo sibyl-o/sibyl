@@ -3157,11 +3157,13 @@ deep = [
     { name = "torch", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.14' and sys_platform == 'darwin'" },
 ]
 dev = [
+    { name = "fastapi", marker = "(python_full_version < '3.14' and sys_platform == 'darwin') or (python_full_version < '3.14' and sys_platform == 'linux')" },
     { name = "hypothesis", marker = "(python_full_version < '3.14' and sys_platform == 'darwin') or (python_full_version < '3.14' and sys_platform == 'linux')" },
     { name = "ib-async", marker = "(python_full_version < '3.14' and sys_platform == 'darwin') or (python_full_version < '3.14' and sys_platform == 'linux')" },
     { name = "mypy", marker = "(python_full_version < '3.14' and sys_platform == 'darwin') or (python_full_version < '3.14' and sys_platform == 'linux')" },
     { name = "numpy", marker = "(python_full_version < '3.14' and sys_platform == 'darwin') or (python_full_version < '3.14' and sys_platform == 'linux')" },
     { name = "pandas", marker = "(python_full_version < '3.14' and sys_platform == 'darwin') or (python_full_version < '3.14' and sys_platform == 'linux')" },
+    { name = "prometheus-client", marker = "(python_full_version < '3.14' and sys_platform == 'darwin') or (python_full_version < '3.14' and sys_platform == 'linux')" },
     { name = "psycopg2-binary", marker = "(python_full_version < '3.14' and sys_platform == 'darwin') or (python_full_version < '3.14' and sys_platform == 'linux')" },
     { name = "pytest", marker = "(python_full_version < '3.14' and sys_platform == 'darwin') or (python_full_version < '3.14' and sys_platform == 'linux')" },
     { name = "pytest-asyncio", marker = "(python_full_version < '3.14' and sys_platform == 'darwin') or (python_full_version < '3.14' and sys_platform == 'linux')" },
@@ -3173,6 +3175,7 @@ dev = [
     { name = "ruff", marker = "(python_full_version < '3.14' and sys_platform == 'darwin') or (python_full_version < '3.14' and sys_platform == 'linux')" },
     { name = "scikit-learn", marker = "(python_full_version < '3.14' and sys_platform == 'darwin') or (python_full_version < '3.14' and sys_platform == 'linux')" },
     { name = "scipy", marker = "(python_full_version < '3.14' and sys_platform == 'darwin') or (python_full_version < '3.14' and sys_platform == 'linux')" },
+    { name = "uvicorn", extra = ["standard"], marker = "(python_full_version < '3.14' and sys_platform == 'darwin') or (python_full_version < '3.14' and sys_platform == 'linux')" },
     { name = "xgboost", marker = "(python_full_version < '3.14' and sys_platform == 'darwin') or (python_full_version < '3.14' and sys_platform == 'linux')" },
 ]
 duckdb = [
@@ -3340,6 +3343,7 @@ requires-dist = [
     { name = "sentence-transformers", marker = "extra == 'rag'", specifier = ">=2.2" },
     { name = "shap", marker = "extra == 'crypto-ml'", specifier = ">=0.51.0" },
     { name = "sibyl", extras = ["claude", "nfl", "mlb", "fomc-nlp", "dashboard", "crypto-ml", "deep", "ibkr", "public", "db", "duckdb", "rl", "serving", "rag", "prefect", "ops", "openclaw"], marker = "extra == 'prod'" },
+    { name = "sibyl", extras = ["dashboard"], marker = "extra == 'dev'" },
     { name = "sibyl", extras = ["ibkr"], marker = "extra == 'dev'" },
     { name = "sibyl", extras = ["nfl"], marker = "extra == 'dev'" },
     { name = "slack-bolt", marker = "extra == 'ops'", specifier = ">=1.28.0" },
