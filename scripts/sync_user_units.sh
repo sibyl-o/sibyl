@@ -23,6 +23,14 @@
 #   - runs `systemctl --user daemon-reload` once if anything changed
 #   - prints a hint for newly-installed timers (operator must explicitly
 #     `systemctl --user enable --now <name>.timer` once)
+#   - auto-enables newly-installed services with `WantedBy=default.target`
+#     so they fire on next boot. (2026-05-25: prior to this, the 4
+#     IPC producers had to be hand-enabled after sync, and the tmpfs
+#     reboot then wiped /tmp/sibyl-dx until the next timer fire because
+#     producers weren't yet boot-enabled. The auto-enable closes that
+#     gap. Only fires for NEW files — operator can later
+#     `systemctl --user disable <svc>` and the next sync won't
+#     resurrect.)
 #
 # Exits 0 unconditionally — never block a deploy on per-file errors.
 
@@ -40,6 +48,7 @@ mkdir -p "$DST_DIR"
 
 changed=0
 new_timers=()
+new_services_to_enable=()
 
 for src in "$SRC_DIR"/*.service "$SRC_DIR"/*.timer "$SRC_DIR"/*.slice; do
     [ -e "$src" ] || continue
@@ -51,7 +60,18 @@ for src in "$SRC_DIR"/*.service "$SRC_DIR"/*.timer "$SRC_DIR"/*.slice; do
         changed=$((changed + 1))
         echo "sync_user_units: installed $name (NEW)" >&2
         case "$name" in
-            *.timer) new_timers+=("$name") ;;
+            *.timer)
+                new_timers+=("$name")
+                ;;
+            *.service)
+                # Auto-enable services that explicitly opt into boot-time
+                # firing via WantedBy=default.target. Grep the source
+                # file (not the destination) since they're identical at
+                # this point and src is the canonical form.
+                if grep -qE "^WantedBy=.*default\.target" "$src"; then
+                    new_services_to_enable+=("$name")
+                fi
+                ;;
         esac
     elif ! cmp -s "$src" "$dst"; then
         cp "$src" "$dst"
@@ -87,6 +107,21 @@ if [ "${#new_timers[@]}" -gt 0 ]; then
     echo "sync_user_units: NEW timers — enable each with:" >&2
     for t in "${new_timers[@]}"; do
         echo "  systemctl --user enable --now $t" >&2
+    done
+fi
+
+# Auto-enable new services with WantedBy=default.target so they fire
+# on next boot without operator intervention. Do NOT --now them; the
+# next reboot will trigger them at the right moment in the boot graph.
+# If a service should also fire RIGHT NOW (rare for boot-time IPC
+# producers), operator can `systemctl --user start <svc>` after sync.
+if [ "${#new_services_to_enable[@]}" -gt 0 ]; then
+    for s in "${new_services_to_enable[@]}"; do
+        if systemctl --user enable "$s" 2>/dev/null; then
+            echo "sync_user_units: auto-enabled $s (WantedBy=default.target)" >&2
+        else
+            echo "sync_user_units: WARN failed to enable $s — try: systemctl --user enable $s" >&2
+        fi
     done
 fi
 
