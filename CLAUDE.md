@@ -277,6 +277,61 @@ Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx
 - **Flash crash**: Composite CUSUM+VPIN+spread blow-out detector, auto-trips kill switch with 600s cooldown
 - **Build**: `cd ocaml && eval $(opam env) && dune build && dune test`
 
+## Dashboard hardening (audit 2026-05-24)
+
+Six related changes landed this audit closeout. Future readers should
+understand them as a unit:
+
+- **`STALE_GRACE_FACTOR = 1.5`** in `src/sibyl/monitoring/ops_dashboard.py`
+  applies a grace multiplier to per-source freshness thresholds.
+  Daily-cadence sources stay `warn` (amber) in the 24h-36h band
+  instead of jumping straight to `stale` (red) at the cadence
+  boundary. Pre-fix, ~17 cells lit red every day under normal
+  operation.
+- **Worklist anomaly dedup** in `portal_routes.py:api_portal_worklist`
+  groups anomaly lessons by `lesson.detail['dedup_key']`
+  (populated by `learning/anomaly_to_ticket.py`). Cascades like the
+  MLB empty-side bug stop showing 10+ near-identical rows.
+- **`TradeApprovalGate` modes** (`off`/`observe`/`live`) wired into
+  `LiveTrader._trade_approval_check`. `sibyl-paper-crypto.service`
+  ships pinned to `observe`. Per ADR-005 §"PROMOTE auto-execution
+  asymmetry" — paper→shadow is autonomous; shadow→live is gated.
+- **`SettlementEvent` empty-side guard** in
+  `execution/live_trader.py` infers YES for Kalshi binary contracts
+  and BUY for equities when `sig_data['side']` is empty. Stops the
+  MLB EXPLAIN cascade at the source.
+- **`lessons_vector.health_check()`** five-state probe surfaces on
+  `sibyl_lessons_search` MCP tool + `/api/portal/lessons/embeddings_status`.
+- **Migration 023** — `caused_by_lesson_id` / `caused_by_ticket_id` FKs
+  cross-link the flywheel (anomaly → ticket → tournament → lesson).
+
+New dashboard endpoints from the same audit (all in `portal_routes.py`):
+
+| Endpoint | What |
+|---|---|
+| `/api/portal/futures` | ADR-003 futures production-layer visibility (positions, TSMOM signals, beta-hedge target, CME roll calendar, allocation) |
+| `/api/portal/dx-live` | OCaml DX vol regime + top contract edges (parsed values, not just freshness) |
+| `/api/portal/festina/ocaml-outputs` | vol_term / vrp / stress_headroom values (sign-honest proxies caveat) |
+| `/api/portal/rolling-ic` | Per-domain rolling Rank IC with ADR-002 0.08 trigger threshold |
+| `/api/portal/calendar/24h` | Next-24h operational calendar (settlements + timers + macro events) |
+| `/api/portal/lessons/embeddings_status` | LanceDB sidecar health |
+
+New page: `/portal/futures` (nav `g u`). Updated pages: live (Portfolio
+Greeks + DX live cards), festina (OCaml outputs strip), paper-trading
+(multi-horizon + DX strategies tables), alpha-health (rolling IC
+scorecard), tomorrow (next-24h calendar), cicd (repeat-offender panel).
+
+**Working-as-designed footers** were added to alpha-health, paper-soak,
+and tomorrow pages so future audits don't reflag the same expected-empty
+states (e.g. 0 auto-promotions in 7d is by-design because the gate
+requires 4 weekly lead rounds).
+
+**Operator-side gotcha**: `git pull` on gmk is plain `git pull` (the
+operator's `main` checkout already tracks `origin/main`). The
+`scripts/sync_user_units.sh` script handles user-scope systemd units
+after the pull; system-scope units need `sudo cp` + `sudo systemctl
+daemon-reload` for unit-file updates.
+
 ## Local Development Services
 
 **First-time Mac setup:** see [`docs/DEV_SETUP.md`](docs/DEV_SETUP.md). Short version: `cp .env.example .env && just dev-up`. The bootstrap script (`scripts/sibyl-dev-bootstrap.sh`) is idempotent — re-running is safe. `just` lists all dev recipes.

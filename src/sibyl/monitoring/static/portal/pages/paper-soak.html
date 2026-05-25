@@ -4,6 +4,23 @@
   <span class="muted">ADR-004 promotion gate · 60s refresh</span>
 </div>
 
+<!-- Working-as-designed explainer (audit 2026-05-24 Batch 4 §4b).
+     A domain enters soak only when one of its models reaches
+     `shadow_production` or `production` status in the registry.
+     Currently only `equities_v7` qualifies; the other 7 domains
+     correctly show NOT_IN_SOAK. Documenting here so the operator
+     doesn't read 7/8 NOT_IN_SOAK as a regression. -->
+<div class="muted" style="font-size: 11px; margin-bottom: 12px; padding: 8px 12px; border-left: 2px solid #444">
+  <strong>Why do most domains show NOT_IN_SOAK?</strong>
+  A domain enters soak only when a model reaches
+  <code>shadow_production</code> status. Today only
+  <code>equities_v7</code> qualifies; the other domains have
+  experimental models only. They'll appear on this board once the
+  tournament auto-promotes a candidate (which requires the gate
+  documented on
+  <a href="#alpha-health">/portal/alpha-health</a>).
+</div>
+
 <div class="grid cols-12">
   <div class="span-12">
     <div class="widget" data-widget-id="paper-soak-board">
