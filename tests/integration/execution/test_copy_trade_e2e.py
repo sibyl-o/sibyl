@@ -125,9 +125,7 @@ class TestCopyTradeE2E:
         sig2 = _make_signal(wallet="0xB", name="Bob", token_id="tok_2", convergence=4)
         sig_filtered = _make_signal(wallet="0xC", name="Charlie", token_id="tok_3", convergence=0)
 
-        fills = asyncio.run(
-            executor.execute_batch([sig1, sig2, sig_filtered])
-        )
+        fills = asyncio.run(executor.execute_batch([sig1, sig2, sig_filtered]))
 
         assert len(fills) == 2
         assert fills[0]["token_id"] == "tok_1"
