@@ -41,7 +41,7 @@ import json
 import logging
 import shutil
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +53,19 @@ logger = logging.getLogger(__name__)
 EXPERIMENTAL_KEEP_N: int = 5
 DEPRECATED_ARCHIVE_AFTER_DAYS: int = 90
 FAILED_DELETE_AFTER_DAYS: int = 30
+
+# Grace period for newly-trained experimental models. Without it the
+# "keep last 5 per domain" rule fires immediately after an operator
+# kicks off a manual ablation that pushes the per-domain count past 5
+# — the new entry gets archived inside the same hour as training
+# completes, before the operator has time to promote it to
+# `shadow_production`. The 2026-05-25 PR-2.E3 ablation outputs lost
+# this race; F2 (#409) documents the workaround.
+#
+# 24h is enough that the daily cleanup timer at 00:03 won't sweep
+# something trained yesterday afternoon, while still leaving the
+# "keep last 5" guarantee intact on a steady-state cadence.
+EXPERIMENTAL_GRACE_PERIOD_HOURS: int = 24
 
 # Domains we sweep. Sourced from CLAUDE.md "7 domains" + "futures"
 # (ADR-003) + the "sector" historic experimental entry. Adding a
@@ -218,25 +231,46 @@ def trim_experimental(
     *,
     dry_run: bool,
     keep_n: int = EXPERIMENTAL_KEEP_N,
+    now: datetime | None = None,
+    grace_period_hours: int = EXPERIMENTAL_GRACE_PERIOD_HOURS,
 ) -> list[dict[str, Any]]:
     """Archive experimental entries beyond the last ``keep_n`` by training date.
 
-    Sort by ``trained_at`` descending; keep the first ``keep_n``;
+    Sort by ``trained_at`` descending; keep the first ``keep_n`` plus
+    any entry younger than ``grace_period_hours`` (default 24h);
     archive the rest. Archive (not delete) so historical artifacts
     remain inspectable.
+
+    The grace period prevents the "operator runs manual ablation →
+    immediately archived before promotion" race that bit the
+    2026-05-25 PR-2.E3 ablations. Without it a domain at the
+    ``keep_n`` ceiling instantly archives the new train; with it the
+    operator has a full day to flip status to ``shadow_production``
+    (which is permanent-retention).
     """
     entries = registry.list_all(domain=domain, status="experimental")
     # Skip already-archived (path under _archive/)
     candidates = [e for e in entries if not e.path.startswith("models/_archive/")]
     if len(candidates) <= keep_n:
         return []
+    now = now or datetime.now(UTC)
+    grace_cutoff = now - timedelta(hours=grace_period_hours)
+
     # Sort by training date, newest first
     sorted_entries = sorted(
         candidates,
         key=lambda e: _parse_iso(e.trained_at) or datetime.min.replace(tzinfo=UTC),
         reverse=True,
     )
-    to_archive = sorted_entries[keep_n:]
+    # Past the keep_n cap, archive only those trained more than
+    # grace_period_hours ago. Younger entries are protected from this
+    # cycle and will be re-evaluated tomorrow.
+    over_cap = sorted_entries[keep_n:]
+    to_archive = [
+        e
+        for e in over_cap
+        if (_parse_iso(e.trained_at) or datetime.min.replace(tzinfo=UTC)) < grace_cutoff
+    ]
     return [_archive_one(repo, e, registry, dry_run=dry_run) for e in to_archive]
 
 
@@ -262,7 +296,7 @@ def run_cleanup(
             delete_aged_failed(repo, registry, domain, now=now, dry_run=dry_run)
         )
         summary["trimmed_experimental"].extend(
-            trim_experimental(repo, registry, domain, dry_run=dry_run)
+            trim_experimental(repo, registry, domain, dry_run=dry_run, now=now)
         )
     return summary
 

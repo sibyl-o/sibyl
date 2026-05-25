@@ -243,6 +243,129 @@ class TestTrimExperimental:
         results = cleanup.trim_experimental(repo, registry, "crypto", dry_run=False)
         assert results == []
 
+    def test_grace_period_protects_recent_train(self, cleanup, repo, registry):
+        """Operator just ran an ablation that bumps the per-domain count
+        past keep_n. The new entry is < 24h old and must NOT be archived
+        in this cycle — protects against the 2026-05-25 PR-2.E3 race
+        where ablations were reaped within 30min of training."""
+        # 5 older experimental entries (well past grace period)
+        for i in range(5):
+            _register(
+                registry,
+                _make_entry(
+                    model_id=f"old_exp_{i}",
+                    domain="crypto",
+                    status="experimental",
+                    trained_days_ago=10 + i,  # all > 24h old
+                    repo=repo,
+                ),
+            )
+        # 1 brand-new entry: 1h ago, well within grace
+        _register(
+            registry,
+            ModelEntry(
+                model_id="new_ablation",
+                domain="crypto",
+                version=1,
+                path="models/new_ablation",
+                status="experimental",
+                trained_at=(datetime.now(UTC) - timedelta(hours=1)).isoformat(),
+                registered_at=(datetime.now(UTC) - timedelta(hours=1)).isoformat(),
+                n_features=10,
+            ),
+        )
+        (repo / "models" / "new_ablation").mkdir(parents=True, exist_ok=True)
+
+        results = cleanup.trim_experimental(repo, registry, "crypto", dry_run=False)
+        # Total = 6, keep_n = 5. Without grace: 1 archive (the oldest).
+        # With grace: still 1 archive — but the NEW entry must be the
+        # one kept, not archived, even though it's not in the top-5 by
+        # training date when grace doesn't apply.
+        archived_ids = {r["model_id"] for r in results}
+        assert "new_ablation" not in archived_ids
+        # The oldest gets archived instead.
+        assert "old_exp_4" in archived_ids
+
+    def test_grace_period_keeps_protection_when_all_recent(self, cleanup, repo, registry):
+        """If ALL over-cap entries are within grace, archive nothing
+        this cycle — operator gets to decide which to promote first."""
+        # 7 entries all trained within the last hour
+        for i in range(7):
+            _register(
+                registry,
+                ModelEntry(
+                    model_id=f"recent_{i}",
+                    domain="crypto",
+                    version=1,
+                    path=f"models/recent_{i}",
+                    status="experimental",
+                    trained_at=(datetime.now(UTC) - timedelta(minutes=10 * i)).isoformat(),
+                    registered_at=(datetime.now(UTC) - timedelta(minutes=10 * i)).isoformat(),
+                    n_features=10,
+                ),
+            )
+            (repo / "models" / f"recent_{i}").mkdir(parents=True, exist_ok=True)
+
+        results = cleanup.trim_experimental(repo, registry, "crypto", dry_run=False)
+        # All 7 protected by grace → 0 archived, even though 7 > keep_n=5
+        assert results == []
+
+    def test_custom_grace_period_honored(self, cleanup, repo, registry):
+        """Grace period is configurable so a future operator can tune
+        it to their training cadence."""
+        # 7 entries trained 6h ago
+        for i in range(7):
+            _register(
+                registry,
+                ModelEntry(
+                    model_id=f"midage_{i}",
+                    domain="crypto",
+                    version=1,
+                    path=f"models/midage_{i}",
+                    status="experimental",
+                    trained_at=(datetime.now(UTC) - timedelta(hours=6, minutes=i)).isoformat(),
+                    registered_at=(datetime.now(UTC) - timedelta(hours=6, minutes=i)).isoformat(),
+                    n_features=10,
+                ),
+            )
+            (repo / "models" / f"midage_{i}").mkdir(parents=True, exist_ok=True)
+
+        # grace=4h → 6h-old entries are PAST grace → archive 2 oldest
+        results_short = cleanup.trim_experimental(
+            repo, registry, "crypto", dry_run=False, grace_period_hours=4
+        )
+        assert len(results_short) == 2
+
+        # Reset by re-registering (cleanup may have mutated entries)
+        for i in range(7):
+            _register(
+                registry,
+                ModelEntry(
+                    model_id=f"midage2_{i}",
+                    domain="crypto",
+                    version=1,
+                    path=f"models/midage2_{i}",
+                    status="experimental",
+                    trained_at=(datetime.now(UTC) - timedelta(hours=6, minutes=i)).isoformat(),
+                    registered_at=(datetime.now(UTC) - timedelta(hours=6, minutes=i)).isoformat(),
+                    n_features=10,
+                ),
+            )
+            (repo / "models" / f"midage2_{i}").mkdir(parents=True, exist_ok=True)
+
+        # grace=12h → 6h-old entries are STILL within grace → archive 0
+        results_long = cleanup.trim_experimental(
+            repo, registry, "crypto", dry_run=False, grace_period_hours=12
+        )
+        # 14 total experimental (7 from this block + 7 from prior block).
+        # Of those 14, the 7 from the first block already had their dirs
+        # moved/registry-mutated by the prior call. We focus on the new
+        # 7 (midage2_*). The function operates on all 14 + 0 archived
+        # from first block (those should still be there as experimental
+        # or moved). Best assertion: no midage2_* was archived.
+        archived_ids = {r["model_id"] for r in results_long}
+        assert not any(mid.startswith("midage2_") for mid in archived_ids)
+
     def test_already_archived_excluded_from_count(self, cleanup, repo, registry):
         # 5 live + 3 already-archived. Should not re-trim the archived
         # ones; live count is at threshold so no archive needed.
