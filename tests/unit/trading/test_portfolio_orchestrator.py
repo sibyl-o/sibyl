@@ -571,3 +571,143 @@ class TestBookSplit:
         assert loaded is not None
         assert loaded["equities"]["bankroll_cents"] == 700_000
         assert loaded["futures"]["bankroll_cents"] == 300_000
+
+
+# ---- Book-share bias wiring (PR-6b / FU2) ----
+
+
+class TestBookBias:
+    """allocate_book_split() with the ES stress-headroom bias function
+    wired in. Bias is enabled by default; kill-switches in
+    compute_futures_share_bias() keep it safe."""
+
+    def _patch_comp(self, *, equity_scores: dict | None = None, es_scores: dict | None = None):
+        """Patch read_stress_soak_comparison to return a synthetic comparison."""
+        from sibyl.ipc.festina_artifacts import StressHeadroomEntry, StressSoakComparison
+
+        equity = (
+            StressHeadroomEntry(
+                as_of="2026-05-25T22:00:00Z",
+                source="stress_headroom",
+                scores=dict(equity_scores),
+            )
+            if equity_scores is not None
+            else None
+        )
+        es = (
+            StressHeadroomEntry(
+                as_of="2026-05-25T22:00:00Z",
+                source="es_stress_headroom",
+                scores=dict(es_scores),
+            )
+            if es_scores is not None
+            else None
+        )
+        comp = StressSoakComparison(equity=equity, es=es)
+        return patch(
+            "sibyl.ipc.festina_artifacts.read_stress_soak_comparison",
+            return_value=comp,
+        )
+
+    def test_no_es_artifact_skips_bias(self) -> None:
+        """ES missing → bias function returns biased=False → weights unchanged."""
+        config = OrchestratorConfig(total_bankroll_cents=1_000_000)
+        orch = PortfolioOrchestrator(config)
+        with self._patch_comp(equity_scores={"AAPL": -0.10}):
+            result = orch.allocate_book_split()
+        assert result.weights["equities"] == pytest.approx(0.70)
+        assert result.weights["futures"] == pytest.approx(0.30)
+        assert result.book_bias_applied is not None
+        assert result.book_bias_applied.biased is False
+        assert result.book_bias_applied.reason == "es_artifact_missing"
+
+    def test_sign_disagreement_skips_bias(self) -> None:
+        """Equity negative + ES positive → soak-gate fires → no bias."""
+        config = OrchestratorConfig(total_bankroll_cents=1_000_000)
+        orch = PortfolioOrchestrator(config)
+        with self._patch_comp(equity_scores={"A": -0.10}, es_scores={"ES": 0.15}):
+            result = orch.allocate_book_split()
+        assert result.weights["equities"] == pytest.approx(0.70)
+        assert result.weights["futures"] == pytest.approx(0.30)
+        assert result.book_bias_applied is not None
+        assert result.book_bias_applied.biased is False
+        assert result.book_bias_applied.reason == "sign_disagreement_with_equity_proxy"
+
+    def test_stress_detected_biases_toward_floor(self) -> None:
+        """Both sides strongly negative → bias toward less futures."""
+        config = OrchestratorConfig(total_bankroll_cents=1_000_000)
+        orch = PortfolioOrchestrator(config)
+        with self._patch_comp(equity_scores={"A": -0.10}, es_scores={"ES": -0.40}):
+            result = orch.allocate_book_split()
+        # Stress → futures share goes DOWN from 0.30
+        assert result.weights["futures"] < 0.30
+        # Equities + futures sum preserved
+        assert result.weights["equities"] + result.weights["futures"] == pytest.approx(1.0)
+        assert result.book_bias_applied is not None
+        assert result.book_bias_applied.biased is True
+        assert result.book_bias_applied.reason == "stress_detected"
+
+    def test_favorable_biases_toward_ceil(self) -> None:
+        """Both sides strongly positive → bias toward more futures."""
+        config = OrchestratorConfig(total_bankroll_cents=1_000_000)
+        orch = PortfolioOrchestrator(config)
+        with self._patch_comp(equity_scores={"A": 0.10}, es_scores={"ES": 0.40}):
+            result = orch.allocate_book_split()
+        # Favorable → futures share goes UP from 0.30
+        assert result.weights["futures"] > 0.30
+        assert result.weights["equities"] + result.weights["futures"] == pytest.approx(1.0)
+        assert result.book_bias_applied is not None
+        assert result.book_bias_applied.biased is True
+        assert result.book_bias_applied.reason == "favorable_headroom"
+
+    def test_apply_book_bias_false_skips_entirely(self) -> None:
+        """apply_book_bias=False → book_bias_applied is None + no IPC read."""
+        config = OrchestratorConfig(
+            total_bankroll_cents=1_000_000,
+            apply_book_bias=False,
+        )
+        orch = PortfolioOrchestrator(config)
+        with self._patch_comp(equity_scores={"A": -0.10}, es_scores={"ES": -0.40}) as mock:
+            result = orch.allocate_book_split()
+        mock.assert_not_called()
+        assert result.book_bias_applied is None
+        assert result.weights["equities"] == pytest.approx(0.70)
+        assert result.weights["futures"] == pytest.approx(0.30)
+
+    def test_bankroll_cents_reflect_biased_weights(self) -> None:
+        """Bankroll allocation follows the biased weights, not defaults."""
+        config = OrchestratorConfig(total_bankroll_cents=1_000_000)
+        orch = PortfolioOrchestrator(config)
+        with self._patch_comp(equity_scores={"A": -0.10}, es_scores={"ES": -0.40}):
+            result = orch.allocate_book_split()
+        # Stress reduces futures share; bankroll for futures < 300k
+        assert result.bankroll_cents["futures"] < 300_000
+        assert result.bankroll_cents["equities"] + result.bankroll_cents["futures"] == 1_000_000
+
+    def test_missing_futures_domain_skips_bias(self) -> None:
+        """If 'futures' not in book_domains, bias has nothing to apply against."""
+        config = OrchestratorConfig(
+            book_domains=["equities", "synth"],
+            book_default_weights={"equities": 0.80, "synth": 0.20},
+            total_bankroll_cents=1_000_000,
+        )
+        orch = PortfolioOrchestrator(config)
+        with self._patch_comp(equity_scores={"A": -0.10}, es_scores={"ES": -0.40}):
+            result = orch.allocate_book_split()
+        assert result.book_bias_applied is None
+        assert result.weights["equities"] == pytest.approx(0.80)
+        assert result.weights["synth"] == pytest.approx(0.20)
+
+    def test_ipc_read_failure_fail_soft(self) -> None:
+        """IPC read raising → caught + logged, no bias applied."""
+        config = OrchestratorConfig(total_bankroll_cents=1_000_000)
+        orch = PortfolioOrchestrator(config)
+        with patch(
+            "sibyl.ipc.festina_artifacts.read_stress_soak_comparison",
+            side_effect=OSError("disk failure"),
+        ):
+            result = orch.allocate_book_split()
+        # Defaults preserved, no crash
+        assert result.weights["equities"] == pytest.approx(0.70)
+        assert result.weights["futures"] == pytest.approx(0.30)
+        assert result.book_bias_applied is None

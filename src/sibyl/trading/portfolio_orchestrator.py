@@ -26,6 +26,7 @@ import pandas as pd
 
 if TYPE_CHECKING:
     from sibyl.learning.regime_state import RegimeState
+    from sibyl.trading.es_stress_bias import StressBiasResult
 
 logger = logging.getLogger(__name__)
 
@@ -225,6 +226,11 @@ class AllocationResult:
     vol_target_leverage: float = 1.0  # Vol targeting multiplier (Item 1.7)
     regime_state: RegimeState | None = None  # Composite regime state (Item 2)
     updated_at: str = ""
+    # PR-6b / FU2: bias-adjustment reasoning trail for the book-share
+    # split. Populated by ``allocate_book_split()`` when bias is wired;
+    # None means either the bias function declined (kill-switch fired)
+    # or ``apply_book_bias=False`` is set in the orchestrator config.
+    book_bias_applied: StressBiasResult | None = None
 
 
 class PortfolioOrchestrator:
@@ -437,12 +443,21 @@ class PortfolioOrchestrator:
             is 1.0 — those concepts don't apply at the book level.
 
         Notes:
-            PR-6b will add a bias-adjustment step here when
-            ``apply_book_bias`` is True. PR-6a ships the substrate;
-            until PR-6b lands, the weights are literally the
+            When ``apply_book_bias=True`` (default), reads the ES
+            stress-headroom artifacts via
+            :func:`sibyl.ipc.festina_artifacts.read_stress_soak_comparison`
+            and adjusts the equities↔futures weights using
+            :func:`compute_futures_share_bias`. The bias function has
+            built-in kill-switches (returns ``base`` when artifact
+            missing or sign disagreement with the equity proxy), so
+            Day-1 behavior with no ES soak data = identical to the
             configured defaults.
+
+            ``apply_book_bias=False`` skips the bias path entirely;
+            ``book_bias_applied`` in the result is ``None``.
         """
         weights = self._book_default_weights_normalized()
+        bias_result = self._apply_book_bias(weights) if self._config.apply_book_bias else None
 
         total = self._config.total_bankroll_cents
         bankroll_cents = {d: int(total * w) for d, w in weights.items()}
@@ -463,7 +478,75 @@ class PortfolioOrchestrator:
             vol_target_leverage=1.0,
             regime_state=None,
             updated_at=datetime.now(UTC).isoformat(),
+            book_bias_applied=bias_result,
         )
+
+    def _apply_book_bias(self, weights: dict[str, float]) -> StressBiasResult | None:
+        """Rescale equities↔futures weights using the ES stress-headroom bias.
+
+        Mutates ``weights`` in place when the bias function declines to
+        skip (``StressBiasResult.biased=True``). Other domain keys are
+        untouched — the bias only redistributes between equities and
+        futures, preserving their combined share of the book.
+
+        Returns the :class:`StressBiasResult` reasoning trail so the
+        dashboard can show the operator WHY a particular share was
+        chosen. Returns ``None`` when the orchestrator's book_domains
+        don't include both 'equities' and 'futures' (in which case the
+        bias function has nothing to apply against).
+
+        Kill-switches that prevent any mutation:
+            - ``"equities" not in book_domains`` or ``"futures" not in book_domains``
+            - ``StressBiasResult.biased is False`` (artifact missing or
+              sign disagreement — bias function returned ``base``)
+            - IPC read failure (caught + logged at WARNING)
+        """
+        if (
+            "equities" not in self._config.book_domains
+            or "futures" not in self._config.book_domains
+        ):
+            return None
+
+        try:
+            from sibyl.ipc.festina_artifacts import read_stress_soak_comparison
+            from sibyl.trading.es_stress_bias import compute_futures_share_bias
+        except ImportError as exc:  # pragma: no cover — defensive
+            logger.warning("book bias: imports failed: %s", exc)
+            return None
+
+        try:
+            comp = read_stress_soak_comparison()
+        except Exception as exc:  # noqa: BLE001 — fail-soft per FU2 chain
+            logger.warning("book bias: IPC read failed: %s", exc)
+            return None
+
+        # Resolve the current equities↔futures combined share from the
+        # input weights — this becomes the budget the bias redistributes.
+        equity_w = weights["equities"]
+        futures_w = weights["futures"]
+        book_total = equity_w + futures_w
+        if book_total <= 0:
+            return None
+
+        # The bias function's `base` is the futures_share at neutral;
+        # to match the orchestrator's configured default ratio rather
+        # than hard-coding 0.30, derive base from the input weights.
+        configured_base = futures_w / book_total
+
+        bias_result = compute_futures_share_bias(comp, base=configured_base)
+        if not bias_result.biased:
+            # Kill-switch fired (missing artifact / sign disagreement /
+            # disabled). Return the result so the operator can see WHY
+            # bias was skipped, but don't mutate weights.
+            return bias_result
+
+        # Rescale equities + futures so their ratio matches the
+        # recommended share, while preserving their combined book_total.
+        new_futures_w = book_total * bias_result.futures_share
+        new_equity_w = book_total - new_futures_w
+        weights["equities"] = new_equity_w
+        weights["futures"] = new_futures_w
+        return bias_result
 
     def _book_default_weights_normalized(self) -> dict[str, float]:
         """Resolve + normalize the configured book default weights.
