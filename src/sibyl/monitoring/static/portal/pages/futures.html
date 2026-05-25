@@ -1,0 +1,295 @@
+<div class="page-title">
+  Futures · ADR-003 production layer
+  <span class="muted" style="font-size: 11px">
+    ES / MES / NQ / MNQ · TSMOM + beta-hedge · 60s refresh
+  </span>
+</div>
+
+<!-- Top stat strip: allocation snapshot -->
+<div class="grid cols-12" id="futures-strip" style="margin-bottom: 8px; gap: 8px">
+  <div class="span-3" data-stat="futures-base-capital"></div>
+  <div class="span-3" data-stat="futures-open-contracts"></div>
+  <div class="span-3" data-stat="futures-roots"></div>
+  <div class="span-3" data-stat="futures-target-vol"></div>
+</div>
+
+<div class="grid cols-12">
+  <!-- Active positions -->
+  <div class="span-7">
+    <div class="widget" data-widget-id="futures-positions">
+      <div class="widget-header">
+        <span class="title">Active positions</span>
+        <span class="muted" id="futures-positions-summary">paper book</span>
+      </div>
+      <div class="widget-body">
+        <div id="futures-positions-mount"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Beta hedge ratio -->
+  <div class="span-5">
+    <div class="widget" data-widget-id="futures-beta-hedge">
+      <div class="widget-header">
+        <span class="title">Equity-index beta hedge</span>
+        <span class="muted">target hedge contracts to neutralize equity book</span>
+      </div>
+      <div class="widget-body">
+        <div id="futures-beta-hedge-mount"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="grid cols-12" style="margin-top: 8px">
+  <!-- TSMOM signals -->
+  <div class="span-7">
+    <div class="widget" data-widget-id="futures-tsmom">
+      <div class="widget-header">
+        <span class="title">TSMOM signals · per root</span>
+        <span class="muted" id="futures-tsmom-ts">latest cycle</span>
+      </div>
+      <div class="widget-body">
+        <div id="futures-tsmom-mount"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Roll calendar -->
+  <div class="span-5">
+    <div class="widget" data-widget-id="futures-roll">
+      <div class="widget-header">
+        <span class="title">CME roll calendar</span>
+        <span class="muted">days to last-trading-day · front month</span>
+      </div>
+      <div class="widget-body">
+        <div id="futures-roll-mount"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets || {};
+  const state = { pollTimer: null };
+
+  function fmtCents(c) {
+    if (c == null) return "—";
+    return App.fmtUSDDelta ? App.fmtUSDDelta(c / 100) : `$${(c/100).toLocaleString()}`;
+  }
+
+  // ─────────── stat strip ───────────
+  function renderStrip(allocation) {
+    const strip = document.getElementById("futures-strip");
+    if (!strip) return;
+    const base = allocation.base_capital_cents;
+    W.StatCard.render(strip.querySelector("[data-stat=futures-base-capital]"), {
+      title: "BASE CAPITAL",
+      value: base == null ? "—" : fmtCents(base),
+      delta: "configured",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=futures-open-contracts]"), {
+      title: "OPEN CONTRACTS",
+      value: String(allocation.realized_open_contracts ?? 0),
+      delta: `${allocation.realized_open_positions ?? 0} positions`,
+    });
+    const roots = allocation.enabled_roots || [];
+    W.StatCard.render(strip.querySelector("[data-stat=futures-roots]"), {
+      title: "ENABLED ROOTS",
+      value: String(roots.length),
+      delta: roots.join(" "),
+    });
+    const tv = allocation.target_vol_annualized;
+    W.StatCard.render(strip.querySelector("[data-stat=futures-target-vol]"), {
+      title: "TARGET VOL",
+      value: tv == null ? "—" : `${(tv * 100).toFixed(1)}%`,
+      delta: "annualized",
+    });
+  }
+
+  // ─────────── positions ───────────
+  function renderPositions(positions) {
+    const root = document.getElementById("futures-positions-mount");
+    if (!root) return;
+    if (!positions || positions.length === 0) {
+      root.innerHTML = `<div class="muted" style="font-size:11px">
+        no open futures positions — data/paper_futures_state.json absent
+        or empty. The paper-futures trader writes this on every cycle
+        when contracts are open.
+      </div>`;
+      const sum = document.getElementById("futures-positions-summary");
+      if (sum) sum.textContent = "no open positions";
+      return;
+    }
+    W.DenseTable.render(root, {
+      pageSize: 25,
+      search: false,
+      columns: [
+        { key: "contract_id", label: "Contract",
+          render: r => `<strong>${App.escapeHtml(r.contract_id)}</strong>` },
+        { key: "side", label: "Side",
+          render: r => `<span class="badge">${App.escapeHtml(r.side)}</span>` },
+        { key: "quantity", label: "Qty", num: true },
+        { key: "avg_entry_cents", label: "Avg entry",
+          render: r => r.avg_entry_cents == null ? "—"
+            : `${(r.avg_entry_cents / 100).toFixed(2)}` },
+      ],
+      rows: positions,
+    });
+    const sum = document.getElementById("futures-positions-summary");
+    if (sum) sum.textContent = `${positions.length} contracts open`;
+  }
+
+  // ─────────── beta hedge ───────────
+  function renderBetaHedge(bh) {
+    const root = document.getElementById("futures-beta-hedge-mount");
+    if (!root) return;
+    if (!bh || bh.status === "writer_not_wired") {
+      root.innerHTML = `<div class="muted" style="font-size:11px">
+        ${App.escapeHtml(bh && bh.detail
+          ? bh.detail
+          : "Beta-hedge writer not wired yet.")}
+      </div>`;
+      return;
+    }
+    if (bh.status === "error") {
+      root.innerHTML = `<div class="page-error">beta-hedge read failed: ${App.escapeHtml(bh.detail || "?")}</div>`;
+      return;
+    }
+    const dollarBeta = bh.dollar_beta_cents == null ? "—" : fmtCents(bh.dollar_beta_cents);
+    const target = bh.target_hedge_quantity == null ? "—" : String(bh.target_hedge_quantity);
+    const root_ = bh.hedge_root || "?";
+    const front = bh.front_month || "?";
+    const ts = bh.computed_at ? `computed ${App.escapeHtml(bh.computed_at)}` : "";
+    root.innerHTML = `
+      <table class="dense">
+        <tr><th>Dollar beta of equity book</th><td>${dollarBeta}</td></tr>
+        <tr><th>Hedge instrument</th><td>${App.escapeHtml(root_)} · front=${App.escapeHtml(front)}</td></tr>
+        <tr><th>Target contracts (short)</th><td><strong>${target}</strong></td></tr>
+      </table>
+      <div class="muted" style="font-size:10px; margin-top:6px">${ts}</div>
+    `;
+  }
+
+  // ─────────── tsmom ───────────
+  function renderTsmom(tsmom) {
+    const root = document.getElementById("futures-tsmom-mount");
+    const tsEl = document.getElementById("futures-tsmom-ts");
+    if (!root) return;
+    if (!tsmom || tsmom.status === "writer_not_wired") {
+      root.innerHTML = `<div class="muted" style="font-size:11px">
+        ${App.escapeHtml(tsmom && tsmom.detail
+          ? tsmom.detail
+          : "TSMOM signal writer not wired yet.")}
+      </div>`;
+      if (tsEl) tsEl.textContent = "writer not wired";
+      return;
+    }
+    if (tsmom.status === "error") {
+      root.innerHTML = `<div class="page-error">tsmom read failed: ${App.escapeHtml(tsmom.detail || "?")}</div>`;
+      return;
+    }
+    if (tsEl && tsmom.ts) tsEl.textContent = `latest: ${App.escapeHtml(tsmom.ts)}`;
+    const byRoot = tsmom.by_root || {};
+    const rows = Object.entries(byRoot).map(([rootName, sig]) => ({
+      root: rootName,
+      direction: (sig && sig.direction) || sig.signal || "—",
+      tsmom_return: sig.tsmom_return,
+      lookback_observations: sig.lookback_observations,
+      front_month: sig.front_month || "—",
+    }));
+    if (rows.length === 0) {
+      root.innerHTML = `<div class="muted" style="font-size:11px">no signal per root in latest cycle</div>`;
+      return;
+    }
+    W.DenseTable.render(root, {
+      pageSize: 25,
+      search: false,
+      columns: [
+        { key: "root", label: "Root",
+          render: r => `<strong>${App.escapeHtml(r.root)}</strong>` },
+        { key: "direction", label: "Direction",
+          render: r => `<span class="badge">${App.escapeHtml(String(r.direction))}</span>` },
+        { key: "tsmom_return", label: "Return (lookback)",
+          render: r => r.tsmom_return == null ? "—"
+            : `${(r.tsmom_return * 100).toFixed(2)}%` },
+        { key: "lookback_observations", label: "Lookback (n)" },
+        { key: "front_month", label: "Front" },
+      ],
+      rows,
+    });
+  }
+
+  // ─────────── roll calendar ───────────
+  function renderRoll(rows) {
+    const root = document.getElementById("futures-roll-mount");
+    if (!root) return;
+    if (!rows || rows.length === 0) {
+      root.innerHTML = `<div class="muted" style="font-size:11px">
+        roll calendar unavailable (FuturesContractRegistry init failed
+        or no enabled roots configured).
+      </div>`;
+      return;
+    }
+    function dttClass(d) {
+      if (d == null) return "muted";
+      if (d <= 3) return "neg";   // imminent roll
+      if (d <= 14) return "warn"; // upcoming
+      return "pos";
+    }
+    W.DenseTable.render(root, {
+      pageSize: 25,
+      search: false,
+      columns: [
+        { key: "root", label: "Root",
+          render: r => `<strong>${App.escapeHtml(r.root)}</strong>` },
+        { key: "contract_month", label: "Front",
+          render: r => r.contract_month ? App.escapeHtml(r.contract_month) : "—" },
+        { key: "last_trading_day", label: "Last trade",
+          render: r => r.last_trading_day || "—" },
+        { key: "days_to_roll", label: "Days",
+          render: r => r.days_to_roll == null
+            ? "—"
+            : `<span class="${dttClass(r.days_to_roll)}">${r.days_to_roll}</span>` },
+        { key: "exchange", label: "Exch" },
+      ],
+      rows,
+    });
+  }
+
+  // ─────────── loader ───────────
+  async function loadFutures() {
+    try {
+      const data = await App.fetchJSON("/api/portal/futures");
+      renderStrip(data.allocation || {});
+      renderPositions(data.positions || []);
+      renderBetaHedge(data.beta_hedge || {});
+      renderTsmom(data.tsmom || {});
+      renderRoll(data.roll_calendar || []);
+    } catch (err) {
+      const root = document.getElementById("futures-positions-mount");
+      if (root) root.innerHTML = `<div class="page-error">/api/portal/futures load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
+
+  function startPolling() {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(() => {
+      if (!document.getElementById("futures-positions-mount")) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+        return;
+      }
+      loadFutures();
+    }, 60000);
+  }
+
+  App.pages = App.pages || {};
+  App.pages.futures = function () {
+    loadFutures();
+    startPolling();
+  };
+})();
+</script>
