@@ -41,16 +41,31 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APT_CONF_SRC="$REPO_ROOT/deploy/etc/apt/apt.conf.d/99-sibyl-reboot-policy.conf"
 APT_CONF_DST=/etc/apt/apt.conf.d/99-sibyl-reboot-policy.conf
 
+BLACKLIST_SRC="$REPO_ROOT/deploy/etc/apt/apt.conf.d/52-sibyl-package-blacklist.conf"
+BLACKLIST_DST=/etc/apt/apt.conf.d/52-sibyl-package-blacklist.conf
+
 TIMER_DROP_IN_DIR=/etc/systemd/system/apt-daily-upgrade.timer.d
 TIMER_DROP_IN_FILE="$TIMER_DROP_IN_DIR/sibyl-saturday.conf"
 
-# ── 1. apt.conf.d override ──────────────────────────────────────────
+# ── 1. apt.conf.d reboot-timing override ────────────────────────────
 if [[ ! -f "$APT_CONF_SRC" ]]; then
     echo "missing source file: $APT_CONF_SRC" >&2
     exit 1
 fi
 install -m 0644 "$APT_CONF_SRC" "$APT_CONF_DST"
 echo "installed $APT_CONF_DST"
+
+# ── 1b. apt.conf.d package blacklist ───────────────────────────────
+# Pairs with 99-* (reboot timing); this constrains WHICH packages
+# auto-install. Kernel + display-manager + Wayland stack go through
+# operator-driven `apt upgrade` only — see 2026-05-23 incident notes
+# in the file header.
+if [[ ! -f "$BLACKLIST_SRC" ]]; then
+    echo "missing source file: $BLACKLIST_SRC" >&2
+    exit 1
+fi
+install -m 0644 "$BLACKLIST_SRC" "$BLACKLIST_DST"
+echo "installed $BLACKLIST_DST"
 
 # ── 2. systemd timer drop-in: Saturday-only reboot window ───────────
 mkdir -p "$TIMER_DROP_IN_DIR"
@@ -82,9 +97,15 @@ echo "Next apt-daily-upgrade fire:"
 systemctl list-timers apt-daily-upgrade.timer --no-pager 2>&1 | head -3
 echo ""
 echo "Unattended-Upgrade effective config:"
-apt-config dump 2>/dev/null | grep -E "Unattended-Upgrade::(Automatic-Reboot|Update-Days)" || true
+apt-config dump 2>/dev/null | grep -E "Unattended-Upgrade::(Automatic-Reboot|Update-Days|Package-Blacklist)" || true
+echo ""
+echo "Sanity-check the blacklist is honored — kernel must NOT appear:"
+echo "  sudo unattended-upgrade --dry-run --debug 2>&1 | grep -i 'linux-image\\|gdm\\|wayland' || echo '(none flagged for install — blacklist working)'"
 echo ""
 echo "Done. Reboots are now confined to Saturday 04:00 UTC."
 echo "Operator can preempt any time with: sudo reboot"
 echo "Operator can defer Saturday's reboot by staying SSH'd in"
 echo "  (Automatic-Reboot-WithUsers=false)."
+echo ""
+echo "Kernel + GDM + Wayland + mesa + xserver + tailscale will NOT auto-install."
+echo "Operator runs them explicitly via: sudo apt upgrade <package>"
