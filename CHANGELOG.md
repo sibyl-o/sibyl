@@ -22,6 +22,93 @@ Future work. See `docs/RELEASE.md` for the release process and
 
 ---
 
+## [1.0.0] — UNRELEASED (target: 30+ days after v0.4.0)
+
+**Mechanical gate**: ADR-006 defines 12 mechanical criteria (C1–C12).
+v1.0 ships when, and only when, every one is verified passing. No
+marketing date. Status as of 2026-05-25 cut-prep:
+
+- **C1** ✅ pyproject + git tag match
+- **C2** ✅ All P0 audit items closed (P0-A halt-panel PG join, P0-B
+  ibgateway `Restart=always`, P0-C stat-card.js XSS via `escapeText`)
+- **C3** ✅ Postmortem 2026-05-13 P1 ledger empty
+- **C4** ⏳ halt re-trip — soak clock restarted 2026-05-25 after
+  crypto/MLB recon+drawdown clears; needs 7d clean streak
+- **C5** ⏳ 30d no-P0/P1 soak — day 9 of 30 since v0.4.0
+- **C6** ✅ this entry exists
+- **C7** ✅ ADR-006 accepted
+- **C8** ⚠️ branch protection — GitHub Pro tier-gated on private repos
+  (returns 403); see operator waiver in `TODOS.md`. Mitigation:
+  pre-commit hooks + collaborator audit.
+- **C9** ✅ `scripts/release.sh` executable; v0.4.0/v0.3.0/v0.2.0 cut
+- **C10** ⏳ OpenAPI drift — re-verify on gmk before release tag
+- **C11** ⏳ integration tests pass on devdb01 — verified at cut-prep
+- **C12** ⏳ 1 shadow_production model (`equities_v8c`) ✅; Equities v7 +
+  Festina + futures overlay all running; halts=0 as of 2026-05-25
+
+### Added (since 0.4.0)
+
+- **Cohort 3c enhancements** (#223). Phase E10 wires `data_store` into
+  `CohortShadowDaemon._extract_features` for full feature parity. E11
+  adds the `crypto_v16b_baseline` ChallengerSpec. E12 fits a
+  `BetaCalibrator` on the held-out 20% per architecture;
+  `SingleExpertPredictor` applies `transform()` after `predict_single`.
+- **Tournament publisher + outcomes bridge** (#361). Closes the
+  fill→soak gap: equities paper variants tag
+  `TradeRecommendation(strategy=variant_name)` so the soak monitor +
+  canary script see real fills.
+- **5 missing domain settlers** (#375). MLB, NFL, weather, equities,
+  futures now emit `SettlementEvent` on contract expiry. Flywheel
+  closes for all 8 domains (was 3: crypto/nhl/economics).
+- **Kill-switch auto-investigation flywheel** (#374). Trip events
+  dispatch headless `claude --print` for diagnosis + draft PR via
+  `LISTEN sibyl_kill_switch` PG NOTIFY channel.
+- **Futures paper trading** (#378, #379). Front-month contracts
+  pre-registered, `max_position_pct=0.25` for vol-targeted CTAs.
+  Dashboard rolls up futures alongside other domains.
+- **Cross-domain Bayesian prior sharing** (#371). Settlement events
+  refine priors in adjacent domains via shared feature surfaces.
+- **MU-pattern long-horizon signals** (#368/#369/#370). LeadTimeSignal
+  extractor + horizon alignment scoring + Festina verdict override.
+- **Production bullet-proofing Phases 1–4** (#373). Network baseline
+  capture, USB borg-backup external layer (`/mnt/sibyl-external`),
+  post-boot reachability probes, SSH keepalive.
+- **Memory-pressure probe** (#366). PSI + MemAvailable hysteresis
+  monitor with webhook alerts. Daily `sibyl-memory-pressure.timer`.
+- **`--samples-cache` + `--max-samples` cohort training flags**
+  (#253/#348). Avoids 54 GB OOM at full grid; sample-gen runs once,
+  per-arch trainers read from parquet cache.
+
+### Hardening (since 0.4.0)
+
+- **Halt-panel PG join (P0-A).** `decision_support.list_active_halts`
+  joins paper-state with `sibyl_events` so the read path matches the
+  write path; halts no longer split-brain on restart.
+- **ibgateway `Restart=always` (P0-B).** Daily IB-protocol clean-exit
+  no longer bypasses systemd restart logic; postmortem 2026-05-13 §P0-3.
+- **stat-card.js delta escape (P0-C).** `escapeText` on `opts.delta`
+  closes the stored-XSS via operator-typed `reason` from audit trail.
+- **v8c canary `Restart=on-failure` → absolute venv python** (#358).
+  `uv` PATH resolution under `bash -lc` in systemd context exited 127;
+  fix matches every other Sibyl unit.
+- **`SIBYL_DATA_DIR` lazy resolution** (#364). `RecommendationQueue()`
+  default queue dir re-evaluated per-call so test monkeypatches +
+  late env loads land.
+
+### Infrastructure (since 0.4.0)
+
+- **8-runner gh-actions pool** (`gmk-nucbox-{1..8}`) with per-runner
+  `OPAMROOT` + `OPAMTMP` to avoid cross-runner cache pollution.
+- **Per-arch transient systemd units** for v17 cohort training (one
+  `systemd-run --user --unit=v17-train-<arch>.service` per arch,
+  `MemoryMax=30G` cap).
+- **Borg external backup layer** active on `/mnt/sibyl-external`
+  (916 GB ext4, automount via fstab with `nofail`).
+- **Parallel-session guard** (`scripts/new-claude-session.sh` +
+  branch-switch hook) — 5-worktree pool tested concurrent.
+
+---
+
 ## [0.4.0] — 2026-05-16
 
 **Theme:** 6-domain paper-trading system → 7-domain autonomous trading
