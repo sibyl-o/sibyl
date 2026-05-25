@@ -1,0 +1,18 @@
+[Unit]
+Description=Sibyl weekly MLB retrain — Sun 02:00 UTC
+
+[Timer]
+# Sunday 02:00 UTC (22:00 ET Saturday) — after Saturday's MLB games
+# have settled but before Monday paper traders fire. Staggered 30 min
+# before nhl retrain to spread I/O.
+#
+# Phase 1: registers the trained candidate as experimental. Operator
+# reviews and manually promotes via:
+#   uv run sibyl model promote mlb_v<N> --to production
+OnCalendar=Sun *-*-* 02:00:00 UTC
+Persistent=true
+RandomizedDelaySec=600
+Unit=sibyl-retrain-mlb.service
+
+[Install]
+WantedBy=timers.target

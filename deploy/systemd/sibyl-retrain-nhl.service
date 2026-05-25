@@ -1,0 +1,23 @@
+[Unit]
+Description=Sibyl weekly NHL retrain (XGBoost + Glicko-2, Phase 1 auto-retrain)
+After=network-online.target sibyl-ingest-nhl.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/scripts/retrain_sports_weekly.sh nhl
+
+TimeoutStartSec=1800
+MemoryMax=4G
+Nice=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs /home/sibyl/sibyl/models
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-retrain-nhl
+
+[Install]
+WantedBy=default.target

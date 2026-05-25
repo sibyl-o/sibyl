@@ -1,0 +1,29 @@
+[Unit]
+Description=Sibyl weekly MLB retrain (XGBoost + Glicko-2, Phase 1 auto-retrain)
+After=network-online.target sibyl-ingest-mlb.service
+Wants=network-online.target
+# Chained After ingest so Sunday's training reads Saturday's fresh data.
+# Failure here is non-fatal — production mlb_v1 stays in place until
+# operator manually promotes a candidate (Phase 2 will gate this).
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Sports trainers run on CPU (XGBoost-ROCm broken on AMD per CLAUDE.md;
+# silently falls back to CPU). 4 GiB is generous for ~10k games × 53-80
+# features × 5-seed ensemble.
+ExecStart=/home/sibyl/sibyl/scripts/retrain_sports_weekly.sh mlb
+
+TimeoutStartSec=1800
+MemoryMax=4G
+Nice=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs /home/sibyl/sibyl/models
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-retrain-mlb
+
+[Install]
+WantedBy=default.target

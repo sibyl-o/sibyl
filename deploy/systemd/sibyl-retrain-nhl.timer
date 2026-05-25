@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl weekly NHL retrain — Sun 02:30 UTC
+
+[Timer]
+# Sunday 02:30 UTC — 30 min after mlb retrain to spread I/O.
+# See sibyl-retrain-mlb.timer for the Phase 1 rationale.
+OnCalendar=Sun *-*-* 02:30:00 UTC
+Persistent=true
+RandomizedDelaySec=600
+Unit=sibyl-retrain-nhl.service
+
+[Install]
+WantedBy=timers.target
