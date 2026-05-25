@@ -158,18 +158,26 @@
       root.innerHTML = `<div class="page-error">beta-hedge read failed: ${App.escapeHtml(bh.detail || "?")}</div>`;
       return;
     }
-    const dollarBeta = bh.dollar_beta_cents == null ? "—" : fmtCents(bh.dollar_beta_cents);
-    const target = bh.target_hedge_quantity == null ? "—" : String(bh.target_hedge_quantity);
+    // Pre-compute raw string values; escape inline at the
+    // interpolation site so the innerHTML lint detects the escape
+    // (it pattern-matches `${App.escapeHtml(...)}` literally and
+    // doesn't trace pre-escaped variables — see scripts/check_innerhtml_escapes.py).
+    const dollarBetaText = bh.dollar_beta_cents == null
+      ? "—"
+      : fmtCents(bh.dollar_beta_cents);
+    const targetText = bh.target_hedge_quantity == null
+      ? "—"
+      : String(bh.target_hedge_quantity);
+    const tsText = bh.computed_at ? `computed ${bh.computed_at}` : "";
     const root_ = bh.hedge_root || "?";
     const front = bh.front_month || "?";
-    const ts = bh.computed_at ? `computed ${App.escapeHtml(bh.computed_at)}` : "";
     root.innerHTML = `
       <table class="dense">
-        <tr><th>Dollar beta of equity book</th><td>${dollarBeta}</td></tr>
+        <tr><th>Dollar beta of equity book</th><td>${App.escapeHtml(String(dollarBetaText))}</td></tr>
         <tr><th>Hedge instrument</th><td>${App.escapeHtml(root_)} · front=${App.escapeHtml(front)}</td></tr>
-        <tr><th>Target contracts (short)</th><td><strong>${target}</strong></td></tr>
+        <tr><th>Target contracts (short)</th><td><strong>${App.escapeHtml(String(targetText))}</strong></td></tr>
       </table>
-      <div class="muted" style="font-size:10px; margin-top:6px">${ts}</div>
+      <div class="muted" style="font-size:10px; margin-top:6px">${App.escapeHtml(String(tsText))}</div>
     `;
   }
 

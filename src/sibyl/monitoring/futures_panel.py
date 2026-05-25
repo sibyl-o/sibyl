@@ -259,16 +259,20 @@ class FuturesPanelReader:
                     }
                 )
                 continue
-            days_to_roll = (front.last_trading_day - as_of).days
+            # `FutureInstrument.last_trading_day` is typed `date | None`
+            # for unusual roots that don't have a calendar-derived
+            # expiry; guard so a None value doesn't crash the panel.
+            ltd = front.last_trading_day
+            fnd = front.first_notice_day
             out.append(
                 {
                     "root": root,
                     "contract_month": front.contract_month,
-                    "last_trading_day": front.last_trading_day.isoformat(),
-                    "first_notice_day": (
-                        front.first_notice_day.isoformat() if front.first_notice_day else None
+                    "last_trading_day": ltd.isoformat() if ltd is not None else None,
+                    "first_notice_day": fnd.isoformat() if fnd is not None else None,
+                    "days_to_roll": (
+                        (ltd - as_of).days if ltd is not None else None
                     ),
-                    "days_to_roll": days_to_roll,
                     "exchange": getattr(front.exchange, "value", str(front.exchange)),
                 }
             )
