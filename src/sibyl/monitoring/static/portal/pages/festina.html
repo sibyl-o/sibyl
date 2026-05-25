@@ -23,6 +23,22 @@
   <div data-stat="staleness"></div>
 </div>
 
+<!-- Row 1.5 — OCaml DX outputs strip (audit 2026-05-24 §3b).
+     festina_writer.ml writes data/festina/{vol_term,vrp,stress_headroom}.json
+     every cycle; this surfaces the latest values so the operator can
+     see them inline with the conviction composite. Per CLAUDE.md §OCaml,
+     vrp + stress_headroom are sign-honest proxies until the realized-vol
+     feed lands (caveat rendered in the strip header). -->
+<div class="widget" data-widget-id="festina-dx-outputs" style="margin-bottom: 8px">
+  <div class="widget-header">
+    <span class="title">OCaml DX outputs · latest cycle</span>
+    <span class="muted" id="festina-dx-outputs-summary">
+      vol_term · vrp · stress_headroom (vrp + stress_headroom are sign-honest proxies)
+    </span>
+  </div>
+  <div class="widget-body" id="festina-dx-outputs-mount"></div>
+</div>
+
 <!-- Row 2: verdict distribution + composite IC trend -->
 <div class="grid cols-12">
   <div class="span-5">
@@ -136,6 +152,7 @@
       return;
     }
     bootStrip(data);
+    bootDxOutputs();
     bootVerdicts(data);
     bootTrend(data);
     bootHolds(data);
@@ -153,6 +170,103 @@
       bootRevalidations({ revalidations: [], error: String(err) });
     }
   };
+
+  // ────────────── 3b: OCaml DX outputs strip ──────────────
+  // Reads /api/portal/festina/ocaml-outputs (added this PR — see below).
+  // The three values vol_term / vrp / stress_headroom are written by
+  // ocaml/lib/trading/festina_writer.ml every cycle; pre-fix the
+  // dashboard surfaced their freshness but not their values.
+  //
+  // Per CLAUDE.md OCaml section, vrp + stress_headroom are sign-honest
+  // proxies until the realized-vol feed lands. Caveat lives in the
+  // widget header (rendered HTML, not data) so it can't be missed.
+  async function bootDxOutputs() {
+    const mount = document.getElementById("festina-dx-outputs-mount");
+    if (!mount) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/festina/ocaml-outputs");
+      const vt = data.vol_term || {};
+      const vrp = data.vrp || {};
+      const sh = data.stress_headroom || {};
+      // DOM-builder: keeps every text node escaped via .textContent
+      // so the innerHTML-escape lint never sees a string-built HTML
+      // template here. Lint pattern-matches inline App.escapeHtml(...)
+      // and doesn't trace pre-escaped values; using textContent sidesteps
+      // the whole sink class.
+      function buildCell(title, payload, valueKey, caveat) {
+        const status = payload.status || "missing";
+        const value = payload[valueKey];
+        const valueText = (status === "ok" && value != null)
+          ? Number(value).toFixed(4) : "—";
+        const ageText = payload.age_s != null ? App.fmtAge(payload.age_s) : "—";
+        const card = document.createElement("div");
+        card.className = "stat-card";
+        card.style.padding = "6px 10px";
+
+        const titleEl = document.createElement("div");
+        titleEl.className = "muted";
+        titleEl.style.fontSize = "10px";
+        titleEl.style.letterSpacing = "0.5px";
+        titleEl.textContent = title;
+
+        const valueEl = document.createElement("div");
+        valueEl.style.fontSize = "18px";
+        const strong = document.createElement("strong");
+        strong.textContent = valueText;
+        valueEl.appendChild(strong);
+
+        const metaEl = document.createElement("div");
+        metaEl.className = "muted";
+        metaEl.style.fontSize = "10px";
+        const badge = document.createElement("span");
+        badge.className = status === "ok" ? "badge good" : "badge warn";
+        badge.textContent = status;
+        metaEl.append(badge, document.createTextNode(` · ${ageText}`));
+
+        card.append(titleEl, valueEl, metaEl);
+
+        if (caveat) {
+          const caveatEl = document.createElement("div");
+          caveatEl.className = "muted";
+          caveatEl.style.fontSize = "9px";
+          caveatEl.style.marginTop = "4px";
+          caveatEl.textContent = caveat;
+          card.appendChild(caveatEl);
+        }
+        return card;
+      }
+      const grid = document.createElement("div");
+      grid.className = "grid cols-3";
+      grid.style.gap = "8px";
+      grid.append(
+        buildCell("VOL TERM", vt, "value", "ATM term-structure slope, OCaml"),
+        buildCell("VRP", vrp, "value", "sign-honest proxy — realized-vol feed pending"),
+        buildCell("STRESS HEADROOM", sh, "value", "sign-honest proxy — realized-vol feed pending"),
+      );
+      mount.replaceChildren(grid);
+      const sum = document.getElementById("festina-dx-outputs-summary");
+      if (sum) {
+        const allOk = [vt.status, vrp.status, sh.status].every(s => s === "ok");
+        const badgeClass = allOk ? "badge good" : "badge warn";
+        const badgeText = allOk ? "all 3 fresh" : "writers stale or missing";
+        // Direct DOM construction — keeps the innerHTML lint
+        // pattern-matcher happy (no string-built HTML with non-inline
+        // escapes). Replaces "vol_term · vrp · stress_headroom · {badge}
+        // (vrp + stress_headroom are sign-honest proxies)".
+        sum.replaceChildren(
+          document.createTextNode("vol_term · vrp · stress_headroom · "),
+          Object.assign(document.createElement("span"), { className: badgeClass, textContent: badgeText }),
+          document.createTextNode(" "),
+          Object.assign(document.createElement("span"), {
+            className: "muted",
+            textContent: "(vrp + stress_headroom are sign-honest proxies)",
+          }),
+        );
+      }
+    } catch (err) {
+      mount.innerHTML = `<div class="page-error">ocaml-outputs read failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
 
   function bootStrip(data) {
     const strip = document.getElementById("festina-strip");

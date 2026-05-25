@@ -4100,6 +4100,139 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             )
         return {"strategies": out, "count": len(out)}
 
+    @router.get("/api/portal/festina/ocaml-outputs")
+    async def api_portal_festina_ocaml_outputs(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Latest values from OCaml festina_writer.ml.
+
+        Audit 2026-05-24 §3b. The OCaml DX engine writes
+        ``data/festina/{vol_term,vrp,stress_headroom}.json`` every cycle
+        but the dashboard surfaced only their freshness. Per CLAUDE.md
+        OCaml section, vrp + stress_headroom are sign-honest proxies
+        until the realized-vol feed lands — the front-end widget header
+        carries that caveat.
+
+        Each sub-section returns ``status`` (`ok` / `missing` / `corrupt`)
+        + ``value`` + ``age_s`` so the widget can render per-cell badges.
+        """
+        import time as _time
+
+        festina_dir = project_root / "data" / "festina"
+        now = _time.time()
+
+        def _read(name: str) -> dict[str, Any]:
+            path = festina_dir / name
+            if not path.is_file():
+                return {"status": "missing", "path": str(path)}
+            try:
+                blob = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError) as exc:
+                return {"status": "corrupt", "detail": str(exc)}
+            age_s = round(now - path.stat().st_mtime, 1)
+            # festina_writer.ml emits {"value": float, "computed_at": iso}
+            # but earlier versions used {"vol_term": float, ...}. Probe
+            # for either so older writer state still renders.
+            value: float | None = None
+            if isinstance(blob, dict):
+                for candidate_key in (
+                    "value",
+                    name.replace(".json", ""),
+                    "vol_term",
+                    "vrp",
+                    "stress_headroom",
+                ):
+                    if candidate_key in blob:
+                        try:
+                            value = float(blob[candidate_key])
+                            break
+                        except (TypeError, ValueError):
+                            continue
+            return {
+                "status": "ok",
+                "value": value,
+                "age_s": age_s,
+                "computed_at": (blob.get("computed_at") if isinstance(blob, dict) else None),
+            }
+
+        return {
+            "vol_term": _read("vol_term.json"),
+            "vrp": _read("vrp.json"),
+            "stress_headroom": _read("stress_headroom.json"),
+        }
+
+    @router.get("/api/portal/dx-live")
+    async def api_portal_dx_live(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """OCaml DX live values — vol regime + top contract edges.
+
+        Audit 2026-05-24 §3b: the IPC heartbeats panel surfaces only
+        the *freshness* of `vol_regime.json` and `contract_edges.json`,
+        not their contents. The OCaml DX engine writes both every
+        cycle; this endpoint parses them server-side so the dashboard
+        widget can show the regime classification + top-5 active edges
+        without making the browser handle raw JSON.
+
+        Returns a `status` field per sub-source (`ok` / `missing` /
+        `corrupt`) so the front-end can soft-render each independently.
+        """
+        import time as _time
+
+        from sibyl.constants import IPC_BASE_DIR
+
+        ipc_dir = Path(IPC_BASE_DIR)
+        now = _time.time()
+
+        def _read_ipc(name: str) -> dict[str, Any]:
+            path = ipc_dir / name
+            if not path.is_file():
+                return {"status": "missing", "path": str(path)}
+            try:
+                blob = json.loads(path.read_text())
+                if not isinstance(blob, dict):
+                    return {"status": "corrupt", "detail": "not a dict"}
+                blob["status"] = "ok"
+                blob["age_s"] = round(now - path.stat().st_mtime, 1)
+                return blob
+            except (OSError, json.JSONDecodeError) as exc:
+                return {"status": "corrupt", "detail": str(exc)}
+
+        vol_regime = _read_ipc("vol_regime.json")
+        edges_raw = _read_ipc("contract_edges.json")
+
+        # Normalise contract_edges: collect a top-5 list. The OCaml writer
+        # emits {"edges": [{contract_id, domain, edge_cents, ...}, ...]} or
+        # a per-domain dict; handle both, sort by |edge_cents| desc.
+        contract_edges: dict[str, Any] = {"status": edges_raw.get("status", "missing")}
+        if edges_raw.get("status") == "ok":
+            candidates: list[dict[str, Any]] = []
+            payload = edges_raw.get("edges")
+            if isinstance(payload, list):
+                candidates = [e for e in payload if isinstance(e, dict)]
+            elif isinstance(payload, dict):
+                # Per-domain shape: {"crypto": [...], "equities": [...]}
+                for domain, lst in payload.items():
+                    if isinstance(lst, list):
+                        for entry in lst:
+                            if isinstance(entry, dict):
+                                entry = dict(entry)
+                                entry.setdefault("domain", domain)
+                                candidates.append(entry)
+            candidates.sort(key=lambda e: abs(float(e.get("edge_cents") or 0)), reverse=True)
+            contract_edges["top"] = candidates[:5]
+            contract_edges["total"] = len(candidates)
+            contract_edges["age_s"] = edges_raw.get("age_s")
+        else:
+            contract_edges["detail"] = edges_raw.get("detail", "")
+            contract_edges["top"] = []
+            contract_edges["total"] = 0
+
+        return {
+            "vol_regime": vol_regime,
+            "contract_edges": contract_edges,
+        }
+
     @router.get("/api/portal/futures")
     async def api_portal_futures(
         _role: Role = require_role(Role.ANALYST),
