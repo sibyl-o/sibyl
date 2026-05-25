@@ -4116,6 +4116,48 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         horizons.sort(key=lambda r: r["horizon_days"])
         return {"horizons": horizons, "count": len(horizons)}
 
+    @router.get("/api/portal/festina/es-stress-soak")
+    async def api_portal_festina_es_stress_soak(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """ES Bates side-by-side soak comparison (FU2 PR-4 substrate).
+
+        Reads the equity ``stress_headroom.json`` and the ES variant
+        ``es_stress_headroom.json`` (FU2 PR-3, #387) and returns both
+        sides for the 7-day soak gate in
+        ``docs/runbooks/es_bates_shadow_soak.md``. Operator-observability
+        only — no PortfolioOrchestrator wiring yet; that lands in a
+        follow-up after the soak passes sign + magnitude checks.
+
+        Returns ``es_enabled=false`` when the ES artifact is missing, so
+        the UI can render "soak not yet writing" instead of a load error.
+        """
+        from sibyl.ipc.festina_artifacts import read_stress_soak_comparison
+
+        comp = read_stress_soak_comparison()
+
+        def _serialize(
+            entry: Any,
+        ) -> dict[str, Any] | None:
+            if entry is None:
+                return None
+            return {
+                "as_of": entry.as_of,
+                "source": entry.source,
+                "scores": dict(entry.scores),
+                "file_mtime": entry.file_mtime,
+            }
+
+        return {
+            "equity": _serialize(comp.equity),
+            "es": _serialize(comp.es),
+            "es_enabled": comp.es_enabled,
+            "equity_mean": comp.equity_mean,
+            "es_mean": comp.es_mean,
+            "sign_agreement": comp.sign_agreement,
+            "magnitude_ratio": comp.magnitude_ratio,
+        }
+
     @router.get("/api/portal/festina/shadow-pnl")
     async def api_portal_festina_shadow_pnl(
         horizon: int = Query(default=90, ge=1, le=720),
