@@ -1266,6 +1266,7 @@ class KillSwitchInvestigatorDaemon:
             self._handle_notify(notify.payload)
 
     def _handle_notify(self, payload_json: str) -> None:
+        logger.info("kill_switch_investigator: NOTIFY received: %s", payload_json[:200])
         try:
             meta = json.loads(payload_json)
         except json.JSONDecodeError:
@@ -1274,9 +1275,18 @@ class KillSwitchInvestigatorDaemon:
             )
             return
         if not isinstance(meta, dict) or meta.get("event_type") != "trip":
+            logger.info(
+                "kill_switch_investigator: skipped non-trip NOTIFY event_type=%r",
+                None if not isinstance(meta, dict) else meta.get("event_type"),
+            )
             return
         trip_id = meta.get("id")
         if not isinstance(trip_id, int):
+            logger.warning(
+                "kill_switch_investigator: NOTIFY missing/invalid id field type=%s value=%r",
+                type(trip_id).__name__,
+                trip_id,
+            )
             return
         try:
             with self._reader_conn.cursor() as cur:
@@ -1289,6 +1299,11 @@ class KillSwitchInvestigatorDaemon:
             logger.warning("kill_switch_investigator: reader SELECT failed", exc_info=True)
             return
         if row is None:
+            logger.warning(
+                "kill_switch_investigator: NOTIFY trip_id=%s has no sibyl_events row "
+                "(NOTIFY+row write race? row purged?)",
+                trip_id,
+            )
             return
         raw_payload, domain, created_at = row
         if isinstance(raw_payload, str):
@@ -1298,7 +1313,18 @@ class KillSwitchInvestigatorDaemon:
                 logger.warning("kill_switch_investigator: payload JSON decode failed")
                 return
         if not isinstance(raw_payload, dict):
+            logger.warning(
+                "kill_switch_investigator: payload not a dict for trip_id=%s type=%s",
+                trip_id,
+                type(raw_payload).__name__,
+            )
             return
+        logger.info(
+            "kill_switch_investigator: dispatching trip_id=%s domain=%s reason=%r",
+            trip_id,
+            domain,
+            raw_payload.get("reason"),
+        )
         # Hand off to a worker thread so a long claude turn doesn't block
         # the LISTEN loop and miss subsequent NOTIFYs.
         worker = threading.Thread(
