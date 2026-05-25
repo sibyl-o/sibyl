@@ -44,6 +44,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import sys
 from datetime import UTC, datetime, timedelta
@@ -107,6 +108,67 @@ ROOT_TO_YF: dict[str, str] = {
     "VXM": "^VIX",  # Micro VIX shares the ^VIX spot index proxy with VX
 }
 
+# IBKR exchange + currency per root (FU1 PR-3, 2026-05-25).
+# Used by ``--source ibkr`` to construct an ``ib_async.ContFuture`` —
+# IBKR's "continuous front-month" contract type, which back-adjusts the
+# OHLC series automatically (same shape as a yfinance ``=F`` symbol).
+#
+# Exchange routing:
+#   CME    — E-minis (ES/NQ/RTY/YM) + micros + FX (6{A,B,C,E,J,S}) + VIX
+#   CBOT   — Treasuries (Z{N,B,F,T}) + grains (ZC/ZW/ZS/ZL/ZM) + YM
+#   NYMEX  — Energy (CL/NG/HO/RB/BZ)
+#   COMEX  — Metals (GC/SI/HG/PA/PL)
+#   CFE    — VX (VIX futures live here, NOT on CME; common gotcha)
+#
+# Currency is USD for everything in the current spec set. International
+# futures (Nikkei, FX cross-pairs other than these) would need a
+# currency override when added later.
+ROOT_TO_IBKR_EXCHANGE: dict[str, tuple[str, str]] = {
+    # E-mini equity indices (CME)
+    "ES": ("CME", "USD"),
+    "MES": ("CME", "USD"),
+    "NQ": ("CME", "USD"),
+    "MNQ": ("CME", "USD"),
+    "RTY": ("CME", "USD"),
+    "M2K": ("CME", "USD"),
+    # YM trades on CBOT historically (Dow contract migrated long ago)
+    "YM": ("CBOT", "USD"),
+    "MYM": ("CBOT", "USD"),
+    # Treasury futures (CBOT)
+    "ZN": ("CBOT", "USD"),
+    "ZB": ("CBOT", "USD"),
+    "ZF": ("CBOT", "USD"),
+    "ZT": ("CBOT", "USD"),
+    # VIX futures (CFE — NOT CME)
+    "VX": ("CFE", "USD"),
+    "VXM": ("CFE", "USD"),
+    # Grains (CBOT)
+    "ZC": ("CBOT", "USD"),
+    "ZW": ("CBOT", "USD"),
+    "ZS": ("CBOT", "USD"),
+    "ZL": ("CBOT", "USD"),
+    "ZM": ("CBOT", "USD"),
+    # FX cross majors (CME — GLOBEX)
+    "6A": ("CME", "USD"),
+    "6B": ("CME", "USD"),
+    "6C": ("CME", "USD"),
+    "6E": ("CME", "USD"),
+    "6J": ("CME", "USD"),
+    "6S": ("CME", "USD"),
+    # Energy (NYMEX)
+    "CL": ("NYMEX", "USD"),
+    "NG": ("NYMEX", "USD"),
+    "HO": ("NYMEX", "USD"),
+    "RB": ("NYMEX", "USD"),
+    "BZ": ("NYMEX", "USD"),
+    # Metals (COMEX)
+    "GC": ("COMEX", "USD"),
+    "SI": ("COMEX", "USD"),
+    "HG": ("COMEX", "USD"),
+    "PA": ("NYMEX", "USD"),  # Palladium is technically NYMEX
+    "PL": ("NYMEX", "USD"),  # Platinum is technically NYMEX
+}
+
 
 def _fetch_continuous_rows(yf_symbol: str, lookback_days: int) -> list[dict]:
     """Fetch yfinance OHLC for ``yf_symbol`` over ``lookback_days``.
@@ -163,6 +225,108 @@ def _fetch_continuous_rows(yf_symbol: str, lookback_days: int) -> list[dict]:
     return rows
 
 
+async def _fetch_continuous_rows_ibkr(
+    root: str,
+    lookback_days: int,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 4001,
+    client_id: int = 21,
+) -> list[dict]:
+    """Fetch IBKR ContFuture historical OHLC for ``root`` over ``lookback_days``.
+
+    ``ContFuture`` is IBKR's continuous-front-month contract type — a
+    single back-adjusted price series spanning multiple underlying
+    contracts (same shape as a yfinance ``=F`` symbol). This sidesteps
+    the per-contract roll-stitching that
+    :func:`sibyl.markets.continuous_series.build_continuous_series`
+    would otherwise be needed for.
+
+    Cannot test live on Mac (no IB Gateway). The unit test suite covers
+    contract construction + OHLC-row mapping with a mocked ``ib_async``.
+    Live validation runs on gmk via
+    ``python scripts/build_futures_continuous_parquet.py --source ibkr``.
+    """
+    if root not in ROOT_TO_IBKR_EXCHANGE:
+        logger.warning("ibkr: no exchange mapping for root %s; skipping", root)
+        return []
+
+    try:
+        from ib_async import IB, ContFuture
+    except ImportError:  # pragma: no cover
+        logger.error("ib_async not installed - pip install sibyl[ibkr]")
+        return []
+
+    exchange, currency = ROOT_TO_IBKR_EXCHANGE[root]
+    contract = ContFuture(symbol=root, exchange=exchange, currency=currency)
+
+    ib = IB()
+    try:
+        await ib.connectAsync(host, port, clientId=client_id, timeout=10.0)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("ibkr: connect to %s:%d failed for %s: %s", host, port, root, exc)
+        return []
+
+    bars: list = []
+    try:
+        # IBKR's durationStr accepts "<n> D" / "<n> W" / "<n> Y". Convert
+        # lookback_days to the most compact form so long lookbacks don't
+        # overflow the daily limit.
+        if lookback_days >= 365:
+            duration_str = f"{(lookback_days + 364) // 365} Y"
+        else:
+            duration_str = f"{lookback_days} D"
+        bars = list(
+            await ib.reqHistoricalDataAsync(
+                contract,
+                endDateTime="",  # empty = now
+                durationStr=duration_str,
+                barSizeSetting="1 day",
+                whatToShow="TRADES",
+                useRTH=True,
+                formatDate=1,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("ibkr: reqHistoricalDataAsync failed for %s: %s", root, exc)
+    finally:
+        try:
+            ib.disconnect()
+        except Exception:  # noqa: BLE001
+            pass
+
+    if not bars:
+        return []
+
+    rows: list[dict] = []
+    for bar in bars:
+        try:
+            close = float(bar.close)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if close != close:  # NaN guard
+            continue
+        date_attr = getattr(bar, "date", None)
+        if date_attr is None:
+            continue
+        if hasattr(date_attr, "isoformat"):
+            obs_date = date_attr.isoformat()[:10]
+        else:
+            obs_date = str(date_attr)[:10]
+        settle_cents = int(round(close * 100))
+        rows.append(
+            {
+                "observation_date": obs_date,
+                "adjusted_settle_cents": settle_cents,
+                # ContFuture is back-adjusted; raw_settle equals adjusted
+                # under the same Phase 1 simplification as the yfinance path.
+                "raw_settle_cents": settle_cents,
+                "front_month": "continuous",
+            }
+        )
+    return rows
+
+
 def _write_parquet(rows: list[dict], out_path: Path) -> int:
     """Write ``rows`` to a parquet file at ``out_path``. Returns row count.
 
@@ -208,23 +372,72 @@ def main(argv: list[str] | None = None) -> int:
         # strategy to compute lagged signals.
         help="Trading-day history per root (default: 504 ≈ 2 trading-years)",
     )
+    parser.add_argument(
+        "--source",
+        choices=("yfinance", "ibkr"),
+        default="yfinance",
+        help=(
+            "Data source: 'yfinance' (free, Mac+gmk) or 'ibkr' (requires IB "
+            "Gateway, gmk-only). Default yfinance covers all 35 spec'd roots; "
+            "ibkr is the substrate for adding roots yfinance doesn't carry."
+        ),
+    )
+    parser.add_argument(
+        "--ibkr-host",
+        type=str,
+        default="127.0.0.1",
+        help="IBKR Gateway host (default 127.0.0.1; ignored unless --source ibkr)",
+    )
+    parser.add_argument(
+        "--ibkr-port",
+        type=int,
+        default=4001,
+        help="IBKR Gateway port (default 4001 live; use 4002 for paper)",
+    )
     args = parser.parse_args(argv)
 
     output_dir = Path(args.output_dir)
     roots = [r.strip().upper() for r in args.roots.split(",") if r.strip()]
-    unknown = [r for r in roots if r not in ROOT_TO_YF]
+
+    # Per-source root validation. yfinance and ibkr have separate
+    # known-root sets (ibkr is a strict subset today but the operator
+    # may add ibkr-only entries that yfinance doesn't carry).
+    known = ROOT_TO_YF if args.source == "yfinance" else ROOT_TO_IBKR_EXCHANGE
+    unknown = [r for r in roots if r not in known]
     if unknown:
-        logger.error("unknown roots: %s (known: %s)", unknown, sorted(ROOT_TO_YF))
+        logger.error(
+            "unknown roots for --source=%s: %s (known: %s)",
+            args.source,
+            unknown,
+            sorted(known),
+        )
         return 2
 
-    logger.info("building %d continuous-futures parquets to %s", len(roots), output_dir)
+    logger.info(
+        "building %d continuous-futures parquets via %s to %s",
+        len(roots),
+        args.source,
+        output_dir,
+    )
 
     n_built = 0
     n_failed = 0
     for root in roots:
-        yf_symbol = ROOT_TO_YF[root]
-        logger.info("  %s ← yfinance %s", root, yf_symbol)
-        rows = _fetch_continuous_rows(yf_symbol, args.lookback_days)
+        if args.source == "yfinance":
+            yf_symbol = ROOT_TO_YF[root]
+            logger.info("  %s <- yfinance %s", root, yf_symbol)
+            rows = _fetch_continuous_rows(yf_symbol, args.lookback_days)
+        else:  # ibkr
+            exchange, _ = ROOT_TO_IBKR_EXCHANGE[root]
+            logger.info("  %s <- ibkr ContFuture %s@%s", root, root, exchange)
+            rows = asyncio.run(
+                _fetch_continuous_rows_ibkr(
+                    root,
+                    args.lookback_days,
+                    host=args.ibkr_host,
+                    port=args.ibkr_port,
+                )
+            )
         if not rows:
             logger.warning("  %s: no rows; skipping parquet write", root)
             n_failed += 1
