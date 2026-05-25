@@ -4,6 +4,25 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## ADR-006 §C8 — branch-protection operator waiver (2026-05-25)
+
+**Status:** waived for v1.0.0 cut. Re-visit at v1.1.
+
+GitHub Pro ($4/mo) is required to enable rulesets / branch protection on private repos — `gh api repos/raold/sibyl/branches/main/protection` returns 403 "Upgrade to GitHub Pro or make this repository public to enable this feature." Without Pro, the criterion (signed commits + required CI checks + force-push protection on `main`) cannot be enforced at the GitHub layer.
+
+**Decision:** waive at v1.0 cut and mitigate at the local layer:
+- Yubikey GPG / Touch ID via Secretive signs every operator commit (configured in `~/.gitconfig`).
+- `scripts/_session-guard.sh` pre-commit hook refuses commits to wrong branch / cwd in parallel-session worktrees.
+- `scripts/gc-claude-sessions.sh` sweeps registry + lists orphan branches for cleanup.
+- 2 write-access collaborators (`jtyree`, `jixo434`) accept the same trust model.
+- CI checks remain advisory — merge-with-failing-CI requires explicit operator approval (audit-trackable via `gh pr view`).
+
+**Upgrade path:** Pay $4/mo, enable rulesets, run `gh api -X PUT repos/raold/sibyl/branches/main/protection ...` with required-checks list, then strike this waiver.
+
+**ADR-006 §C8 verification:** "Either GitHub Pro rulesets enabled, OR explicit operator waiver documented in `TODOS.md`." → **this block satisfies the OR clause for the v1.0.0 cut.**
+
+---
+
 ## Open — Session 2026-05-24 (web-orchestrated consolidation — 9 PRs)
 
 Plan: `~/.claude/plans/system-reminder-you-re-running-in-stateful-diffie.md`. Branch: `claude/post-consolidation-sync-2026-05-24`. Triggered by operator-end-of-day prompt covering 12 distinct questions across infra, learning loop, OCaml/R/Bayesian, git/PR workflow, and long-horizon equity signal capture (the $MU lead-time thesis).
