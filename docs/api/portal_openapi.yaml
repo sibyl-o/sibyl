@@ -2349,6 +2349,35 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
 
+  /api/portal/crypto-experts:
+    get:
+      tags: [risk]
+      summary: Per-expert state for the v17 crypto cohort
+      description: |
+        Surfaces the 5 v17 architectures (TFT / Mamba / iTransformer /
+        KAN / WaveNet) plus the v16b XGBoost baseline. Audit
+        2026-05-24 §3f. Pre-fix the dashboard showed no per-expert
+        state.
+
+        Three sub-sources aggregated, each best-effort:
+
+          * `models/registry.json` — canonical training state
+            (trained_at, status, n_features, val metrics).
+          * `data/research/tournament_state_crypto.json` —
+            leaderboard rolling metrics when populated.
+          * `data/validator_outcomes.jsonl` — last-signal direction
+            per expert when the shadow paper trader has settled
+            contracts.
+
+        Missing sources yield empty fields rather than errors so the
+        cohort table always renders.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
   /api/portal/rolling-ic:
     get:
       tags: [risk]

@@ -79,6 +79,25 @@
   </div>
 </div>
 
+<!-- Crypto v17 cohort transparency (audit 2026-05-24 §3f). Surfaces
+     per-expert state for the 5-architecture cohort + v16b baseline:
+     trained_at, status, val Brier/AUC/accuracy, tournament leaderboard
+     metrics when populated, last-signal direction when shadow trader
+     has settled at least one contract. Three sub-sources each
+     soft-fail to empty fields; the rows always render so the operator
+     sees the cohort even pre-settlement. -->
+<div class="widget" data-widget-id="paper-trading-crypto-experts" style="margin-top: 8px">
+  <div class="widget-header">
+    <span class="title">Crypto cohort · v17</span>
+    <span class="muted" id="paper-trading-crypto-experts-summary">
+      TFT · Mamba · iTransformer · KAN · WaveNet · v16b baseline
+    </span>
+  </div>
+  <div class="widget-body">
+    <div id="paper-trading-crypto-experts-mount"></div>
+  </div>
+</div>
+
 <!-- Validator progress: per-architecture Brier scores -->
 <div class="widget" data-widget-id="paper-trading-validator" style="margin-top: 8px">
   <div class="widget-header">
@@ -541,9 +560,140 @@
     });
   }
 
+  // ─────────── 3f: Crypto v17 cohort transparency ───────────
+  // Reads /api/portal/crypto-experts (registry + tournament state +
+  // last-signal from validator_outcomes). Empty fields are expected
+  // pre-settlement; the cohort table always renders so the operator
+  // sees what's deployed.
+  function renderCryptoExperts(payload) {
+    const root = document.getElementById("paper-trading-crypto-experts-mount");
+    const sum = document.getElementById("paper-trading-crypto-experts-summary");
+    if (!root) return;
+    root.replaceChildren();
+    const experts = (payload && payload.experts) || [];
+    if (experts.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.style.fontSize = "11px";
+      const status = payload && payload.status;
+      empty.textContent = status === "registry_missing"
+        ? "models/registry.json not found — cohort cannot be enumerated."
+        : status === "registry_corrupt"
+        ? "models/registry.json could not be parsed."
+        : "no v17 cohort entries in registry yet.";
+      root.appendChild(empty);
+      return;
+    }
+    if (sum) {
+      const flags = [];
+      if (payload.tournament_populated) flags.push("tournament populated");
+      else flags.push("tournament: pending first round");
+      if (payload.signals_populated) flags.push("signals populated");
+      else flags.push("signals: pending first settlement");
+      sum.textContent = `${experts.length} experts · ${flags.join(" · ")}`;
+    }
+    // Table via DOM construction so the innerHTML lint never fires.
+    const table = document.createElement("table");
+    table.className = "dense";
+    const thead = document.createElement("thead");
+    const trh = document.createElement("tr");
+    for (const h of [
+      "Architecture", "Model", "Status",
+      "Trained", "Features",
+      "Val Brier", "Val AUC",
+      "Mean IC", "Streak",
+      "Last signal",
+    ]) {
+      const th = document.createElement("th");
+      th.textContent = h;
+      trh.appendChild(th);
+    }
+    thead.appendChild(trh);
+    table.appendChild(thead);
+    const tbody = document.createElement("tbody");
+    function num3(v) { return (v == null || isNaN(v)) ? "—" : Number(v).toFixed(3); }
+    function fmtAgeShort(iso) {
+      if (!iso) return "—";
+      try {
+        const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+        if (s < 3600) return `${Math.floor(s/60)}m ago`;
+        if (s < 86400) return `${Math.floor(s/3600)}h ago`;
+        return `${Math.floor(s/86400)}d ago`;
+      } catch { return "—"; }
+    }
+    for (const e of experts) {
+      const tr = document.createElement("tr");
+
+      const tdArch = document.createElement("td");
+      const strong = document.createElement("strong");
+      strong.textContent = String(e.architecture || "?");
+      tdArch.appendChild(strong);
+
+      const tdMid = document.createElement("td");
+      tdMid.style.fontSize = "10px";
+      tdMid.className = "muted";
+      tdMid.textContent = String(e.model_id || "?");
+
+      const tdStatus = document.createElement("td");
+      const sBadge = document.createElement("span");
+      sBadge.className = e.status === "production" ? "badge good"
+        : e.status === "shadow_production" ? "badge warn"
+        : e.status === "deprecated" ? "badge bad"
+        : "badge";
+      sBadge.textContent = String(e.status || "?");
+      tdStatus.appendChild(sBadge);
+
+      const tdTrained = document.createElement("td");
+      tdTrained.textContent = fmtAgeShort(e.trained_at);
+
+      const tdN = document.createElement("td");
+      tdN.className = "num";
+      tdN.textContent = e.n_features != null ? String(e.n_features) : "—";
+
+      const tdBrier = document.createElement("td");
+      tdBrier.className = "num";
+      tdBrier.textContent = num3(e.val_brier);
+
+      const tdAuc = document.createElement("td");
+      tdAuc.className = "num";
+      tdAuc.textContent = num3(e.val_auc);
+
+      const tdMeanIc = document.createElement("td");
+      tdMeanIc.className = "num";
+      tdMeanIc.textContent = num3(e.tournament_mean_ic);
+
+      const tdStreak = document.createElement("td");
+      tdStreak.className = "num";
+      tdStreak.textContent = e.tournament_consecutive_lead_rounds != null
+        ? String(e.tournament_consecutive_lead_rounds)
+        : "—";
+
+      const tdSig = document.createElement("td");
+      if (e.last_signal_direction) {
+        const dBadge = document.createElement("span");
+        dBadge.className = e.last_signal_direction === "long" ? "badge good"
+          : e.last_signal_direction === "short" ? "badge bad"
+          : "badge";
+        dBadge.textContent = e.last_signal_direction;
+        tdSig.appendChild(dBadge);
+        if (e.last_signal_prob != null) {
+          tdSig.appendChild(document.createTextNode(
+            ` ${Number(e.last_signal_prob).toFixed(2)}`));
+        }
+      } else {
+        tdSig.textContent = "—";
+      }
+
+      tr.append(tdArch, tdMid, tdStatus, tdTrained, tdN, tdBrier, tdAuc, tdMeanIc, tdStreak, tdSig);
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    root.appendChild(table);
+  }
+
   async function loadPaperTrading() {
     try {
-      const [bookData, tournamentData, validatorData, tradesData, freshnessData, horizonsData, dxData] = await Promise.all([
+      const [bookData, tournamentData, validatorData, tradesData, freshnessData, horizonsData, dxData, expertsData] = await Promise.all([
         App.fetchJSON("/api/portal/paper_trading").catch(() => ({ rows: [], summary: {} })),
         App.fetchJSON("/api/tournament").catch(() => ({ variants: [] })),
         App.fetchJSON("/api/portal/validator_progress").catch(() => ({ rows: [] })),
@@ -551,6 +701,7 @@
         App.fetchJSON("/api/data-freshness").catch(() => ({ sources: [] })),
         App.fetchJSON("/api/portal/equities-horizons").catch(() => ({ horizons: [] })),
         App.fetchJSON("/api/portal/dx-strategies").catch(() => ({ strategies: [] })),
+        App.fetchJSON("/api/portal/crypto-experts").catch(() => ({ experts: [] })),
       ]);
       renderStrip(bookData.summary || {});
       renderFreshness(freshnessData);
@@ -563,6 +714,7 @@
       renderTournament(variants);
       renderHorizons(horizonsData.horizons || []);
       renderDxStrategies(dxData.strategies || []);
+      renderCryptoExperts(expertsData);
       renderValidator(validatorData.rows || []);
       renderActivity(Array.isArray(tradesData) ? tradesData : (tradesData.trades || []));
     } catch (err) {
