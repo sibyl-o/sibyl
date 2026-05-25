@@ -36,6 +36,36 @@
   </div>
 </div>
 
+<!-- Row 3: rolling Rank IC scorecard (audit 2026-05-24 §3e).
+     ADR-002's revisit trigger ("v7 rolling Rank IC < 0.08 for 2
+     quarters") had no surface; this widget shows per-domain rolling
+     Rank IC over the last 12 months with the 0.08 trigger line
+     overlaid + a side scoreboard summarizing where each domain is
+     vs threshold. Only equities has persisted rolling data today;
+     other domains render "not tracked" honestly. -->
+<div class="grid cols-12" style="margin-top: 8px">
+  <div class="span-8">
+    <div class="widget" data-widget-id="alpha-rolling-ic">
+      <div class="widget-header">
+        <span class="title">Rolling Rank IC · 12 months</span>
+        <span class="muted" id="alpha-rolling-ic-summary">
+          ADR-002 trigger: &lt; 0.08 for 2 quarters
+        </span>
+      </div>
+      <div class="widget-body" id="alpha-rolling-ic-mount"></div>
+    </div>
+  </div>
+  <div class="span-4">
+    <div class="widget" data-widget-id="alpha-rolling-ic-status">
+      <div class="widget-header">
+        <span class="title">Per-domain status</span>
+        <span class="muted">vs ADR-002 trigger</span>
+      </div>
+      <div class="widget-body" id="alpha-rolling-ic-status-mount"></div>
+    </div>
+  </div>
+</div>
+
 <!-- Working-as-designed explainer (audit 2026-05-24 Batch 4 §4a).
      The funnel routinely shows 0 auto-promotions in a 7-day window.
      This is expected — the tournament strict gate at
@@ -53,6 +83,7 @@
   ADR-002 revisit trigger (rolling Rank IC &lt; 0.08 for 2 quarters)
   — that's the alarm to watch, not the 7-day promotion count.
 </div>
+
 
 <script>
 (function () {
@@ -157,6 +188,180 @@
     }
   }
 
+  // ── Rolling IC scorecard (3e) ──────────────────────────────────────
+  // ADR-002's revisit trigger: "rolling Rank IC < 0.08 for 2 quarters".
+  // Pre-fix, no widget surfaced the time-series; now the line chart
+  // shows the last 12 months for each domain that persists a rolling
+  // series (equities today) and the side panel summarizes status vs
+  // the 0.08 threshold for all domains.
+  async function loadRollingIc() {
+    const root = document.getElementById("alpha-rolling-ic-mount");
+    const sideRoot = document.getElementById("alpha-rolling-ic-status-mount");
+    if (!root || !sideRoot) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/rolling-ic?days=365");
+      const trigger = data.adr_002_trigger || 0.08;
+      const domains = data.domains || {};
+      // Chart — inline SVG, one line per domain with data. Threshold
+      // line at 0.08 overlaid. Pure SVG: no chart library needed and
+      // it sidesteps the innerHTML lint by building with DOM ops.
+      root.replaceChildren();
+      const tracked = Object.entries(domains).filter(
+        ([, d]) => d.status === "ok" && d.series && d.series.length >= 2,
+      );
+      if (tracked.length === 0) {
+        const msg = document.createElement("div");
+        msg.className = "muted";
+        msg.style.fontSize = "11px";
+        msg.textContent = (
+          "No domain has persistent rolling Rank IC yet. " +
+          "Equities populates after a few weekly Festina runs land via " +
+          "festina_composite_stats; other domains need their own writer."
+        );
+        root.appendChild(msg);
+      } else {
+        const W = 600, H = 200, PAD_L = 36, PAD_R = 8, PAD_T = 12, PAD_B = 28;
+        // Collect all rank_ic values + run_at dates to set scales.
+        let minIc = trigger, maxIc = trigger;
+        let minTs = null, maxTs = null;
+        for (const [, d] of tracked) {
+          for (const p of d.series) {
+            if (p.rank_ic < minIc) minIc = p.rank_ic;
+            if (p.rank_ic > maxIc) maxIc = p.rank_ic;
+            const t = p.run_at ? Date.parse(p.run_at) : null;
+            if (t != null) {
+              if (minTs == null || t < minTs) minTs = t;
+              if (maxTs == null || t > maxTs) maxTs = t;
+            }
+          }
+        }
+        // Pad y-axis a bit beyond trigger so the threshold line never
+        // touches the edge.
+        const yMin = Math.min(minIc - 0.02, trigger - 0.02);
+        const yMax = Math.max(maxIc + 0.02, trigger + 0.02);
+        const xSpan = (maxTs ?? 1) - (minTs ?? 0) || 1;
+        const ySpan = yMax - yMin || 1;
+        const xOf = t => PAD_L + ((t - minTs) / xSpan) * (W - PAD_L - PAD_R);
+        const yOf = v => PAD_T + (1 - (v - yMin) / ySpan) * (H - PAD_T - PAD_B);
+        const NS = "http://www.w3.org/2000/svg";
+        const svg = document.createElementNS(NS, "svg");
+        svg.setAttribute("width", String(W));
+        svg.setAttribute("height", String(H));
+        svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+        // Threshold line at 0.08.
+        const threshLine = document.createElementNS(NS, "line");
+        threshLine.setAttribute("x1", String(PAD_L));
+        threshLine.setAttribute("x2", String(W - PAD_R));
+        threshLine.setAttribute("y1", String(yOf(trigger)));
+        threshLine.setAttribute("y2", String(yOf(trigger)));
+        threshLine.setAttribute("stroke", "#cc3333");
+        threshLine.setAttribute("stroke-dasharray", "4,3");
+        threshLine.setAttribute("stroke-width", "1");
+        svg.appendChild(threshLine);
+        // Threshold label.
+        const threshLabel = document.createElementNS(NS, "text");
+        threshLabel.setAttribute("x", String(W - PAD_R - 4));
+        threshLabel.setAttribute("y", String(yOf(trigger) - 4));
+        threshLabel.setAttribute("text-anchor", "end");
+        threshLabel.setAttribute("fill", "#cc3333");
+        threshLabel.setAttribute("font-size", "9");
+        threshLabel.textContent = `ADR-002 trigger ${trigger.toFixed(2)}`;
+        svg.appendChild(threshLabel);
+        // One polyline per tracked domain.
+        const colors = ["#4a9eff", "#22c55e", "#fbbf24", "#f97316", "#a78bfa"];
+        let colorIdx = 0;
+        for (const [domain, d] of tracked) {
+          const color = colors[colorIdx++ % colors.length];
+          const pts = d.series
+            .filter(p => p.run_at)
+            .map(p => `${xOf(Date.parse(p.run_at)).toFixed(1)},${yOf(p.rank_ic).toFixed(1)}`)
+            .join(" ");
+          const poly = document.createElementNS(NS, "polyline");
+          poly.setAttribute("points", pts);
+          poly.setAttribute("fill", "none");
+          poly.setAttribute("stroke", color);
+          poly.setAttribute("stroke-width", "1.4");
+          svg.appendChild(poly);
+          const lab = document.createElementNS(NS, "text");
+          lab.setAttribute("x", String(PAD_L + 4));
+          lab.setAttribute("y", String(PAD_T + 10 + (colorIdx - 1) * 12));
+          lab.setAttribute("fill", color);
+          lab.setAttribute("font-size", "10");
+          lab.textContent = domain;
+          svg.appendChild(lab);
+        }
+        // Y-axis labels (min/max/trigger).
+        for (const v of [yMin, trigger, yMax]) {
+          const t = document.createElementNS(NS, "text");
+          t.setAttribute("x", "4");
+          t.setAttribute("y", String(yOf(v) + 3));
+          t.setAttribute("fill", "#888");
+          t.setAttribute("font-size", "9");
+          t.textContent = v.toFixed(2);
+          svg.appendChild(t);
+        }
+        root.appendChild(svg);
+      }
+      // Side panel — one row per domain. Builds with DOM ops so the
+      // innerHTML lint never sees us.
+      sideRoot.replaceChildren();
+      const table = document.createElement("table");
+      table.className = "dense";
+      const thead = document.createElement("thead");
+      const trh = document.createElement("tr");
+      for (const h of ["Domain", "Latest IC", "Status"]) {
+        const th = document.createElement("th");
+        th.textContent = h;
+        trh.appendChild(th);
+      }
+      thead.appendChild(trh);
+      table.appendChild(thead);
+      const tbody = document.createElement("tbody");
+      for (const [domain, d] of Object.entries(domains)) {
+        const tr = document.createElement("tr");
+        const tdD = document.createElement("td");
+        tdD.textContent = domain;
+        const tdIc = document.createElement("td");
+        tdIc.className = "num";
+        tdIc.textContent = d.latest_rank_ic != null
+          ? Number(d.latest_rank_ic).toFixed(3)
+          : "—";
+        const tdStatus = document.createElement("td");
+        if (d.status === "not_tracked") {
+          const span = document.createElement("span");
+          span.className = "muted";
+          span.textContent = "not tracked";
+          tdStatus.appendChild(span);
+        } else if (d.status === "ok") {
+          const span = document.createElement("span");
+          if (d.below_trigger_now) {
+            span.className = "badge bad";
+            span.textContent = `below ${trigger.toFixed(2)}`;
+          } else {
+            span.className = "badge good";
+            span.textContent = `above ${trigger.toFixed(2)}`;
+          }
+          tdStatus.appendChild(span);
+        } else {
+          const span = document.createElement("span");
+          span.className = "badge warn";
+          span.textContent = d.status || "?";
+          tdStatus.appendChild(span);
+        }
+        tr.append(tdD, tdIc, tdStatus);
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      sideRoot.appendChild(table);
+    } catch (err) {
+      root.replaceChildren();
+      const errEl = document.createElement("div");
+      errEl.className = "page-error";
+      errEl.textContent = `rolling-ic read failed: ${err.message || String(err)}`;
+      root.appendChild(errEl);
+    }
+  }
+
   // ── Helpers ────────────────────────────────────────────────────────
 
   function severityClass(s) {
@@ -175,6 +380,7 @@
       }
       loadStagnation();
       loadFunnel();
+      loadRollingIc();
     }, 30000);
   }
 
@@ -184,6 +390,7 @@
   App.pages["alpha-health"] = function () {
     loadStagnation();
     loadFunnel();
+    loadRollingIc();
     startPolling();
   };
 })();

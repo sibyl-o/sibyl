@@ -4401,6 +4401,97 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             "macro": macro,
         }
 
+    @router.get("/api/portal/rolling-ic")
+    async def api_portal_rolling_ic(
+        days: int = Query(default=365, ge=30, le=730),
+        horizon_days: int = Query(default=252, ge=1, le=720),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-domain rolling Rank IC over the last N days.
+
+        Audit 2026-05-24 §3e. ADR-002's revisit trigger is
+        "v7 rolling Rank IC < 0.08 for 2 quarters" — but no widget
+        surfaced the time-series of Rank IC needed to watch that
+        threshold cross. This endpoint pulls `festina_composite_stats`
+        for equities (the only domain that currently persists a
+        rolling series). Other domains report as
+        ``"status": "not_tracked"`` so the alpha-health page can
+        show a placeholder + flag the gap honestly.
+
+        The 0.08 trigger threshold travels in the response so the
+        front-end can render the horizontal line + alarm state
+        without recomputing it.
+        """
+        ADR_002_TRIGGER = 0.08
+        domains: dict[str, dict[str, Any]] = {}
+
+        # Equities — festina_composite_stats has the canonical rolling
+        # Rank IC. Filter to the requested horizon + a single benchmark
+        # (SPY by default) so the series is comparable across runs.
+        try:
+            from sibyl.db import get_db
+
+            with get_db().get_connection() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT run_at, rank_ic
+                      FROM festina_composite_stats
+                     WHERE horizon_days = %s
+                       AND benchmark = 'SPY'
+                       AND run_at >= now() - (%s || ' days')::interval
+                       AND rank_ic IS NOT NULL
+                     ORDER BY run_at ASC
+                    """,
+                    (horizon_days, str(days)),
+                )
+                rows = cur.fetchall()
+            # Build the raw float series first (typed list[float]) so
+            # mypy can prove `rank_ic` is never None before the <
+            # comparison. Then materialise the dashboard shape.
+            ic_values: list[float] = [float(r[1]) for r in rows]
+            series: list[dict[str, Any]] = [
+                {
+                    "run_at": r[0].isoformat() if r[0] else None,
+                    "rank_ic": ic_values[i],
+                }
+                for i, r in enumerate(rows)
+            ]
+            latest_ic: float | None = ic_values[-1] if ic_values else None
+            below_trigger_runs = sum(1 for v in ic_values if v < ADR_002_TRIGGER)
+            domains["equities"] = {
+                "status": "ok" if series else "no_data",
+                "series": series,
+                "n_points": len(series),
+                "latest_rank_ic": latest_ic,
+                "below_trigger_runs": below_trigger_runs,
+                "below_trigger_now": (latest_ic is not None and latest_ic < ADR_002_TRIGGER),
+            }
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("rolling-ic: equities read failed: %s", exc)
+            domains["equities"] = {"status": "error", "detail": str(exc), "series": []}
+
+        # Other domains — no persistent rolling Rank IC table today.
+        # Surface honestly so the operator knows the trigger only
+        # applies to equities right now.
+        for d in ("crypto", "nfl", "mlb", "nhl", "weather", "economics", "futures"):
+            domains[d] = {
+                "status": "not_tracked",
+                "detail": (
+                    f"{d} domain doesn't persist a rolling Rank IC series. "
+                    "Add a per-domain rolling table (analogous to "
+                    "festina_composite_stats) to enable this widget."
+                ),
+                "series": [],
+            }
+
+        return {
+            "domains": domains,
+            "horizon_days": horizon_days,
+            "window_days": days,
+            "adr_002_trigger": ADR_002_TRIGGER,
+            "benchmark": "SPY",
+        }
+
     @router.get("/api/portal/futures")
     async def api_portal_futures(
         _role: Role = require_role(Role.ANALYST),
