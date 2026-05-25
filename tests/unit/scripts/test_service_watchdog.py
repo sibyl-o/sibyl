@@ -560,3 +560,34 @@ class TestListSibylUnits:
 
         monkeypatch.setattr(mod, "run_systemctl", fake_run)
         assert mod.list_sibyl_units() == []
+
+
+# ────────────────────── POSTMORTEM_PROMPT format guard ──────────────────────
+#
+# Regression guard for 2026-05-25: the prompt embeds a literal JSON example
+# `{"root_cause": ...}` inside a markdown code fence. Python's str.format()
+# treats `{` as a placeholder, so unescaped braces in the JSON example raised
+# `KeyError: '"root_cause"'` every time the watchdog tried to format the
+# prompt for a real unit. Fix: escape literal braces as `{{` / `}}`.
+
+
+class TestPostmortemPromptFormats:
+    def test_prompt_formats_without_keyerror(self) -> None:
+        """The prompt's literal JSON example must not collide with str.format()."""
+        result = mod.POSTMORTEM_PROMPT.format(
+            unit="sibyl-test.service",
+            active_state="failed",
+            sub_state="dead",
+            n_restarts=5,
+            result="exit-code",
+            exec_main_status="1",
+            n_journal=200,
+            journal="example journal\nmore lines",
+        )
+        # Should contain the LLM-facing JSON example verbatim.
+        assert '{"root_cause":' in result
+        assert '"should_auto_disable": true}' in result
+        # Should substitute placeholders properly.
+        assert "sibyl-test.service" in result
+        assert "ActiveState: failed" in result
+        assert "Recent journal (last 200 lines)" in result
