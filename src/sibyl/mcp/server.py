@@ -33,16 +33,25 @@ from mcp.server.fastmcp import FastMCP
 _ENV_FILE = Path("/etc/sibyl/env")
 
 
-def _load_env_file() -> None:
-    """Backfill SIBYL_DASHBOARD_TOKEN / OPENCLAW_KEY from /etc/sibyl/env.
+def _load_env_file() -> dict[str, str]:
+    """Read SIBYL_DASHBOARD_TOKEN / OPENCLAW_KEY from /etc/sibyl/env.
 
     OpenClaw spawns this server as a subprocess; depending on how the
     parent's env is set up, the dashboard secrets may not be inherited.
-    Reading the systemd EnvironmentFile keeps the MCP server self-sufficient
-    without forcing the operator to duplicate secrets in openclaw.json.
+    Reading the systemd EnvironmentFile keeps the MCP server
+    self-sufficient without forcing the operator to duplicate secrets
+    in openclaw.json.
+
+    Returns a dict of resolved keys instead of mutating ``os.environ``.
+    Pre-fix, this used ``os.environ.setdefault`` which leaked the prod
+    secrets into *any* test process that imported ``sibyl.mcp.server``
+    — caught by ADR-006 §C11 bisection 2026-05-25: schema tests in
+    ``test_paper_equities_pipeline`` failed because the dashboard
+    auth's ``auth_enabled()`` returned True from the leaked key.
     """
     if not _ENV_FILE.is_file():
-        return
+        return {}
+    out: dict[str, str] = {}
     try:
         for line in _ENV_FILE.read_text().splitlines():
             line = line.strip()
@@ -52,19 +61,22 @@ def _load_env_file() -> None:
             key = key.strip()
             value = value.strip().strip('"').strip("'")
             if key in {"SIBYL_DASHBOARD_TOKEN", "SIBYL_DASHBOARD_OPENCLAW_KEY"}:
-                os.environ.setdefault(key, value)
+                out[key] = value
     except PermissionError:
         # Non-root users can't read /etc/sibyl/env. The operator must then
         # provide secrets via openclaw.json env block instead — surfaced
         # as a clear error at first request rather than silent 401.
         pass
+    return out
 
 
-_load_env_file()
+_FILE_ENV = _load_env_file()
 
 BASE_URL = os.environ.get("SIBYL_MCP_BASE_URL", "http://localhost:8271").rstrip("/")
-BEARER = os.environ.get("SIBYL_DASHBOARD_TOKEN", "")
-API_KEY = os.environ.get("SIBYL_DASHBOARD_OPENCLAW_KEY", "")
+BEARER = os.environ.get("SIBYL_DASHBOARD_TOKEN") or _FILE_ENV.get("SIBYL_DASHBOARD_TOKEN", "")
+API_KEY = os.environ.get("SIBYL_DASHBOARD_OPENCLAW_KEY") or _FILE_ENV.get(
+    "SIBYL_DASHBOARD_OPENCLAW_KEY", ""
+)
 TIMEOUT = float(os.environ.get("SIBYL_MCP_TIMEOUT", "10"))
 
 
