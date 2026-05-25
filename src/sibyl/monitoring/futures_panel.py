@@ -270,9 +270,7 @@ class FuturesPanelReader:
                     "contract_month": front.contract_month,
                     "last_trading_day": ltd.isoformat() if ltd is not None else None,
                     "first_notice_day": fnd.isoformat() if fnd is not None else None,
-                    "days_to_roll": (
-                        (ltd - as_of).days if ltd is not None else None
-                    ),
+                    "days_to_roll": ((ltd - as_of).days if ltd is not None else None),
                     "exchange": getattr(front.exchange, "value", str(front.exchange)),
                 }
             )
