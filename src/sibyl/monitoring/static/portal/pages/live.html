@@ -84,6 +84,28 @@
   <div class="widget-body" id="live-broker-mount"></div>
 </div>
 
+<!-- DX live values — closes audit 2026-05-24 §3b. The endpoints have
+     been parsing the OCaml IPC files (vol_regime.json, contract_edges.json,
+     portfolio_greeks.json) for weeks; the IPC widget above shows only
+     freshness. This row shows the actual values the operator should
+     be reading. -->
+<div class="grid cols-12" style="margin-top: 8px; gap: 8px">
+  <div class="span-6 widget" data-widget-id="live-portfolio-greeks">
+    <div class="widget-header">
+      <span class="title">Portfolio Greeks</span>
+      <span class="muted" id="live-greeks-summary">live Δ Γ ν Θ from OCaml DX</span>
+    </div>
+    <div class="widget-body" id="live-greeks-mount"></div>
+  </div>
+  <div class="span-6 widget" data-widget-id="live-dx-live">
+    <div class="widget-header">
+      <span class="title">Vol regime · contract edges</span>
+      <span class="muted" id="live-dx-live-summary">OCaml DX top-5 edges</span>
+    </div>
+    <div class="widget-body" id="live-dx-live-mount"></div>
+  </div>
+</div>
+
 <!-- Trade tape (NYSE-style) -->
 <div id="live-tape"></div>
 
@@ -130,6 +152,8 @@
     bootTraders();
     bootIPCFeeds();
     bootBrokerStatus();
+    bootPortfolioGreeks();
+    bootDxLive();
     bootTape();
     bootGates();
     bootHeartbeats();
@@ -194,6 +218,148 @@
       }
     } catch (e) {
       mount.innerHTML = `<div class="muted">probe state unavailable</div>`;
+      if (summary) summary.textContent = "—";
+    }
+  }
+
+  // ────────────── 3b: Portfolio Greeks card ──────────────
+  // Reads /api/portfolio-greeks (already-existing endpoint, ops_dashboard.py:2826).
+  // Status values mirror the endpoint: missing / corrupt / stale / fresh.
+  // Pre-fix the IPC freshness widget showed `portfolio_greeks.json` age
+  // but nothing exposed the Δ Γ ν Θ values themselves.
+  async function bootPortfolioGreeks() {
+    const mount = document.getElementById("live-greeks-mount");
+    const summary = document.getElementById("live-greeks-summary");
+    if (!mount) return;
+    try {
+      const data = await App.fetchJSON("/api/portfolio-greeks");
+      const status = data.status || "missing";
+      // Renders the status badge into the summary slot via DOM
+      // construction — the innerHTML lint matches inline App.escapeHtml
+      // calls literally so a pre-built `badge` HTML chunk doesn't pass
+      // even with internally-escaped content.
+      function setBadge() {
+        if (!summary) return;
+        summary.replaceChildren(
+          Object.assign(document.createElement("span"), {
+            className: "badge",
+            textContent: String(status),
+          })
+        );
+      }
+      if (status === "missing" || status === "corrupt") {
+        mount.innerHTML = `<div class="muted" style="font-size:11px">
+          OCaml DX greeks IPC absent or corrupt — portfolio_greeks.json
+          not being written. Heartbeats panel below shows the writer
+          status; this card populates as soon as DX engine cycles.
+        </div>`;
+        setBadge();
+        return;
+      }
+      const fmt = v => (v == null ? "—" : Number(v).toFixed(2));
+      const nOpts = data.n_options_positions ?? 0;
+      const nEq = data.n_equity_positions ?? 0;
+      const updated = data.updated_at ? `updated ${App.escapeHtml(String(data.updated_at))}` : "";
+      const ageS = data.age_s != null ? App.fmtAge(data.age_s) : "—";
+      mount.innerHTML = `
+        <div class="grid cols-4" style="gap:8px">
+          <div class="stat-card"><div class="muted" style="font-size:10px">Δ DELTA</div>
+            <div style="font-size:18px"><strong>${App.escapeHtml(String(fmt(data.net_delta)))}</strong></div></div>
+          <div class="stat-card"><div class="muted" style="font-size:10px">Γ GAMMA</div>
+            <div style="font-size:18px"><strong>${App.escapeHtml(String(fmt(data.net_gamma)))}</strong></div></div>
+          <div class="stat-card"><div class="muted" style="font-size:10px">ν VEGA</div>
+            <div style="font-size:18px"><strong>${App.escapeHtml(String(fmt(data.net_vega)))}</strong></div></div>
+          <div class="stat-card"><div class="muted" style="font-size:10px">Θ THETA</div>
+            <div style="font-size:18px"><strong>${App.escapeHtml(String(fmt(data.net_theta)))}</strong></div></div>
+        </div>
+        <div class="muted" style="font-size:10px; margin-top:6px">
+          ${App.escapeHtml(String(nOpts))} option pos · ${App.escapeHtml(String(nEq))} equity pos · ${App.escapeHtml(String(ageS))} ago · ${App.escapeHtml(String(updated))}
+        </div>
+      `;
+      setBadge();
+    } catch (err) {
+      mount.innerHTML = `<div class="page-error">greeks read failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+      if (summary) summary.textContent = "—";
+    }
+  }
+
+  // ────────────── 3b: Vol regime + contract edges ──────────────
+  // Reads /api/portal/dx-live (new endpoint, this PR). Server parses
+  // vol_regime.json + contract_edges.json so the operator sees the
+  // classification + top-5 edges instead of just "file is N seconds old".
+  async function bootDxLive() {
+    const mount = document.getElementById("live-dx-live-mount");
+    const summary = document.getElementById("live-dx-live-summary");
+    if (!mount) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/dx-live");
+      const vr = data.vol_regime || {};
+      const edges = data.contract_edges || {};
+      const regimeStatus = vr.status || "missing";
+      const edgesStatus = edges.status || "missing";
+      const topEdges = Array.isArray(edges.top) ? edges.top : [];
+
+      // Compose the table body row-by-row using direct DOM construction
+      // — keeps the innerHTML-escape lint pattern-matcher happy
+      // (every interp site is an inline App.escapeHtml call).
+      mount.innerHTML = `
+        <div style="margin-bottom:6px">Vol regime: <span id="dx-live-regime-cell">—</span></div>
+        <table class="dense">
+          <thead><tr><th>Contract</th><th>Domain</th><th>Edge</th></tr></thead>
+          <tbody id="dx-live-edges-body"></tbody>
+        </table>
+      `;
+      const regimeCell = document.getElementById("dx-live-regime-cell");
+      if (regimeCell) {
+        if (regimeStatus === "ok") {
+          const strong = document.createElement("strong");
+          strong.textContent = String(vr.regime || "—");
+          regimeCell.replaceChildren(strong);
+          if (vr.classification) {
+            const span = document.createElement("span");
+            span.className = "muted";
+            span.textContent = ` (${vr.classification})`;
+            regimeCell.appendChild(span);
+          }
+        } else {
+          const span = document.createElement("span");
+          span.className = "muted";
+          span.textContent = String(regimeStatus);
+          regimeCell.replaceChildren(span);
+        }
+      }
+      const edgesBody = document.getElementById("dx-live-edges-body");
+      if (edgesBody) {
+        edgesBody.replaceChildren();
+        if (topEdges.length === 0) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 3;
+          td.className = "muted";
+          td.style.fontSize = "10px";
+          td.textContent = String(edgesStatus);
+          tr.appendChild(td);
+          edgesBody.appendChild(tr);
+        } else {
+          for (const e of topEdges) {
+            const tr = document.createElement("tr");
+            const tdC = document.createElement("td");
+            tdC.textContent = String(e.contract_id || "?");
+            const tdD = document.createElement("td");
+            tdD.textContent = String(e.domain || "—");
+            const tdE = document.createElement("td");
+            tdE.className = "num";
+            tdE.textContent = e.edge_cents != null ? `${e.edge_cents}¢` : "—";
+            tr.append(tdC, tdD, tdE);
+            edgesBody.appendChild(tr);
+          }
+        }
+      }
+      if (summary) {
+        summary.textContent = `${topEdges.length} edges · regime ${vr.regime || "—"}`;
+      }
+    } catch (err) {
+      mount.innerHTML = `<div class="page-error">dx-live read failed: ${App.escapeHtml(err.message || String(err))}</div>`;
       if (summary) summary.textContent = "—";
     }
   }

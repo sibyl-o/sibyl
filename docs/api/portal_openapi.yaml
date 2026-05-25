@@ -2292,6 +2292,40 @@ paths:
                 type: object
                 additionalProperties: true
 
+  /api/portal/dx-live:
+    get:
+      tags: [risk]
+      summary: OCaml DX live values — vol regime + top contract edges
+      description: |
+        Server-side parses `vol_regime.json` + `contract_edges.json` from
+        the OCaml IPC dir. Audit 2026-05-24 §3b: the IPC heartbeats
+        panel surfaced only file freshness; this endpoint exposes the
+        actual values so the dashboard can render the regime
+        classification + top-5 active edges sorted by |edge_cents|.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/festina/ocaml-outputs:
+    get:
+      tags: [risk]
+      summary: Latest Festina OCaml writer outputs (vol_term, vrp, stress_headroom)
+      description: |
+        Reads `data/festina/{vol_term,vrp,stress_headroom}.json` written
+        by `ocaml/lib/trading/festina_writer.ml`. Audit 2026-05-24 §3b.
+        Per CLAUDE.md OCaml section, vrp + stress_headroom are
+        sign-honest proxies until the realized-vol feed lands. Each
+        sub-section reports its own `status` (`ok` / `missing` / `corrupt`).
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
   /api/portal/futures:
     get:
       tags: [risk]
