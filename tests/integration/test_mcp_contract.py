@@ -58,8 +58,15 @@ def test_server_imports_and_tools_register(mcp_tools: dict) -> None:
     assert not missing, f"day-1 tools missing: {missing}"
 
 
+@pytest.mark.enable_socket
 def test_dashboard_reachable(base_url: str) -> None:
-    """If this fails, every other test will fail uselessly."""
+    """If this fails, every other test will fail uselessly.
+
+    `enable_socket` opt-in is required because pytest-socket's global
+    block applies even to integration-marked tests; this is one of the
+    rare tests that actually talks to a real HTTP endpoint
+    (the live dashboard at ``base_url``).
+    """
     r = httpx.get(f"{base_url}/health", timeout=2)
     assert r.status_code == 200, f"dashboard /health is {r.status_code}, not running"
 
