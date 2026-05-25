@@ -443,3 +443,131 @@ class TestRegimeAdaptiveCovariance:
         # With random uncorrelated returns, character is likely None
         # The method should return None (no override)
         assert result is None or isinstance(result, np.ndarray)
+
+
+# ---- Book-share split (PR-6a / FU2) ----
+
+
+class TestBookSplit:
+    """allocate_book_split() + save_book_split() — equities + futures
+    bankroll split per ADR-003. Independent of the per-domain allocate()."""
+
+    def test_default_split_70_30(self) -> None:
+        """Default ADR-003 split: equities 0.70 / futures 0.30."""
+        config = OrchestratorConfig(total_bankroll_cents=1_000_000)
+        orch = PortfolioOrchestrator(config)
+        result = orch.allocate_book_split()
+        assert result.weights["equities"] == pytest.approx(0.70)
+        assert result.weights["futures"] == pytest.approx(0.30)
+
+    def test_bankroll_sums_to_total(self) -> None:
+        config = OrchestratorConfig(total_bankroll_cents=1_000_000)
+        orch = PortfolioOrchestrator(config)
+        result = orch.allocate_book_split()
+        assert sum(result.bankroll_cents.values()) == 1_000_000
+
+    def test_keys_match_book_domains_only(self) -> None:
+        """Only book_domains keys appear — no crypto / nfl / etc."""
+        config = OrchestratorConfig(total_bankroll_cents=1_000_000)
+        orch = PortfolioOrchestrator(config)
+        result = orch.allocate_book_split()
+        assert set(result.weights.keys()) == {"equities", "futures"}
+        assert set(result.bankroll_cents.keys()) == {"equities", "futures"}
+
+    def test_custom_weights_honored(self) -> None:
+        config = OrchestratorConfig(
+            book_domains=["equities", "futures"],
+            book_default_weights={"equities": 0.60, "futures": 0.40},
+            total_bankroll_cents=1_000_000,
+        )
+        orch = PortfolioOrchestrator(config)
+        result = orch.allocate_book_split()
+        assert result.weights["equities"] == pytest.approx(0.60)
+        assert result.weights["futures"] == pytest.approx(0.40)
+        assert result.bankroll_cents["equities"] == 600_000
+        assert result.bankroll_cents["futures"] == 400_000
+
+    def test_missing_weight_gets_zero_normalized(self) -> None:
+        """Book domain missing from weights → defaults to 0 → normalized away."""
+        config = OrchestratorConfig(
+            book_domains=["equities", "futures", "synth_book"],
+            book_default_weights={"equities": 0.70, "futures": 0.30},
+            total_bankroll_cents=1_000_000,
+        )
+        orch = PortfolioOrchestrator(config)
+        result = orch.allocate_book_split()
+        # synth_book exists but has 0 weight + 0 bankroll
+        assert result.weights["synth_book"] == 0.0
+        assert result.bankroll_cents["synth_book"] == 0
+
+    def test_unnormalized_weights_normalized(self) -> None:
+        """Weights that sum to != 1.0 get rescaled."""
+        config = OrchestratorConfig(
+            book_domains=["equities", "futures"],
+            book_default_weights={"equities": 7.0, "futures": 3.0},  # sum=10
+            total_bankroll_cents=1_000_000,
+        )
+        orch = PortfolioOrchestrator(config)
+        result = orch.allocate_book_split()
+        assert result.weights["equities"] == pytest.approx(0.70)
+        assert result.weights["futures"] == pytest.approx(0.30)
+
+    def test_negative_weight_raises(self) -> None:
+        config = OrchestratorConfig(
+            book_domains=["equities", "futures"],
+            book_default_weights={"equities": -0.5, "futures": 1.5},
+            total_bankroll_cents=1_000_000,
+        )
+        orch = PortfolioOrchestrator(config)
+        with pytest.raises(ValueError, match="non-negative"):
+            orch.allocate_book_split()
+
+    def test_all_zero_weights_raises(self) -> None:
+        config = OrchestratorConfig(
+            book_domains=["equities", "futures"],
+            book_default_weights={"equities": 0.0, "futures": 0.0},
+            total_bankroll_cents=1_000_000,
+        )
+        orch = PortfolioOrchestrator(config)
+        with pytest.raises(ValueError, match="sum"):
+            orch.allocate_book_split()
+
+    def test_apply_book_bias_default_true(self) -> None:
+        """OrchestratorConfig.apply_book_bias defaults to True (PR-6b wires it)."""
+        c = OrchestratorConfig()
+        assert c.apply_book_bias is True
+
+    def test_save_round_trip(self, tmp_path) -> None:
+        out = tmp_path / "book_allocation.json"
+        config = OrchestratorConfig(
+            total_bankroll_cents=1_000_000,
+            book_output_path=str(out),
+        )
+        orch = PortfolioOrchestrator(config)
+        result = orch.allocate_book_split()
+        orch.save_book_split(result)
+
+        assert out.exists()
+        body = json.loads(out.read_text())
+        assert "domains" in body
+        assert "equities" in body["domains"]
+        assert body["domains"]["equities"]["bankroll_cents"] == 700_000
+        assert body["domains"]["equities"]["weight"] == pytest.approx(0.70)
+        assert "updated_at" in body
+
+    def test_save_load_via_static_load(self, tmp_path) -> None:
+        """Output is consumable by the existing PortfolioOrchestrator.load()
+        static method, so LiveTrader._read_allocation_cap() works without a
+        new parser."""
+        out = tmp_path / "book_allocation.json"
+        config = OrchestratorConfig(
+            total_bankroll_cents=1_000_000,
+            book_output_path=str(out),
+        )
+        orch = PortfolioOrchestrator(config)
+        orch.save_book_split(orch.allocate_book_split())
+
+        loaded = PortfolioOrchestrator.load(str(out))
+        assert loaded is not None
+        assert loaded["equities"]["bankroll_cents"] == 700_000
+        assert loaded["futures"]["bankroll_cents"] == 300_000

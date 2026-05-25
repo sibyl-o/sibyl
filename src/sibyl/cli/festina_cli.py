@@ -16,6 +16,7 @@ check that `sibyl festina --help` resolves and the module is reachable.
 from __future__ import annotations
 
 import logging
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -662,6 +663,16 @@ def execute(
         "--skip-gate",
         help="Bypass the FestinaRiskGate. Use only with explicit operator override.",
     ),
+    read_allocation_from: str = typer.Option(
+        "",
+        "--read-allocation-from",
+        help=(
+            "Path to book_allocation.json (PR-6a / FU2). When set, "
+            "overrides --capital with the equities entry's bankroll. "
+            "Requires SIBYL_BOOK_BUDGET_ENABLED=1 in the env. Default "
+            "empty = honor --capital as today."
+        ),
+    ),
     skip_gate_reason: str = typer.Option(
         "",
         "--skip-gate-reason",
@@ -700,6 +711,24 @@ def execute(
     failure resumes safely.
     """
     import asyncio
+
+    # PR-6a / FU2: optionally override --capital from the book-split
+    # allocation file. Gated by SIBYL_BOOK_BUDGET_ENABLED so the wire
+    # is off-by-default; operator opts in via the env var + the flag.
+    if read_allocation_from and os.environ.get("SIBYL_BOOK_BUDGET_ENABLED") == "1":
+        from sibyl.trading.portfolio_orchestrator import PortfolioOrchestrator
+
+        book = PortfolioOrchestrator.load(read_allocation_from)
+        if book is not None and "equities" in book:
+            equities_cents = int(book["equities"].get("bankroll_cents", 0))
+            if equities_cents > 0:
+                override = equities_cents / 100.0
+                console.print(
+                    f"[cyan]book allocation override:[/] --capital "
+                    f"${capital:,.0f} -> ${override:,.0f} "
+                    f"(from {read_allocation_from})"
+                )
+                capital = override
 
     if not paper:
         # Hard gate on live execution. Two-flag + prompt pattern:
