@@ -402,3 +402,68 @@ class TestDispatch:
         as_dict = result.to_dict()
         assert as_dict["status"] == "investigation_only"
         assert as_dict["trip_id"] == 440
+
+
+# ────────────────────── _handle_notify observability ──────────────────────
+#
+# Regression guard for the 2026-05-25 silent-no-op investigation: the daemon
+# was alive for 20h, LISTENing correctly, and produced ZERO journal entries
+# despite 5 critical trips landing in sibyl_events. Root-cause work concluded
+# the silent return paths in `_handle_notify` (event_type filter, missing-id,
+# row-not-found, payload-not-dict) had no log lines, making it impossible to
+# tell from the journal whether NOTIFY was even being delivered.
+#
+# These tests pin the contract: EVERY branch of `_handle_notify` MUST emit at
+# least one log record. The journal is the operator's only forensic surface
+# for this daemon — silent drops are a defect, not an optimization.
+
+
+class TestHandleNotifyObservability:
+    def _daemon(self) -> Any:
+        """Build a daemon with no subscriber wiring — we only exercise the
+        `_handle_notify` payload-parsing branches, which return BEFORE the
+        worker-thread dispatch.
+        """
+        from sibyl.learning.kill_switch_investigator import KillSwitchInvestigatorDaemon
+
+        d = KillSwitchInvestigatorDaemon()
+        # `_handle_notify` may consult `_reader_conn` on the happy path.
+        # All branches we test here return before that — so leave it None.
+        return d
+
+    def test_every_notify_logs_receipt(self, caplog):
+        """The top of `_handle_notify` MUST emit an INFO line carrying the
+        raw payload — otherwise the operator has no way to tell whether
+        NOTIFY is being delivered at all.
+        """
+        d = self._daemon()
+        with caplog.at_level("INFO", logger="sibyl.learning.kill_switch_investigator"):
+            d._handle_notify('{"id": 1, "event_type": "trip", "domain": "crypto"}')
+        assert any("NOTIFY received" in r.message for r in caplog.records), (
+            "every NOTIFY must produce a receipt log; "
+            f"got records: {[r.message for r in caplog.records]}"
+        )
+
+    def test_malformed_payload_logs_warning(self, caplog):
+        d = self._daemon()
+        with caplog.at_level("WARNING", logger="sibyl.learning.kill_switch_investigator"):
+            d._handle_notify("{not json")
+        assert any("malformed NOTIFY payload" in r.message for r in caplog.records)
+
+    def test_non_trip_event_logs_skip(self, caplog):
+        d = self._daemon()
+        with caplog.at_level("INFO", logger="sibyl.learning.kill_switch_investigator"):
+            d._handle_notify('{"id": 1, "event_type": "settled", "domain": "crypto"}')
+        assert any("skipped non-trip" in r.message for r in caplog.records)
+
+    def test_missing_id_logs_warning(self, caplog):
+        d = self._daemon()
+        with caplog.at_level("WARNING", logger="sibyl.learning.kill_switch_investigator"):
+            d._handle_notify('{"event_type": "trip", "domain": "crypto"}')
+        assert any("missing/invalid id" in r.message for r in caplog.records)
+
+    def test_id_not_int_logs_warning(self, caplog):
+        d = self._daemon()
+        with caplog.at_level("WARNING", logger="sibyl.learning.kill_switch_investigator"):
+            d._handle_notify('{"id": "not-an-int", "event_type": "trip", "domain": "crypto"}')
+        assert any("missing/invalid id" in r.message for r in caplog.records)
