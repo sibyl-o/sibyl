@@ -2349,6 +2349,31 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
 
+  /api/portal/rolling-ic:
+    get:
+      tags: [risk]
+      summary: Per-domain rolling Rank IC time-series for ADR-002 trigger
+      description: |
+        Returns the rolling Rank IC over the last N days per domain.
+        Audit 2026-05-24 §3e: ADR-002's revisit trigger ("rolling Rank
+        IC < 0.08 for 2 quarters") had no widget. Equities pulls from
+        `festina_composite_stats`; other domains report
+        `"status": "not_tracked"` until they grow their own rolling
+        table. The 0.08 trigger threshold travels in the response.
+      parameters:
+        - in: query
+          name: days
+          schema: { type: integer, minimum: 30, maximum: 730, default: 365 }
+        - in: query
+          name: horizon_days
+          schema: { type: integer, minimum: 1, maximum: 720, default: 252 }
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
 
   /api/portal/futures:
     get:

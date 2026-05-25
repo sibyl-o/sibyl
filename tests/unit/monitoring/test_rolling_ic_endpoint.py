@@ -1,0 +1,138 @@
+"""Tests for `/api/portal/rolling-ic` (Batch 3e).
+
+Surfaces the per-domain rolling Rank IC needed to watch ADR-002's
+revisit trigger ("rolling Rank IC < 0.08 for 2 quarters"). The
+endpoint reads `festina_composite_stats` for equities and reports
+``not_tracked`` honestly for other domains that don't persist a
+rolling series yet.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+
+@pytest.fixture()
+def project_root(tmp_path: Path) -> Path:
+    (tmp_path / "data" / "kill_switches").mkdir(parents=True)
+    return tmp_path
+
+
+@pytest.fixture()
+def client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
+    try:
+        from fastapi.testclient import TestClient
+    except ImportError:
+        pytest.skip("fastapi not installed")
+
+    monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
+    monkeypatch.setenv("SIBYL_AUTH_DISABLED", "1")
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
+    monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
+
+    from sibyl.monitoring.auth import reload_keys
+
+    reload_keys()
+
+    from sibyl.monitoring.ops_dashboard import create_app
+
+    app = create_app(project_root)
+    return TestClient(app)
+
+
+def _patched_db(monkeypatch: pytest.MonkeyPatch, rows: list[tuple[Any, ...]]) -> None:
+    """Stub `sibyl.db.get_db()` so the endpoint's PG read returns `rows`
+    without needing a live database. The mock implements the minimal
+    context-manager shape the endpoint uses.
+    """
+    cursor = MagicMock()
+    cursor.execute = MagicMock()
+    cursor.fetchall = MagicMock(return_value=rows)
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__ = MagicMock(return_value=cursor)
+    conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+    db = MagicMock()
+    db.get_connection.return_value.__enter__ = MagicMock(return_value=conn)
+    db.get_connection.return_value.__exit__ = MagicMock(return_value=False)
+    monkeypatch.setattr("sibyl.db.get_db", lambda: db)
+
+
+# ───────────────────── tests ──────────────────────
+
+
+def test_equities_series_returned_when_pg_returns_rows(
+    client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+    rows = [
+        (now - timedelta(days=180), 0.15),
+        (now - timedelta(days=120), 0.12),
+        (now - timedelta(days=60), 0.09),
+        (now - timedelta(days=10), 0.07),
+    ]
+    _patched_db(monkeypatch, rows)
+
+    resp = client.get("/api/portal/rolling-ic?days=365")
+    assert resp.status_code == 200
+    body = resp.json()
+    eq = body["domains"]["equities"]
+    assert eq["status"] == "ok"
+    assert eq["n_points"] == 4
+    assert eq["latest_rank_ic"] == pytest.approx(0.07)
+    # 0.07 is below the 0.08 trigger → flagged.
+    assert eq["below_trigger_now"] is True
+    # Only the last point (0.07) is below trigger; 0.09 is above.
+    assert eq["below_trigger_runs"] == 1
+
+
+def test_other_domains_report_not_tracked(client, monkeypatch: pytest.MonkeyPatch) -> None:
+    _patched_db(monkeypatch, [])
+    resp = client.get("/api/portal/rolling-ic")
+    body = resp.json()
+    for d in ("crypto", "nfl", "mlb", "nhl", "weather", "economics", "futures"):
+        assert body["domains"][d]["status"] == "not_tracked"
+        assert body["domains"][d]["series"] == []
+
+
+def test_adr_002_trigger_constant_in_response(client, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The 0.08 ADR-002 trigger is part of the response payload so the
+    front-end never hardcodes it. Locks the contract for the alpha-health
+    widget that renders the threshold line.
+    """
+    _patched_db(monkeypatch, [])
+    resp = client.get("/api/portal/rolling-ic")
+    body = resp.json()
+    assert body["adr_002_trigger"] == pytest.approx(0.08)
+    assert body["benchmark"] == "SPY"
+
+
+def test_above_trigger_flagged_correctly(client, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+    rows = [
+        (now - timedelta(days=90), 0.13),
+        (now - timedelta(days=30), 0.14),
+        (now - timedelta(days=1), 0.15),
+    ]
+    _patched_db(monkeypatch, rows)
+    resp = client.get("/api/portal/rolling-ic")
+    eq = resp.json()["domains"]["equities"]
+    assert eq["latest_rank_ic"] == pytest.approx(0.15)
+    assert eq["below_trigger_now"] is False
+    assert eq["below_trigger_runs"] == 0
+
+
+def test_no_pg_data_yields_no_data_status(client, monkeypatch: pytest.MonkeyPatch) -> None:
+    _patched_db(monkeypatch, [])
+    resp = client.get("/api/portal/rolling-ic")
+    eq = resp.json()["domains"]["equities"]
+    assert eq["status"] == "no_data"
+    assert eq["series"] == []
+    assert eq["latest_rank_ic"] is None
