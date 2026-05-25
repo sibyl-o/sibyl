@@ -2292,6 +2292,35 @@ paths:
                 type: object
                 additionalProperties: true
 
+  /api/portal/futures:
+    get:
+      tags: [risk]
+      summary: Futures dashboard panel — ADR-003 production-layer visibility
+      description: |
+        Aggregates four substrate sources into one payload for the
+        new `/portal/futures` page:
+
+          * Active futures positions (paper book or live IBKR ledger)
+          * Latest TSMOM signals per root (writer-empty when the
+            TSMOM strategy hasn't been wired to persist state yet)
+          * Equity-index beta-hedge target (same writer-empty pattern)
+          * CME roll calendar (pure compute via
+            `FuturesContractRegistry.front_month()`)
+          * Allocation snapshot from `configs/paper_futures.toml` +
+            realized open-contract count
+
+        Each sub-section soft-fails to a `status` field so the page
+        still renders when one source is unavailable. Closes audit
+        2026-05-24 §3a (the ADR-003 production layer had zero
+        dashboard surface).
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+
   /api/portal/festina/shadow-pnl:
     get:
       tags: [risk]

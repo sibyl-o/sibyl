@@ -107,6 +107,12 @@ PAGES = {
     # tournament leaderboard / validator progress / activity tape so
     # the operator has one page to answer "where am I and is it working?".
     "paper-trading": "paper-trading.html",
+    # Futures page (audit 2026-05-24 §3a). ADR-003's parallel
+    # production layer (ES/MES/NQ/MNQ TSMOM + equity-index beta
+    # hedge) had no dashboard surface; this page aggregates open
+    # positions, TSMOM signals, beta-hedge target, CME roll
+    # calendar, and the allocation snapshot.
+    "futures": "futures.html",
     "settings": "settings.html",
 }
 
@@ -4093,6 +4099,25 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 }
             )
         return {"strategies": out, "count": len(out)}
+
+    @router.get("/api/portal/futures")
+    async def api_portal_futures(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Futures dashboard panel — ADR-003 production-layer visibility.
+
+        Aggregates active positions, latest TSMOM signals, beta-hedge
+        target, CME roll calendar, and allocation snapshot into one
+        payload for the `/portal/futures` page. Each sub-section
+        soft-fails to a status/empty result so the page renders even
+        if one source is broken.
+
+        See `monitoring/futures_panel.py` for the assembly logic.
+        """
+        from sibyl.monitoring.futures_panel import FuturesPanelReader
+
+        reader = FuturesPanelReader(project_root)
+        return reader.assemble().to_dict()
 
     @router.get("/api/portal/equities-horizons")
     async def api_portal_equities_horizons(
