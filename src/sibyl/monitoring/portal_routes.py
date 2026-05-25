@@ -4610,18 +4610,76 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             logger.warning("rolling-ic: equities read failed: %s", exc)
             domains["equities"] = {"status": "error", "detail": str(exc), "series": []}
 
-        # Other domains — no persistent rolling Rank IC table today.
-        # Surface honestly so the operator knows the trigger only
-        # applies to equities right now.
+        # Other domains — read per-domain JSONL sidecars when present.
+        # Audit 2026-05-25 §3e follow-up: instead of hardcoding
+        # `not_tracked` for all 7 domains, read
+        # `data/<domain>/rolling_ic.jsonl` if the settlement consumer
+        # has written one. Each line is one rolling-IC computation:
+        # `{computed_at, rank_ic, n_observations, ...}`. Falls through
+        # to `not_tracked` when the file is absent so the widget keeps
+        # its honest-empty behavior until per-domain writers ship.
+        from datetime import UTC, datetime, timedelta
+
+        cutoff_dt = datetime.now(UTC) - timedelta(days=days)
         for d in ("crypto", "nfl", "mlb", "nhl", "weather", "economics", "futures"):
+            sidecar = project_root / "data" / d / "rolling_ic.jsonl"
+            if not sidecar.is_file():
+                domains[d] = {
+                    "status": "not_tracked",
+                    "detail": (
+                        f"{d} domain doesn't persist a rolling Rank IC "
+                        f"series yet (expected at data/{d}/rolling_ic.jsonl). "
+                        "Add a per-domain settlement-consumer writer to "
+                        "enable this widget."
+                    ),
+                    "series": [],
+                }
+                continue
+            try:
+                raw_lines = [line for line in sidecar.read_text().splitlines() if line.strip()]
+            except OSError as exc:
+                domains[d] = {
+                    "status": "error",
+                    "detail": f"read failed: {exc}",
+                    "series": [],
+                }
+                continue
+            d_ic_values: list[float] = []
+            d_series: list[dict[str, Any]] = []
+            for line in raw_lines:
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                ts_iso = row.get("computed_at") or row.get("ts")
+                rank_ic_raw = row.get("rank_ic")
+                if ts_iso is None or rank_ic_raw is None:
+                    continue
+                try:
+                    ts_dt = datetime.fromisoformat(str(ts_iso).replace("Z", "+00:00"))
+                    if ts_dt.tzinfo is None:
+                        ts_dt = ts_dt.replace(tzinfo=UTC)
+                except ValueError:
+                    continue
+                if ts_dt < cutoff_dt:
+                    continue
+                try:
+                    rank_ic_val = float(rank_ic_raw)
+                except (TypeError, ValueError):
+                    continue
+                d_ic_values.append(rank_ic_val)
+                d_series.append({"run_at": ts_dt.isoformat(), "rank_ic": rank_ic_val})
+            d_latest = d_ic_values[-1] if d_ic_values else None
+            d_below_runs = sum(1 for v in d_ic_values if v < ADR_002_TRIGGER)
             domains[d] = {
-                "status": "not_tracked",
-                "detail": (
-                    f"{d} domain doesn't persist a rolling Rank IC series. "
-                    "Add a per-domain rolling table (analogous to "
-                    "festina_composite_stats) to enable this widget."
-                ),
-                "series": [],
+                "status": "ok" if d_series else "no_data",
+                "series": d_series,
+                "n_points": len(d_series),
+                "latest_rank_ic": d_latest,
+                "below_trigger_runs": d_below_runs,
+                "below_trigger_now": (d_latest is not None and d_latest < ADR_002_TRIGGER),
             }
 
         return {

@@ -31,10 +31,13 @@ for future operator changes), the strategy goes flat rather than long.
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.markets.futures_registry import FuturesContractRegistry
@@ -64,6 +67,11 @@ class EquityIndexBetaHedgeConfig(StrategyConfig):
     default_beta: float = 1.0  # When BetaFetcher returns None
     rebalance_threshold_contracts: int = 1  # Don't churn for sub-1-contract drift
     enabled: bool = True
+    # Audit 2026-05-25 §3f follow-up: directory for the
+    # equity_index_beta_hedge.json snapshot the /api/portal/futures
+    # widget reads. Default is `data/` so paper-mode runs land
+    # alongside other strategy state.
+    state_dir: str = "data"
 
 
 class EquityIndexBetaHedge(TradingStrategy):
@@ -164,6 +172,23 @@ class EquityIndexBetaHedge(TradingStrategy):
         target_quantity = self._clamp_target(raw_target)
         delta = target_quantity - current_hedge_quantity
 
+        # Audit 2026-05-25 §3f follow-up: persist the snapshot for the
+        # /api/portal/futures dashboard widget. Write BEFORE the
+        # rebalance-threshold short-circuit so the operator sees the
+        # latest target even on cycles that don't emit a signal.
+        try:
+            front = self._registry.front_month(self._cfg.hedge_root, as_of=datetime.now(UTC).date())
+            self._write_state_snapshot(
+                hedge_root=self._cfg.hedge_root,
+                front_month=front.contract_month,
+                dollar_beta_cents=int(dollar_beta),
+                target_hedge_quantity=int(target_quantity),
+                current_hedge_quantity=int(current_hedge_quantity),
+                delta=int(delta),
+            )
+        except Exception as exc:  # noqa: BLE001 — observability never blocks trading
+            logger.debug("beta-hedge state snapshot skipped: %s", exc)
+
         if abs(delta) < self._cfg.rebalance_threshold_contracts:
             return None
 
@@ -174,6 +199,44 @@ class EquityIndexBetaHedge(TradingStrategy):
             latest_index_price_cents=latest_index_price_cents,
             dollar_beta=dollar_beta,
         )
+
+    def _write_state_snapshot(
+        self,
+        *,
+        hedge_root: str,
+        front_month: str,
+        dollar_beta_cents: int,
+        target_hedge_quantity: int,
+        current_hedge_quantity: int,
+        delta: int,
+    ) -> None:
+        """Persist the latest hedge-target snapshot to
+        ``data/equity_index_beta_hedge.json`` so the /api/portal/futures
+        widget can render `EquityIndexBetaHedge` live values instead of
+        the "writer not wired" placeholder.
+
+        Atomic write via tempfile + os.replace — never leaves a torn
+        write visible to a concurrent dashboard read. Failures are
+        swallowed (logged at debug) so live trading is never blocked
+        by a stale FS / disk-full / etc.
+        """
+        try:
+            payload = {
+                "computed_at": datetime.now(UTC).isoformat(),
+                "hedge_root": hedge_root,
+                "front_month": front_month,
+                "dollar_beta_cents": dollar_beta_cents,
+                "target_hedge_quantity": target_hedge_quantity,
+                "current_hedge_quantity": current_hedge_quantity,
+                "delta": delta,
+            }
+            path = Path(self._cfg.state_dir) / "equity_index_beta_hedge.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, sort_keys=True))
+            os.replace(tmp, path)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("beta-hedge atomic write failed: %s", exc)
 
     # ------------------------------------------------------------------
     # Helpers
