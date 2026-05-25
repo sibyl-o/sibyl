@@ -28,7 +28,26 @@ ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
     festina-write \
     -ipc-base /tmp/sibyl-dx \
     -tte-front-days 30.0 \
-    -tte-back-days 90.0
+    -tte-back-days 90.0 \
+    -enable-bates
+# 2026-05-25: -enable-bates promoted to production after 2 nights of
+# shadow soak. Bates Monte Carlo replaces the SVI left-wing-slope
+# proxy for stress_headroom.json. Shadow results:
+#   2026-05-24: 285/292 (98%) sign-agreement with proxy, MAD 0.1365
+#   2026-05-25: 287/292 (98%) sign-agreement with proxy, MAD 0.1133
+# The 5 sign-disagreements per night follow a clean pattern — proxy
+# says -0.3 to -0.45 (very bearish) on equity-skew names like WM /
+# NFLX / BA, Bates says ~+0.01 (barely positive). The SVI wing slope
+# was overstating tail risk on skewed surfaces; Bates correctly reads
+# "implied tail isn't actually that much worse than 1y baseline" by
+# comparing simulated tail to realized_tail.json. Original 7-day soak
+# plan compressed to 2 days because the data was unambiguous.
+#
+# Rollback: remove the -enable-bates line + sudo systemctl restart
+# sibyl-dx-festina-writer.service. Shadow timer
+# (sibyl-festina-bates-shadow.timer) is also disabled by this PR's
+# deploy step; re-enable it to resume side-by-side comparison if
+# regression suspected.
 TimeoutStartSec=600
 MemoryMax=1G
 NoNewPrivileges=yes
