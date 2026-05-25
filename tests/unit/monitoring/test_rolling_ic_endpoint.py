@@ -100,6 +100,72 @@ def test_other_domains_report_not_tracked(client, monkeypatch: pytest.MonkeyPatc
         assert body["domains"][d]["series"] == []
 
 
+def test_other_domains_pick_up_jsonl_sidecar_when_present(
+    client, project_root, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression guard for the 2026-05-25 follow-up — once a per-domain
+    settlement consumer starts appending to `data/<domain>/rolling_ic.jsonl`,
+    the endpoint must surface that series instead of returning `not_tracked`.
+    Locks the read contract before any writer ships.
+    """
+    import json as _json
+    from datetime import UTC, datetime, timedelta
+
+    _patched_db(monkeypatch, [])
+    crypto_dir = project_root / "data" / "crypto"
+    crypto_dir.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(UTC)
+    rows = [
+        {"computed_at": (now - timedelta(days=10)).isoformat(), "rank_ic": 0.05},
+        {"computed_at": (now - timedelta(days=5)).isoformat(), "rank_ic": 0.10},
+        {"computed_at": (now - timedelta(days=1)).isoformat(), "rank_ic": 0.07},
+        # Past-window row must be filtered out by the `days` query window.
+        {"computed_at": (now - timedelta(days=500)).isoformat(), "rank_ic": 0.20},
+    ]
+    sidecar = crypto_dir / "rolling_ic.jsonl"
+    sidecar.write_text("\n".join(_json.dumps(r) for r in rows) + "\n")
+
+    resp = client.get("/api/portal/rolling-ic?days=365")
+    crypto = resp.json()["domains"]["crypto"]
+    assert crypto["status"] == "ok"
+    # Out-of-window row filtered.
+    assert crypto["n_points"] == 3
+    assert crypto["latest_rank_ic"] == pytest.approx(0.07)
+    # Below 0.08: rows with ic=0.05 and ic=0.07 → 2 below.
+    assert crypto["below_trigger_runs"] == 2
+    assert crypto["below_trigger_now"] is True
+    # Other domains without a sidecar still report not_tracked.
+    assert resp.json()["domains"]["nfl"]["status"] == "not_tracked"
+
+
+def test_other_domains_corrupt_sidecar_lines_skipped(
+    client, project_root, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Corrupt JSONL lines must be skipped, not crash the endpoint."""
+    import json as _json
+    from datetime import UTC, datetime
+
+    _patched_db(monkeypatch, [])
+    nfl_dir = project_root / "data" / "nfl"
+    nfl_dir.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(UTC)
+    body = "\n".join(
+        [
+            _json.dumps({"computed_at": now.isoformat(), "rank_ic": 0.12}),
+            "{not json",
+            _json.dumps({"computed_at": now.isoformat(), "rank_ic": 0.13}),
+            # Row missing rank_ic — skipped.
+            _json.dumps({"computed_at": now.isoformat()}),
+        ]
+    )
+    (nfl_dir / "rolling_ic.jsonl").write_text(body + "\n")
+
+    resp = client.get("/api/portal/rolling-ic")
+    nfl = resp.json()["domains"]["nfl"]
+    assert nfl["status"] == "ok"
+    assert nfl["n_points"] == 2
+
+
 def test_adr_002_trigger_constant_in_response(client, monkeypatch: pytest.MonkeyPatch) -> None:
     """The 0.08 ADR-002 trigger is part of the response payload so the
     front-end never hardcodes it. Locks the contract for the alpha-health

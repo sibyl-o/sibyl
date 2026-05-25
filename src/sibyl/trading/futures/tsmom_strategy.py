@@ -22,11 +22,15 @@ with the chunk D.6 BacktestMtmDriver / BacktestMarginEnforcer drivers.
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from math import copysign
+from pathlib import Path
+from typing import Any
 
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.markets.continuous_series import ContinuousPoint, annualized_return
@@ -61,6 +65,11 @@ class TSMOMConfig(StrategyConfig):
     min_signal_magnitude: float = 0.02  # |annualized return| < 2% → no signal
     enabled_roots: tuple[str, ...] = ("ES", "MES", "ZN", "ZB", "VX")
     rebalance_cooldown_seconds: int = 86_400 * 27  # ~monthly
+    # Audit 2026-05-25 §3f follow-up: directory for the
+    # tsmom_state.jsonl snapshot the /api/portal/futures widget reads.
+    # Default is `data/` relative to the cwd so paper-mode runs land
+    # alongside other strategy state files.
+    state_dir: str = "data"
 
 
 @dataclass
@@ -189,6 +198,12 @@ class TSMOMStrategy(TradingStrategy):
         signals: list[Signal] = []
         now = datetime.now(UTC)
         positions_by_root = self._group_positions_by_root(positions)
+        # Audit 2026-05-25 §3f follow-up: collect per-root signal state
+        # for the /api/portal/futures dashboard widget. Captures the
+        # full latest-cycle picture (every active root, not just the
+        # ones that emitted a signal this cycle) so the operator sees
+        # the regime state for every family.
+        by_root_state: dict[str, dict[str, Any]] = {}
 
         for root in self._tsmom_config.enabled_roots:
             state = self._states[root]
@@ -223,6 +238,25 @@ class TSMOMStrategy(TradingStrategy):
 
             current_qty = positions_by_root.get(root, 0)
             delta = target_quantity - current_qty
+
+            # Resolve front month for the dashboard row even when delta
+            # is 0 (no signal emitted) — operator should see the regime
+            # for every family, not just the ones that triggered.
+            try:
+                front_month = self._registry.front_month(root, as_of=now.date()).contract_month
+            except Exception:  # noqa: BLE001 — front_month is best-effort metadata
+                front_month = None
+
+            by_root_state[root] = {
+                "direction": ("long" if direction > 0 else "short" if direction < 0 else "flat"),
+                "tsmom_return": float(ret),
+                "lookback_observations": int(self._tsmom_config.lookback_observations),
+                "front_month": front_month,
+                "target_quantity": int(target_quantity),
+                "current_quantity": int(current_qty),
+                "delta": int(delta),
+            }
+
             if delta == 0:
                 continue
 
@@ -237,7 +271,38 @@ class TSMOMStrategy(TradingStrategy):
                 signals.append(sig)
                 state.last_signal_at = now
 
+        # Persist the per-root snapshot for the dashboard. Best-effort;
+        # any failure logs and continues — TSMOM live trading must not
+        # depend on dashboard observability.
+        if by_root_state:
+            self._write_state_snapshot(now=now, by_root=by_root_state)
+
         return signals
+
+    def _write_state_snapshot(self, *, now: datetime, by_root: dict[str, dict[str, Any]]) -> None:
+        """Append a one-line JSON snapshot of the latest cycle's per-root
+        TSMOM state to ``data/tsmom_state.jsonl``. Closes audit 2026-05-25
+        §3f follow-up — the futures dashboard widget reads this file to
+        show live signal direction per family.
+
+        Append-only JSONL so historical cycles remain queryable.
+        ``FuturesPanelReader.read_tsmom`` reads only the last non-empty
+        line, so this writer doesn't need to rotate.
+        """
+        try:
+            path = Path(self._tsmom_config.state_dir) / "tsmom_state.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            row = json.dumps(
+                {"ts": now.isoformat(), "by_root": by_root},
+                sort_keys=True,
+                default=str,
+            )
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(row + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("TSMOM state snapshot write failed: %s", exc)
 
     # ------------------------------------------------------------------
     # Helpers
