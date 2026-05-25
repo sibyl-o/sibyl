@@ -36,6 +36,24 @@
   </div>
 </div>
 
+<!-- Working-as-designed explainer (audit 2026-05-24 Batch 4 §4a).
+     The funnel routinely shows 0 auto-promotions in a 7-day window.
+     This is expected — the tournament strict gate at
+     src/sibyl/research/tournament.py:439-441 requires 4 consecutive
+     lead rounds at weekly cadence, which is 28+ days. Document it
+     here so future audits don't flag the 0 as a regression. -->
+<div class="muted" style="font-size: 11px; margin-top: 12px; padding: 8px 12px; border-left: 2px solid #444">
+  <strong>Why is "Auto-promotions" usually 0?</strong>
+  The tournament gate requires <em>4 consecutive lead rounds</em>
+  at weekly cadence (≥28 days) plus DSR ≥ 0.6 + IC delta ≥ 0.02
+  above baseline. With a 7-day window 0 promotions is the expected
+  state, not a regression. See
+  <code>src/sibyl/research/tournament.py:439-441</code> for the
+  thresholds. The Rolling Rank IC scorecard above tracks the
+  ADR-002 revisit trigger (rolling Rank IC &lt; 0.08 for 2 quarters)
+  — that's the alarm to watch, not the 7-day promotion count.
+</div>
+
 <script>
 (function () {
   const App = window.SibylPortal;
