@@ -75,6 +75,18 @@ logger = logging.getLogger(__name__)
 
 CHANNEL = "sibyl_kill_switch"
 
+# Heartbeat substrate — Phase 2 of the 2026-05-25/26 silent-overnight fix.
+# The daemon self-NOTIFYs on a sibling channel every HEARTBEAT_INTERVAL_S
+# and forces a reconnect if no echo is received within HEARTBEAT_TIMEOUT_S.
+# Replaces the systemd 6h restart-timer workaround (sibyl-killswitch-
+# investigator-restart.timer) for catching wedged TCP LISTEN conns that
+# select() can't detect. Two times in 24h (2026-05-25 + 2026-05-26)
+# the daemon's PG backend stayed idle on LISTEN for 16+ hours despite
+# NOTIFYs being delivered to other LISTENers on the same PG instance.
+HEARTBEAT_CHANNEL = "sibyl_kill_switch_heartbeat"
+HEARTBEAT_INTERVAL_S = 60.0
+HEARTBEAT_TIMEOUT_S = 300.0
+
 # Reasons that warrant a Claude turn. Anything else (manual_*, flash_crash_cooldown,
 # operator overrides) is skipped — the operator already knows or has another path.
 # Kalshi-correlation feedback: don't dispatch on every minor reconciliation, only
@@ -1270,6 +1282,10 @@ class KillSwitchInvestigatorDaemon:
         self._conn: Any = None
         self._reader_conn: Any = None  # separate conn for SELECTing the full row
         self._pg_available = False
+        # Heartbeat state (Phase 2 wedge-detection). All times are
+        # ``time.monotonic()`` so wall-clock changes don't trip the watchdog.
+        self._last_heartbeat_sent_at: float = 0.0
+        self._last_heartbeat_recv_at: float = 0.0
 
     @property
     def is_alive(self) -> bool:
@@ -1338,12 +1354,25 @@ class KillSwitchInvestigatorDaemon:
             self._conn.set_isolation_level(psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT)
             with self._conn.cursor() as cur:
                 cur.execute(f"LISTEN {CHANNEL};")
+                cur.execute(f"LISTEN {HEARTBEAT_CHANNEL};")
             self._reader_conn = psycopg2.connect(
                 dsn, password=password, connect_timeout=self._CONNECT_TIMEOUT_S
             )
             self._reader_conn.autocommit = True
             self._pg_available = True
-            logger.info("kill_switch_investigator: LISTENing on '%s'", CHANNEL)
+            # Reset heartbeat clocks on every successful (re)connect so the
+            # watchdog doesn't fire instantly after a reconnect.
+            now = time.monotonic()
+            self._last_heartbeat_sent_at = 0.0  # send immediately on first loop
+            self._last_heartbeat_recv_at = now
+            logger.info(
+                "kill_switch_investigator: LISTENing on '%s' + '%s' "
+                "(heartbeat %.0fs interval, %.0fs timeout)",
+                CHANNEL,
+                HEARTBEAT_CHANNEL,
+                HEARTBEAT_INTERVAL_S,
+                HEARTBEAT_TIMEOUT_S,
+            )
             return True
         except Exception as exc:  # noqa: BLE001
             logger.warning("kill_switch_investigator: PG connect failed: %s", exc)
@@ -1362,6 +1391,7 @@ class KillSwitchInvestigatorDaemon:
                     continue
             try:
                 self._poll_once()
+                self._heartbeat_tick()
             except Exception:  # noqa: BLE001
                 if not self._stop_event.is_set():
                     logger.warning(
@@ -1388,7 +1418,50 @@ class KillSwitchInvestigatorDaemon:
         self._conn.poll()
         while self._conn.notifies:
             notify = self._conn.notifies.pop(0)
+            # Heartbeat echoes update the watchdog timer in-place; never
+            # dispatch them to handle() (they're not trip events).
+            if notify.channel == HEARTBEAT_CHANNEL:
+                self._last_heartbeat_recv_at = time.monotonic()
+                continue
             self._handle_notify(notify.payload)
+
+    def _heartbeat_tick(self) -> None:
+        """Phase 2 wedge-detection. Send a self-NOTIFY on the heartbeat
+        channel every ``HEARTBEAT_INTERVAL_S`` and verify echoes arrive
+        within ``HEARTBEAT_TIMEOUT_S``. If the wedge condition is met
+        (no echo for the full timeout window), raise — the caller in
+        ``_run`` catches and forces a reconnect.
+
+        The raise-to-reconnect pattern matches the existing exception
+        path in ``_run`` so we don't have to invent a second teardown
+        sequence: same close+reopen handling, same backoff schedule.
+        """
+        now = time.monotonic()
+        # 1. Send heartbeat NOTIFY on the writer conn. Any send failure
+        # IS the signal we want; propagate so _run reconnects.
+        if now - self._last_heartbeat_sent_at >= HEARTBEAT_INTERVAL_S:
+            if self._reader_conn is None:
+                raise RuntimeError(
+                    "kill_switch_investigator: reader_conn is None at heartbeat tick"
+                )
+            with self._reader_conn.cursor() as cur:
+                cur.execute(f"NOTIFY {HEARTBEAT_CHANNEL}, 'ping';")
+            self._last_heartbeat_sent_at = now
+        # 2. Watchdog: if we haven't echoed back in TIMEOUT_S, the LISTEN
+        # conn is wedged (NOTIFY round-trip is broken end-to-end). Force
+        # a reconnect via the existing exception path. The 6h restart
+        # timer in deploy/systemd-user/sibyl-killswitch-investigator-
+        # restart.timer becomes obsolete once Phase 2 is in place — but
+        # left as defense-in-depth.
+        idle_s = now - self._last_heartbeat_recv_at
+        if idle_s >= HEARTBEAT_TIMEOUT_S:
+            logger.warning(
+                "kill_switch_investigator: heartbeat watchdog tripped — no echo "
+                "for %.1fs (timeout=%.0fs); forcing reconnect (wedged LISTEN conn)",
+                idle_s,
+                HEARTBEAT_TIMEOUT_S,
+            )
+            raise RuntimeError("heartbeat watchdog: wedged LISTEN conn, reconnecting")
 
     def _handle_notify(self, payload_json: str) -> None:
         logger.info("kill_switch_investigator: NOTIFY received: %s", payload_json[:200])

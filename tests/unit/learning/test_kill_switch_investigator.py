@@ -621,3 +621,165 @@ class TestChatActionsEnqueue:
         # Should still complete without trying to enqueue.
         result = sub.handle(trip_id=708, payload=_trip_payload(), domain="crypto")
         assert result.status == "investigation_only"
+
+
+# ────────────────────── Heartbeat watchdog (Phase 2) ──────────────────────
+#
+# Twice in 24h (2026-05-25 + 2026-05-26) the daemon went silent overnight:
+# process alive, PG backend on LISTEN, journal verified working, but NOTIFY
+# events stopped reaching the daemon. PR #430 added a 6h restart timer as a
+# coarse workaround. Phase 2 (this section) adds in-daemon detection: the
+# daemon self-NOTIFYs every HEARTBEAT_INTERVAL_S on a sibling channel and
+# raises (forcing a reconnect via _run's existing catch) if no echo within
+# HEARTBEAT_TIMEOUT_S.
+
+
+class TestHeartbeatTick:
+    def _build(self):
+        from sibyl.learning.kill_switch_investigator import KillSwitchInvestigatorDaemon
+
+        d = KillSwitchInvestigatorDaemon()
+        # Stub PG conns — reader_conn supports cursor().execute() (we issue
+        # `NOTIFY sibyl_kill_switch_heartbeat 'ping'` on it).
+        d._reader_conn = MagicMock()
+        d._reader_conn.cursor.return_value.__enter__ = MagicMock(return_value=MagicMock())
+        d._reader_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        return d
+
+    def test_sends_heartbeat_when_interval_elapsed(self, monkeypatch):
+        from sibyl.learning.kill_switch_investigator import HEARTBEAT_INTERVAL_S
+
+        d = self._build()
+        # First call: never sent before, should send.
+        d._last_heartbeat_sent_at = 0.0
+        d._last_heartbeat_recv_at = 1_000_000.0  # well within timeout window
+        monkeypatch.setattr("time.monotonic", lambda: 1_000_000.0 + HEARTBEAT_INTERVAL_S + 1)
+        d._heartbeat_tick()
+        # _reader_conn.cursor().__enter__().execute should have been called
+        # with the NOTIFY statement.
+        cur = d._reader_conn.cursor.return_value.__enter__.return_value
+        assert cur.execute.call_count == 1
+        sql = cur.execute.call_args.args[0]
+        assert "NOTIFY sibyl_kill_switch_heartbeat" in sql
+
+    def test_no_send_when_interval_not_elapsed(self, monkeypatch):
+        d = self._build()
+        # Sent 1s ago, interval is 60s — must not re-send.
+        d._last_heartbeat_sent_at = 999.0
+        d._last_heartbeat_recv_at = 1_000.0
+        monkeypatch.setattr("time.monotonic", lambda: 1_000.0)
+        d._heartbeat_tick()
+        cur = d._reader_conn.cursor.return_value.__enter__.return_value
+        cur.execute.assert_not_called()
+
+    def test_raises_when_no_echo_for_timeout_window(self, monkeypatch):
+        from sibyl.learning.kill_switch_investigator import HEARTBEAT_TIMEOUT_S
+
+        d = self._build()
+        # Last echo was ages ago, last send just happened (skip the send branch).
+        d._last_heartbeat_sent_at = 1_000.0
+        d._last_heartbeat_recv_at = 1_000.0
+        # Jump forward past the timeout.
+        monkeypatch.setattr("time.monotonic", lambda: 1_000.0 + HEARTBEAT_TIMEOUT_S + 1)
+        with pytest.raises(RuntimeError, match="heartbeat watchdog"):
+            d._heartbeat_tick()
+
+    def test_echo_within_window_does_not_raise(self, monkeypatch):
+        from sibyl.learning.kill_switch_investigator import (
+            HEARTBEAT_INTERVAL_S,
+            HEARTBEAT_TIMEOUT_S,
+        )
+
+        d = self._build()
+        # Echo received in the recent past, well inside the timeout window.
+        d._last_heartbeat_sent_at = 1_000.0
+        d._last_heartbeat_recv_at = 1_000.0
+        # Move forward enough to trigger a send but NOT a timeout.
+        monkeypatch.setattr(
+            "time.monotonic",
+            lambda: 1_000.0 + max(HEARTBEAT_INTERVAL_S, 0) + 1,
+        )
+        # Sanity: jump is less than timeout.
+        assert HEARTBEAT_INTERVAL_S + 1 < HEARTBEAT_TIMEOUT_S
+        d._heartbeat_tick()  # must NOT raise
+
+    def test_send_failure_propagates_for_reconnect(self, monkeypatch):
+        """If the NOTIFY write itself fails, propagate — that IS the signal
+        the writer-side conn is broken, and _run's catch will reconnect.
+        """
+        from sibyl.learning.kill_switch_investigator import HEARTBEAT_INTERVAL_S
+
+        d = self._build()
+        d._last_heartbeat_sent_at = 0.0
+        d._last_heartbeat_recv_at = 1_000.0
+        monkeypatch.setattr("time.monotonic", lambda: 1_000.0 + HEARTBEAT_INTERVAL_S + 1)
+        # Make the cursor's execute raise — simulates a broken writer conn.
+        cur = d._reader_conn.cursor.return_value.__enter__.return_value
+        cur.execute.side_effect = RuntimeError("simulated PG outage")
+        with pytest.raises(RuntimeError, match="simulated PG outage"):
+            d._heartbeat_tick()
+
+    def test_reader_conn_none_at_tick_raises(self, monkeypatch):
+        """Defensive: if reader_conn was torn down without sentinel state
+        reset, surface the bug rather than silently swallowing.
+        """
+        from sibyl.learning.kill_switch_investigator import HEARTBEAT_INTERVAL_S
+
+        d = self._build()
+        d._reader_conn = None
+        d._last_heartbeat_sent_at = 0.0
+        d._last_heartbeat_recv_at = 1_000.0
+        monkeypatch.setattr("time.monotonic", lambda: 1_000.0 + HEARTBEAT_INTERVAL_S + 1)
+        with pytest.raises(RuntimeError, match="reader_conn is None"):
+            d._heartbeat_tick()
+
+
+class TestHeartbeatEchoHandling:
+    """`_poll_once` must dispatch heartbeat-channel NOTIFYs to the
+    watchdog timer (`_last_heartbeat_recv_at`) and never to `_handle_notify`
+    (those are trip events, heartbeats are pings).
+    """
+
+    def test_heartbeat_notify_updates_recv_clock_and_skips_dispatch(self, monkeypatch):
+        from sibyl.learning.kill_switch_investigator import (
+            HEARTBEAT_CHANNEL,
+            KillSwitchInvestigatorDaemon,
+        )
+
+        d = KillSwitchInvestigatorDaemon()
+        d._handle_notify = MagicMock()  # would NOT be called for heartbeat
+        d._last_heartbeat_recv_at = 100.0
+
+        # Build a fake conn that returns one heartbeat NOTIFY then nothing.
+        heartbeat_notify = MagicMock(channel=HEARTBEAT_CHANNEL, payload="ping")
+        d._conn = MagicMock()
+        d._conn.notifies = [heartbeat_notify]
+        d._conn.poll = MagicMock()
+
+        # select() reports the conn readable.
+        monkeypatch.setattr("select.select", lambda *args, **kwargs: ([d._conn], [], []))
+        monkeypatch.setattr("time.monotonic", lambda: 999.0)
+
+        d._poll_once()
+
+        assert d._last_heartbeat_recv_at == 999.0
+        d._handle_notify.assert_not_called()
+
+    def test_trip_notify_still_dispatched(self, monkeypatch):
+        """Regression: heartbeat handling must not affect the trip-event path."""
+        from sibyl.learning.kill_switch_investigator import (
+            CHANNEL,
+            KillSwitchInvestigatorDaemon,
+        )
+
+        d = KillSwitchInvestigatorDaemon()
+        d._handle_notify = MagicMock()
+
+        trip_notify = MagicMock(channel=CHANNEL, payload='{"id":1,"event_type":"trip"}')
+        d._conn = MagicMock()
+        d._conn.notifies = [trip_notify]
+        d._conn.poll = MagicMock()
+        monkeypatch.setattr("select.select", lambda *args, **kwargs: ([d._conn], [], []))
+
+        d._poll_once()
+        d._handle_notify.assert_called_once_with('{"id":1,"event_type":"trip"}')

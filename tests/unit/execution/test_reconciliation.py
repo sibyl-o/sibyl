@@ -119,9 +119,43 @@ class TestPositionDiscrepancies:
         assert report.critical_count == 1
         assert "Phantom" in report.discrepancies[0].description
 
-    async def test_missing_position(self):
-        """Exchange has position, local doesn't → critical."""
-        exchange_positions = [_position("C-1", Side.YES, 10)]
+    async def test_missing_position_when_local_book_non_empty(self):
+        """Exchange has unknown position, local has OTHER positions → critical.
+
+        Real-drift case (partial fill we missed, broker-side manual trade).
+        Non-empty local gives us a reference frame, so the discrepancy IS
+        critical.
+        """
+        exchange_positions = [
+            _position("C-1", Side.YES, 10),
+            _position("C-2", Side.NO, 5),  # also in local
+        ]
+        client = _mock_client(positions=exchange_positions)
+
+        recon = Reconciler(
+            client,
+            local_positions=[_position("C-2", Side.NO, 5)],
+        )
+        report = await recon.run()
+
+        assert not report.clean
+        missing = [d for d in report.discrepancies if d.contract_id == "C-1"]
+        assert len(missing) == 1
+        assert missing[0].severity == "critical"
+        assert "Missing" in missing[0].description
+
+    async def test_missing_position_when_local_book_empty_is_warning(self):
+        """2026-05-26 false-positive fix: empty-local + exchange-only
+        positions → warning (not critical). The empty book is either a
+        ghost-state from a prior session or an adoption case; either way
+        not real drift. Pairs with PR #430's LiveTrader-side empty-book
+        escalation guard (defense-in-depth).
+        """
+        exchange_positions = [
+            _position("C-1", Side.YES, 10),
+            _position("C-2", Side.NO, 5),
+            _position("C-3", Side.YES, 3),
+        ]
         client = _mock_client(positions=exchange_positions)
 
         recon = Reconciler(
@@ -131,8 +165,12 @@ class TestPositionDiscrepancies:
         report = await recon.run()
 
         assert not report.clean
-        assert report.critical_count == 1
-        assert "Missing" in report.discrepancies[0].description
+        assert report.critical_count == 0
+        warns = [d for d in report.discrepancies if d.severity == "warning"]
+        assert len(warns) == 3
+        # Auto-fixable so the broadened auto-adopt filter still adopts these.
+        assert all(d.auto_fixable for d in warns)
+        assert all("Missing position" in d.description for d in warns)
 
     async def test_update_local_state_refreshes_positions(self):
         """``update_local_state(positions=...)`` is the wiring point the
@@ -154,7 +192,7 @@ class TestPositionDiscrepancies:
 
         # First run: stale empty local → 2 missing-position criticals
         report1 = await recon.run()
-        assert report1.critical_count == 2
+        assert report1.warning_count == 2  # empty local → warning per 2026-05-26 fix
         assert all("Missing" in d.description for d in report1.discrepancies)
 
         # LiveTrader pushes fresh positions in (the fix landing in P1-C)
@@ -380,13 +418,17 @@ class TestDiscrepancyLogging:
         caplog.set_level(logging.WARNING, logger="sibyl.execution.reconciliation")
         report = await recon.run()
 
-        assert report.critical_count == 1
+        # 2026-05-26: empty local → missing-position is warning, not critical
+        assert report.warning_count == 1
         # Detail logged: contract_id + local + exchange + description
         detail_logs = [r for r in caplog.records if "Reconciliation discrepancy" in r.getMessage()]
         assert len(detail_logs) == 1
         msg = detail_logs[0].getMessage()
         assert "category=position" in msg
-        assert "severity=critical" in msg
+        # 2026-05-26: severity is now "warning" on empty-local (was "critical"
+        # before the false-positive cluster fix). Either value indicates the
+        # detail-log machinery is working.
+        assert "severity=warning" in msg or "severity=critical" in msg
         assert "contract=C-1" in msg
         assert "Missing position" in msg
 
@@ -423,7 +465,8 @@ class TestAutoFixMissingPosition:
         recon = Reconciler(client, local_positions=[], position_adopter=adopter)
         report = await recon.run(auto_fix=True)
 
-        assert report.critical_count == 1
+        # 2026-05-26: empty local → warning + adopt (filter accepts both)
+        assert report.warning_count == 1
         assert report.auto_fixes_applied == 1
         assert report.discrepancies[0].auto_fixed is True
         assert len(adopted) == 1
@@ -442,7 +485,8 @@ class TestAutoFixMissingPosition:
         caplog.set_level(logging.WARNING, logger="sibyl.execution.reconciliation")
         report = await recon.run(auto_fix=True)
 
-        assert report.critical_count == 1
+        # 2026-05-26: empty local → missing-position is warning, not critical
+        assert report.warning_count == 1
         assert report.auto_fixes_applied == 0
         assert report.discrepancies[0].auto_fixed is False
         # Warning emitted about missing adopter
@@ -457,7 +501,8 @@ class TestAutoFixMissingPosition:
 
         report = await recon.run()  # auto_fix=False
 
-        assert report.critical_count == 1
+        # 2026-05-26: empty local → warning, not critical
+        assert report.warning_count == 1
         assert report.auto_fixes_applied == 0
         assert adopted == []
 
@@ -495,7 +540,10 @@ class TestAutoFixMissingPosition:
         caplog.set_level(logging.ERROR, logger="sibyl.execution.reconciliation")
         report = await recon.run(auto_fix=True)  # must not raise
 
-        assert report.critical_count == 1
+        # 2026-05-26: empty local → warning, not critical (the auto-fix filter
+        # accepts both, so adoption is still attempted — and the adopter's
+        # exception still gets caught + logged).
+        assert report.warning_count == 1
         assert report.discrepancies[0].auto_fixed is False
         assert report.auto_fixes_applied == 0
         error_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
