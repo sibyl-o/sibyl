@@ -125,6 +125,33 @@
   (<code>src/sibyl/research/tournament.py:439-441</code>).
 </div>
 
+<!-- v1.0 release soak clocks (ADR-006 §C4 + §C5). The cut runs when
+     both rows are green; until then the operator sees how many days
+     remain on each clock at a glance. Both cards reset to 0 if their
+     gate trips (C4 on any halt; C5 on any new P0/P1). See
+     docs/runbooks/v1.0-release.md for the operator workflow. -->
+<div class="grid cols-12" style="margin-top: 16px;">
+  <div class="span-12">
+    <div class="widget" data-widget-id="v1-release-clock">
+      <div class="widget-header">
+        <span class="title">v1.0 Release Clock · ADR-006 §C4 + §C5</span>
+        <span class="muted" id="v1-clock-status">…</span>
+      </div>
+      <div class="widget-body">
+        <div class="grid cols-12">
+          <div class="span-6" id="v1-c4-card"></div>
+          <div class="span-6" id="v1-c5-card"></div>
+        </div>
+        <div class="muted" style="font-size: 10.5px; margin-top: 8px;">
+          C4 resets on any halt re-trip; C5 resets on any new P0/P1. Operator
+          override sidecar: <code>data/v1_release_clock.json</code> ·
+          runbook: <a href="https://github.com/raold/sibyl/blob/main/docs/runbooks/v1.0-release.md">v1.0-release.md</a>.
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   const App = window.SibylPortal;
@@ -151,6 +178,14 @@
         renderCalendar(cal);
       } catch (calErr) {
         renderCalendar({ _error: calErr.message || String(calErr) });
+      }
+      // v1.0 release clock — independent fetch so a transient
+      // dashboard error on this endpoint doesn't blank the page.
+      try {
+        const clock = await App.fetchJSON("/api/portal/v1_release_clock");
+        renderReleaseClock(clock);
+      } catch (clockErr) {
+        renderReleaseClock({ _error: clockErr.message || String(clockErr) });
       }
     } catch (err) {
       const msg = App.escapeHtml(err.message || String(err));
@@ -416,6 +451,51 @@
   }
 
   // ── 3g: Next-24h operational calendar ─────────────────────────────
+  function renderReleaseClock(data) {
+    // Two StatCards (C4 + C5) side-by-side. Each shows
+    // `<days> / <target>` as the value, target as subtitle, and the
+    // value class flips green/amber/red based on readiness. Reset
+    // semantics (any halt → C4=0; any new P0/P1 → C5=0) handled
+    // server-side; we just render.
+    const c4Root = document.getElementById("v1-c4-card");
+    const c5Root = document.getElementById("v1-c5-card");
+    const status = document.getElementById("v1-clock-status");
+    if (!c4Root || !c5Root) return;
+    if (data._error) {
+      const msg = `release-clock fetch failed: ${App.escapeHtml(String(data._error))}`;
+      c4Root.innerHTML = `<div class="page-error">${msg}</div>`;
+      c5Root.innerHTML = "";
+      if (status) status.textContent = "—";
+      return;
+    }
+    const c4 = data.c4 || {};
+    const c5 = data.c5 || {};
+    const c4Class = c4.ready ? "good" : (c4.any_halt_active ? "bad" : "warn");
+    const c5Class = c5.ready ? "good" : "warn";
+    if (W.StatCard) {
+      W.StatCard.render(c4Root, {
+        title: c4.label || "Halt clean streak",
+        value: `${c4.days ?? 0} / ${c4.target_days ?? 7} d`,
+        delta: c4.ready ? "READY" : (c4.any_halt_active ? "HALT ACTIVE" : "soaking"),
+        subtitle: c4.criterion || "ADR-006 §C4",
+        valueClass: c4Class,
+      });
+      W.StatCard.render(c5Root, {
+        title: c5.label || "30d no-P0/P1 soak",
+        value: `${c5.days ?? 0} / ${c5.target_days ?? 30} d`,
+        delta: c5.ready ? "READY" : "soaking",
+        subtitle: c5.criterion || "ADR-006 §C5",
+        valueClass: c5Class,
+      });
+    }
+    if (status) {
+      status.textContent = data.all_ready
+        ? "both gates READY — eligible to cut v1.0"
+        : "soaking";
+      status.className = data.all_ready ? "badge good" : "muted";
+    }
+  }
+
   function renderCalendar(data) {
     const root = document.getElementById("tomorrow-calendar-mount");
     const sum = document.getElementById("tomorrow-calendar-summary");
