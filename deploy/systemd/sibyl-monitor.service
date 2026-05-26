@@ -12,8 +12,11 @@ User=sibyl
 Group=sibyl
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl monitor check \
-    --config /etc/sibyl/config.toml
+# 2026-05-26: dropped `--config /etc/sibyl/config.toml` — that path was
+# never installed on gmk and `load_config()` raised FileNotFoundError on
+# every fire. The loader's auto-discovery covers the system/user/project
+# config search path, and SIBYL_CONFIG env can override if needed.
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl monitor check
 TimeoutStartSec=120
 NoNewPrivileges=yes
 ProtectSystem=strict

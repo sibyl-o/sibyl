@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl killswitch-investigator periodic restart — every 6h
+Documentation=file:/home/sibyl/sibyl/src/sibyl/learning/kill_switch_investigator.py
+
+[Timer]
+# Every 6 hours from boot. Includes a 5-min randomized delay so
+# multiple gmk reboots in quick succession don't synchronize to the
+# same minute.
+OnUnitActiveSec=6h
+OnBootSec=10min
+RandomizedDelaySec=300
+Unit=sibyl-killswitch-investigator-restart.service
+
+[Install]
+WantedBy=timers.target
