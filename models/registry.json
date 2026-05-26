@@ -4712,7 +4712,7 @@
   "crypto_tft_v17": {
     "domain": "crypto",
     "version": 17,
-    "path": "models/crypto_tft_v17",
+    "path": "models/_archive/crypto_tft_v17",
     "status": "experimental",
     "trained_at": "2026-05-23T01:55:20.002854+00:00",
     "registered_at": "2026-05-23T01:55:20.002939+00:00",
