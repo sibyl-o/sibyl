@@ -3178,7 +3178,7 @@
   "crypto_20260523_0800": {
     "domain": "crypto",
     "version": 0,
-    "path": "/home/sibyl/sibyl/models/crypto_20260523_0800",
+    "path": "models/_archive/crypto_20260523_0800",
     "status": "experimental",
     "trained_at": "2026-05-23T08:11:58.184663+00:00",
     "registered_at": "2026-05-23T08:11:58.533650+00:00",
@@ -3353,7 +3353,7 @@
   "crypto_20260523_1400": {
     "domain": "crypto",
     "version": 0,
-    "path": "/home/sibyl/sibyl/models/crypto_20260523_1400",
+    "path": "models/_archive/crypto_20260523_1400",
     "status": "experimental",
     "trained_at": "2026-05-23T14:12:00.720257+00:00",
     "registered_at": "2026-05-23T14:12:01.067048+00:00",
@@ -3540,7 +3540,7 @@
   "crypto_20260523_2100": {
     "domain": "crypto",
     "version": 0,
-    "path": "/home/sibyl/sibyl/models/crypto_20260523_2100",
+    "path": "models/_archive/crypto_20260523_2100",
     "status": "experimental",
     "trained_at": "2026-05-23T21:16:25.175699+00:00",
     "registered_at": "2026-05-23T21:16:25.711568+00:00",
@@ -8858,7 +8858,7 @@
   "crypto_wavenet_v17": {
     "domain": "crypto",
     "version": 17,
-    "path": "models/crypto_wavenet_v17",
+    "path": "models/_archive/crypto_wavenet_v17",
     "status": "experimental",
     "trained_at": "2026-05-23T02:10:49.183849+00:00",
     "registered_at": "2026-05-23T02:10:49.187327+00:00",
