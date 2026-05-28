@@ -177,3 +177,13 @@ def test_device_store_deactivate():
     sql, params = db.executed[0]
     assert "active = FALSE" in sql
     assert params == ("tok1",)
+
+
+def test_device_store_default_uses_get_db(monkeypatch):
+    """Default ctor must use the from_env-configured singleton, not bare
+    SibylDatabase() (which defaults to localhost/no-password and won't connect)."""
+    import sibyl.push.device_store as ds
+
+    sentinel = object()
+    monkeypatch.setattr(ds, "get_db", lambda: sentinel)
+    assert DeviceStore()._db is sentinel

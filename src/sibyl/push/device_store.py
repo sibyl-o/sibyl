@@ -7,12 +7,14 @@ reads active tokens and deactivates ones APNs reports as gone (410).
 
 from __future__ import annotations
 
-from sibyl.db import SibylDatabase
+from sibyl.db import SibylDatabase, get_db
 
 
 class DeviceStore:
     def __init__(self, db: SibylDatabase | None = None) -> None:
-        self._db = db or SibylDatabase()
+        # get_db() returns the shared from_env()-configured singleton; a bare
+        # SibylDatabase() defaults to localhost/no-password and fails to connect.
+        self._db = db or get_db()
 
     def register(self, token: str, platform: str = "ios", app: str = "sibyl-ios") -> None:
         """Upsert a token, (re)activating it and bumping last_seen."""
