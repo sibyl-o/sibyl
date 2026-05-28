@@ -364,6 +364,77 @@ let test_simulate_tail_bad_args () =
   in
   Alcotest.(check bool) "tte=0 → None" true (Option.is_none zero_tte)
 
+(* ── 2026-05-27 outlier-fix tests ────────────── *)
+
+let test_simulate_tail_rejects_implausible_drop () =
+  (* Crank vol-of-vol + jump intensity high enough that under
+     unbounded calibration the MC simulator might produce paths
+     dropping >63% in a day. The -1.0 floor in simulate_tail_loss
+     should turn those into None instead of -2.0 or worse. *)
+  let extreme_params : Bates.params =
+    { heston =
+        { v0 = 8.0; kappa = 1.0; theta = 8.0; sigma = 3.5; rho = -0.95 }
+    ; jump = { intensity = 15.0; mean = -0.8; vol_jump = 2.8 }
+    }
+  in
+  match
+    Bates.simulate_tail_loss extreme_params ~rate:0.05 ~tte:(1.0 /. 252.0)
+      ~quantile:0.01 ~n_paths:1_000 ~seed:(Some 42) ()
+  with
+  | None -> ()  (* expected — extreme params produce a < -1.0 tail *)
+  | Some v ->
+    (* If returned, it must be physical — never < -1.0 *)
+    Alcotest.(check bool) "non-None result must be >= -1.0" true Float.(v >= -1.0)
+
+let test_calibrate_rejects_pathological_sigma_theta () =
+  (* Generate a synthetic surface from a Bates with absurd sigma and
+     theta. Even though [Bates.implied_vol] will produce SOME IV grid
+     and the optimizer will fit something, the final-check should
+     reject anything where sigma > 4 or theta > 9, falling back to
+     None so the writer falls through to the SVI proxy. *)
+  let bad : Bates.params =
+    { heston =
+        { v0 = 12.0; kappa = 1.0; theta = 15.0; sigma = 6.0; rho = -0.5 }
+    ; jump = { intensity = 1.0; mean = -0.1; vol_jump = 0.2 }
+    }
+  in
+  let spot = 100.0 and rate = 0.04 in
+  let strikes = [| 80.0; 90.0; 100.0; 110.0; 120.0 |] in
+  let tenors = [| 30.0 /. 365.0; 90.0 /. 365.0 |] in
+  let pts = make_synthetic_points bad ~spot ~rate ~strikes ~tenors in
+  if List.length pts >= 8
+  then begin
+    match Bates.calibrate pts ~spot ~rate with
+    | None -> ()  (* expected if the bounds reject the fit *)
+    | Some fit ->
+      (* If a fit was accepted, it must respect the new bounds. *)
+      Alcotest.(check bool) "fit sigma within bound" true Float.(fit.heston.sigma <= 4.0);
+      Alcotest.(check bool) "fit theta within bound" true Float.(fit.heston.theta <= 9.0);
+      Alcotest.(check bool) "fit v0 within bound" true Float.(fit.heston.v0 <= 9.0);
+      Alcotest.(check bool) "fit vol_jump within bound" true Float.(fit.jump.vol_jump <= 3.0);
+      let h = fit.heston in
+      Alcotest.(check bool) "Feller satisfied"
+        true Float.(2.0 *. h.kappa *. h.theta >= h.sigma *. h.sigma)
+  end
+
+let test_calibrate_accepts_normal_equity_surface () =
+  (* Sanity: the new bounds shouldn't reject a typical equity-vol
+     calibration. The default test surface (v0=0.05, theta=0.05,
+     sigma=0.30) is well inside all the bounds. *)
+  let truth : Bates.params =
+    { heston =
+        { v0 = 0.05; kappa = 2.0; theta = 0.05; sigma = 0.30; rho = -0.5 }
+    ; jump = { intensity = 1.5; mean = -0.08; vol_jump = 0.18 }
+    }
+  in
+  let spot = 100.0 and rate = 0.04 in
+  let strikes = [| 80.0; 90.0; 100.0; 110.0; 120.0 |] in
+  let tenors = [| 30.0 /. 365.0; 90.0 /. 365.0 |] in
+  let pts = make_synthetic_points truth ~spot ~rate ~strikes ~tenors in
+  match Bates.calibrate pts ~spot ~rate with
+  | None -> Alcotest.fail "normal equity surface should calibrate"
+  | Some _ -> ()
+
 (* ── Runner ─────────────────────────────────── *)
 
 let () =
@@ -414,5 +485,13 @@ let () =
             test_simulate_tail_deterministic_seed
         ; Alcotest.test_case "rejects degenerate args" `Quick
             test_simulate_tail_bad_args
+        ; Alcotest.test_case "rejects implausible >63% daily drop" `Slow
+            test_simulate_tail_rejects_implausible_drop
+        ] )
+    ; ( "outlier_bounds_2026_05_27"
+      , [ Alcotest.test_case "calibrate rejects pathological sigma/theta" `Slow
+            test_calibrate_rejects_pathological_sigma_theta
+        ; Alcotest.test_case "calibrate accepts normal equity surface" `Slow
+            test_calibrate_accepts_normal_equity_surface
         ] )
     ]
