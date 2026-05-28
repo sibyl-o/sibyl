@@ -71,7 +71,7 @@ async def _request_with_retry(
             await asyncio.sleep(wait)
             continue
         if resp.status_code >= 500:
-            wait = 2 ** attempt
+            wait = 2**attempt
             logger.warning("Server error %d, retrying in %ds...", resp.status_code, wait)
             await asyncio.sleep(wait)
             continue
@@ -120,9 +120,7 @@ async def submit_order(
         "type": "market",
         "time_in_force": "day",
     }
-    resp = await _request_with_retry(
-        client, "post", f"{PAPER_URL}/v2/orders", json=body
-    )
+    resp = await _request_with_retry(client, "post", f"{PAPER_URL}/v2/orders", json=body)
     return resp.json()
 
 
@@ -168,10 +166,12 @@ async def is_market_open_alpaca(client: "httpx.AsyncClient") -> bool:
 # ---------------------------------------------------------------------------
 
 
-def score_universe(model_dir: str, top_n: int) -> tuple[
+def score_universe(
+    model_dir: str, top_n: int
+) -> tuple[
     dict[str, float],  # scores
-    dict[str, dict],   # quality_data
-    dict[str, str],    # sector_map
+    dict[str, dict],  # quality_data
+    dict[str, str],  # sector_map
 ]:
     """Score all tickers using the FULL feature pipeline.
 
@@ -196,9 +196,11 @@ def score_universe(model_dir: str, top_n: int) -> tuple[
     try:
         if model_type == "lambdarank":
             import lightgbm as lgb
+
             mdl = lgb.Booster(model_file=str(model_path / "model.json"))
         else:
             import xgboost as xgb
+
             mdl = xgb.XGBRegressor()
             mdl.load_model(str(model_path / "model.json"))
     except Exception as e:
@@ -217,8 +219,12 @@ def score_universe(model_dir: str, top_n: int) -> tuple[
     extractor = EquitiesFeatureExtractor()
     tickers = universe.get_tickers()
 
-    logger.info("Scoring %d tickers with %s model (%d features)...",
-                len(tickers), model_type, len(feat_names))
+    logger.info(
+        "Scoring %d tickers with %s model (%d features)...",
+        len(tickers),
+        model_type,
+        len(feat_names),
+    )
 
     scores: dict[str, float] = {}
     quality_data: dict[str, dict] = {}
@@ -319,12 +325,17 @@ def score_universe(model_dir: str, top_n: int) -> tuple[
     try:
         scores_path = Path("data") / "equities_scores_latest.json"
         scores_path.parent.mkdir(parents=True, exist_ok=True)
-        scores_path.write_text(json.dumps({
-            "updated_at": datetime.now(UTC).isoformat(),
-            "model_dir": model_dir,
-            "n_scored": len(scores),
-            "scores": scores,
-        }, indent=2))
+        scores_path.write_text(
+            json.dumps(
+                {
+                    "updated_at": datetime.now(UTC).isoformat(),
+                    "model_dir": model_dir,
+                    "n_scored": len(scores),
+                    "scores": scores,
+                },
+                indent=2,
+            )
+        )
     except Exception:
         logger.warning("Failed to write equities_scores_latest.json", exc_info=True)
 
@@ -382,8 +393,19 @@ def build_state(
         mv = float(p["market_value"])
         upl = float(p["unrealized_pl"])
         unrealized_pnl_cents += int(upl * 100)
+        # Canonical position schema = `quantity` (int), matching
+        # PnLTracker.save_checkpoint + the Position dataclass + every
+        # reconciler reader. Alpaca's API returns `qty` as a STRING
+        # (e.g. "15", "1.5" fractional), so coerce via float→int. Before
+        # 2026-05-28 this wrote {"qty": "15"} (string) which the daily
+        # reconciler (reads `quantity`) saw as 0 → empty internal book →
+        # false reconciliation_escalation → equities_alpaca halt.
+        try:
+            qty_int = int(float(p["qty"]))
+        except (TypeError, ValueError, KeyError):
+            qty_int = 0
         pos_dict[p["symbol"]] = {
-            "qty": p["qty"],
+            "quantity": qty_int,
             "avg_entry_price": p["avg_entry_price"],
             "market_value_cents": int(mv * 100),
             "unrealized_pl_cents": int(upl * 100),
@@ -486,14 +508,18 @@ async def rebalance(
         last_dt = datetime.fromisoformat(last_rebalance)
         days_since = (datetime.now(UTC) - last_dt).days
         if days_since < 25:  # ~monthly
-            logger.info("Last rebalance was %d days ago. Skipping (use --force to override).", days_since)
+            logger.info(
+                "Last rebalance was %d days ago. Skipping (use --force to override).", days_since
+            )
             # Still update state snapshot
             async with httpx.AsyncClient(timeout=30.0) as client:
                 account = await get_account(client)
                 positions = await get_positions(client)
                 orders = await get_orders(client)
                 state = build_state(
-                    account, positions, orders,
+                    account,
+                    positions,
+                    orders,
                     initial_equity_cents=existing_state.get("initial_equity_cents", 2_500_000),
                     start_time=existing_state.get("start_time", datetime.now(UTC).isoformat()),
                 )
@@ -530,15 +556,23 @@ async def rebalance(
         logger.error("ValuePortfolioBuilder returned 0 holdings — aborting to protect positions.")
         return
 
-    logger.info("Portfolio: %d holdings (%d excluded quality, %d excluded sector)",
-                len(target_tickers), len(portfolio.excluded_quality),
-                len(portfolio.excluded_sector))
+    logger.info(
+        "Portfolio: %d holdings (%d excluded quality, %d excluded sector)",
+        len(target_tickers),
+        len(portfolio.excluded_quality),
+        len(portfolio.excluded_sector),
+    )
 
     for i, (ticker, weight) in enumerate(
         sorted(target_weights.items(), key=lambda x: portfolio.scores.get(x[0], 0), reverse=True), 1
     ):
-        logger.info("  %2d. %s (score=%.3f, weight=%.1f%%)",
-                     i, ticker, portfolio.scores.get(ticker, 0), weight * 100)
+        logger.info(
+            "  %2d. %s (score=%.3f, weight=%.1f%%)",
+            i,
+            ticker,
+            portfolio.scores.get(ticker, 0),
+            weight * 100,
+        )
 
     async with httpx.AsyncClient(timeout=30.0) as client:
         # Get account
@@ -556,8 +590,11 @@ async def rebalance(
         for p in positions:
             logger.info(
                 "  %s: %s shares @ $%s = $%s (P&L: $%s)",
-                p["symbol"], p["qty"], p["avg_entry_price"],
-                p["market_value"], p["unrealized_pl"],
+                p["symbol"],
+                p["qty"],
+                p["avg_entry_price"],
+                p["market_value"],
+                p["unrealized_pl"],
             )
 
         # Sells: close positions not in target
@@ -578,17 +615,22 @@ async def rebalance(
                 if drift > rebalance_threshold:
                     to_rebalance[ticker] = target_value
 
-        logger.info("Rebalance plan: close %d, buy %d, hold %d, rebalance %d",
-                     len(to_close), len(to_buy), len(to_hold) - len(to_rebalance),
-                     len(to_rebalance))
+        logger.info(
+            "Rebalance plan: close %d, buy %d, hold %d, rebalance %d",
+            len(to_close),
+            len(to_buy),
+            len(to_hold) - len(to_rebalance),
+            len(to_rebalance),
+        )
 
         if dry_run:
             logger.info("[DRY RUN] Would close: %s", sorted(to_close))
             logger.info("[DRY RUN] Would buy: %s", sorted(to_buy))
             for t in sorted(to_buy):
                 target_val = portfolio_value * target_weights.get(t, 0)
-                logger.info("[DRY RUN]   %s: $%.2f (%.1f%%)", t, target_val,
-                           target_weights.get(t, 0) * 100)
+                logger.info(
+                    "[DRY RUN]   %s: $%.2f (%.1f%%)", t, target_val, target_weights.get(t, 0) * 100
+                )
             if to_rebalance:
                 logger.info("[DRY RUN] Would rebalance: %s", sorted(to_rebalance.keys()))
             return
@@ -601,14 +643,16 @@ async def rebalance(
             try:
                 result = await close_position(client, ticker)
                 logger.info("CLOSE %s: order %s", ticker, result.get("id", "?"))
-                log_trade({
-                    "timestamp": datetime.now(UTC).isoformat(),
-                    "action": "close",
-                    "symbol": ticker,
-                    "order_id": result.get("id"),
-                    "market_value": current_values.get(ticker, 0),
-                    "avg_entry_price": entry_prices.get(ticker, "0"),
-                })
+                log_trade(
+                    {
+                        "timestamp": datetime.now(UTC).isoformat(),
+                        "action": "close",
+                        "symbol": ticker,
+                        "order_id": result.get("id"),
+                        "market_value": current_values.get(ticker, 0),
+                        "avg_entry_price": entry_prices.get(ticker, "0"),
+                    }
+                )
             except Exception as e:
                 logger.error("CLOSE %s failed: %s", ticker, e)
             await asyncio.sleep(0.3)
@@ -619,8 +663,11 @@ async def rebalance(
             await asyncio.sleep(3.0)
             account = await get_account(client)
             portfolio_value = float(account["portfolio_value"])
-            logger.info("Post-close account: portfolio=$%.2f cash=$%.2f",
-                       portfolio_value, float(account["cash"]))
+            logger.info(
+                "Post-close account: portfolio=$%.2f cash=$%.2f",
+                portfolio_value,
+                float(account["cash"]),
+            )
 
         # Execute buys — size from refreshed portfolio_value
         for ticker in sorted(to_buy):
@@ -631,14 +678,16 @@ async def rebalance(
             try:
                 order = await submit_order(client, ticker, target_value)
                 logger.info("BUY %s: $%.2f order %s", ticker, target_value, order.get("id", "?"))
-                log_trade({
-                    "timestamp": datetime.now(UTC).isoformat(),
-                    "action": "buy",
-                    "symbol": ticker,
-                    "notional": target_value,
-                    "weight": target_weights.get(ticker, 0),
-                    "order_id": order.get("id"),
-                })
+                log_trade(
+                    {
+                        "timestamp": datetime.now(UTC).isoformat(),
+                        "action": "buy",
+                        "symbol": ticker,
+                        "notional": target_value,
+                        "weight": target_weights.get(ticker, 0),
+                        "order_id": order.get("id"),
+                    }
+                )
             except Exception as e:
                 logger.error("BUY %s failed: %s", ticker, e)
             await asyncio.sleep(0.3)
@@ -658,26 +707,32 @@ async def rebalance(
                     # notional sell order (Alpaca supports it for fractional
                     # shares via POST /v2/orders with side=sell + notional).
                     order = await submit_order(client, ticker, amount, side="sell")
-                    logger.info("REBALANCE SELL %s: -$%.2f order %s",
-                               ticker, amount, order.get("id", "?"))
-                    log_trade({
-                        "timestamp": datetime.now(UTC).isoformat(),
-                        "action": "rebalance_sell",
-                        "symbol": ticker,
-                        "notional": amount,
-                        "order_id": order.get("id"),
-                    })
+                    logger.info(
+                        "REBALANCE SELL %s: -$%.2f order %s", ticker, amount, order.get("id", "?")
+                    )
+                    log_trade(
+                        {
+                            "timestamp": datetime.now(UTC).isoformat(),
+                            "action": "rebalance_sell",
+                            "symbol": ticker,
+                            "notional": amount,
+                            "order_id": order.get("id"),
+                        }
+                    )
                 else:
                     order = await submit_order(client, ticker, amount, side="buy")
-                    logger.info("REBALANCE BUY %s: +$%.2f order %s",
-                               ticker, amount, order.get("id", "?"))
-                    log_trade({
-                        "timestamp": datetime.now(UTC).isoformat(),
-                        "action": "rebalance_buy",
-                        "symbol": ticker,
-                        "notional": amount,
-                        "order_id": order.get("id"),
-                    })
+                    logger.info(
+                        "REBALANCE BUY %s: +$%.2f order %s", ticker, amount, order.get("id", "?")
+                    )
+                    log_trade(
+                        {
+                            "timestamp": datetime.now(UTC).isoformat(),
+                            "action": "rebalance_buy",
+                            "symbol": ticker,
+                            "notional": amount,
+                            "order_id": order.get("id"),
+                        }
+                    )
             except Exception as e:
                 logger.error("REBALANCE %s failed: %s", ticker, e)
             await asyncio.sleep(0.3)
@@ -697,8 +752,11 @@ async def rebalance(
         state = build_state(account, positions, orders, initial_equity, start_time)
         save_state(state)
 
-        logger.info("Rebalance complete. Portfolio: $%.2f (%d positions)",
-                    float(account["portfolio_value"]), len(positions))
+        logger.info(
+            "Rebalance complete. Portfolio: $%.2f (%d positions)",
+            float(account["portfolio_value"]),
+            len(positions),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -717,13 +775,18 @@ async def snapshot_only() -> None:
         positions = await get_positions(client)
         orders = await get_orders(client)
         state = build_state(
-            account, positions, orders,
+            account,
+            positions,
+            orders,
             initial_equity_cents=existing_state.get("initial_equity_cents", 2_500_000),
             start_time=existing_state.get("start_time", datetime.now(UTC).isoformat()),
         )
         save_state(state)
-        logger.info("Snapshot: portfolio=$%.2f, %d positions",
-                    float(account["portfolio_value"]), len(positions))
+        logger.info(
+            "Snapshot: portfolio=$%.2f, %d positions",
+            float(account["portfolio_value"]),
+            len(positions),
+        )
 
 
 def main() -> None:
@@ -731,9 +794,12 @@ def main() -> None:
     parser.add_argument("--model", default="models/equities_v7", help="Model directory")
     parser.add_argument("--top", type=int, default=20, help="Number of stocks")
     parser.add_argument("--dry-run", action="store_true", help="Show trades without executing")
-    parser.add_argument("--force", action="store_true", help="Force rebalance (ignore schedule/hours)")
-    parser.add_argument("--snapshot", action="store_true",
-                        help="Only update dashboard state, no rebalancing")
+    parser.add_argument(
+        "--force", action="store_true", help="Force rebalance (ignore schedule/hours)"
+    )
+    parser.add_argument(
+        "--snapshot", action="store_true", help="Only update dashboard state, no rebalancing"
+    )
     args = parser.parse_args()
 
     for var in ("ALPACA_API_KEY", "ALPACA_API_SECRET"):
@@ -744,12 +810,14 @@ def main() -> None:
     if args.snapshot:
         asyncio.run(snapshot_only())
     else:
-        asyncio.run(rebalance(
-            model_dir=args.model,
-            top_n=args.top,
-            dry_run=args.dry_run,
-            force=args.force,
-        ))
+        asyncio.run(
+            rebalance(
+                model_dir=args.model,
+                top_n=args.top,
+                dry_run=args.dry_run,
+                force=args.force,
+            )
+        )
 
 
 if __name__ == "__main__":

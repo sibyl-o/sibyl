@@ -176,6 +176,77 @@ class TestEscalation:
         assert escalated is False
         assert halts == []
 
+    def _seed_history_empty(self, tmp_path: Path, target: str, n: int) -> None:
+        """Seed ``n`` non-clean rows that ALL carry ``internal_empty=True``."""
+        path = tmp_path / "data" / "reconciliation" / target / "_history.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w") as f:
+            for i in range(n):
+                row = {
+                    "date": f"2026-05-{10 + i:02d}",
+                    "ts": f"2026-05-{10 + i:02d}T17:00:00+00:00",
+                    "clean": False,
+                    "n_mismatches": 9,
+                    "balance_diff_cents": -8521885,
+                    "internal_empty": True,
+                }
+                f.write(json.dumps(row) + "\n")
+
+    def test_empty_internal_book_does_not_escalate(self, tmp_path: Path) -> None:
+        """2026-05-28 guard: 3 consecutive non-clean rounds, but ALL had an
+        empty internal book vs a populated exchange — the equities_alpaca
+        `qty`/`quantity` regression pattern. MUST NOT halt.
+        """
+        self._seed_history_empty(tmp_path, "equities_alpaca", 3)
+        halts: list[tuple[str, str]] = []
+        escalated = daily_reconcile._check_escalation(
+            "equities_alpaca", 3, halt_fn=lambda s, reason: halts.append((s, reason))
+        )
+        assert escalated is False
+        assert halts == []
+
+    def test_mixed_empty_and_real_still_escalates(self, tmp_path: Path) -> None:
+        """If ANY of the recent rounds was a real (non-empty-book) mismatch,
+        the guard does NOT apply — escalate as normal. Pins that the guard
+        only suppresses the all-empty-book case, never a real drift.
+        """
+        path = tmp_path / "data" / "reconciliation" / "equities_alpaca" / "_history.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rows = [
+            {"clean": False, "n_mismatches": 9, "internal_empty": True},
+            {"clean": False, "n_mismatches": 2, "internal_empty": False},  # real drift
+            {"clean": False, "n_mismatches": 9, "internal_empty": True},
+        ]
+        with path.open("w") as f:
+            for i, r in enumerate(rows):
+                r.update(
+                    {
+                        "date": f"2026-05-{10 + i:02d}",
+                        "ts": f"2026-05-{10 + i:02d}T17:00:00+00:00",
+                        "balance_diff_cents": 0,
+                    }
+                )
+                f.write(json.dumps(r) + "\n")
+        halts: list[tuple[str, str]] = []
+        escalated = daily_reconcile._check_escalation(
+            "equities_alpaca", 3, halt_fn=lambda s, reason: halts.append((s, reason))
+        )
+        assert escalated is True
+        assert halts == [("equities_alpaca", "reconciliation_escalation")]
+
+    def test_legacy_rows_without_internal_empty_field_still_escalate(self, tmp_path: Path) -> None:
+        """Backward-compat: history rows written before the internal_empty
+        field existed default to False → real drift → still escalate.
+        (This is exactly what _seed_history produces.)
+        """
+        self._seed_history(tmp_path, "equities_alpaca", [False, False, False])
+        halts: list[tuple[str, str]] = []
+        escalated = daily_reconcile._check_escalation(
+            "equities_alpaca", 3, halt_fn=lambda s, reason: halts.append((s, reason))
+        )
+        assert escalated is True
+        assert halts == [("equities_alpaca", "reconciliation_escalation")]
+
     def test_append_history_creates_row(self, tmp_path: Path) -> None:
         daily_reconcile._append_history(
             "equities_alpaca", clean=False, n_mismatches=2, balance_diff_cents=500

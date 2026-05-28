@@ -146,10 +146,21 @@ class DailyReconciler:
 
         try:
             data = json.loads(self._checkpoint_path.read_text())
-            # Extract positions from checkpoint format
+            # Extract positions from checkpoint format. Tolerant of two
+            # writers: PnLTracker.save_checkpoint emits `quantity` (int);
+            # the equities paper trader historically emitted `qty` (string,
+            # e.g. "15"). Reading only `quantity` against a `qty`-string
+            # book yielded an empty internal map → false reconciliation
+            # escalation → equities_alpaca halt (2026-05-28). Read either
+            # key + coerce via float→int so both schemas + any legacy
+            # on-disk state reconcile correctly.
             positions: dict[str, int] = {}
             for cid, pos_data in data.get("positions", {}).items():
-                qty = pos_data.get("quantity", 0)
+                raw_qty = pos_data.get("quantity", pos_data.get("qty", 0))
+                try:
+                    qty = int(float(raw_qty))
+                except (TypeError, ValueError):
+                    qty = 0
                 if qty > 0:
                     positions[cid] = qty
 
