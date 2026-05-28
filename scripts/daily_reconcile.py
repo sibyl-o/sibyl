@@ -95,11 +95,24 @@ def _history_path(target_name: str) -> Path:
     return _data_root() / "reconciliation" / target_name / "_history.jsonl"
 
 
-def _append_history(target_name: str, *, clean: bool, n_mismatches: int, balance_diff_cents: int) -> None:
+def _append_history(
+    target_name: str,
+    *,
+    clean: bool,
+    n_mismatches: int,
+    balance_diff_cents: int,
+    internal_empty: bool = False,
+) -> None:
     """Append one outcome line to the per-target history JSONL.
 
     Best-effort — failure to write history MUST NOT abort the reconcile run.
     Schema is intentionally minimal; expand as escalation patterns evolve.
+
+    ``internal_empty`` marks the "empty internal book vs populated exchange"
+    case — an adoption/ghost pattern, NOT real drift. ``_check_escalation``
+    uses it to refuse auto-halting on this signal (2026-05-28; see the
+    equities_alpaca false-halt + PR #430/#431's mirror guard in the
+    LiveTrader reconciler).
     """
     path = _history_path(target_name)
     try:
@@ -110,6 +123,7 @@ def _append_history(target_name: str, *, clean: bool, n_mismatches: int, balance
             "clean": clean,
             "n_mismatches": int(n_mismatches),
             "balance_diff_cents": int(balance_diff_cents),
+            "internal_empty": bool(internal_empty),
         }
         with path.open("a") as f:
             f.write(json.dumps(row) + "\n")
@@ -133,7 +147,7 @@ def _last_n_history(target_name: str, n: int) -> list[dict]:
     rows: list[dict] = []
     # Walk last 2N lines from the tail to skip parse-broken lines without
     # rereading the whole file.
-    for line in lines[-(2 * max(n, 1)):]:
+    for line in lines[-(2 * max(n, 1)) :]:
         line = line.strip()
         if not line:
             continue
@@ -175,6 +189,24 @@ def _check_escalation(
         return False
     all_failed = all(not row.get("clean", True) for row in rows)
     if not all_failed:
+        return False
+
+    # Empty-internal-book guard (2026-05-28, defense-in-depth with PR
+    # #430/#431's LiveTrader-reconciler guard). If EVERY non-clean round
+    # was driven by an empty internal book vs a populated exchange, this
+    # is an adoption/ghost pattern (or a checkpoint-schema regression like
+    # the equities_alpaca `qty`/`quantity` mismatch) — NOT real drift.
+    # Never auto-halt on it; surface a warning instead so the operator
+    # investigates the checkpoint, not a phantom position discrepancy.
+    if all(row.get("internal_empty", False) for row in rows):
+        logger.warning(
+            "Reconciliation: %s had %d consecutive non-clean rounds but ALL "
+            "had an empty internal book vs a populated exchange — skipping "
+            "escalation (adoption/ghost or checkpoint-schema issue, not drift). "
+            "Check the paper checkpoint, not the exchange.",
+            target_name,
+            threshold,
+        )
         return False
 
     fn = halt_fn or _default_halt_fn
@@ -244,6 +276,9 @@ async def reconcile_one(target: ReconcileTarget) -> tuple[str, bool, str]:
         clean=report.clean,
         n_mismatches=len(report.position_mismatches),
         balance_diff_cents=report.balance_diff_cents,
+        # Empty internal book + at least one exchange position = the
+        # adoption/ghost pattern the escalation guard refuses to halt on.
+        internal_empty=(not report.internal_positions and bool(report.exchange_positions)),
     )
 
     summary = (
@@ -292,9 +327,7 @@ async def reconcile_all(
             logger.exception("Escalation check failed for %s", target.name)
 
     if n_escalated:
-        logger.error(
-            "Reconciliation: %d target(s) escalated to halt", n_escalated
-        )
+        logger.error("Reconciliation: %d target(s) escalated to halt", n_escalated)
     return n_mismatches
 
 

@@ -4134,11 +4134,19 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         """
         import time as _time
 
-        festina_dir = project_root / "data" / "festina"
+        # 2026-05-28: resolve per-file shadow-then-prod. When
+        # FESTINA_OCAML_MODE=--shadow the scoring service writes to
+        # data/festina_shadow/; once promoted to --live it writes
+        # data/festina/. Prefer the shadow dir if present so the widget
+        # renders in both modes + during the transition. Once --live
+        # populates the production path this is effectively a no-op.
+        shadow_dir = project_root / "data" / "festina_shadow"
+        prod_dir = project_root / "data" / "festina"
         now = _time.time()
 
         def _read(name: str) -> dict[str, Any]:
-            path = festina_dir / name
+            shadow_path = shadow_dir / name
+            path = shadow_path if shadow_path.is_file() else (prod_dir / name)
             if not path.is_file():
                 return {"status": "missing", "path": str(path)}
             try:
