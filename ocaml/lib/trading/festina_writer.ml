@@ -400,7 +400,19 @@ let stress_headroom_score_of_surface
   | None ->
     (match surface.svi_params with
      | None -> None
-     | Some p -> Some { tail_headroom = -.(p.b *. (1.0 -. p.rho)) })
+     | Some p ->
+       let proxy = -.(p.b *. (1.0 -. p.rho)) in
+       (* 2026-05-27: the SVI-wing proxy has no upper bound either —
+          an SVI fit with b=70 on a thin/illiquid surface yields a
+          proxy of -70 with no warning. Same physical-plausibility
+          argument as the Bates path: a tail_headroom magnitude > 1.0
+          means the model is broken, not that the market is in
+          extremis. Drop the row entirely so the downstream consumer
+          sees a missing entry (and reverts to zero contribution)
+          rather than a wild outlier. *)
+       if Float.(Float.abs proxy > 1.0)
+       then None
+       else Some { tail_headroom = proxy })
 
 let compute_stress_headroom_payload
     ?(realized_tail_lookup : (string * (float * float)) list = [])
