@@ -379,7 +379,19 @@ let stress_headroom_score_of_surface
              with
              | None -> None
              | Some simulated_tail ->
-               Some { tail_headroom = simulated_tail -. q025 })
+               let headroom = simulated_tail -. q025 in
+               (* Defense-in-depth (2026-05-27): even after the
+                  calibrator's parameter bounds + the simulator's
+                  -1.0 floor, a tail_headroom whose magnitude exceeds
+                  1.0 is implausible — it'd mean the surface implies
+                  the 1-day tail-loss is wildly worse than the 1y
+                  realized baseline. Drop the Bates path entirely
+                  and fall through to the SVI-wing proxy. Reduces
+                  production noise from outliers that slip past the
+                  upstream gates. *)
+               if Float.(Float.abs headroom > 1.0)
+               then None
+               else Some { tail_headroom = headroom })
         end
       | _ -> None
   in
