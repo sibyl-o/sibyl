@@ -482,24 +482,24 @@ class PortfolioOrchestrator:
         )
 
     def _apply_book_bias(self, weights: dict[str, float]) -> StressBiasResult | None:
-        """Rescale equities↔futures weights using the ES stress-headroom bias.
+        """Rescale equities↔futures weights using the configured bias source.
 
-        Mutates ``weights`` in place when the bias function declines to
-        skip (``StressBiasResult.biased=True``). Other domain keys are
-        untouched — the bias only redistributes between equities and
-        futures, preserving their combined share of the book.
+        The bias source is selected by the ``SIBYL_FU2_BIAS_SOURCE`` env
+        var (FU2 PR-7):
 
-        Returns the :class:`StressBiasResult` reasoning trail so the
-        dashboard can show the operator WHY a particular share was
-        chosen. Returns ``None`` when the orchestrator's book_domains
-        don't include both 'equities' and 'futures' (in which case the
-        bias function has nothing to apply against).
+            "vix"      — VIX z-score from FRED (free; the default)
+            "es_bates" — ES Bates stress-headroom surface (needs CME
+                         futures-options market data)
+            "disabled" — no bias; stay at the configured default split
 
-        Kill-switches that prevent any mutation:
-            - ``"equities" not in book_domains`` or ``"futures" not in book_domains``
-            - ``StressBiasResult.biased is False`` (artifact missing or
-              sign disagreement — bias function returned ``base``)
-            - IPC read failure (caught + logged at WARNING)
+        Mutates ``weights`` in place only when the chosen source returns
+        ``biased=True``. Other domain keys are untouched — the bias only
+        redistributes between equities and futures, preserving their
+        combined share of the book.
+
+        Returns the :class:`StressBiasResult` reasoning trail (or
+        ``None`` when book_domains lacks both 'equities' and 'futures',
+        the source is "disabled", or a read fails).
         """
         if (
             "equities" not in self._config.book_domains
@@ -507,17 +507,8 @@ class PortfolioOrchestrator:
         ):
             return None
 
-        try:
-            from sibyl.ipc.festina_artifacts import read_stress_soak_comparison
-            from sibyl.trading.es_stress_bias import compute_futures_share_bias
-        except ImportError as exc:  # pragma: no cover — defensive
-            logger.warning("book bias: imports failed: %s", exc)
-            return None
-
-        try:
-            comp = read_stress_soak_comparison()
-        except Exception as exc:  # noqa: BLE001 — fail-soft per FU2 chain
-            logger.warning("book bias: IPC read failed: %s", exc)
+        source = os.environ.get("SIBYL_FU2_BIAS_SOURCE", "vix").strip().lower()
+        if source == "disabled":
             return None
 
         # Resolve the current equities↔futures combined share from the
@@ -527,17 +518,15 @@ class PortfolioOrchestrator:
         book_total = equity_w + futures_w
         if book_total <= 0:
             return None
-
-        # The bias function's `base` is the futures_share at neutral;
-        # to match the orchestrator's configured default ratio rather
-        # than hard-coding 0.30, derive base from the input weights.
+        # Derive the neutral `base` from the configured ratio rather than
+        # hard-coding 0.30, so custom book_default_weights are honored.
         configured_base = futures_w / book_total
 
-        bias_result = compute_futures_share_bias(comp, base=configured_base)
-        if not bias_result.biased:
-            # Kill-switch fired (missing artifact / sign disagreement /
-            # disabled). Return the result so the operator can see WHY
-            # bias was skipped, but don't mutate weights.
+        bias_result = self._compute_book_bias(source, configured_base)
+        if bias_result is None or not bias_result.biased:
+            # Source unavailable, read failure, or a kill-switch fired.
+            # Return the result (if any) so the operator sees WHY bias
+            # was skipped; don't mutate weights.
             return bias_result
 
         # Rescale equities + futures so their ratio matches the
@@ -547,6 +536,41 @@ class PortfolioOrchestrator:
         weights["equities"] = new_equity_w
         weights["futures"] = new_futures_w
         return bias_result
+
+    def _compute_book_bias(self, source: str, configured_base: float) -> StressBiasResult | None:
+        """Dispatch to the configured bias source. Fail-soft on any error."""
+        if source == "vix":
+            try:
+                from sibyl.trading.vix_stress_bias import (
+                    compute_vix_share_bias,
+                    read_vix_signal,
+                )
+            except ImportError as exc:  # pragma: no cover — defensive
+                logger.warning("book bias: vix imports failed: %s", exc)
+                return None
+            try:
+                vix_now, vix_hist = read_vix_signal()
+            except Exception as exc:  # noqa: BLE001 — fail-soft
+                logger.warning("book bias: vix read failed: %s", exc)
+                return None
+            return compute_vix_share_bias(vix_now, vix_hist, base=configured_base)
+
+        if source == "es_bates":
+            try:
+                from sibyl.ipc.festina_artifacts import read_stress_soak_comparison
+                from sibyl.trading.es_stress_bias import compute_futures_share_bias
+            except ImportError as exc:  # pragma: no cover — defensive
+                logger.warning("book bias: es_bates imports failed: %s", exc)
+                return None
+            try:
+                comp = read_stress_soak_comparison()
+            except Exception as exc:  # noqa: BLE001 — fail-soft
+                logger.warning("book bias: es_bates IPC read failed: %s", exc)
+                return None
+            return compute_futures_share_bias(comp, base=configured_base)
+
+        logger.warning("book bias: unknown SIBYL_FU2_BIAS_SOURCE=%r; skipping", source)
+        return None
 
     def _book_default_weights_normalized(self) -> dict[str, float]:
         """Resolve + normalize the configured book default weights.
