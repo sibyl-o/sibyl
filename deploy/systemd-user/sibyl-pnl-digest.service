@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl daily P&L digest push (sibyl-ios)
+Documentation=file:/home/sibyl/sibyl/src/sibyl/push/pnl_digest.py
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python -m sibyl.push.pnl_digest
+Nice=10
+StandardOutput=journal
+StandardError=journal
+
+EnvironmentFile=-/etc/sibyl/env
