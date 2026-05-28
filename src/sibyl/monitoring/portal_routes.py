@@ -2364,6 +2364,26 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
     # -- ADMIN-required mutating endpoints -----------------------------------
 
+    @router.post("/api/portal/devices")
+    async def api_register_device(
+        body: dict[str, Any] = Body(default_factory=dict),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Register an APNs device token from the sibyl-ios companion app."""
+        token = (body.get("token") or "").strip()
+        platform = (body.get("platform") or "ios").strip()[:16]
+        app = (body.get("app") or "sibyl-ios").strip()[:32]
+        if not re.fullmatch(r"[0-9a-fA-F]{32,200}", token):
+            raise HTTPException(status_code=400, detail="valid hex device token required")
+        try:
+            from sibyl.push.device_store import DeviceStore
+
+            DeviceStore().register(token, platform=platform, app=app)
+            return {"ok": True}
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("device register failed")
+            return {"ok": False, "error": _safe_error(exc)}
+
     @router.post("/api/portal/halt-strategy")
     async def api_halt_strategy(
         body: dict[str, Any] = Body(default_factory=dict),

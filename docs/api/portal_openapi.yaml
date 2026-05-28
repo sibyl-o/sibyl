@@ -3313,6 +3313,39 @@ paths:
   # ──────────────────────────────────────────────────────────────────────
   # ADMIN mutations
   # ──────────────────────────────────────────────────────────────────────
+  /api/portal/devices:
+    post:
+      tags: [companion-app]
+      summary: Register an APNs device token from the sibyl-ios app
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+                  description: Hex APNs device token (32-200 hex chars)
+                platform:
+                  type: string
+                  default: ios
+                app:
+                  type: string
+                  default: sibyl-ios
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OkResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
   /api/portal/halt-strategy:
     post:
       tags: [admin-mutations, risk]
