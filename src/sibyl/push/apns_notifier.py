@@ -129,9 +129,9 @@ class ApnsNotifier:
         if not isinstance(event_id, int):
             return strategy, reason
         try:
-            from sibyl.db import SibylDatabase
+            from sibyl.db import get_db
 
-            row = SibylDatabase().fetch_one_dict(
+            row = get_db().fetch_one_dict(
                 "SELECT payload, domain FROM sibyl_events WHERE id = %s", (event_id,)
             )
         except Exception as exc:  # noqa: BLE001
