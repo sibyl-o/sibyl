@@ -11,8 +11,9 @@ without reparsing.
 
 Exit codes:
     0 — bias active (artifact present, fresh, biased=True)
-    1 — base only (artifact present + fresh, but biased=False —
-        kill-switch fired: missing ES artifact or sign disagreement)
+    1 — base only (artifact present + fresh, but biased=False — the
+        bias source declined; the source's own reason is surfaced,
+        e.g. "vix_unavailable" or "es_artifact_missing")
     2 — stale (artifact present but > 24h old — operator should
         kick the allocate timer)
     3 — absent (file missing; allocator has never run with --book-split)
@@ -106,12 +107,12 @@ def _evaluate(
             "book_bias_applied": book_bias,
         }
 
+    # Surface the bias source's own reason verbatim when present (e.g.
+    # "vix_unavailable", "es_artifact_missing", "sign_disagreement...").
+    bias_reason = (book_bias or {}).get("reason", "bias declined")
     return 1, {
         "status": "base_only",
-        "reason": (
-            "bias function returned base (kill-switch active — "
-            "ES artifact missing or sign disagreement)"
-        ),
+        "reason": f"bias function returned base ({bias_reason})",
         "age_hours": age_hours,
         "domains": domains,
         "book_bias_applied": book_bias,
