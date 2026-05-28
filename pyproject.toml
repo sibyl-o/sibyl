@@ -53,11 +53,11 @@ nfl = [
     "feedparser>=6.0",
     "textblob>=0.17",
 ]
-prefect = ["prefect>=3.7.0", "pydocket>=0.20.2"]
+prefect = ["prefect>=3.7.2", "pydocket>=0.20.2"]
 # T3.2 scaffolding — pinned to the 2.x API surface. Prefect 2.20+ is the
 # last 2.x line; the flows use only @flow / @task / PREFECT_API_URL so they
 # also run under Prefect 3.x for forward compatibility.
-orchestration = ["prefect>=3.7.0", "pydocket>=0.20.2"]
+orchestration = ["prefect>=3.7.2", "pydocket>=0.20.2"]
 duckdb = ["duckdb>=1.5.3"]
 mlb = ["pybaseball>=2.2"]
 crypto-ml = ["hmmlearn>=0.3", "lightgbm>=4.0", "catboost>=1.2", "shap>=0.51.0"]
