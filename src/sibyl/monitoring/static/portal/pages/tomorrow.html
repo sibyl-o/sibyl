@@ -462,8 +462,7 @@
     const status = document.getElementById("v1-clock-status");
     if (!c4Root || !c5Root) return;
     if (data._error) {
-      const msg = `release-clock fetch failed: ${App.escapeHtml(String(data._error))}`;
-      c4Root.innerHTML = `<div class="page-error">${msg}</div>`;
+      c4Root.innerHTML = `<div class="page-error">release-clock fetch failed: ${App.escapeHtml(String(data._error))}</div>`;
       c5Root.innerHTML = "";
       if (status) status.textContent = "—";
       return;

@@ -3735,8 +3735,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         c4_anchor = _V040_AT
         any_tripped = False
         try:
-            paper_states = reader.read_paper_states()
-            for _strategy, st in (paper_states or {}).items():
+            # read_paper_states() returns list[dict[str, Any]]; each entry
+            # is a parsed paper_state_*.json with `domain` / `label`
+            # injected. We iterate by value, not key.
+            paper_states = reader.read_paper_states() or []
+            for st in paper_states:
                 ks = (st or {}).get("kill_switch") or {}
                 if ks.get("tripped"):
                     any_tripped = True
