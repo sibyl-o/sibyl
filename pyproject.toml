@@ -50,7 +50,7 @@ nfl = [
     # src/sibyl/domains/nfl/ingestion/ingest_news.py) pulls RSS via
     # feedparser. Without this the daily ingest service errors with
     # ModuleNotFoundError. Audit 2026-05-25 (15 failed units).
-    "feedparser>=6.0",
+    "feedparser>=6.0.12",
     "textblob>=0.17",
 ]
 prefect = ["prefect>=3.7.0", "pydocket>=0.20.2"]
