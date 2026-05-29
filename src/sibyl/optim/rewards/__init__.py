@@ -81,6 +81,16 @@ ARTIFACT_SPECS: dict[str, ArtifactSpec] = {
         test_paths=("tests/unit/domains/economics/llm/test_fed_statement_analyzer.py",),
         reward_status="ready",
     ),
+    "explain_prompt": ArtifactSpec(
+        key="explain_prompt",
+        description="Settlement-loss root-cause prompt (explain_consumer.PROMPT_TEMPLATE); "
+        "reward = LLM-judge rubric (no direct quantitative signal — the Hermes mode).",
+        file_rel="src/sibyl/research/explain_consumer.py",
+        symbols=("PROMPT_TEMPLATE",),
+        version_symbol=None,
+        test_paths=("tests/unit/research/test_explain_prompt_contract.py",),
+        reward_status="ready",
+    ),
 }
 
 
@@ -126,6 +136,10 @@ def get_reward(artifact_key: str, *, repo_dir: Path | str) -> RewardBundle:
         from sibyl.optim.rewards.fed_statement_prompt import build_reward as _fed_reward
 
         return _fed_reward(repo_dir=repo_dir)
+    if artifact_key == "explain_prompt":
+        from sibyl.optim.rewards.explain_prompt import build_reward as _explain_reward
+
+        return _explain_reward(repo_dir=repo_dir)
     raise NotImplementedError(
         f"reward bundle for {artifact_key!r} is not wired yet (planned: {spec.reward_status})"
     )
@@ -142,6 +156,10 @@ def build_panel(artifact_key: str, *, repo_dir: Path | str) -> Path:
         from sibyl.optim.rewards.fed_statement_prompt import build_panel as _fed_build
 
         return _fed_build(repo_dir=repo_dir)
+    if artifact_key == "explain_prompt":
+        from sibyl.optim.rewards.explain_prompt import build_panel as _explain_build
+
+        return _explain_build(repo_dir=repo_dir)
     raise NotImplementedError(
         f"eval-panel builder for {artifact_key!r} is not wired yet (planned: {spec.reward_status})"
     )
