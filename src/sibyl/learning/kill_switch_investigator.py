@@ -760,6 +760,25 @@ auto-clear kill switches or that disable risk gates.
             tmp.write(patch)
             patch_path = tmp.name
         try:
+            # Refresh git's cached stat info before the --3way check. ``git apply
+            # --3way`` validates the target against the index, and a stale/"racy"
+            # index stat (e.g. a file rewritten just before this runs) makes git
+            # report "<path>: does not match index" even when content matches —
+            # an intermittent false failure. ``update-index --refresh`` clears the
+            # racy flag for content-clean files. Best-effort: a non-zero exit just
+            # means some file genuinely differs, which the apply check then judges.
+            try:
+                self._subprocess_runner(
+                    [_DEFAULT_GIT_BIN, "update-index", "-q", "--refresh"],
+                    cwd=str(self._repo_dir),
+                    capture_output=True,
+                    text=True,
+                    timeout=_GIT_SUBPROC_TIMEOUT_S,
+                    check=False,
+                    env=_scrubbed_env(),
+                )
+            except (FileNotFoundError, subprocess.TimeoutExpired):
+                pass  # refresh is an optimization; the apply check is authoritative
             proc = self._subprocess_runner(
                 [_DEFAULT_GIT_BIN, "apply", "--check", "--3way", patch_path],
                 cwd=str(self._repo_dir),
