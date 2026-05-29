@@ -178,7 +178,8 @@ def build_panel(artifact_key: str, *, repo_dir: Path | str) -> Path:
     if artifact_key == "sec_scout_prompt":
         from sibyl.optim.rewards.sec_scout_prompt import build_panel as _sec_build
 
-        # SEC bodies are not persisted → the generic (fetcher-less) path errors clearly.
+        # SEC bodies aren't persisted → build_panel fetches them via the default
+        # rate-limited EDGAR fetcher (make_edgar_fetch_fn) — real network at build time.
         return _sec_build(repo_dir=repo_dir)
     raise NotImplementedError(
         f"eval-panel builder for {artifact_key!r} is not wired yet (planned: {spec.reward_status})"
