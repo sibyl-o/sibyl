@@ -72,7 +72,7 @@ EQUITY_ANALYSIS_SYSTEM_PROMPT = (
 # Filing analysis prompt (10-K / 10-Q)
 # ---------------------------------------------------------------------------
 
-FILING_ANALYSIS_PROMPT = """\
+_FILING_TEMPLATE = """\
 Analyze the following {filing_type} filing section for {ticker} ({company_name}).
 
 Filing text:
@@ -82,13 +82,15 @@ Produce a JSON object with these fields:
 {filing_fields}
 
 Respond with ONLY valid JSON. No markdown, no code fences.\
-""".replace("{filing_fields}", _FILING_FIELDS)
+"""
+
+FILING_ANALYSIS_PROMPT = _FILING_TEMPLATE.replace("{filing_fields}", _FILING_FIELDS)
 
 # ---------------------------------------------------------------------------
 # News analysis prompt
 # ---------------------------------------------------------------------------
 
-NEWS_ANALYSIS_PROMPT = """\
+_NEWS_TEMPLATE = """\
 Analyze the following recent news about {ticker} ({company_name}).
 
 News:
@@ -98,14 +100,15 @@ Produce a JSON object with these fields:
 {news_fields}
 
 Respond with ONLY valid JSON. No markdown, no code fences.\
-""".replace("{news_fields}", _NEWS_FIELDS)
+"""
+
+NEWS_ANALYSIS_PROMPT = _NEWS_TEMPLATE.replace("{news_fields}", _NEWS_FIELDS)
 
 # ---------------------------------------------------------------------------
 # Composite prompt (filing + news -> overall conviction)
 # ---------------------------------------------------------------------------
 
-COMPOSITE_PROMPT = (
-    """\
+_COMPOSITE_TEMPLATE = """\
 You are synthesizing a final investment signal for {ticker}.
 
 Filing analysis (structured JSON from 10-K/10-Q review):
@@ -132,7 +135,58 @@ You may adjust the filing and news signal values based on the full picture. \
 The overall_conviction should reflect your holistic assessment.
 
 Respond with ONLY valid JSON. No markdown, no code fences.\
-""".replace("{filing_fields}", _FILING_FIELDS)
+"""
+
+COMPOSITE_PROMPT = (
+    _COMPOSITE_TEMPLATE.replace("{filing_fields}", _FILING_FIELDS)
     .replace("{news_fields}", _NEWS_FIELDS)
     .replace("{composite_fields}", _COMPOSITE_FIELDS)
+)
+
+
+# ---------------------------------------------------------------------------
+# Injectable prompt view (for the optimizer)
+# ---------------------------------------------------------------------------
+
+from dataclasses import dataclass  # noqa: E402 — kept near its sole use
+
+
+@dataclass(frozen=True)
+class AnalysisPrompts:
+    """An overridable bundle of the analyst's optimizable prompt text.
+
+    Holds the four optimizable values (system prompt + the three field-spec
+    blocks) and recomposes the runtime prompts from the raw templates. The
+    optimizer passes a mutated instance to :class:`ClaudeEquityAnalyst`; production
+    uses :data:`DEFAULT_ANALYSIS_PROMPTS`, which is byte-identical to the module
+    constants — so this adds an injection seam with zero behavior change.
+    """
+
+    system: str
+    filing_fields: str
+    news_fields: str
+    composite_fields: str
+
+    @property
+    def filing_prompt(self) -> str:
+        return _FILING_TEMPLATE.replace("{filing_fields}", self.filing_fields)
+
+    @property
+    def news_prompt(self) -> str:
+        return _NEWS_TEMPLATE.replace("{news_fields}", self.news_fields)
+
+    @property
+    def composite_prompt(self) -> str:
+        return (
+            _COMPOSITE_TEMPLATE.replace("{filing_fields}", self.filing_fields)
+            .replace("{news_fields}", self.news_fields)
+            .replace("{composite_fields}", self.composite_fields)
+        )
+
+
+DEFAULT_ANALYSIS_PROMPTS = AnalysisPrompts(
+    system=EQUITY_ANALYSIS_SYSTEM_PROMPT,
+    filing_fields=_FILING_FIELDS,
+    news_fields=_NEWS_FIELDS,
+    composite_fields=_COMPOSITE_FIELDS,
 )

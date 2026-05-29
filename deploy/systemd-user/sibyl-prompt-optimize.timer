@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl prompt optimizer timer (weekly, Sun 11:15 UTC)
+
+[Timer]
+OnCalendar=Sun *-*-* 11:15:00
+Persistent=true
+Unit=sibyl-prompt-optimize.service
+
+[Install]
+WantedBy=timers.target

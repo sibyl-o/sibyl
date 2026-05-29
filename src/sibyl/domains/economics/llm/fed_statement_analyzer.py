@@ -113,6 +113,40 @@ class FedAnalyzerConfig:
     enabled: bool = True
 
 
+# ---------------------------------------------------------------------------
+# Optimizable prompt text (interpolated whole into the user message — no .format,
+# so the JSON braces in the output spec need no escaping). Targeted by the
+# prompt optimizer; the analyst recomposes the runtime prompt from these.
+# ---------------------------------------------------------------------------
+
+FED_INSTRUCTION = (
+    "You are a Federal Reserve policy analyst. Analyze this FOMC "
+    "communication and extract structured monetary policy signals."
+)
+
+FED_OUTPUT_SPEC = (
+    "Respond with ONLY valid JSON (no markdown, no code fences):\n"
+    '{"hawkish_score": <float -1 (dovish) to 1 (hawkish)>, '
+    '"confidence": <float 0 to 1>, '
+    '"dissent_count": <int 0-3, number of dissenting votes if mentioned>, '
+    '"data_dependent": <float 0 to 1, degree of "data dependent" language>, '
+    '"stance_shift": <float -1 to 1, change vs previous if available, else 0>, '
+    '"risk_tilt": <float -1 (downside) to 1 (upside), asymmetric risk language>, '
+    '"key_phrases": [<up to 3 key policy-relevant phrases>]}'
+)
+
+
+@dataclass(frozen=True)
+class FedPrompts:
+    """Overridable prompt text for the Fed analyzer (instruction + output spec)."""
+
+    instruction: str
+    output_spec: str
+
+
+DEFAULT_FED_PROMPTS = FedPrompts(instruction=FED_INSTRUCTION, output_spec=FED_OUTPUT_SPEC)
+
+
 class FedStatementAnalyzer:
     """Analyze Fed statements and minutes for monetary policy signals.
 
@@ -128,9 +162,11 @@ class FedStatementAnalyzer:
         self,
         config: FedAnalyzerConfig | None = None,
         budget: LLMBudgetTracker | None = None,
+        prompts: FedPrompts | None = None,
     ) -> None:
         self._config = config or FedAnalyzerConfig()
         self._budget = budget
+        self._prompts = prompts or DEFAULT_FED_PROMPTS
         self._use_llm = self._config.enabled and _HAS_ANTHROPIC and bool(self._config.api_key)
         self._client = None
         if self._use_llm:
@@ -215,17 +251,9 @@ class FedStatementAnalyzer:
             )
 
         prompt = (
-            "You are a Federal Reserve policy analyst. Analyze this FOMC "
-            "communication and extract structured monetary policy signals.\n\n"
+            f"{self._prompts.instruction}\n\n"
             f"Text:\n{truncated}\n{prev_block}\n\n"
-            "Respond with ONLY valid JSON (no markdown, no code fences):\n"
-            '{"hawkish_score": <float -1 (dovish) to 1 (hawkish)>, '
-            '"confidence": <float 0 to 1>, '
-            '"dissent_count": <int 0-3, number of dissenting votes if mentioned>, '
-            '"data_dependent": <float 0 to 1, degree of "data dependent" language>, '
-            '"stance_shift": <float -1 to 1, change vs previous if available, else 0>, '
-            '"risk_tilt": <float -1 (downside) to 1 (upside), asymmetric risk language>, '
-            '"key_phrases": [<up to 3 key policy-relevant phrases>]}'
+            f"{self._prompts.output_spec}"
         )
 
         response = self._client.messages.create(  # type: ignore[union-attr]
