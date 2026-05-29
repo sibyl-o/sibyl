@@ -464,11 +464,19 @@ jobs:
         # enforces TTLs aren't past; this step renders the live entries
         # into --ignore= args via scripts/render_deselect_ignores.sh.
         # Adding/removing an ignore = single YAML edit.
+        # `-p no:randomly`: disable pytest-randomly's per-CI-run shuffle
+        # for integration tests. Integration tests carry latent ordering
+        # coupling (PG fixture state, shared parquet writes, IPC files);
+        # randomly's reshuffle made failures non-reproducible — a passing
+        # PR could fail the next push on identical code. We accept the
+        # loss of independence-checking in exchange for deterministic
+        # CI. The unit suite continues to shuffle (it catches the same
+        # bugs there at much lower flake cost). ADR-006 §C11.
         run: |
           mapfile -t IGNORES < <(bash scripts/render_deselect_ignores.sh)
           echo "Deferred ignores: ${IGNORES[*]:-<none>}"
           uv run pytest tests/integration -m "integration and not serial" \
-            -o "addopts=-n 2 --maxfail=10" --tb=short \
+            -o "addopts=-n 2 --maxfail=10 -p no:randomly" --tb=short \
             "${IGNORES[@]}"
 
       - name: pytest -m 'integration and serial' (single worker, A11 H2)
@@ -476,8 +484,10 @@ jobs:
         # process-state contamination from xdist neighbors. No-op until
         # tests are tagged (today, zero integration tests carry the
         # marker; unit-level NHL/MLB DB tests do). Adds <5s to CI even
-        # when populated.
+        # when populated. `-p no:randomly` mirrors the parallel pass —
+        # serial tests need deterministic order even more than xdist
+        # ones (no isolation buffer against ordering coupling).
         run: |
           uv run pytest tests/integration -m "integration and serial" \
-            -o "addopts=-n 0 --maxfail=10" --tb=short || \
+            -o "addopts=-n 0 --maxfail=10 -p no:randomly" --tb=short || \
             test "$?" = 5  # exit-code 5 = no tests collected; benign
