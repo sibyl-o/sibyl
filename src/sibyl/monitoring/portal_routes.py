@@ -4151,6 +4151,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         Each sub-section returns ``status`` (`ok` / `missing` / `corrupt`)
         + ``value`` + ``age_s`` so the widget can render per-cell badges.
+        The --shadow writer emits per-ticker cross-sectional ``scores``
+        instead of a scalar; in that case ``value`` is their mean and
+        ``n_scores`` carries the ticker count.
         """
         import time as _time
 
@@ -4174,10 +4177,19 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             except (OSError, json.JSONDecodeError) as exc:
                 return {"status": "corrupt", "detail": str(exc)}
             age_s = round(now - path.stat().st_mtime, 1)
-            # festina_writer.ml emits {"value": float, "computed_at": iso}
-            # but earlier versions used {"vol_term": float, ...}. Probe
-            # for either so older writer state still renders.
+            # Two writer schemas:
+            #  * Production festina_writer.ml emits a book-level scalar
+            #    {"value": float, "computed_at": iso} (older variants keyed
+            #    the metric name, e.g. {"vol_term": float}).
+            #  * The --shadow scoring service emits per-ticker cross-sectional
+            #    scores: {"as_of": iso, "source": name,
+            #             "scores": {TICKER: float, ...}}.
+            # Surface a scalar either way so the widget renders a number. For
+            # the scores schema, collapse to the cross-sectional mean and tag
+            # n_scores so the UI can label it as an aggregate, not a scalar
+            # (2026-05-29 fix — shadow files previously rendered value=null).
             value: float | None = None
+            n_scores: int | None = None
             if isinstance(blob, dict):
                 for candidate_key in (
                     "value",
@@ -4192,12 +4204,30 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                             break
                         except (TypeError, ValueError):
                             continue
-            return {
+                if value is None and isinstance(blob.get("scores"), dict):
+                    nums: list[float] = []
+                    for raw in blob["scores"].values():
+                        try:
+                            nums.append(float(raw))
+                        except (TypeError, ValueError):
+                            continue
+                    if nums:
+                        value = sum(nums) / len(nums)  # cross-sectional mean
+                        n_scores = len(nums)
+            result: dict[str, Any] = {
                 "status": "ok",
                 "value": value,
                 "age_s": age_s,
-                "computed_at": (blob.get("computed_at") if isinstance(blob, dict) else None),
+                # Shadow writer uses `as_of`; production uses `computed_at`.
+                "computed_at": (
+                    (blob.get("computed_at") or blob.get("as_of"))
+                    if isinstance(blob, dict)
+                    else None
+                ),
             }
+            if n_scores is not None:
+                result["n_scores"] = n_scores
+            return result
 
         return {
             "vol_term": _read("vol_term.json"),

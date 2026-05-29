@@ -2314,11 +2314,15 @@ paths:
       tags: [risk]
       summary: Latest Festina OCaml writer outputs (vol_term, vrp, stress_headroom)
       description: |
-        Reads `data/festina/{vol_term,vrp,stress_headroom}.json` written
-        by `ocaml/lib/trading/festina_writer.ml`. Audit 2026-05-24 §3b.
-        Per CLAUDE.md OCaml section, vrp + stress_headroom are
-        sign-honest proxies until the realized-vol feed lands. Each
-        sub-section reports its own `status` (`ok` / `missing` / `corrupt`).
+        Reads `{vol_term,vrp,stress_headroom}.json` — preferring
+        `data/festina_shadow/` (FESTINA_OCAML_MODE=--shadow) then
+        `data/festina/` (production, `ocaml/lib/trading/festina_writer.ml`).
+        Audit 2026-05-24 §3b. Per CLAUDE.md OCaml section, vrp +
+        stress_headroom are sign-honest proxies until the realized-vol feed
+        lands. Each sub-section reports its own `status`
+        (`ok` / `missing` / `corrupt`) + a scalar `value`. The shadow writer
+        emits per-ticker cross-sectional `scores`; in that case `value` is
+        their mean and `n_scores` reports the ticker count.
       responses:
         '200':
           description: ok
