@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl weekly playbook synthesizer timer
+
+[Timer]
+OnCalendar=Sun *-*-* 12:30:00
+Persistent=true
+Unit=sibyl-playbook-synthesis.service
+
+[Install]
+WantedBy=timers.target

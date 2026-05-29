@@ -64,10 +64,18 @@ class ConditioningContext:
     lessons_text: str = ""
     bucket: str = "unconditioned"  # "conditioned" | "unconditioned"
     partition_key: str = ""
+    playbooks: list[dict] = field(default_factory=list)
 
     @property
     def active_lesson_ids(self) -> list[int]:
         return [s.lesson.id for s in self.lessons]
+
+    @property
+    def active_playbook_ids(self) -> list[int]:
+        """Trade-playbook ids spliced into ``lessons_text`` — threaded
+        through TradeRecorder.record_fill so ConditioningEval can slice
+        lift by playbook."""
+        return [int(pb["id"]) for pb in self.playbooks if pb.get("id") is not None]
 
     def to_dict(self) -> dict:
         return {
@@ -75,6 +83,7 @@ class ConditioningContext:
             "bucket": self.bucket,
             "partition_key": self.partition_key,
             "active_lesson_ids": self.active_lesson_ids,
+            "active_playbook_ids": self.active_playbook_ids,
             "lessons_text_chars": len(self.lessons_text),
             "lessons": [s.to_dict() for s in self.lessons],
         }
@@ -160,10 +169,45 @@ class LessonConditioner:
             if self.char_budget is not None
             else format_lessons_for_prompt(scored)
         )
+
+        # Trade playbooks: advisory regime/domain context spliced into the
+        # same lessons_text. Fail-soft — a playbook-store hiccup must not
+        # change the conditioned/unconditioned decision already made above.
+        playbooks = self._trade_playbooks(domain=domain, regime=regime)
+        if playbooks:
+            text = (
+                f"{text}\n\n{self._format_playbooks(playbooks)}"
+                if text
+                else self._format_playbooks(playbooks)
+            )
+
         return ConditioningContext(
             is_conditioned=True,
             lessons=scored,
             lessons_text=text,
             bucket="conditioned",
             partition_key=key,
+            playbooks=playbooks,
         )
+
+    @staticmethod
+    def _trade_playbooks(*, domain: str | None, regime: str | None) -> list[dict]:
+        """Top trade playbooks for this regime/domain. Fail-soft → []."""
+        if not regime:
+            return []
+        try:
+            from sibyl.learning.playbook_store import lookup_by_signature
+
+            return lookup_by_signature("trade", regime, domain, limit=3)
+        except Exception:  # noqa: BLE001
+            logger.debug("trade playbook lookup failed for %s/%s", domain, regime, exc_info=True)
+            return []
+
+    @staticmethod
+    def _format_playbooks(playbooks: list[dict]) -> str:
+        """Render trade playbooks as advisory prompt context."""
+        lines = ["## Trade playbooks (advisory — what worked in this regime):"]
+        for pb in playbooks:
+            steps = "; ".join(s.get("text", "") for s in pb.get("steps", []))
+            lines.append(f"- {pb.get('title')}: {steps}")
+        return "\n".join(lines)
