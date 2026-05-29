@@ -314,7 +314,21 @@ jobs:
         # `sibyl db nfl-init`. Idempotent (CREATE TABLE IF NOT EXISTS).
         run: uv run sibyl db nfl-init
 
+      # setup-r intermittently fails on the gmk pool with "Failed to install
+      # R: sudo exit 100" — transient apt contention when several integration
+      # jobs hit apt concurrently (~33% of recent runs). One-shot retry: the
+      # first attempt is non-fatal; a second attempt clears the transient
+      # lock. Unblocks the COR-9 nightly-integration follow-up (audit
+      # 2026-05-29). Real durable fix is operator-side (runner CRAN apt).
       - name: Setup R (for NFL minimal seed — F8)
+        id: setup-r-1
+        uses: r-lib/actions/setup-r@a51a8012b0aab7c32ef9d19bf54da93f3254335e # v2.11.4
+        continue-on-error: true
+        with:
+          r-version: 'release'
+          use-public-rspm: true
+      - name: Setup R (retry after transient apt failure)
+        if: steps.setup-r-1.outcome == 'failure'
         uses: r-lib/actions/setup-r@a51a8012b0aab7c32ef9d19bf54da93f3254335e # v2.11.4
         with:
           r-version: 'release'
