@@ -45,3 +45,8 @@ cache GC (`gh_cache_gc.sh`, PERF-1).
   safe-by-context. Regenerate after a deliberate triage:
   `uv run bandit -c pyproject.toml -r src/sibyl -ll -ii -f json -o tests/bandit_baseline.json`
 - `scripts/check_innerhtml_escapes.baseline.txt` — grandfathered innerHTML sinks.
+- `.gitleaks-baseline.json` — 10 pre-existing historical findings audited
+  false-positive (fake API keys in test fixtures / docs / planning memos; real
+  creds are env-sourced, never committed). The full-history CI scan surfaced
+  them; pre-commit's staged-only mode never did. Regenerate after triage:
+  `gitleaks detect --source . --config .gitleaks.toml --redact --report-path .gitleaks-baseline.json`

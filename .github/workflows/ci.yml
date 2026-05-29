@@ -120,10 +120,16 @@ jobs:
           sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
           gitleaks version
       - name: gitleaks detect (gates merges)
-        # Scans full history (fetch-depth: 0). Auto-uses .gitleaks.toml from
-        # the repo root; passed explicitly for clarity. --exit-code 1 → the
-        # step (and the job) fail on any finding. No continue-on-error.
-        run: gitleaks detect --source . --config .gitleaks.toml --redact --no-banner --exit-code 1
+        # Scans full history (fetch-depth: 0). --exit-code 1 fails the job on
+        # any NEW finding. --baseline-path grandfathers the 10 pre-existing
+        # historical findings audited 2026-05-29 as false-positives (fake API
+        # keys in test fixtures / docs / planning memos — real creds are
+        # env-sourced from /etc/sibyl/env, never committed). The full-history
+        # scan here is what surfaced them; pre-commit's staged-only mode never
+        # did. Regenerate the baseline after a deliberate triage:
+        #   gitleaks detect --source . --config .gitleaks.toml --redact \
+        #     --report-path .gitleaks-baseline.json
+        run: gitleaks detect --source . --config .gitleaks.toml --baseline-path .gitleaks-baseline.json --redact --no-banner --exit-code 1
 
   # `lint:` job lives in test.yml — it runs the broader `src/ tests/`
   # variant plus the drift-lint gates. Audit 2026-05-16 consolidated the
