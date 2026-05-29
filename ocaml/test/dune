@@ -74,6 +74,7 @@
   test_metrics
   test_nn_inference
   test_nn_vectors
+  test_pnl_attribution
   test_deep_hedger
   test_alpaca_parser
   test_alpaca_client

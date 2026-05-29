@@ -20,19 +20,25 @@ Python Sibyl (ML + domains)          OCaml Sibyl-DX (pricing + hedging)
 
 ## Module Map
 
+> LOC are approximate snapshots and drift; regenerate with `cat lib/*/*.ml | wc -l`.
+
 | Library | Purpose | LOC |
 |---------|---------|-----|
-| `contract` | Instrument types, Greeks, orderbook, order/fill/position records | 293 |
-| `pricing` | Black-Scholes, implied vol, normal CDF, vol surface (SVI + Nelder-Mead fitter) | 405 |
-| `exchange` | EXCHANGE functor interface, Deribit (REST+WS+auth+state machine), Paper, Backtest, CME/IBKR stubs | 1,470 |
-| `trading` | Async trader loop (functor), strategy dispatch, delta hedge, vol arb, market maker (A-S), A-C/TWAP/VWAP slicing, Kyle's Lambda, propagator, feed metrics, order tracker, slippage metrics, margin cache, position flattening, portfolio, checkpoint, logging, regime types, vol regime (rolling percentile), regime adapter (3x3 lookup), regime router (IPC+native) | 3,100 |
-| `risk` | Kill switch (auto-triggers + checkpoint), Greeks limits + validator, position limits (4-layer), VPIN estimator, PIN model (Lee-Ready), margin, liquidity gate, data quality gate, CVaR gate (GPD/POT), flash crash detector (CUSUM+VPIN+spread) | 1,720 |
-| `config` | TOML parser, config schema (exchange, risk, strategy, VPIN, execution, impact models, market maker, PIN, liquidity, data quality, CVaR) | 850 |
-| `ipc` | File-based bridge (atomic JSON: positions, signals, halt, heartbeat) | 200 |
-| `backtesting` | Backtest exchange, data loader (JSON + synthetic), result metrics, engine orchestrator | 630 |
-| **Total lib** | | **8,580** |
-| `bin/main.ml` | CLI: `paper` (live trading), `status` (checkpoint viewer), `backtest` (historical sim) | 740 |
-| **Tests** | 45 test files, 645 tests (Alcotest) | 11,200 |
+| `contract` | Instrument types, Greeks, orderbook, order/fill/position records | 583 |
+| `pricing` | Black-Scholes + Greeks, implied vol, normal CDF; SVI vol surface (Nelder-Mead fitter); SABR, Heston, Rough Heston, Bates jump-diffusion; exotic Monte Carlo | 2,634 |
+| `exchange` | EXCHANGE functor interface, Deribit (REST+WS+auth+state machine), Alpaca (equity + OCC options), Kalshi, Polymarket, Paper, Backtest; CME/IBKR stubs | 3,286 |
+| `trading` | Async trader loop (functor) + strategy dispatch; delta hedge, vol arb, market maker (A-S), deep hedger (NN policy w/ analytical fallback), 11 multi-leg options strategies (CSP / covered-call / iron-condor / VRP / …), portfolio-Greeks coordinator, copy trader, edge harvester; A-C/TWAP/VWAP slicing, Kyle's Lambda, propagator; feed/slippage/margin metrics; regime (types / vol / adapter / router); Festina + live-surface writers; P&L attribution; checkpoint/logging | 9,744 |
+| `risk` | Kill switch (auto-triggers + checkpoint), Greeks limits + validator, position limits (4-layer), VPIN, PIN (Lee-Ready), margin gate, liquidity gate, data quality gate, CVaR gate (GPD/POT), flash crash detector (CUSUM+VPIN+spread) | 2,103 |
+| `config` | TOML parser, config schema (exchange, risk, 13+ strategies, VPIN, execution, impact models, market maker, PIN, liquidity, data quality, CVaR) | 1,473 |
+| `ipc` | File-based bridge (atomic JSON: positions, signals, halt, heartbeat, regime, conviction, options chain, …) + Unix-domain-socket leader-signal channel | 1,074 |
+| `backtesting` | Backtest exchange, data loader (JSON + synthetic GBM), result metrics, engine orchestrator | 628 |
+| `nn` | Pure-OCaml feedforward MLP inference (ReLU / Tanh / Linear) + z-score normalizer; loads JSON weights; <100µs/forward. Drives the deep hedger | 207 |
+| `deep_hedger` | SBDH binary weights loader for the Bühler (2019) deep-hedging policy (tests + RL export path) | 196 |
+| `monitoring` | Ring-buffer histograms + atomic counters + JSON snapshot for IPC observability export | 135 |
+| `effects` | Functor-based effect/handler scaffold (log / price / risk) — **not** OCaml-5 algebraic effects; explicit functors for testability + retry / dry-run / pipeline combinators | 198 |
+| **Total lib** | | **~22,261** |
+| `bin/main.ml` | CLI: `price`, `iv`, `risk`, `status`, `backtest`, `paper`, `paper-alpaca`, `paper-kalshi`, `paper-ibkr`, `live`, `festina-write` | 2,187 |
+| **Tests** | 91 test files, ~22K LOC (Alcotest) | 22,387 |
 
 ## Python Parity Tracker
 
@@ -187,9 +193,13 @@ ocaml/
 │   ├── trading/                   # Trader loop, strategy dispatch, delta hedge, vol arb, market maker, A-C/TWAP/VWAP slicing, impact models, feed metrics, regime (types, vol, adapter, router)
 │   ├── risk/                      # Kill switch, position limits, VPIN, PIN model, Greeks risk, flash crash detector
 │   ├── config/                    # TOML loader, schema
-│   ├── ipc/                       # Cross-system bridge
+│   ├── ipc/                       # Cross-system bridge (file IPC + UDS leader signals)
+│   ├── nn/                        # Pure-OCaml MLP inference (deep-hedger forward pass)
+│   ├── deep_hedger/               # SBDH weights loader (Bühler 2019 policy)
+│   ├── monitoring/                # Ring-buffer metrics + JSON snapshot for IPC
+│   ├── effects/                   # Functor-based effect/handler scaffold (not OCaml-5 effects)
 │   └── backtesting/               # Backtest engine, data loader, result metrics
-├── test/                          # 42 unit test suites + 1 integration
+├── test/                          # 90+ unit test suites + integration
 │   └── integration/               # 2 integration test suites
 ├── dune-project
 └── sibyl_dx.opam
