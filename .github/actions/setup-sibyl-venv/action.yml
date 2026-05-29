@@ -1,0 +1,62 @@
+name: 'Set up Sibyl uv venv (per-runner cache)'
+description: >
+  Consolidates the UV setup boilerplate that was copy-pasted across ~9
+  self-hosted jobs (DRY-1 / PERF-3, audit 2026-05-29): per-runner
+  UV_CACHE_DIR partition, setup-uv with its own wheel cache, an
+  actions/cache for .venv keyed per-runner with the `--` separator
+  convention (scripts/check-cache-keys.sh), and a cache-hit-gated
+  `uv sync`. One place to fix the cache-key bug class instead of nine.
+
+  Inputs:
+    extras       — the `--extra X --extra Y` string passed to `uv sync`
+                   (default: `--extra dev`).
+    cache-suffix — the venv flavor segment of the cache key, e.g.
+                   `dev`, `dev-dashboard`, `dev-dashboard-db-ml`,
+                   `dev-prod`. MUST match the extras so a leaner flavor
+                   never restores onto a job that needs more (the
+                   false-positive cache-hit bug, ci.yml:219 / test.yml:60).
+
+  Convention: invoke immediately after `actions/checkout` +
+  `./.github/actions/clean-runner-tmp`. Self-hosted only — the
+  UV_CACHE_DIR path lives under /home/sibyl.
+
+inputs:
+  extras:
+    description: 'uv sync extras, e.g. "--extra dev --extra dashboard"'
+    required: false
+    default: '--extra dev'
+  cache-suffix:
+    description: 'venv flavor for the cache key (must match extras)'
+    required: false
+    default: 'dev'
+
+runs:
+  using: composite
+  steps:
+    - name: Configure UV_CACHE_DIR (per-runner partition)
+      shell: bash
+      # uv's global cache at ~/.cache/uv is shared across the 8 runners
+      # on gmk; cross-runner writes can corrupt the wheel cache. Per-runner
+      # partition prevents collisions (mirrors the OPAMROOT pattern).
+      run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
+
+    - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      with:
+        enable-cache: true
+
+    - name: Cache .venv
+      id: venv-cache
+      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      with:
+        path: .venv
+        # Per-runner key + `--` separator (PR #88/#118 convention,
+        # enforced by scripts/check-cache-keys.sh).
+        key: venv-${{ runner.os }}-${{ runner.name }}--${{ inputs.cache-suffix }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+        restore-keys: |
+          venv-${{ runner.os }}-${{ runner.name }}--${{ inputs.cache-suffix }}-
+
+    - name: Install dependencies
+      # Skip when the cache hit — the venv is already populated bit-for-bit.
+      if: steps.venv-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: uv sync ${{ inputs.extras }}

@@ -104,7 +104,7 @@ set +e
     tests/unit/risk/test_kill_switch.py \
     tests/unit/config/ \
     tests/unit/trading/test_directional.py \
-    tests/unit/execution/test_executor.py \
+    tests/unit/execution/test_trade_executor.py \
     -o "addopts=" -q --tb=short --timeout=60 > /tmp/sibyl-smoke.log 2>&1
 SMOKE_EXIT=$?
 set -e
