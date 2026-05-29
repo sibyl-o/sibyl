@@ -24,7 +24,8 @@
   sibyl_trading
   sibyl_ipc
   sibyl_config
-  sibyl_backtesting)
+  sibyl_backtesting
+  sibyl_nn)
  (link_flags (:standard (:include link-flags.sexp)))
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))
