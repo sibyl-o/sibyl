@@ -223,14 +223,21 @@ jobs:
         # Tests tagged `@pytest.mark.serial` carry process-state coupling
         # that xdist neighbors silently mutate. The serial pass re-runs
         # them with -n 0 in a single worker.
-        # COR-4 (audit 2026-05-29): -p no:randomly removed in the project
-        # addopts; gating shards stay deterministic. (Random ordering as a
-        # flake-finder lives in the nightly full-suite.)
+        #
+        # COR-4 (audit 2026-05-29, applied for real here): `-p no:randomly`
+        # on the GATING shards. pytest-randomly reshuffles AND reseeds
+        # np.random/random per run, so small-synthetic-data tests flaked
+        # nondeterministically by seed — three different domains-shard tests
+        # red-barred three consecutive PR runs (test_soak timing, crypto
+        # trainer timeout, nfl single-class fold). Fixed order+seed makes PR
+        # gating reproducible; the shuffle/reseed flake-finder still runs in
+        # the nightly full-suite (non-paging). The prior comment claimed this
+        # but the flag was never actually passed.
         run: |
-          uv run pytest ${{ matrix.paths }} -q -n 2 -m 'not integration and not serial'
+          uv run pytest ${{ matrix.paths }} -q -n 2 -p no:randomly -m 'not integration and not serial'
           # Serial pass — single worker. Exit-code 5 (no tests collected
           # for this shard) is benign; any other failure propagates.
-          uv run pytest ${{ matrix.paths }} -q -n 0 -m 'not integration and serial' || \
+          uv run pytest ${{ matrix.paths }} -q -n 0 -p no:randomly -m 'not integration and serial' || \
               test "$?" = 5
 
   # Integration tests (~615 tests as of 2026-05-16).
