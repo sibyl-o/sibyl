@@ -2,7 +2,46 @@
 
 Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 290 systemd units (215 system-scope under `deploy/systemd/` + 75 user-scope under `deploy/systemd-user/`). User-scope is the active growth lane — newly added per-domain ingest timers, allocate timer (PR #84 follow-up), zombie-check timer (PM #13), paper-trader unit guards (PM #14), Festina stack, fill reconciler, freshness alerter, IBKR Gateway + connectivity probe, file-ownership drift sweep. All user-scope units installed via `scripts/sync_user_units.sh` after `git pull`. PostgreSQL tuning + git-based deploy pipeline with atomic symlink swaps + rollback. `deploy.conf` references only `--extra prod` (single source of truth in `pyproject.toml`); validate with `scripts/check-deploy-extras.sh`.
 
-## Deployment Architecture
+## Actual deploy path (gmk) — START HERE
+
+> Audit 2026-05-29 (DEP-1): the `/opt/sibyl` push-deploy pipeline diagrammed
+> below is **NOT what runs in production**. Every one of the ~227 systemd
+> units uses `WorkingDirectory=/home/sibyl/sibyl` + `ExecStart=/home/sibyl/
+> sibyl/.venv/bin/...`; nothing reads `/opt/sibyl/current`. The legacy
+> pipeline is kept (with its logic bugs fixed) but is dormant.
+
+**To deploy the live host:**
+
+```bash
+ssh gmk
+cd /home/sibyl/sibyl
+git pull
+scripts/sync_user_units.sh          # install/refresh user-scope units + daemon-reload
+./scripts/deploy-local.sh           # smoke → alembic upgrade heads → restart crypto + dashboard
+# or, when a shared library / schema change affects more than crypto:
+./scripts/deploy-local.sh --full    # also cascade-restart all sibyl-* user units (avoid version skew)
+```
+
+`deploy-local.sh` now runs (in order): an **advisory CI-green check** on HEAD
+(`SIBYL_DEPLOY_REQUIRE_CI=1` to make it blocking), smoke tests, `uv sync`,
+**`alembic upgrade heads`** (skip with `SIBYL_DEPLOY_SKIP_MIGRATE=1`), then
+the service restarts.
+
+**To roll back the live host:** there are no release dirs on the live path —
+roll back by git revision:
+
+```bash
+cd /home/sibyl/sibyl
+git log --oneline -10                # find the last-good <sha>
+git reset --hard <sha>               # (or: git revert <bad-sha> for a forward fix)
+# If the bad deploy ran a migration, downgrade FIRST (see docs/runbooks/rollback.md):
+#   (cd migrations && uv run --project .. alembic downgrade <rev>)
+./scripts/deploy-local.sh --full
+```
+
+## Deployment Architecture (LEGACY — /opt push pipeline, dormant)
+
+> Kept for reference; not the live path (see "Actual deploy path" above).
 
 ```
   Developer Machine                          Production Mini PC
@@ -14,7 +53,7 @@ Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 290 syst
                                               ▼
                                       /opt/sibyl/releases/<timestamp>/
                                               │
-                                      uv sync + smoke tests
+                                      uv sync + alembic + smoke tests
                                               │
                                               ▼
                                       /opt/sibyl/current  →  (atomic symlink swap)

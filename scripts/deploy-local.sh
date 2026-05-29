@@ -1,20 +1,30 @@
 #!/usr/bin/env bash
-# Local deploy: run smoke tests, sync env, restart active paper trading services.
-# Usage: ./scripts/deploy-local.sh
+# Local deploy (the REAL gmk deploy path): smoke-test, migrate, sync env,
+# restart paper-trading services.
+#
+# Usage:
+#   ./scripts/deploy-local.sh            # crypto + dashboard (default)
+#   ./scripts/deploy-local.sh --full     # + cascade-restart ALL sibyl-* user
+#                                          units so they don't run stale code
+#                                          (DEP-6 version-skew fix)
+# Env:
+#   SIBYL_DEPLOY_REQUIRE_CI=1  — fail if HEAD's CI/Test aren't green
+#                                (default: advisory warn only)
+#   SIBYL_DEPLOY_SKIP_MIGRATE=1 — skip the alembic upgrade step
 #
 # Concurrency: holds a non-blocking flock on /tmp/sibyl-deploy-local.lock
-# so two parallel sessions can't race through "smoke-test → daemon-reload
-# → restart" and pile up dashboard bounces. The 2026-05-24 process-watchdog
-# alert (3 dashboard restarts in 4 minutes, then a 4th from a fresh
-# session) was the trigger to add this.
+# so two parallel sessions can't race through "smoke → migrate → restart".
 set -euo pipefail
 
+FULL_MODE=0
+for arg in "$@"; do
+    case "$arg" in
+        --full) FULL_MODE=1 ;;
+        *) echo "unknown arg: $arg" >&2; exit 64 ;;
+    esac
+done
+
 # ── Concurrency guard ─────────────────────────────────────────────────
-# Acquire the lock on FD 200 before doing anything destructive. `flock -n`
-# means "exit immediately if another deploy is in flight" rather than
-# queueing — queueing would let cascades through after a delay. If the
-# operator genuinely wants to retry after a previous run finishes, they
-# can re-run; explicit is better than implicit.
 LOCK_FILE="${SIBYL_DEPLOY_LOCK:-/tmp/sibyl-deploy-local.lock}"
 exec 200>"$LOCK_FILE"
 if ! flock -n 200; then
@@ -24,8 +34,6 @@ if ! flock -n 200; then
     exit 75  # EX_TEMPFAIL — operator can re-run
 fi
 echo "$$" > "${LOCK_FILE}.pid"
-# Clean up the pidfile on exit; the flock releases naturally when FD 200
-# closes (i.e. process exit). The lock file itself is harmless to leave.
 trap 'rm -f "${LOCK_FILE}.pid"' EXIT
 
 log() { echo "==> $*"; }
@@ -33,13 +41,45 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 cd /home/sibyl/sibyl
 
-# Step 1: Smoke tests
+# Step 0: CI-green advisory (DEP-3 — the live path had NO CI gate at all).
+# Advisory by default so an operator can still hotfix-deploy; set
+# SIBYL_DEPLOY_REQUIRE_CI=1 to make it blocking.
+HEAD_SHA="$(git rev-parse HEAD 2>/dev/null || echo "")"
+if [ -n "$HEAD_SHA" ] && [ -x scripts/ci_green_check.sh ]; then
+    log "Checking CI status for HEAD ($HEAD_SHA)..."
+    if bash scripts/ci_green_check.sh "$HEAD_SHA"; then
+        log "CI green for HEAD."
+    else
+        rc=$?
+        if [ "$rc" = "1" ]; then
+            if [ "${SIBYL_DEPLOY_REQUIRE_CI:-}" = "1" ]; then
+                fail "A gating workflow is RED for HEAD. Refusing (SIBYL_DEPLOY_REQUIRE_CI=1)."
+            fi
+            log "WARNING: a gating workflow is RED for HEAD — deploying anyway (advisory)."
+        else
+            log "WARNING: CI status unverified for HEAD (rc=$rc) — deploying anyway (advisory)."
+        fi
+    fi
+fi
+
+# Step 1: Smoke tests (paths are existence-checked by scripts/check_smoke_paths.sh)
 log "Running smoke tests..."
-uv run pytest tests/unit/markets/ tests/unit/config/ -q || fail "Smoke tests failed"
+uv run pytest tests/unit/markets/ tests/unit/config/ -q -p no:randomly || fail "Smoke tests failed"
 
 # Step 2: Sync environment
 log "Syncing Python environment..."
 uv sync --extra dashboard
+
+# Step 2.5: Apply DB migrations (GAP-1 / DEP-5 — new code must not meet old
+# schema). `heads` (plural) for the branched migration tree, matching CI.
+# alembic.ini lives at migrations/alembic.ini (script_location=.), resolved
+# against cwd — so run from migrations/.
+if [ "${SIBYL_DEPLOY_SKIP_MIGRATE:-}" = "1" ]; then
+    log "Skipping migrations (SIBYL_DEPLOY_SKIP_MIGRATE=1)."
+else
+    log "Applying DB migrations (alembic upgrade heads)..."
+    (cd migrations && uv run --project .. alembic upgrade heads) || fail "alembic upgrade failed — fix the schema before restarting services"
+fi
 
 # Step 3: Restart active paper trading services
 SERVICES=(sibyl-paper-crypto)
@@ -59,6 +99,32 @@ for svc in "${SERVICES[@]}"; do
         log "$svc: not enabled, skipping"
     fi
 done
+
+# Step 3b: --full cascade (DEP-6) — restart every enabled sibyl-* user unit
+# so a code change reaches all of them, not just crypto. Mirrors the glob
+# set in deploy/rollback.sh --full.
+if [ "$FULL_MODE" = "1" ]; then
+    log "--full: cascade-restarting sibyl-* user units..."
+    FULL_GLOBS=("sibyl-paper-*.service" "sibyl-dx-*.service" "sibyl-festina-*.service" \
+                "sibyl-copy-trader.service" "sibyl-equities-*.service")
+    units=()
+    for glob in "${FULL_GLOBS[@]}"; do
+        while IFS= read -r u; do [ -n "$u" ] && units+=("$u"); done \
+            < <(systemctl --user list-units --no-legend --all "$glob" 2>/dev/null | awk '{print $1}')
+    done
+    # Dedupe.
+    mapfile -t units < <(printf '%s\n' "${units[@]}" | sort -u)
+    if [ "${#units[@]}" -gt 0 ]; then
+        log "Restarting ${#units[@]} user unit(s): ${units[*]}"
+        systemctl --user restart "${units[@]}" || log "WARNING: one or more user units failed to restart"
+        sleep 3
+        for u in "${units[@]}"; do
+            systemctl --user is-active "$u" &>/dev/null || log "  $u: NOT active after restart"
+        done
+    else
+        log "  (no matching enabled sibyl-* user units)"
+    fi
+fi
 
 # Step 4: Restart dashboard (user service)
 log "Restarting dashboard..."

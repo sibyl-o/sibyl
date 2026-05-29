@@ -34,27 +34,38 @@
                           └────────────┘
 ```
 
-## Default mode (trader-only)
+> **DEP-1/DEP-12 (audit 2026-05-29): the live host has NO release dirs.**
+> Production runs from `/home/sibyl/sibyl` via `git pull`, so rollback is by
+> **git revision**, not by swapping the (dormant) `/opt/sibyl/current`
+> symlink. The `deploy/rollback.sh` script below only applies to the legacy
+> `/opt` pipeline and is kept for reference.
 
-Fast path. Used 90% of the time. Restarts only `sibyl-trader.service`.
+## Live rollback (git revision — use this)
+
+Fast path. Used 90% of the time.
 
 ```bash
 ssh gmk
 cd /home/sibyl/sibyl
-sudo /opt/sibyl/current/deploy/rollback.sh
-# pick the previous release from the list — defaults to "most recent that isn't current"
-# script swaps the /opt/sibyl/current symlink and restarts sibyl-trader.service
-# returns exit 0 when service comes active within 30s
+git log --oneline -10                       # find the last-good <sha>
+# If the bad deploy ran a migration, downgrade FIRST (see "Schema rollback").
+git reset --hard <sha>                       # or: git revert <bad-sha> for a forward fix
+./scripts/deploy-local.sh                    # smoke → migrate → restart crypto + dashboard
+# or, if the change touched shared code / schema affecting many units:
+./scripts/deploy-local.sh --full             # cascade-restart all sibyl-* user units
 ```
 
 After: verify on the dashboard `https://sibyl.oldham.io/cicd` that the system tile shows `gmk active`.
 
-## --full mode (cascade restart)
+## Legacy /opt pipeline rollback (dormant)
 
-Used when the change affects more than the main trader binary. Restarts all paper-trader / DX / Festina / copy-trader units alongside the trader.
+Only if the `/opt/sibyl` release-dir pipeline is ever reactivated:
 
 ```bash
-sudo /opt/sibyl/current/deploy/rollback.sh --full
+ssh gmk
+sudo /opt/sibyl/current/deploy/rollback.sh          # interactive
+sudo /opt/sibyl/current/deploy/rollback.sh -y        # non-interactive (DEP-7)
+sudo /opt/sibyl/current/deploy/rollback.sh --full    # cascade restart
 ```
 
 The script auto-discovers user-scope units matching:
@@ -86,11 +97,12 @@ git log --oneline alembic/versions/ | head -5
 # Identify the alembic revision BEFORE the bad migration
 git show <bad-deploy-sha>:alembic/versions/<bad-migration>.py | grep "down_revision = "
 
-# Downgrade to that revision FIRST, then run rollback.sh
-uv run alembic downgrade <previous-revision>
+# Downgrade to that revision FIRST, then roll back the code
+(cd migrations && uv run --project .. alembic downgrade <previous-revision>)
 
-# Now safe to rollback the code
-sudo /opt/sibyl/current/deploy/rollback.sh --full
+# Now safe to roll back the code (live path)
+git reset --hard <last-good-sha>
+SIBYL_DEPLOY_SKIP_MIGRATE=1 ./scripts/deploy-local.sh --full   # migration already handled above
 ```
 
 If the migration has no `downgrade()` body (irreversible — large data movements, drop-column with data loss), the rollback path is restore-from-borg-backup rather than alembic downgrade. See [`restore_from_borg.md`](restore_from_borg.md).
