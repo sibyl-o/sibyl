@@ -47,6 +47,7 @@ from sibyl.ipc.message import (
     OptionsMarketDataQueue,
     OrderRequest,
     OrderResponse,
+    PnlAttributionIPC,
     PositionLedger,
     RegimeIPC,
     SignalQueue,
@@ -58,6 +59,7 @@ from sibyl.ipc.message import (
     greeks_response_from_json,
     halt_state_from_json,
     order_request_from_json,
+    pnl_attribution_ipc_from_json,
     position_ledger_from_json,
     regime_ipc_from_json,
     to_json,
@@ -356,6 +358,18 @@ class DXBridge:
         if data is None:
             return None
         return vol_arb_ipc_from_json(data)
+
+    def read_pnl_attribution(self) -> PnlAttributionIPC | None:
+        """Read Greeks-decomposed P&L attribution from OCaml DX (ADR-006 D4).
+
+        A book-level feature for Python ML: theta-carry vs directional vs vol.
+        Returns ``None`` until the OCaml trader publishes an attribution (e.g.
+        at a daily boundary).
+        """
+        data = self._read_json("pnl_attribution.json")
+        if data is None:
+            return None
+        return pnl_attribution_ipc_from_json(data)
 
     # ── Contract edges (Python writes, OCaml reads) ────
 

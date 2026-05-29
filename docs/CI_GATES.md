@@ -17,7 +17,7 @@ Layers:
 | `bandit` (SAST, baselined) | new Python security findings (GAP-7) | ✅ | ✅ | test.yml `lint` |
 | `mypy` | type errors | — | ✅ (changed) | ci.yml `typecheck` |
 | `pytest` unit | unit regressions | — | ✅ (changed) | ci.yml `test` (2 shards) |
-| `pytest` integration | DB/schema/migration (postgres + alembic + NFL seed) | — | — | ci.yml `integration` (PR + push:main) |
+| `pytest` integration | DB/schema/migration (postgres + alembic + NFL seed) | — | — | reusable `integration.yml` — ci.yml on PR (fork-gated) + nightly.yml on main tip (COR-9) |
 | OCaml `dune build && dune test` | OCaml DX engine (GAP-4) | — | ✅ (if `dune`) | test.yml `ocaml` |
 | `gitleaks detect` (v8.30.1 binary) | committed secrets | ✅ | — | ci.yml `secret-scan` |
 | `check-cache-keys.sh` | actions/cache prefix-match bug | ✅ | ✅ | ci.yml `workflow-lint` |
@@ -36,7 +36,7 @@ Layers:
 | `sibyl audit pipeline` | 36+ code/config drift checks | — | — | test.yml `config-validate` |
 | candidate-backtest verdict | NO_GO/BACKTEST_FAILED model promotion (GAP-3) | — | — | candidate-backtest.yml |
 
-Nightly-only (advisory, not a merge gate): full unit suite, coverage
+Nightly-only (advisory, not a merge gate): full unit suite, coverage, integration (main tip — COR-9),
 (`pytest-cov`, GAP-5), `pip-audit` (COR-8), runner roll-call, stale-TODO,
 cache GC (`gh_cache_gc.sh`, PERF-1).
 

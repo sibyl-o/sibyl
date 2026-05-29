@@ -1,0 +1,189 @@
+"""Warm R statistical-service client (ADR-008).
+
+Spawns ONE long-lived ``Rscript`` worker (``src/sibyl/domains/_shared/r_worker.R``)
+and speaks newline-delimited JSON-RPC over its stdio — symmetric with the OCaml
+:class:`sibyl.ocaml.kernel.DxKernel` (ADR-007). Pays R's ~2-3 s ``library()``
+startup ONCE instead of per call, so R statistics (EVT tail risk, and later
+GARCH / copulas / cointegration / live posteriors) are callable from a warm
+session rather than a fire-and-forget subprocess.
+
+Thread-safe (lock-serialized), self-healing (restart-on-crash), and fail-soft:
+raises :class:`RWorkerUnavailable` / :class:`RWorkerError` so callers always keep
+a pure-Python fallback (the no-runtime-R guarantee — see ADR-008).
+
+Invocation: ``Rscript <worker>`` by default, so the project ``.Rprofile``
+activates renv (where ``evd``/``jsonlite`` are pinned + restored on prod). Pass
+``vanilla=True`` (or set ``SIBYL_RWORKER_VANILLA=1``) to bypass renv and use the
+default user library — useful in a dev checkout where renv isn't restored.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import select
+import shutil
+import subprocess
+import threading
+from pathlib import Path
+from typing import Any
+
+__all__ = [
+    "RBridge",
+    "RWorkerError",
+    "RWorkerUnavailable",
+    "rscript_path",
+]
+
+_WORKER_REL = Path("src") / "sibyl" / "domains" / "_shared" / "r_worker.R"
+
+
+class RWorkerError(RuntimeError):
+    """The R worker ran but returned an error payload or a transport failure."""
+
+
+class RWorkerUnavailable(FileNotFoundError):
+    """``Rscript`` or the worker script could not be located."""
+
+
+def _repo_root() -> Path:
+    # src/sibyl/ipc/r_bridge.py -> parents[3] == repo root.
+    return Path(__file__).resolve().parents[3]
+
+
+def rscript_path() -> str:
+    """Resolve the ``Rscript`` executable (``$SIBYL_RSCRIPT_BIN`` else PATH)."""
+    env = os.environ.get("SIBYL_RSCRIPT_BIN")
+    if env:
+        if not Path(env).exists():
+            raise RWorkerUnavailable(f"SIBYL_RSCRIPT_BIN={env} does not exist")
+        return env
+    found = shutil.which("Rscript")
+    if found is None:
+        raise RWorkerUnavailable("Rscript not found on PATH (install R)")
+    return found
+
+
+class RBridge:
+    """Warm ``Rscript`` worker client. See module docstring."""
+
+    def __init__(
+        self,
+        *,
+        vanilla: bool | None = None,
+        restart_limit: int = 3,
+    ) -> None:
+        self._rscript = rscript_path()  # fail-fast if R is absent
+        self._worker = _repo_root() / _WORKER_REL
+        if not self._worker.exists():
+            raise RWorkerUnavailable(f"R worker not found at {self._worker}")
+        if vanilla is None:
+            vanilla = os.environ.get("SIBYL_RWORKER_VANILLA", "") not in ("", "0", "false")
+        self._vanilla = vanilla
+        self._proc: subprocess.Popen[str] | None = None
+        self._lock = threading.Lock()
+        self._next_id = 0
+        self._restart_limit = max(1, restart_limit)
+
+    def _cmd(self) -> list[str]:
+        args = [self._rscript]
+        if self._vanilla:
+            args.append("--vanilla")
+        args.append(str(self._worker))
+        return args
+
+    def _ensure_proc(self) -> subprocess.Popen[str]:
+        if self._proc is None or self._proc.poll() is not None:
+            self._proc = subprocess.Popen(  # noqa: S603 - trusted in-repo worker, no shell
+                self._cmd(),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,  # R package chatter; stdout is the channel
+                text=True,
+                bufsize=1,
+            )
+        return self._proc
+
+    def _kill_proc(self) -> None:
+        if self._proc is not None:
+            try:
+                self._proc.kill()
+            except OSError:
+                pass
+            self._proc = None
+
+    def request(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float = 30.0,
+    ) -> Any:
+        """Send one request, return the ``result`` value (or raise RWorkerError)."""
+        with self._lock:
+            last_exc: Exception | None = None
+            for _ in range(self._restart_limit):
+                try:
+                    proc = self._ensure_proc()
+                    assert proc.stdin is not None and proc.stdout is not None
+                    self._next_id += 1
+                    rid = self._next_id
+                    line = json.dumps({"id": rid, "method": method, "params": params or {}})
+                    proc.stdin.write(line + "\n")
+                    proc.stdin.flush()
+                    ready, _, _ = select.select([proc.stdout], [], [], timeout)
+                    if not ready:
+                        raise RWorkerError(f"R worker: '{method}' timed out after {timeout}s")
+                    resp_line = proc.stdout.readline()
+                    if not resp_line:
+                        raise RWorkerError("R worker closed stdout (died — deps missing?)")
+                    resp = json.loads(resp_line)
+                    if resp.get("error"):
+                        # Handler-level error — a real result, not a transport
+                        # failure. Surface without restarting the worker.
+                        raise RWorkerError(f"{method}: {resp['error']}")
+                    return resp.get("result")
+                except RWorkerError as exc:
+                    if str(exc).startswith(f"{method}:"):
+                        raise
+                    last_exc = exc
+                    self._kill_proc()
+                except (BrokenPipeError, ValueError, json.JSONDecodeError, OSError) as exc:
+                    last_exc = exc
+                    self._kill_proc()
+            raise RWorkerError(
+                f"R worker failed after {self._restart_limit} attempt(s): {last_exc}"
+            )
+
+    def ping(self) -> dict[str, Any]:
+        result: dict[str, Any] = self.request("ping")
+        return result
+
+    def fit_evt(
+        self,
+        losses: list[float],
+        *,
+        quantile: float = 0.95,
+        threshold_quantile: float = 0.90,
+    ) -> dict[str, Any]:
+        """Peaks-Over-Threshold GPD tail risk (evd::fpot).
+
+        ``losses`` are positive loss magnitudes. Returns shape/scale/threshold,
+        var/cvar, and — unlike ``scipy.stats.genpareto`` — a shape confidence
+        interval (``shape_ci_lo``/``shape_ci_hi``).
+        """
+        result: dict[str, Any] = self.request(
+            "fit_evt",
+            {"losses": losses, "quantile": quantile, "threshold_quantile": threshold_quantile},
+        )
+        return result
+
+    def close(self) -> None:
+        with self._lock:
+            self._kill_proc()
+
+    def __enter__(self) -> RBridge:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()

@@ -1,0 +1,80 @@
+"""tail_risk EVT-via-R integration + fallback guarantee (ADR-008).
+
+The R path is exercised here with a *fake* bridge so these run without R; the
+real RBridge↔worker round-trip lives in tests/unit/ipc/test_r_bridge.py (skips
+if R is absent). The point here is the **fallback guarantee**: a missing or
+failing bridge must degrade to the scipy path, never crash.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from sibyl.risk.tail_risk import TailRiskConfig, TailRiskEstimator
+
+
+def _heavy_tailed_returns(n: int = 400, seed: int = 7) -> list[float]:
+    rng = np.random.default_rng(seed)
+    return [-x for x in (rng.pareto(3.0, size=n) * 0.01).tolist()]
+
+
+class _RaisingBridge:
+    def fit_evt(self, *_a: object, **_k: object) -> dict:
+        raise RuntimeError("worker dead")
+
+
+class _FakeBridge:
+    def __init__(self, result: dict) -> None:
+        self._r = result
+
+    def fit_evt(self, losses, *, quantile=0.95, threshold_quantile=0.90) -> dict:  # noqa: ANN001
+        return self._r
+
+
+_GOOD = {
+    "shape": 0.25,
+    "scale": 0.02,
+    "threshold": 0.03,
+    "n_exceedances": 40,
+    "shape_ci_lo": 0.05,
+    "shape_ci_hi": 0.45,
+}
+
+
+def test_rbridge_none_uses_scipy_path() -> None:
+    est = TailRiskEstimator(TailRiskConfig(min_observations=30))
+    est.fit(_heavy_tailed_returns(), rbridge=None)
+    assert est.fitted
+    assert est.shape_ci is None  # scipy gives no shape CI
+
+
+def test_failing_bridge_falls_back_to_scipy() -> None:
+    est = TailRiskEstimator(TailRiskConfig(min_observations=30))
+    est.fit(_heavy_tailed_returns(), rbridge=_RaisingBridge())
+    assert est.fitted  # scipy fallback still produced a fit
+    assert est.shape_ci is None
+
+
+def test_good_bridge_result_used_with_ci() -> None:
+    est = TailRiskEstimator(TailRiskConfig(min_observations=30))
+    est.fit(_heavy_tailed_returns(), rbridge=_FakeBridge(_GOOD))
+    assert est.fitted
+    assert est.shape_ci == (0.05, 0.45)
+    assert abs(est._c - 0.25) < 1e-9  # R-supplied shape drove the fit
+    assert abs(est._u - 0.03) < 1e-9  # ...and threshold
+
+
+def test_malformed_bridge_result_falls_back() -> None:
+    est = TailRiskEstimator(TailRiskConfig(min_observations=30))
+    est.fit(_heavy_tailed_returns(), rbridge=_FakeBridge({"shape": "not-a-number"}))
+    assert est.fitted  # fell back to scipy
+    assert est.shape_ci is None
+
+
+def test_null_ci_still_valid_fit() -> None:
+    est = TailRiskEstimator(TailRiskConfig(min_observations=30))
+    result = {**_GOOD, "shape_ci_lo": None, "shape_ci_hi": None}
+    est.fit(_heavy_tailed_returns(), rbridge=_FakeBridge(result))
+    assert est.fitted
+    assert est.shape_ci is None  # null CI -> None, but the R fit was still used
+    assert abs(est._c - 0.25) < 1e-9
