@@ -50,7 +50,7 @@ def build_panel_cmd(
 
     try:
         path = build_panel(artifact_key, repo_dir=repo_dir)
-    except (KeyError, NotImplementedError) as exc:
+    except (KeyError, NotImplementedError, FileNotFoundError, ValueError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from exc
     typer.echo(f"wrote eval panel: {path}")
@@ -77,7 +77,7 @@ def prompt_cmd(
     try:
         artifact = build_artifact(artifact_key, repo_dir=repo_dir)
         reward = get_reward(artifact_key, repo_dir=repo_dir)
-    except (KeyError, NotImplementedError) as exc:
+    except (KeyError, NotImplementedError, FileNotFoundError, ValueError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from exc
 

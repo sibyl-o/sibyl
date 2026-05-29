@@ -22,20 +22,21 @@ def test_prompt_unknown_artifact_errors():
     assert "unknown artifact" in result.output
 
 
-def test_prompt_unwired_reward_reports_phase(tmp_path):
-    # equities reward builder is a Phase-4 stub → NotImplementedError surfaced cleanly.
+def test_prompt_without_panel_reports_cleanly(tmp_path):
+    # No frozen eval panel under repo_dir → clean error pointing at build-panel.
     result = runner.invoke(
         optim_app,
         ["prompt", "equities_analysis_prompts", "--repo-dir", str(tmp_path)],
     )
     assert result.exit_code == 1
-    assert "Phase 4" in result.output
+    assert "eval panel not found" in result.output
 
 
-def test_build_panel_unwired_reports_cleanly(tmp_path):
+def test_build_panel_without_data_reports_cleanly(tmp_path):
+    # No data/equities under repo_dir → clean error, not a traceback.
     result = runner.invoke(
         optim_app,
         ["build-panel", "equities_analysis_prompts", "--repo-dir", str(tmp_path)],
     )
     assert result.exit_code == 1
-    assert "Phase 4" in result.output
+    assert "prices/news" in result.output

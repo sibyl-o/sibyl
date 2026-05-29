@@ -23,11 +23,9 @@ from sibyl.domains.equities.analysis_cache import (
     EquityAnalysisCacheConfig,
 )
 from sibyl.domains.equities.analysis_prompts import (
-    COMPOSITE_PROMPT,
-    EQUITY_ANALYSIS_SYSTEM_PROMPT,
-    FILING_ANALYSIS_PROMPT,
-    NEWS_ANALYSIS_PROMPT,
+    DEFAULT_ANALYSIS_PROMPTS,
     PROMPT_VERSION,
+    AnalysisPrompts,
 )
 from sibyl.llm_budget import LLMBudgetTracker, estimate_cost
 
@@ -239,9 +237,12 @@ class ClaudeEquityAnalyst:
         self,
         config: ClaudeEquityAnalystConfig | None = None,
         budget: LLMBudgetTracker | None = None,
+        prompts: AnalysisPrompts | None = None,
     ) -> None:
         self._config = config or ClaudeEquityAnalystConfig()
         self._budget = budget
+        # Injectable prompt bundle; defaults to the production module constants.
+        self._prompts = prompts or DEFAULT_ANALYSIS_PROMPTS
 
         # Resolve API key from config or environment
         api_key = self._config.api_key or os.environ.get("ANTHROPIC_API_KEY", "")
@@ -401,7 +402,7 @@ class ClaudeEquityAnalyst:
 
         # Step 1: Analyze filing (if text provided)
         if filing_text:
-            filing_prompt = FILING_ANALYSIS_PROMPT.format(
+            filing_prompt = self._prompts.filing_prompt.format(
                 ticker=ticker,
                 company_name=company_name or ticker,
                 filing_type=filing_type,
@@ -413,7 +414,7 @@ class ClaudeEquityAnalyst:
 
         # Step 2: Analyze news (if text provided)
         if news_text:
-            news_prompt = NEWS_ANALYSIS_PROMPT.format(
+            news_prompt = self._prompts.news_prompt.format(
                 ticker=ticker,
                 company_name=company_name or ticker,
                 news_text=news_text[:4000],
@@ -423,7 +424,7 @@ class ClaudeEquityAnalyst:
             news_json = "{}"
 
         # Step 3: Composite analysis
-        composite_prompt = COMPOSITE_PROMPT.format(
+        composite_prompt = self._prompts.composite_prompt.format(
             ticker=ticker,
             filing_analysis_json=filing_json,
             news_analysis_json=news_json,
@@ -472,7 +473,7 @@ class ClaudeEquityAnalyst:
             model=self._config.model,
             max_tokens=self._config.max_tokens,
             temperature=self._config.temperature,
-            system=EQUITY_ANALYSIS_SYSTEM_PROMPT,
+            system=self._prompts.system,
             messages=[{"role": "user", "content": prompt}],
         )
 
