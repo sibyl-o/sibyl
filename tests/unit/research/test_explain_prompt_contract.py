@@ -33,3 +33,12 @@ def test_template_braces_balanced_after_format():
     # the embedded JSON skeleton must still have balanced braces.
     out = PROMPT_TEMPLATE.format(ticket_id=1, payload="neutral", prior="x")
     assert out.count("{") == out.count("}")
+
+
+def test_template_requests_dsl_formula_features():
+    # proposed_features should request a validatable DSL formula (so the downstream
+    # tournament check can score them), not just prose. Pins the 2026-05 change.
+    lowered = PROMPT_TEMPLATE.lower()
+    assert "formula" in lowered
+    # At least one real DSL function from the autopilot formula grammar.
+    assert any(fn in lowered for fn in ("z_score(", "ratio(", "rolling_mean(", "pct_change("))

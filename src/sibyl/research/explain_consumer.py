@@ -57,14 +57,24 @@ Produce ONE root-cause analysis as valid minified JSON, nothing else:
 {{
   "root_cause": "one sentence — the single most likely reason this loss happened",
   "contributing_factors": ["short phrase", "short phrase", ...],
-  "proposed_features": ["feature_name_1: brief justification", ...],
+  "proposed_features": [{{"name": "...", "formula": "...", "rationale": "..."}}, ...],
   "confidence": float in [0, 1],
   "is_recurring": true | false
 }}
 
 Rules:
 - contributing_factors: 1-4 items, plain English, each ≤ 80 chars
-- proposed_features: 0-3 items, only if a concrete feature would have flagged this
+- proposed_features: 0-3 items, ONLY if a concrete, computable feature would have
+  flagged this loss in advance. Prefer a DSL "formula" over existing feature columns
+  so the feature can be auto-validated and backtested downstream:
+    * functions: ratio(a,b), sign(a), log(a), abs(a), clip(a,lo,hi),
+      rolling_mean(col,window), rolling_std(col,window), pct_change(col,n),
+      z_score(col,window); plus + - * / and comparisons.
+    * identifiers MUST be existing numeric feature columns; numeric literals allowed.
+    * example: {{"name": "vol_regime_z", "formula": "z_score(realized_vol_30d, 90)",
+      "rationale": "sizing ignored a vol-regime shift"}}
+  Set "formula" to "" when you cannot express a valid one (name + rationale are
+  still useful); invalid or unparseable formulas are dropped during validation
 - confidence: 0.0 if you cannot determine root cause from the data; 0.5+ if there is
   a clear hypothesis; 0.8+ only if a similar prior lesson confirms the same pattern
 - is_recurring: true if at least 2 of the SIMILAR PRIOR LESSONS look like the same
