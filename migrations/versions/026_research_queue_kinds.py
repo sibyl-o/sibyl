@@ -38,8 +38,12 @@ _ORIGINAL_KINDS = (
 
 
 def _set_kind_constraint(kinds: str) -> None:
-    # Drop-and-recreate the named CHECK constraint. Not destructive (no data
-    # loss): it only widens/narrows the allowed-value set on the kind column.
+    # SAFETY: drop-and-recreate the named CHECK constraint is NOT destructive
+    # — no data loss. It only widens/narrows the allowed-VALUE set on the kind
+    # column; no column, table, index, or row is dropped, and `IF EXISTS` makes
+    # the drop idempotent. (The check_migration_safety lint requires this
+    # `# SAFETY:` marker within 5 lines above a DROP CONSTRAINT; #484 landed
+    # without it, red-barring the migration-safety gate on main.)
     op.execute("ALTER TABLE research_queue DROP CONSTRAINT IF EXISTS research_queue_kind_check")
     op.execute(
         "ALTER TABLE research_queue ADD CONSTRAINT research_queue_kind_check "
