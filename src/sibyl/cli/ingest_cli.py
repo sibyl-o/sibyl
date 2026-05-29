@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
+import os
+import tempfile
 from pathlib import Path
 
 import typer
@@ -9,6 +13,26 @@ from rich.console import Console
 from rich.table import Table
 
 console = Console()
+
+
+def _read_telemetry(path: str) -> dict | None:
+    """Parse an R ingest telemetry sentinel (roadmap B0).
+
+    Returns the parsed dict, or ``None`` if the file is absent/empty/invalid —
+    e.g. the ingest script doesn't yet emit telemetry (backward-compatible: the
+    caller then behaves exactly as before).
+    """
+    try:
+        text = Path(path).read_text().strip()
+    except OSError:
+        return None
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def ingest_impl(
@@ -88,10 +112,31 @@ def ingest_impl(
             cmd.extend(["--season", str(season)])
 
         console.print(f"[bold green]Ingesting[/] {source} via [cyan]{r_sources[source]}[/]")
-        result = subprocess.run(cmd, capture_output=False)
+        # roadmap B0: hand the script a telemetry sentinel path so it can report
+        # rows written. Lets us distinguish a silent upstream failure (NULL fetch
+        # -> exit 0 -> 0 rows) from real success. Scripts that don't emit it
+        # leave the file empty -> _read_telemetry returns None -> prior behavior.
+        tfd, telemetry_path = tempfile.mkstemp(suffix=".telemetry.json")
+        os.close(tfd)
+        env = {**os.environ, "SIBYL_TELEMETRY_FILE": telemetry_path}
+        try:
+            result = subprocess.run(cmd, capture_output=False, env=env)
+        finally:
+            telemetry = _read_telemetry(telemetry_path)
+            with contextlib.suppress(OSError):
+                os.unlink(telemetry_path)
         if result.returncode != 0:
             console.print(f"[red]Ingestion failed with exit code {result.returncode}[/]")
             raise typer.Exit(result.returncode)
+        if telemetry is not None:
+            rows = telemetry.get("rows", 0)
+            if rows == 0:
+                console.print(
+                    f"[yellow]WARNING: {source} exited 0 but wrote 0 rows — "
+                    "likely an upstream fetch failure (no data), not success.[/]"
+                )
+            else:
+                console.print(f"[green]{source}: {rows} rows ingested[/]")
 
     elif source in py_sources:
         if source == "coaching-staff":
