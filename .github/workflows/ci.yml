@@ -202,10 +202,10 @@ jobs:
               tests/unit/compat tests/unit/config tests/unit/deploy
               tests/unit/exchanges tests/unit/execution tests/unit/ingestion
               tests/unit/integrations tests/unit/ipc tests/unit/llm
-              tests/unit/markets tests/unit/models tests/unit/orchestration
-              tests/unit/pricing tests/unit/research tests/unit/risk
-              tests/unit/scripts tests/unit/serving tests/unit/supervisor
-              tests/unit/test_cache.py
+              tests/unit/markets tests/unit/models tests/unit/optim
+              tests/unit/orchestration tests/unit/pricing tests/unit/research
+              tests/unit/risk tests/unit/scripts tests/unit/serving
+              tests/unit/supervisor tests/unit/test_cache.py
     env:
       SIBYL_TEST_MODE: '1'
     steps:
