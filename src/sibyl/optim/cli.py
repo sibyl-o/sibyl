@@ -100,6 +100,52 @@ def prompt_cmd(
         raise typer.Exit(2)
 
 
+@optim_app.command("enqueue")
+def enqueue_cmd(
+    artifact_key: str = typer.Argument(..., help="e.g. equities_analysis_prompts"),
+    max_generations: int = typer.Option(6, "--max-generations"),
+    population: int = typer.Option(4, "--population"),
+    open_pr: bool = typer.Option(True, "--open-pr/--no-open-pr"),
+) -> None:
+    """Enqueue a PROMPT_OPTIMIZE ticket (consumed later by `sibyl optimize consume`)."""
+    from sibyl.optim.queue_consumer import enqueue_optimization
+    from sibyl.research.queue import ResearchQueue
+
+    try:
+        ticket_id = enqueue_optimization(
+            ResearchQueue(),
+            artifact_key,
+            max_generations=max_generations,
+            population=population,
+            open_pr=open_pr,
+        )
+    except Exception as exc:  # noqa: BLE001 — DB unavailable etc. → clean CLI error
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(f"enqueued PROMPT_OPTIMIZE ticket {ticket_id} for {artifact_key}")
+
+
+@optim_app.command("consume")
+def consume_cmd(
+    max_tickets: int = typer.Option(1, "--max", help="max tickets to drain this run"),
+    repo_dir: str = typer.Option(".", "--repo-dir", help="repo root"),
+) -> None:
+    """Claim + run queued PROMPT_OPTIMIZE tickets (the autonomous-cadence entrypoint)."""
+    from sibyl.optim.queue_consumer import run_consumer
+    from sibyl.research.queue import ResearchQueue
+
+    try:
+        outcomes = run_consumer(ResearchQueue(), repo_dir=repo_dir, max_tickets=max_tickets)
+    except Exception as exc:  # noqa: BLE001 — DB unavailable etc. → clean CLI error
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if not outcomes:
+        typer.echo("no PROMPT_OPTIMIZE tickets queued")
+        return
+    for o in outcomes:
+        typer.echo(str(o))
+
+
 def _print_result(console, artifact_key: str, result) -> None:  # noqa: ANN001 — rich Console
     from rich.table import Table
 
