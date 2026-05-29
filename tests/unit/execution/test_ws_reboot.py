@@ -49,7 +49,19 @@ class TestWSRebootLoop:
     """Verify WS reboots after max reconnect attempts."""
 
     async def test_reboot_resets_reconnect_count(self):
-        """After reboot sleep, reconnect count should reset to 0."""
+        """After reboot sleep, reconnect count should reset to 0.
+
+        Deterministic-by-iteration: the loop is driven by *how many times*
+        ``connect`` is invoked, not by a wall-clock ``wait_for`` window. The
+        3rd connect raises ``CancelledError`` — which ``_ws_loop`` treats as
+        its termination signal (``except asyncio.CancelledError: break``) —
+        so the loop always ends after exactly:
+            connect#1 -> count=1 (<=max, no reboot)
+            connect#2 -> count=2 (>max=1) -> set _ws_died_at, reboot, count:=0
+            connect#3 -> CancelledError -> break (before increment)
+        This removes the CI-scheduler dependence that flaked PR #74 round 2
+        (``assert 2 > 2``) and audit TODO #29 — see git history of this file.
+        """
         trader, ws = _make_streaming_trader(
             max_reconnect=1,
             reboot_interval=0.02,
@@ -60,6 +72,10 @@ class TestWSRebootLoop:
         async def _connect():
             nonlocal call_count
             call_count += 1
+            if call_count >= 3:
+                # Terminate the loop deterministically once we have observed
+                # the post-reboot retry (connect#3), regardless of timing.
+                raise asyncio.CancelledError
             raise ConnectionError("test disconnect")
 
         ws.connect.side_effect = _connect
@@ -67,19 +83,18 @@ class TestWSRebootLoop:
         ws.on_fill = None
         ws.on_disconnect = None
 
-        # Run ws_loop briefly — should attempt, exhaust retries, reboot, retry
+        # Safety ceiling only — termination is driven by the sentinel above,
+        # not by this timeout, so runner contention cannot flake it.
         try:
-            await asyncio.wait_for(trader._ws_loop(), timeout=0.3)
+            await asyncio.wait_for(trader._ws_loop(), timeout=5.0)
         except (TimeoutError, asyncio.CancelledError):
             pass
 
-        # Should have connected more times than max_reconnect (proving reboot
-        # engaged at least once). Was `> 2`, but on a busy CI runner the
-        # asyncio task can be scheduled fewer times in 300 ms. Failed PR #74
-        # round 2 with `assert 2 > 2` — see audit TODO #29. The invariant we
-        # care about is "reboot fires after exhausting max_reconnect", which
-        # is `> max_reconnect`, i.e. `>= 2` for max_reconnect=1.
-        assert call_count > 1
+        # Reboot engaged after exhausting max_reconnect=1 ...
+        assert call_count == 3
+        assert trader._ws_died_at is not None
+        # ... and the reboot branch reset the counter to 0.
+        assert trader._reconnect_count == 0
 
     async def test_reboot_disabled_breaks(self):
         """With reboot_interval=0, WS loop should exit after max retries."""
@@ -100,8 +115,11 @@ class TestWSRebootLoop:
         ws.on_fill = None
         ws.on_disconnect = None
 
-        # Should exit cleanly (break) after max_reconnect exceeded
-        await asyncio.wait_for(trader._ws_loop(), timeout=1.0)
+        # Self-terminating: reboot_interval=0 makes the loop ``break`` once
+        # max_reconnect is exceeded. The 5s ceiling is a safety net against a
+        # logic regression hanging CI, not the termination mechanism (1.0s was
+        # tight enough to flake under runner starvation).
+        await asyncio.wait_for(trader._ws_loop(), timeout=5.0)
         # 1 initial + 1 retry = 2 (max_reconnect=1 means break after 2nd)
         assert call_count == 2
 
@@ -112,21 +130,36 @@ class TestWSDeadAlert:
     async def test_dead_alert_sets_flag(self):
         """After exceeding dead_alert_seconds, _ws_dead_alerted should be True.
 
-        Phase L.19: thresholds were 0.01s/0.05s/0.3s — under self-hosted
-        runner contention (pytest-xdist -n2 + 12-domain Sibyl test suite
-        running in parallel), the asyncio event loop sometimes stalls
-        long enough that the dead-alert check doesn't run within the
-        300ms wait_for window. Bumping all three by an order of magnitude
-        keeps the test fast (~3s wall) while making it deterministic
-        under load. The original tight thresholds were CI-flake bait.
+        Deterministic-by-iteration. Phase L.19 tried to fix the flake by
+        *bumping* the wall-clock thresholds (0.01->0.1s etc.), but that only
+        widened the race — under self-hosted runner contention the loop still
+        sometimes failed to reach the dead-alert check inside the ``wait_for``
+        window (red main 2026-05-29).
+
+        Instead we make the threshold trivially satisfiable (``dead_alert=0``,
+        so *any* elapsed time exceeds it) and drive termination by connect
+        count. ``_ws_died_at`` is stamped at connect#2's reboot branch; the
+        awaited ``asyncio.sleep(reboot_interval)`` guarantees a strictly
+        positive elapsed time before connect#3's dead-alert check runs, so the
+        flag fires regardless of scheduler latency:
+            connect#1 -> count=1 (<=max)
+            connect#2 -> count=2 (>max) -> _ws_died_at set, reboot sleep
+            connect#3 -> dead_secs >= reboot_interval > 0 -> alert fires
+            connect#4 -> CancelledError -> break
         """
         trader, ws = _make_streaming_trader(
             max_reconnect=1,
-            reboot_interval=0.5,
-            dead_alert=0.1,
+            reboot_interval=0.01,
+            dead_alert=0.0,
         )
 
+        call_count = 0
+
         async def _connect():
+            nonlocal call_count
+            call_count += 1
+            if call_count >= 4:
+                raise asyncio.CancelledError
             raise ConnectionError("down")
 
         ws.connect.side_effect = _connect
@@ -135,12 +168,11 @@ class TestWSDeadAlert:
         ws.on_disconnect = None
 
         try:
-            await asyncio.wait_for(trader._ws_loop(), timeout=3.0)
+            await asyncio.wait_for(trader._ws_loop(), timeout=5.0)
         except (TimeoutError, asyncio.CancelledError):
             pass
 
         assert trader._ws_died_at is not None
-        # Alert should have fired (dead_alert=0.1s, reboot_interval=0.5s)
         assert trader._ws_dead_alerted is True
 
 
@@ -148,8 +180,20 @@ class TestWSReconnectClearsState:
     """Verify successful reconnect clears death state."""
 
     async def test_reconnect_clears_died_at(self):
-        """Successful connect should reset _ws_died_at and _ws_dead_alerted."""
-        trader, ws = _make_streaming_trader(max_reconnect=2)
+        """Successful connect should reset _ws_died_at and _ws_dead_alerted.
+
+        Deterministic-by-iteration: connects 1-3 fail (driving a reboot that
+        stamps ``_ws_died_at``), connect#4 succeeds (clearing death state),
+        connect#5 raises ``CancelledError`` to break the loop. Previously the
+        clear-state asserts were guarded behind ``if call_count >= 4`` so that
+        a timed-out loop passed vacuously — now they always execute.
+            connect#1 -> count=1 (<=max=2)
+            connect#2 -> count=2 (<=max)
+            connect#3 -> count=3 (>max) -> _ws_died_at set, reboot, count:=0
+            connect#4 -> success -> death state cleared, run_forever returns
+            connect#5 -> CancelledError -> break
+        """
+        trader, ws = _make_streaming_trader(max_reconnect=2, reboot_interval=0.01)
 
         call_count = 0
 
@@ -158,6 +202,8 @@ class TestWSReconnectClearsState:
             call_count += 1
             if call_count <= 3:
                 raise ConnectionError("failing")
+            if call_count >= 5:
+                raise asyncio.CancelledError
             # 4th call succeeds (after reboot)
 
         async def _run_forever():
@@ -171,16 +217,14 @@ class TestWSReconnectClearsState:
         ws.on_disconnect = None
 
         try:
-            await asyncio.wait_for(trader._ws_loop(), timeout=0.5)
+            await asyncio.wait_for(trader._ws_loop(), timeout=5.0)
         except (TimeoutError, asyncio.CancelledError):
             pass
 
-        # After successful reconnect, death state should be cleared
-        # (may have been set during failures, but cleared on connect)
-        if call_count >= 4:
-            # 4th connect succeeded → cleared
-            assert trader._ws_died_at is None
-            assert trader._ws_dead_alerted is False
+        # 4th connect succeeded → death state cleared (unconditional now).
+        assert call_count == 5
+        assert trader._ws_died_at is None
+        assert trader._ws_dead_alerted is False
 
 
 class TestWSStats:
