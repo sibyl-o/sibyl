@@ -154,6 +154,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          # KEEP=1 (not the default 2): the per-runner × multi-flavor cache
+          # footprint is structurally ~10.7GB (PERF-1), so KEEP=2 leaves the
+          # repo over the 10GB hard limit and GitHub LRU-evicts warm caches.
+          # Keeping only the newest per (runner,flavor) holds it under the
+          # ceiling; cost is one cold uv-sync per runner on a lockfile bump.
+          CACHE_GC_KEEP: "1"
         run: bash scripts/gh_cache_gc.sh --apply
 
   # E4: Runner roll-call — a matrix of 8 short jobs; if fewer than 8
