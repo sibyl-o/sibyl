@@ -258,15 +258,29 @@ SYSTEM_PROMPT = (
 )
 
 
+# User-prompt template (optimizable). The dynamic fields ({form_type}, {ticker},
+# {cik}, {accession}, {filing_date}, {parsed}, {body_excerpt}) are filled at call
+# time; the fixed instruction text is what the prompt optimizer tunes.
+FILING_PROMPT_TEMPLATE = (
+    "Filing: {form_type} for {ticker} (CIK {cik}) "
+    "accession {accession} filed {filing_date}.\n\n"
+    "Parsed structure: {parsed}\n\n"
+    "Body excerpt:\n{body_excerpt}\n\n"
+    "Output JSON fields: summary, material (true/false), "
+    "suggested_direction (long|short|neutral), confidence, rationale."
+)
+
+
 def build_prompt(filing: FilingRef, parsed: Any, parsed_body_excerpt: str) -> str:
     """Build the LLM prompt for a single filing."""
-    return (
-        f"Filing: {filing.form_type} for {filing.ticker} (CIK {filing.cik}) "
-        f"accession {filing.accession} filed {filing.filing_date}.\n\n"
-        f"Parsed structure: {json.dumps(_to_jsonable(parsed), default=str)[:4000]}\n\n"
-        f"Body excerpt:\n{parsed_body_excerpt[:6000]}\n\n"
-        "Output JSON fields: summary, material (true/false), "
-        "suggested_direction (long|short|neutral), confidence, rationale."
+    return FILING_PROMPT_TEMPLATE.format(
+        form_type=filing.form_type,
+        ticker=filing.ticker,
+        cik=filing.cik,
+        accession=filing.accession,
+        filing_date=filing.filing_date,
+        parsed=json.dumps(_to_jsonable(parsed), default=str)[:4000],
+        body_excerpt=parsed_body_excerpt[:6000],
     )
 
 

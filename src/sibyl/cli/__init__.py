@@ -1330,6 +1330,10 @@ from sibyl.cli.equities_revalidate import equities_app  # noqa: E402
 
 app.add_typer(equities_app, name="equities")
 
+from sibyl.optim.cli import optim_app  # noqa: E402 — sub-app registration after `app`
+
+app.add_typer(optim_app, name="optimize")
+
 
 def _create_monitor_engine(config: str | None) -> Any:
     """Build a PaperMonitorEngine from config."""

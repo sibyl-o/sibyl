@@ -2098,6 +2098,19 @@ paths:
               schema:
                 $ref: '#/components/schemas/HaltsActiveResponse'
 
+  /api/portal/v1_release_clock:
+    get:
+      tags: [risk]
+      summary: ADR-006 §C4 + §C5 days-remaining card (halt clean streak + 30d no-P0/P1 soak since v0.4.0)
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+
   /api/portal/domain-health:
     get:
       tags: [risk]

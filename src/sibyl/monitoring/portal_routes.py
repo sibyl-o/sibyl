@@ -3709,6 +3709,138 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             halts = []
         return {"halts": halts, "count": len(halts)}
 
+    # -- v1.0 release soak clock (ADR-006 §C4 + §C5) ------------------------
+
+    @router.get("/api/portal/v1_release_clock")
+    async def api_portal_v1_release_clock(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """ADR-006 §C4 + §C5 days-remaining card.
+
+        Two clocks, one card:
+
+        * **C4** — halt-re-trip clean streak. Resets to day 0 whenever
+          any paper-state's ``kill_switch.tripped`` is true or any
+          ``kill_switch.last_trip_at`` is newer than the current
+          streak start. Target: 7 consecutive clean days. While any
+          halt is active, ``c4_ready=false`` and ``c4_days=0``.
+
+        * **C5** — 30-day no-P0/P1 soak since the v0.4.0 tag. The
+          window starts at v0.4.0 (hard-coded — re-cut the constant
+          when v1.0 ships and tag rotates). Target: 30 days.
+
+        Both gates are mechanical (ADR-006 §6); the widget on
+        ``index.html`` reads this endpoint at the 60s portal refresh
+        cadence. Returns NaN-free integers so the stat-card renders
+        cleanly even when paper_states are empty.
+        """
+        import datetime as _dt
+        import json as _json
+        from pathlib import Path as _Path
+
+        # v0.4.0 cut timestamp — the C5 window anchor. UTC. Update when
+        # v1.0 ships and the next minor's clock starts.
+        _V040_AT = _dt.datetime(2026, 5, 16, 14, 19, 57, tzinfo=_dt.UTC)
+        _C4_TARGET_DAYS = 7
+        _C5_TARGET_DAYS = 30
+
+        now = _dt.datetime.now(_dt.UTC)
+        c5_days_elapsed = max(0, int((now - _V040_AT).total_seconds() // 86400))
+        c5_days = min(_C5_TARGET_DAYS, c5_days_elapsed)
+        c5_ready = c5_days_elapsed >= _C5_TARGET_DAYS
+
+        # C4 streak: look at every paper_state's kill_switch block.
+        # If any is currently tripped → streak resets to 0. Otherwise
+        # take the max last_trip_at across all states and compute
+        # (now - that) / 86400; if no state has ever tripped, anchor
+        # to v0.4.0 (we don't have older audit-trail context). This
+        # is the same denominator the §1 runbook check uses.
+        c4_anchor = _V040_AT
+        any_tripped = False
+        try:
+            # read_paper_states() returns list[dict[str, Any]]; each entry
+            # is a parsed paper_state_*.json with `domain` / `label`
+            # injected. We iterate by value, not key.
+            paper_states = reader.read_paper_states() or []
+            for st in paper_states:
+                ks = (st or {}).get("kill_switch") or {}
+                if ks.get("tripped"):
+                    any_tripped = True
+                last_trip_iso = ks.get("last_trip_at") or ks.get("tripped_at")
+                if last_trip_iso:
+                    try:
+                        t = _dt.datetime.fromisoformat(str(last_trip_iso).replace("Z", "+00:00"))
+                        if t.tzinfo is None:
+                            t = t.replace(tzinfo=_dt.UTC)
+                        if t > c4_anchor:
+                            c4_anchor = t
+                    except (TypeError, ValueError):
+                        pass
+        except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
+            logger.warning("v1_release_clock paper_states read failed: %s", exc)
+
+        if any_tripped:
+            c4_days = 0
+            c4_ready = False
+        else:
+            c4_elapsed = max(0, int((now - c4_anchor).total_seconds() // 86400))
+            c4_days = min(_C4_TARGET_DAYS, c4_elapsed)
+            c4_ready = c4_elapsed >= _C4_TARGET_DAYS
+
+        # Optional operator-maintained reset file. If `data/v1_release_clock.json`
+        # exists with `c5_reset_at: "<iso>"`, that overrides _V040_AT for
+        # C5's denominator — the operator can use this when a P0/P1
+        # postmortem closes and they want to re-anchor without recutting
+        # v0.4.0. Same shape for `c4_reset_at`. Missing file → silent no-op.
+        try:
+            sidecar = _Path("data/v1_release_clock.json")
+            if sidecar.is_file():
+                data = _json.loads(sidecar.read_text())
+                for key, name, target, override_days, override_ready in (
+                    ("c4_reset_at", "c4", _C4_TARGET_DAYS, "c4_days", "c4_ready"),
+                    ("c5_reset_at", "c5", _C5_TARGET_DAYS, "c5_days", "c5_ready"),
+                ):
+                    iso = data.get(key)
+                    if not iso:
+                        continue
+                    try:
+                        t = _dt.datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+                        if t.tzinfo is None:
+                            t = t.replace(tzinfo=_dt.UTC)
+                        elapsed = max(0, int((now - t).total_seconds() // 86400))
+                        if name == "c4" and any_tripped:
+                            continue  # tripped state already pins to 0
+                        if override_days == "c4_days":
+                            c4_days = min(target, elapsed)
+                            c4_ready = elapsed >= target
+                        else:
+                            c5_days = min(target, elapsed)
+                            c5_ready = elapsed >= target
+                    except (TypeError, ValueError):
+                        pass
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("v1_release_clock sidecar read failed: %s", exc)
+
+        return {
+            "c4": {
+                "days": c4_days,
+                "target_days": _C4_TARGET_DAYS,
+                "ready": c4_ready,
+                "any_halt_active": any_tripped,
+                "label": "Halt clean streak",
+                "criterion": "ADR-006 §C4",
+            },
+            "c5": {
+                "days": c5_days,
+                "target_days": _C5_TARGET_DAYS,
+                "ready": c5_ready,
+                "anchor": _V040_AT.isoformat(),
+                "label": "30d no-P0/P1 soak",
+                "criterion": "ADR-006 §C5",
+            },
+            "all_ready": c4_ready and c5_ready,
+        }
+
     # -- Per-section handler error rates (audit R-P2-4) --------------------
 
     @router.get("/api/portal/handler-errors")
@@ -4104,7 +4236,15 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             if not isinstance(blob, dict):
                 continue
             positions = blob.get("positions") or []
-            nav = blob.get("nav_cents") or blob.get("balance_cents") or blob.get("equity_cents")
+            # OCaml DX paper checkpoints persist NAV as `total_equity_cents`
+            # (see ocaml checkpoint serialization); include it in the fallback
+            # chain so the panel's NAV column isn't blank for those books.
+            nav = (
+                blob.get("nav_cents")
+                or blob.get("balance_cents")
+                or blob.get("equity_cents")
+                or blob.get("total_equity_cents")
+            )
             realized = blob.get("realized_pnl_cents")
             unrealized = blob.get("unrealized_pnl_cents")
             strategy_name = blob.get("strategy") or ckpt_path.stem.replace("dx_paper_", "").replace(
@@ -4296,6 +4436,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                                 entry = dict(entry)
                                 entry.setdefault("domain", domain)
                                 candidates.append(entry)
+            # The IPC contract_edges writer emits net_edge_cents /
+            # gross_edge_cents (ipc/message.py ContractEdge), but the sort below
+            # and the live-page widget read a flat edge_cents. Normalize the
+            # alias (prefer net = post-round-trip-cost edge) so edges rank and
+            # render instead of every entry reading 0 / blank.
+            for c in candidates:
+                if c.get("edge_cents") is None:
+                    c["edge_cents"] = c.get("net_edge_cents", c.get("gross_edge_cents"))
             candidates.sort(key=lambda e: abs(float(e.get("edge_cents") or 0)), reverse=True)
             contract_edges["top"] = candidates[:5]
             contract_edges["total"] = len(candidates)
@@ -4792,19 +4940,28 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     ) -> dict[str, Any]:
         """Per-horizon equities paper-trader equity series.
 
-        Sources `data/equities_h<H>/paper_state.json` for each of the
-        21/42/63/84/175 horizon paper traders, plus the canonical
-        252d trader (`data/equities/paper_state.json`).
+        Sources the cohort paper traders' checkpoints
+        ``data/paper_equities_<H>d_state.json`` for H in
+        30/60/90/120/250 (per ``configs/paper_equities_<H>d.toml``
+        ``checkpoint_path``), plus the canonical primary book at
+        ``data/paper_equities_state.json``.
+
+        2026-05-29 audit: the previous probe used
+        ``data/equities_h<H>/paper_state.json`` and horizons
+        21/42/63/84/175 — paths no codepath ever writes — so the panel
+        was structurally always empty. (Cohort files appear once the
+        ``sibyl-paper-equities-<H>d`` services run; until then only the
+        primary book populates.)
         """
         data_dir = project_root / "data"
         horizons: list[dict[str, Any]] = []
-        # Probe each horizon dir + the canonical 252d location.
+        # Canonical primary book (default checkpoint path) + the 30/60/90/120/250d
+        # cohort checkpoints the LiveTrader services actually write.
         candidates = [
-            (252, data_dir / "paper_state.json"),
-            (252, data_dir / "equities" / "paper_state.json"),
+            (252, data_dir / "paper_equities_state.json"),
         ]
-        for h in (21, 42, 63, 84, 175):
-            candidates.append((h, data_dir / f"equities_h{h}" / "paper_state.json"))
+        for h in (30, 60, 90, 120, 250):
+            candidates.append((h, data_dir / f"paper_equities_{h}d_state.json"))
         seen: set[int] = set()
         for horizon, path in candidates:
             if horizon in seen:

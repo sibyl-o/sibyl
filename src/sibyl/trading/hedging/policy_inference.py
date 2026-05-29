@@ -6,6 +6,14 @@ consumes and runs the identical forward pass — ReLU on hidden layers, **tanh o
 the terminal layer** — so a position emitted on the Python futures host matches
 what OCaml would emit for the same features.
 
+This parity is no longer asserted only in prose: per ADR-007,
+``tests/unit/trading/hedging/test_nn_ocaml_parity.py`` runs the *actual* OCaml
+engine (via ``sibyl.ocaml.kernel``) over the shared golden-vector file
+``tests/shared_test_vectors/nn_reference.json`` and asserts byte-precision
+agreement, with OCaml- and Python-side golden tests guarding each implementation
+independently. This twin stays the per-tick hot path until the persistent
+``serve`` daemon (ADR-007 A2) makes calling OCaml cheap enough.
+
 Do **not** reuse ``scripts/train_deep_hedger.py:nn_forward`` for position
 scaling: that helper hard-codes an *identity* terminal (the SBDH binary
 convention) and would skip the tanh that squashes the policy output into

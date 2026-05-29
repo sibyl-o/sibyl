@@ -602,7 +602,14 @@
           const patternsHtml = patterns.length === 0 ? "" : `
             <div style="margin-top:6px"><strong>Patterns:</strong></div>
             <ul style="margin:2px 0 4px 18px;font-size:11px">
-              ${patterns.slice(0, 8).map(p => `<li>${App.escapeHtml(String(p))}</li>`).join("")}
+              ${patterns.slice(0, 8).map(p => {
+                // weekly_lessons_synthesis emits patterns as objects
+                // {kind, headline, ...}, not strings — extract a label
+                // (mirrors the hypotheses block below) so we don't render
+                // "[object Object]".
+                const t = typeof p === "string" ? p : (p.headline || p.summary || JSON.stringify(p).slice(0, 80));
+                return `<li>${App.escapeHtml(String(t))}</li>`;
+              }).join("")}
             </ul>`;
           const hyposHtml = hypos.length === 0 ? "" : `
             <div><strong>Auto-enqueued hypotheses:</strong></div>

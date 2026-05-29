@@ -35,6 +35,10 @@ VALID_KINDS = frozenset(
         # SSL #5: failure-driven micro-tasks emitted by service_health digest
         # (one ticket per failed systemd unit / stale data source).
         "OPS_TICKET",
+        # Prompt-optimization ticket: consumed by sibyl.optim.queue_consumer,
+        # which runs run_optimization for payload["artifact_key"] and opens a
+        # draft PR for human review. See src/sibyl/optim/.
+        "PROMPT_OPTIMIZE",
     }
 )
 VALID_STATUSES = frozenset({"queued", "claimed", "in_progress", "completed", "failed", "cancelled"})
