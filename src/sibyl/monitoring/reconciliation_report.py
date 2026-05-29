@@ -24,6 +24,16 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+# Balance reconciliation tolerance. The internal checkpoint is a point-in-time
+# snapshot (written at the last paper-trader cycle) while the exchange balance
+# is fetched live, so a marked-to-market equity book always drifts by the
+# market move since the snapshot. A flat $1 absolute tolerance was unusable for
+# a ~$100k book (intraday drift alone is ~$100+) and tripped a daily false
+# reconciliation_escalation halt. Use a relative tolerance (fraction of the
+# exchange balance) with an absolute floor for tiny/zero books.
+BALANCE_TOLERANCE_FRACTION = 0.01  # 1% of exchange balance
+BALANCE_TOLERANCE_FLOOR_CENTS = 100  # $1 floor (preserves old behavior near 0)
+
 
 @dataclass
 class ReconciliationReport:
@@ -114,10 +124,15 @@ class DailyReconciler:
         # 4. Compare balance
         report.balance_diff_cents = report.exchange_balance_cents - report.internal_equity_cents
 
-        # 5. Determine clean status
+        # 5. Determine clean status. Balance tolerance is relative to the
+        # exchange balance (with a $1 floor) — see BALANCE_TOLERANCE_FRACTION.
+        balance_tolerance_cents = max(
+            BALANCE_TOLERANCE_FLOOR_CENTS,
+            int(BALANCE_TOLERANCE_FRACTION * abs(report.exchange_balance_cents)),
+        )
         report.clean = (
             len(report.position_mismatches) == 0
-            and abs(report.balance_diff_cents) < 100  # Allow 1$ tolerance
+            and abs(report.balance_diff_cents) <= balance_tolerance_cents
         )
 
         # 6. Write report + alert
@@ -164,7 +179,31 @@ class DailyReconciler:
                 if qty > 0:
                     positions[cid] = qty
 
-            equity = data.get("cash_cents", 0) + data.get("realized_pnl_cents", 0)
+            # Internal total equity for the balance comparison. Resolve in
+            # priority order against what the exchange's get_balance_cents()
+            # reports (total account equity = cash + market value of holdings):
+            #   1. Top-level `equity_cents` — the authoritative snapshot the
+            #      equities paper trader persists (Alpaca portfolio_value).
+            #   2. cash + Σ position market_value_cents — reconstruct equity
+            #      when only per-position market values are present.
+            #   3. cash alone — last resort; better than the previous
+            #      `cash + realized_pnl_cents`, which DOUBLE-COUNTED realized
+            #      P&L (cash already reflects it) and produced a ~$85k phantom
+            #      balance diff → daily false halt (2026-05-28).
+            cash_cents = data.get("cash_cents", 0)
+            if "equity_cents" in data:
+                equity = data["equity_cents"]
+            else:
+                mv_total = 0
+                have_mv = False
+                for pos_data in data.get("positions", {}).values():
+                    if isinstance(pos_data, dict) and "market_value_cents" in pos_data:
+                        try:
+                            mv_total += int(float(pos_data["market_value_cents"]))
+                            have_mv = True
+                        except (TypeError, ValueError):
+                            continue
+                equity = cash_cents + mv_total if have_mv else cash_cents
             return {"positions": positions, "equity_cents": equity}
         except (json.JSONDecodeError, KeyError) as exc:
             logger.warning("Checkpoint parse error: %s", exc)
