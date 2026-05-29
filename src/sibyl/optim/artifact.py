@@ -51,6 +51,10 @@ class Artifact(Protocol):
         """Return a git patch realizing ``new_value`` (empty string if no change)."""
         ...
 
+    def render_new_text(self, new_value: dict[str, str]) -> str:
+        """Return the full mutated file text (for tests to run against)."""
+        ...
+
     def version_symbol(self) -> str | None:
         """Name of the version constant bumped on acceptance, or None."""
 
@@ -204,37 +208,45 @@ class StringConstantsArtifact:
     def version_symbol(self) -> str | None:
         return self._version_symbol
 
-    def render_diff(self, new_value: dict[str, str], *, bump_version: bool = True) -> str:
+    def render_new_text(self, new_value: dict[str, str], *, bump_version: bool = True) -> str:
+        """Return the full mutated file text (the on-disk content after applying).
+
+        Unchanged constants keep their exact source span; only changed constants
+        are re-rendered (plus the version bump). Returns the original source
+        verbatim when nothing changed.
+        """
         source = self._source()
         spans = self._assign_spans(source)
         current = {s: spans[s][2] for s in self.symbols if s in spans}
 
-        # Which symbols actually changed?
         changed = {s: v for s, v in new_value.items() if s in current and v != current[s]}
         if not changed:
-            return ""
+            return source
 
-        # Build the set of (start, end, replacement_lines) edits.
         edits: list[tuple[int, int, list[str]]] = []
         for symbol, new_text in changed.items():
             start, end, _ = spans[symbol]
             edits.append((start, end, _render_assignment(symbol, new_text)))
 
-        # Bump the version constant in the same diff (if present).
+        # Bump the version constant in the same edit (if present).
         if bump_version and self._version_symbol and self._version_symbol in spans:
             v_start, v_end, v_val = spans[self._version_symbol]
             edits.append(
                 (v_start, v_end, _render_assignment(self._version_symbol, _bump_version(v_val)))
             )
 
-        old_lines = source.splitlines(keepends=True)
-        new_lines = list(old_lines)
+        new_lines = source.splitlines(keepends=True)
         # Apply edits bottom-to-top so earlier line numbers stay valid.
         for start, end, repl in sorted(edits, key=lambda e: e[0], reverse=True):
             block = "\n".join(repl) + "\n"
             new_lines[start - 1 : end] = [block]
-        new_text = "".join(new_lines)
+        return "".join(new_lines)
 
+    def render_diff(self, new_value: dict[str, str], *, bump_version: bool = True) -> str:
+        source = self._source()
+        new_text = self.render_new_text(new_value, bump_version=bump_version)
+        if new_text == source:
+            return ""
         rel_path = self.file_path.relative_to(self.repo_dir).as_posix()
         return make_git_patch(rel_path, source, new_text)
 
