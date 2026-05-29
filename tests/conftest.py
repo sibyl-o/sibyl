@@ -92,3 +92,24 @@ def _scrub_external_credentials(request, monkeypatch):
         return
     for var in _EXTERNAL_CREDENTIAL_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
+
+
+def pytest_collection_modifyitems(config, items):
+    """Give XGBoost-fitting (`@pytest.mark.slow`) tests headroom over the global
+    30s timeout.
+
+    The global ``timeout = 30`` (pyproject.toml) is a hang-guard — it catches a
+    hung CLI/SDK call masquerading as a flake. But ``slow``-marked tests
+    legitimately *fit models*; under self-hosted-runner CPU contention
+    (pytest-xdist workers + many concurrent CI jobs competing for cores) even
+    SIBYL_TEST_MODE's reduced params can blow past 30s of wall-clock — not
+    compute — and red the ``test (domains)`` shard with spurious Timeout
+    failures (a different trainer test each run). Granting only the slow tests
+    180s removes the contention race while keeping the 30s hang-guard in force
+    for every other test; 180s is still far short of a true hang.
+
+    A pre-existing explicit ``@pytest.mark.timeout(...)`` on a test always wins.
+    """
+    for item in items:
+        if item.get_closest_marker("slow") and not item.get_closest_marker("timeout"):
+            item.add_marker(pytest.mark.timeout(180))
