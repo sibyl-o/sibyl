@@ -68,6 +68,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.learning.claude_print_invoker import call_llm
+from sibyl.optim.pr_writer import draft_pr_from_diff
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +124,6 @@ _DEFAULT_GH_BIN = "gh"
 _DEFAULT_GIT_BIN = "git"
 _CLAUDE_TIMEOUT_S = 900
 _GIT_SUBPROC_TIMEOUT_S = 120
-_GH_SUBPROC_TIMEOUT_S = 180
 _GH_RERUN_WAIT_S = 1800  # 30 min — single attempt, not a poll loop
 _AUDIT_TAIL_MAX_LINES = 200
 _RELATED_EVENTS_MAX = 200
@@ -800,125 +800,33 @@ auto-clear kill switches or that disable risk gates.
     ) -> str | None:
         """Branch + commit + push + ``gh pr create --draft``.
 
-        Returns the PR URL on success, None on any failure. Failures are
-        logged but never raise — the caller falls back to investigation-
-        only Telegram.
+        Thin shim over :func:`sibyl.optim.pr_writer.draft_pr_from_diff` — this
+        builds the kill-switch-specific branch name, commit message, PR title,
+        and body; the generic helper drives git/gh (and restores HEAD on every
+        outcome). Returns the PR URL on success, None on any failure (the
+        caller falls back to investigation-only Telegram).
         """
         short_reason = (reason[:24] or "trip").replace("_", "-")
         branch = f"claude/auto-investigate-killswitch-{trip_id}-{short_reason}"
-        cwd = str(self._repo_dir)
-
-        # Snapshot HEAD so we can restore on failure.
-        try:
-            head_before = self._git(cwd, "rev-parse", "HEAD").strip()
-        except subprocess.CalledProcessError as exc:
-            logger.warning(
-                "kill_switch_investigator: rev-parse HEAD failed (%s); aborting PR creation", exc
-            )
-            return None
-
-        patch_path = Path(tempfile.mkstemp(suffix=".patch", dir=str(self._artifact_dir))[1])
-        patch_path.write_text(patch)
-
-        try:
-            self._git(cwd, "checkout", "-B", branch)
-        except subprocess.CalledProcessError as exc:
-            logger.warning("kill_switch_investigator: checkout -B failed: %s", exc)
-            patch_path.unlink(missing_ok=True)
-            return None
-
-        try:
-            self._git(cwd, "apply", "--3way", str(patch_path))
-        except subprocess.CalledProcessError as exc:
-            logger.warning("kill_switch_investigator: git apply failed: %s", exc)
-            self._restore_head(cwd, head_before, branch)
-            patch_path.unlink(missing_ok=True)
-            return None
-
-        try:
-            self._git(cwd, "add", "-A")
-            commit_msg = self._build_commit_message(
-                trip_id=trip_id, domain=domain, reason=reason, payload=payload
-            )
-            self._git(cwd, "commit", "-m", commit_msg)
-        except subprocess.CalledProcessError as exc:
-            logger.warning("kill_switch_investigator: commit failed: %s", exc)
-            self._restore_head(cwd, head_before, branch)
-            patch_path.unlink(missing_ok=True)
-            return None
-
-        try:
-            self._git(cwd, "push", "-u", _PR_REMOTE, branch)
-        except subprocess.CalledProcessError as exc:
-            logger.warning("kill_switch_investigator: push failed: %s", exc)
-            self._restore_head(cwd, head_before, branch)
-            patch_path.unlink(missing_ok=True)
-            return None
-
+        commit_msg = self._build_commit_message(
+            trip_id=trip_id, domain=domain, reason=reason, payload=payload
+        )
         title = f"auto-investigate killswitch: {(domain or 'global')} {reason}"
         body = self._build_pr_body(
             trip_id=trip_id, payload=payload, response=response, packet=packet
         )
-
-        try:
-            proc = self._subprocess_runner(
-                [
-                    _DEFAULT_GH_BIN,
-                    "pr",
-                    "create",
-                    "--draft",
-                    "--head",
-                    branch,
-                    "--title",
-                    title,
-                    "--body",
-                    body,
-                ],
-                cwd=cwd,
-                capture_output=True,
-                text=True,
-                timeout=_GH_SUBPROC_TIMEOUT_S,
-                check=True,
-                env=_scrubbed_env(),
-            )
-        except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
-            logger.warning("kill_switch_investigator: gh pr create unavailable: %s", exc)
-            return None
-        except subprocess.CalledProcessError as exc:
-            logger.warning(
-                "kill_switch_investigator: gh pr create exited %d: %s",
-                exc.returncode,
-                (exc.stderr or "")[:400],
-            )
-            return None
-        finally:
-            patch_path.unlink(missing_ok=True)
-
-        pr_url = self._extract_pr_url(proc.stdout)
-        if pr_url is None:
-            logger.warning(
-                "kill_switch_investigator: gh pr create returned no URL: %r",
-                (proc.stdout or "")[:400],
-            )
-            return None
-        logger.info("kill_switch_investigator: opened PR %s", pr_url)
-
-        # Return to the prior HEAD so the daemon doesn't sit on the
-        # investigation branch.
-        self._restore_head(cwd, head_before, None)
-        return pr_url
-
-    def _restore_head(self, cwd: str, head_before: str, branch: str | None) -> None:
-        try:
-            self._git(cwd, "checkout", head_before)
-        except subprocess.CalledProcessError:
-            logger.debug("kill_switch_investigator: HEAD restore failed", exc_info=True)
-        if branch is not None:
-            try:
-                # Best-effort local-branch delete; remote stays (it's the PR).
-                self._git(cwd, "branch", "-D", branch)
-            except subprocess.CalledProcessError:
-                pass
+        result = draft_pr_from_diff(
+            repo_dir=self._repo_dir,
+            diff=patch,
+            branch=branch,
+            commit_message=commit_msg,
+            pr_title=title,
+            pr_body=body,
+            subprocess_runner=self._subprocess_runner,
+            remote=_PR_REMOTE,
+            scratch_dir=self._artifact_dir,
+        )
+        return result.pr_url
 
     def _build_commit_message(
         self,
@@ -959,25 +867,6 @@ auto-clear kill switches or that disable risk gates.
             f"---\n\n"
         )
         return meta + response
-
-    def _extract_pr_url(self, stdout: str) -> str | None:
-        for line in reversed((stdout or "").splitlines()):
-            line = line.strip()
-            if line.startswith("http"):
-                return line
-        return None
-
-    def _git(self, cwd: str, *args: str) -> str:
-        proc = self._subprocess_runner(
-            [_DEFAULT_GIT_BIN, *args],
-            cwd=cwd,
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=_GIT_SUBPROC_TIMEOUT_S,
-            env=_scrubbed_env(),
-        )
-        return proc.stdout
 
     # ── CI rerun ──────────────────────────────────────────────────
 
