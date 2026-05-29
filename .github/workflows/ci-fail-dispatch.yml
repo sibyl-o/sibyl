@@ -101,6 +101,8 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false   # SEC-4
 
+      - uses: ./.github/actions/clean-runner-tmp   # HYG-6: step-1 invariant
+
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
           enable-cache: true

@@ -122,6 +122,10 @@ dev = [
     # advisory coverage job. No hard threshold (single-operator system);
     # surfaces coverage drift before it becomes a blind spot.
     "pytest-cov>=5.0",
+    # GAP-7 (audit 2026-05-29) — bandit SAST, the free-tier substitute for
+    # the (tier-gated) GitHub CodeQL. Gates on NEW findings only via a
+    # baseline (tests/bandit_baseline.json); config in [tool.bandit].
+    "bandit>=1.8",
     # Phase L.27 — pytest-testmon tracks per-test source coverage and
     # only re-runs tests whose covered source has changed since the
     # last run. Off by default; opt-in via SIBYL_USE_TESTMON=1 env or
@@ -229,6 +233,17 @@ strict = false
 warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true
+
+# GAP-7 (audit 2026-05-29): bandit SAST config. CI/pre-commit invoke
+# `bandit -c pyproject.toml -r src/sibyl -ll -ii -b tests/bandit_baseline.json`
+# — medium+ severity, medium+ confidence, gating only on findings NOT in
+# the baseline (the 60 pre-existing src/ findings audited safe-by-context:
+# f-string SQL on internal identifiers, /tmp IPC paths, SHA1 used for
+# non-security dedup hashing). Regenerate the baseline after a deliberate
+# triage with:
+#   uv run bandit -c pyproject.toml -r src/sibyl -ll -ii -f json -o tests/bandit_baseline.json
+[tool.bandit]
+exclude_dirs = ["tests", ".venv", "ocaml", "build", "dist"]
 
 [dependency-groups]
 dev = [
