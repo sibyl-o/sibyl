@@ -90,12 +90,15 @@ let parse_layer (json : Yojson.Safe.t) : (layer, string) result =
   with
   | exn -> Error (sprintf "parse_layer: %s" (Exn.to_string exn))
 
-(** Load a network from a JSON file.
-    Schema: \{ "layers": [\{ "weights": [[...]], "biases": [...], "activation": "relu" \}] \} *)
-let load (path : string) : (t, string) result =
+(** Parse a network from an already-decoded JSON value.
+    Schema: \{ "layers": [\{ "weights": [[...]], "biases": [...], "activation": "relu" \}] \}.
+
+    This is the single canonical parser. [load] (file), [load_from_string]
+    (stdin / IPC payload / socket frame), and the `nn-forward` CLI subcommand
+    all funnel through here so every input source shares one decoder — keep it
+    that way when the persistent `serve` daemon lands. *)
+let of_json (json : Yojson.Safe.t) : (t, string) result =
   try
-    let content = In_channel.read_all path in
-    let json = Yojson.Safe.from_string content in
     let layers_json =
       json
       |> Yojson.Safe.Util.member "layers"
@@ -135,8 +138,19 @@ let load (path : string) : (t, string) result =
            let output_dim = Array.length last.weights in
            Ok { layers; input_dim; output_dim })
   with
-  | Sys_error msg -> Error (sprintf "file error: %s" msg)
-  | exn -> Error (sprintf "load: %s" (Exn.to_string exn))
+  | exn -> Error (sprintf "of_json: %s" (Exn.to_string exn))
+
+(** Parse a network from a JSON string (stdin, IPC payload, socket frame). *)
+let load_from_string (content : string) : (t, string) result =
+  match Or_error.try_with (fun () -> Yojson.Safe.from_string content) with
+  | Error err -> Error (sprintf "load: invalid JSON: %s" (Error.to_string_hum err))
+  | Ok json -> of_json json
+
+(** Load a network from a JSON file. Thin wrapper over [load_from_string]. *)
+let load (path : string) : (t, string) result =
+  match Or_error.try_with (fun () -> In_channel.read_all path) with
+  | Error err -> Error (sprintf "file error: %s" (Error.to_string_hum err))
+  | Ok content -> load_from_string content
 
 (* ── Forward pass ─────────────────────────────── *)
 
@@ -180,11 +194,10 @@ let normalize (norm : normalizer) (input : float array) : float array =
     let std = Float.max norm.stds.(i) 1e-8 in
     (x -. norm.means.(i)) /. std)
 
-(** Load normalizer from JSON: \{ "means": [...], "stds": [...] \}. *)
-let load_normalizer (path : string) : (normalizer, string) result =
+(** Parse a normalizer from an already-decoded JSON value:
+    \{ "means": [...], "stds": [...] \}. Canonical decoder (see [of_json]). *)
+let normalizer_of_json (json : Yojson.Safe.t) : (normalizer, string) result =
   try
-    let content = In_channel.read_all path in
-    let json = Yojson.Safe.from_string content in
     let means =
       json
       |> Yojson.Safe.Util.member "means"
@@ -203,5 +216,16 @@ let load_normalizer (path : string) : (normalizer, string) result =
     then Error "means and stds length mismatch"
     else Ok { means; stds }
   with
-  | Sys_error msg -> Error (sprintf "file error: %s" msg)
   | exn -> Error (sprintf "load_normalizer: %s" (Exn.to_string exn))
+
+(** Parse a normalizer from a JSON string (stdin / IPC payload). *)
+let load_normalizer_from_string (content : string) : (normalizer, string) result =
+  match Or_error.try_with (fun () -> Yojson.Safe.from_string content) with
+  | Error err -> Error (sprintf "load_normalizer: invalid JSON: %s" (Error.to_string_hum err))
+  | Ok json -> normalizer_of_json json
+
+(** Load normalizer from a JSON file. Thin wrapper over [load_normalizer_from_string]. *)
+let load_normalizer (path : string) : (normalizer, string) result =
+  match Or_error.try_with (fun () -> In_channel.read_all path) with
+  | Error err -> Error (sprintf "load_normalizer file error: %s" (Error.to_string_hum err))
+  | Ok content -> load_normalizer_from_string content

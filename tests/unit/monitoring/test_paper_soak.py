@@ -32,7 +32,10 @@ class _FakeRegistry:
     def __init__(self, entries: list[_FakeEntry] | None = None) -> None:
         self._entries = entries or []
 
-    def list(self, *, domain: str | None = None, status: str | None = None) -> list[_FakeEntry]:
+    # Mirror ModelRegistry's real public method name (list_all). The mock
+    # previously exposed list(), which matched the buggy caller and let the
+    # AttributeError regression pass CI undetected (2026-05-29 audit).
+    def list_all(self, domain: str | None = None, status: str | None = None) -> list[_FakeEntry]:
         out = self._entries
         if domain is not None:
             out = [e for e in out if e.domain == domain]

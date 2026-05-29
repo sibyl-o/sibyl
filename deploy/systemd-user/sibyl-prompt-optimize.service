@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl prompt optimizer — drain PROMPT_OPTIMIZE tickets
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Claim + run up to 4 queued PROMPT_OPTIMIZE tickets. Each evolves a prompt
+# artifact against its eval panel, runs the hard gate stack, and opens a DRAFT
+# PR (human review required to merge — never auto-merged). Benign no-op when the
+# queue is empty. Tickets are produced explicitly via `sibyl optimize enqueue`
+# (or the flywheel), so this never opens surprise PRs on its own.
+ExecStart=/bin/bash -lc 'cd /home/sibyl/sibyl && uv run sibyl optimize consume --max 4'

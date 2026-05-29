@@ -138,20 +138,46 @@ class PredictionQualityGate:
                 details["data_freshness"] = "OK"
 
         # Check 3: Feature NaN ratio (audit finding C13: was configured but never checked)
+        #
+        # Stream D1 (2026-05-27): when the prediction carries
+        # `_model_feature_names`, restrict the denominator to that set —
+        # those are the features the model was actually trained on.
+        # The extractor declares a superset (e.g. crypto: 214 declared,
+        # 65 used by v17) of features that future model versions may
+        # consume; counting NaN against the superset penalises feature
+        # extraction work in flight and gates production traders on
+        # features they don't input. Documented in
+        # docs/plans/2026-05-27_crypto_schema_cleanup_stream_d.md.
         features = prediction.get("_features", {})
         if features and self.config.max_nan_ratio < 1.0:
             checks_run += 1
             import math
 
-            nan_count = sum(1 for v in features.values() if isinstance(v, float) and math.isnan(v))
-            total = len(features)
+            model_feature_names = prediction.get("_model_feature_names")
+            if model_feature_names:
+                # Defensive: if the model declares a feature the extractor
+                # didn't produce, that's a real upstream bug — surface it
+                # by counting it as NaN against the model's denominator
+                # (rather than silently shrinking to extractor.intersection).
+                relevant = {name: features.get(name, float("nan")) for name in model_feature_names}
+            else:
+                relevant = features
+
+            nan_count = sum(
+                1
+                for v in relevant.values()
+                if v is None or (isinstance(v, float) and math.isnan(v))
+            )
+            total = len(relevant)
             if total > 0:
                 nan_ratio = nan_count / total
                 if nan_ratio > self.config.max_nan_ratio:
                     checks_failed += 1
+                    scope = "model" if model_feature_names else "extractor"
                     reasons.append(
                         f"feature_nan_ratio: {nan_count}/{total} "
-                        f"({nan_ratio:.0%} > {self.config.max_nan_ratio:.0%})"
+                        f"({nan_ratio:.0%} > {self.config.max_nan_ratio:.0%}) "
+                        f"[{scope}-scope]"
                     )
                     details["nan_ratio"] = "BLOCKED"
                 else:

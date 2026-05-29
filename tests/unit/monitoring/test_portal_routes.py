@@ -1951,3 +1951,50 @@ class TestFestinaOcamlOutputs:
         (d / "vol_term.json").write_text("{not valid json")
         vt = client.get("/api/portal/festina/ocaml-outputs").json()["vol_term"]
         assert vt["status"] == "corrupt"
+
+
+class TestEquitiesHorizons:
+    """/api/portal/equities-horizons reads the real cohort checkpoint paths
+    (paper_equities_<H>d_state.json), not the never-written
+    equities_h<H>/paper_state.json. 2026-05-29 audit."""
+
+    def _write_state(self, project_root: Path, name: str, equity_cents: int, n_pos: int) -> None:
+        blob = {
+            "initial_equity_cents": 1_000_000,
+            "realized_pnl_cents": equity_cents - 1_000_000,
+            "unrealized_pnl_cents": 0,
+            "positions": {f"T{i}": {"quantity": 1} for i in range(n_pos)},
+            "pnl_history": [{"equity_cents": equity_cents}],
+        }
+        (project_root / "data" / name).write_text(json.dumps(blob))
+
+    def test_reads_primary_and_cohort_paths(self, client, project_root):
+        self._write_state(project_root, "paper_equities_state.json", 1_050_000, 9)
+        self._write_state(project_root, "paper_equities_30d_state.json", 1_010_000, 3)
+        self._write_state(project_root, "paper_equities_250d_state.json", 1_040_000, 7)
+        body = client.get("/api/portal/equities-horizons").json()
+        horizons = {h["horizon_days"]: h for h in body["horizons"]}
+        assert set(horizons) == {252, 30, 250}
+        assert horizons[252]["equity_cents"] == 1_050_000
+        assert horizons[252]["open_positions"] == 9
+        assert horizons[30]["equity_cents"] == 1_010_000
+        # Sorted ascending by horizon
+        assert [h["horizon_days"] for h in body["horizons"]] == [30, 250, 252]
+
+    def test_ignores_legacy_paths(self, client, project_root):
+        # The old (never-written) layout must NOT be picked up.
+        (project_root / "data" / "equities_h21").mkdir(parents=True, exist_ok=True)
+        self._write_state(project_root, "equities_h21/paper_state.json", 999, 1)
+        body = client.get("/api/portal/equities-horizons").json()
+        assert body["count"] == 0  # no real cohort files present
+
+    def test_empty_when_no_state(self, client, project_root):
+        body = client.get("/api/portal/equities-horizons").json()
+        assert (
+            body
+            == {
+                "horizons": [],
+                "count": 0,
+            }
+            or body["count"] == 0
+        )

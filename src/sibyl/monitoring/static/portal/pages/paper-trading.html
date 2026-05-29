@@ -50,15 +50,16 @@
 </div>
 
 <!-- Multi-horizon equities: per-horizon paper-trader sparklines so the
-     operator can see how the 21/42/63/84/175/252-day cohorts compare
-     to the canonical 252d trader. Closes audit 2026-05-24 §3c: the
+     operator can see how the 30/60/90/120/250-day cohorts compare to the
+     canonical primary book. Closes audit 2026-05-24 §3c: the
      /api/portal/equities-horizons endpoint already exists but had no
      consumer; the comparison ADR-002's revisit trigger cares about
-     (rolling Rank IC across horizons) was invisible. -->
+     (rolling Rank IC across horizons) was invisible. 2026-05-29 audit:
+     endpoint repointed to the real paper_equities_<H>d_state.json paths. -->
 <div class="widget" data-widget-id="paper-trading-horizons" style="margin-top: 8px">
   <div class="widget-header">
     <span class="title">Equities · multi-horizon comparison</span>
-    <span class="muted">21 / 42 / 63 / 84 / 175 / 252 day cohorts</span>
+    <span class="muted">primary + 30 / 60 / 90 / 120 / 250 day cohorts</span>
   </div>
   <div class="widget-body">
     <div id="paper-trading-horizons-mount"></div>
@@ -377,16 +378,26 @@
   function renderActivity(trades) {
     const root = document.getElementById("paper-trading-activity-mount");
     if (!root) return;
-    if (!Array.isArray(trades) || trades.length === 0) {
-      root.innerHTML = `<div class="muted" style="padding:12px">no recent paper fills</div>`;
-      return;
-    }
-    // Filter to paper fills only — defensive (API may return live fills too).
-    const paperFills = trades.filter(t => {
-      const acct = (t.account || t.exchange || "").toLowerCase();
-      return acct === "paper" || acct.startsWith("paper:") || !!t.paper_mode;
+    // /api/trades (read_trade_log) returns RAW JSONL records, unflattened:
+    //   {timestamp, event:"fill", data:{contract_id, side, price_cents, quantity, ...}}
+    // The old code filtered on t.account/t.exchange/t.paper_mode (never written
+    // to the fill JSONL) and read flat ts/contract_id/fill_price (nested under
+    // .data) → it rendered "no recent paper fills" unconditionally even with a
+    // full trade log. Normalize each record, keep only fills. (2026-05-29 audit.)
+    const fills = (Array.isArray(trades) ? trades : []).flatMap(t => {
+      const d = t.data || t;  // tolerate both nested and pre-flattened shapes
+      if ((t.event || d.event) !== "fill") return [];
+      return [{
+        ts: t.timestamp || d.timestamp || "",
+        domain: d.domain || t.domain || "",
+        contract_id: d.contract_id || "",
+        side: d.side || "",
+        quantity: d.quantity != null ? d.quantity : "",
+        fill_price: d.price_cents != null ? d.price_cents : (d.fill_price ?? null),
+        edge_cents: d.edge_cents ?? null,
+      }];
     });
-    if (paperFills.length === 0) {
+    if (fills.length === 0) {
       root.innerHTML = `<div class="muted" style="padding:12px">no recent paper fills</div>`;
       return;
     }
@@ -399,11 +410,12 @@
         { key: "contract_id", label: "Contract" },
         { key: "side", label: "Side" },
         { key: "quantity", label: "Qty" },
-        { key: "fill_price", label: "Fill" },
+        { key: "fill_price", label: "Fill",
+          render: r => r.fill_price == null ? "—" : `${r.fill_price}¢` },
         { key: "edge_cents", label: "Edge",
           render: r => r.edge_cents == null ? "—" : `${r.edge_cents}¢` },
       ],
-      rows: paperFills,
+      rows: fills,
     });
   }
 
@@ -476,7 +488,7 @@
   }
 
   // ─────────── 3c: multi-horizon equities sparklines ───────────
-  // One row per horizon (21/42/63/84/175/252-day cohort) sorted by
+  // One row per horizon (primary + 30/60/90/120/250-day cohort) sorted by
   // horizon. Each row shows the inline sparkline of pnl_history,
   // current equity, and open-positions count. The endpoint returns
   // pnl_history as either {ts, equity_cents} entries OR raw cent

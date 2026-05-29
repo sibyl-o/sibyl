@@ -1759,6 +1759,31 @@ class SettlementToLiveBridge:
             pass
 
 
+def _parse_timer_status(text: str) -> dict[str, Any]:
+    """Parse `systemctl status <unit>.timer` output into {timer_active, next_trigger}.
+
+    Pure helper (no I/O) so the parsing contract is unit-testable. Two
+    correctness traps it guards (2026-05-29 audit):
+
+    * ``Active:`` — match the state's FIRST TOKEN exactly, never a substring.
+      ``"active" in "Active: inactive (dead)"`` is True because "active" is a
+      substring of "inactive", which green-washed a dead/disabled timer as
+      ACTIVE on the markets page.
+    * ``Trigger:`` — a dead/disabled timer prints ``Trigger: n/a``; normalize
+      that (and ``-`` / empty) to ``None`` so the UI shows no-upcoming-fire
+      rather than the literal "n/a".
+    """
+    result: dict[str, Any] = {}
+    for line in text.split("\n"):
+        if "Active:" in line:
+            state = line.split("Active:", 1)[1].strip()  # "inactive (dead)" / "active (waiting)"
+            result["timer_active"] = bool(state) and state.split()[0] == "active"
+        if "Trigger:" in line:
+            trigger = line.strip().split("Trigger:")[1].strip()
+            result["next_trigger"] = None if trigger in ("n/a", "-", "") else trigger
+    return result
+
+
 def create_app(project_root: Path | None = None) -> Any:
     """Factory — creates the dashboard FastAPI app.
 
@@ -2582,7 +2607,12 @@ def create_app(project_root: Path | None = None) -> Any:
 
         # Build position list from active paper states
         positions: list[dict[str, Any]] = []
-        all_equity: list[int] = []
+        # Per-strategy equity curves — NOT a single flattened list. Flat-
+        # concatenating pnl_history across strategies of wildly different
+        # scale ($100k futures vs ~$1k nhl) injected fake ±80% boundary
+        # "days" into the return series and degenerated VaR (2026-05-29
+        # audit). daily_report pools per-strategy RETURNS instead.
+        per_strategy_equity: list[list[int | float]] = []
 
         for s in states:
             if s["version"] in deprecated:
@@ -2600,14 +2630,18 @@ def create_app(project_root: Path | None = None) -> Any:
                             "domain": domain,
                         }
                     )
-            # Collect equity history
-            for h in s.get("pnl_history", []):
-                eq = h.get("equity_cents")
-                if eq is not None:
-                    all_equity.append(int(eq))
+            # Collect this strategy's own equity curve (kept separate).
+            strat_equity: list[int | float] = [
+                int(h["equity_cents"])
+                for h in s.get("pnl_history", [])
+                if h.get("equity_cents") is not None
+            ]
+            if strat_equity:
+                per_strategy_equity.append(strat_equity)
 
-        equity_history: list[int | float] | None = all_equity or None  # type: ignore[assignment]
-        report = risk_analyzer.daily_report(positions, equity_history)
+        report = risk_analyzer.daily_report(
+            positions, equity_series_by_strategy=per_strategy_equity or None
+        )
         return risk_analyzer.report_to_dict(report)
 
     # -- Database health endpoint ---------------------------------------------
@@ -3003,11 +3037,7 @@ def create_app(project_root: Path | None = None) -> Any:
                 stderr=_aio.subprocess.PIPE,
             )
             stdout, _ = await _aio.wait_for(proc.communicate(), timeout=5)
-            for line in stdout.decode().split("\n"):
-                if "Active:" in line:
-                    result["timer_active"] = "active" in line
-                if "Trigger:" in line:
-                    result["next_trigger"] = line.strip().split("Trigger:")[1].strip()
+            result.update(_parse_timer_status(stdout.decode()))
         except Exception:
             result["timer_active"] = None
         return result

@@ -1535,3 +1535,49 @@ class TestReadFestina:
         assert out["staleness"]["is_stale"] is False
         assert out["staleness"]["age_days"] == 2.0
         assert out["override_rate_30d"] == pytest.approx(round(2 / 3, 3))
+
+
+class TestParseTimerStatus:
+    """_parse_timer_status — markets ingestion-timer parse (2026-05-29 audit).
+
+    The old `"active" in line` substring test reported a dead/disabled timer
+    as ACTIVE because "active" is a substring of "inactive"."""
+
+    def test_inactive_dead_is_not_active(self):
+        from sibyl.monitoring.ops_dashboard import _parse_timer_status
+
+        out = _parse_timer_status(
+            "● sibyl-ingest-equities.timer - Equities ingest\n"
+            "   Active: inactive (dead)\n"
+            "  Trigger: n/a\n"
+        )
+        assert out["timer_active"] is False  # NOT True (the substring bug)
+        assert out["next_trigger"] is None  # "n/a" normalized
+
+    def test_active_waiting_is_active(self):
+        from sibyl.monitoring.ops_dashboard import _parse_timer_status
+
+        out = _parse_timer_status(
+            "   Active: active (waiting) since Thu 2026-05-29 06:00:00 UTC\n"
+            "  Trigger: Fri 2026-05-30 06:00:00 UTC; 18h left\n"
+        )
+        assert out["timer_active"] is True
+        assert out["next_trigger"] == "Fri 2026-05-30 06:00:00 UTC; 18h left"
+
+    def test_failed_state_is_not_active(self):
+        from sibyl.monitoring.ops_dashboard import _parse_timer_status
+
+        out = _parse_timer_status("   Active: failed (Result: exit-code)\n")
+        assert out["timer_active"] is False
+
+    def test_dash_trigger_normalized(self):
+        from sibyl.monitoring.ops_dashboard import _parse_timer_status
+
+        out = _parse_timer_status("   Active: active (waiting)\n  Trigger: -\n")
+        assert out["timer_active"] is True
+        assert out["next_trigger"] is None
+
+    def test_empty_output_yields_no_keys(self):
+        from sibyl.monitoring.ops_dashboard import _parse_timer_status
+
+        assert _parse_timer_status("") == {}

@@ -2167,6 +2167,87 @@ let festina_write_command =
                     e;
                   exit 1)))
 
+(* ── nn-forward subcommand ────────────────────── *)
+
+(** Run [Nn_inference] forward passes over a JSON request read from stdin and
+    emit the outputs as JSON to stdout. This is the shared quant-kernel boundary
+    (ADR-007): Python invokes `sibyl-dx nn-forward` so its hedge-policy inference
+    runs the *same* OCaml code path the production `Deep_hedger` strategy uses,
+    rather than a hand-maintained NumPy twin. It is also the exact wire protocol
+    the future persistent `serve` daemon will speak — a strict subset.
+
+    Request : \{ "weights": \{ "layers": [...] \},
+                "normalizer": \{ "means": [...], "stds": [...] \}?,
+                "inputs": [[float, ...], ...] \}
+    Response: \{ "outputs": [[float, ...], ...] \}
+    On any error, prints \{ "error": "<msg>" \} to stdout and exits 1. *)
+let nn_forward_command =
+  Command.basic
+    ~summary:
+      "Run Nn_inference forward passes over a JSON request from stdin \
+       (shared quant kernel; emits {\"outputs\":[[...]]} on stdout)"
+    (Command.Param.return (fun () ->
+       let emit json =
+         printf "%s\n" (Yojson.Safe.to_string json);
+         Out_channel.flush Out_channel.stdout
+       in
+       let fail msg =
+         emit (`Assoc [ "error", `String msg ]);
+         exit 1
+       in
+       let content = In_channel.input_all In_channel.stdin in
+       let json =
+         match Or_error.try_with (fun () -> Yojson.Safe.from_string content) with
+         | Ok j -> j
+         | Error e -> fail (sprintf "invalid JSON on stdin: %s" (Error.to_string_hum e))
+       in
+       let net =
+         match Sibyl_nn.Nn_inference.of_json (Yojson.Safe.Util.member "weights" json) with
+         | Ok n -> n
+         | Error e -> fail (sprintf "weights: %s" e)
+       in
+       let normalizer =
+         match Yojson.Safe.Util.member "normalizer" json with
+         | `Null -> None
+         | nj ->
+           (match Sibyl_nn.Nn_inference.normalizer_of_json nj with
+            | Ok n -> Some n
+            | Error e -> fail (sprintf "normalizer: %s" e))
+       in
+       let rows =
+         match
+           Or_error.try_with (fun () ->
+             json
+             |> Yojson.Safe.Util.member "inputs"
+             |> Yojson.Safe.Util.to_list
+             |> List.map ~f:(fun row ->
+               row
+               |> Yojson.Safe.Util.to_list
+               |> List.map ~f:Sibyl_nn.Nn_inference.json_to_float
+               |> Array.of_list))
+         with
+         | Ok r -> r
+         | Error e -> fail (sprintf "inputs: %s" (Error.to_string_hum e))
+       in
+       let outputs =
+         match
+           Or_error.try_with (fun () ->
+             List.map rows ~f:(fun raw ->
+               let x =
+                 match normalizer with
+                 | Some norm -> Sibyl_nn.Nn_inference.normalize norm raw
+                 | None -> raw
+               in
+               `List
+                 (Sibyl_nn.Nn_inference.forward net x
+                  |> Array.to_list
+                  |> List.map ~f:(fun f -> `Float f))))
+         with
+         | Ok o -> o
+         | Error e -> fail (sprintf "forward: %s" (Error.to_string_hum e))
+       in
+       emit (`Assoc [ "outputs", `List outputs ])))
+
 (* ── Main ────────────────────────────────────── *)
 
 let command =
@@ -2183,6 +2264,7 @@ let command =
     ; "status", status_command
     ; "backtest", backtest_command
     ; "festina-write", festina_write_command
+    ; "nn-forward", nn_forward_command
     ]
 
 let () = Command_unix.run ~version:"0.3.0" command

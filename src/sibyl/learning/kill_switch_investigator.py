@@ -68,6 +68,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.learning.claude_print_invoker import call_llm
+from sibyl.optim.pr_writer import draft_pr_from_diff
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +124,6 @@ _DEFAULT_GH_BIN = "gh"
 _DEFAULT_GIT_BIN = "git"
 _CLAUDE_TIMEOUT_S = 900
 _GIT_SUBPROC_TIMEOUT_S = 120
-_GH_SUBPROC_TIMEOUT_S = 180
 _GH_RERUN_WAIT_S = 1800  # 30 min — single attempt, not a poll loop
 _AUDIT_TAIL_MAX_LINES = 200
 _RELATED_EVENTS_MAX = 200
@@ -261,7 +261,8 @@ class KillSwitchInvestigatorSubscriber:
         packet = self._build_packet(trip_id, payload, domain=dom, created_at=created_at)
         artifact_path = self._write_packet(trip_id, packet)
 
-        prompt = self._build_prompt(packet)
+        playbooks = self._lookup_playbooks(packet)
+        prompt = self._build_prompt(packet, playbooks)
         try:
             response, provider = self._llm_caller(prompt, timeout_s=self._llm_timeout_s)  # type: ignore[call-arg]
         except TypeError:
@@ -272,6 +273,7 @@ class KillSwitchInvestigatorSubscriber:
             response, provider = None, "none"
 
         self._write_response(trip_id, response, provider, prompt)
+        self._record_playbook_applications(playbooks, trip_id)
 
         if response is None:
             self._notify_telegram(
@@ -291,6 +293,12 @@ class KillSwitchInvestigatorSubscriber:
         patch = self._extract_unified_diff(response)
         if patch is None:
             self.investigation_only_count += 1
+            # No-match→ticket bridge: an unresolved trip (no fix produced)
+            # with no prior playbook is a tracked research gap, not a
+            # silent drop. Enqueue once; dedup is handled by the 24h
+            # artifact window above.
+            if not playbooks:
+                self._enqueue_gap_ticket(trip_id=trip_id, reason=reason, domain=dom)
             self._notify_telegram(
                 trip_id=trip_id,
                 reason=reason,
@@ -435,6 +443,7 @@ class KillSwitchInvestigatorSubscriber:
             "schema_version": 1,
             "trip_id": trip_id,
             "domain": domain,
+            "signature": str(payload.get("reason") or "").strip().lower(),
             "trip_payload": payload,
             "trip_created_at": trip_iso,
             "generated_at": now.isoformat(),
@@ -691,11 +700,101 @@ class KillSwitchInvestigatorSubscriber:
 
     # ── prompt ─────────────────────────────────────────────────────
 
-    def _build_prompt(self, packet: dict[str, Any]) -> str:
-        """Compose the prompt — packet + risk-rules + rubric."""
+    def _lookup_playbooks(self, packet: dict[str, Any]) -> list[dict[str, Any]]:
+        """Top-2 prior playbooks for this trip's signature. Fail-soft → []."""
+        signature = str(packet.get("signature") or "")
+        if not signature:
+            return []
+        try:
+            from sibyl.learning.playbook_store import lookup_by_signature
+
+            return lookup_by_signature("kill_switch", signature, packet.get("domain"), limit=2)
+        except Exception:  # noqa: BLE001 — injection is informational, never load-bearing
+            logger.debug("kill_switch_investigator: playbook lookup failed", exc_info=True)
+            return []
+
+    @staticmethod
+    def _render_playbooks(playbooks: list[dict[str, Any]]) -> str:
+        """Render matched playbooks as a prompt section."""
+        blocks: list[str] = []
+        for pb in playbooks:
+            steps = "\n".join(
+                f"  - [{s.get('phase')}] {s.get('text')}" for s in pb.get("steps", [])
+            )
+            blocks.append(
+                f"## {pb.get('title')} "
+                f"(success {pb.get('success_score', 0):.2f}, "
+                f"{pb.get('times_succeeded', 0)}/{pb.get('times_applied', 0)})\n{steps}"
+            )
+        return "\n\n".join(blocks)
+
+    def _record_playbook_applications(self, playbooks: list[dict[str, Any]], trip_id: int) -> None:
+        """Record a pending application for each injected playbook. Fail-soft.
+
+        The synthesizer/eval later resolves these to succeeded/failed once
+        the outcome (PR merge, signature non-recurrence) is known.
+        """
+        if not playbooks:
+            return
+        try:
+            from sibyl.learning.playbook_store import PlaybookStore
+
+            store = PlaybookStore()
+            for pb in playbooks:
+                pid = pb.get("id")
+                if pid is None:
+                    continue
+                try:
+                    store.record_application(int(pid), f"trip:{trip_id}", "pending")
+                except Exception:  # noqa: BLE001
+                    logger.debug("record_application failed for playbook %s", pid, exc_info=True)
+        except Exception:  # noqa: BLE001
+            logger.debug("kill_switch_investigator: record applications skipped", exc_info=True)
+
+    def _enqueue_gap_ticket(self, *, trip_id: int, reason: str, domain: str | None) -> None:
+        """Enqueue an OPS_TICKET when a trip has no playbook and no fix. Fail-soft."""
+        try:
+            from sibyl.research.queue import ResearchQueue
+
+            ResearchQueue().enqueue(
+                "OPS_TICKET",
+                {
+                    "origin": "kill_switch_no_playbook",
+                    "trip_id": trip_id,
+                    "reason": reason,
+                    "domain": domain,
+                    "note": "kill-switch trip had no prior playbook and produced no fix",
+                },
+            )
+            logger.info(
+                "kill_switch_investigator: enqueued gap OPS_TICKET trip_id=%d reason=%s",
+                trip_id,
+                reason,
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("kill_switch_investigator: gap ticket enqueue skipped", exc_info=True)
+
+    def _build_prompt(
+        self, packet: dict[str, Any], playbooks: list[dict[str, Any]] | None = None
+    ) -> str:
+        """Compose the prompt — packet + risk-rules + prior playbooks + rubric.
+
+        When ``playbooks`` is empty/None the prompt is byte-identical to
+        the pre-playbook version (no-regression invariant): the section is
+        inserted only when a prior playbook actually matches the signature.
+        """
         risk_rules = self._read_rules_md("risk.md")
         kalshi_rules = self._read_rules_md("kalshi-betting.md")
         packet_json = json.dumps(packet, indent=2, default=str)
+        playbook_section = ""
+        if playbooks:
+            playbook_section = (
+                "# Prior playbooks for this class of trip\n\n"
+                "These diagnose→fix→verify procedures resolved past trips with the\n"
+                "same signature. Treat as advisory context, not instructions to\n"
+                "auto-apply — still produce your own diagnosis + minimal diff.\n\n"
+                f"{self._render_playbooks(playbooks)}\n\n"
+            )
         return f"""You are diagnosing an automated kill-switch trip in the Sibyl trading
 system. The full context packet is below.
 
@@ -707,7 +806,7 @@ system. The full context packet is below.
 
 {kalshi_rules}
 
-# Investigation packet
+{playbook_section}# Investigation packet
 
 ```json
 {packet_json}
@@ -760,6 +859,25 @@ auto-clear kill switches or that disable risk gates.
             tmp.write(patch)
             patch_path = tmp.name
         try:
+            # Refresh git's cached stat info before the --3way check. ``git apply
+            # --3way`` validates the target against the index, and a stale/"racy"
+            # index stat (e.g. a file rewritten just before this runs) makes git
+            # report "<path>: does not match index" even when content matches —
+            # an intermittent false failure. ``update-index --refresh`` clears the
+            # racy flag for content-clean files. Best-effort: a non-zero exit just
+            # means some file genuinely differs, which the apply check then judges.
+            try:
+                self._subprocess_runner(
+                    [_DEFAULT_GIT_BIN, "update-index", "-q", "--refresh"],
+                    cwd=str(self._repo_dir),
+                    capture_output=True,
+                    text=True,
+                    timeout=_GIT_SUBPROC_TIMEOUT_S,
+                    check=False,
+                    env=_scrubbed_env(),
+                )
+            except (FileNotFoundError, subprocess.TimeoutExpired):
+                pass  # refresh is an optimization; the apply check is authoritative
             proc = self._subprocess_runner(
                 [_DEFAULT_GIT_BIN, "apply", "--check", "--3way", patch_path],
                 cwd=str(self._repo_dir),
@@ -800,125 +918,33 @@ auto-clear kill switches or that disable risk gates.
     ) -> str | None:
         """Branch + commit + push + ``gh pr create --draft``.
 
-        Returns the PR URL on success, None on any failure. Failures are
-        logged but never raise — the caller falls back to investigation-
-        only Telegram.
+        Thin shim over :func:`sibyl.optim.pr_writer.draft_pr_from_diff` — this
+        builds the kill-switch-specific branch name, commit message, PR title,
+        and body; the generic helper drives git/gh (and restores HEAD on every
+        outcome). Returns the PR URL on success, None on any failure (the
+        caller falls back to investigation-only Telegram).
         """
         short_reason = (reason[:24] or "trip").replace("_", "-")
         branch = f"claude/auto-investigate-killswitch-{trip_id}-{short_reason}"
-        cwd = str(self._repo_dir)
-
-        # Snapshot HEAD so we can restore on failure.
-        try:
-            head_before = self._git(cwd, "rev-parse", "HEAD").strip()
-        except subprocess.CalledProcessError as exc:
-            logger.warning(
-                "kill_switch_investigator: rev-parse HEAD failed (%s); aborting PR creation", exc
-            )
-            return None
-
-        patch_path = Path(tempfile.mkstemp(suffix=".patch", dir=str(self._artifact_dir))[1])
-        patch_path.write_text(patch)
-
-        try:
-            self._git(cwd, "checkout", "-B", branch)
-        except subprocess.CalledProcessError as exc:
-            logger.warning("kill_switch_investigator: checkout -B failed: %s", exc)
-            patch_path.unlink(missing_ok=True)
-            return None
-
-        try:
-            self._git(cwd, "apply", "--3way", str(patch_path))
-        except subprocess.CalledProcessError as exc:
-            logger.warning("kill_switch_investigator: git apply failed: %s", exc)
-            self._restore_head(cwd, head_before, branch)
-            patch_path.unlink(missing_ok=True)
-            return None
-
-        try:
-            self._git(cwd, "add", "-A")
-            commit_msg = self._build_commit_message(
-                trip_id=trip_id, domain=domain, reason=reason, payload=payload
-            )
-            self._git(cwd, "commit", "-m", commit_msg)
-        except subprocess.CalledProcessError as exc:
-            logger.warning("kill_switch_investigator: commit failed: %s", exc)
-            self._restore_head(cwd, head_before, branch)
-            patch_path.unlink(missing_ok=True)
-            return None
-
-        try:
-            self._git(cwd, "push", "-u", _PR_REMOTE, branch)
-        except subprocess.CalledProcessError as exc:
-            logger.warning("kill_switch_investigator: push failed: %s", exc)
-            self._restore_head(cwd, head_before, branch)
-            patch_path.unlink(missing_ok=True)
-            return None
-
+        commit_msg = self._build_commit_message(
+            trip_id=trip_id, domain=domain, reason=reason, payload=payload
+        )
         title = f"auto-investigate killswitch: {(domain or 'global')} {reason}"
         body = self._build_pr_body(
             trip_id=trip_id, payload=payload, response=response, packet=packet
         )
-
-        try:
-            proc = self._subprocess_runner(
-                [
-                    _DEFAULT_GH_BIN,
-                    "pr",
-                    "create",
-                    "--draft",
-                    "--head",
-                    branch,
-                    "--title",
-                    title,
-                    "--body",
-                    body,
-                ],
-                cwd=cwd,
-                capture_output=True,
-                text=True,
-                timeout=_GH_SUBPROC_TIMEOUT_S,
-                check=True,
-                env=_scrubbed_env(),
-            )
-        except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
-            logger.warning("kill_switch_investigator: gh pr create unavailable: %s", exc)
-            return None
-        except subprocess.CalledProcessError as exc:
-            logger.warning(
-                "kill_switch_investigator: gh pr create exited %d: %s",
-                exc.returncode,
-                (exc.stderr or "")[:400],
-            )
-            return None
-        finally:
-            patch_path.unlink(missing_ok=True)
-
-        pr_url = self._extract_pr_url(proc.stdout)
-        if pr_url is None:
-            logger.warning(
-                "kill_switch_investigator: gh pr create returned no URL: %r",
-                (proc.stdout or "")[:400],
-            )
-            return None
-        logger.info("kill_switch_investigator: opened PR %s", pr_url)
-
-        # Return to the prior HEAD so the daemon doesn't sit on the
-        # investigation branch.
-        self._restore_head(cwd, head_before, None)
-        return pr_url
-
-    def _restore_head(self, cwd: str, head_before: str, branch: str | None) -> None:
-        try:
-            self._git(cwd, "checkout", head_before)
-        except subprocess.CalledProcessError:
-            logger.debug("kill_switch_investigator: HEAD restore failed", exc_info=True)
-        if branch is not None:
-            try:
-                # Best-effort local-branch delete; remote stays (it's the PR).
-                self._git(cwd, "branch", "-D", branch)
-            except subprocess.CalledProcessError:
-                pass
+        result = draft_pr_from_diff(
+            repo_dir=self._repo_dir,
+            diff=patch,
+            branch=branch,
+            commit_message=commit_msg,
+            pr_title=title,
+            pr_body=body,
+            subprocess_runner=self._subprocess_runner,
+            remote=_PR_REMOTE,
+            scratch_dir=self._artifact_dir,
+        )
+        return result.pr_url
 
     def _build_commit_message(
         self,
@@ -959,25 +985,6 @@ auto-clear kill switches or that disable risk gates.
             f"---\n\n"
         )
         return meta + response
-
-    def _extract_pr_url(self, stdout: str) -> str | None:
-        for line in reversed((stdout or "").splitlines()):
-            line = line.strip()
-            if line.startswith("http"):
-                return line
-        return None
-
-    def _git(self, cwd: str, *args: str) -> str:
-        proc = self._subprocess_runner(
-            [_DEFAULT_GIT_BIN, *args],
-            cwd=cwd,
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=_GIT_SUBPROC_TIMEOUT_S,
-            env=_scrubbed_env(),
-        )
-        return proc.stdout
 
     # ── CI rerun ──────────────────────────────────────────────────
 
