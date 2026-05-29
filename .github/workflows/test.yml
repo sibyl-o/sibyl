@@ -196,14 +196,11 @@ jobs:
           restore-keys: |
             opam-${{ runner.os }}-${{ runner.name }}--
 
-      - name: Cache dune _build
-        id: dune-cache
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: ocaml/_build
-          key: dune-build-${{ runner.os }}-${{ runner.name }}--${{ hashFiles('ocaml/sibyl_dx.opam', 'ocaml/dune-project', 'ocaml/lib/**/*.ml', 'ocaml/lib/**/*.mli', 'ocaml/test/**/*.ml') }}
-          restore-keys: |
-            dune-build-${{ runner.os }}-${{ runner.name }}--
+      # PERF-1 (2026-05-29): the dune `_build` actions/cache was removed —
+      # it was ~600MB/runner of the 10GB Actions-cache budget for a ~60s
+      # saving. A clean `dune build` below recompiles from scratch; cheap
+      # vs the eviction churn the oversized cache caused. The opam switch
+      # cache above stays (rebuilding it is the expensive ~3-5min path).
 
       - name: Install dependencies
         if: steps.opam-cache.outputs.cache-hit != 'true'
