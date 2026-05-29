@@ -18,6 +18,8 @@ set -uo pipefail
 # COVERAGE_RESULT added 2026-05-29 (GAP-5); default keeps the script
 # runnable if invoked before the coverage job is wired everywhere.
 COVERAGE_RESULT="${COVERAGE_RESULT:-skipped}"
+# INTEGRATION_RESULT added 2026-05-29 (COR-9 nightly integration).
+INTEGRATION_RESULT="${INTEGRATION_RESULT:-skipped}"
 
 LABEL="nightly-report"
 REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY required}"
@@ -73,6 +75,7 @@ body=$(cat <<EOF
 |---|---|
 | full-suite | $(status_emoji "$FULL_SUITE_RESULT") $FULL_SUITE_RESULT — \`$unit_summary\` |
 | coverage | $(status_emoji "$COVERAGE_RESULT") $COVERAGE_RESULT — \`$cov_summary\` |
+| integration (main tip) | $(status_emoji "$INTEGRATION_RESULT") $INTEGRATION_RESULT |
 | pip-audit | $(status_emoji "$PIP_AUDIT_RESULT") $PIP_AUDIT_RESULT — $vuln_count vulnerabilities |
 | runner-roll-call | $(status_emoji "$ROLL_CALL_RESULT") $roll_call_summary |
 
