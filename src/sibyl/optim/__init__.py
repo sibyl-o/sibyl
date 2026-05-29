@@ -32,7 +32,11 @@ from sibyl.optim.gates import (
 )
 from sibyl.optim.loop import OptimizeBudget, optimize, pareto_frontier
 from sibyl.optim.mutator import ReflectiveMutator
+from sibyl.optim.pr_step import open_optimization_pr
 from sibyl.optim.pr_writer import PRResult, draft_pr_from_diff
+from sibyl.optim.registry import OptimizationRun, record_run
+from sibyl.optim.rewards import RewardBundle, build_artifact, get_reward, list_artifacts
+from sibyl.optim.runner import OptimizationResult, run_optimization
 
 __all__ = [
     "Artifact",
@@ -41,16 +45,25 @@ __all__ = [
     "GateDecision",
     "GateReport",
     "Lineage",
+    "OptimizationResult",
+    "OptimizationRun",
     "OptimizeBudget",
     "PRResult",
     "ReflectiveMutator",
+    "RewardBundle",
     "ScoreResult",
     "StringConstantsArtifact",
     "StructuralReport",
     "Trace",
+    "build_artifact",
     "diff_size",
     "draft_pr_from_diff",
+    "get_reward",
+    "list_artifacts",
+    "open_optimization_pr",
     "optimize",
     "pareto_frontier",
+    "record_run",
     "run_gate_stack",
+    "run_optimization",
 ]
