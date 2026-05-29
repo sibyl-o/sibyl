@@ -1,0 +1,27 @@
+[Unit]
+Description=Sibyl killswitch-investigator periodic restart (workaround for wedged LISTEN connection)
+Documentation=file:/home/sibyl/sibyl/src/sibyl/learning/kill_switch_investigator.py
+
+# Why this exists (2026-05-26):
+#   Twice now (2026-05-25 AM + 2026-05-26 AM) the killswitch-investigator
+#   daemon has gone silent overnight despite:
+#     - process alive (active running, no crash)
+#     - PG backend present and idle on LISTEN sibyl_kill_switch
+#     - journal verified working (manual NOTIFY produces log lines)
+#   The PG NOTIFY simply doesn't reach the daemon. Most likely a wedged
+#   TCP keepalive on the LISTEN connection that ``select()`` can't detect
+#   (select returns 'readable' but conn.poll() returns no notifications),
+#   so the daemon's exception-driven reconnect logic in
+#   ``KillSwitchInvestigatorDaemon._run`` never fires.
+#
+#   The right fix is heartbeat-driven reconnect (Phase 2). Until then,
+#   bouncing the daemon every 6h guarantees the worst-case silent
+#   window is ≤ 6h instead of "indefinite until operator restarts."
+#
+#   Each restart re-issues LISTEN on a fresh PG connection AND logs
+#   the new producer id, so a working investigator is visible in the
+#   journal within ~3s of every fire.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --user restart sibyl-killswitch-investigator.service

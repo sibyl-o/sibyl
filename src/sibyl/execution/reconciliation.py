@@ -295,6 +295,19 @@ class Reconciler:
         all_contracts = set(local_map.keys()) | set(exchange_map.keys())
         report.positions_checked = len(all_contracts)
 
+        # Empty-local-book defense (2026-05-26 follow-up to PR #430's B fix):
+        # When the local book is empty (just started, or just cleared post-
+        # halt), exchange-only positions are either (a) ghost positions from
+        # a previous session that should not be reconstructed, or (b) real
+        # positions that need adoption via auto_fix. Either way, they are
+        # NOT critical drift — there is no decision-making mismatch on an
+        # empty local book. Downgrading severity to "warning" prevents the
+        # consecutive-critical escalator from incrementing AT THE SOURCE,
+        # which is cleaner than relying on the LiveTrader-side guard alone
+        # (defense-in-depth: both layers protect against this false-positive
+        # cluster that has hit 16+ times since 2026-05-14).
+        is_local_book_empty = len(self._local_positions) == 0
+
         for contract_id in all_contracts:
             local = local_map.get(contract_id)
             exchange = exchange_map.get(contract_id)
@@ -314,7 +327,12 @@ class Reconciler:
                 )
 
             elif exchange and not local:
-                # Exchange has a position we don't know about
+                # Exchange has a position we don't know about.
+                # If local book is entirely empty this is the adoption-or-ghost
+                # case (above) — downgrade to warning so the consecutive-
+                # critical escalator does not fire on a freshly-started
+                # paper book.
+                missing_severity = "warning" if is_local_book_empty else "critical"
                 report.discrepancies.append(
                     Discrepancy(
                         category="position",
@@ -322,7 +340,7 @@ class Reconciler:
                         description="Missing position — exchange has position, local does not",
                         local_value="none",
                         exchange_value=f"{exchange.side.value} {exchange.quantity}",
-                        severity="critical",
+                        severity=missing_severity,
                         auto_fixable=True,
                     )
                 )
@@ -381,12 +399,19 @@ class Reconciler:
         if self._position_adopter is None:
             return
 
+        # Accept BOTH critical and warning for "Missing position" — the
+        # 2026-05-26 empty-local-book fix downgrades the severity to
+        # warning when local is empty (to suppress the escalation
+        # false-positive cluster), but the auto-adopt path is exactly
+        # what should run in that case (broker positions need bringing
+        # into local view). The severity downgrade affects only the
+        # kill-switch escalator, not the adoption logic.
         eligible = [
             d
             for d in report.discrepancies
             if d.category == "position"
             and d.auto_fixable
-            and d.severity == "critical"
+            and d.severity in ("critical", "warning")
             and d.description.startswith("Missing position")
         ]
         if not eligible:

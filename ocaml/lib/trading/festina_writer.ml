@@ -379,7 +379,19 @@ let stress_headroom_score_of_surface
              with
              | None -> None
              | Some simulated_tail ->
-               Some { tail_headroom = simulated_tail -. q025 })
+               let headroom = simulated_tail -. q025 in
+               (* Defense-in-depth (2026-05-27): even after the
+                  calibrator's parameter bounds + the simulator's
+                  -1.0 floor, a tail_headroom whose magnitude exceeds
+                  1.0 is implausible — it'd mean the surface implies
+                  the 1-day tail-loss is wildly worse than the 1y
+                  realized baseline. Drop the Bates path entirely
+                  and fall through to the SVI-wing proxy. Reduces
+                  production noise from outliers that slip past the
+                  upstream gates. *)
+               if Float.(Float.abs headroom > 1.0)
+               then None
+               else Some { tail_headroom = headroom })
         end
       | _ -> None
   in
@@ -388,7 +400,19 @@ let stress_headroom_score_of_surface
   | None ->
     (match surface.svi_params with
      | None -> None
-     | Some p -> Some { tail_headroom = -.(p.b *. (1.0 -. p.rho)) })
+     | Some p ->
+       let proxy = -.(p.b *. (1.0 -. p.rho)) in
+       (* 2026-05-27: the SVI-wing proxy has no upper bound either —
+          an SVI fit with b=70 on a thin/illiquid surface yields a
+          proxy of -70 with no warning. Same physical-plausibility
+          argument as the Bates path: a tail_headroom magnitude > 1.0
+          means the model is broken, not that the market is in
+          extremis. Drop the row entirely so the downstream consumer
+          sees a missing entry (and reverts to zero contribution)
+          rather than a wild outlier. *)
+       if Float.(Float.abs proxy > 1.0)
+       then None
+       else Some { tail_headroom = proxy })
 
 let compute_stress_headroom_payload
     ?(realized_tail_lookup : (string * (float * float)) list = [])

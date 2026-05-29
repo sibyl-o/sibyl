@@ -54,7 +54,7 @@ ExecStart=/bin/bash -c '\
   "$UV" score-ocaml-vrp             --universe "$UNIVERSE" --out "$DATA/vrp.json"             $READ_MODE && \
   "$UV" score-ocaml-stress-headroom --universe "$UNIVERSE" --out "$DATA/stress_headroom.json" $READ_MODE && \
   if [[ "$MODE" == "--shadow" ]]; then \
-    cd /home/sibyl/sibyl && "$PYBIN" scripts/festina_shadow_emit.py emit --universe "$UNIVERSE"; \
+    cd /home/sibyl/sibyl && "$PYBIN" scripts/festina_shadow_emit.py --universe "$UNIVERSE"; \
   fi \
 '
 

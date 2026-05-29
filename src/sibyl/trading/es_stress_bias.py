@@ -38,6 +38,12 @@ class StressBiasResult:
     future allocator wiring can show the operator WHY a particular share
     was recommended, not just the number. Surfaces the same fields the
     soak runbook uses for human review.
+
+    ``es_mean`` holds the stress-signal magnitude for whichever source
+    produced this result: the ES Bates tail-headroom mean for the
+    ``es_bates`` source, or the VIX z-score for the ``vix`` source
+    (FU2 PR-7). ``source`` disambiguates; it defaults to ``"es_bates"``
+    for backward compatibility with the PR-6c artifact serializer.
     """
 
     futures_share: float
@@ -48,6 +54,7 @@ class StressBiasResult:
     sign_agreement: bool | None
     biased: bool
     reason: str
+    source: str = "es_bates"
 
 
 def compute_futures_share_bias(
