@@ -11,7 +11,10 @@ coerces string/float values to int.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
+
+import pytest
 
 from sibyl.monitoring.reconciliation_report import DailyReconciler
 
@@ -73,3 +76,144 @@ def test_malformed_value_treated_as_zero(tmp_path: Path) -> None:
 def test_missing_checkpoint_returns_empty(tmp_path: Path) -> None:
     out = _reconciler(tmp_path / "absent.json")._read_checkpoint()
     assert out == {}
+
+
+# ─── Balance equity formula (2026-05-29 double-count fix) ───────────────────
+#
+# The exchange's get_balance_cents() returns TOTAL account equity (cash +
+# market value of holdings). The reader must produce a comparable internal
+# equity. The previous `cash + realized_pnl` double-counted realized P&L
+# (cash already reflects it) → ~$85k phantom balance diff → daily false halt.
+
+
+def test_equity_prefers_top_level_equity_cents(tmp_path: Path) -> None:
+    """Priority 1: the authoritative snapshot the equities trader persists."""
+    cp = tmp_path / "state.json"
+    cp.write_text(
+        json.dumps(
+            {
+                "positions": {"AXON": {"quantity": 1, "market_value_cents": 40000}},
+                "cash_cents": 9_476_847,
+                "realized_pnl_cents": 8_852_764,  # must be IGNORED (double-count)
+                "equity_cents": 9_842_575,
+            }
+        )
+    )
+    out = _reconciler(cp)._read_checkpoint()
+    assert out["equity_cents"] == 9_842_575
+    # Regression guard: the old formula would have returned cash + realized.
+    assert out["equity_cents"] != 9_476_847 + 8_852_764
+
+
+def test_equity_reconstructed_from_cash_plus_market_value(tmp_path: Path) -> None:
+    """Priority 2: no top-level equity_cents → cash + Σ market_value_cents."""
+    cp = tmp_path / "state.json"
+    cp.write_text(
+        json.dumps(
+            {
+                "positions": {
+                    "AXON": {"quantity": 1, "market_value_cents": 39220},
+                    "TJX": {"quantity": 2, "market_value_cents": 22000},
+                },
+                "cash_cents": 100_000,
+                "realized_pnl_cents": 5_000,  # must be IGNORED
+            }
+        )
+    )
+    out = _reconciler(cp)._read_checkpoint()
+    assert out["equity_cents"] == 100_000 + 39220 + 22000
+
+
+def test_equity_falls_back_to_cash_only(tmp_path: Path) -> None:
+    """Priority 3: no equity_cents and no market values → cash alone.
+
+    Crucially NOT cash + realized_pnl (the double-count regression)."""
+    cp = tmp_path / "state.json"
+    cp.write_text(
+        json.dumps(
+            {
+                "positions": {"BTC": {"quantity": 1}},
+                "cash_cents": 100_000,
+                "realized_pnl_cents": 50_000,
+            }
+        )
+    )
+    out = _reconciler(cp)._read_checkpoint()
+    assert out["equity_cents"] == 100_000
+
+
+# ─── Relative balance tolerance (2026-05-29) ────────────────────────────────
+
+
+@dataclass
+class _FakePos:
+    contract_id: str
+    quantity: int
+
+
+class _FakeClient:
+    """Minimal MarketClient for DailyReconciler.run()."""
+
+    def __init__(self, positions: list[_FakePos], balance_cents: int) -> None:
+        self._positions = positions
+        self._balance_cents = balance_cents
+
+    async def get_positions(self) -> list[_FakePos]:
+        return self._positions
+
+    async def get_balance_cents(self) -> int:
+        return self._balance_cents
+
+
+def _state_with_equity(tmp_path: Path, *, positions: dict, equity_cents: int) -> Path:
+    cp = tmp_path / "state.json"
+    cp.write_text(
+        json.dumps({"positions": positions, "cash_cents": 0, "equity_cents": equity_cents})
+    )
+    return cp
+
+
+@pytest.mark.asyncio
+async def test_balance_drift_within_relative_tolerance_is_clean(tmp_path: Path) -> None:
+    # Internal equity ~$98,426; exchange ~$98,532 — $107 mark-to-market drift
+    # on a ~$98k book is well under the 1% tolerance ($985) → CLEAN.
+    cp = _state_with_equity(
+        tmp_path,
+        positions={"AXON": {"quantity": 1, "market_value_cents": 40000}},
+        equity_cents=9_842_575,
+    )
+    client = _FakeClient([_FakePos("AXON", 1)], balance_cents=9_853_245)
+    reconciler = DailyReconciler(
+        client=client, checkpoint_path=str(cp), output_dir=str(tmp_path / "out")
+    )
+    report = await reconciler.run()
+    assert report.balance_diff_cents == 9_853_245 - 9_842_575  # ~$107
+    assert report.clean is True
+
+
+@pytest.mark.asyncio
+async def test_large_balance_diff_still_flags(tmp_path: Path) -> None:
+    # A genuine multi-thousand-dollar gap (> 1%) must still report non-clean.
+    cp = _state_with_equity(
+        tmp_path,
+        positions={"AXON": {"quantity": 1, "market_value_cents": 40000}},
+        equity_cents=9_842_575,
+    )
+    client = _FakeClient([_FakePos("AXON", 1)], balance_cents=9_842_575 + 500_000)  # +$5k
+    reconciler = DailyReconciler(
+        client=client, checkpoint_path=str(cp), output_dir=str(tmp_path / "out")
+    )
+    report = await reconciler.run()
+    assert report.clean is False
+
+
+@pytest.mark.asyncio
+async def test_dollar_floor_applies_to_tiny_book(tmp_path: Path) -> None:
+    # Near-zero balance: the $1 floor (not 1% → 0) governs. 50¢ diff is clean.
+    cp = _state_with_equity(tmp_path, positions={}, equity_cents=50)
+    client = _FakeClient([], balance_cents=100)  # 50¢ diff, under $1 floor
+    reconciler = DailyReconciler(
+        client=client, checkpoint_path=str(cp), output_dir=str(tmp_path / "out")
+    )
+    report = await reconciler.run()
+    assert report.clean is True
