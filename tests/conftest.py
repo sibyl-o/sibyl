@@ -65,6 +65,13 @@ _EXTERNAL_CREDENTIAL_ENV_VARS = frozenset(
         # LLMs
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
+        # Notifications (Slack / Telegram bots dispatch real network calls too)
+        "SLACK_BOT_TOKEN",
+        "SLACK_APP_TOKEN",
+        "SLACK_SIGNING_SECRET",
+        "SLACK_WEBHOOK_URL",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_USER_ID",
     }
 )
 
