@@ -47,6 +47,7 @@ _TIER3_PROMPT = (
     "Cross-domain report:\n{cross_domain}\n\n"
     "Intervention track record:\n{track_record}\n\n"
     "Knowledge graph trends:\n{trends}\n\n"
+    "Relevant playbooks (advisory — prior procedures for similar concerns):\n{playbooks}\n\n"
     "Analyze the following concern:\n{concern}\n\n"
     "Consider confounders, regime effects, and cross-domain interactions.\n"
     "Respond with ONLY valid JSON (no markdown):\n"
@@ -58,6 +59,30 @@ _TIER3_PROMPT = (
     '"confounders": ["<possible confounder>"], '
     '"follow_up_in_hours": <suggested re-check interval>}}'
 )
+
+
+def _lookup_playbooks_for_concern(concern: str, *, limit: int = 2) -> str:
+    """Render the top playbooks semantically matching a free-text concern.
+
+    Fail-soft: returns ``"(none)"`` when the playbook store / vector index
+    is unavailable or has no match, so the architect prompt degrades to
+    its prior behavior with no extra context.
+    """
+    if not concern:
+        return "(none)"
+    try:
+        from sibyl.learning import playbook_vector
+
+        hits = playbook_vector.search(concern, k=limit)
+    except Exception:  # noqa: BLE001
+        return "(none)"
+    if not hits:
+        return "(none)"
+    return "\n".join(
+        f"- {h.get('title')} [{h.get('trigger_kind')}/{h.get('signature')}] "
+        f"(success {h.get('success_score', 0):.2f})"
+        for h in hits
+    )
 
 
 def _build_snapshot_summary(snapshot: Any) -> str:
@@ -227,6 +252,7 @@ class ReasoningEngine:
             cross_domain=json.dumps(cross_domain, indent=2, default=str)[:800],
             track_record=json.dumps(knowledge_graph.intervention_track_record(), indent=2)[:500],
             trends=json.dumps(trends, indent=2, default=str)[:800],
+            playbooks=_lookup_playbooks_for_concern(concern),
             concern=concern or "General portfolio health assessment",
         )
 

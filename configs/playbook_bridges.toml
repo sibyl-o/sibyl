@@ -1,0 +1,29 @@
+# Cross-domain playbook transfer bridges.
+#
+# Each [[bridge]] permits transferable playbooks distilled in
+# `source_domain` to surface to `target_domain` via
+# `PlaybookStore.lookup_with_bridges`. EVERY bridge ships `enabled = false`
+# and only flips on after a 4-week per-bridge soak — see
+# docs/runbooks/playbook_transfer.md. A disabled bridge contributes
+# nothing, so transfer degrades to plain in-domain lookup.
+#
+# Only playbooks with `transferable = true` (set by the synthesizer when
+# it judges a procedure domain-agnostic) are eligible for transfer.
+
+[[bridge]]
+source_domain = "economics"
+target_domain = "equities"
+enabled = false
+description = "macro-drift recalibration + regime-shift procedures transfer to equities"
+
+[[bridge]]
+source_domain = "economics"
+target_domain = "futures"
+enabled = false
+description = "macro-regime response procedures transfer to the ES/MES overlay"
+
+[[bridge]]
+source_domain = "crypto"
+target_domain = "futures"
+enabled = false
+description = "vol-spike hedge/sizing procedures transfer to centrally-cleared futures"

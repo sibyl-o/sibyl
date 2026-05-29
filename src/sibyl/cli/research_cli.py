@@ -580,6 +580,11 @@ def queue_promote_impl(
         "deflated_sharpe": entry_lb.deflated_sharpe,
         "consecutive_lead_rounds": entry_lb.consecutive_lead_rounds,
     }
+    # Advisory: annotate with the operator-approval prediction (Honcho
+    # analog). Never auto-confirms — ADR-005 operator sign-off preserved.
+    from sibyl.learning.operator_model import annotate_promotion_payload
+
+    annotate_promotion_payload(payload)
     aid = ChatActions().request("PROMOTE", payload, expires_in_seconds=900)
     console.print(
         f"[bold yellow]All 4 gates passed.[/] Telegram approval requested (action {aid}). "

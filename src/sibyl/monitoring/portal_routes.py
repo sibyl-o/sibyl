@@ -2575,8 +2575,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         try:
             from sibyl.chat_ops.actions import ChatActions
+            from sibyl.learning.operator_model import annotate_promotion_payload
             from sibyl.monitoring.audit_trail import AuditTrail
 
+            # Advisory operator-approval prediction (never auto-confirms).
+            annotate_promotion_payload(payload)
             bus = get_event_bus()
             ca = ChatActions(event_hook=bus.publish_sync)
             action_id = ca.request("PROMOTE", payload, expires_in_seconds=expires_in)
@@ -4151,6 +4154,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         Each sub-section returns ``status`` (`ok` / `missing` / `corrupt`)
         + ``value`` + ``age_s`` so the widget can render per-cell badges.
+        The --shadow writer emits per-ticker cross-sectional ``scores``
+        instead of a scalar; in that case ``value`` is their mean and
+        ``n_scores`` carries the ticker count.
         """
         import time as _time
 
@@ -4174,10 +4180,19 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             except (OSError, json.JSONDecodeError) as exc:
                 return {"status": "corrupt", "detail": str(exc)}
             age_s = round(now - path.stat().st_mtime, 1)
-            # festina_writer.ml emits {"value": float, "computed_at": iso}
-            # but earlier versions used {"vol_term": float, ...}. Probe
-            # for either so older writer state still renders.
+            # Two writer schemas:
+            #  * Production festina_writer.ml emits a book-level scalar
+            #    {"value": float, "computed_at": iso} (older variants keyed
+            #    the metric name, e.g. {"vol_term": float}).
+            #  * The --shadow scoring service emits per-ticker cross-sectional
+            #    scores: {"as_of": iso, "source": name,
+            #             "scores": {TICKER: float, ...}}.
+            # Surface a scalar either way so the widget renders a number. For
+            # the scores schema, collapse to the cross-sectional mean and tag
+            # n_scores so the UI can label it as an aggregate, not a scalar
+            # (2026-05-29 fix — shadow files previously rendered value=null).
             value: float | None = None
+            n_scores: int | None = None
             if isinstance(blob, dict):
                 for candidate_key in (
                     "value",
@@ -4192,12 +4207,30 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                             break
                         except (TypeError, ValueError):
                             continue
-            return {
+                if value is None and isinstance(blob.get("scores"), dict):
+                    nums: list[float] = []
+                    for raw in blob["scores"].values():
+                        try:
+                            nums.append(float(raw))
+                        except (TypeError, ValueError):
+                            continue
+                    if nums:
+                        value = sum(nums) / len(nums)  # cross-sectional mean
+                        n_scores = len(nums)
+            result: dict[str, Any] = {
                 "status": "ok",
                 "value": value,
                 "age_s": age_s,
-                "computed_at": (blob.get("computed_at") if isinstance(blob, dict) else None),
+                # Shadow writer uses `as_of`; production uses `computed_at`.
+                "computed_at": (
+                    (blob.get("computed_at") or blob.get("as_of"))
+                    if isinstance(blob, dict)
+                    else None
+                ),
             }
+            if n_scores is not None:
+                result["n_scores"] = n_scores
+            return result
 
         return {
             "vol_term": _read("vol_term.json"),
@@ -6073,6 +6106,96 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         except Exception as exc:  # noqa: BLE001 — never error-page the dashboard
             logger.exception("lessons read failed")
             return {"lessons": [], "count": 0, "error": _safe_error(exc)}
+
+    @router.get("/api/portal/playbooks")
+    async def api_portal_playbooks(
+        trigger_kind: str | None = Query(default=None, max_length=32),
+        domain: str | None = Query(default=None, max_length=64),
+        limit: int = Query(default=200, ge=1, le=1000),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Surface the procedural playbook store (distilled diagnose→fix→verify).
+
+        Filters compose with AND. ``trigger_kind`` ∈ kill_switch|anomaly|
+        drift|retrain|trade. Ordered by success_score. Auth: ANALYST.
+        """
+        try:
+            from sibyl.learning.playbook_store import VALID_TRIGGER_KINDS, PlaybookStore
+
+            if trigger_kind is not None and trigger_kind not in VALID_TRIGGER_KINDS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"invalid trigger_kind: {trigger_kind!r} "
+                    f"(valid: {sorted(VALID_TRIGGER_KINDS)})",
+                )
+            playbooks = PlaybookStore().list_active(
+                trigger_kind=trigger_kind, domain=domain, limit=limit
+            )
+            return {
+                "playbooks": [p.to_dict() for p in playbooks],
+                "count": len(playbooks),
+                "filters": {"trigger_kind": trigger_kind, "domain": domain},
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("playbooks read failed")
+            return {"playbooks": [], "count": 0, "error": _safe_error(exc)}
+
+    @router.get("/api/portal/playbooks/status")
+    async def api_portal_playbooks_status(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Playbook store health: counts by trigger_kind + score summary."""
+        try:
+            from sibyl.learning.playbook_store import PlaybookStore
+
+            playbooks = PlaybookStore().list_active(limit=1000)
+            by_kind: dict[str, int] = {}
+            scores: list[float] = []
+            for p in playbooks:
+                by_kind[p.trigger_kind] = by_kind.get(p.trigger_kind, 0) + 1
+                scores.append(p.success_score)
+            avg = (sum(scores) / len(scores)) if scores else 0.0
+            return {
+                "active_count": len(playbooks),
+                "by_trigger_kind": by_kind,
+                "avg_success_score": round(avg, 3),
+                "transferable_count": sum(1 for p in playbooks if p.transferable),
+            }
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("playbooks status failed")
+            return {"active_count": 0, "error": _safe_error(exc)}
+
+    @router.get("/api/portal/operator-model")
+    async def api_portal_operator_model(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Operator-approval profile summary (Honcho analog, advisory)."""
+        try:
+            from sibyl.learning.operator_model import OperatorModel
+
+            return OperatorModel().summary()
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("operator-model read failed")
+            return {"n_decisions": 0, "error": _safe_error(exc)}
+
+    @router.get("/api/portal/trajectories/search")
+    async def api_portal_trajectories_search(
+        q: str = Query(..., min_length=1, max_length=512),
+        kind: str | None = Query(default=None, max_length=32),
+        limit: int = Query(default=10, ge=1, le=50),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Semantic search over indexed trajectories (KSI artifacts, etc.)."""
+        try:
+            from sibyl.learning import trajectory_index
+
+            hits = trajectory_index.search(q, kind=kind, limit=limit)
+            return {"hits": hits, "count": len(hits), "query": q}
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("trajectory search failed")
+            return {"hits": [], "count": 0, "error": _safe_error(exc)}
 
     @router.post("/api/portal/lessons")
     async def api_portal_lessons_write(

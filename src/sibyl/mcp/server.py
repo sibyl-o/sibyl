@@ -231,12 +231,65 @@ async def sibyl_lessons(
 
 
 @mcp.tool()
+async def sibyl_playbooks(
+    trigger_kind: str | None = None,
+    domain: str | None = None,
+    limit: int = 100,
+) -> Any:
+    """Distilled procedural playbooks: diagnose→fix→verify steps that worked.
+
+    The procedural sibling of ``sibyl_lessons``. Each playbook is keyed by
+    a ``signature`` (the class of event) with a ``success_score`` from its
+    application history.
+
+    Args:
+        trigger_kind: kill_switch, anomaly, drift, retrain, or trade.
+        domain: equities, crypto, infra, meta, etc.
+        limit: max rows (1-1000, default 100).
+
+    Returns: ``{playbooks: [...], count: int, filters: {...}}``.
+    """
+    params: dict[str, Any] = {"limit": limit}
+    if trigger_kind:
+        params["trigger_kind"] = trigger_kind
+    if domain:
+        params["domain"] = domain
+    return await _get("/api/portal/playbooks", params)
+
+
+@mcp.tool()
+async def sibyl_trajectory_search(query: str, kind: str | None = None, limit: int = 10) -> Any:
+    """Semantic search over Sibyl's own past trajectories (KSI artifacts, etc.).
+
+    "Have we hit this before?" — search prior kill-switch investigations and
+    their resolutions before producing a new one.
+
+    Args:
+        query: free-text description of the situation.
+        kind: kill_switch, routine, or session.
+        limit: max hits (1-50, default 10).
+    """
+    params: dict[str, Any] = {"q": query, "limit": limit}
+    if kind:
+        params["kind"] = kind
+    return await _get("/api/portal/trajectories/search", params)
+
+
+@mcp.tool()
 async def sibyl_chatops_actions() -> Any:
     """Pending chat-ops actions awaiting approval (HALT, GATE, TRADE, PROMOTE, DEPRECATE).
 
     Each row has an ``action_id`` you can pass to ``sibyl_resolve_chatops_action``.
+    Includes the operator-model approval summary under ``operator_model``.
     """
-    return await _get("/api/portal/chatops/actions")
+    actions = await _get("/api/portal/chatops/actions")
+    try:
+        operator_model = await _get("/api/portal/operator-model")
+        if isinstance(actions, dict):
+            actions["operator_model"] = operator_model
+    except Exception:  # noqa: BLE001 — advisory enrichment, never break the tool
+        pass
+    return actions
 
 
 @mcp.tool()

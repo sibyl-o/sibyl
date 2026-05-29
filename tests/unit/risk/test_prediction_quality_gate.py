@@ -140,6 +140,76 @@ class TestPredictionQualityGate:
         assert stats["total_blocks"] == 1
         assert stats["block_rate"] > 0
 
+    # -- Feature NaN ratio scope (Stream D1, 2026-05-27) --
+
+    def test_nan_ratio_uses_model_feature_names_when_present(self):
+        """Gate denominator is the model's input set, not the extractor's
+        full output. With 65 model features (5 NaN = 8%) and 149 extra
+        extractor-declared features (all NaN), the gate must pass when
+        max_nan_ratio=0.30 — the 8% is well under the threshold even
+        though the extractor-scope ratio is 71%."""
+        gate = self._gate(max_nan_ratio=0.30)
+        model_features = [f"model_feat_{i}" for i in range(65)]
+        extra_features = [f"extra_feat_{i}" for i in range(149)]
+        # 5 of the 65 model features are NaN (8%); every extractor-extra
+        # feature is NaN.
+        features = {name: 1.0 for name in model_features[5:]}
+        features.update({name: float("nan") for name in model_features[:5]})
+        features.update({name: float("nan") for name in extra_features})
+        result = gate.check(
+            {
+                "probability": 0.70,
+                "model_type": "crypto_ml",
+                "_features": features,
+                "_model_feature_names": tuple(model_features),
+            }
+        )
+        assert result.passed, f"expected pass; reason={result.reason!r}"
+        assert "nan_ratio" in result.details
+        assert result.details["nan_ratio"] == "OK"
+
+    def test_nan_ratio_falls_back_to_extractor_scope_without_model_features(self):
+        """Pre-D1 callers (no `_model_feature_names`) get the old behaviour:
+        denominator = full extractor output. With 130/214 NaN that's 61% —
+        well over the 30% threshold."""
+        gate = self._gate(max_nan_ratio=0.30)
+        features = {
+            **{f"good_{i}": 1.0 for i in range(84)},
+            **{f"bad_{i}": float("nan") for i in range(130)},
+        }
+        result = gate.check(
+            {
+                "probability": 0.70,
+                "model_type": "crypto_ml",
+                "_features": features,
+                # No _model_feature_names — falls back to extractor scope
+            }
+        )
+        assert not result.passed
+        assert "feature_nan_ratio" in result.reason
+        assert "extractor-scope" in result.reason
+
+    def test_nan_ratio_model_declares_feature_extractor_omits(self):
+        """If the model declares a feature the extractor didn't produce,
+        that's an upstream bug — it counts as NaN against the model
+        denominator. Don't silently shrink to the intersection."""
+        gate = self._gate(max_nan_ratio=0.10)
+        model_features = ["a", "b", "c", "d"]
+        # Extractor only produced 3 of 4 model features; "d" is missing.
+        features = {"a": 1.0, "b": 1.0, "c": 1.0}
+        result = gate.check(
+            {
+                "probability": 0.70,
+                "model_type": "crypto_ml",
+                "_features": features,
+                "_model_feature_names": tuple(model_features),
+            }
+        )
+        # 1/4 = 25% > 10% threshold → blocked
+        assert not result.passed
+        assert "1/4" in result.reason
+        assert "model-scope" in result.reason
+
     # -- Multiple failures --
 
     def test_multiple_failures_all_reported(self):
