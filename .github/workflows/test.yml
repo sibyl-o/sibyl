@@ -144,38 +144,47 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/clean-runner-tmp
 
-      # Per-runner OPAMROOT. The 8 gh-runners on gmk (gmk-nucbox-{1..8})
-      # all share /home/sibyl/, which means by default they all use
-      # ~/.opam as the opam root. opam tracks every local switch path
-      # in that shared root's config — so when runner-A runs the
-      # setup-ocaml@v3 cleanup phase (`opam clean --all-switches`),
-      # it tries to clean switches whose _opam/ dirs belong to runners
-      # B, C, D. Once any of those workspaces have been GC'd, the cleanup
-      # errors with:
-      #   [ERROR] The selected switch /home/sibyl/gh-runner-4/_work/sibyl/sibyl
-      #   is not installed.
-      # → ocaml job goes red even though no real opam state is broken.
-      # Fix: each runner gets its own OPAMROOT keyed by runner.name. opam
-      # state is now fully partitioned across the pool; cleanup only
-      # touches the local runner's switches.
+      # Per-runner HOME — the actual opam-root partition lever.
       #
-      # `runner.*` context is NOT available in job-level `env:` (per GH
-      # Actions docs) — only in step-level expressions — so we set the
-      # env via $GITHUB_ENV from a step. All subsequent steps in the
-      # job inherit OPAMROOT.
-      - name: Configure OPAMROOT (per-runner partition)
+      # setup-ocaml@v3 derives the opam root from $HOME ($HOME/.opam) and
+      # IGNORES a pre-set OPAMROOT env var. The 8 gh-runners on gmk
+      # (gmk-nucbox-{1..8}) all share $HOME=/home/sibyl, so every runner
+      # used ONE shared root /home/sibyl/.opam. opam registers each local
+      # `opam switch create .` (the workspace _opam) into that shared root's
+      # installed-switches list, so the root accumulated EVERY runner's
+      # workspace switch (verified: /home/sibyl/.opam/config listed
+      # gh-runner-4 and gh-runner-7 workspaces simultaneously). The action's
+      # `opam repository --all-switches add` phase then tries to LOCK every
+      # switch in the root — so a job blocks on whichever OTHER runner's
+      # ocaml job is concurrently holding its _opam lock, and races the
+      # shared repo index into the chronic
+      #   [ERROR] ... ocaml-base-compiler unknown package   (opam exit 20)
+      # red-ocaml flake. The earlier per-runner-OPAMROOT mitigation was a
+      # no-op: setup-ocaml overrode it back to $HOME/.opam (the failing run
+      # locked /home/sibyl/.opam/default + a peer runner's _opam despite
+      # OPAMROOT=/home/sibyl/.opam-gmk-nucbox-2 being in the env).
+      #
+      # Fix: give each runner its OWN $HOME so $HOME/.opam is genuinely
+      # partitioned. --all-switches then only ever sees this runner's own
+      # switch → zero cross-runner lock contention. Each runner serves one
+      # job at a time, so its private root is never concurrently touched.
+      #
+      # `runner.*` is not available in job-level `env:`, so we export via
+      # $GITHUB_ENV from a step (inherited by all later steps, including the
+      # setup-ocaml action). checkout already ran above, so the per-runner
+      # HOME (no ~/.gitconfig) is fine for the remaining opam/dune steps.
+      - name: Configure per-runner HOME (opam-root partition)
         run: |
-          echo "OPAMROOT=/home/sibyl/.opam-${{ runner.name }}" >> "$GITHUB_ENV"
-          # OPAMTMP relocates opam's download/unpack scratch (default
-          # /tmp/opam-*) onto the home partition. The gh-runner /tmp is
-          # ~2.7 GB tmpfs; when 5+ PRs run the ocaml job concurrently
-          # against the 8-runner pool, parallel `opam install` fetches
-          # collide and one fails with:
-          #   OpamSolution.Fetch_fail "No space left on device"
-          # Hit 2× in this sprint (PRs #171, #173). /home has 790 GB
-          # free, so the fix is to relocate scratch off tmpfs. Per-runner
-          # path mirrors OPAMROOT to avoid the same cross-runner symlink
-          # corruption the OPAMROOT cache-prefix fix addresses above.
+          RUNNER_HOME="/home/sibyl/.ocaml-home-${{ runner.name }}"
+          mkdir -p "$RUNNER_HOME"
+          echo "HOME=$RUNNER_HOME" >> "$GITHUB_ENV"
+          # Keep OPAMROOT aligned with the new HOME so our own
+          # `opam exec -- dune ...` steps use the same partitioned root.
+          echo "OPAMROOT=$RUNNER_HOME/.opam" >> "$GITHUB_ENV"
+          # OPAMTMP/TMPDIR relocate opam's download+unpack scratch off the
+          # ~2.7 GB /tmp tmpfs (parallel `opam install` fetches across the
+          # pool exhausted it: OpamSolution.Fetch_fail "No space left on
+          # device", PRs #171/#173). /home has 790 GB free.
           OPAMTMP_DIR="/home/sibyl/opam-tmp-${{ runner.name }}"
           mkdir -p "$OPAMTMP_DIR"
           echo "OPAMTMP=$OPAMTMP_DIR" >> "$GITHUB_ENV"
@@ -236,7 +245,15 @@ jobs:
           # populating runner's _work dir; cross-runner restore breaks
           # `opam exec -- dune build` with "Makefile.config: No such
           # file or directory". gmk-nucbox-{1..8} pool needs scoped caches.
-          cache-prefix: v3-${{ runner.name }}
+          #
+          # v4 (2026-05-29): the v3 caches snapshot the OLD shared
+          # /home/sibyl/.opam root, whose installed-switches listed every
+          # runner's workspace switch. Restoring that into the new
+          # per-runner $HOME would re-pollute the root with foreign
+          # absolute-path switch refs and resurrect the --all-switches
+          # cross-runner lock contention. Bump to v4 so each runner rebuilds
+          # a clean root containing only its own switch.
+          cache-prefix: v4-${{ runner.name }}
 
       - name: Cache opam switch
         id: opam-cache
