@@ -2450,6 +2450,81 @@ paths:
               schema: { type: object, additionalProperties: true }
 
 
+  /api/portal/playbooks:
+    get:
+      tags: [learning]
+      summary: Procedural playbook store (distilled diagnose→fix→verify)
+      description: |
+        Active playbooks ordered by success_score. The procedural sibling
+        of `/api/portal/lessons`. Each playbook is keyed by a `signature`
+        (the class of event) with a `success_score` from its application
+        history. Filters compose with AND.
+      parameters:
+        - in: query
+          name: trigger_kind
+          schema: { type: string, maxLength: 32 }
+        - in: query
+          name: domain
+          schema: { type: string, maxLength: 64 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 200 }
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/playbooks/status:
+    get:
+      tags: [learning]
+      summary: Playbook store health — counts by trigger_kind + score summary
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/operator-model:
+    get:
+      tags: [learning]
+      summary: Operator-approval profile summary (Honcho analog, advisory)
+      description: |
+        Per-domain operator approval rates learned from confirmed/denied
+        PROMOTE/DEPRECATE/GATE chat actions. Advisory only — never
+        auto-confirms (ADR-005 sign-off preserved).
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/trajectories/search:
+    get:
+      tags: [learning]
+      summary: Semantic search over indexed trajectories (KSI artifacts, etc.)
+      parameters:
+        - in: query
+          name: q
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 512 }
+        - in: query
+          name: kind
+          schema: { type: string, maxLength: 32 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+
   /api/portal/deep-hedger:
     get:
       tags: [risk]

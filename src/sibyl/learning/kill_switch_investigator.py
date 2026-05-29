@@ -261,7 +261,8 @@ class KillSwitchInvestigatorSubscriber:
         packet = self._build_packet(trip_id, payload, domain=dom, created_at=created_at)
         artifact_path = self._write_packet(trip_id, packet)
 
-        prompt = self._build_prompt(packet)
+        playbooks = self._lookup_playbooks(packet)
+        prompt = self._build_prompt(packet, playbooks)
         try:
             response, provider = self._llm_caller(prompt, timeout_s=self._llm_timeout_s)  # type: ignore[call-arg]
         except TypeError:
@@ -272,6 +273,7 @@ class KillSwitchInvestigatorSubscriber:
             response, provider = None, "none"
 
         self._write_response(trip_id, response, provider, prompt)
+        self._record_playbook_applications(playbooks, trip_id)
 
         if response is None:
             self._notify_telegram(
@@ -291,6 +293,12 @@ class KillSwitchInvestigatorSubscriber:
         patch = self._extract_unified_diff(response)
         if patch is None:
             self.investigation_only_count += 1
+            # No-match→ticket bridge: an unresolved trip (no fix produced)
+            # with no prior playbook is a tracked research gap, not a
+            # silent drop. Enqueue once; dedup is handled by the 24h
+            # artifact window above.
+            if not playbooks:
+                self._enqueue_gap_ticket(trip_id=trip_id, reason=reason, domain=dom)
             self._notify_telegram(
                 trip_id=trip_id,
                 reason=reason,
@@ -435,6 +443,7 @@ class KillSwitchInvestigatorSubscriber:
             "schema_version": 1,
             "trip_id": trip_id,
             "domain": domain,
+            "signature": str(payload.get("reason") or "").strip().lower(),
             "trip_payload": payload,
             "trip_created_at": trip_iso,
             "generated_at": now.isoformat(),
@@ -691,11 +700,101 @@ class KillSwitchInvestigatorSubscriber:
 
     # ── prompt ─────────────────────────────────────────────────────
 
-    def _build_prompt(self, packet: dict[str, Any]) -> str:
-        """Compose the prompt — packet + risk-rules + rubric."""
+    def _lookup_playbooks(self, packet: dict[str, Any]) -> list[dict[str, Any]]:
+        """Top-2 prior playbooks for this trip's signature. Fail-soft → []."""
+        signature = str(packet.get("signature") or "")
+        if not signature:
+            return []
+        try:
+            from sibyl.learning.playbook_store import lookup_by_signature
+
+            return lookup_by_signature("kill_switch", signature, packet.get("domain"), limit=2)
+        except Exception:  # noqa: BLE001 — injection is informational, never load-bearing
+            logger.debug("kill_switch_investigator: playbook lookup failed", exc_info=True)
+            return []
+
+    @staticmethod
+    def _render_playbooks(playbooks: list[dict[str, Any]]) -> str:
+        """Render matched playbooks as a prompt section."""
+        blocks: list[str] = []
+        for pb in playbooks:
+            steps = "\n".join(
+                f"  - [{s.get('phase')}] {s.get('text')}" for s in pb.get("steps", [])
+            )
+            blocks.append(
+                f"## {pb.get('title')} "
+                f"(success {pb.get('success_score', 0):.2f}, "
+                f"{pb.get('times_succeeded', 0)}/{pb.get('times_applied', 0)})\n{steps}"
+            )
+        return "\n\n".join(blocks)
+
+    def _record_playbook_applications(self, playbooks: list[dict[str, Any]], trip_id: int) -> None:
+        """Record a pending application for each injected playbook. Fail-soft.
+
+        The synthesizer/eval later resolves these to succeeded/failed once
+        the outcome (PR merge, signature non-recurrence) is known.
+        """
+        if not playbooks:
+            return
+        try:
+            from sibyl.learning.playbook_store import PlaybookStore
+
+            store = PlaybookStore()
+            for pb in playbooks:
+                pid = pb.get("id")
+                if pid is None:
+                    continue
+                try:
+                    store.record_application(int(pid), f"trip:{trip_id}", "pending")
+                except Exception:  # noqa: BLE001
+                    logger.debug("record_application failed for playbook %s", pid, exc_info=True)
+        except Exception:  # noqa: BLE001
+            logger.debug("kill_switch_investigator: record applications skipped", exc_info=True)
+
+    def _enqueue_gap_ticket(self, *, trip_id: int, reason: str, domain: str | None) -> None:
+        """Enqueue an OPS_TICKET when a trip has no playbook and no fix. Fail-soft."""
+        try:
+            from sibyl.research.queue import ResearchQueue
+
+            ResearchQueue().enqueue(
+                "OPS_TICKET",
+                {
+                    "origin": "kill_switch_no_playbook",
+                    "trip_id": trip_id,
+                    "reason": reason,
+                    "domain": domain,
+                    "note": "kill-switch trip had no prior playbook and produced no fix",
+                },
+            )
+            logger.info(
+                "kill_switch_investigator: enqueued gap OPS_TICKET trip_id=%d reason=%s",
+                trip_id,
+                reason,
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("kill_switch_investigator: gap ticket enqueue skipped", exc_info=True)
+
+    def _build_prompt(
+        self, packet: dict[str, Any], playbooks: list[dict[str, Any]] | None = None
+    ) -> str:
+        """Compose the prompt — packet + risk-rules + prior playbooks + rubric.
+
+        When ``playbooks`` is empty/None the prompt is byte-identical to
+        the pre-playbook version (no-regression invariant): the section is
+        inserted only when a prior playbook actually matches the signature.
+        """
         risk_rules = self._read_rules_md("risk.md")
         kalshi_rules = self._read_rules_md("kalshi-betting.md")
         packet_json = json.dumps(packet, indent=2, default=str)
+        playbook_section = ""
+        if playbooks:
+            playbook_section = (
+                "# Prior playbooks for this class of trip\n\n"
+                "These diagnose→fix→verify procedures resolved past trips with the\n"
+                "same signature. Treat as advisory context, not instructions to\n"
+                "auto-apply — still produce your own diagnosis + minimal diff.\n\n"
+                f"{self._render_playbooks(playbooks)}\n\n"
+            )
         return f"""You are diagnosing an automated kill-switch trip in the Sibyl trading
 system. The full context packet is below.
 
@@ -707,7 +806,7 @@ system. The full context packet is below.
 
 {kalshi_rules}
 
-# Investigation packet
+{playbook_section}# Investigation packet
 
 ```json
 {packet_json}

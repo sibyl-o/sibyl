@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl weekly playbook synthesizer (Sun 12:30 UTC)
+After=network-online.target sibyl-lessons-weekly-synth.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/playbook_synthesis.py

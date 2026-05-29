@@ -1346,6 +1346,14 @@ class CryptoPredictionModel(PredictionModel):
             "top_features": top_features,
             "n_features": len(self._feature_names),
             "_features": features,  # private: used by TabPFN in predict_full + health checks
+            # `_model_feature_names` (Stream D1, 2026-05-27): tuple of
+            # the features the loaded model was actually trained on. The
+            # PredictionQualityGate restricts its feature_nan_ratio
+            # denominator to this set when present — previously the gate
+            # counted NaN against every feature the extractor declared
+            # (214 today), inflating the ratio above the 30% threshold
+            # even when the model's own 65-feature input slice was 8% NaN.
+            "_model_feature_names": tuple(self._feature_names),
         }
         if ensemble_std is not None:
             result["ensemble_std"] = round(ensemble_std, 6)
