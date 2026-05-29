@@ -300,10 +300,11 @@ Ops Dashboard runs as systemd user service `sibyl-dashboard.service` on port 827
 
 Multiple concurrent Claude Code sessions on this machine share ONE git checkout by default — branch switches, staging, and `git commit` are all global. The 2026-05-14 fallout: a commit from session A landed on session B's branch with session B's files but session A's message (see `docs/parallel-sessions.md` for the postmortem). Recovery required `git commit --amend` + branch swaps.
 
-**Use one git worktree per concurrent session.** Helpers:
+**One git worktree per concurrent session — never work in the shared main checkout.** The `sibyl` shell alias is worktree-first, and the PreToolUse guard makes the main checkout git-read-only (see below). Helpers:
 
 | Command | Purpose |
 |---|---|
+| `sibyl <tag>` (shell alias, `~/.zshrc`) | **Default entry point.** Runs `new-claude-session.sh <tag>`, then `cd`s into the worktree and launches `claude` — one isolated session in one command. `sibyl` alone → throwaway native `claude --worktree`; `sibyl -m`/`--main` → read-only main checkout. |
 | `scripts/new-claude-session.sh <tag> [base]` | Create `../sibyl-<tag>/` worktree on `claude/<tag>-YYYY-MM-DD` branch (off `main` by default). Installs the per-worktree pre-commit guard. **Sets `commit.gpgsign=false` per-worktree** so AFK Claude commits don't hang on Yubikey touch. Registers in `~/.claude/plans/active-sessions.json`. |
 | `scripts/end-claude-session.sh <tag> [--pr] [--keep-branch]` | Push unpushed commits, remove the worktree, **delete the local branch** (work stays on origin), deregister. `--pr` opens a draft PR via `gh pr create`. `--keep-branch` skips the local-branch delete. Remote branch is auto-deleted by GitHub when its PR merges (`delete_branch_on_merge` enabled). |
 | `scripts/install-session-hook.sh [path]` | Re-install the pre-commit guard into an existing worktree (run after guard logic changes). |
@@ -311,6 +312,8 @@ Multiple concurrent Claude Code sessions on this machine share ONE git checkout 
 | `just session-gc [-- --apply]` | Sweep `~/.claude/plans/active-sessions.json` of dead worktree entries (terminal crash, manual `rm`). Dry-run by default; pass `-- --apply` to mutate, `-- --apply --prune-stale-branches` to also drop matching local branches. |
 
 The pre-commit guard (`scripts/_session-guard.sh`) reads `.claude-session.json` at the worktree root and refuses commits if (a) branch ≠ session's owner branch, (b) cwd ≠ session's worktree path, (c) another session in the registry claims the same branch. Bypass with `git commit --no-verify` or `SIBYL_SESSION_GUARD_DISABLE=1`. Missing `jq` is a hard failure (was silent noop until 2026-05-17). Worktrees without `.claude-session.json` (legacy main, subagent worktrees) are unaffected.
+
+**Main checkout is git-read-only for sessions (PreToolUse + pre-commit, 2026-05-29).** `scripts/_claude_git_pretool.sh` — the only hook layer that can actually block a tool call — denies branch switches and `add`/`reset`/`commit`/`merge`/`rebase`/`stash`/`cherry-pick` from the **primary** worktree; `_session-guard.sh` Check 0 backstops `git commit`. Both are **branch-name-agnostic**: the predicate is "is this the primary worktree?" (`git rev-parse --git-dir == --git-common-dir`), not a `claude/*` glob — closing the 2026-05-29 hole where a branch renamed `claude/…` → bare name slipped past the old prefix check. Reads (`status`/`log`/`diff`) and commits to `main` itself stay allowed. Escape for deliberate main maintenance: `SIBYL_ALLOW_MAIN_GIT=1 <git cmd>`. Regression test: `scripts/test-session-guards.sh` (23 cases).
 
 **Signing**: `commit.gpgsign=true` on the main checkout (your own commits sign normally), `commit.gpgsign=false` inside `claude/*` worktrees. Re-sign at merge time — GitHub's squash button signs with its verified key, or `git rebase --signoff origin/main` locally before fast-forward.
 

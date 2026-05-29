@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Regression test for the sibyl session guards (_claude_git_pretool.sh,
+# _session-guard.sh, session_start_assert.sh). Runs against a throwaway /tmp
+# repo — never touches the real checkout. Run after editing any guard:
+#
+#   scripts/test-session-guards.sh
+#
+# Covers the 2026-05-29 hardening: branch-name-agnostic Rule 1 (a renamed
+# claude/* → bare feature branch must still be blocked from the main checkout),
+# the SIBYL_ALLOW_MAIN_GIT escape, path-checkout allowances, read-only git, and
+# that isolated worktrees are unaffected.
+set -uo pipefail
+GH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+TMP=$(mktemp -d /tmp/sibyl-guard-test.XXXXXX)
+WT="${TMP}-wt"
+cd "$TMP"
+git init -q
+git config user.email t@t; git config user.name t
+git config commit.gpgsign false; git config tag.gpgsign false   # throwaway repo: never sign
+git commit -q --allow-empty -m init
+git branch -M main
+
+pass=0; fail=0
+ck() { if [ "$2" = "$3" ]; then echo "  PASS  $1 (exit $3)"; pass=$((pass+1));
+       else echo "  FAIL  $1 (expected $2 got $3)"; fail=$((fail+1)); fi; }
+pre()  { echo "{\"tool_input\":{\"command\":\"$1\"}}" | bash "$GH/_claude_git_pretool.sh" >/dev/null 2>&1; echo $?; }
+prew() { ( cd "$WT" && echo "{\"tool_input\":{\"command\":\"$1\"}}" | bash "$GH/_claude_git_pretool.sh" >/dev/null 2>&1; echo $? ); }
+sg()   { ( cd "$1" && bash "$GH/_session-guard.sh" >/dev/null 2>&1; echo $? ); }
+ss()   { ( cd "$1" && bash "$GH/session_start_assert.sh" >/dev/null 2>&1; echo $? ); }
+
+echo "== PreToolUse guard: MAIN checkout, on 'main' =="
+git checkout -q main
+ck "main/main  git commit            ALLOW" 0 "$(pre 'git commit -m x')"
+ck "main/main  git checkout feature  BLOCK" 2 "$(pre 'git checkout cicd-audit-fixes-2026-05-29')"
+ck "main/main  git switch  feature   BLOCK" 2 "$(pre 'git switch other')"
+ck "main/main  git checkout main      ALLOW" 0 "$(pre 'git checkout main')"
+ck "main/main  git status (read)     ALLOW" 0 "$(pre 'git status')"
+
+echo "== PreToolUse guard: MAIN checkout, on RENAMED feature branch (prefix-evasion) =="
+git checkout -q -b cicd-audit-fixes-2026-05-29
+ck "main/feat  git commit            BLOCK" 2 "$(pre 'git commit -m x')"
+ck "main/feat  git add -A            BLOCK" 2 "$(pre 'git add -A')"
+ck "main/feat  git merge foo         BLOCK" 2 "$(pre 'git merge foo')"
+ck "main/feat  git rebase main       BLOCK" 2 "$(pre 'git rebase main')"
+ck "main/feat  git checkout -- file  ALLOW" 0 "$(pre 'git checkout -- file.py')"
+ck "main/feat  git checkout main     ALLOW" 0 "$(pre 'git checkout main')"
+ck "main/feat  ESCAPE var commit     ALLOW" 0 "$(pre 'SIBYL_ALLOW_MAIN_GIT=1 git commit -m x')"
+ck "main/feat  git log (read)        ALLOW" 0 "$(pre 'git log --oneline')"
+
+echo "== PreToolUse guard: WORKTREE (isolated, has .claude-session.json) =="
+git checkout -q main
+git worktree add -q -b claude/test-tag "$WT" main
+printf '{"id":"test-tag","worktree":"%s","branch":"claude/test-tag","created_at":"now","pid":0}\n' "$WT" > "$WT/.claude-session.json"
+ck "wt    git commit (owned)         ALLOW" 0 "$(prew 'git commit -m x')"
+ck "wt    git checkout other-branch  BLOCK" 2 "$(prew 'git checkout some-other')"
+ck "wt    git checkout owned-branch  ALLOW" 0 "$(prew 'git checkout claude/test-tag')"
+ck "wt    git merge foo (no rule)    ALLOW" 0 "$(prew 'git merge foo')"
+
+echo "== pre-commit guard (_session-guard.sh) =="
+git -C "$TMP" checkout -q main
+ck "main/main      pre-commit        ALLOW" 0 "$(sg "$TMP")"
+git -C "$TMP" checkout -q cicd-audit-fixes-2026-05-29
+ck "main/feat      pre-commit        BLOCK" 1 "$(sg "$TMP")"
+ck "main/feat ESC  pre-commit        ALLOW" 0 "$( ( cd "$TMP" && SIBYL_ALLOW_MAIN_GIT=1 bash "$GH/_session-guard.sh" >/dev/null 2>&1; echo $? ) )"
+ck "wt/owned       pre-commit        ALLOW" 0 "$(sg "$WT")"
+git -C "$TMP" checkout -q main
+
+echo "== SessionStart banner (session_start_assert.sh) — can't block, signals only =="
+ck "main/main      session-start  ALLOW(0)" 0 "$(ss "$TMP")"
+git -C "$TMP" checkout -q cicd-audit-fixes-2026-05-29
+ck "main/feat      session-start   WARN(2)" 2 "$(ss "$TMP")"
+git -C "$TMP" checkout -q main
+
+echo
+echo "RESULT: $pass passed, $fail failed"
+git -C "$TMP" worktree remove --force "$WT" 2>/dev/null || true
+rm -rf "$TMP" "$WT"
+[ "$fail" = 0 ]

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# SessionStart hook: print a one-screen "you are here" banner and hard-abort
-# if the terminal is configured for the 2026-05-14 bug-class precursor
-# (main checkout on a claude/* branch).
+# SessionStart hook: print a one-screen "you are here" banner and a loud WARNING
+# if the main checkout is sitting on a non-main branch (the shared-tree hijack
+# precursor). NOTE: SessionStart hooks cannot block a session — the actual
+# enforcement is the PreToolUse guard (_claude_git_pretool.sh). This is signal,
+# not a gate.
 #
-# Exit 0 to allow the session to proceed; exit 2 to abort with stderr surfaced.
+# Exit 0 / exit 2 both let the session proceed; exit 2 just surfaces stderr.
 #
 # Quiet-mode: if SIBYL_SESSION_BANNER_QUIET=1, only print on the abort path.
 # Bypass: SIBYL_SESSION_GUARD_DISABLE=1 short-circuits to exit 0.
@@ -39,25 +41,26 @@ fi
 
 registry="$HOME/.claude/plans/active-sessions.json"
 
-# Bug-class precursor: main checkout + claude/* branch. Hard abort.
-if [[ $is_main_checkout -eq 1 ]] && [[ "$current_branch" == claude/* ]]; then
+# Bug-class precursor: main checkout sitting on a non-main branch. SessionStart
+# hooks CANNOT abort a session (exit 2 only surfaces stderr, then the session
+# proceeds), so this is a loud WARNING, not a gate. The real enforcement is the
+# PreToolUse guard (_claude_git_pretool.sh), which makes the main checkout
+# git-read-only. Branch-name-agnostic (the 2026-05-29 rename evaded claude/*).
+if [[ $is_main_checkout -eq 1 ]] && [[ "$current_branch" != "main" ]]; then
     echo "" >&2
     echo "═══════════════════════════════════════════════════════════════" >&2
-    echo "  SESSION-START ABORT: main checkout sitting on claude/* branch" >&2
+    echo "  ⚠ MAIN CHECKOUT on '$current_branch' (not 'main')" >&2
     echo "═══════════════════════════════════════════════════════════════" >&2
-    echo "  Checkout: $repo_root  (main)" >&2
+    echo "  Checkout: $repo_root  (main / primary worktree)" >&2
     echo "  Branch:   $current_branch" >&2
     echo "" >&2
-    echo "  This is the 2026-05-14 bug-class precursor — two Claude Code" >&2
-    echo "  sessions sharing the main checkout collide on staging/branch state." >&2
+    echo "  Git here is READ-ONLY for this session (the PreToolUse guard denies" >&2
+    echo "  checkout/commit/etc.) — the shared tree is what parallel sessions" >&2
+    echo "  collide on. Do work in your own worktree:" >&2
     echo "" >&2
-    echo "  Switch back to main, then start a worktree session:" >&2
+    echo "    sibyl <tag>          # or: scripts/new-claude-session.sh <tag>" >&2
     echo "" >&2
-    echo "    cd $repo_root && git checkout main" >&2
-    echo "    scripts/new-claude-session.sh <tag>" >&2
-    echo "    cd ../$(basename "$repo_root")-<tag> && claude" >&2
-    echo "" >&2
-    echo "  Bypass (not recommended): SIBYL_SESSION_GUARD_DISABLE=1 claude" >&2
+    echo "  Deliberate main maintenance: SIBYL_ALLOW_MAIN_GIT=1 <git cmd>" >&2
     echo "═══════════════════════════════════════════════════════════════" >&2
     exit 2
 fi

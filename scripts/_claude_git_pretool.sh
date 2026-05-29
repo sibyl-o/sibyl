@@ -7,8 +7,8 @@
 #
 #   - `git checkout <ref>` / `git switch <ref>` that would leave the
 #     session's owned branch (per `.claude-session.json`).
-#   - `git add` / `git reset` in the main checkout when current branch is
-#     claude/*  (you're staging on the wrong checkout).
+#   - any branch switch in the main checkout, or `git add`/`reset`/`commit`/
+#     `merge`/`rebase` there on a non-main branch (the shared-tree hijack).
 #   - `git commit` that would fail the pre-commit guard anyway — surface
 #     the abort here so Claude doesn't run a doomed commit.
 #
@@ -18,7 +18,7 @@
 #   0  allow the command
 #   2  block the command (Claude sees stderr and can adjust)
 #
-# Bypass: SIBYL_SESSION_GUARD_DISABLE=1 (matches the pre-commit guard convention).
+# Bypass: SIBYL_SESSION_GUARD_DISABLE=1 (whole hook); SIBYL_ALLOW_MAIN_GIT=1 (Rule 1 only).
 set -uo pipefail
 
 if [[ -n "${SIBYL_SESSION_GUARD_DISABLE:-}" ]]; then
@@ -54,10 +54,20 @@ if [[ -z "$command_str" ]]; then
     exit 0
 fi
 
+# Per-command escape hatch for deliberate main-checkout git: honor either an
+# exported env var or an inline `SIBYL_ALLOW_MAIN_GIT=1 git …` prefix (the
+# inline form only lands in the child shell's env, not this hook's, so match
+# the command string too).
+main_git_allowed=0
+if [[ -n "${SIBYL_ALLOW_MAIN_GIT:-}" ]] || \
+   [[ "$command_str" =~ (^|[[:space:]])SIBYL_ALLOW_MAIN_GIT=1([[:space:]]|$) ]]; then
+    main_git_allowed=1
+fi
+
 # Only act when the command actually invokes git. Match `git <verb>` anywhere
 # in the command — the user may chain with `&&` or `;`. Limit to verbs that
-# mutate branch / index / commit state.
-if ! [[ "$command_str" =~ (^|[^[:alnum:]_])git[[:space:]]+(checkout|switch|add|reset|commit)([[:space:]]|$) ]]; then
+# mutate branch / index / commit / history state.
+if ! [[ "$command_str" =~ (^|[^[:alnum:]_])git[[:space:]]+(checkout|switch|add|reset|commit|merge|rebase|stash|cherry-pick)([[:space:]]|$) ]]; then
     exit 0
 fi
 
@@ -94,18 +104,50 @@ block() {
     exit 2
 }
 
-# Rule 1: never let claude/* commits leave the main checkout.
-if [[ $is_main_checkout -eq 1 ]] && [[ "$current_branch" == claude/* ]]; then
-    if [[ "$command_str" =~ git[[:space:]]+(add|reset|commit)([[:space:]]|$) ]]; then
-        block "git $(echo "$command_str" | grep -oE 'git[[:space:]]+[a-z]+' | head -1 | awk '{print $2}') on claude/* from main checkout" \
-            "Checkout: $repo_root  (main)" \
-            "Branch:   $current_branch" \
+# Rule 1: the MAIN checkout is git-read-only for sessions (the shared tree is
+# what every parallel session collides on). Branch-name-agnostic on purpose —
+# the 2026-05-29 incident renamed a claude/* branch to a bare name to slip past
+# a claude/*-keyed guard. Override with SIBYL_ALLOW_MAIN_GIT=1 for the rare
+# deliberate case (e.g. a `git pull` on main).
+if [[ $is_main_checkout -eq 1 ]] && [[ $main_git_allowed -eq 0 ]]; then
+    # 1a. Block any branch SWITCH off the main checkout. This is the hijack
+    #     entry point: `git checkout <feature>` here changes HEAD for every
+    #     session sitting in this tree. Allow path checkouts and switching
+    #     back to 'main'.
+    if [[ "$command_str" =~ git[[:space:]]+(checkout|switch)([[:space:]]|$) ]]; then
+        if [[ "$command_str" =~ git[[:space:]]+(checkout|switch)[[:space:]]+(--|\.)([[:space:]]|$) ]] \
+           || [[ "$command_str" =~ git[[:space:]]+checkout[[:space:]]+[^[:space:]]+[[:space:]]+--[[:space:]] ]] \
+           || [[ "$command_str" =~ git[[:space:]]+(checkout|switch)[[:space:]]+(-[bB][[:space:]]+)?main([[:space:]]|$) ]]; then
+            : # path checkout or switch to main — allow
+        else
+            block "branch switch in the shared MAIN checkout" \
+                "Checkout: $repo_root  (main / primary worktree)" \
+                "Branch:   $current_branch" \
+                "Command:  $command_str" \
+                "" \
+                "Switching branches here changes HEAD for EVERY session in this" \
+                "tree — the parallel-session hijack. Work in your own worktree:" \
+                "" \
+                "    sibyl <tag>          # or: scripts/new-claude-session.sh <tag>" \
+                "" \
+                "Override (deliberate main maintenance): SIBYL_ALLOW_MAIN_GIT=1 <cmd>"
+        fi
+    fi
+    # 1b. Block index / commit / history mutation in the main checkout while on
+    #     any non-main branch. (Commits to 'main' itself stay allowed.)
+    if [[ "$current_branch" != "main" ]] \
+       && [[ "$command_str" =~ git[[:space:]]+(add|reset|commit|merge|rebase|stash|cherry-pick)([[:space:]]|$) ]]; then
+        block "git mutation on '$current_branch' from the shared MAIN checkout" \
+            "Checkout: $repo_root  (main / primary worktree)" \
+            "Branch:   $current_branch  (not 'main')" \
             "Command:  $command_str" \
             "" \
-            "Main checkout should commit to 'main' or named review branches only." \
-            "For a claude/* branch, open it in its own worktree:" \
+            "Feature-branch work must live in an isolated worktree" \
+            "(one session = one worktree = one branch):" \
             "" \
-            "    scripts/new-claude-session.sh <tag>"
+            "    sibyl <tag>          # or: scripts/new-claude-session.sh <tag>" \
+            "" \
+            "Override (rare): SIBYL_ALLOW_MAIN_GIT=1 <cmd>"
     fi
 fi
 
