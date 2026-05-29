@@ -91,6 +91,17 @@ ARTIFACT_SPECS: dict[str, ArtifactSpec] = {
         test_paths=("tests/unit/research/test_explain_prompt_contract.py",),
         reward_status="ready",
     ),
+    "sec_scout_prompt": ArtifactSpec(
+        key="sec_scout_prompt",
+        description="SEC-scout materiality prompt (SYSTEM_PROMPT + FILING_PROMPT_TEMPLATE); "
+        "reward = event-study Spearman of signed conviction vs post-filing return. "
+        "Panel build needs a filing-body fetcher (bodies are not persisted).",
+        file_rel="src/sibyl/research/sec_scout.py",
+        symbols=("SYSTEM_PROMPT", "FILING_PROMPT_TEMPLATE"),
+        version_symbol=None,
+        test_paths=("tests/unit/research/test_sec_scout_prompt_contract.py",),
+        reward_status="ready",
+    ),
 }
 
 
@@ -140,6 +151,10 @@ def get_reward(artifact_key: str, *, repo_dir: Path | str) -> RewardBundle:
         from sibyl.optim.rewards.explain_prompt import build_reward as _explain_reward
 
         return _explain_reward(repo_dir=repo_dir)
+    if artifact_key == "sec_scout_prompt":
+        from sibyl.optim.rewards.sec_scout_prompt import build_reward as _sec_reward
+
+        return _sec_reward(repo_dir=repo_dir)
     raise NotImplementedError(
         f"reward bundle for {artifact_key!r} is not wired yet (planned: {spec.reward_status})"
     )
@@ -160,6 +175,11 @@ def build_panel(artifact_key: str, *, repo_dir: Path | str) -> Path:
         from sibyl.optim.rewards.explain_prompt import build_panel as _explain_build
 
         return _explain_build(repo_dir=repo_dir)
+    if artifact_key == "sec_scout_prompt":
+        from sibyl.optim.rewards.sec_scout_prompt import build_panel as _sec_build
+
+        # SEC bodies are not persisted → the generic (fetcher-less) path errors clearly.
+        return _sec_build(repo_dir=repo_dir)
     raise NotImplementedError(
         f"eval-panel builder for {artifact_key!r} is not wired yet (planned: {spec.reward_status})"
     )
