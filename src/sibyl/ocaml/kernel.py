@@ -25,14 +25,18 @@ from __future__ import annotations
 
 import json
 import os
+import select
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
 __all__ = [
+    "DxKernel",
     "KernelError",
     "OCamlKernelUnavailable",
     "call_ocaml",
+    "get_kernel",
     "nn_forward",
     "ocaml_binary_path",
 ]
@@ -133,3 +137,147 @@ def nn_forward(
     result = call_ocaml("nn-forward", payload, timeout=timeout)
     outputs: list[list[float]] = result["outputs"]
     return outputs
+
+
+# ── Persistent daemon client (ADR-007 A2) ──────────────────────────────────
+
+
+class DxKernel:
+    """Long-lived ``sibyl-dx serve`` daemon client.
+
+    Spawns ONE persistent OCaml process and speaks newline-delimited JSON-RPC
+    over its stdio, so each call costs a pipe round-trip (sub-ms) instead of the
+    ~30-80 ms OCaml/Core startup that :func:`call_ocaml` pays per spawn. That
+    makes the kernel usable from per-tick hosts (market maker, beta hedge), not
+    just per-chain batch work.
+
+    Thread-safe: :meth:`request` serializes calls under a lock (the wire is a
+    single ordered request/response stream). Self-healing: a crashed daemon is
+    transparently restarted up to ``restart_limit`` times per call. Fail-soft:
+    raises :class:`OCamlKernelUnavailable` / :class:`KernelError` so callers can
+    fall back to a Python implementation rather than crash.
+
+    Usage::
+
+        kernel = get_kernel()                 # process-wide singleton
+        out = kernel.nn_forward(net, inputs)  # sub-ms after warmup
+        px = kernel.request("price.heston", {"spot": 100, "strike": 100, ...})
+    """
+
+    def __init__(self, *, binary: str | Path | None = None, restart_limit: int = 3) -> None:
+        # Resolve eagerly so construction fails fast if the binary is absent.
+        self._binary = str(binary) if binary is not None else str(ocaml_binary_path())
+        self._proc: subprocess.Popen[str] | None = None
+        self._lock = threading.Lock()
+        self._next_id = 0
+        self._restart_limit = max(1, restart_limit)
+
+    def _ensure_proc(self) -> subprocess.Popen[str]:
+        if self._proc is None or self._proc.poll() is not None:
+            self._proc = subprocess.Popen(  # noqa: S603 - trusted in-repo binary, no shell
+                [self._binary, "serve"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,  # line-buffered: one request/response per line
+            )
+        return self._proc
+
+    def _kill_proc(self) -> None:
+        if self._proc is not None:
+            try:
+                self._proc.kill()
+            except OSError:
+                pass
+            self._proc = None
+
+    def request(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float = 30.0,
+    ) -> Any:
+        """Send one request, return the ``result`` value (or raise KernelError)."""
+        with self._lock:
+            last_exc: Exception | None = None
+            for _ in range(self._restart_limit):
+                try:
+                    proc = self._ensure_proc()
+                    assert proc.stdin is not None and proc.stdout is not None
+                    self._next_id += 1
+                    rid = self._next_id
+                    line = json.dumps({"id": rid, "method": method, "params": params or {}})
+                    proc.stdin.write(line + "\n")
+                    proc.stdin.flush()
+                    # Bound the blocking readline so a wedged daemon can't hang us.
+                    ready, _, _ = select.select([proc.stdout], [], [], timeout)
+                    if not ready:
+                        raise KernelError(f"sibyl-dx serve: '{method}' timed out after {timeout}s")
+                    resp_line = proc.stdout.readline()
+                    if not resp_line:
+                        raise KernelError("sibyl-dx serve closed stdout (daemon died)")
+                    resp = json.loads(resp_line)
+                    if resp.get("error"):
+                        # A handler-level error is a real result, not a transport
+                        # failure — surface it without restarting the daemon.
+                        raise KernelError(f"{method}: {resp['error']}")
+                    return resp.get("result")
+                except KernelError as exc:
+                    # Distinguish handler errors (don't restart) from transport
+                    # errors (restart). Handler errors carry the "method:" prefix.
+                    if str(exc).startswith(f"{method}:"):
+                        raise
+                    last_exc = exc
+                    self._kill_proc()
+                except (BrokenPipeError, ValueError, json.JSONDecodeError, OSError) as exc:
+                    last_exc = exc
+                    self._kill_proc()
+            raise KernelError(
+                f"sibyl-dx serve failed after {self._restart_limit} attempt(s): {last_exc}"
+            )
+
+    def ping(self) -> dict[str, Any]:
+        result: dict[str, Any] = self.request("ping")
+        return result
+
+    def nn_forward(
+        self,
+        net: dict[str, Any],
+        inputs: list[list[float]],
+        *,
+        normalizer: dict[str, Any] | None = None,
+    ) -> list[list[float]]:
+        """Daemon-resident NN forward pass (see :func:`nn_forward` for the spawn variant)."""
+        params: dict[str, Any] = {"weights": net, "inputs": inputs}
+        if normalizer is not None:
+            params["normalizer"] = normalizer
+        outputs: list[list[float]] = self.request("nn.forward", params)["outputs"]
+        return outputs
+
+    def close(self) -> None:
+        with self._lock:
+            self._kill_proc()
+
+    def __enter__(self) -> DxKernel:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+_default_kernel: DxKernel | None = None
+_default_kernel_lock = threading.Lock()
+
+
+def get_kernel() -> DxKernel:
+    """Return the process-wide :class:`DxKernel` singleton (lazy, thread-safe).
+
+    Raises :class:`OCamlKernelUnavailable` if the binary is missing.
+    """
+    global _default_kernel
+    with _default_kernel_lock:
+        if _default_kernel is None:
+            _default_kernel = DxKernel()
+        return _default_kernel
