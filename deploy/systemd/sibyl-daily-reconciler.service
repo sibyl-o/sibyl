@@ -17,6 +17,17 @@ WorkingDirectory=/home/sibyl/sibyl
 # only) — the daily check catches *position*/*balance* drift that
 # fill replay alone wouldn't surface.
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/daily_reconcile.py
+
+# 2026-05-26: the script exits 1 by design when it finds reconciliation
+# mismatches (per the comment block above + halt file + alerts.jsonl).
+# Accept exit 1 as success at the systemd level — the primary signals
+# are the halt file, the data/alerts.jsonl entry, and the dashboard
+# "Active halts" panel. systemd's failed-state was a secondary noise
+# channel that turned every real reconciliation finding into a red
+# dashboard tile, indistinguishable from a script crash.
+# Exit codes 2+ still indicate a real crash and remain "failed".
+SuccessExitStatus=0 1
+
 TimeoutStartSec=600
 MemoryMax=512M
 NoNewPrivileges=yes

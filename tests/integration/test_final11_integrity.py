@@ -15,6 +15,7 @@ import inspect
 import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import numpy as np
@@ -831,14 +832,34 @@ def test_ocaml_exotic_combinator_build_and_test() -> None:
     # 4-6 min. The dedicated `ocaml` workflow has comparable headroom; this
     # keeps the integration shard consistent.
     def _opam_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            ["opam", "exec", "--"] + args,
-            cwd=str(ocaml_dir),
-            capture_output=True,
-            text=True,
-            timeout=420,
-            **kwargs,
-        )
+        # Retry on ETXTBSY ("Text file busy"). The integration job uses
+        # the SHARED default opam root (~/.opam/<switch>/), unlike the
+        # dedicated `ocaml` workflow which partitions OPAMROOT per
+        # runner. When the gmk 8-runner pool has another job (or the
+        # opam-maintenance timer) momentarily holding ocamlc.opt open
+        # for write, a concurrent `dune build` exec hits:
+        #   execve(/home/sibyl/.opam/5.1.0/bin/ocamlc.opt): Text file busy
+        # ETXTBSY is transient by definition — it clears the instant the
+        # writer closes the file — so a short backoff-retry is the
+        # correct handling, not a mask. Happy path is unaffected (one
+        # attempt, no sleep). See task #25 / the gmk-runner-pool memory.
+        last: subprocess.CompletedProcess | None = None
+        for attempt in range(4):
+            last = subprocess.run(
+                ["opam", "exec", "--"] + args,
+                cwd=str(ocaml_dir),
+                capture_output=True,
+                text=True,
+                timeout=420,
+                **kwargs,
+            )
+            if last.returncode == 0 or "Text file busy" not in (last.stderr or ""):
+                return last
+            # 2s, 4s, 8s backoff (skip sleep after the final attempt)
+            if attempt < 3:
+                time.sleep(2 * (2**attempt))
+        assert last is not None
+        return last
 
     # Build
     result = _opam_run(["dune", "build"])

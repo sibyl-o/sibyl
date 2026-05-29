@@ -1,10 +1,29 @@
-# Book-share bias runbook (PR-6c / FU2)
+# Book-share bias runbook (PR-6c / FU2, updated PR-7)
 
-Closes the FU2 chain. `PortfolioOrchestrator` now splits the total
-bankroll between the equities book (Festina) and the futures book
-(TSMOM overlay) per ADR-003, with the ES stress-headroom signal
-(#387) driving dynamic adjustment around the configured 70/30
-baseline. This runbook documents the operator-facing surface.
+Closes the FU2 chain. `PortfolioOrchestrator` splits the total bankroll
+between the equities book (Festina) and the futures book (TSMOM
+overlay) per ADR-003, with a stress signal driving dynamic adjustment
+around the configured 70/30 baseline. This runbook documents the
+operator-facing surface.
+
+## Bias source (FU2 PR-7)
+
+The stress signal comes from one of three sources, selected by the
+`SIBYL_FU2_BIAS_SOURCE` env var:
+
+| Source | Signal | Cost | When to use |
+|---|---|---|---|
+| `vix` (**default**) | VIX z-score from FRED `VIXCLS` | **free** | Production default — works today against already-ingested data |
+| `es_bates` | ES Bates stress-headroom surface (#387) | CME futures-options market data (~$50/mo, IBKR retail doesn't sell it) | Only if a CME FOP data feed lands |
+| `disabled` | none — static 70/30 | free | Pin the baseline; no dynamic adjustment |
+
+**Why VIX is the default**: the ES Bates path needs CME futures-options
+market data. IBKR retail does not sell `CME/FOP/Top` (confirmed
+2026-05-28 — the only bundled FOP feed is ICE Futures U.S. at $142/mo,
+wrong exchange). Specialized vendors (Databento, CQG) charge $40-60/mo,
+unjustifiable for a paper-trading system with no revenue path. VIX is
+~0.95 daily-correlated with ES realized vol, free via FRED, and already
+on disk at `data/crypto/macro_VIXCLS.parquet`.
 
 ## Daily cycle
 
@@ -18,16 +37,25 @@ sibyl allocate --book-split --apply-book-bias \
 ```
 
 Both flags default `True` — no env-flag opt-in required. The bias
-function's built-in kill-switches make it safe by default:
+source's built-in kill-switches make it safe by default:
 
+**VIX source** (default):
+1. **VIX unavailable** (parquet missing) → `biased=False, reason="vix_unavailable"`
+2. High VIX vs rolling baseline → `vix_stress_detected` → futures_share toward floor
+3. Low VIX → `vix_favorable` → futures_share toward ceil
+
+**ES Bates source** (`SIBYL_FU2_BIAS_SOURCE=es_bates`):
 1. **ES artifact missing** → `biased=False, reason="es_artifact_missing"`
 2. **Sign disagreement with equity proxy** → `biased=False, reason="sign_disagreement_with_equity_proxy"`
-3. **`apply_book_bias=False`** in `OrchestratorConfig` → bias path
-   skipped entirely, `book_bias_applied` is `None`
 
-Until the ES surface soak (PR-3.FU2 / #387) produces sign-agreement
-data, Day-1 behavior is identical to the configured defaults
-(equities=0.70 / futures=0.30).
+**Either source**:
+- `apply_book_bias=False` in `OrchestratorConfig` → bias path skipped
+  entirely, `book_bias_applied` is `None`
+- `SIBYL_FU2_BIAS_SOURCE=disabled` → same
+
+With the VIX default, the bias activates on the FIRST allocate cycle
+after `data/crypto/macro_VIXCLS.parquet` is present (which it already
+is via the economics ingest) — no multi-week soak required.
 
 ## Status probe
 

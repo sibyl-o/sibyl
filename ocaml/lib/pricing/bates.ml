@@ -352,6 +352,20 @@ let calibrate (points : Vol_surface.vol_point list) ~(spot : float)
         end else
           (p, residual)
       in
+      (* Physical-plausibility bounds (added 2026-05-27 after
+         production audit found tail_headroom values of -44 / -69 on
+         BKR / HCA / CDW driven by calibrations with no upper bound
+         on sigma / theta / v0 / vol_jump. Equity-vol ANNUALIZED is
+         bounded by ~3.0 (300% vol) even during crashes; variance
+         (vol^2) by ~9.0. Anything fitting above is producing
+         degenerate MC paths, not modeling reality. The Feller
+         condition 2*k*t >= sigma^2 is required for variance to stay
+         strictly positive in continuous time — violation lets the
+         Andersen full-truncation simulator integrate to large
+         negative variance which floors to 0 and back to nonsense,
+         masking calibration failure. *)
+      let h = p.heston in
+      let feller_ok = Float.(2.0 *. h.kappa *. h.theta >= h.sigma *. h.sigma) in
       if Float.(p.heston.v0 <= 0.0)
          || Float.(p.heston.kappa <= 0.0)
          || Float.(p.heston.theta <= 0.0)
@@ -360,6 +374,11 @@ let calibrate (points : Vol_surface.vol_point list) ~(spot : float)
          || Float.(p.jump.intensity < 0.0)
          || Float.(p.jump.vol_jump < 0.0)
          || Float.(residual > 0.01)
+         || Float.(p.heston.v0 > 9.0)
+         || Float.(p.heston.theta > 9.0)
+         || Float.(p.heston.sigma > 4.0)
+         || Float.(p.jump.vol_jump > 3.0)
+         || not feller_ok
       then None
       else Some p
 
@@ -492,10 +511,21 @@ let simulate_tail_loss (p : params) ~(rate : float) ~(tte : float)
     let pos = quantile *. Float.of_int (n - 1) in
     let lo = Int.of_float (Float.round_down pos) in
     let hi = Int.of_float (Float.round_up pos) in
-    if lo = hi
-    then Some returns.(lo)
-    else begin
-      let frac = pos -. Float.of_int lo in
-      Some ((returns.(lo) *. (1.0 -. frac)) +. (returns.(hi) *. frac))
-    end
+    let raw =
+      if lo = hi
+      then returns.(lo)
+      else begin
+        let frac = pos -. Float.of_int lo in
+        (returns.(lo) *. (1.0 -. frac)) +. (returns.(hi) *. frac)
+      end
+    in
+    (* Defense-in-depth: a 1-day log-return below -1.0 implies a
+       63%+ single-day drop at the q-th quantile, which has never
+       happened in any equity index in modern history. Such a value
+       is a sign of MC pathology, not a real tail estimate. Return
+       None so the writer falls back to the SVI-wing proxy. Added
+       2026-05-27 alongside the calibrator parameter bounds. *)
+    if Float.(raw < -1.0) || Float.is_nan raw || Float.is_inf raw
+    then None
+    else Some raw
   end

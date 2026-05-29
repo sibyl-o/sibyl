@@ -36,6 +36,29 @@ from sibyl.trading.festina.ocaml_shadow import (
 
 NOW = datetime(2026, 5, 23, 12, 0, 0, tzinfo=UTC)
 
+# Pre-promotion weight table (OCaml sources at 0.0). After the 2026-05-28
+# promotion, the live DEFAULT_WEIGHTS carries OCaml at 0.05/0.05/0.10, so a
+# prod-vs-shadow soak comparison against live defaults is degenerate
+# (prod == shadow). These soak-MACHINERY tests pin compute_verdict_deltas's
+# ability to surface a delta given a base + overrides — so they pass an
+# explicit pre-promotion base_config rather than depending on live defaults.
+_PRE_PROMOTION_WEIGHTS: dict[str, float] = {
+    "equities_v7": 0.20,
+    "accumulation": 0.20,
+    "dark_pool": 0.15,
+    "analyst": 0.13,
+    "options_flow": 0.11,
+    "fundamentals": 0.11,
+    "insider": 0.10,
+    "vol_term": 0.0,
+    "vrp": 0.0,
+    "stress_headroom": 0.0,
+}
+
+
+def _pre_promotion_config() -> FestinaConfig:
+    return FestinaConfig(weights=dict(_PRE_PROMOTION_WEIGHTS), min_sources=1)
+
 
 # ────────────────────────────────────────────────────────────── shadow_weights_from
 
@@ -135,10 +158,11 @@ class TestComputeVerdictDeltas:
         assert d.verdict_changed is False
 
     def test_changing_weights_changes_composite(self):
-        # Production weights have vol_term at 0.0, so a strong
+        # Pre-promotion baseline has vol_term at 0.0, so a strong
         # vol_term signal alone (with the canonical 7 sources at
         # magnitude=0) drives a non-zero shadow composite while
-        # production stays flat.
+        # production stays flat. (Post-2026-05-28 the live defaults carry
+        # OCaml weight, so we pin the pre-promotion base explicitly.)
         seven_sources = [
             "equities_v7",
             "accumulation",
@@ -156,7 +180,12 @@ class TestComputeVerdictDeltas:
         signals["vrp"] = {"AAPL": _strong_signal("vrp", +0.9)}
         signals["stress_headroom"] = {"AAPL": _strong_signal("stress_headroom", +0.9)}
 
-        deltas = compute_verdict_deltas(signals, overrides=DEFAULT_SHADOW_OVERRIDES, now=NOW)
+        deltas = compute_verdict_deltas(
+            signals,
+            base_config=_pre_promotion_config(),
+            overrides=DEFAULT_SHADOW_OVERRIDES,
+            now=NOW,
+        )
         assert len(deltas) == 1
         d = deltas[0]
         # Production composite ≈ 0 (only zero-magnitude sources contribute).
@@ -205,7 +234,12 @@ class TestComputeVerdictDeltas:
         signals["vrp"] = {"NVDA": _strong_signal("vrp", +1.0)}
         signals["stress_headroom"] = {"NVDA": _strong_signal("stress_headroom", +1.0)}
 
-        deltas = compute_verdict_deltas(signals, overrides=DEFAULT_SHADOW_OVERRIDES, now=NOW)
+        deltas = compute_verdict_deltas(
+            signals,
+            base_config=_pre_promotion_config(),
+            overrides=DEFAULT_SHADOW_OVERRIDES,
+            now=NOW,
+        )
         d = deltas[0]
         assert d.verdict_prod == "WATCH"
         assert d.verdict_shadow == "HOLD"

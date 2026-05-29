@@ -48,16 +48,21 @@ class TestDefaultWeightsInvariants:
             assert source in DEFAULT_WEIGHTS, f"missing canonical source {source}"
             assert DEFAULT_WEIGHTS[source] > 0.0, f"canonical source {source} demoted to 0.0"
 
-    def test_ocaml_shadow_sources_present_at_zero_weight(self):
-        # Stream 2 promotes vol_term/vrp/stress_headroom into the table at
-        # 0.0 (shadow). Catching the regression where someone accidentally
-        # removes them or assigns a non-zero weight without the IC study.
-        for shadow in ("vol_term", "vrp", "stress_headroom"):
-            assert shadow in DEFAULT_WEIGHTS, f"missing shadow source {shadow}"
-            assert DEFAULT_WEIGHTS[shadow] == 0.0, (
-                f"shadow source {shadow} weight {DEFAULT_WEIGHTS[shadow]} != 0.0 — "
-                f"promotion requires walk-forward IC validation, not a defaults edit"
+    def test_ocaml_sources_promoted_to_production_weight(self):
+        # 2026-05-28: vol_term/vrp/stress_headroom promoted out of shadow
+        # (operator discretion per docs/runbooks/festina_ocaml_shadow_soak.md).
+        # They now carry the runbook's starting allocation. Pins the
+        # promotion so a future defaults edit can't silently demote them
+        # back to 0.0 without a visible test change.
+        expected = {"vol_term": 0.05, "vrp": 0.05, "stress_headroom": 0.10}
+        for source, weight in expected.items():
+            assert source in DEFAULT_WEIGHTS, f"missing OCaml source {source}"
+            assert DEFAULT_WEIGHTS[source] == pytest.approx(weight), (
+                f"OCaml source {source} weight {DEFAULT_WEIGHTS[source]} != {weight}"
             )
+        # OCaml allocation totals 20% of the composite.
+        ocaml_total = sum(DEFAULT_WEIGHTS[s] for s in expected)
+        assert ocaml_total == pytest.approx(0.20)
 
 
 class TestComposeWithDefaults:
@@ -76,16 +81,18 @@ class TestComposeWithDefaults:
             assert normalized[source] == pytest.approx(weight, abs=1e-9)
 
 
-class TestShadowSourceOnlyDoesNotDivideByZero:
-    """Regression: passing only zero-weight shadow sources used to trigger
-    a ZeroDivisionError in ConvictionComposite._score_ticker because the
-    redistribute branch divided by `1 - sum(missing_weights)`, which is
-    0 when every present source has weight 0. Surfaced when wiring the
-    OCaml shadow CLI (`sibyl festina run --vol-term-predictions ...`)
-    with min_sources=1.
+class TestSingleSourceDoesNotDivideByZero:
+    """Regression: passing only one source with min_sources=1 used to risk
+    a ZeroDivisionError in ConvictionComposite._score_ticker (the
+    redistribute branch divided by `1 - sum(missing_weights)`).
+
+    2026-05-28: vol_term was promoted from 0.0 → 0.05, so a vol_term-only
+    reading now produces a NON-zero composite (it's the sole present
+    source, so its weight normalizes to 1.0 → composite == magnitude).
+    The divide-by-zero safety is still exercised — the call must not raise.
     """
 
-    def test_only_shadow_source_present_returns_zero_composite(self):
+    def test_only_ocaml_source_present_returns_nonzero_no_raise(self):
         from datetime import UTC, datetime
 
         from sibyl.trading.festina import SignalValue
@@ -104,7 +111,8 @@ class TestShadowSourceOnlyDoesNotDivideByZero:
             }
         }
         scored = comp.score(readings, now=now)
-        # Should not raise; should produce a zero composite (the source's
-        # weight is 0.0, so its contribution is mathematically 0).
+        # Must not raise. vol_term now carries weight (0.05), and as the
+        # sole present source its normalized weight is 1.0 → composite ==
+        # magnitude × decay = 0.5.
         assert "AAPL" in scored
-        assert scored["AAPL"].composite == pytest.approx(0.0)
+        assert scored["AAPL"].composite == pytest.approx(0.5)

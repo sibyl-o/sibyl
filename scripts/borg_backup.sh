@@ -182,7 +182,21 @@ log INFO "borg compact complete (dur=${COMPACT_DURATION}s)"
 
 # 5) Repo size check + soft cap warning.
 log INFO "step 5/6 repo size check"
-REPO_BYTES=$(du -sb "$BORG_REPO" 2>/dev/null | awk '{print $1}')
+# 2026-05-26: remote SSH repos (ssh://...) can't be sized with `du`. Use
+# `borg info --json` over the same SSH tunnel; falls back to 0 if borg
+# info fails. The local-filesystem path keeps the du fast-path. The
+# `|| echo 0` chain matters under `set -euo pipefail` — without it a
+# remote-repo backup exits 1 at step 5/6 even though the archive was
+# created successfully (the recurring 2026-05-25→26 borg-backup failures).
+if [[ "$BORG_REPO" == ssh://* ]]; then
+    REPO_BYTES=$(
+        borg info --json "$BORG_REPO" 2>/dev/null \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["cache"]["stats"]["unique_csize"])' 2>/dev/null \
+            || echo 0
+    )
+else
+    REPO_BYTES=$( (du -sb "$BORG_REPO" 2>/dev/null | awk '{print $1}') || echo 0)
+fi
 REPO_BYTES="${REPO_BYTES:-0}"
 REPO_GB=$(awk -v b="$REPO_BYTES" 'BEGIN { printf "%.2f", b/1024/1024/1024 }')
 log INFO "repo size: ${REPO_GB} GB (cap=${BACKUP_SIZE_WARN_GB} GB)"
