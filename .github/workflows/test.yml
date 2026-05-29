@@ -1,6 +1,7 @@
 name: Test
 
 on:
+  workflow_dispatch:        # HYG-4: allow manual re-run
   push:
     branches: [main]
     paths-ignore:

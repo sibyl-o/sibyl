@@ -47,4 +47,33 @@ if [ "$DRY_RUN" = "1" ]; then
 else
     echo "RESULT: ${deleted} dir(s) deleted"
 fi
+
+# ── Per-runner uv/opam cache prune (audit 2026-05-29) ──────────────────
+# The _work cleanup above doesn't touch the per-runner caches the CI jobs
+# create on /home: UV_CACHE_DIR=/home/sibyl/.cache/uv-<runner> and
+# OPAMROOT=/home/sibyl/.opam-<runner> + opam-tmp-<runner>. These grow
+# unbounded (wheel revisions, yanked-compiler opam state). `uv cache prune`
+# drops unreachable wheels; opam-tmp scratch is safe to clear when idle.
+echo
+echo "═══ Per-runner uv/opam cache prune ═══"
+if command -v uv >/dev/null 2>&1; then
+    for cache in /home/sibyl/.cache/uv-*; do
+        [ -d "$cache" ] || continue
+        if [ "$DRY_RUN" = "1" ]; then
+            echo "would: UV_CACHE_DIR=$cache uv cache prune"
+        else
+            UV_CACHE_DIR="$cache" uv cache prune 2>/dev/null && echo "pruned: $cache"
+        fi
+    done
+fi
+# opam download/unpack scratch — safe to wipe (rebuilt on next install).
+for tmp in /home/sibyl/opam-tmp-*; do
+    [ -d "$tmp" ] || continue
+    if [ "$DRY_RUN" = "1" ]; then
+        echo "would: rm -rf ${tmp:?}/*"
+    else
+        rm -rf "${tmp:?}"/* 2>/dev/null && echo "cleared scratch: $tmp"
+    fi
+done
+
 exit 0

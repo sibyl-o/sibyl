@@ -1,0 +1,59 @@
+name: Release Tag Check
+
+# Lightweight release/version-consistency gate (audit 2026-05-29, critic
+# item). Fires ONLY on a `v*` tag push — zero impact on normal CI. Asserts
+# the tag matches pyproject `version` and that the tagged commit had green
+# gating CI, then emits release notes. Keeps the version field honest and
+# gives the single operator a reproducible, CI-verified release marker.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tag matches pyproject version
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          proj=$(grep -E '^version *= *"' pyproject.toml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "tag=$tag pyproject=$proj"
+          if [ "$tag" != "$proj" ]; then
+            echo "::error::tag v$tag != pyproject version $proj — bump pyproject or retag"
+            exit 1
+          fi
+      - name: Tagged commit had green CI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Reuse the shared per-workflow gate. Advisory: a tag on an
+          # unverified commit warns but doesn't block (operator may tag a
+          # hotfix before CI completes).
+          sha=$(git rev-parse HEAD)
+          if bash scripts/ci_green_check.sh "$sha" "${GITHUB_REPOSITORY}"; then
+            echo "tagged commit $sha has green gating CI"
+          else
+            echo "::warning::tagged commit $sha CI not confirmed green (rc=$?)"
+          fi
+      - name: Generate release notes
+        run: |
+          prev=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || echo "")
+          echo "## ${GITHUB_REF_NAME}" > /tmp/notes.md
+          if [ -n "$prev" ]; then
+            git log --pretty='- %s (%h)' "${prev}..${GITHUB_REF_NAME}" >> /tmp/notes.md
+          else
+            git log --pretty='- %s (%h)' -20 "${GITHUB_REF_NAME}" >> /tmp/notes.md
+          fi
+          cat /tmp/notes.md

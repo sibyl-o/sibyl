@@ -127,11 +127,11 @@ dev = [
     # baseline (tests/bandit_baseline.json); config in [tool.bandit].
     "bandit>=1.8",
     # Phase L.27 — pytest-testmon tracks per-test source coverage and
-    # only re-runs tests whose covered source has changed since the
-    # last run. Off by default; opt-in via SIBYL_USE_TESTMON=1 env or
-    # ``--testmon`` CLI flag. The CI workflow toggles it for shards
-    # that benefit from selective reruns; bare local ``pytest`` is
-    # unaffected.
+    # only re-runs tests whose covered source has changed since the last
+    # run. OPT-IN only: pass ``--testmon`` locally. NOTE (audit 2026-05-29):
+    # no CI workflow currently enables it — the earlier "CI toggles it"
+    # claim was aspirational. Kept as an available local accelerator; wire
+    # SIBYL_USE_TESTMON into a shard or drop this dep if it stays unused.
     "pytest-testmon>=2.1",
     # Audit B3 / PR 3 (2026-05-16) — block network calls in unit tests.
     # Unit tests that hit the network are de-facto integration tests

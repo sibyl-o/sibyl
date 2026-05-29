@@ -136,4 +136,32 @@ else
     log "Dashboard: WARNING — not active after restart"
 fi
 
+# Step 5: Functional healthcheck (GAP-8) — process-up != trading-correctly.
+# Advisory: surface problems without failing the deploy (services are
+# already restarted). Set SIBYL_DEPLOY_HEALTH_STRICT=1 to make it blocking.
+log "Running post-deploy healthcheck..."
+health_rc=0
+# 5a: dashboard HTTP health endpoint (just restarted above).
+if command -v curl >/dev/null 2>&1; then
+    sleep 3
+    if curl -fsS --max-time 5 http://127.0.0.1:8271/health >/dev/null 2>&1; then
+        log "  dashboard /health: OK"
+    else
+        log "  dashboard /health: WARNING — not responding 200"
+        health_rc=1
+    fi
+fi
+# 5b: paper-trading functional health (data freshness, expert health, etc.).
+if [ -f scripts/paper_health_check.py ]; then
+    if uv run python scripts/paper_health_check.py --quiet; then
+        log "  paper health: OK"
+    else
+        log "  paper health: WARNING — see output above"
+        health_rc=1
+    fi
+fi
+if [ "$health_rc" -ne 0 ] && [ "${SIBYL_DEPLOY_HEALTH_STRICT:-}" = "1" ]; then
+    fail "Post-deploy healthcheck failed (SIBYL_DEPLOY_HEALTH_STRICT=1)."
+fi
+
 log "Deploy complete."

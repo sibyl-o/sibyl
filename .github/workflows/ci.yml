@@ -1,5 +1,6 @@
 name: CI
 on:
+  workflow_dispatch:        # HYG-4: allow manual re-run
   push:
     branches: [main]
     # Skip doc-only changes — they don't affect runtime, lint, or types.

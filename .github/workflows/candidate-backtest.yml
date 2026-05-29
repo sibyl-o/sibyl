@@ -17,6 +17,7 @@ name: Candidate Backtest (F4 / A13)
 # shows NO_BASELINE — no false-positive blocks, just visible no-data.
 
 on:
+  workflow_dispatch:        # HYG-4: allow manual re-run
   pull_request:
     paths:
       - 'models/registry.json'
@@ -84,7 +85,7 @@ jobs:
 
       - name: Upload verdicts artifact
         if: steps.detect.outputs.n_touched != '0' && always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: candidate-verdicts
           path: |
