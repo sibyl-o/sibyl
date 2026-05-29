@@ -235,13 +235,18 @@ jobs:
 
   # Integration tests (~615 tests as of 2026-05-16).
   #
-  # COR-9 / GAP-6 (audit 2026-05-29): also runs on push to main, not just
-  # on pull_request. Rationale: squash-merge gives the merged main commit
-  # a DIFFERENT sha than the PR head that ran integration, and direct
-  # pushes to main skipped it entirely — so the actually-deployed sha was
-  # never integration-tested. Auto-retrain / cleanup bot commits are
-  # excluded to spare the loaded pool a postgres+R spin-up.
-  # Opt out per-PR with `[skip-int]` in the PR title.
+  # SEC-1 (audit 2026-05-29): fork-gated, PR-only (its original trigger).
+  #
+  # COR-9 / GAP-6 NOTE: the audit recommended ALSO running integration on
+  # push:main so the squash-merge sha (≠ the PR-head sha that ran it) gets
+  # integration-tested. That clause was reverted before merge for two
+  # reasons: (1) the runner's `setup-r` step currently can't install R
+  # (4.6.0 → `sudo exit 100`), so integration is red on every run until the
+  # runner R/apt source is repaired — running it on push:main would turn
+  # main red on every commit + page via notify-red-main; (2) the verifier
+  # flagged the load cost of a postgres+R job on every main/bot commit.
+  # The deployed-sha coverage gap is better closed by a NIGHTLY integration
+  # job once R is fixed (see docs/OPERATOR_ACTIONS.md). Kept PR-only here.
   #
   # Postgres service container: timescaledb image to match prod. Self-
   # hosted runners run on the bare host, so the service binds to a
@@ -249,14 +254,9 @@ jobs:
   integration:
     runs-on: self-hosted
     if: |
-      (github.event_name == 'pull_request'
-        && github.event.pull_request.head.repo.full_name == github.repository
-        && !contains(github.event.pull_request.title, '[skip-int]'))
-      || (github.event_name == 'push'
-        && github.ref == 'refs/heads/main'
-        && !contains(github.event.head_commit.message, '[skip-int]')
-        && !startsWith(github.event.head_commit.message, 'Auto-retrained')
-        && !startsWith(github.event.head_commit.message, 'cleanup_models'))
+      github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && !contains(github.event.pull_request.title, '[skip-int]')
     timeout-minutes: 30
     services:
       postgres:
