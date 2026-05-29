@@ -10,11 +10,14 @@ async-consumer refactor): build the prompt → ``{material, suggested_direction,
 confidence}`` → signed conviction → correlate with the post-filing return.
 
 Data caveat: filing **bodies are not persisted** — ``data/equities/filings/<T>.parquet``
-holds only ``{date, form_type, accession, url}``. So ``build_panel`` needs the
-filing text, supplied via an injected ``fetch_fn(url) → text`` (or a pre-fetched
-``accession → text`` corpus); it errors clearly if neither is given. ``prices/``
-gives the post-filing return. The pure :func:`assemble_panel` is unit-tested with
-synthetic data; the (network) fetch stays an operator-supplied seam.
+holds only ``{date, form_type, accession, url}``. So ``build_panel`` fetches the
+bodies via ``fetch_fn(url) → text``, which defaults to :func:`make_edgar_fetch_fn`
+(rate-limited, proper SEC User-Agent, HTML→text, on-disk cache); inject a fake in
+tests. Only a bounded, recent, material set of filings is fetched (form-type
+filter + post-filing-return availability + ``max_filings`` cap), never the full
+multi-thousand corpus. ``prices/`` gives the post-filing return. The pure
+:func:`assemble_panel` + :func:`_eligible_filings` are unit-tested with synthetic
+data; the network fetch is exercised only against the real SEC at build time.
 """
 
 from __future__ import annotations
@@ -38,9 +41,14 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_DATA_REL = "data/equities"
 DEFAULT_PANEL_REL = "data/optim/sec_scout_prompt_eval_panel.parquet"
+DEFAULT_CACHE_REL = "data/optim/sec_filing_cache"
 DEFAULT_HORIZON_DAYS = 5  # 8-K material events move price quickly
 DEFAULT_HOLDOUT_FRACTION = 0.3
 DEFAULT_BODY_CHAR_CAP = 6000
+# Panel-build caps: only fetch a bounded, recent, material set of filings rather
+# than every persisted filing (hundreds of tickers × ~9 each = thousands).
+DEFAULT_MAX_FILINGS = 300
+DEFAULT_FORM_TYPES: tuple[str, ...] = ("8-K",)  # material events — the scout's focus
 _SMOKE_N = 5
 _PANEL_COLUMNS = [
     "ticker",
@@ -286,53 +294,148 @@ def panel_hash(records: Sequence[SecEvalRecord]) -> str:
     return hashlib.sha1("\n".join(keys).encode("utf-8")).hexdigest()[:12]
 
 
+def make_edgar_fetch_fn(
+    *,
+    cache_dir: Path | str | None = None,
+    min_interval_s: float = 0.15,
+    timeout_s: float = 20.0,
+    char_cap: int = 20_000,
+) -> Callable[[str], str]:
+    """A polite, rate-limited SEC EDGAR fetcher: ``url -> plain text``.
+
+    Honors EDGAR fair-use (≤10 req/s — we self-throttle to ~7/s — and the
+    required ``User-Agent`` from :func:`sibyl.research.edgar_client.build_user_agent`),
+    strips HTML to text with BeautifulSoup, and (optionally) caches each
+    document to ``cache_dir`` so re-runs and partial failures don't re-fetch.
+    """
+    import time
+
+    import httpx
+    from bs4 import BeautifulSoup
+
+    from sibyl.research.edgar_client import build_user_agent
+
+    cache = Path(cache_dir) if cache_dir is not None else None
+    if cache is not None:
+        cache.mkdir(parents=True, exist_ok=True)
+    client = httpx.Client(
+        headers={"User-Agent": build_user_agent()}, timeout=timeout_s, follow_redirects=True
+    )
+    last_fetch = [0.0]
+
+    def fetch(url: str) -> str:
+        cache_path = None
+        if cache is not None:
+            cache_path = cache / (hashlib.sha1(url.encode("utf-8")).hexdigest() + ".txt")
+            if cache_path.is_file():
+                return cache_path.read_text()
+        elapsed = time.monotonic() - last_fetch[0]
+        if elapsed < min_interval_s:
+            time.sleep(min_interval_s - elapsed)
+        last_fetch[0] = time.monotonic()
+        resp = client.get(url)
+        resp.raise_for_status()
+        text = BeautifulSoup(resp.text, "html.parser").get_text(" ", strip=True)[:char_cap]
+        if cache_path is not None:
+            cache_path.write_text(text)
+        return text
+
+    return fetch
+
+
+def _eligible_filings(
+    filings: dict[str, pd.DataFrame],
+    prices: dict[str, pd.DataFrame],
+    *,
+    horizon_days: int,
+    form_types: tuple[str, ...] | None,
+    max_filings: int,
+) -> list[tuple[pd.Timestamp, str, str, str]]:
+    """Pick (date, ticker, accession, url) for filings worth fetching: right form
+    type AND a post-filing return is available. Newest first, capped."""
+    out: list[tuple[pd.Timestamp, str, str, str]] = []
+    for ticker in sorted(set(filings) & set(prices)):
+        pdf = prices[ticker]
+        for _, row in filings[ticker].iterrows():
+            ft = str(row.get("form_type", ""))
+            if form_types and not any(ft.startswith(t) for t in form_types):
+                continue
+            acc = str(row.get("accession_number") or "")
+            url = str(row.get("primary_document_url") or "")
+            if not acc or not url:
+                continue
+            fdate = row["date"]
+            at = pdf[pdf["date"] <= fdate]
+            after = pdf[pdf["date"] >= fdate + pd.Timedelta(days=horizon_days)]
+            if at.empty or after.empty:
+                continue
+            out.append((fdate, ticker, acc, url))
+    out.sort(key=lambda t: t[0], reverse=True)  # newest first
+    return out[:max_filings]
+
+
 def build_panel(
     *,
     repo_dir: Path | str,
     fetch_fn: Callable[[str], str] | None = None,
     data_dir: Path | str | None = None,
     horizon_days: int = DEFAULT_HORIZON_DAYS,
+    max_filings: int = DEFAULT_MAX_FILINGS,
+    form_types: tuple[str, ...] | None = DEFAULT_FORM_TYPES,
+    cache_dir: Path | str | None = None,
 ) -> Path:
-    """Load filings + prices, fetch filing bodies via ``fetch_fn``, freeze the panel.
+    """Select a bounded set of filings, fetch their bodies, and freeze the panel.
 
-    ``fetch_fn(primary_document_url) -> text`` is required (filing bodies are not
-    persisted). It is the operator's responsibility to provide a polite, rate-
-    limited SEC EDGAR fetcher (with a proper User-Agent).
+    Filing bodies are not persisted (the filings parquet holds only the SEC URL),
+    so ``fetch_fn(url) -> text`` provides them. It defaults to
+    :func:`make_edgar_fetch_fn` (rate-limited, UA'd, cached); inject a fake in
+    tests. Only filings with the right form type AND an available post-filing
+    return are fetched (newest first, capped at ``max_filings``) — never the full
+    multi-thousand filing corpus.
     """
-    if fetch_fn is None:
-        raise ValueError(
-            "build_panel needs fetch_fn(url)->text — filing bodies are not persisted "
-            "(filings parquet holds only the SEC URL). Supply a rate-limited fetcher."
-        )
     repo_dir = Path(repo_dir)
     data = Path(data_dir) if data_dir is not None else repo_dir / DEFAULT_DATA_REL
+    if fetch_fn is None:
+        fetch_fn = make_edgar_fetch_fn(
+            cache_dir=cache_dir if cache_dir is not None else repo_dir / DEFAULT_CACHE_REL
+        )
+
     filings: dict[str, pd.DataFrame] = {}
     prices: dict[str, pd.DataFrame] = {}
-    texts: dict[str, str] = {}
     for p in sorted((data / "filings").glob("*.parquet")):
         df = pd.read_parquet(p)
         df["date"] = pd.to_datetime(df["date"], utc=True).dt.tz_localize(None)
         filings[p.stem] = df
-        for _, row in df.iterrows():
-            acc = str(row.get("accession_number") or "")
-            url = str(row.get("primary_document_url") or "")
-            if acc and url:
-                try:
-                    texts[acc] = fetch_fn(url)
-                except Exception as exc:  # noqa: BLE001 — skip unfetchable filings
-                    logger.warning("sec build_panel: fetch failed for %s: %s", acc, exc)
     for p in sorted((data / "prices").glob("*.parquet")):
         df = pd.read_parquet(p, columns=["date", "close"])
         df["date"] = pd.to_datetime(df["date"], utc=True).dt.tz_localize(None)
         prices[p.stem] = df.sort_values("date")
+
+    eligible = _eligible_filings(
+        filings, prices, horizon_days=horizon_days, form_types=form_types, max_filings=max_filings
+    )
+    if not eligible:
+        raise ValueError("no eligible filings (form-type + post-filing return) to build a panel")
+
+    texts: dict[str, str] = {}
+    for _, _ticker, acc, url in eligible:
+        try:
+            texts[acc] = fetch_fn(url)
+        except Exception as exc:  # noqa: BLE001 — skip unfetchable filings
+            logger.warning("sec build_panel: fetch failed for %s: %s", acc, exc)
+
     records = assemble_panel(filings=filings, prices=prices, texts=texts, horizon_days=horizon_days)
     if not records:
-        raise ValueError("assemble_panel produced no records (no fetched filing text?)")
+        raise ValueError("assemble_panel produced no records (all fetches failed?)")
     out = repo_dir / DEFAULT_PANEL_REL
     out.parent.mkdir(parents=True, exist_ok=True)
     records_to_df(records).to_parquet(out, index=False)
     logger.info(
-        "sec build_panel: %d filings -> %s (hash=%s)", len(records), out, panel_hash(records)
+        "sec build_panel: %d filings (of %d eligible) -> %s (hash=%s)",
+        len(records),
+        len(eligible),
+        out,
+        panel_hash(records),
     )
     return out
 
@@ -362,6 +465,7 @@ __all__ = [
     "build_reward",
     "build_reward_from_records",
     "df_to_records",
+    "make_edgar_fetch_fn",
     "panel_hash",
     "prompts_from_value",
     "records_to_df",
