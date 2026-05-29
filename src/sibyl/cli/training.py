@@ -92,6 +92,33 @@ _BAYESIAN_DEFAULT_OUTPUTS: dict[str, str] = {
 }
 
 
+def _bayesian_metrics_from_posterior(posterior: dict) -> dict[str, Any]:
+    """Extract convergence + comparison diagnostics from a posterior.json dict.
+
+    Centralizes the rhat/ess naming-convention fallback (cmdstanr exports
+    ``rhat_max``/``ess_bulk_min``; legacy brms wrappers use ``max_rhat``/
+    ``min_ess_bulk``) and surfaces the LOO-ELPD that ``export_posterior_*.R``
+    computes via ``loo::loo`` but that the CLI previously discarded. Pure, so it
+    is unit-tested independently of the R subprocess.
+    """
+    diagnostics = posterior.get("diagnostics", {})
+    max_rhat = diagnostics.get("rhat_max", diagnostics.get("max_rhat", float("inf")))
+    min_ess = diagnostics.get("ess_bulk_min", diagnostics.get("min_ess_bulk", 0))
+    metrics: dict[str, Any] = {
+        "max_rhat": max_rhat,
+        "min_ess": min_ess,
+        "n_draws": posterior.get("n_draws", 0),
+        "n_features": len(posterior.get("feature_names", [])),
+        "converged": max_rhat <= 1.01,
+    }
+    # LOO model-comparison metrics — only present when the R export ran loo::loo.
+    for key in ("loo_elpd", "loo_p_eff"):
+        value = diagnostics.get(key)
+        if value is not None:
+            metrics[key] = value
+    return metrics
+
+
 def _train_bayesian(
     domain: str,
     output_dir: str | None = None,
@@ -180,18 +207,14 @@ def _train_bayesian(
         return
 
     posterior = json.loads(posterior_path.read_text())
-    diagnostics = posterior.get("diagnostics", {})
-    # cmdstanr's $diagnostic_summary() exports rhat_max / ess_bulk_min
-    # (the today shape); some legacy R wrappers use max_rhat /
-    # min_ess_bulk. Accept both. Mirrors the fallback in
-    # sibyl.learning.bayesian_expert.
-    max_rhat = diagnostics.get("rhat_max", diagnostics.get("max_rhat", float("inf")))
-    min_ess = diagnostics.get("ess_bulk_min", diagnostics.get("min_ess_bulk", 0))
-    n_draws = posterior.get("n_draws", 0)
-    n_features = len(posterior.get("feature_names", []))
+    metrics = _bayesian_metrics_from_posterior(posterior)
+    max_rhat = metrics["max_rhat"]
+    min_ess = metrics["min_ess"]
+    n_draws = metrics["n_draws"]
+    n_features = metrics["n_features"]
+    converged = metrics["converged"]
 
     # Validate convergence
-    converged = max_rhat <= 1.01
     if not converged:
         console.print(f"[red]Convergence check FAILED: max Rhat = {max_rhat:.4f} > 1.01[/]")
         console.print("[red]Model may not have converged. Inspect diagnostics.[/]")
@@ -206,6 +229,13 @@ def _train_bayesian(
     table.add_row("Min ESS (bulk)", str(min_ess))
     table.add_row("Draws", str(n_draws))
     table.add_row("Features", str(n_features))
+    # LOO-ELPD is computed by export_posterior_*.R (loo::loo) but was previously
+    # discarded here — surface it so Bayesian-vs-XGBoost model comparison is
+    # visible (higher ELPD = better expected out-of-sample fit).
+    if "loo_elpd" in metrics:
+        table.add_row("LOO-ELPD", f"{metrics['loo_elpd']:.1f}")
+    if "loo_p_eff" in metrics:
+        table.add_row("LOO p_eff", f"{metrics['loo_p_eff']:.1f}")
     table.add_row("Output", out)
     console.print(table)
 
@@ -220,9 +250,11 @@ def _train_bayesian(
     # Skip registration when the model didn't converge — the artifact
     # exists but isn't safe to scan as `experimental`.
     if converged:
-        _auto_register_model(
-            str(Path(out).parent), domain, {"max_rhat": max_rhat, "min_ess": min_ess}
-        )
+        registry_metrics: dict[str, Any] = {"max_rhat": max_rhat, "min_ess": min_ess}
+        for key in ("loo_elpd", "loo_p_eff"):
+            if key in metrics:
+                registry_metrics[key] = metrics[key]
+        _auto_register_model(str(Path(out).parent), domain, registry_metrics)
 
 
 def _train_all_bayesian(test_mode: bool = False) -> None:
