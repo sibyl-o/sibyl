@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily P&L digest push to sibyl-ios (21:00 ET)
+Documentation=file:/home/sibyl/sibyl/src/sibyl/push/pnl_digest.py
+
+[Timer]
+OnCalendar=*-*-* 21:00:00
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
