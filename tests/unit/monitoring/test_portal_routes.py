@@ -1871,3 +1871,83 @@ class TestValidatorProgressEndpoint:
         assert _infer_architecture(None) == "unknown"
         assert _infer_architecture("") == "unknown"
         assert _infer_architecture("nfl_v3") == "other"
+
+
+class TestFestinaOcamlOutputs:
+    """Festina OCaml outputs endpoint: shadow-then-prod resolution + both
+    writer schemas (scalar value vs per-ticker scores mean). 2026-05-29."""
+
+    def _write(self, project_root: Path, subdir: str, name: str, blob: dict) -> None:
+        d = project_root / "data" / subdir
+        d.mkdir(parents=True, exist_ok=True)
+        (d / name).write_text(json.dumps(blob))
+
+    def test_scalar_production_value(self, client, project_root):
+        self._write(
+            project_root,
+            "festina",
+            "vol_term.json",
+            {"value": 0.18, "computed_at": "2026-05-29T02:00:00Z"},
+        )
+        r = client.get("/api/portal/festina/ocaml-outputs")
+        assert r.status_code == 200, r.text
+        vt = r.json()["vol_term"]
+        assert vt["status"] == "ok"
+        assert vt["value"] == 0.18
+        assert vt["computed_at"] == "2026-05-29T02:00:00Z"
+        assert "n_scores" not in vt
+
+    def test_shadow_scores_collapse_to_mean(self, client, project_root):
+        # Per-ticker shadow schema → value is the cross-sectional mean,
+        # n_scores reports the count, computed_at falls back to as_of.
+        self._write(
+            project_root,
+            "festina_shadow",
+            "vrp.json",
+            {
+                "as_of": "2026-05-29T02:32:14Z",
+                "source": "vrp",
+                "scores": {"NVDA": 0.2, "MSFT": 0.4, "AAPL": 0.6},
+            },
+        )
+        r = client.get("/api/portal/festina/ocaml-outputs")
+        vrp = r.json()["vrp"]
+        assert vrp["status"] == "ok"
+        assert vrp["value"] == pytest.approx(0.4)  # mean(0.2,0.4,0.6)
+        assert vrp["n_scores"] == 3
+        assert vrp["computed_at"] == "2026-05-29T02:32:14Z"
+
+    def test_shadow_preferred_over_prod(self, client, project_root):
+        self._write(project_root, "festina", "vol_term.json", {"value": 0.18})
+        self._write(
+            project_root,
+            "festina_shadow",
+            "vol_term.json",
+            {"source": "vol_term", "scores": {"A": 0.1, "B": 0.3}},
+        )
+        vt = client.get("/api/portal/festina/ocaml-outputs").json()["vol_term"]
+        assert vt["value"] == pytest.approx(0.2)  # shadow mean wins
+        assert vt["n_scores"] == 2
+
+    def test_scores_with_nonnumeric_skipped(self, client, project_root):
+        self._write(
+            project_root,
+            "festina_shadow",
+            "stress_headroom.json",
+            {"scores": {"A": 1.0, "B": "n/a", "C": 3.0}},
+        )
+        sh = client.get("/api/portal/festina/ocaml-outputs").json()["stress_headroom"]
+        assert sh["value"] == pytest.approx(2.0)  # mean(1.0, 3.0)
+        assert sh["n_scores"] == 2
+
+    def test_missing_when_neither_dir_has_file(self, client, project_root):
+        body = client.get("/api/portal/festina/ocaml-outputs").json()
+        for k in ("vol_term", "vrp", "stress_headroom"):
+            assert body[k]["status"] == "missing"
+
+    def test_corrupt_json_reported(self, client, project_root):
+        d = project_root / "data" / "festina_shadow"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "vol_term.json").write_text("{not valid json")
+        vt = client.get("/api/portal/festina/ocaml-outputs").json()["vol_term"]
+        assert vt["status"] == "corrupt"
