@@ -94,6 +94,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/architect/` | Autonomous supervisory daemon — wraps the supervisor with DuckDB knowledge graph + LLM reasoning + cross-domain causal loops. |
 | `src/sibyl/auditing/` | Health-audit framework (shell-script aborts, config drift, swallowed-exception detection) — runs as oneshot CLI, emits JSON findings. |
 | `src/sibyl/autopilot/` | Scheduled training → candidate eval → auto-promote loop. Closes the model lifecycle without operator action per ADR-005. |
+| `src/sibyl/optim/` | GEPA-style reflective prompt optimizer + reusable evolve→constraint-gate→draft-PR harness. `StringConstantsArtifact` (AST-locate prompt constants → git patch), `ReflectiveMutator`, `optimize()` Pareto loop, `gates` (diff-size/semantic/fitness/tests, fail-closed + `SIBYL_OPTIM_BYPASS_*`), `pr_writer.draft_pr_from_diff` (shared with kill_switch_investigator), `runner.run_optimization`. `rewards/` wires 4 artifacts: equities-analyst (Rank IC), fed-statement (directional Spearman), explain (LLM-judge), sec-scout (event-study). CLI: `sibyl optimize list/build-panel/prompt`. |
 | `src/sibyl/ingestion/` | Generic order-book + trade ingest → per-day parquet for LOBReplayEngine + QueuePositionModel. |
 | `src/sibyl/ipc/` | File-based bridge to OCaml DX (`/tmp/sibyl-dx/*.json`). DXBridge writer/reader, Heartbeat/HaltState/Order messages. |
 | `src/sibyl/llm/` | Pluggable LLM clients (Anthropic / OpenAI / Ollama) with shared `messages.create()` shape; `factory.get_llm_client()` selects via env. |
