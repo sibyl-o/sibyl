@@ -364,7 +364,9 @@ class TestBayesianExpertLoadValidation:
         with caplog.at_level(logging.WARNING, logger="sibyl.learning.bayesian_expert"):
             expert = BayesianExpert.load(d)
         assert expert.is_fitted
-        assert "Rhat > 1.05" in caplog.text
+        # Threshold tightened to >1.01 (matches the export-side convergence gate).
+        assert "Rhat" in caplog.text
+        assert "1.2000" in caplog.text
 
     def test_load_ess_warning(self, tmp_path: Path, caplog):
         art = _minimal_valid_artifact()
