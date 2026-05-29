@@ -14,6 +14,13 @@ updates:
     labels:
       - dependencies
       - github-actions
+    # HYG-3 (audit 2026-05-29): collapse all action bumps into ONE weekly
+    # PR instead of up to 5. Each PR fans out the full CI on the load-~76
+    # self-hosted pool; grouping cuts that to a single run/week.
+    groups:
+      github-actions:
+        patterns:
+          - "*"
   - package-ecosystem: pip
     directory: /
     schedule:
@@ -22,6 +29,13 @@ updates:
     labels:
       - dependencies
       - python
+    # HYG-3: group patch + minor python bumps into one PR (one CI run).
+    # Majors stay individual so a breaking bump is reviewed in isolation.
+    groups:
+      python-minor-patch:
+        update-types:
+          - minor
+          - patch
     ignore:
       # Block protobuf 7.x bumps until grpcio-tools releases a compatible
       # version. Latest grpcio-tools (1.80.0) requires protobuf<7.0.0; uv

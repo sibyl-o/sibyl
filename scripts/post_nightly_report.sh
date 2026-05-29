@@ -8,11 +8,16 @@
 # Env (set by .github/workflows/nightly.yml):
 #   GH_TOKEN              — workflow token (issues: write)
 #   FULL_SUITE_RESULT     — needs.full-suite.result   (success/failure/cancelled/skipped)
+#   COVERAGE_RESULT       — needs.coverage.result      (GAP-5, advisory)
 #   PIP_AUDIT_RESULT      — needs.pip-audit.result
 #   ROLL_CALL_RESULT      — needs.runner-roll-call.result
 #
 # Auto-set by GH Actions: GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SERVER_URL.
 set -uo pipefail
+
+# COVERAGE_RESULT added 2026-05-29 (GAP-5); default keeps the script
+# runnable if invoked before the coverage job is wired everywhere.
+COVERAGE_RESULT="${COVERAGE_RESULT:-skipped}"
 
 LABEL="nightly-report"
 REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY required}"
@@ -43,6 +48,12 @@ if [ -f ./artifacts/unit-results/unit-summary.txt ]; then
         ./artifacts/unit-results/unit-summary.txt | tail -1 || echo "no-summary")
 fi
 
+# --- Coverage summary line (GAP-5, advisory) ---
+cov_summary="n/a"
+if [ -f ./artifacts/coverage/coverage-summary.txt ]; then
+    cov_summary=$(grep -E "^TOTAL" ./artifacts/coverage/coverage-summary.txt | tail -1 || echo "no-total")
+fi
+
 # --- Build comment body ---
 status_emoji() {
     case "$1" in
@@ -61,6 +72,7 @@ body=$(cat <<EOF
 | Job | Result |
 |---|---|
 | full-suite | $(status_emoji "$FULL_SUITE_RESULT") $FULL_SUITE_RESULT — \`$unit_summary\` |
+| coverage | $(status_emoji "$COVERAGE_RESULT") $COVERAGE_RESULT — \`$cov_summary\` |
 | pip-audit | $(status_emoji "$PIP_AUDIT_RESULT") $PIP_AUDIT_RESULT — $vuln_count vulnerabilities |
 | runner-roll-call | $(status_emoji "$ROLL_CALL_RESULT") $roll_call_summary |
 

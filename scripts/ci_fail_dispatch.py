@@ -295,6 +295,15 @@ def spawn_fixer(
     if not _have(cmd[0]):
         logger.error("fixer binary %r not found in PATH", cmd[0])
         return None
+    # Bound the detached session (audit 2026-05-29 — ci-fail-dispatch
+    # orphan-process risk). Without this, a hung headless `claude` survives
+    # the runner job (start_new_session=True) and accumulates on the prod
+    # host, competing with the live trader for CPU. `timeout` sends SIGTERM
+    # after the duration, then SIGKILL 60s later. Set SIBYL_CI_FIXER_TIMEOUT
+    # to 0/off/none to disable.
+    fixer_timeout = os.environ.get("SIBYL_CI_FIXER_TIMEOUT", "30m").strip()
+    if fixer_timeout and fixer_timeout.lower() not in ("0", "off", "none") and _have("timeout"):
+        cmd = ["timeout", "--signal=TERM", "--kill-after=60s", fixer_timeout, *cmd]
     log_fh: Any = None
     if log_path is not None:
         log_path.parent.mkdir(parents=True, exist_ok=True)

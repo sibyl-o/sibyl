@@ -82,6 +82,7 @@ class TestSoakCommand:
 
         async def _test():
             nonlocal report_count
+            done = asyncio.Event()
 
             async def _periodic():
                 nonlocal report_count
@@ -90,17 +91,26 @@ class TestSoakCommand:
                     cp = rpt.load_checkpoint(str(checkpoint))
                     rpt.summarize(cp, [])
                     report_count += 1
+                    if report_count >= 3:
+                        done.set()
 
             task = asyncio.create_task(_periodic())
-            await asyncio.sleep(0.05)  # Let a few reports fire
-            task.cancel()
             try:
-                await task
-            except asyncio.CancelledError:
-                pass
+                # Count-driven, not wall-clock-bounded: wait until the loop
+                # has fired ≥3 reports (with a generous ceiling so a stalled
+                # loop can't hang CI). The old `sleep(0.05)` form flaked on
+                # the loaded self-hosted runner — only 1 tick fit the window
+                # under CPU contention (audit 2026-05-29, COR-4 determinism).
+                await asyncio.wait_for(done.wait(), timeout=10.0)
+            finally:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
 
         asyncio.run(_test())
-        assert report_count >= 2  # At least 2 reports in 50ms with 10ms interval
+        assert report_count >= 2  # periodic reporter fired repeatedly
 
     def test_soak_saves_final_report(self, tmp_path):
         """Final report is written to file on completion."""

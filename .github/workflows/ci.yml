@@ -1,5 +1,6 @@
 name: CI
 on:
+  workflow_dispatch:        # HYG-4: allow manual re-run
   push:
     branches: [main]
     # Skip doc-only changes — they don't affect runtime, lint, or types.
@@ -18,8 +19,8 @@ on:
       - '.serena/**'
 
 # Least-privilege default. Per-job `permissions:` blocks elevate as needed
-# (today: `secret-scan` needs `pull-requests: read` for gitleaks-action's
-# PR commit walk). All other jobs are strictly read-only.
+# (today: `secret-scan` needs `pull-requests: read` for gitleaks' PR commit
+# walk). All other jobs are strictly read-only.
 permissions:
   contents: read
 
@@ -29,39 +30,37 @@ permissions:
 # also fine: `cancel-in-progress: true` on main only cancels older main
 # runs, never cross-ref cancellation.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # DRY-11 (audit 2026-05-29): `github.workflow` already expands to "CI",
+  # so the old literal `ci-` prefix produced the redundant group
+  # "ci-CI-refs/heads/main". Dropped.
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Phase L.24 — caching strategy:
-#   - actions/cache for ``.venv`` keyed on uv.lock hash. uv-sync resolves
-#     the same packages every run; caching the resolved venv saves ~30s
-#     of "Installing N packages" per job.
-#   - actions/cache for ``.mypy_cache`` keyed on git short-sha base.
-#     mypy's incremental cache slashes the typecheck job from ~10s to
-#     ~2s on no-op runs.
-#   - actions/cache for ``.pytest_cache/v`` keyed on git short-sha base.
-#     Carries the ``last failed`` state so ``--lf`` does the right
-#     thing across runs (used by L.27 testmon work).
-# Cache key suffix: include matrix.python or runner.os if we ever
-# expand beyond a single ubuntu/python target.
+# Caching strategy (Phase L.24, consolidated 2026-05-29):
+#   - The UV_CACHE_DIR + setup-uv + ``.venv`` cache + cache-hit-gated
+#     ``uv sync`` boilerplate now lives in the ``setup-sibyl-venv``
+#     composite action (DRY-1 / PERF-3). One place owns the cache-key
+#     ``--`` separator convention (scripts/check-cache-keys.sh).
+#   - ``.mypy_cache`` / ``.pytest_cache`` are job-specific and stay inline.
+#     The mypy key no longer carries github.sha (PERF-8) so it stops
+#     minting a fresh cache entry per commit (cache-quota eviction churn).
 
 jobs:
   # Workflow lint — defends against the bug classes we keep hitting:
   #   - cache-key prefix-match (PRs #74, #88, #118, #120)
-  #   - unpinned action references (no precedent yet, but trivial to enforce)
+  #   - unpinned action references
   # Both scripts also wired into .pre-commit-config.yaml so contributors
   # catch the bugs locally before pushing.
   workflow-lint:
     # 2026-05-21 Tier-1 audit: moved off self-hosted onto ubuntu-latest.
     # Pure bash scripts over .github/workflows files — no gmk-state
-    # dependency. Frees a self-hosted runner slot per CI run and lands
-    # the lint result in <30s on a clean VM. The composite
-    # ./.github/actions/clean-runner-tmp step is a fast no-op on
-    # ubuntu-latest (the runner image is already pristine).
+    # dependency. Frees a self-hosted runner slot per CI run.
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false   # SEC-4: no token in .git/config
       - uses: ./.github/actions/clean-runner-tmp
       - name: check-cache-keys
         run: bash scripts/check-cache-keys.sh .github/workflows
@@ -69,36 +68,30 @@ jobs:
         run: bash scripts/check-action-pins.sh .github/workflows
       - name: check-restart-policy
         # 2026-05-21 Tier-2: refuse daemon-style services with
-        # Restart=on-failure unless explicitly exempted. Postmortem
-        # 2026-05-13 §Component 3 fixed ibgateway via this policy; this
-        # gate keeps the fix from regressing.
+        # Restart=on-failure unless explicitly exempted (postmortem
+        # 2026-05-13 §Component 3).
         run: python3 scripts/check_restart_policy.py
       - name: check-deselect-ttl
         # 2026-05-21 Tier-2: every CI integration --ignore= entry must
-        # have a non-expired TTL in .github/deselect-ttls.yaml. Stops
-        # the "fix later" pile from rotting into permanent silent
-        # exclusion (Postmortem-agent's recurring class #4).
+        # have a non-expired TTL in .github/deselect-ttls.yaml.
         run: pip install --quiet PyYAML && python3 scripts/check_deselect_ttl.py
+      - name: check-smoke-paths
+        # DEP-2 (audit 2026-05-29): the deploy smoke-test path lists in
+        # scripts/deploy-local.sh + deploy/post-receive must resolve to
+        # real files. A renamed/moved test silently bricked the (dormant)
+        # post-receive deploy for 2+ months. This lint reds the PR instead.
+        run: bash scripts/check_smoke_paths.sh
 
   # Secret scanning — defense-in-depth replacement for GHAS-gated
   # secret scanning push protection (not available on private repos
   # at Free tier). Pre-commit hook (.pre-commit-config.yaml) blocks
   # local commits; this job catches anything that bypassed pre-commit
-  # (contributor without the hook installed, --no-verify push, etc).
-  # Chained to workflow-lint (2026-05-20 CI saturation fix): both jobs
-  # finish in <1 min each.
-  # 2026-05-21 Tier-1: also moved to ubuntu-latest. gitleaks-action is
-  # a pure GitHub action with no host-state dependency.
+  # (contributor without the hook, --no-verify push, etc).
+  # 2026-05-21 Tier-1: runs on ubuntu-latest (no host-state dependency).
   secret-scan:
     runs-on: ubuntu-latest
     needs: workflow-lint
     timeout-minutes: 3
-    # gitleaks-action needs read access to the repo and to PR commits.
-    # The repo-level default workflow-token permission is `read` (per
-    # repo-security audit 2026-05-15), which doesn't include pull_requests
-    # — so the action's call to /repos/.../pulls/N/commits returns 403
-    # "Resource not accessible by integration". Grant explicitly per-job
-    # to keep least-privilege everywhere else.
     permissions:
       contents: read
       pull-requests: read
@@ -106,79 +99,77 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           # gitleaks needs full history to scan all commits in the PR, not
-          # just the tip. shallow clones miss secrets introduced in the
-          # middle of a branch and squashed away at the tip.
+          # just the tip. Shallow clones miss secrets introduced mid-branch
+          # and squashed away at the tip.
           fetch-depth: 0
-      # Composite action replaces the bespoke `Clean gitleaks download
-      # cache` step — same effect (rm -f /tmp/gitleaks*.tmp), plus wipes
-      # uv/pytest/sibyl-dx leftover + resets $GITHUB_ENV. See
-      # .github/actions/clean-runner-tmp/action.yml.
+          persist-credentials: false   # SEC-4: no token in .git/config
       - uses: ./.github/actions/clean-runner-tmp
-      - name: gitleaks
-        # gitleaks-action v2.3.x all have an Install bug — verified on
-        # both v2.3.9 (ff98106e) and v2.3.8 (f586c143):
-        # "extractTar: parameter 'file' is required" — Install fn calls
-        # extractTar without checking the download succeeded. Likely a
-        # @actions/tool-cache breaking change. Keeping the v2.3.9 pin +
-        # marking continue-on-error so a real secret WOULD still surface
-        # via gitleaks pre-commit (gitleaks/.gitleaks rev v8.30.1) but
-        # the broken CI action doesn't gate merges. Re-evaluate when
-        # v2.3.10+ ships.
-        continue-on-error: true
-        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
-        env:
-          # GITLEAKS_LICENSE is the org/enterprise license key — not
-          # required for individual private repos under their free quota
-          # (1k commits/month), which is well above our PR throughput.
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # SEC-5 / COR-7 (audit 2026-05-29): the gitleaks-ACTION (v2.3.x) has a
+      # documented Install bug, which is why the prior step carried
+      # `continue-on-error: true` — making the only CI secret gate a no-op
+      # on a Free-tier repo with no GHAS push protection. Replaced with a
+      # direct invocation of the SAME gitleaks BINARY the pre-commit hook
+      # pins (v8.30.1) so CI and local run byte-identical rules, and the
+      # step actually FAILS on a finding.
+      - name: Install gitleaks v8.30.1 (matches .pre-commit-config.yaml)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/gitleaks.tar.gz \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+      - name: gitleaks detect (gates merges)
+        # Scans full history (fetch-depth: 0). --exit-code 1 fails the job on
+        # any NEW finding. --baseline-path grandfathers the 10 pre-existing
+        # historical findings audited 2026-05-29 as false-positives (fake API
+        # keys in test fixtures / docs / planning memos — real creds are
+        # env-sourced from /etc/sibyl/env, never committed). The full-history
+        # scan here is what surfaced them; pre-commit's staged-only mode never
+        # did. Regenerate the baseline after a deliberate triage:
+        #   gitleaks detect --source . --config .gitleaks.toml --redact \
+        #     --report-path .gitleaks-baseline.json
+        run: gitleaks detect --source . --config .gitleaks.toml --baseline-path .gitleaks-baseline.json --redact --no-banner --exit-code 1
 
-  # `lint:` job moved to test.yml — it already runs the broader `src/ tests/`
-  # variant. Audit 2026-05-16 found we were running ruff twice per push
-  # against subtly different paths; consolidated to one source of truth.
+  # `lint:` job lives in test.yml — it runs the broader `src/ tests/`
+  # variant plus the drift-lint gates. Audit 2026-05-16 consolidated the
+  # duplicate ruff run.
 
   typecheck:
     runs-on: self-hosted
+    # SEC-1 (audit 2026-05-29): never run PR-head code from a FORK on the
+    # prod-host runner pool. Same-repo branch PRs and push events still run.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false   # SEC-4
       - uses: ./.github/actions/clean-runner-tmp
-      - name: Configure UV_CACHE_DIR (per-runner partition)
-        run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: ./.github/actions/setup-sibyl-venv
         with:
-          enable-cache: true
-      - name: Cache .venv
-        id: venv-cache
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: .venv
-          # Per-runner key (PR #88). `--` separator after `runner.name`
-          # enforced by scripts/check-cache-keys.sh.
-          key: venv-${{ runner.os }}-${{ runner.name }}--dev-${{ hashFiles('uv.lock', 'pyproject.toml') }}
-          restore-keys: |
-            venv-${{ runner.os }}-${{ runner.name }}--dev-
+          extras: --extra dev
+          cache-suffix: dev
       - name: Cache mypy
         id: mypy-cache
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: .mypy_cache
-          key: mypy-${{ runner.os }}-${{ runner.name }}--${{ hashFiles('uv.lock', 'pyproject.toml') }}-${{ github.sha }}
+          # PERF-8 (audit 2026-05-29): dropped the `-${{ github.sha }}`
+          # suffix that minted a fresh, never-reused entry on EVERY commit
+          # — a primary driver of >10GB cache-quota eviction churn. Key now
+          # stabilizes per lockfile hash; restore-keys carries the prefix
+          # fallback so a new hash still warm-starts from the last build.
+          key: mypy-${{ runner.os }}-${{ runner.name }}--${{ hashFiles('uv.lock', 'pyproject.toml') }}
           restore-keys: |
-            mypy-${{ runner.os }}-${{ runner.name }}--${{ hashFiles('uv.lock', 'pyproject.toml') }}-
             mypy-${{ runner.os }}-${{ runner.name }}--
-      - name: Install dependencies
-        if: steps.venv-cache.outputs.cache-hit != 'true'
-        run: uv sync --extra dev
       - run: uv run mypy src/sibyl/ --ignore-missing-imports
 
   # Phase L.25 — sharded test matrix.
   #
-  # 2026-05-20 CI saturation fix: collapsed 3 shards → 2. The 7-runner
-  # gmk pool sits behind a load avg of ~76 on 16 cores (paper traders
-  # + DX + IB Gateway compete for CPU), so a single CI run fanning out
-  # to 7 parallel jobs queued each one ~5-8 min for CPU. Two bigger
-  # shards = fewer concurrent jobs per run = more headroom for sibling
-  # workflows (Test, Dependabot) to interleave.
+  # 2026-05-20 CI saturation fix: collapsed 3 shards → 2. The gmk pool
+  # competes with prod for CPU; two bigger shards = fewer concurrent jobs
+  # per run = more headroom for sibling workflows.
   #
   # Shard split (approx tests per CLAUDE.md):
   #   - domains     — crypto+mlb+nhl+nfl+weather+equities+economics+
@@ -187,6 +178,8 @@ jobs:
   #                   everything else (~5000 unit tests)
   test:
     runs-on: self-hosted
+    # SEC-1 (audit 2026-05-29): fork PRs must not run on the prod-host pool.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -210,21 +203,13 @@ jobs:
       SIBYL_TEST_MODE: '1'
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false   # SEC-4
       - uses: ./.github/actions/clean-runner-tmp
-      - name: Configure UV_CACHE_DIR (per-runner partition)
-        run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: ./.github/actions/setup-sibyl-venv
         with:
-          enable-cache: true
-      - name: Cache .venv (with dashboard extra)
-        id: venv-cache
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: .venv
-          # Per-runner key + `--` separator (PR #118 convention).
-          key: venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-${{ hashFiles('uv.lock', 'pyproject.toml') }}
-          restore-keys: |
-            venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-
+          extras: --extra dev --extra dashboard
+          cache-suffix: dev-dashboard
       - name: Cache pytest (per-shard)
         id: pytest-cache
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
@@ -233,16 +218,14 @@ jobs:
           key: pytest-${{ runner.os }}-${{ runner.name }}--${{ matrix.shard }}-${{ github.sha }}
           restore-keys: |
             pytest-${{ runner.os }}-${{ runner.name }}--${{ matrix.shard }}-
-      - name: Install dependencies
-        if: steps.venv-cache.outputs.cache-hit != 'true'
-        run: uv sync --extra dev --extra dashboard
       - name: pytest (${{ matrix.shard }})
         # A11 H2: split serial-marked tests off the xdist worksteal lane.
         # Tests tagged `@pytest.mark.serial` carry process-state coupling
-        # (env vars, module singletons baked at import) that xdist
-        # neighbors silently mutate. The serial pass below re-runs them
-        # with -n 0 in a single worker. The first invocation excludes
-        # them so they're not double-counted.
+        # that xdist neighbors silently mutate. The serial pass re-runs
+        # them with -n 0 in a single worker.
+        # COR-4 (audit 2026-05-29): -p no:randomly removed in the project
+        # addopts; gating shards stay deterministic. (Random ordering as a
+        # flake-finder lives in the nightly full-suite.)
         run: |
           uv run pytest ${{ matrix.paths }} -q -n 2 -m 'not integration and not serial'
           # Serial pass — single worker. Exit-code 5 (no tests collected
@@ -250,34 +233,31 @@ jobs:
           uv run pytest ${{ matrix.paths }} -q -n 0 -m 'not integration and serial' || \
               test "$?" = 5
 
-  # Integration tests (PR-only gate, ~615 tests as of 2026-05-16).
+  # Integration tests (~615 tests as of 2026-05-16).
   #
-  # Runs only on `pull_request` — main pushes skip this job because
-  # the same PR that landed on main already ran it. Opt out per-PR
-  # by including `[skip-int]` in the PR title (matches the existing
-  # `[skip ci]` convention).
+  # SEC-1 (audit 2026-05-29): fork-gated, PR-only (its original trigger).
   #
-  # Postgres service container: timescaledb image to match prod
-  # (configs/docker-compose.yml). Self-hosted runners run on the
-  # bare host, so the service binds to a runner-assigned port on
-  # 0.0.0.0 — reference via `job.services.postgres.ports['5432']`.
-  # Sibyl reads DB_* env vars (see `NFLDatabaseConfig.from_env`),
-  # so we set those for the pytest invocation.
+  # COR-9 / GAP-6 NOTE: the audit recommended ALSO running integration on
+  # push:main so the squash-merge sha (≠ the PR-head sha that ran it) gets
+  # integration-tested. That clause was reverted before merge for two
+  # reasons: (1) the runner's `setup-r` step currently can't install R
+  # (4.6.0 → `sudo exit 100`), so integration is red on every run until the
+  # runner R/apt source is repaired — running it on push:main would turn
+  # main red on every commit + page via notify-red-main; (2) the verifier
+  # flagged the load cost of a postgres+R job on every main/bot commit.
+  # The deployed-sha coverage gap is better closed by a NIGHTLY integration
+  # job once R is fixed (see docs/OPERATOR_ACTIONS.md). Kept PR-only here.
   #
-  # Schema bootstrap: `uv run alembic upgrade head` is the same path
-  # `sibyl db migrate` takes. Tests that legitimately need devdb01
-  # data will still skip via the `db` fixture's SELECT-1 probe
-  # (tests/integration/conftest.py).
-  #
-  # `-o "addopts=…"` REPLACES the project's default addopts (which
-  # carry `--disable-socket`). Integration tests need real network
-  # to talk to the postgres TCP socket, so we drop the guard here.
+  # Postgres service container: timescaledb image to match prod. Self-
+  # hosted runners run on the bare host, so the service binds to a
+  # runner-assigned port; reference via job.services.postgres.ports.
   integration:
     runs-on: self-hosted
-    timeout-minutes: 30
     if: |
       github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
       && !contains(github.event.pull_request.title, '[skip-int]')
+    timeout-minutes: 30
     services:
       postgres:
         image: timescale/timescaledb:latest-pg16
@@ -300,30 +280,15 @@ jobs:
       DB_PASSWORD: sibyl
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false   # SEC-4
       - uses: ./.github/actions/clean-runner-tmp
-      - name: Configure UV_CACHE_DIR (per-runner partition)
-        run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: ./.github/actions/setup-sibyl-venv
         with:
-          enable-cache: true
-      - name: Cache .venv (with dashboard + db + crypto-ml extras)
-        id: venv-cache
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: .venv
-          # `--crypto-ml` is in the install set (A1b — needed for the
-          # equities v5b LightGBM pipeline test). Bumped the cache key
-          # suffix so we don't restore a pre-A1b cache without lightgbm.
-          key: venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-db-ml-${{ hashFiles('uv.lock', 'pyproject.toml') }}
-          restore-keys: |
-            venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-db-ml-
-      - name: Install dependencies
-        # `crypto-ml` provides lightgbm — needed by
-        # tests/integration/test_equities_v5b_pipeline.py (A1b). Cache key
-        # below includes "ml" to avoid colliding with the leaner ci.yml
-        # `test:` shards.
-        if: steps.venv-cache.outputs.cache-hit != 'true'
-        run: uv sync --extra dev --extra dashboard --extra db --extra crypto-ml
+          # `--crypto-ml` (lightgbm) needed by the equities v5b pipeline
+          # test; `--db` for the postgres fixture. Distinct cache flavor.
+          extras: --extra dev --extra dashboard --extra db --extra crypto-ml
+          cache-suffix: dev-dashboard-db-ml
       - name: Export DB_PORT from service mapping
         run: echo "DB_PORT=${{ job.services.postgres.ports['5432'] }}" >> "$GITHUB_ENV"
       - name: Wait for postgres
@@ -339,52 +304,28 @@ jobs:
           exit 1
       - name: Apply schema (alembic upgrade heads)
         # alembic.ini lives at migrations/alembic.ini with
-        # `script_location = .`, which alembic resolves against cwd —
-        # so we cd into migrations/ before invoking. `uv run` (which
-        # picks up the project's .venv) still resolves from the parent
-        # repo root via UV_PROJECT_ENVIRONMENT / pyproject discovery.
-        #
-        # `heads` (plural) because the migration tree has multiple
-        # branch tips — `head` (singular) errors out on a branched
-        # tree. This applies all heads, which is the right semantic
-        # for a fresh test database.
+        # `script_location = .`, resolved against cwd — so cd into
+        # migrations/ first. `heads` (plural) applies all branch tips.
         working-directory: migrations
         run: uv run --project .. alembic upgrade heads
 
       - name: Apply NFL schema (games/rosters_weekly/plays/... — F8)
-        # The NFL ingestion tree's DDL lives in
-        # src/sibyl/domains/nfl/ingestion/schema.sql (not alembic) and
-        # is applied via `sibyl db init`. Without this, the NFL seed
-        # step below errors with `relation "games" does not exist`.
-        # NFLDatabaseConfig.from_env() reads DB_HOST/PORT/NAME/USER/PASSWORD
-        # — already set above. Idempotent (CREATE TABLE IF NOT EXISTS).
+        # NFL ingestion DDL lives in schema.sql (not alembic), applied via
+        # `sibyl db nfl-init`. Idempotent (CREATE TABLE IF NOT EXISTS).
         run: uv run sibyl db nfl-init
 
       - name: Setup R (for NFL minimal seed — F8)
-        # gmk runners have R installed system-wide for the production
-        # nflfastR ingestion. setup-r@v2 is idempotent: cached install
-        # on first PR, subsequent PRs reuse. If R is absent the action
-        # installs it (~3min one-time on a fresh runner).
         uses: r-lib/actions/setup-r@a51a8012b0aab7c32ef9d19bf54da93f3254335e # v2.11.4
         with:
           r-version: 'release'
           use-public-rspm: true
 
       - name: Install R packages (nflreadr + DB drivers)
-        # `nflreadr` pulls NFL season schedules + rosters from the
-        # nflverse data lake (S3). DBI + RPostgres connect to the
-        # postgres service container above. `dplyr` is a nflreadr peer
-        # dep we use for the transmute() in the seed script. Public
-        # RSPM serves binary builds for Linux runners — much faster
-        # than source compilation. Cached by setup-r@v2.
         run: |
           Rscript -e 'install.packages(c("nflreadr","dplyr","DBI","RPostgres"), repos="https://packagemanager.posit.co/cran/__linux__/jammy/latest")'
 
       - name: Seed NFL minimal data (F8 — A1 progress toward C11)
-        # Loads ONE season (2024) of games + rosters_weekly so the NFL
-        # integration tests stop hitting a fresh-empty DB. Idempotent;
-        # safe to re-run on every CI invocation. ~30s wall-clock.
-        # Pulls from nflverse S3 → light network traffic, no auth.
+        # One season (2024) of games + rosters_weekly. Idempotent. ~30s.
         run: Rscript scripts/ci_seed_nfl_minimal.R --season 2024
       - name: pytest -m integration
         # `-o addopts=…` replaces the default `--disable-socket` so the

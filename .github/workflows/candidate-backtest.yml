@@ -10,24 +10,14 @@ name: Candidate Backtest (F4 / A13)
 # Substrate:
 #   - scripts/detect_candidate_changes.py — registry diff → JSON
 #   - scripts/ci_backtest_candidate.py    — per-candidate verdict JSON
+#   - scripts/format_candidate_comment.py — verdicts JSON → Markdown (DRY-6)
 #   - scripts/freeze_baseline.py          — operator-side baseline freeze
-#                                           (writes data/backtests/<domain>_production_baseline.json)
-#
-# Bootstrap (operator, one time per domain):
-#   ssh gmk
-#   cd /home/sibyl/sibyl
-#   set -a && . .env && set +a
-#   for d in equities crypto nfl mlb nhl weather economics; do
-#     uv run python scripts/freeze_baseline.py --domain "$d" || echo "FAIL $d"
-#   done
-#   git add data/backtests/
-#   git commit -m "data(backtests): freeze production baselines (F4)"
-#   git push
 #
 # Until baselines exist, this workflow runs cleanly but each verdict
 # shows NO_BASELINE — no false-positive blocks, just visible no-data.
 
 on:
+  workflow_dispatch:        # HYG-4: allow manual re-run
   pull_request:
     paths:
       - 'models/registry.json'
@@ -44,49 +34,33 @@ concurrency:
 jobs:
   backtest:
     runs-on: self-hosted
+    # SEC-1 / SEC-7 (audit 2026-05-29): this job runs PR-head code on the
+    # prod host (uv sync --extra prod + ci_backtest_candidate.py from the
+    # PR tree) AND carries pull-requests:write. Never run a fork PR here.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 45
     env:
       SIBYL_TEST_MODE: '1'
-      # gh pr comment needs a token with PR write. GITHUB_TOKEN inherits
-      # the workflow's permissions block above.
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           # Need origin/main visible for the detection script's git diff.
-          # Default checkout fetches only the PR head ref.
           fetch-depth: 0
+          persist-credentials: false   # SEC-4
 
       - uses: ./.github/actions/clean-runner-tmp
 
-      - name: Configure UV_CACHE_DIR (per-runner partition)
-        run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
-
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: ./.github/actions/setup-sibyl-venv
         with:
-          enable-cache: true
-
-      - name: Cache .venv (with prod extra — the live model surface)
-        id: venv-cache
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: .venv
-          key: venv-${{ runner.os }}-${{ runner.name }}--dev-prod-${{ hashFiles('uv.lock', 'pyproject.toml') }}
-          restore-keys: |
-            venv-${{ runner.os }}-${{ runner.name }}--dev-prod-
-
-      - name: Install dependencies
-        # --extra prod includes every domain's runtime deps (torch / xgboost /
-        # lightgbm / etc.) so _run_walk_forward can actually invoke any
-        # production model's backtest. --extra dev for the typer CLI entry.
-        if: steps.venv-cache.outputs.cache-hit != 'true'
-        run: uv sync --extra dev --extra prod
+          # --extra prod includes every domain's runtime deps (torch /
+          # xgboost / lightgbm) so _run_walk_forward can invoke any
+          # production model's backtest. --extra dev for the typer CLI.
+          extras: --extra dev --extra prod
+          cache-suffix: dev-prod
 
       - name: Detect candidate changes
         id: detect
-        # Outputs JSON: { added, modified, domains_touched }
-        # Empty arrays when the PR's diff doesn't actually touch any
-        # gate-relevant fields (e.g. only updating trained_at).
         run: |
           uv run python scripts/detect_candidate_changes.py \
             --base origin/main --head HEAD \
@@ -96,15 +70,13 @@ jobs:
 
       - name: Skip when no candidates touched
         if: steps.detect.outputs.n_touched == '0'
-        run: |
-          echo "No added/modified models in models/registry.json — nothing to backtest."
-          exit 0
+        run: echo "No added/modified models in models/registry.json — nothing to backtest."
 
       - name: Run candidate backtests
         if: steps.detect.outputs.n_touched != '0'
-        # The harness's exit-1 only fires for BACKTEST_FAILED. NO_BASELINE
-        # / NO_GO / PARTIAL are warnings; the PR comment makes them
-        # visible without blocking merge. Operator decides.
+        # The harness's exit-1 only fires for BACKTEST_FAILED. NO_GO /
+        # NO_BASELINE / PARTIAL are recorded in the verdicts JSON; the
+        # GAP-3 gate step below turns NO_GO/BACKTEST_FAILED into a CI red.
         run: |
           uv run python scripts/ci_backtest_candidate.py \
             --detection-json /tmp/candidate-detection.json \
@@ -113,7 +85,7 @@ jobs:
 
       - name: Upload verdicts artifact
         if: steps.detect.outputs.n_touched != '0' && always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: candidate-verdicts
           path: |
@@ -124,8 +96,8 @@ jobs:
       - name: Format + post PR comment
         if: steps.detect.outputs.n_touched != '0' && always()
         # Markdown table per candidate; emoji verdict for at-a-glance reads.
-        # Comment is upserted (last-write-wins via marker string) so re-runs
-        # don't spam the PR.
+        # Comment is upserted (last-write-wins via marker) so re-runs don't
+        # spam the PR. Body rendered by scripts/format_candidate_comment.py.
         run: |
           set -uo pipefail
           MARKER='<!-- candidate-backtest-comment -->'
@@ -136,44 +108,7 @@ jobs:
             if [ ! -s /tmp/candidate-verdicts.json ]; then
               echo "No verdicts produced — harness may have errored. Check the workflow logs."
             else
-              uv run python - <<'PY'
-          import json, sys
-          verdicts = json.load(open("/tmp/candidate-verdicts.json"))
-          if not verdicts:
-              print("No candidate models added/modified.")
-              sys.exit(0)
-          emoji = {
-              "GO": "✅",
-              "PARTIAL": "⚠️",
-              "NO_GO": "❌",
-              "NO_BASELINE": "⏸️",
-              "INCOMPATIBLE_FEATURES": "🤷",
-              "MISSING_MODEL_ARTIFACT": "📁",
-              "BACKTEST_FAILED": "💥",
-          }
-          for v in verdicts:
-              print(f"### {emoji.get(v['verdict'], '❓')} `{v['candidate_id']}` — **{v['verdict']}**")
-              print()
-              base = v.get("baseline_id") or "_(none)_"
-              print(f"- domain: `{v['domain']}`")
-              print(f"- baseline: `{base}`")
-              if v["deltas"]:
-                  print()
-                  print("| metric | baseline | candidate | Δ (rel) |")
-                  print("|---|---:|---:|---:|")
-                  for k in sorted(v["deltas"]):
-                      b = v["baseline_metrics"].get(k)
-                      c = v["candidate_metrics"].get(k)
-                      d = v["deltas"][k]
-                      d_str = f"{d:+.2%}" if abs(d) < 10 else f"{d:+.1f}x"
-                      bs = f"{b:.4f}" if isinstance(b, (int, float)) else str(b)
-                      cs = f"{c:.4f}" if isinstance(c, (int, float)) else str(c)
-                      print(f"| {k} | {bs} | {cs} | {d_str} |")
-              if v.get("reason"):
-                  print()
-                  print(f"_Reason:_ {v['reason']}")
-              print()
-          PY
+              uv run python scripts/format_candidate_comment.py /tmp/candidate-verdicts.json
             fi
             echo
             echo "<sub>Verdicts artifact: candidate-verdicts (30d retention). "
@@ -188,3 +123,30 @@ jobs:
             gh api "repos/${{ github.repository }}/issues/comments/${OLD}" -X DELETE
           fi
           gh pr comment "$PR" --body-file /tmp/pr-comment.md
+
+      - name: Gate on NO_GO / BACKTEST_FAILED (GAP-3)
+        # A backtest-rejected model should not silently merge. This step
+        # fails the workflow if any verdict is NO_GO or BACKTEST_FAILED.
+        # Override (e.g. registry edits unrelated to promotion) with
+        # `[skip-backtest]` in the PR title. Runs after the comment so the
+        # verdict table is always posted.
+        if: steps.detect.outputs.n_touched != '0'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          if printf '%s' "$PR_TITLE" | grep -qF '[skip-backtest]'; then
+            echo "PR title carries [skip-backtest] — not gating on verdict."
+            exit 0
+          fi
+          if [ ! -s /tmp/candidate-verdicts.json ]; then
+            echo "No verdicts file — nothing to gate."
+            exit 0
+          fi
+          blocked=$(jq -r '[.[] | select(.verdict=="NO_GO" or .verdict=="BACKTEST_FAILED")] | length' /tmp/candidate-verdicts.json)
+          if [ "$blocked" -gt 0 ]; then
+            echo "::error::$blocked candidate(s) returned NO_GO/BACKTEST_FAILED — failing CI. Override with [skip-backtest] in the PR title."
+            jq -r '.[] | select(.verdict=="NO_GO" or .verdict=="BACKTEST_FAILED") | "  - \(.candidate_id): \(.verdict)"' /tmp/candidate-verdicts.json
+            exit 1
+          fi
+          echo "No blocking verdicts."

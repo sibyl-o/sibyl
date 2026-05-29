@@ -1,31 +1,46 @@
 name: CI Fail Dispatcher
 
-# When CI / Test workflows fail on main or a PR, spawn a Claude session
-# scoped to that commit's logs to propose a patch (SSL #4). Runs only on
-# the self-hosted runner because dispatching needs the local `claude` CLI
-# + write access to the repo's data/ci_dispatch directory.
+# When CI / Test fail on MAIN, spawn a Claude session scoped to that
+# commit's logs to propose a patch (SSL #4). Runs only on the self-hosted
+# runner because dispatching needs the local `claude` CLI + write access
+# to the repo's data/ci_dispatch directory.
+#
+# SEC-2 (audit 2026-05-29): this is a `workflow_run` workflow — it runs in
+# the BASE-repo PRIVILEGED context with secrets, and it checks out
+# `head_sha` and executes it (uv sync + headless claude). Therefore it is
+# HARD-GATED to trusted source only: the triggering run must be on `main`
+# AND from this repository (not a fork). PR-head code is NEVER checked out
+# or executed here. (Auto-fixing red PRs is intentionally out of scope —
+# the safe surface is red main.)
 
 on:
   workflow_run:
     workflows: ["CI", "Test"]
     types: [completed]
 
+# COR-6 (audit 2026-05-29): a single broken commit fails BOTH gating
+# workflows (CI and Test), firing this dispatcher twice with different
+# run_ids — two detached `claude` fixers competing on the saturated host.
+# Serialize per commit so only one dispatch runs; don't cancel an
+# in-flight one (it may have already spawned the fixer).
+concurrency:
+  group: ci-fail-dispatch-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
 jobs:
   # Phase L.23: circuit breaker. When CI is consistently red (last N
   # consecutive runs all failed), dispatching another auto-fix session
-  # is wasted runner cycles — the previous attempts haven't landed
-  # yet, the same fix would just stack. Skip until either CI flips
-  # green OR a human has had time to intervene. We saw 17 dispatcher
-  # invocations in 24h during the L.10-L.18 fix loop competing with
-  # the actual fix attempts on the same single runner.
+  # is wasted runner cycles. Skip until CI flips green OR a human
+  # intervenes.
   circuit-breaker:
-    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
-    # 2026-05-21 Tier-1 audit: moved off self-hosted onto ubuntu-latest.
-    # The check is a single `gh run list` query — zero gmk-state
-    # dependency. Burning a self-hosted slot on it during a red-main
-    # storm was a chunk of the saturation pattern (this job fires on
-    # every CI/Test workflow_run.completed). The dispatch step below
-    # stays self-hosted because it needs the local `claude` CLI.
+    # SEC-2: trusted source only — red MAIN from THIS repo. Fork PRs and
+    # PR branches can never reach the dispatch job below.
+    if: >-
+      ${{ github.event.workflow_run.conclusion == 'failure'
+          && github.event.workflow_run.head_branch == 'main'
+          && github.event.workflow_run.head_repository.full_name == github.repository }}
+    # 2026-05-21 Tier-1: ubuntu-latest — a single `gh run list` query with
+    # zero gmk-state dependency.
     runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
@@ -39,10 +54,8 @@ jobs:
           WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
           WORKFLOW_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
-          # Look at the last 3 COMPLETED runs of the same workflow on
-          # the same branch (excluding the one that just triggered us,
-          # which is the most recent). If all 3 are 'failure' → trip
-          # the breaker.
+          # Look at the last 3 COMPLETED runs of the same workflow on the
+          # same branch. If all 3 are 'failure' → trip the breaker.
           set -euo pipefail
           THRESHOLD=3
           recent=$(gh run list \
@@ -54,7 +67,6 @@ jobs:
             --json conclusion \
             --jq '[.[] | .conclusion] | join(",")')
           echo "Last $THRESHOLD completed conclusions on $WORKFLOW_BRANCH: $recent"
-          # Count failures
           fails=$(echo "$recent" | tr ',' '\n' | grep -c '^failure$' || true)
           if [[ "$fails" -ge "$THRESHOLD" ]]; then
             echo "::warning::circuit breaker tripped — $fails/$THRESHOLD recent runs failed; skipping dispatch"
@@ -65,7 +77,13 @@ jobs:
 
   dispatch:
     needs: circuit-breaker
-    if: ${{ needs.circuit-breaker.outputs.should_dispatch == 'true' }}
+    # SEC-2 defense-in-depth: re-assert trusted-source even though
+    # circuit-breaker already gated it (a future edit to the breaker
+    # shouldn't silently re-open code execution on the prod host).
+    if: >-
+      ${{ needs.circuit-breaker.outputs.should_dispatch == 'true'
+          && github.event.workflow_run.head_branch == 'main'
+          && github.event.workflow_run.head_repository.full_name == github.repository }}
     runs-on: self-hosted
     timeout-minutes: 5
     permissions:
@@ -79,7 +97,11 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          # head_sha here is a main commit (gated above) — trusted code.
           ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false   # SEC-4
+
+      - uses: ./.github/actions/clean-runner-tmp   # HYG-6: step-1 invariant
 
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
@@ -90,10 +112,18 @@ jobs:
       - name: Dispatch CI-fail patch session
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # SEC-3 (audit 2026-05-29): pass workflow_run.* fields through env
+          # and reference as "$VAR" — never interpolate ${{ }} directly into
+          # the run: block (branch names can carry shell metacharacters).
+          WF_RUN_ID: ${{ github.event.workflow_run.id }}
+          WF_NAME: ${{ github.event.workflow_run.name }}
+          WF_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          WF_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          REPO: ${{ github.repository }}
         run: |
           uv run python scripts/ci_fail_dispatch.py \
-            --run-id "${{ github.event.workflow_run.id }}" \
-            --workflow "${{ github.event.workflow_run.name }}" \
-            --commit-sha "${{ github.event.workflow_run.head_sha }}" \
-            --head-branch "${{ github.event.workflow_run.head_branch }}" \
-            --repo "${{ github.repository }}"
+            --run-id "$WF_RUN_ID" \
+            --workflow "$WF_NAME" \
+            --commit-sha "$WF_HEAD_SHA" \
+            --head-branch "$WF_HEAD_BRANCH" \
+            --repo "$REPO"

@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
+# ⚠️  DEPRECATED for the live host (DEP-1, audit 2026-05-29): this script
+# swaps the /opt/sibyl/current symlink + restarts sibyl-trader.service, but
+# production runs from /home/sibyl/sibyl (git pull) and no unit reads
+# /opt/sibyl/current. To roll back the LIVE host, use a git-revision
+# rollback — see docs/runbooks/rollback.md. Kept for the /opt pipeline.
+#
 # Manual rollback: list releases, pick previous, swap symlink, restart.
 #
 # Usage:
 #   ./rollback.sh [release-dir-name]
 #   ./rollback.sh --full [release-dir-name]
+#   ./rollback.sh -y [release-dir-name]      # DEP-7: non-interactive
 #
 # Modes:
 #   default  — restarts sibyl-trader.service only (the system-scope
@@ -19,10 +26,17 @@
 set -euo pipefail
 
 FULL_MODE=0
-if [ "${1:-}" = "--full" ]; then
-    FULL_MODE=1
+ASSUME_YES=0
+TARGET_ARG=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --full) FULL_MODE=1 ;;
+        -y|--yes) ASSUME_YES=1 ;;   # DEP-7: skip the confirm prompt (alerts/automation)
+        -*) echo "unknown flag: $1" >&2; exit 64 ;;
+        *) TARGET_ARG="$1" ;;
+    esac
     shift
-fi
+done
 
 DEPLOY_ROOT="/opt/sibyl"
 RELEASES_DIR="$DEPLOY_ROOT/releases"
@@ -59,8 +73,8 @@ ls -1dt "$RELEASES_DIR"/*/ | while read -r dir; do
 done
 echo ""
 
-if [ $# -ge 1 ]; then
-    TARGET="$RELEASES_DIR/$1"
+if [ -n "$TARGET_ARG" ]; then
+    TARGET="$RELEASES_DIR/$TARGET_ARG"
 else
     # Pick the most recent release that isn't current
     # shellcheck disable=SC2012
@@ -75,10 +89,14 @@ fi
 
 TARGET_NAME=$(basename "$TARGET")
 echo "Rolling back to: $TARGET_NAME"
-read -rp "Continue? [y/N] " confirm
-if [ "$confirm" != "y" ] && [ "$confirm" != "Y" ]; then
-    echo "Aborted."
-    exit 0
+if [ "$ASSUME_YES" = "1" ]; then
+    echo "Proceeding (-y / non-interactive)."
+else
+    read -rp "Continue? [y/N] " confirm
+    if [ "$confirm" != "y" ] && [ "$confirm" != "Y" ]; then
+        echo "Aborted."
+        exit 0
+    fi
 fi
 
 ln -sfn "$TARGET" "$CURRENT_LINK.new"

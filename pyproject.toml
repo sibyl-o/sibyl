@@ -118,12 +118,20 @@ dev = [
     "pytest-timeout>=2.3",
     "pytest-xdist>=3.5",
     "pytest-randomly>=4.1.0",
+    # GAP-5 (audit 2026-05-29) — coverage measurement for the nightly
+    # advisory coverage job. No hard threshold (single-operator system);
+    # surfaces coverage drift before it becomes a blind spot.
+    "pytest-cov>=5.0",
+    # GAP-7 (audit 2026-05-29) — bandit SAST, the free-tier substitute for
+    # the (tier-gated) GitHub CodeQL. medium+ severity/confidence; 7
+    # false-positive rule classes skipped in [tool.bandit] (see that block).
+    "bandit>=1.8",
     # Phase L.27 — pytest-testmon tracks per-test source coverage and
-    # only re-runs tests whose covered source has changed since the
-    # last run. Off by default; opt-in via SIBYL_USE_TESTMON=1 env or
-    # ``--testmon`` CLI flag. The CI workflow toggles it for shards
-    # that benefit from selective reruns; bare local ``pytest`` is
-    # unaffected.
+    # only re-runs tests whose covered source has changed since the last
+    # run. OPT-IN only: pass ``--testmon`` locally. NOTE (audit 2026-05-29):
+    # no CI workflow currently enables it — the earlier "CI toggles it"
+    # claim was aspirational. Kept as an available local accelerator; wire
+    # SIBYL_USE_TESTMON into a shard or drop this dep if it stays unused.
     "pytest-testmon>=2.1",
     # Audit B3 / PR 3 (2026-05-16) — block network calls in unit tests.
     # Unit tests that hit the network are de-facto integration tests
@@ -225,6 +233,28 @@ strict = false
 warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true
+
+# GAP-7 (audit 2026-05-29): bandit SAST config. CI/pre-commit/pre-push invoke
+# `bandit -c pyproject.toml -r src/sibyl -ll -ii` — medium+ severity, medium+
+# confidence.
+#
+# `skips` (not a baseline file): the 60 pre-existing medium+ findings all fall
+# into 7 rule classes that are pervasively false-positive in THIS codebase,
+# audited 2026-05-29:
+#   B608 f-string SQL on internal table/column identifiers (the house style)
+#   B108 hardcoded /tmp paths (the sibyl-dx IPC + scratch dirs)
+#   B324 SHA1 used for non-security dedup/cache keys (not auth)
+#   B310 urlopen of trusted internal/api URLs · B314 xml.etree on our own data
+#   B615 HF download w/o pinned revision · B301 pickle of our own model artifacts
+# Rule-skips are used INSTEAD of bandit's `-b baseline.json`, which proved
+# non-deterministic across runners/runs (order/version-sensitive — it passed
+# one CI run and failed the next on identical src). bandit STILL gates every
+# other medium+ rule (hardcoded passwords B105-107, exec B102, eval B307,
+# shell=True B602/B605, cert-verify B501, etc.). Tighten a specific benign
+# line later with an inline `# nosec BXXX` rather than widening these skips.
+[tool.bandit]
+exclude_dirs = ["tests", ".venv", "ocaml", "build", "dist"]
+skips = ["B608", "B108", "B324", "B310", "B314", "B615", "B301"]
 
 [dependency-groups]
 dev = [
