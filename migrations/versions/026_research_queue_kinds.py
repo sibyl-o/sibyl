@@ -38,8 +38,9 @@ _ORIGINAL_KINDS = (
 
 
 def _set_kind_constraint(kinds: str) -> None:
-    # Drop-and-recreate the named CHECK constraint. Not destructive (no data
-    # loss): it only widens/narrows the allowed-value set on the kind column.
+    # SAFETY: drop-and-recreate the named CHECK constraint — not destructive,
+    # no row data is lost. It only widens/narrows the allowed-value set on the
+    # kind column, and the constraint is recreated immediately below (A12 lint).
     op.execute("ALTER TABLE research_queue DROP CONSTRAINT IF EXISTS research_queue_kind_check")
     op.execute(
         "ALTER TABLE research_queue ADD CONSTRAINT research_queue_kind_check "
