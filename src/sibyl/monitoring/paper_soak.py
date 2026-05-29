@@ -124,7 +124,11 @@ def _soak_start_from_registry(domain: str, registry: Any) -> tuple[datetime | No
     one of ``shadow_production`` / ``production`` for the domain.
     """
     try:
-        entries = registry.list(domain=domain)
+        # ModelRegistry's public API is list_all(); there is no list().
+        # The old registry.list(...) raised AttributeError, which the broad
+        # except below swallowed → every domain silently degraded to
+        # NOT_IN_SOAK on the ADR-004 promotion-gate panel (2026-05-29 audit).
+        entries = registry.list_all(domain=domain)
     except Exception as exc:  # noqa: BLE001
         logger.warning("paper_soak: registry list failed for %s: %s", domain, exc)
         return None, False

@@ -4808,19 +4808,28 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     ) -> dict[str, Any]:
         """Per-horizon equities paper-trader equity series.
 
-        Sources `data/equities_h<H>/paper_state.json` for each of the
-        21/42/63/84/175 horizon paper traders, plus the canonical
-        252d trader (`data/equities/paper_state.json`).
+        Sources the cohort paper traders' checkpoints
+        ``data/paper_equities_<H>d_state.json`` for H in
+        30/60/90/120/250 (per ``configs/paper_equities_<H>d.toml``
+        ``checkpoint_path``), plus the canonical primary book at
+        ``data/paper_equities_state.json``.
+
+        2026-05-29 audit: the previous probe used
+        ``data/equities_h<H>/paper_state.json`` and horizons
+        21/42/63/84/175 — paths no codepath ever writes — so the panel
+        was structurally always empty. (Cohort files appear once the
+        ``sibyl-paper-equities-<H>d`` services run; until then only the
+        primary book populates.)
         """
         data_dir = project_root / "data"
         horizons: list[dict[str, Any]] = []
-        # Probe each horizon dir + the canonical 252d location.
+        # Canonical primary book (default checkpoint path) + the 30/60/90/120/250d
+        # cohort checkpoints the LiveTrader services actually write.
         candidates = [
-            (252, data_dir / "paper_state.json"),
-            (252, data_dir / "equities" / "paper_state.json"),
+            (252, data_dir / "paper_equities_state.json"),
         ]
-        for h in (21, 42, 63, 84, 175):
-            candidates.append((h, data_dir / f"equities_h{h}" / "paper_state.json"))
+        for h in (30, 60, 90, 120, 250):
+            candidates.append((h, data_dir / f"paper_equities_{h}d_state.json"))
         seen: set[int] = set()
         for horizon, path in candidates:
             if horizon in seen:
