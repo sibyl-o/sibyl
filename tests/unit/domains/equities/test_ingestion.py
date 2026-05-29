@@ -29,7 +29,16 @@ def universe():
 
 
 @pytest.fixture
-def ingestion(store, universe):
+def ingestion(store, universe, monkeypatch):
+    # Hermeticity: the fundamentals tests document the FMP fallback path, which
+    # `_ingest_fundamentals` only takes when FINNHUB_API_KEY is absent. A real
+    # key in the ambient environment (developer shell, or a CI runner's
+    # /etc/sibyl/env) instead routes to the Finnhub HTTP path, which the unit
+    # suite's `--disable-socket` blocks -> 0 rows -> a spurious, env-dependent
+    # failure (the test "passes in isolation" only when sockets are allowed and
+    # the live API answers). Clear the key so these tests deterministically
+    # exercise the path they claim to, regardless of ambient env or network.
+    monkeypatch.delenv("FINNHUB_API_KEY", raising=False)
     return EquityIngestion(
         store=store,
         universe=universe,
