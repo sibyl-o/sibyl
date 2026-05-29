@@ -191,9 +191,14 @@ class TestBuildState:
         assert "MSFT" in positions
         assert "AAPL" in positions
         assert "NVDA" in positions
-        # Each position has required subfields
+        # Each position has required subfields. 2026-05-28: the position
+        # quantity field is the canonical `quantity` (int), not `qty`
+        # (string) — see the daily-reconciler schema-unification fix that
+        # cleared the equities_alpaca false-halt.
         for sym, pos in positions.items():
-            assert "qty" in pos
+            assert "quantity" in pos
+            assert isinstance(pos["quantity"], int)
+            assert "qty" not in pos  # old string field must be gone
             assert "avg_entry_price" in pos
             assert "market_value_cents" in pos
             assert "unrealized_pl_cents" in pos

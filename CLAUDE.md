@@ -19,10 +19,8 @@ Sibyl started as a domain-agnostic prediction-market trading system — a fork o
 - **Autonomous learning (ADR-005)**: Settlement events drive anomaly→ticket→tournament→shadow-promotion without daily operator supervision. PPO RL execution agent and OCaml deep hedger NN training are explicitly deferred until ≥5 diverse DL experts ship (DirichletStacker re-enable threshold).
 - **Futures overlay (ADR-003)**: ES/MES on IBKR with TSMOM + beta overlay, in phased rollout. Allocated via `PortfolioOrchestrator` at a configurable `futures_share` (default 0.30) alongside Festina at `equity_share` (default 0.70).
 - **OCaml DX engine**: Greeks library + edge harvester for equity-option overlays (covered calls on holds, cash-secured puts on watches). Standalone retail options market-taking remains retired per ADR-002 §1's microstructure argument.
-- **Deep hedger cross-domain rollout (ADR-006, 2026-05-25)**: The OCaml `Deep_hedger` NN substrate is unfrozen behind a programmatic deploy gate that mirrors ADR-005 §5. `src/sibyl/trading/hedging/` adds per-underlying Heston calibration (`heston_calibrator.py`), the fail-closed gate (`hedger_gate.py`, ≥5 DL experts + ≥100 settlement ticks/3 domains + NN CVaR₉₅ beats analytical), staging→prod promotion (`promote.py`), and an activation-aware NumPy inference twin (`policy_inference.py`). Per-underlying policies (BTC/ETH/SPY/ES) train via `scripts/run_deep_hedger_cycle.py` (weekly `sibyl-deep-hedger-train.timer`). **No production weights ship until the gate passes** — until then `Nn_inference.load` finds no file and the OCaml strategy + Python `EquityIndexBetaHedge` run their analytical baselines (no-regression invariant). One JSON artifact, two hosts: OCaml hedges crypto + equity-option-overlay books (`paper_{deep_hedger,eth_hedger,equity_overlay_hedger}.toml`); Python modulates the ES beta overlay (under-rebalance only). `SIBYL_DEEP_HEDGER_BYPASS_GATE=1` for offline experiments.
-- **Long-horizon overlay (2026-05-24 consolidation)**: `horizon_alignment.py` + `lead_time_signal.py` surface the **MU pattern** (1w weak / 52w strong + multi-quarter binding lead-time) for Festina's `long_horizon_override` to optionally promote EXIT→TRIM. Off by default (`long_horizon_alignment_weight=0.0`). Mirror demote on the inverse momentum-fade pattern. See PRs #368 / #369 / #370.
-- **Cross-domain Bayesian priors (2026-05-24 consolidation)**: `cross_domain_priors.py` + `configs/cross_domain_priors.toml` ship 3 named bridges (economics→equities, weather→economics, economics→futures) gated bridge-by-bridge with 4-week per-bridge soak per `docs/runbooks/cross_domain_priors.md`. All disabled by default. See PR #371.
-- **Memory-pressure probe (2026-05-24 consolidation)**: `monitoring/memory_pressure.py` + `sibyl-memory-pressure.{service,timer}` + 5 MemoryMax drop-ins. PSI + MemAvailable hysteresis. See PR #366.
+- **Deep hedger cross-domain rollout (ADR-006)**: OCaml `Deep_hedger` NN unfrozen behind a fail-closed deploy gate mirroring ADR-005 §5 (`src/sibyl/trading/hedging/`). **No production weights ship until the gate passes** — until then OCaml + Python `EquityIndexBetaHedge` run analytical baselines (no-regression invariant). One JSON artifact, two hosts (OCaml hedges crypto + equity-option books; Python modulates the ES beta overlay). `SIBYL_DEEP_HEDGER_BYPASS_GATE=1` for offline experiments. Detail: see ADR-006 + Module Map row + `docs/KEY_CLASSES.md`.
+- **Overlays off by default (2026-05-24 consolidation, prose in `docs/SESSION_LOG.md`)**: long-horizon MU override (`horizon_alignment.py` + `lead_time_signal.py`, PRs #368-370); cross-domain Bayesian priors (`cross_domain_priors.py`, 3 bridges, `docs/runbooks/cross_domain_priors.md`, PR #371); memory-pressure probe (`monitoring/memory_pressure.py` + `sibyl-memory-pressure.{service,timer}`, PR #366).
 - **Revisit triggers**: see ADR-005 §Revisit triggers and ADR-002's preserved trigger (v7 rolling Rank IC < 0.08 for 2 quarters, or new retail venue with inside-quote fills).
 
 ### Equities model version policy
@@ -71,19 +69,19 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | Module | Purpose |
 |--------|---------|
 | `src/sibyl/markets/` | MarketClient ABC + Order/Position dataclasses + paper client. |
-| `src/sibyl/trading/` | 10+ strategies, Kelly/portfolio allocators (HRP, BlackLitterman, Entropy Pooling, CEM), regime tactics, Avellaneda-Stoikov + Hawkes market-makers, alpha orthogonalizer, cost-aware rebalancer. Festina subpackage = ADR-002 production loop. |
-| `src/sibyl/risk/` | 6-layer risk hierarchy (KillSwitch → PositionLimits → VPIN → Liquidity → FeatureHealth → CVaR → DriftGate), prediction-quality gate, drawdown predictor, stress scenario generator. |
-| `src/sibyl/execution/` | TradeExecutor (3 cost models) + LiveTrader, smart/multi-venue routers, propagator/Kyle-lambda/Almgren-Chriss schedulers, fill/queue/Hawkes models, RL execution agent (PPO), copy-trade executor with leader scoring + adversarial detector. |
-| `src/sibyl/monitoring/` | PnL + trade logger + alerts, calibration audit, drift monitors (PSI, SHAP, ADWIN, conformal), data quality, flash-crash detector, IBKR connectivity probe, ops dashboard at port 8271 with two-layer auth, structured webhooks (8 event types). |
-| `src/sibyl/learning/` | Online learning loop (SettlementBus → calibration trackers → drift detection → re-fit triggers). Stacking ensembles (Dirichlet, CatBoost meta, RegimeMOE, Neural). Bayesian R/Stan integration. Conformal predictors. Feature store. |
+| `src/sibyl/trading/` | 10+ strategies, Kelly/portfolio allocators (HRP, BlackLitterman, Entropy Pooling, CEM), regime tactics, market-makers, alpha orthogonalizer, cost-aware rebalancer. Festina subpackage = ADR-002 production loop. |
+| `src/sibyl/risk/` | 6-layer risk hierarchy (KillSwitch → PositionLimits → VPIN → Liquidity → FeatureHealth → CVaR → DriftGate), prediction-quality gate, drawdown predictor, stress generator. |
+| `src/sibyl/execution/` | TradeExecutor + LiveTrader, smart/multi-venue routers, Almgren-Chriss/Kyle-lambda schedulers, fill/queue models, RL execution agent (PPO), copy-trade executor. |
+| `src/sibyl/monitoring/` | PnL/trade logger + alerts, calibration audit, drift monitors (PSI/SHAP/ADWIN/conformal), flash-crash detector, IBKR connectivity probe, ops dashboard (port 8271, two-layer auth), structured webhooks. |
+| `src/sibyl/learning/` | Online learning loop (SettlementBus → calibration → drift → re-fit). Stacking ensembles (Dirichlet/CatBoost/RegimeMOE/Neural). Bayesian R/Stan. Conformal predictors. Feature store. |
 | `src/sibyl/domains/nfl/` | NFL plugin: XGBoost + Elo + futures MC simulator + nflfastR (R) ingestion. |
-| `src/sibyl/domains/crypto/` | Crypto plugin: 209-feature extractor, 12-expert DirichletStacker (TFT/Mamba/iTransformer/KAN/WaveNet/etc), BS+ML hybrid, options-implied calc, SVI+eSSVI vol surface, BAW American pricer, deep hedger, RAG/chart-vision/on-chain LLM analyzers. |
+| `src/sibyl/domains/crypto/` | Crypto plugin: 209-feature extractor, 12-expert DirichletStacker (disabled), BS+ML hybrid, options-implied calc, SVI+eSSVI vol surface, BAW American pricer, deep hedger, RAG/chart-vision/on-chain LLM analyzers. |
 | `src/sibyl/domains/crypto/data/` | OHLCV / derivatives / macro / on-chain / sentiment fetchers, parquet store, dollar/volume/tick-imbalance bar aggregators. |
 | `src/sibyl/domains/economics/` | Rule-based + Bayesian (R/Stan) hybrid, 65 features from 22 FRED series, 10 Kalshi contract prefixes, FOMC RoBERTa + KOL stress, distribution/CDF model, EconomicsBacktester. |
 | `src/sibyl/domains/mlb/` | XGBoost win/spread/total + 12 sub-extractors (~151 features incl. Glicko-2/weather/platoon), Statcast ingest, market scanner. |
 | `src/sibyl/domains/nhl/` | XGBoost + ~80 features + 5 DB tables + futures (NHLFuturesModel: Cup/conference/division MC bracket via Elo + nhl_standings). |
 | `src/sibyl/domains/weather/` | Bias-corrected GFS-Ensemble (42 features, 31 members), 6 strategies (CycleSniper/HRRROverride/PairTrader/TailHarvester/PrecipTiming/WeatherMM), ForecastEx scanner. |
-| `src/sibyl/domains/equities/` | LightGBM LambdaRank cross-sectional ranker (252d, IC=0.139), Claude LLM analyst, 434 features (technical+fundamental+LLM+macro+SOTA value), Polygon/FMP/SEC/UW data, ValuePortfolioBuilder, walk-forward backtester, v8 alpha levers, factor-timing + ownership-signal modules. |
+| `src/sibyl/domains/equities/` | LightGBM LambdaRank cross-sectional ranker (252d, IC=0.139), Claude LLM analyst, 434 features (technical+fundamental+LLM+macro+value), Polygon/FMP/SEC/UW data, ValuePortfolioBuilder, walk-forward backtester, v8 alpha levers, factor-timing + ownership modules. |
 | `src/sibyl/domains/futures/` | Futures domain plugin (ADR-003 Phase 1): `FuturesContractParser` matches CME `{ROOT}{year}{month-code}` (ES/MES/NQ/MNQ/RTY/M2K/YM/MYM/ZN/ZB/ZF/ZT/VX), stub `FuturesPredictionModel` (TSMOM/beta-hedge emit Signals directly, not via predict()). |
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, Glicko-2 ratings, CPCV splitter, TailGAN/VAE augmentors, MacroDataProvider, GNN/LSTM/PageRank/Hawkes ranking models, JaccardDedup. |
 | `src/sibyl/models/` | Model registry (JSON or PG via `SIBYL_REGISTRY_BACKEND`). Retention policy: `models/CLEANUP_POLICY.md`. |
@@ -104,10 +102,10 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/integrations/` | Optional: MLflow, DuckDB analytics, Prefect workflows. |
 | `src/sibyl/backtesting/` | MultiDomain + WalkForwardLive + FestinaIC backtesters. |
 | `src/sibyl/trading/festina/` | Festina operating-mode subpackage (ADR-002 production): ConvictionComposite, ConvictionAllocator (SLSQP), plan_orders, FestinaRunRepository, FestinaShadowPortfolio. Closes signals→composite→gate→allocator→broker loop. |
-| `src/sibyl/trading/hedging/` | Deep-hedger cross-domain glue (ADR-006): HestonCalibrator (per-underlying seed from live SVI term structure), hedger_gate (fail-closed ADR-005 §5 deploy gate — shared preconditions in `learning/adr005_gate.py`), promote (staging→prod weight promotion), policy_inference (activation-aware NumPy twin of OCaml `Nn_inference`, tanh-terminal parity), registry_sync (per-underlying ModelEntry), status (dashboard summary). Drives `scripts/run_deep_hedger_cycle.py`. Plug-ins: `execution/rl_deploy_gate.py` (PPO agent shares §5 gate), `MarketMaker.policy_path` (learned skew), `options_composite` SPY hedge sleeve (`SIBYL_COMPOSITE_DEEP_HEDGE=1`). |
+| `src/sibyl/trading/hedging/` | Deep-hedger cross-domain glue (ADR-006): HestonCalibrator, hedger_gate (fail-closed ADR-005 §5), promote, policy_inference (NumPy twin of OCaml `Nn_inference`), registry_sync, status. Drives `scripts/run_deep_hedger_cycle.py`. Full breakdown: `docs/KEY_CLASSES.md`. |
 | `src/sibyl/chat_ops/` | OpenClaw × Telegram approval substrate. ChatActions PG queue (5 kinds × 5 statuses), ChatActionsListener (LISTEN/NOTIFY fan-out). Drives `/api/portal/chatops/*` + `chatops.html`. |
 | `src/sibyl/learning/lessons.py` (+ anomaly_router/anomaly_to_ticket) | Self-improving flywheel. AnomalyToTicketSubscriber turns settlement losses / drift / flash-crash / alpha decay into research-queue tickets. LessonsStore = cross-side mac↔gmk knowledge store (migration 011). Weekly synthesizer auto-enqueues HYPOTHESIS tickets. |
-| `src/sibyl/learning/kill_switch_investigator.py` | Kill-switch trip auto-investigation flywheel. Subscribes to PG `NOTIFY sibyl_kill_switch`, gathers context (related `sibyl_events`, audit-jsonl tail, paper_state, journalctl, recent fills), dispatches headless `claude --print` via `call_llm`, and on a clean diff opens a draft PR via `gh pr create`. Filter: critical reasons only (`reconciliation_escalation`, `daily_loss`, `drawdown_breach`, `consecutive_loss`, `consecutive_error`); 24h artifact-file dedup. systemd unit `sibyl-killswitch-investigator.service`. |
+| `src/sibyl/learning/kill_switch_investigator.py` | Kill-switch trip auto-investigation flywheel: PG `NOTIFY sibyl_kill_switch` → gather context → headless `claude --print` → draft PR. Critical reasons only, 24h dedup. Unit `sibyl-killswitch-investigator.service`. Detail: `docs/KEY_CLASSES.md`. |
 | `src/sibyl/db.py` | PG connection pool (SibylDatabase). |
 | `src/sibyl/cache.py` | TTLCache (monotonic). |
 | `src/sibyl/log_config.py` | structlog config + log_timing() context manager. |
@@ -225,15 +223,7 @@ Dev: pytest, ruff, mypy
 
 ### R Scripts (`src/sibyl/domains/nfl/ingestion/`)
 
-| Script | Tables | Source |
-|--------|--------|--------|
-| `ingest_pbp.R` | games, plays | nflreadr play-by-play |
-| `ingest_current_season.R` | games | nflreadr schedules |
-| `ingest_tracking.R` | nextgen_passing/rushing/receiving | nflreadr NextGen Stats |
-| `ingest_injuries.R` | injuries, team_injury_load | nflreadr injuries |
-| `ingest_coaching.R` | coaching_staff (HC) | nflreadr |
-| `ingest_qbr.R` | espn_qbr | nflreadr |
-| `ingest_bulk.R` | rosters_weekly, snap_counts, pfr_passing, pfr_defense, combine, depth_charts, ftn_charting, participation | nflreadr bulk |
+NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injuries,coaching,qbr,bulk}.R`) → games/plays/nextgen/injuries/rosters/snap_counts/etc. Per-script table mapping in `src/sibyl/domains/nfl/ingestion/`. All use delete-season-then-insert (idempotent).
 
 ### Database Notes
 
@@ -248,16 +238,14 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 967 Python source files + 39 R + 7 SQL + 6 Stan + 202 OCaml (lib+test) + 371 deploy units (226 in `deploy/systemd/` + 145 in `deploy/systemd-user/`), ~302K LOC src, ~301K LOC tests, 22 alembic migrations
-- 19,902 unit tests + 613 integration tests collected (20,515 total), CI green
-- Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (primary brokerage, SDK-wrapped)
+> Counts drift fast — treat as a snapshot. Audit history, production-hardening enumeration, and infra growth detail live in `docs/SESSION_LOG.md`; load-bearing hardening internals in `docs/KEY_CLASSES.md`.
+
+- ~967 Python src + 39 R + 7 SQL + 6 Stan + 202 OCaml + 371 deploy units (226 system / 145 user), ~302K LOC src, 22 alembic migrations
+- ~19,902 unit + 613 integration tests, CI green
+- Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
-- **Full codebase audit (2026-04-05 to 2026-04-10):** Claude+Gemini dual-model review of 152K LOC found 410 bugs (87 CRITICAL, 97 HIGH, 118 MEDIUM, 82 LOW). All 410 fixed across 46 commits. Audit findings in `data/audit_findings_*.md` (8 files).
-- **Production models** (6): Crypto v16b (53 ft, 84.49% acc, 0.934 AUC), NFL v3 (418 ft, 61.8% acc), Equities v7 (97 ft, IC=0.139, IR=1.056, LightGBM LambdaRank 252d), Economics Bayesian v3 (15 ft, Rhat 1.004), MLB v1, NHL v1 (+ NHLFuturesModel for Cup/conference/division via Elo + 10k MC bracket), Weather v2 (bias-corrected GFS). **Shadow** (1): Equities v8c (102 ft, IC=0.112, 4-week soak vs v7 since 2026-04-23). 99 total registry: 6 prod / 1 shadow / 4 candidate / 38 experimental / 50 deprecated. Retention: `models/CLEANUP_POLICY.md`.
-- **Production hardening** (load-bearing — see `docs/KEY_CLASSES.md` for details): PredictionQualityGate, should_trade fail-closed, kill switch vol scaling + velocity trigger + sibyl_events persistence (audit R-P0-1, postmortem 2026-05-13 P1 §7), settlement bus retry + cross-process trace_id (audit R-P1-1), IPC staleness hardening, shadow mode, concentration limits, DataAccessor (equities point-in-time), scale-factor caps, group Kelly hard cap, order-gateway circuit breakers, heartbeat dead-man's switch, Brier+accuracy drift monitoring, RBAC auth (fail-closed), HTTPS-only webhooks, 9-type audit trail (SIGNAL, RISK_CHECK, ORDER_SENT, ORDER_FILL, ORDER_REJECTED, SETTLEMENT, KILL_SWITCH, OPERATOR_OVERRIDE, MARKET_SNAPSHOT — all 9 wired into LiveTrader per PR #78), daily reconciliation, async settlement, recession-probability gating, regime-conditional covariance, FF5+Mom alpha orthogonalization, Garleanu-Pedersen cost-aware rebalancing.
-- **Production infra** (gmk): 371 deploy units in repo (226 system-scope + 145 user-scope). User-scope is the active growth lane — newly added per-domain ingest timers, allocate timer (PR #84 follow-up), zombie-check timer (PM #13), paper-trader unit guards (PM #14), memory-pressure probe (PR #366). Install via `scripts/sync_user_units.sh` after `git pull`. Single SOT in pyproject.toml `prod` extra; drift detector at `scripts/check-deploy-extras.sh`.
-- Research registry: 408 items across 22 categories
-- Research scout: 35 configured sources in `configs/research_sources.toml`, 6 types (arxiv, reddit, web, github, hackernews, twitter), IDF-weighted dedup
+- **Production models** (6): Crypto v16b (53 ft, 84.49% acc), NFL v3 (418 ft, 61.8% acc), Equities v7 (97 ft, IC=0.139, IR=1.056, LightGBM LambdaRank 252d), Economics Bayesian v3, MLB v1, NHL v1 (+ NHLFuturesModel), Weather v2. **Shadow** (1): Equities v8c (102 ft, IC=0.112, soak vs v7 since 2026-04-23). Retention: `models/CLEANUP_POLICY.md`.
+- Research registry: ~408 items / 22 categories; ResearchScout: 35 sources in `configs/research_sources.toml`, IDF-weighted dedup
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
 
@@ -267,95 +255,30 @@ Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx
 
 - **OCaml handles**: Pricing (BS, SVI, SABR, Heston, Rough Heston), Greeks, delta hedge, deep hedger (NN policy), vol arb, market maker (Avellaneda-Stoikov), execution (Almgren-Chriss/TWAP/VWAP)
 - **Python handles**: ML signals, domain logic, model training, deep hedge training (CVaR loss)
-- **Stats**: 88 lib files, 83 test files, ~1153 tests across 83 suites
-- **Risk hierarchy**: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → MarginGate → Execute
-- **Production readiness**: Graceful shutdown (cancel orders → flatten → checkpoint → halt IPC → log), preflight connectivity checks, margin utilization gate, partial fill handling
+- **Risk hierarchy**: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → MarginGate → Execute. Production readiness: graceful shutdown, preflight checks, margin gate, partial fills.
 - **Strategies**: delta hedge, deep hedger (Bühler et al. 2019, NN policy + analytical fallback), vol arb (SVI/SABR/Heston/Rough Heston), market maker (Avellaneda-Stoikov), edge harvester (IPC-fed contract edges), arb executor (cross-exchange Kalshi↔Polymarket), copy trader (Polymarket wallet mimicry via IPC leader signals)
-- **Festina source writers** (`lib/trading/festina_writer.ml`, PR #160/#162): emit `${IPC_BASE_DIR}/{vol_term,vrp,stress_headroom}.json` from a calibrated SVI surface. `sibyl-dx festina-write` CLI subcommand drives the cycle. `vol_term` uses real SVI math at 30d/90d ATM; `vrp` + `stress_headroom` ship as **sign-honest proxies** (fit-residual mean / SVI wing-slope) until realized-vol feed and Heston tail simulator land. Wired to `sibyl-dx-festina-writer.timer` (22:15 ET daily), ordered Before `sibyl-festina-ocaml-scoring.service` (22:30 ET, Python consumer).
-- **IV inversion fallback** (`lib/trading/live_surface.ml::effective_iv`, PR #171): when chain `c.iv = 0` (free-tier Alpaca, OPRA $99/mo gated), invert from `(c.bid + c.ask) / 2` via `Black_scholes.implied_vol` Newton-Raphson. Substrate works on free data; pairs with the spot-prices feed (`scripts/spot_prices_service.py` → `spot_prices.json`).
+- **Festina source writers** (`lib/trading/festina_writer.ml`): emit `{vol_term,vrp,stress_headroom}.json` from a calibrated SVI surface via `sibyl-dx festina-write`. `vol_term` is real SVI math; `vrp` + `stress_headroom` are **sign-honest proxies** until realized-vol + Heston tail land. Detail in `docs/SESSION_LOG.md`.
+- **IV inversion fallback** (`lib/trading/live_surface.ml::effective_iv`): when chain `c.iv = 0` (free Alpaca, OPRA gated), invert IV from mid via Newton-Raphson; pairs with `spot_prices.json` (`scripts/spot_prices_service.py`).
 - **Exchange**: Deribit REST+WS+HMAC, Alpaca REST (OCC options + equity, paper/live), Kalshi REST (RSA-PSS auth), Polymarket CLOB REST (HMAC-SHA256 auth), Paper, Backtest (timeline-based)
 - **Edge pipeline**: Python `edge_scanner_service.py --arb` writes edges+arbs to IPC → OCaml reads, filters, executes
 - **Regime**: Two-axis regime state (direction from Python HMM via IPC × volatility from native rolling percentile), 3×3 multiplier adapter, IPC-primary with native fallback
 - **Flash crash**: Composite CUSUM+VPIN+spread blow-out detector, auto-trips kill switch with 600s cooldown
 - **Build**: `cd ocaml && eval $(opam env) && dune build && dune test`
 
-## Dashboard hardening (audit 2026-05-24)
+## Dashboard hardening — operative knobs
 
-Six related changes landed this audit closeout. Future readers should
-understand them as a unit:
+Full 2026-05-24 audit-closeout narrative (6 changes + new endpoints/pages + WAD footers) is in `docs/SESSION_LOG.md`. Still-operative knobs:
 
-- **`STALE_GRACE_FACTOR = 1.5`** in `src/sibyl/monitoring/ops_dashboard.py`
-  applies a grace multiplier to per-source freshness thresholds.
-  Daily-cadence sources stay `warn` (amber) in the 24h-36h band
-  instead of jumping straight to `stale` (red) at the cadence
-  boundary. Pre-fix, ~17 cells lit red every day under normal
-  operation.
-- **Worklist anomaly dedup** in `portal_routes.py:api_portal_worklist`
-  groups anomaly lessons by `lesson.detail['dedup_key']`
-  (populated by `learning/anomaly_to_ticket.py`). Cascades like the
-  MLB empty-side bug stop showing 10+ near-identical rows.
-- **`TradeApprovalGate` modes** (`off`/`observe`/`live`) wired into
-  `LiveTrader._trade_approval_check`. `sibyl-paper-crypto.service`
-  ships pinned to `observe`. Per ADR-005 §"PROMOTE auto-execution
-  asymmetry" — paper→shadow is autonomous; shadow→live is gated.
-- **`SettlementEvent` empty-side guard** in
-  `execution/live_trader.py` infers YES for Kalshi binary contracts
-  and BUY for equities when `sig_data['side']` is empty. Stops the
-  MLB EXPLAIN cascade at the source.
-- **`lessons_vector.health_check()`** five-state probe surfaces on
-  `sibyl_lessons_search` MCP tool + `/api/portal/lessons/embeddings_status`.
-- **Migration 023** — `caused_by_lesson_id` / `caused_by_ticket_id` FKs
-  cross-link the flywheel (anomaly → ticket → tournament → lesson).
-
-New dashboard endpoints from the same audit (all in `portal_routes.py`):
-
-| Endpoint | What |
-|---|---|
-| `/api/portal/futures` | ADR-003 futures production-layer visibility (positions, TSMOM signals, beta-hedge target, CME roll calendar, allocation) |
-| `/api/portal/dx-live` | OCaml DX vol regime + top contract edges (parsed values, not just freshness) |
-| `/api/portal/festina/ocaml-outputs` | vol_term / vrp / stress_headroom values (sign-honest proxies caveat) |
-| `/api/portal/rolling-ic` | Per-domain rolling Rank IC with ADR-002 0.08 trigger threshold |
-| `/api/portal/calendar/24h` | Next-24h operational calendar (settlements + timers + macro events) |
-| `/api/portal/lessons/embeddings_status` | LanceDB sidecar health |
-| `/api/portal/deep-hedger` | Deep-hedger deploy-gate + promotion state per underlying (ADR-006); `active_path` = nn vs analytical_fallback |
-
-New page: `/portal/futures` (nav `g u`). Updated pages: live (Portfolio
-Greeks + DX live cards), festina (OCaml outputs strip), paper-trading
-(multi-horizon + DX strategies tables), alpha-health (rolling IC
-scorecard), tomorrow (next-24h calendar), cicd (repeat-offender panel).
-
-**Working-as-designed footers** were added to alpha-health, paper-soak,
-and tomorrow pages so future audits don't reflag the same expected-empty
-states (e.g. 0 auto-promotions in 7d is by-design because the gate
-requires 4 weekly lead rounds).
-
-**Operator-side gotcha**: `git pull` on gmk is plain `git pull` (the
-operator's `main` checkout already tracks `origin/main`). The
-`scripts/sync_user_units.sh` script handles user-scope systemd units
-after the pull; system-scope units need `sudo cp` + `sudo systemctl
-daemon-reload` for unit-file updates.
+- **`STALE_GRACE_FACTOR = 1.5`** (`src/sibyl/monitoring/ops_dashboard.py`) keeps daily-cadence sources `warn` (amber) in the 24h-36h band instead of `stale` (red) at the cadence boundary.
+- **`TradeApprovalGate` modes** (`off`/`observe`/`live`) in `LiveTrader._trade_approval_check`; `sibyl-paper-crypto.service` pinned to `observe` (ADR-005 PROMOTE asymmetry: paper→shadow autonomous, shadow→live gated).
+- New endpoints (all `portal_routes.py`): `/api/portal/{futures,dx-live,festina/ocaml-outputs,rolling-ic,calendar/24h,lessons/embeddings_status,deep-hedger}`. New page `/portal/futures` (nav `g u`).
+- **Operator gotcha**: `git pull` on gmk is plain `git pull`; `scripts/sync_user_units.sh` syncs user-scope units; system-scope units need `sudo cp` + `sudo systemctl daemon-reload`.
 
 ## Local Development Services
 
-**First-time Mac setup:** see [`docs/DEV_SETUP.md`](docs/DEV_SETUP.md). Short version: `cp .env.example .env && just dev-up`. The bootstrap script (`scripts/sibyl-dev-bootstrap.sh`) is idempotent — re-running is safe. `just` lists all dev recipes.
+**First-time Mac setup:** see [`docs/DEV_SETUP.md`](docs/DEV_SETUP.md). Short version: `cp .env.example .env && just dev-up` (bootstrap `scripts/sibyl-dev-bootstrap.sh` is idempotent). `just` lists all dev recipes.
 
-The Ops Dashboard runs as a systemd user service on the dev machine:
-
-| Service | Unit | Port | Status |
-|---------|------|------|--------|
-| Ops Dashboard | `~/.config/systemd/user/sibyl-dashboard.service` | 8271 | `systemctl --user status sibyl-dashboard` |
-
-```bash
-# Management
-systemctl --user start sibyl-dashboard     # Start
-systemctl --user stop sibyl-dashboard      # Stop
-systemctl --user restart sibyl-dashboard   # Restart after code changes
-journalctl --user -u sibyl-dashboard -f    # Tail logs
-
-# Enabled at login (WantedBy=default.target)
-# Auto-restarts on failure (RestartSec=5)
-# Runs: uvicorn sibyl.monitoring.ops_dashboard:_bg_app_factory --factory --host 127.0.0.1 --port 8271
-```
+Ops Dashboard runs as systemd user service `sibyl-dashboard.service` on port 8271 (enabled at login, auto-restart). Manage via `systemctl --user {start,stop,restart} sibyl-dashboard`; tail with `journalctl --user -u sibyl-dashboard -f`. **Restart after code changes** — it does not auto-reload on `git pull`.
 
 ## Subagent Patterns
 

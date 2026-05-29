@@ -182,3 +182,40 @@ class TestFestinaOcamlOutputs:
         resp = client.get("/api/portal/festina/ocaml-outputs")
         body = resp.json()
         assert body["stress_headroom"]["status"] == "corrupt"
+
+    def test_reads_shadow_dir_when_present(self, client, project_root: Path) -> None:
+        """2026-05-28: FESTINA_OCAML_MODE=--shadow writes to
+        data/festina_shadow/. The endpoint must read it (production path
+        data/festina/ would be empty in shadow mode → false 'missing').
+        """
+        shadow = project_root / "data" / "festina_shadow"
+        shadow.mkdir(parents=True, exist_ok=True)
+        (shadow / "vol_term.json").write_text(
+            json.dumps({"value": 0.042, "computed_at": "2026-05-28T02:30:00Z"})
+        )
+        resp = client.get("/api/portal/festina/ocaml-outputs")
+        body = resp.json()
+        assert body["vol_term"]["status"] == "ok"
+        assert body["vol_term"]["value"] == pytest.approx(0.042)
+
+    def test_shadow_takes_precedence_over_prod(self, client, project_root: Path) -> None:
+        shadow = project_root / "data" / "festina_shadow"
+        shadow.mkdir(parents=True, exist_ok=True)
+        (shadow / "vrp.json").write_text(json.dumps({"value": 0.11}))
+        (project_root / "data" / "festina" / "vrp.json").write_text(json.dumps({"value": 0.99}))
+        resp = client.get("/api/portal/festina/ocaml-outputs")
+        body = resp.json()
+        assert body["vrp"]["status"] == "ok"
+        assert body["vrp"]["value"] == pytest.approx(0.11)  # shadow wins
+
+    def test_falls_back_to_prod_when_no_shadow(self, client, project_root: Path) -> None:
+        # No festina_shadow dir at all → production path used (post-promotion
+        # --live behavior). Covered implicitly by test_value_key_canonical but
+        # pinned explicitly here for the resolver contract.
+        (project_root / "data" / "festina" / "stress_headroom.json").write_text(
+            json.dumps({"value": 0.07})
+        )
+        resp = client.get("/api/portal/festina/ocaml-outputs")
+        body = resp.json()
+        assert body["stress_headroom"]["status"] == "ok"
+        assert body["stress_headroom"]["value"] == pytest.approx(0.07)

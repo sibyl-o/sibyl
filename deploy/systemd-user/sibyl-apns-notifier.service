@@ -1,0 +1,24 @@
+[Unit]
+Description=Sibyl APNs notifier (LISTEN sibyl_kill_switch -> push to sibyl-ios)
+Documentation=file:/home/sibyl/sibyl/src/sibyl/push/apns_notifier.py
+After=network-online.target docker.service
+Wants=network-online.target
+StartLimitBurst=5
+StartLimitIntervalSec=300
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+ExecStartPre=/bin/sh -c '[ "$$PWD" = "/home/sibyl/sibyl" ] || exit 1'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python -m sibyl.push.apns_notifier
+Restart=always
+RestartSec=30
+MemoryMax=512M
+Nice=10
+StandardOutput=journal
+StandardError=journal
+
+EnvironmentFile=-/etc/sibyl/env
+
+[Install]
+WantedBy=default.target

@@ -40,6 +40,12 @@ def _make_returns(domains: list[str], days: int = 60) -> pd.DataFrame:
     return pd.DataFrame(data, index=idx)
 
 
+def _vix_hist(mean: float, n: int = 252, std: float = 7.0, seed: int = 1) -> np.ndarray:
+    """Synthetic VIX history for the TestBookBiasVix cases (FU2 PR-7)."""
+    rng = np.random.RandomState(seed)
+    return rng.normal(mean, std, n)
+
+
 # ---- Config ----
 
 
@@ -577,9 +583,15 @@ class TestBookSplit:
 
 
 class TestBookBias:
-    """allocate_book_split() with the ES stress-headroom bias function
-    wired in. Bias is enabled by default; kill-switches in
-    compute_futures_share_bias() keep it safe."""
+    """allocate_book_split() with the ES stress-headroom bias source.
+
+    FU2 PR-7 made "vix" the default bias source, so these es_bates-path
+    tests pin SIBYL_FU2_BIAS_SOURCE=es_bates via the autouse fixture
+    below. The vix-path + source-switch tests live in TestBookBiasVix."""
+
+    @pytest.fixture(autouse=True)
+    def _force_es_bates(self, monkeypatch):
+        monkeypatch.setenv("SIBYL_FU2_BIAS_SOURCE", "es_bates")
 
     def _patch_comp(self, *, equity_scores: dict | None = None, es_scores: dict | None = None):
         """Patch read_stress_soak_comparison to return a synthetic comparison."""
@@ -710,4 +722,97 @@ class TestBookBias:
         # Defaults preserved, no crash
         assert result.weights["equities"] == pytest.approx(0.70)
         assert result.weights["futures"] == pytest.approx(0.30)
+        assert result.book_bias_applied is None
+
+
+class TestBookBiasVix:
+    """allocate_book_split() under the default 'vix' bias source (FU2 PR-7)."""
+
+    def test_vix_is_default_source(self, monkeypatch) -> None:
+        """No env var set → vix path runs (not es_bates)."""
+        monkeypatch.delenv("SIBYL_FU2_BIAS_SOURCE", raising=False)
+        config = OrchestratorConfig(total_bankroll_cents=1_000_000)
+        orch = PortfolioOrchestrator(config)
+        with patch(
+            "sibyl.trading.vix_stress_bias.read_vix_signal",
+            return_value=(35.0, _vix_hist(19.0)),
+        ):
+            result = orch.allocate_book_split()
+        assert result.book_bias_applied is not None
+        assert result.book_bias_applied.source == "vix"
+        assert result.book_bias_applied.reason == "vix_stress_detected"
+        # High VIX → futures share reduced from 0.30
+        assert result.weights["futures"] < 0.30
+
+    def test_vix_favorable_biases_up(self, monkeypatch) -> None:
+        monkeypatch.setenv("SIBYL_FU2_BIAS_SOURCE", "vix")
+        config = OrchestratorConfig(total_bankroll_cents=1_000_000)
+        orch = PortfolioOrchestrator(config)
+        with patch(
+            "sibyl.trading.vix_stress_bias.read_vix_signal",
+            return_value=(11.0, _vix_hist(19.0)),
+        ):
+            result = orch.allocate_book_split()
+        assert result.book_bias_applied.reason == "vix_favorable"
+        assert result.weights["futures"] > 0.30
+        assert result.weights["equities"] + result.weights["futures"] == pytest.approx(1.0)
+
+    def test_vix_unavailable_stays_at_base(self, monkeypatch) -> None:
+        monkeypatch.setenv("SIBYL_FU2_BIAS_SOURCE", "vix")
+        config = OrchestratorConfig(total_bankroll_cents=1_000_000)
+        orch = PortfolioOrchestrator(config)
+        with patch(
+            "sibyl.trading.vix_stress_bias.read_vix_signal",
+            return_value=(None, None),
+        ):
+            result = orch.allocate_book_split()
+        assert result.book_bias_applied.biased is False
+        assert result.book_bias_applied.reason == "vix_unavailable"
+        assert result.weights["futures"] == pytest.approx(0.30)
+
+    def test_vix_read_failure_fail_soft(self, monkeypatch) -> None:
+        monkeypatch.setenv("SIBYL_FU2_BIAS_SOURCE", "vix")
+        config = OrchestratorConfig(total_bankroll_cents=1_000_000)
+        orch = PortfolioOrchestrator(config)
+        with patch(
+            "sibyl.trading.vix_stress_bias.read_vix_signal",
+            side_effect=OSError("parquet gone"),
+        ):
+            result = orch.allocate_book_split()
+        assert result.book_bias_applied is None
+        assert result.weights["futures"] == pytest.approx(0.30)
+
+    def test_disabled_source_skips_bias(self, monkeypatch) -> None:
+        monkeypatch.setenv("SIBYL_FU2_BIAS_SOURCE", "disabled")
+        config = OrchestratorConfig(total_bankroll_cents=1_000_000)
+        orch = PortfolioOrchestrator(config)
+        # Even if vix data exists, disabled short-circuits before reading
+        with patch(
+            "sibyl.trading.vix_stress_bias.read_vix_signal",
+            return_value=(35.0, _vix_hist(19.0)),
+        ) as mock_vix:
+            result = orch.allocate_book_split()
+        mock_vix.assert_not_called()
+        assert result.book_bias_applied is None
+        assert result.weights["futures"] == pytest.approx(0.30)
+
+    def test_unknown_source_skips_bias(self, monkeypatch) -> None:
+        monkeypatch.setenv("SIBYL_FU2_BIAS_SOURCE", "magic8ball")
+        config = OrchestratorConfig(total_bankroll_cents=1_000_000)
+        orch = PortfolioOrchestrator(config)
+        result = orch.allocate_book_split()
+        assert result.book_bias_applied is None
+        assert result.weights["futures"] == pytest.approx(0.30)
+
+    def test_apply_book_bias_false_short_circuits(self, monkeypatch) -> None:
+        """apply_book_bias=False wins even with a valid vix source."""
+        monkeypatch.setenv("SIBYL_FU2_BIAS_SOURCE", "vix")
+        config = OrchestratorConfig(total_bankroll_cents=1_000_000, apply_book_bias=False)
+        orch = PortfolioOrchestrator(config)
+        with patch(
+            "sibyl.trading.vix_stress_bias.read_vix_signal",
+            return_value=(35.0, _vix_hist(19.0)),
+        ) as mock_vix:
+            result = orch.allocate_book_split()
+        mock_vix.assert_not_called()
         assert result.book_bias_applied is None

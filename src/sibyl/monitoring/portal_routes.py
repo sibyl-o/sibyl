@@ -2364,6 +2364,26 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
     # -- ADMIN-required mutating endpoints -----------------------------------
 
+    @router.post("/api/portal/devices")
+    async def api_register_device(
+        body: dict[str, Any] = Body(default_factory=dict),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Register an APNs device token from the sibyl-ios companion app."""
+        token = (body.get("token") or "").strip()
+        platform = (body.get("platform") or "ios").strip()[:16]
+        app = (body.get("app") or "sibyl-ios").strip()[:32]
+        if not re.fullmatch(r"[0-9a-fA-F]{32,200}", token):
+            raise HTTPException(status_code=400, detail="valid hex device token required")
+        try:
+            from sibyl.push.device_store import DeviceStore
+
+            DeviceStore().register(token, platform=platform, app=app)
+            return {"ok": True}
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("device register failed")
+            return {"ok": False, "error": _safe_error(exc)}
+
     @router.post("/api/portal/halt-strategy")
     async def api_halt_strategy(
         body: dict[str, Any] = Body(default_factory=dict),
@@ -4131,14 +4151,25 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         Each sub-section returns ``status`` (`ok` / `missing` / `corrupt`)
         + ``value`` + ``age_s`` so the widget can render per-cell badges.
+        The --shadow writer emits per-ticker cross-sectional ``scores``
+        instead of a scalar; in that case ``value`` is their mean and
+        ``n_scores`` carries the ticker count.
         """
         import time as _time
 
-        festina_dir = project_root / "data" / "festina"
+        # 2026-05-28: resolve per-file shadow-then-prod. When
+        # FESTINA_OCAML_MODE=--shadow the scoring service writes to
+        # data/festina_shadow/; once promoted to --live it writes
+        # data/festina/. Prefer the shadow dir if present so the widget
+        # renders in both modes + during the transition. Once --live
+        # populates the production path this is effectively a no-op.
+        shadow_dir = project_root / "data" / "festina_shadow"
+        prod_dir = project_root / "data" / "festina"
         now = _time.time()
 
         def _read(name: str) -> dict[str, Any]:
-            path = festina_dir / name
+            shadow_path = shadow_dir / name
+            path = shadow_path if shadow_path.is_file() else (prod_dir / name)
             if not path.is_file():
                 return {"status": "missing", "path": str(path)}
             try:
@@ -4146,10 +4177,19 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             except (OSError, json.JSONDecodeError) as exc:
                 return {"status": "corrupt", "detail": str(exc)}
             age_s = round(now - path.stat().st_mtime, 1)
-            # festina_writer.ml emits {"value": float, "computed_at": iso}
-            # but earlier versions used {"vol_term": float, ...}. Probe
-            # for either so older writer state still renders.
+            # Two writer schemas:
+            #  * Production festina_writer.ml emits a book-level scalar
+            #    {"value": float, "computed_at": iso} (older variants keyed
+            #    the metric name, e.g. {"vol_term": float}).
+            #  * The --shadow scoring service emits per-ticker cross-sectional
+            #    scores: {"as_of": iso, "source": name,
+            #             "scores": {TICKER: float, ...}}.
+            # Surface a scalar either way so the widget renders a number. For
+            # the scores schema, collapse to the cross-sectional mean and tag
+            # n_scores so the UI can label it as an aggregate, not a scalar
+            # (2026-05-29 fix — shadow files previously rendered value=null).
             value: float | None = None
+            n_scores: int | None = None
             if isinstance(blob, dict):
                 for candidate_key in (
                     "value",
@@ -4164,12 +4204,30 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                             break
                         except (TypeError, ValueError):
                             continue
-            return {
+                if value is None and isinstance(blob.get("scores"), dict):
+                    nums: list[float] = []
+                    for raw in blob["scores"].values():
+                        try:
+                            nums.append(float(raw))
+                        except (TypeError, ValueError):
+                            continue
+                    if nums:
+                        value = sum(nums) / len(nums)  # cross-sectional mean
+                        n_scores = len(nums)
+            result: dict[str, Any] = {
                 "status": "ok",
                 "value": value,
                 "age_s": age_s,
-                "computed_at": (blob.get("computed_at") if isinstance(blob, dict) else None),
+                # Shadow writer uses `as_of`; production uses `computed_at`.
+                "computed_at": (
+                    (blob.get("computed_at") or blob.get("as_of"))
+                    if isinstance(blob, dict)
+                    else None
+                ),
             }
+            if n_scores is not None:
+                result["n_scores"] = n_scores
+            return result
 
         return {
             "vol_term": _read("vol_term.json"),

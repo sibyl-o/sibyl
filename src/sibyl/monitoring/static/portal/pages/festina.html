@@ -249,6 +249,12 @@
         badge.className = status === "ok" ? "badge good" : "badge warn";
         badge.textContent = status;
         metaEl.append(badge, document.createTextNode(` · ${ageText}`));
+        // Shadow mode reports a cross-sectional mean over n_scores tickers,
+        // not a single book-level scalar — label it so the number isn't
+        // misread as a production scalar.
+        if (payload.n_scores != null) {
+          metaEl.append(document.createTextNode(` · x̄ of ${payload.n_scores}`));
+        }
 
         card.append(titleEl, valueEl, metaEl);
 
