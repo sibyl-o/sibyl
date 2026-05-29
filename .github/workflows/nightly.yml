@@ -1,24 +1,29 @@
 name: Nightly
 on:
   schedule:
-    # 07:00 UTC = 03:00 ET (02:00 ET DST). Picks the overnight US window
-    # so the full suite + integration tests don't compete with daytime
-    # PR CI for the self-hosted runner pool.
-    - cron: '0 7 * * *'
+    # HYG-2 (audit 2026-05-29): moved 07:00 → 08:30 UTC. The gmk ingest
+    # timers cluster 02:00–07:00 UTC (12–16 timers/hour); 07:00 still landed
+    # in that tail. 08:30 UTC (≈03:30 EST / 04:30 EDT) is post-ingest, the
+    # lowest-contention overnight-US slot, and the odd minute avoids the
+    # on-the-hour timer pile-up.
+    - cron: '30 8 * * *'
   workflow_dispatch:
 
+# SEC-9 (audit 2026-05-29): least-privilege default. Only the jobs that
+# need a scope declare it (report → issues:write, cache-gc → actions:write).
+# full-suite / pip-audit / coverage / runner-roll-call / todos run read-only.
 permissions:
   contents: read
-  issues: write   # report job opens/updates the sticky `nightly-report` issue
 
 concurrency:
   group: nightly-${{ github.workflow }}
   cancel-in-progress: false   # never cancel a nightly mid-run; let prev finish
 
 jobs:
-  # Full unit suite — no `-m 'not integration'` filter; runs everything
-  # the default ci.yml `test:` job runs, plus any tests marked `slow`
-  # that the per-PR job skips. Reports total runtime + slowest 10 tests.
+  # Full unit suite — no `-m 'not integration'`-skipped slow tests dropped;
+  # runs everything plus shuffles ordering (COR-4: random ordering as a
+  # flake-finder lives HERE, while gating shards stay deterministic).
+  # Reports total runtime + slowest 10 tests.
   full-suite:
     runs-on: self-hosted
     timeout-minutes: 60
@@ -26,33 +31,27 @@ jobs:
       SIBYL_TEST_MODE: '1'
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false   # SEC-4
       - uses: ./.github/actions/clean-runner-tmp
-      - name: Configure UV_CACHE_DIR (per-runner partition)
-        run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: ./.github/actions/setup-sibyl-venv
         with:
-          enable-cache: true
-      - name: Cache .venv (with dashboard extra)
-        id: venv-cache
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: .venv
-          key: venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-${{ hashFiles('uv.lock', 'pyproject.toml') }}
-          restore-keys: |
-            venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-
-      - name: Install dependencies
-        if: steps.venv-cache.outputs.cache-hit != 'true'
-        run: uv sync --extra dev --extra dashboard
-      # Full suite reports slowest 10 to surface drift in expensive tests
-      # before they become flakes. `--maxfail` left unset deliberately —
-      # nightly should produce a complete failure picture, not bail early.
-      - name: pytest (full unit suite)
+          extras: --extra dev --extra dashboard
+          cache-suffix: dev-dashboard
+      # COR-4 / refuted-PERF-5 follow-up: serial-marked tests run in their
+      # own -n 0 pass (xdist would contaminate their process-level state),
+      # mirroring ci.yml. The first pass excludes them.
+      - name: pytest (full unit suite — xdist pass)
         run: |
-          uv run pytest tests/ -q -n 4 -m 'not integration' \
+          uv run pytest tests/ -q -n 4 -m 'not integration and not serial' \
             --durations=10 \
             --junit-xml=junit-unit.xml \
             --tb=short \
             | tee unit-summary.txt
+      - name: pytest (serial-marked tests — single worker)
+        run: |
+          uv run pytest tests/ -q -n 0 -m 'not integration and serial' \
+            --tb=short | tee -a unit-summary.txt || test "$?" = 5
       - name: Upload unit artifacts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
@@ -63,15 +62,52 @@ jobs:
             unit-summary.txt
           retention-days: 14
 
-  # pip-audit on the locked dependency tree. Strict mode + ignore-vulns
-  # file pattern lets us suppress known-false-positives without losing
-  # the signal for new ones. Failures here become the next morning's
-  # work, not pager-grade.
+  # GAP-5 (audit 2026-05-29): coverage measurement. Advisory — no hard
+  # threshold (single-operator system); the xml/term report surfaces
+  # coverage drift before it becomes a blind spot. Runs in the off-hours
+  # window so the --cov overhead doesn't compete with daytime PR CI.
+  coverage:
+    runs-on: self-hosted
+    timeout-minutes: 90
+    env:
+      SIBYL_TEST_MODE: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/clean-runner-tmp
+      - uses: ./.github/actions/setup-sibyl-venv
+        with:
+          extras: --extra dev --extra dashboard
+          cache-suffix: dev-dashboard
+      - name: pytest --cov (advisory)
+        run: |
+          uv run pytest tests/ -q -n 4 -m 'not integration and not serial' \
+            --cov=src/sibyl --cov-report=term:skip-covered --cov-report=xml \
+            --tb=line | tee coverage-summary.txt || true
+      - name: Upload coverage artifact
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
+        with:
+          name: coverage
+          path: |
+            coverage.xml
+            coverage-summary.txt
+          retention-days: 14
+
+  # pip-audit on the locked dependency tree.
+  # COR-8 / HYG-7 (audit 2026-05-29): a found vulnerability now FAILS this
+  # step (so needs.pip-audit.result is meaningful and the report shows ❌),
+  # but the failure is confined to THIS job — it doesn't page (notify-red
+  # fires only on CI/Test) and doesn't block the other nightly jobs. The
+  # full JSON is uploaded for triage; fixing it is the next morning's work.
   pip-audit:
     runs-on: self-hosted
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false   # SEC-4
       - uses: ./.github/actions/clean-runner-tmp
       - name: Configure UV_CACHE_DIR (per-runner partition)
         run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
@@ -82,13 +118,18 @@ jobs:
         run: uv tool install pip-audit
       - name: Audit uv.lock
         run: |
-          # pip-audit reads the resolved versions from uv.lock via
-          # `uv export --format requirements-txt`. Disables the live
-          # version-check against PyPI's --vulnerability-service to keep
-          # the audit deterministic against the resolved snapshot.
+          set -uo pipefail
+          # pip-audit reads resolved versions from uv.lock via `uv export`.
           uv export --format requirements-txt --no-hashes > /tmp/sibyl-reqs.txt
-          uv tool run pip-audit -r /tmp/sibyl-reqs.txt --format json > pip-audit.json || echo "VULNS FOUND"
-          jq '.dependencies | map(select(.vulns | length > 0)) | length' pip-audit.json
+          uv tool run pip-audit -r /tmp/sibyl-reqs.txt --format json > pip-audit.json || true
+          count=$(jq '[.dependencies[]? | select((.vulns | length) > 0)] | length' pip-audit.json)
+          echo "vulnerable packages: $count"
+          if [ "$count" -gt 0 ]; then
+            echo "::warning::pip-audit found $count vulnerable package(s) — see the pip-audit artifact"
+            jq -r '.dependencies[]? | select((.vulns|length)>0) | "  \(.name) \(.version): \([.vulns[].id]|join(","))"' pip-audit.json || true
+            exit 1
+          fi
+          echo "pip-audit: no known vulnerabilities in the locked tree"
       - name: Upload audit artifact
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
@@ -97,12 +138,26 @@ jobs:
           path: pip-audit.json
           retention-days: 30
 
-  # E4: Runner roll-call — a matrix of 8 short jobs runs in parallel;
-  # over the matrix GH spreads them across whatever runners are available.
-  # If fewer than 8 distinct `$RUNNER_NAME` values appear in the report,
-  # the missing runners are dead/stuck. The 60s sleep keeps faster
-  # runners from finishing one shard before a slower runner has a chance
-  # to grab a different one.
+  # PERF-1 (audit 2026-05-29): trim the Actions cache below the 10GB hard
+  # limit so GitHub never LRU-evicts a warm venv/opam cache out from under
+  # the CPU-starved pool. Keeps the newest CACHE_GC_KEEP per (runner,flavor).
+  cache-gc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write   # gh cache delete
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Garbage-collect redundant caches
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash scripts/gh_cache_gc.sh --apply
+
+  # E4: Runner roll-call — a matrix of 8 short jobs; if fewer than 8
+  # distinct RUNNER_NAME values appear, the missing runners are dead/stuck.
   runner-roll-call:
     runs-on: self-hosted
     timeout-minutes: 5
@@ -116,17 +171,14 @@ jobs:
           echo "shard=${{ matrix.shard }} runner=${RUNNER_NAME:-unknown}"
           sleep 60
 
-  # Stale-TODO check — pattern observation #16 (audit 2026-05-21):
-  # 30%+ of "open" TODOs are actually shipped after every merge cycle.
-  # This job runs `scripts/check_todos_against_repo.py` which extracts
-  # PR refs from open [ ] bullets and flags those whose PRs are MERGED.
-  # Advisory only — never fails the nightly. Output flows into the
-  # report job's sticky issue.
+  # Stale-TODO check — advisory; output flows into the report's sticky issue.
   todos-stale-check:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false   # SEC-4
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
       - name: Run stale-TODO lint (advisory)
         env:
@@ -136,22 +188,29 @@ jobs:
           uv run python scripts/check_todos_against_repo.py | tee todos-stale.txt
 
       - name: Upload stale-TODO report
+        # HYG-10 (audit 2026-05-29): always upload so a non-zero lint exit
+        # doesn't lose the report.
+        if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
         with:
           name: todos-stale
           path: todos-stale.txt
 
-  # Sticky-issue report — one `nightly-report` issue per repo, updated
-  # in place. New comments rather than reopen/close to keep a history.
-  # Depends on the metric-producing jobs so the report reflects this
+  # Sticky-issue report — one `nightly-report` issue per repo, updated in
+  # place. Depends on the metric-producing jobs so the report reflects this
   # run, not a stale one.
   report:
-    needs: [full-suite, pip-audit, runner-roll-call, todos-stale-check]
+    needs: [full-suite, coverage, pip-audit, runner-roll-call, todos-stale-check]
     if: always()
     runs-on: self-hosted
     timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write   # opens/updates the sticky `nightly-report` issue
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false   # SEC-4
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           path: ./artifacts
@@ -159,6 +218,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FULL_SUITE_RESULT: ${{ needs.full-suite.result }}
+          COVERAGE_RESULT: ${{ needs.coverage.result }}
           PIP_AUDIT_RESULT: ${{ needs.pip-audit.result }}
           ROLL_CALL_RESULT: ${{ needs.runner-roll-call.result }}
         run: bash scripts/post_nightly_report.sh
