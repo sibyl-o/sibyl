@@ -21,6 +21,26 @@ docstrings (``artifact``, ``candidate``, ``mutator``, ``evaluator``, ``loop``,
 
 from __future__ import annotations
 
+from sibyl.optim.artifact import Artifact, StringConstantsArtifact, diff_size
+from sibyl.optim.candidate import Candidate, Lineage, Trace
+from sibyl.optim.evaluator import Evaluator, ScoreResult
+from sibyl.optim.loop import OptimizeBudget, optimize, pareto_frontier
+from sibyl.optim.mutator import ReflectiveMutator
 from sibyl.optim.pr_writer import PRResult, draft_pr_from_diff
 
-__all__ = ["PRResult", "draft_pr_from_diff"]
+__all__ = [
+    "Artifact",
+    "Candidate",
+    "Evaluator",
+    "Lineage",
+    "OptimizeBudget",
+    "PRResult",
+    "ReflectiveMutator",
+    "ScoreResult",
+    "StringConstantsArtifact",
+    "Trace",
+    "diff_size",
+    "draft_pr_from_diff",
+    "optimize",
+    "pareto_frontier",
+]
