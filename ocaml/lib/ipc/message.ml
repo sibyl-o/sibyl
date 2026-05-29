@@ -179,6 +179,26 @@ type portfolio_greeks_ipc =
   }
 [@@deriving yojson]
 
+(** Greeks-decomposed P&L attribution — OCaml computes (trading/pnl_attribution.ml),
+    Python ML reads as a feature: is the book's P&L theta-carry or directional
+    (delta/gamma) or vol (vega)? All values in cents. *)
+type pnl_attribution_ipc =
+  { date : string
+  ; total_pnl_cents : int
+  ; delta_pnl_cents : int
+  ; gamma_pnl_cents : int
+  ; theta_pnl_cents : int
+  ; vega_pnl_cents : int
+  ; residual_cents : int
+  ; cumulative_delta_cents : int
+  ; cumulative_gamma_cents : int
+  ; cumulative_theta_cents : int
+  ; cumulative_vega_cents : int
+  ; n_days : int
+  ; updated_at : string
+  }
+[@@deriving yojson]
+
 (** Earnings calendar — Python fetches dates, OCaml reads for entry timing. *)
 type earnings_entry =
   { ticker : string

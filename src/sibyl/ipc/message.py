@@ -153,6 +153,29 @@ class VolRegimeIPC:
     correlation_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class PnlAttributionIPC:
+    """Greeks-decomposed P&L attribution from OCaml DX (trading/pnl_attribution.ml).
+
+    A book-level P&L feature for Python ML: how much of the P&L is theta-carry
+    vs directional (delta/gamma) vs vol (vega)? All values in cents.
+    """
+
+    date: str
+    total_pnl_cents: int
+    delta_pnl_cents: int
+    gamma_pnl_cents: int
+    theta_pnl_cents: int
+    vega_pnl_cents: int
+    residual_cents: int
+    cumulative_delta_cents: int
+    cumulative_gamma_cents: int
+    cumulative_theta_cents: int
+    cumulative_vega_cents: int
+    n_days: int
+    updated_at: str
+
+
 # ── Contract edges (Python writes, OCaml reads) ──────────────
 
 
@@ -579,6 +602,25 @@ def vol_regime_ipc_from_json(data: dict) -> VolRegimeIPC:
         vol_percentile=float(data["vol_percentile"]),
         updated_at=data["updated_at"],
         correlation_id=data.get("correlation_id"),
+    )
+
+
+def pnl_attribution_ipc_from_json(data: dict) -> PnlAttributionIPC:
+    """Parse pnl_attribution_ipc JSON dict."""
+    return PnlAttributionIPC(
+        date=data["date"],
+        total_pnl_cents=int(data["total_pnl_cents"]),
+        delta_pnl_cents=int(data["delta_pnl_cents"]),
+        gamma_pnl_cents=int(data["gamma_pnl_cents"]),
+        theta_pnl_cents=int(data["theta_pnl_cents"]),
+        vega_pnl_cents=int(data["vega_pnl_cents"]),
+        residual_cents=int(data["residual_cents"]),
+        cumulative_delta_cents=int(data["cumulative_delta_cents"]),
+        cumulative_gamma_cents=int(data["cumulative_gamma_cents"]),
+        cumulative_theta_cents=int(data["cumulative_theta_cents"]),
+        cumulative_vega_cents=int(data["cumulative_vega_cents"]),
+        n_days=int(data["n_days"]),
+        updated_at=data["updated_at"],
     )
 
 
