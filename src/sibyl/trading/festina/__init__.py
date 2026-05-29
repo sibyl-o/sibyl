@@ -69,19 +69,28 @@ def _require_tz_aware(dt: datetime, name: str) -> None:
 # included at weight 0.0 (shadow). They're plumbed end-to-end through the
 # composite + CLI + systemd timer so flipping them on is a config-only
 # change once their walk-forward IC is validated alongside the existing
-# 7-source composite. Sum of weights stays at 1.0 — verified in
-# tests/unit/trading/test_default_weights.py.
+# 10-source composite. Sum of weights stays at 1.0 — verified in
+# tests/unit/trading/test_default_weights.py. (ConvictionComposite also
+# normalizes on construction, so non-1.0 is functionally safe, but the
+# table stays explicit at 1.0 for readability + the invariant test.)
+#
+# 2026-05-28 — OCaml sources promoted out of shadow (operator discretion
+# per docs/runbooks/festina_ocaml_shadow_soak.md, which sets no hard gate).
+# vol_term/vrp/stress_headroom move from 0.0 → the runbook's starting
+# allocation (0.05/0.05/0.10 = 20% OCaml). The original 7 sources are
+# re-normalized proportionally from 1.00 → 0.80 so the table still sums
+# to 1.0. Operator can retune after observing live conviction.
 DEFAULT_WEIGHTS: dict[str, float] = {
-    "equities_v7": 0.20,
-    "accumulation": 0.20,
-    "dark_pool": 0.15,
-    "analyst": 0.13,
-    "options_flow": 0.11,
-    "fundamentals": 0.11,
-    "insider": 0.10,
-    "vol_term": 0.0,
-    "vrp": 0.0,
-    "stress_headroom": 0.0,
+    "equities_v7": 0.16,
+    "accumulation": 0.16,
+    "dark_pool": 0.12,
+    "analyst": 0.10,
+    "options_flow": 0.09,
+    "fundamentals": 0.09,
+    "insider": 0.08,
+    "vol_term": 0.05,
+    "vrp": 0.05,
+    "stress_headroom": 0.10,
 }
 
 
