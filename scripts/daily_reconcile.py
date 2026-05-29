@@ -95,11 +95,22 @@ def _history_path(target_name: str) -> Path:
     return _data_root() / "reconciliation" / target_name / "_history.jsonl"
 
 
-def _append_history(target_name: str, *, clean: bool, n_mismatches: int, balance_diff_cents: int) -> None:
+def _append_history(
+    target_name: str,
+    *,
+    clean: bool,
+    n_mismatches: int,
+    balance_diff_cents: int,
+    internal_empty: bool = False,
+) -> None:
     """Append one outcome line to the per-target history JSONL.
 
     Best-effort — failure to write history MUST NOT abort the reconcile run.
     Schema is intentionally minimal; expand as escalation patterns evolve.
+
+    ``internal_empty`` marks the adoption/ghost case (empty internal book vs a
+    populated exchange). Such a row is untrustworthy for drift detection, so
+    :func:`_check_escalation` refuses to halt when it appears in the window.
     """
     path = _history_path(target_name)
     try:
@@ -110,6 +121,7 @@ def _append_history(target_name: str, *, clean: bool, n_mismatches: int, balance
             "clean": clean,
             "n_mismatches": int(n_mismatches),
             "balance_diff_cents": int(balance_diff_cents),
+            "internal_empty": bool(internal_empty),
         }
         with path.open("a") as f:
             f.write(json.dumps(row) + "\n")
@@ -133,7 +145,7 @@ def _last_n_history(target_name: str, n: int) -> list[dict]:
     rows: list[dict] = []
     # Walk last 2N lines from the tail to skip parse-broken lines without
     # rereading the whole file.
-    for line in lines[-(2 * max(n, 1)):]:
+    for line in lines[-(2 * max(n, 1)) :]:
         line = line.strip()
         if not line:
             continue
@@ -172,6 +184,18 @@ def _check_escalation(
     """
     rows = _last_n_history(target_name, threshold)
     if len(rows) < threshold:
+        return False
+    # Defense-in-depth: never auto-halt off an untrustworthy comparison. An
+    # empty internal book against a populated exchange is an adoption/ghost
+    # case (or a checkpoint-schema drift), not real position drift — halting on
+    # it took down a healthy equities Festina book every day until 2026-05-28.
+    if any(row.get("internal_empty") for row in rows):
+        logger.warning(
+            "Reconciliation escalation skipped for %s: internal book read as "
+            "empty in the escalation window — treating as adoption/ghost, not "
+            "drift (no halt).",
+            target_name,
+        )
         return False
     all_failed = all(not row.get("clean", True) for row in rows)
     if not all_failed:
@@ -239,11 +263,20 @@ async def reconcile_one(target: ReconcileTarget) -> tuple[str, bool, str]:
             except Exception:  # noqa: BLE001
                 logger.debug("client.close() failed", exc_info=True)
 
+    internal_empty = not report.internal_positions and bool(report.exchange_positions)
+    if internal_empty:
+        logger.warning(
+            "Reconcile %s: internal book empty but exchange holds %d position(s) "
+            "— adoption/ghost case, not flagging as drift",
+            target.name,
+            len(report.exchange_positions),
+        )
     _append_history(
         target.name,
         clean=report.clean,
         n_mismatches=len(report.position_mismatches),
         balance_diff_cents=report.balance_diff_cents,
+        internal_empty=internal_empty,
     )
 
     summary = (
@@ -292,9 +325,7 @@ async def reconcile_all(
             logger.exception("Escalation check failed for %s", target.name)
 
     if n_escalated:
-        logger.error(
-            "Reconciliation: %d target(s) escalated to halt", n_escalated
-        )
+        logger.error("Reconciliation: %d target(s) escalated to halt", n_escalated)
     return n_mismatches
 
 

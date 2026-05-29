@@ -167,6 +167,44 @@ class TestEscalation:
         assert escalated is False
         assert halts == []
 
+    def _seed_history_rows(self, tmp_path: Path, target: str, rows: list[dict]) -> None:
+        """Write fully-formed history rows (for fields beyond ``clean``)."""
+        path = tmp_path / "data" / "reconciliation" / target / "_history.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w") as f:
+            for r in rows:
+                f.write(json.dumps(r) + "\n")
+
+    def test_internal_empty_rows_do_not_trigger(self, tmp_path: Path) -> None:
+        # Three non-clean rounds, but all flagged internal_empty (adoption/ghost
+        # case, e.g. checkpoint-schema drift) — must NOT halt a healthy book.
+        self._seed_history_rows(
+            tmp_path,
+            "equities_alpaca",
+            [{"clean": False, "internal_empty": True} for _ in range(3)],
+        )
+        halts: list[tuple[str, str]] = []
+        escalated = daily_reconcile._check_escalation(
+            "equities_alpaca", 3, halt_fn=lambda s, reason: halts.append((s, reason))
+        )
+        assert escalated is False
+        assert halts == []
+
+    def test_real_mismatch_still_triggers(self, tmp_path: Path) -> None:
+        # Three non-clean rounds with a populated internal book → genuine drift,
+        # escalation MUST still fire.
+        self._seed_history_rows(
+            tmp_path,
+            "equities_alpaca",
+            [{"clean": False, "internal_empty": False} for _ in range(3)],
+        )
+        halts: list[tuple[str, str]] = []
+        escalated = daily_reconcile._check_escalation(
+            "equities_alpaca", 3, halt_fn=lambda s, reason: halts.append((s, reason))
+        )
+        assert escalated is True
+        assert halts == [("equities_alpaca", "reconciliation_escalation")]
+
     def test_missing_history_does_not_trigger(self, tmp_path: Path) -> None:
         # No history file at all — fresh target, never reconciled
         halts: list[tuple[str, str]] = []
@@ -188,7 +226,20 @@ class TestEscalation:
         assert row["clean"] is False
         assert row["n_mismatches"] == 2
         assert row["balance_diff_cents"] == 500
+        assert row["internal_empty"] is False  # default when not adoption/ghost
         assert "date" in row and "ts" in row
+
+    def test_append_history_records_internal_empty(self, tmp_path: Path) -> None:
+        daily_reconcile._append_history(
+            "equities_alpaca",
+            clean=False,
+            n_mismatches=0,
+            balance_diff_cents=0,
+            internal_empty=True,
+        )
+        path = tmp_path / "data" / "reconciliation" / "equities_alpaca" / "_history.jsonl"
+        row = json.loads(path.read_text().splitlines()[0])
+        assert row["internal_empty"] is True
 
 
 class TestMain:

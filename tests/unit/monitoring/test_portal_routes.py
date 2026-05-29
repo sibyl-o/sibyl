@@ -1871,3 +1871,56 @@ class TestValidatorProgressEndpoint:
         assert _infer_architecture(None) == "unknown"
         assert _infer_architecture("") == "unknown"
         assert _infer_architecture("nfl_v3") == "other"
+
+
+class TestFestinaOcamlOutputs:
+    """Festina OCaml outputs read shadow dir with production fallback (2026-05-28).
+
+    FESTINA_OCAML_MODE=--shadow writes data/festina_shadow/; production writes
+    data/festina/. The endpoint must resolve per-file (shadow preferred) so the
+    dashboard surfaces real values instead of "missing" in shadow mode.
+    """
+
+    def _write(self, project_root: Path, subdir: str, name: str, value: float) -> None:
+        d = project_root / "data" / subdir
+        d.mkdir(parents=True, exist_ok=True)
+        (d / name).write_text(json.dumps({"value": value, "computed_at": "2026-05-27T22:32:00Z"}))
+
+    def test_reads_from_shadow_dir(self, client, project_root):
+        for name, val in (
+            ("vol_term.json", 0.21),
+            ("vrp.json", 0.03),
+            ("stress_headroom.json", 1.4),
+        ):
+            self._write(project_root, "festina_shadow", name, val)
+        r = client.get("/api/portal/festina/ocaml-outputs")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["vol_term"]["status"] == "ok"
+        assert body["vol_term"]["value"] == 0.21
+        assert body["vrp"]["status"] == "ok"
+        assert body["stress_headroom"]["value"] == 1.4
+
+    def test_falls_back_to_prod_dir(self, client, project_root):
+        # Only production files exist — endpoint must still find them.
+        self._write(project_root, "festina", "vol_term.json", 0.18)
+        r = client.get("/api/portal/festina/ocaml-outputs")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["vol_term"]["status"] == "ok"
+        assert body["vol_term"]["value"] == 0.18
+
+    def test_shadow_preferred_over_prod(self, client, project_root):
+        self._write(project_root, "festina", "vol_term.json", 0.18)
+        self._write(project_root, "festina_shadow", "vol_term.json", 0.25)
+        r = client.get("/api/portal/festina/ocaml-outputs")
+        body = r.json()
+        assert body["vol_term"]["value"] == 0.25  # shadow wins
+
+    def test_missing_when_neither_exists(self, client, project_root):
+        r = client.get("/api/portal/festina/ocaml-outputs")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["vol_term"]["status"] == "missing"
+        assert body["vrp"]["status"] == "missing"
+        assert body["stress_headroom"]["status"] == "missing"

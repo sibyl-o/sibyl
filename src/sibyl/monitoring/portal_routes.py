@@ -4134,11 +4134,20 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         """
         import time as _time
 
-        festina_dir = project_root / "data" / "festina"
+        # FESTINA_OCAML_MODE=--shadow writes to data/festina_shadow/ on gmk;
+        # production mode writes to data/festina/. Resolve per-file: prefer the
+        # shadow artifact when present, else fall back to production. Keeps the
+        # dashboard process free of env coupling (2026-05-28).
+        shadow_dir = project_root / "data" / "festina_shadow"
+        prod_dir = project_root / "data" / "festina"
         now = _time.time()
 
+        def _resolve(name: str) -> Path:
+            sp = shadow_dir / name
+            return sp if sp.is_file() else (prod_dir / name)
+
         def _read(name: str) -> dict[str, Any]:
-            path = festina_dir / name
+            path = _resolve(name)
             if not path.is_file():
                 return {"status": "missing", "path": str(path)}
             try:

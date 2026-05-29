@@ -149,7 +149,17 @@ class DailyReconciler:
             # Extract positions from checkpoint format
             positions: dict[str, int] = {}
             for cid, pos_data in data.get("positions", {}).items():
-                qty = pos_data.get("quantity", 0)
+                # Schema-tolerant: the equities paper trader persists each
+                # position as {"qty": "15", ...} (string under the `qty` key),
+                # while other domains use {"quantity": 15}. Probe both keys and
+                # coerce string/float forms to int so a populated book is never
+                # silently read as empty (root cause of the daily equities_alpaca
+                # false halt, 2026-05-28).
+                raw = pos_data.get("quantity", pos_data.get("qty", 0))
+                try:
+                    qty = int(float(raw))
+                except (TypeError, ValueError):
+                    qty = 0
                 if qty > 0:
                     positions[cid] = qty
 
