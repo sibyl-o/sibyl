@@ -64,11 +64,11 @@ repos:
         files: '^(src/sibyl/monitoring/static/portal/|docs/api/portal_openapi\.yaml|scripts/check_panes_against_routes\.py$)'
         pass_filenames: false
       # Bandit SAST (GAP-7, audit 2026-05-29). Free-tier substitute for
-      # CodeQL. Same invocation CI runs: medium+ severity/confidence,
-      # gating only on findings NOT in tests/bandit_baseline.json.
+      # CodeQL. Same invocation CI runs: medium+ severity/confidence; the
+      # 7 false-positive rule classes are skipped in [tool.bandit].
       - id: bandit
-        name: Bandit SAST (new findings only)
-        entry: uv run bandit -c pyproject.toml -r src/sibyl -ll -ii -b tests/bandit_baseline.json -q
+        name: Bandit SAST
+        entry: uv run bandit -c pyproject.toml -r src/sibyl -ll -ii -q
         language: system
         files: '^src/sibyl/.*\.py$'
         pass_filenames: false

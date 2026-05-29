@@ -12,7 +12,7 @@ with rationale, and (3) what was already in place.
 | Verify the deploy reframe | Confirm prod really runs from `/home/sibyl/sibyl` (DEP-1) and the `/opt` pipeline is dormant | `ssh gmk; readlink /opt/sibyl/current 2>/dev/null; systemctl --user cat sibyl-paper-crypto \| grep WorkingDirectory` |
 | (Optional) delete the dead `/opt` pipeline | Once confirmed dormant, remove `deploy/post-receive` + `deploy/rollback.sh` + `/opt/sibyl` | operator decision — kept for now (fixed + DEPRECATED-headered, not a landmine) |
 | First nightly cache-GC | `cache-gc` job runs automatically at 08:30 UTC; to reclaim the ~10GB now: | `GITHUB_REPOSITORY=raold/sibyl scripts/gh_cache_gc.sh --apply` |
-| Bandit baseline | Already committed (`tests/bandit_baseline.json`, 59 grandfathered). After a real triage, regenerate | `uv run bandit -c pyproject.toml -r src/sibyl -ll -ii -f json -o tests/bandit_baseline.json` |
+| Bandit SAST | No action. 7 false-positive rule classes are skipped in `[tool.bandit]` (pyproject); bandit gates all other medium+ rules. (Switched off the flaky `-b` baseline mid-PR — see below.) |
 
 Everything else (alembic-on-deploy, CI-green gate, fork-gating, SAST gate,
 dependabot grouping, pip-audit gate, healthcheck) activates on merge with no

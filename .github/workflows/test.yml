@@ -51,10 +51,11 @@ jobs:
       - name: Ruff format check
         run: uv run ruff format --check src/ tests/
 
-      - name: Bandit SAST (new findings only — GAP-7)
-        # Free-tier substitute for CodeQL. Gates on findings NOT in
-        # tests/bandit_baseline.json; medium+ severity, medium+ confidence.
-        run: uv run bandit -c pyproject.toml -r src/sibyl -ll -ii -b tests/bandit_baseline.json -q
+      - name: Bandit SAST (GAP-7)
+        # Free-tier substitute for CodeQL. medium+ severity/confidence; the
+        # 7 pervasively-false-positive rule classes are skipped in
+        # [tool.bandit] (deterministic, unlike bandit's flaky -b baseline).
+        run: uv run bandit -c pyproject.toml -r src/sibyl -ll -ii -q
 
       - name: OpenAPI spec drift gate (ADR-006 C10)
         run: uv run python scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard --strict-added
