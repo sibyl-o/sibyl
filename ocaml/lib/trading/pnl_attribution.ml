@@ -73,15 +73,50 @@ let compute_daily
     theta_pnl_cents = t; vega_pnl_cents = v;
     residual_cents = residual }
 
-(** IPC type for P&L attribution export. *)
-type pnl_attribution_ipc =
-  { today : daily_attribution
-  ; cumulative_theta_cents : int
-  ; cumulative_delta_cents : int
-  ; cumulative_vega_cents : int
-  ; cumulative_gamma_cents : int
-  ; n_days : int
-  ; updated_at : string
+(** Running cumulative attribution across days, for the IPC export. Mutable so
+    the trader can [accumulate] each daily boundary and then publish via
+    {!to_message_ipc} → [Sibyl_ipc.Bridge.write_pnl_attribution]. *)
+type accumulator =
+  { mutable cum_delta_cents : int
+  ; mutable cum_gamma_cents : int
+  ; mutable cum_theta_cents : int
+  ; mutable cum_vega_cents : int
+  ; mutable n_days : int
+  }
+
+let create_accumulator () =
+  { cum_delta_cents = 0; cum_gamma_cents = 0; cum_theta_cents = 0; cum_vega_cents = 0; n_days = 0 }
+
+(** Fold one day's attribution into the running totals. *)
+let accumulate (acc : accumulator) (a : daily_attribution) : unit =
+  acc.cum_delta_cents <- acc.cum_delta_cents + a.delta_pnl_cents;
+  acc.cum_gamma_cents <- acc.cum_gamma_cents + a.gamma_pnl_cents;
+  acc.cum_theta_cents <- acc.cum_theta_cents + a.theta_pnl_cents;
+  acc.cum_vega_cents <- acc.cum_vega_cents + a.vega_pnl_cents;
+  acc.n_days <- acc.n_days + 1
+
+(** Build the IPC record Python reads as a feature (see
+    [Sibyl_ipc.Message.pnl_attribution_ipc]). [acc] should already reflect
+    [today] (i.e. call {!accumulate} first). *)
+let to_message_ipc
+      (acc : accumulator)
+      (today : daily_attribution)
+      ~(updated_at : string)
+  : Sibyl_ipc.Message.pnl_attribution_ipc
+  =
+  { date = today.date
+  ; total_pnl_cents = today.total_pnl_cents
+  ; delta_pnl_cents = today.delta_pnl_cents
+  ; gamma_pnl_cents = today.gamma_pnl_cents
+  ; theta_pnl_cents = today.theta_pnl_cents
+  ; vega_pnl_cents = today.vega_pnl_cents
+  ; residual_cents = today.residual_cents
+  ; cumulative_delta_cents = acc.cum_delta_cents
+  ; cumulative_gamma_cents = acc.cum_gamma_cents
+  ; cumulative_theta_cents = acc.cum_theta_cents
+  ; cumulative_vega_cents = acc.cum_vega_cents
+  ; n_days = acc.n_days
+  ; updated_at
   }
 
 (** Summary string for logging. *)

@@ -81,6 +81,61 @@ let test_to_string_has_components () =
   Alcotest.(check bool) "has delta glyph" true (String.is_substring s ~substring:"\xce\x94");
   Alcotest.(check bool) "has residual" true (String.is_substring s ~substring:"res")
 
+(* ── IPC export (D4) ──────────────────────────── *)
+
+let daily ~date ~total ~delta ~gamma ~theta ~vega : Sibyl_trading.Pnl_attribution.daily_attribution =
+  { date
+  ; total_pnl_cents = total
+  ; delta_pnl_cents = delta
+  ; gamma_pnl_cents = gamma
+  ; theta_pnl_cents = theta
+  ; vega_pnl_cents = vega
+  ; residual_cents = total - delta - gamma - theta - vega
+  }
+
+let test_accumulator_sums () =
+  let acc = Sibyl_trading.Pnl_attribution.create_accumulator () in
+  Sibyl_trading.Pnl_attribution.accumulate acc (daily ~date:"d1" ~total:100 ~delta:60 ~gamma:10 ~theta:20 ~vega:5);
+  Sibyl_trading.Pnl_attribution.accumulate acc (daily ~date:"d2" ~total:50 ~delta:(-30) ~gamma:5 ~theta:20 ~vega:(-2));
+  Alcotest.(check int) "cum_delta" 30 acc.cum_delta_cents;
+  Alcotest.(check int) "cum_gamma" 15 acc.cum_gamma_cents;
+  Alcotest.(check int) "cum_theta" 40 acc.cum_theta_cents;
+  Alcotest.(check int) "cum_vega" 3 acc.cum_vega_cents;
+  Alcotest.(check int) "n_days" 2 acc.n_days
+
+let test_to_message_ipc_and_yojson_roundtrip () =
+  let acc = Sibyl_trading.Pnl_attribution.create_accumulator () in
+  let today = daily ~date:"2026-05-29" ~total:100 ~delta:60 ~gamma:10 ~theta:20 ~vega:5 in
+  Sibyl_trading.Pnl_attribution.accumulate acc today;
+  let msg =
+    Sibyl_trading.Pnl_attribution.to_message_ipc acc today ~updated_at:"2026-05-29T00:00:00Z"
+  in
+  Alcotest.(check int) "today delta" 60 msg.delta_pnl_cents;
+  Alcotest.(check int) "today residual" today.residual_cents msg.residual_cents;
+  Alcotest.(check int) "cumulative theta" 20 msg.cumulative_theta_cents;
+  Alcotest.(check int) "n_days" 1 msg.n_days;
+  (* yojson round-trip: serialize → parse → equal. *)
+  let json = Sibyl_ipc.Message.yojson_of_pnl_attribution_ipc msg in
+  let back = Sibyl_ipc.Message.pnl_attribution_ipc_of_yojson json in
+  Alcotest.(check int) "roundtrip total" msg.total_pnl_cents back.total_pnl_cents;
+  Alcotest.(check int) "roundtrip cum_delta" msg.cumulative_delta_cents back.cumulative_delta_cents;
+  Alcotest.(check string) "roundtrip date" msg.date back.date
+
+let test_bridge_write_roundtrip () =
+  let dir = Core_unix.mkdtemp "/tmp/pnl_ipc_test_" in
+  let bridge = Sibyl_ipc.Bridge.create ~base_dir:dir () in
+  let acc = Sibyl_trading.Pnl_attribution.create_accumulator () in
+  let today = daily ~date:"2026-05-29" ~total:100 ~delta:60 ~gamma:10 ~theta:20 ~vega:5 in
+  Sibyl_trading.Pnl_attribution.accumulate acc today;
+  let msg = Sibyl_trading.Pnl_attribution.to_message_ipc acc today ~updated_at:"t" in
+  (match Sibyl_ipc.Bridge.write_pnl_attribution bridge msg with
+   | Ok () -> ()
+   | Error e -> Alcotest.failf "write_pnl_attribution failed: %s" e);
+  let content = In_channel.read_all (dir ^/ "pnl_attribution.json") in
+  let parsed = Sibyl_ipc.Message.pnl_attribution_ipc_of_yojson (Yojson.Safe.from_string content) in
+  Alcotest.(check int) "file total" 100 parsed.total_pnl_cents;
+  Alcotest.(check int) "file cum_theta" 20 parsed.cumulative_theta_cents
+
 let () =
   Alcotest.run
     "pnl_attribution"
@@ -90,5 +145,10 @@ let () =
         ; Alcotest.test_case "multi_position_delta_sums" `Quick test_multi_position_delta_sums
         ; Alcotest.test_case "truncation_toward_zero" `Quick test_truncation_toward_zero
         ; Alcotest.test_case "to_string_components" `Quick test_to_string_has_components
+        ] )
+    ; ( "ipc_export"
+      , [ Alcotest.test_case "accumulator_sums" `Quick test_accumulator_sums
+        ; Alcotest.test_case "to_message_ipc_roundtrip" `Quick test_to_message_ipc_and_yojson_roundtrip
+        ; Alcotest.test_case "bridge_write_roundtrip" `Quick test_bridge_write_roundtrip
         ] )
     ]
