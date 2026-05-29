@@ -4104,7 +4104,15 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             if not isinstance(blob, dict):
                 continue
             positions = blob.get("positions") or []
-            nav = blob.get("nav_cents") or blob.get("balance_cents") or blob.get("equity_cents")
+            # OCaml DX paper checkpoints persist NAV as `total_equity_cents`
+            # (see ocaml checkpoint serialization); include it in the fallback
+            # chain so the panel's NAV column isn't blank for those books.
+            nav = (
+                blob.get("nav_cents")
+                or blob.get("balance_cents")
+                or blob.get("equity_cents")
+                or blob.get("total_equity_cents")
+            )
             realized = blob.get("realized_pnl_cents")
             unrealized = blob.get("unrealized_pnl_cents")
             strategy_name = blob.get("strategy") or ckpt_path.stem.replace("dx_paper_", "").replace(
@@ -4296,6 +4304,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                                 entry = dict(entry)
                                 entry.setdefault("domain", domain)
                                 candidates.append(entry)
+            # The IPC contract_edges writer emits net_edge_cents /
+            # gross_edge_cents (ipc/message.py ContractEdge), but the sort below
+            # and the live-page widget read a flat edge_cents. Normalize the
+            # alias (prefer net = post-round-trip-cost edge) so edges rank and
+            # render instead of every entry reading 0 / blank.
+            for c in candidates:
+                if c.get("edge_cents") is None:
+                    c["edge_cents"] = c.get("net_edge_cents", c.get("gross_edge_cents"))
             candidates.sort(key=lambda e: abs(float(e.get("edge_cents") or 0)), reverse=True)
             contract_edges["top"] = candidates[:5]
             contract_edges["total"] = len(candidates)

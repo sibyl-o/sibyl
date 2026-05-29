@@ -111,8 +111,11 @@
     });
     W.StatCard.render(strip.querySelector("[data-stat=conc]"), {
       title: "Largest position",
-      value: (r.concentration_pct != null ? (r.concentration_pct * 100).toFixed(1) + "%" : "—"),
-      valueClass: (r.concentration_pct || 0) > 0.20 ? "warn" : "muted",
+      // concentration_pct from RiskAnalytics.concentration() is ALREADY a
+      // percentage (largest/total*100), not a 0-1 fraction — don't ×100 again,
+      // and compare the warn threshold against 20(%), not 0.20.
+      value: (r.concentration_pct != null ? r.concentration_pct.toFixed(1) + "%" : "—"),
+      valueClass: (r.concentration_pct || 0) > 20 ? "warn" : "muted",
     });
     W.StatCard.render(strip.querySelector("[data-stat=pos]"), {
       title: "Open positions",
