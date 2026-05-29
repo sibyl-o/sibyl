@@ -71,6 +71,16 @@ ARTIFACT_SPECS: dict[str, ArtifactSpec] = {
         test_paths=("tests/unit/domains/equities/test_analysis_prompts.py",),
         reward_status="ready",
     ),
+    "fed_statement_prompt": ArtifactSpec(
+        key="fed_statement_prompt",
+        description="FOMC Fed-statement analyzer prompt (instruction + output spec); "
+        "reward = Spearman of hawkish_score vs realized signed outcome (small-N).",
+        file_rel="src/sibyl/domains/economics/llm/fed_statement_analyzer.py",
+        symbols=("FED_INSTRUCTION", "FED_OUTPUT_SPEC"),
+        version_symbol=None,
+        test_paths=("tests/unit/domains/economics/llm/test_fed_statement_analyzer.py",),
+        reward_status="ready",
+    ),
 }
 
 
@@ -112,6 +122,10 @@ def get_reward(artifact_key: str, *, repo_dir: Path | str) -> RewardBundle:
         from sibyl.optim.rewards.equities_prompt import build_reward
 
         return build_reward(repo_dir=repo_dir)
+    if artifact_key == "fed_statement_prompt":
+        from sibyl.optim.rewards.fed_statement_prompt import build_reward as _fed_reward
+
+        return _fed_reward(repo_dir=repo_dir)
     raise NotImplementedError(
         f"reward bundle for {artifact_key!r} is not wired yet (planned: {spec.reward_status})"
     )
@@ -124,6 +138,10 @@ def build_panel(artifact_key: str, *, repo_dir: Path | str) -> Path:
         from sibyl.optim.rewards.equities_prompt import build_panel as _build
 
         return _build(repo_dir=repo_dir)
+    if artifact_key == "fed_statement_prompt":
+        from sibyl.optim.rewards.fed_statement_prompt import build_panel as _fed_build
+
+        return _fed_build(repo_dir=repo_dir)
     raise NotImplementedError(
         f"eval-panel builder for {artifact_key!r} is not wired yet (planned: {spec.reward_status})"
     )
