@@ -184,12 +184,17 @@
     }
     setStat("tomorrow-stat-opps", oppCount);
 
-    // Festina staleness — read seconds since last run
+    // Festina staleness — backend (read_festina) exposes staleness.age_days,
+    // not age_seconds. fmtDur takes seconds, so scale days→seconds.
     const fest = data.festina || {};
     const st = fest.staleness || {};
-    if (st.age_seconds != null) {
-      setStat("tomorrow-stat-festina", fmtDur(st.age_seconds));
-    } else if (fest.error) {
+    if (st.age_days != null) {
+      setStat("tomorrow-stat-festina", fmtDur(st.age_days * 86400));
+    } else if (fest.error || st.probe_error) {
+      setStat("tomorrow-stat-festina", "—");
+    } else if (fest.latest && fest.latest.run_id != null) {
+      // A run exists but the staleness probe couldn't resolve age — don't
+      // mislabel a present run as "no run".
       setStat("tomorrow-stat-festina", "—");
     } else {
       setStat("tomorrow-stat-festina", "no run");
@@ -234,7 +239,12 @@
         domain: name,
         candidates: oppsCount,
         top: topEdge ? (topEdge.ticker || topEdge.contract_id || topEdge.event || "—") : "—",
-        top_edge_cents: topEdge ? (topEdge.edge_cents ?? topEdge.edge ?? "—") : "—",
+        // EventOpportunity exposes edge_vs_reference_cents / edge_vs_market_cents
+        // (see opportunities/base.py + sports.html); there is no flat edge_cents.
+        // Prefer the reference edge (sportsbook/consensus), fall back to model.
+        top_edge_cents: topEdge
+          ? (topEdge.edge_vs_reference_cents ?? topEdge.edge_vs_market_cents ?? "—")
+          : "—",
         severity: health.severity || "—",
         model_age: health.model_age_days == null ? "—" : `${health.model_age_days}d`,
         promotions_7d: health.n_auto_promotions_7d ?? "—",
@@ -273,9 +283,9 @@
     const html = `
       <div class="kv-grid">
         <div><span class="muted">Last run:</span> ${App.escapeHtml(latest.run_id || "—")}</div>
-        <div><span class="muted">At:</span> ${App.escapeHtml(latest.created_at || "—")}</div>
-        <div><span class="muted">Tickers:</span> ${latest.n_positions ?? "—"}</div>
-        <div><span class="muted">Staleness:</span> ${st.age_seconds == null ? "—" : fmtDur(st.age_seconds)}
+        <div><span class="muted">At:</span> ${App.escapeHtml(latest.run_at || "—")}</div>
+        <div><span class="muted">Tickers:</span> ${latest.n_tickers ?? "—"}</div>
+        <div><span class="muted">Staleness:</span> ${st.age_days == null ? "—" : fmtDur(st.age_days * 86400)}
           ${st.is_stale ? '<span class="badge bad">STALE</span>' : '<span class="badge good">fresh</span>'}</div>
         <div><span class="muted">Override rate 30d:</span> ${
           f.override_rate_30d == null ? "—" : (f.override_rate_30d * 100).toFixed(1) + "%"

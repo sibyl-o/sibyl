@@ -137,6 +137,34 @@ class TestDxLive:
         assert len(top) == 2
         assert {e["domain"] for e in top} == {"crypto", "equities"}
 
+    def test_contract_edges_net_edge_cents_alias(self, client, ipc_dir: Path) -> None:
+        """The IPC writer emits net_edge_cents/gross_edge_cents, not a flat
+        edge_cents. The endpoint must alias edge_cents (preferring net) so
+        edges sort + render instead of every entry reading 0."""
+        edges = [
+            {"contract_id": "A", "domain": "crypto", "net_edge_cents": 12, "gross_edge_cents": 20},
+            {
+                "contract_id": "B",
+                "domain": "crypto",
+                "net_edge_cents": -40,
+                "gross_edge_cents": -50,
+            },
+            {
+                "contract_id": "C",
+                "domain": "equities",
+                "net_edge_cents": 25,
+                "gross_edge_cents": 33,
+            },
+        ]
+        (ipc_dir / "contract_edges.json").write_text(json.dumps({"edges": edges}))
+        body = client.get("/api/portal/dx-live").json()
+        top = body["contract_edges"]["top"]
+        # All entries gained an edge_cents alias from net_edge_cents...
+        assert all(e.get("edge_cents") is not None for e in top)
+        # ...and sort by |edge_cents| desc: B 40, C 25, A 12 (not all-zero).
+        assert [e["contract_id"] for e in top] == ["B", "C", "A"]
+        assert top[0]["edge_cents"] == -40
+
     def test_corrupt_json_reports_status(self, client, ipc_dir: Path) -> None:
         (ipc_dir / "vol_regime.json").write_text("{not json")
         resp = client.get("/api/portal/dx-live")
@@ -219,3 +247,31 @@ class TestFestinaOcamlOutputs:
         body = resp.json()
         assert body["stress_headroom"]["status"] == "ok"
         assert body["stress_headroom"]["value"] == pytest.approx(0.07)
+
+
+class TestDxStrategies:
+    """/api/portal/dx-strategies NAV fallback for OCaml checkpoints."""
+
+    def test_total_equity_cents_populates_nav(self, client, project_root: Path) -> None:
+        # OCaml DX paper checkpoints store NAV as `total_equity_cents`, not
+        # nav_cents/balance_cents/equity_cents. The endpoint must read it so
+        # the panel's NAV column isn't blank.
+        ckpt = {
+            "total_equity_cents": 987654,
+            "positions": [{"contract_id": "ETH"}],
+            "realized_pnl_cents": 100,
+            "unrealized_pnl_cents": -50,
+        }
+        (project_root / "data" / "dx_paper_alpaca_checkpoint.json").write_text(json.dumps(ckpt))
+        body = client.get("/api/portal/dx-strategies").json()
+        assert body["count"] == 1
+        s = body["strategies"][0]
+        assert s["nav_cents"] == 987654
+        assert s["n_positions"] == 1
+
+    def test_nav_cents_still_preferred(self, client, project_root: Path) -> None:
+        # Explicit nav_cents wins over total_equity_cents (fallback order).
+        ckpt = {"nav_cents": 111, "total_equity_cents": 999, "positions": []}
+        (project_root / "data" / "dx_paper_x_checkpoint.json").write_text(json.dumps(ckpt))
+        body = client.get("/api/portal/dx-strategies").json()
+        assert body["strategies"][0]["nav_cents"] == 111
