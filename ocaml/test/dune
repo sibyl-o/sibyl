@@ -77,6 +77,7 @@
   test_nn_inference
   test_nn_vectors
   test_pnl_attribution
+  test_kernel_handlers
   test_deep_hedger
   test_alpaca_parser
   test_alpaca_client
@@ -123,6 +124,7 @@
   sibyl_backtesting
   sibyl_monitoring
   sibyl_nn
+  sibyl_kernel
   sibyl_deep_hedger
   sibyl_effects)
  (link_flags (:standard (:include link-flags.sexp)))

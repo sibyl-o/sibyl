@@ -1,0 +1,174 @@
+(** Pure JSON request handlers for the Sibyl-DX quant kernel (ADR-007 A2).
+
+    Each handler maps a JSON [params] object to a JSON result or an error
+    string. They are PURE (no I/O), so the same code backs both the one-shot
+    CLI subcommands and the persistent [serve] daemon, and so they are
+    unit-testable without spawning a process. The [serve] loop in
+    [bin/main.ml] is the only I/O layer; it dispatches every request through
+    {!dispatch}. *)
+
+open! Core
+open Sibyl_pricing
+open Sibyl_contract.Instrument
+
+(* ── JSON param extraction ─────────────────────── *)
+
+let req_float key json =
+  match Yojson.Safe.Util.member key json with
+  | `Null -> Error (sprintf "missing required field: %s" key)
+  | j ->
+    (match Or_error.try_with (fun () -> Yojson.Safe.Util.to_number j) with
+     | Ok v -> Ok v
+     | Error _ -> Error (sprintf "field %s is not numeric" key))
+
+let opt_float key ~default json =
+  match Yojson.Safe.Util.member key json with
+  | `Null -> default
+  | j ->
+    (match Or_error.try_with (fun () -> Yojson.Safe.Util.to_number j) with
+     | Ok v -> v
+     | Error _ -> default)
+
+let opt_bool key ~default json =
+  match Yojson.Safe.Util.member key json with
+  | `Bool b -> b
+  | _ -> default
+
+(* ── Handlers ──────────────────────────────────── *)
+
+(** Methods this kernel understands — also returned by [ping] for discovery. *)
+let methods = [ "ping"; "nn.forward"; "price.bs"; "iv.bs"; "price.heston" ]
+
+let handle_ping (_params : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  Ok
+    (`Assoc
+       [ "pong", `Bool true
+       ; "version", `String "0.3.0"
+       ; "methods", `List (List.map methods ~f:(fun m -> `String m))
+       ])
+
+(** Deep-hedger / policy NN forward pass — the A0 boundary, now reachable over
+    the persistent daemon. params: \{weights, normalizer?, inputs:[[float]]\}. *)
+let handle_nn_forward (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  let open Result.Let_syntax in
+  let%bind net =
+    match Sibyl_nn.Nn_inference.of_json (Yojson.Safe.Util.member "weights" json) with
+    | Ok n -> Ok n
+    | Error e -> Error (sprintf "weights: %s" e)
+  in
+  let%bind normalizer =
+    match Yojson.Safe.Util.member "normalizer" json with
+    | `Null -> Ok None
+    | nj ->
+      (match Sibyl_nn.Nn_inference.normalizer_of_json nj with
+       | Ok n -> Ok (Some n)
+       | Error e -> Error (sprintf "normalizer: %s" e))
+  in
+  let%bind rows =
+    match
+      Or_error.try_with (fun () ->
+        json
+        |> Yojson.Safe.Util.member "inputs"
+        |> Yojson.Safe.Util.to_list
+        |> List.map ~f:(fun row ->
+          row
+          |> Yojson.Safe.Util.to_list
+          |> List.map ~f:Sibyl_nn.Nn_inference.json_to_float
+          |> Array.of_list))
+    with
+    | Ok r -> Ok r
+    | Error e -> Error (sprintf "inputs: %s" (Error.to_string_hum e))
+  in
+  let%bind outputs =
+    match
+      Or_error.try_with (fun () ->
+        List.map rows ~f:(fun raw ->
+          let x =
+            match normalizer with
+            | Some n -> Sibyl_nn.Nn_inference.normalize n raw
+            | None -> raw
+          in
+          `List
+            (Sibyl_nn.Nn_inference.forward net x
+             |> Array.to_list
+             |> List.map ~f:(fun f -> `Float f))))
+    with
+    | Ok o -> Ok o
+    | Error e -> Error (sprintf "forward: %s" (Error.to_string_hum e))
+  in
+  Ok (`Assoc [ "outputs", `List outputs ])
+
+(** Black-Scholes price + Greeks. params: \{spot, strike, vol, tte_days?, rate?,
+    is_put?\}. *)
+let handle_price (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  let open Result.Let_syntax in
+  let%bind spot = req_float "spot" json in
+  let%bind strike = req_float "strike" json in
+  let%bind vol = req_float "vol" json in
+  let tte = opt_float "tte_days" ~default:30.0 json /. 365.0 in
+  let rate = opt_float "rate" ~default:0.05 json in
+  let option_type = if opt_bool "is_put" ~default:false json then Put else Call in
+  match
+    Black_scholes.price_and_greeks
+      Black_scholes.{ spot; strike; tte; vol; rate; option_type }
+  with
+  | Error e -> Error (Sexp.to_string_hum (Black_scholes.sexp_of_error e))
+  | Ok r ->
+    let g = r.greeks in
+    Ok
+      (`Assoc
+         [ "price", `Float r.price
+         ; "delta", `Float g.delta
+         ; "gamma", `Float g.gamma
+         ; "theta", `Float g.theta
+         ; "vega", `Float g.vega
+         ; "rho", `Float g.rho
+         ])
+
+(** Black-Scholes implied vol from a market price. params: \{spot, strike,
+    price, tte_days?, rate?, is_put?\}. *)
+let handle_iv (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  let open Result.Let_syntax in
+  let%bind spot = req_float "spot" json in
+  let%bind strike = req_float "strike" json in
+  let%bind market_price = req_float "price" json in
+  let tte = opt_float "tte_days" ~default:30.0 json /. 365.0 in
+  let rate = opt_float "rate" ~default:0.05 json in
+  let option_type = if opt_bool "is_put" ~default:false json then Put else Call in
+  match
+    Black_scholes.implied_vol ~spot ~strike ~tte ~rate ~option_type ~market_price ()
+  with
+  | Some iv -> Ok (`Assoc [ "iv", `Float iv ])
+  | None -> Error "IV solver did not converge"
+
+(** Heston semi-closed-form price — a genuine exotic pricer reachable from
+    Python only through the kernel. params: \{spot, strike, v0, kappa, theta,
+    sigma, rho, tte_days?, rate?, is_put?\}. *)
+let handle_heston (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  let open Result.Let_syntax in
+  let%bind spot = req_float "spot" json in
+  let%bind strike = req_float "strike" json in
+  let%bind v0 = req_float "v0" json in
+  let%bind kappa = req_float "kappa" json in
+  let%bind theta = req_float "theta" json in
+  let%bind sigma = req_float "sigma" json in
+  let%bind rho = req_float "rho" json in
+  let tte = opt_float "tte_days" ~default:30.0 json /. 365.0 in
+  let rate = opt_float "rate" ~default:0.05 json in
+  let option_type = if opt_bool "is_put" ~default:false json then Put else Call in
+  match
+    Heston.price Heston.{ v0; kappa; theta; sigma; rho } ~spot ~strike ~tte ~rate ~option_type
+  with
+  | Some price -> Ok (`Assoc [ "price", `Float price ])
+  | None -> Error "heston.price returned None (check params / tte)"
+
+(** Dispatch one request by method name. Unknown methods are a clean error,
+    never an exception. *)
+let dispatch (meth : string) (params : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  match meth with
+  | "ping" -> handle_ping params
+  | "nn.forward" -> handle_nn_forward params
+  | "price.bs" -> handle_price params
+  | "iv.bs" -> handle_iv params
+  | "price.heston" -> handle_heston params
+  | other -> Error (sprintf "unknown method: %s" other)

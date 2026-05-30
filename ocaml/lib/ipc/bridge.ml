@@ -376,6 +376,11 @@ let write_portfolio_greeks t (msg : Message.portfolio_greeks_ipc) =
   let content = Yojson.Safe.pretty_to_string json ^ "\n" in
   atomic_write ~path:(path_of t "portfolio_greeks.json") ~content
 
+let write_pnl_attribution t (msg : Message.pnl_attribution_ipc) =
+  let json = Message.yojson_of_pnl_attribution_ipc msg in
+  let content = Yojson.Safe.pretty_to_string json ^ "\n" in
+  atomic_write ~path:(path_of t "pnl_attribution.json") ~content
+
 (** Publish the canonical IPC schema version registry. Called once at startup
     so Python readers can detect version mismatches. *)
 let write_schema_versions t =

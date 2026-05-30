@@ -9,10 +9,12 @@ import pytest
 
 from sibyl.optim.rewards.sec_scout_prompt import (
     SecEvalRecord,
+    _eligible_filings,
     assemble_panel,
     build_panel,
     build_reward_from_records,
     df_to_records,
+    make_edgar_fetch_fn,
     panel_hash,
     prompts_from_value,
     records_to_df,
@@ -133,6 +135,114 @@ def test_smoke_detects_unparseable_output():
     assert rep.failures
 
 
-def test_build_panel_requires_fetcher(tmp_path):
-    with pytest.raises(ValueError, match="fetch_fn"):
-        build_panel(repo_dir=tmp_path)
+# ── filing selection + build_panel wiring ──────────────────────────────
+
+
+def _filings_df(rows):
+    return pd.DataFrame(
+        [
+            {"date": d, "form_type": ft, "accession_number": acc, "primary_document_url": url}
+            for d, ft, acc, url in rows
+        ]
+    ).assign(date=lambda x: pd.to_datetime(x["date"]))
+
+
+def _prices_df(dates_closes):
+    return pd.DataFrame(
+        {
+            "date": pd.to_datetime([d for d, _ in dates_closes]),
+            "close": [c for _, c in dates_closes],
+        }
+    )
+
+
+def test_eligible_filings_filters_and_caps():
+    filings = {
+        "AAA": _filings_df(
+            [
+                ("2025-01-10", "8-K", "a1", "http://x/a1.htm"),  # eligible
+                ("2025-02-10", "8-K", "a2", "http://x/a2.htm"),  # eligible (newer)
+                ("2025-01-10", "10-K", "a3", "http://x/a3.htm"),  # wrong form type
+                ("2026-12-01", "8-K", "a4", "http://x/a4.htm"),  # no post-filing return
+            ]
+        )
+    }
+    prices = {
+        "AAA": _prices_df([("2025-01-10", 100.0), ("2025-02-10", 105.0), ("2025-03-01", 110.0)])
+    }
+    elig = _eligible_filings(filings, prices, horizon_days=5, form_types=("8-K",), max_filings=10)
+    accs = [e[2] for e in elig]
+    assert "a3" not in accs  # 10-K filtered out
+    assert "a4" not in accs  # no future price for the return
+    assert accs == ["a2", "a1"]  # newest first
+
+
+def test_eligible_filings_respects_cap():
+    filings = {
+        "AAA": _filings_df(
+            [(f"2025-01-{10 + i:02d}", "8-K", f"a{i}", f"http://x/a{i}.htm") for i in range(5)]
+        )
+    }
+    prices = {"AAA": _prices_df([("2025-01-01", 100.0), ("2025-06-01", 120.0)])}
+    elig = _eligible_filings(filings, prices, horizon_days=5, form_types=("8-K",), max_filings=2)
+    assert len(elig) == 2
+
+
+def test_build_panel_with_injected_fetcher(tmp_path):
+    data = tmp_path / "data" / "equities"
+    (data / "filings").mkdir(parents=True)
+    (data / "prices").mkdir(parents=True)
+    _filings_df(
+        [
+            ("2025-01-10", "8-K", "a1", "http://x/a1.htm"),
+            ("2025-02-10", "8-K", "a2", "http://x/a2.htm"),
+            ("2025-01-10", "10-K", "skip", "http://x/skip.htm"),  # filtered
+        ]
+    ).to_parquet(data / "filings" / "AAA.parquet", index=False)
+    _prices_df([("2025-01-10", 100.0), ("2025-02-10", 105.0), ("2025-03-01", 110.0)]).to_parquet(
+        data / "prices" / "AAA.parquet", index=False
+    )
+
+    fetched: list[str] = []
+
+    def fake_fetch(url: str) -> str:
+        fetched.append(url)
+        return "material 8-K body text"
+
+    out = build_panel(repo_dir=tmp_path, data_dir=data, fetch_fn=fake_fetch, horizon_days=5)
+    assert out.is_file()
+    recs = df_to_records(pd.read_parquet(out))
+    assert {r.accession for r in recs} == {"a1", "a2"}  # only the 8-Ks with returns
+    assert "http://x/skip.htm" not in fetched  # 10-K never fetched
+
+
+def test_make_edgar_fetch_fn_strips_html_and_caches(tmp_path, monkeypatch):
+    import httpx
+
+    calls = {"n": 0}
+
+    class _Resp:
+        text = "<html><body><p>Hello&nbsp;<b>EDGAR</b></p></body></html>"
+
+        def raise_for_status(self):
+            return None
+
+    class _Client:
+        def __init__(self, *a, **k):
+            pass
+
+        def get(self, url):
+            calls["n"] += 1
+            return _Resp()
+
+    monkeypatch.setattr(httpx, "Client", _Client)
+    fetch = make_edgar_fetch_fn(cache_dir=tmp_path / "cache", min_interval_s=0.0)
+
+    t1 = fetch("http://sec/doc.htm")
+    assert "Hello" in t1 and "EDGAR" in t1
+    assert "<" not in t1  # HTML stripped
+    assert calls["n"] == 1
+    # Second call for the same URL is served from cache (no new GET).
+    t2 = fetch("http://sec/doc.htm")
+    assert t2 == t1
+    assert calls["n"] == 1

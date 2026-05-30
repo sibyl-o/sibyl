@@ -1,7 +1,15 @@
 # ADR-007: OCaml Shared Quant Kernel — Transport
 
 **Date:** 2026-05-29
-**Status:** Accepted (Phase A0 shipped; A1/A2 planned)
+**Status:** Accepted (Phases A0 + A2 shipped; A1/A3 planned)
+**A2 update (2026-05-29):** the persistent `sibyl-dx serve` daemon landed. Request
+handlers were extracted into `ocaml/lib/kernel/handlers.ml` (`Sibyl_kernel.Handlers`,
+pure + unit-tested) so the one-shot `nn-forward` subcommand and the daemon share one
+dispatch path. Methods: `ping`, `nn.forward`, `price.bs`, `iv.bs`, `price.heston`
+(adding SABR/Bates/SVI is one dispatch arm each). Python client: `DxKernel` /
+`get_kernel()` in `src/sibyl/ocaml/kernel.py` — long-lived `Popen`, lock-serialized,
+`select`-bounded reads, restart-on-crash. Transport is stdio Popen-per-process; the
+optional shared UDS daemon + `sibyl-dx-kernel.service` remain future work.
 **Builds on:** the OCaml DX engine (`ocaml/`), the file-IPC bridge (`ocaml/lib/ipc/bridge.ml` ↔ `src/sibyl/ipc/bridge.py`), and the existing cross-language correctness pattern (`tests/shared_test_vectors/bs_reference.json`, validated by both `src/sibyl/pricing/bs.py` and `ocaml/lib/pricing/black_scholes.ml`).
 
 ## Context

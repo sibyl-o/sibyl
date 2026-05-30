@@ -1,0 +1,125 @@
+name: Integration (reusable)
+
+# Reusable integration-test job (postgres service + alembic + NFL R-seed +
+# pytest -m integration). Called by:
+#   - ci.yml      on pull_request (fork-gated, [skip-int] opt-out) — tests the PR head
+#   - nightly.yml on schedule                                       — tests main's tip
+#
+# COR-9 (audit 2026-05-29): the nightly caller closes the squash-merge gap —
+# the merged main sha differs from the PR-head sha that ran integration, so
+# the actually-deployed code was never integration-tested. The nightly call
+# tests main's tip off-hours; failures are non-paging (notify-red-main fires
+# only on CI/Test, not Nightly). Extracted to a reusable workflow so ci.yml
+# and nightly.yml share ONE copy of the postgres+R block (no duplication).
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: self-hosted
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: timescale/timescaledb:latest-pg16
+        env:
+          POSTGRES_USER: sibyl
+          POSTGRES_PASSWORD: sibyl
+          POSTGRES_DB: sibyl
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U sibyl"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      SIBYL_TEST_MODE: '1'
+      DB_HOST: localhost
+      DB_NAME: sibyl
+      DB_USER: sibyl
+      DB_PASSWORD: sibyl
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false   # SEC-4
+      - uses: ./.github/actions/clean-runner-tmp
+      - uses: ./.github/actions/setup-sibyl-venv
+        with:
+          # `--crypto-ml` (lightgbm) needed by the equities v5b pipeline
+          # test; `--db` for the postgres fixture.
+          extras: --extra dev --extra dashboard --extra db --extra crypto-ml
+          cache-suffix: dev-dashboard-db-ml
+      - name: Export DB_PORT from service mapping
+        run: echo "DB_PORT=${{ job.services.postgres.ports['5432'] }}" >> "$GITHUB_ENV"
+      - name: Wait for postgres
+        run: |
+          for i in $(seq 1 30); do
+            if pg_isready -h localhost -p "$DB_PORT" -U sibyl >/dev/null 2>&1; then
+              echo "postgres ready after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "postgres failed to become ready" >&2
+          exit 1
+      - name: Apply schema (alembic upgrade heads)
+        # alembic.ini lives at migrations/alembic.ini (script_location=.),
+        # resolved against cwd — cd into migrations/ first. `heads` (plural).
+        working-directory: migrations
+        run: uv run --project .. alembic upgrade heads
+
+      - name: Apply NFL schema (games/rosters_weekly/plays/... — F8)
+        run: uv run sibyl db nfl-init
+
+      # setup-r intermittently fails on the gmk pool ("Failed to install R:
+      # sudo exit 100" — transient apt contention). One-shot retry: first
+      # attempt non-fatal, second clears the lock. Durable fix is operator-
+      # side (runner CRAN apt).
+      - name: Setup R (for NFL minimal seed — F8)
+        id: setup-r-1
+        uses: r-lib/actions/setup-r@a51a8012b0aab7c32ef9d19bf54da93f3254335e # v2.11.4
+        continue-on-error: true
+        with:
+          r-version: 'release'
+          use-public-rspm: true
+      - name: Setup R (retry after transient apt failure)
+        if: steps.setup-r-1.outcome == 'failure'
+        uses: r-lib/actions/setup-r@a51a8012b0aab7c32ef9d19bf54da93f3254335e # v2.11.4
+        with:
+          r-version: 'release'
+          use-public-rspm: true
+
+      - name: Install R packages (nflreadr + DB drivers)
+        run: |
+          Rscript -e 'install.packages(c("nflreadr","dplyr","DBI","RPostgres"), repos="https://packagemanager.posit.co/cran/__linux__/jammy/latest")'
+
+      - name: Seed NFL minimal data (F8)
+        # One season (2024) of games + rosters_weekly. Idempotent. ~30s.
+        run: Rscript scripts/ci_seed_nfl_minimal.R --season 2024
+
+      - name: pytest -m integration
+        # `-o addopts=…` replaces the default `--disable-socket` so the
+        # postgres TCP fixture isn't blocked. The --ignore= list lives in
+        # .github/deselect-ttls.yaml (TTL-enforced by workflow-lint), rendered
+        # via scripts/render_deselect_ignores.sh. `-p no:randomly`: integration
+        # tests carry PG/parquet/IPC ordering coupling — deterministic order
+        # keeps failures reproducible (ADR-006 §C11). Serial-marked tests run
+        # in the -n 0 pass below.
+        run: |
+          mapfile -t IGNORES < <(bash scripts/render_deselect_ignores.sh)
+          echo "Deferred ignores: ${IGNORES[*]:-<none>}"
+          uv run pytest tests/integration -m "integration and not serial" \
+            -o "addopts=-n 2 --maxfail=10 -p no:randomly" --tb=short \
+            "${IGNORES[@]}"
+
+      - name: pytest -m 'integration and serial' (single worker, A11 H2)
+        # Serial-marked tests run with -n 0 to avoid xdist process-state
+        # contamination. Exit-code 5 (no tests collected) is benign.
+        run: |
+          uv run pytest tests/integration -m "integration and serial" \
+            -o "addopts=-n 0 --maxfail=10 -p no:randomly" --tb=short || \
+            test "$?" = 5  # exit-code 5 = no tests collected; benign

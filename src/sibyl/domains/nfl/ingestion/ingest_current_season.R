@@ -141,3 +141,20 @@ completed <- sum(!is.na(games$home_score))
 upcoming  <- sum(is.na(games$home_score))
 cat(sprintf("  Completed: %d | Upcoming: %d\n", completed, upcoming))
 cat("Done.\n")
+
+# roadmap B0: emit ingest telemetry so the Python caller (sibyl ingest) can
+# detect a silent 0-row run (NULL fetch -> exit 0). No-op unless
+# SIBYL_TELEMETRY_FILE is set. Helper resolved relative to THIS script.
+.sibyl_tel <- local({
+  a <- commandArgs(trailingOnly = FALSE)
+  fa <- sub("^--file=", "", a[grep("^--file=", a)][1])
+  if (!is.na(fa) && nzchar(fa)) {
+    file.path(dirname(fa), "..", "..", "_shared", "r_telemetry.R")
+  } else {
+    ""
+  }
+})
+if (nzchar(.sibyl_tel) && file.exists(.sibyl_tel)) source(.sibyl_tel)
+if (exists("sibyl_emit_telemetry")) {
+  sibyl_emit_telemetry(completed + upcoming, source = "schedule")
+}
