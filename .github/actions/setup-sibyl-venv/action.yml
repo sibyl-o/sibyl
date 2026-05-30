@@ -1,0 +1,62 @@
+name: 'Set up Sibyl uv venv (local per-runner cache)'
+description: >
+  Consolidates the UV setup boilerplate across the self-hosted jobs
+  (DRY-1 / PERF-3, audit 2026-05-29): per-runner UV_CACHE_DIR + `uv sync`.
+
+  Caching strategy (PERF-1, 2026-05-29): on the PERSISTENT self-hosted
+  pool we deliberately do NOT use GitHub's `actions/cache` for `.venv`,
+  nor setup-uv's GitHub-side wheel snapshot. Both consume the 10GB/repo
+  Actions-cache hard limit, which the per-runner × multi-flavor footprint
+  blew past — forcing GitHub to LRU-evict warm caches. Instead we lean on
+  the per-runner `UV_CACHE_DIR` (/home/sibyl/.cache/uv-<runner>) which
+  already persists on gmk's local disk (790GB free) between jobs. Each job
+  runs `uv sync`, which hardlinks wheels from that warm local cache in
+  seconds — comparable-or-faster than downloading a ~525MB GitHub `.venv`
+  cache, with zero quota pressure. (GitHub-hosted/ephemeral jobs that need
+  the snapshot — ci-fail-dispatch, nightly pip-audit — keep
+  `setup-uv enable-cache: true` directly, not via this composite.)
+
+  Tradeoff: if a runner's disk is wiped/re-provisioned, its first job does
+  a full cold download. Rare; acceptable vs chronic eviction churn.
+
+  Inputs:
+    extras       — the `--extra X --extra Y` string passed to `uv sync`.
+    cache-suffix — VESTIGIAL (kept so existing callers don't break). No
+                   longer used now that the GitHub `.venv` cache is gone;
+                   remove from callers on next touch.
+
+  Convention: invoke immediately after `actions/checkout` +
+  `./.github/actions/clean-runner-tmp`. Self-hosted only.
+
+inputs:
+  extras:
+    description: 'uv sync extras, e.g. "--extra dev --extra dashboard"'
+    required: false
+    default: '--extra dev'
+  cache-suffix:
+    description: 'VESTIGIAL — unused since the GitHub .venv cache was removed (PERF-1).'
+    required: false
+    default: 'dev'
+
+runs:
+  using: composite
+  steps:
+    - name: Configure UV_CACHE_DIR (per-runner partition, persists on local disk)
+      shell: bash
+      # The wheel cache lives on gmk's disk, partitioned per-runner to avoid
+      # cross-runner corruption. This (not GitHub's cache) is what makes the
+      # `uv sync` below fast — and it costs zero Actions-cache quota.
+      run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
+
+    - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      with:
+        # PERF-1: don't snapshot UV_CACHE_DIR into GitHub's 10GB-capped
+        # Actions cache — the local per-runner dir already persists it.
+        enable-cache: false
+
+    - name: Install dependencies (uv sync from warm local cache)
+      shell: bash
+      # Unconditional: there's no GitHub .venv cache to short-circuit on.
+      # `git clean` wipes .venv each job, so uv sync rebuilds it by
+      # hardlinking from the warm per-runner UV_CACHE_DIR (~seconds).
+      run: uv sync ${{ inputs.extras }}

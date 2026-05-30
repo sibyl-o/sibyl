@@ -80,8 +80,9 @@ fix:
 
 # Local mirror of CI gates — run before `git push` to catch reds in ~2 min
 # instead of waiting ~25 min for ci.yml + test.yml. Composes `check` (ruff)
-# with mypy/pytest scoped to the branch's diff vs origin/main, plus the same
-# config-validate + OpenAPI drift gates CI enforces.
+# with mypy/pytest scoped to the branch's diff vs origin/main, plus the
+# SAME gates CI enforces (DRY-8 / GAP-4 parity, audit 2026-05-29). The
+# canonical gate inventory lives in docs/CI_GATES.md.
 #
 # First leg re-runs the pre-commit session guard against the current cwd —
 # last-chance check that the branch/cwd/dual-claim still hold before pushing.
@@ -89,8 +90,26 @@ pre-push: check
     ./scripts/_session-guard.sh
     ./scripts/mypy_changed.sh
     ./scripts/pytest_changed.sh
+    # --- config + drift gates (test.yml lint + config-validate jobs) ---
     uv run sibyl config validate --strict
     uv run python scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard --strict-added
+    uv run python scripts/check_observability_pairs.py
+    uv run python scripts/check_test_api_drift.py
+    uv run python scripts/check_innerhtml_escapes.py
+    uv run python scripts/check_panes_against_routes.py
+    uv run python scripts/check_migration_safety.py --no-heads
+    uv run bandit -c pyproject.toml -r src/sibyl -ll -ii -q
+    # --- workflow + deploy gates (ci.yml workflow-lint job) ---
+    bash scripts/check-cache-keys.sh .github/workflows
+    bash scripts/check-action-pins.sh .github/workflows
+    bash scripts/check_smoke_paths.sh
+    # --- OCaml build+test (GAP-4): only when dune is installed locally ---
+    @if command -v dune >/dev/null 2>&1; then \
+        echo "── ocaml dune build+test ──"; \
+        (cd ocaml && eval "$(opam env 2>/dev/null)" && dune build && dune test); \
+    else \
+        echo "── ocaml: dune not installed, skipping (CI test.yml still gates it) ──"; \
+    fi
 
 # Sweep ~/.claude/plans/active-sessions.json of dead worktree entries. Dry-run
 # by default — append --apply to mutate, --prune-stale-branches to also drop

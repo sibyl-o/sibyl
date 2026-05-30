@@ -307,12 +307,30 @@ class PortfolioRiskAnalyzer:
                 returns.append(0.0)
         return returns
 
+    @staticmethod
+    def _dedupe_consecutive(series: list[int | float]) -> list[int | float]:
+        """Collapse runs of identical consecutive equity snapshots.
+
+        ``pnl_history`` is written every loop tick rather than on change, so
+        equity repeats for long stretches. Left as-is, those repeats flood the
+        return distribution with zeros (one repro had ~99% zero returns), which
+        collapses the historical-simulation 5th/1st percentile to 0.0 and
+        reports a spurious $0.00 VaR for a clearly-at-risk book. Collapsing
+        runs recovers a meaningful per-change return distribution.
+        """
+        out: list[int | float] = []
+        for v in series:
+            if not out or v != out[-1]:
+                out.append(v)
+        return out
+
     # -- Full daily report --------------------------------------------------
 
     def daily_report(
         self,
         positions: list[dict[str, Any]],
         equity_series: list[int | float] | None = None,
+        equity_series_by_strategy: list[list[int | float]] | None = None,
     ) -> RiskReport:
         """Generate a complete daily risk report.
 
@@ -321,15 +339,29 @@ class PortfolioRiskAnalyzer:
         positions:
             List of position dicts with ``value_cents`` and ``domain``.
         equity_series:
-            Historical equity curve in cents for VaR calculation.
-            If None, VaR is computed as 0.
+            Single historical equity curve (cents) for VaR. If None, VaR=0.
+        equity_series_by_strategy:
+            Preferred input when the book spans multiple strategies: one
+            equity curve per strategy. Returns are computed PER strategy
+            (after de-duping oversampled snapshots) and the return arrays are
+            POOLED — never the equity curves. Concatenating equity across
+            strategies of different scale injects fake ±80% boundary "days"
+            that wreck the VaR percentile (2026-05-29 audit). Takes
+            precedence over ``equity_series`` when provided.
         """
         total_value = sum(p.get("value_cents", 0) for p in positions)
         now = datetime.now(UTC)
 
         # Historical returns → VaR
         returns: list[float] = []
-        if equity_series and len(equity_series) > 1:
+        if equity_series_by_strategy:
+            for series in equity_series_by_strategy:
+                deduped = self._dedupe_consecutive(series)
+                if len(deduped) > 1:
+                    r = self.equity_to_returns(deduped)
+                    # Trim each strategy to its own lookback before pooling.
+                    returns.extend(r[-self.lookback_days :])
+        elif equity_series and len(equity_series) > 1:
             returns = self.equity_to_returns(equity_series)
             # Trim to lookback
             if len(returns) > self.lookback_days:

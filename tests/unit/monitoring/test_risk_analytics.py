@@ -421,3 +421,51 @@ class TestReportToDictUSDFields:
             assert abs(d["var_95_usd"] - d["var_95_cents"] / 100.0) < 0.01
         if d["es_95_cents"] > 0:
             assert abs(d["es_95_usd"] - d["es_95_cents"] / 100.0) < 0.01
+
+
+class TestPerStrategyVaR:
+    """Per-strategy returns pooling + snapshot de-dup (2026-05-29 audit).
+
+    Flat-concatenating pnl_history across strategies of different scale
+    injected fake ±80% boundary days, and per-loop-tick oversampling flooded
+    the distribution with zeros — together they collapsed VaR to a spurious
+    $0.00 on a clearly-at-risk book."""
+
+    def test_dedupe_consecutive_collapses_runs(self):
+        d = PortfolioRiskAnalyzer._dedupe_consecutive
+        assert d([5, 5, 5, 6, 6, 5]) == [5, 6, 5]
+        assert d([]) == []
+        assert d([1]) == [1]
+        assert d([2, 2, 2]) == [2]
+
+    def test_per_strategy_pooling_gives_nonzero_var(self, analyzer):
+        # Two strategies of very different scale, each with real moves.
+        a = [1_000_000, 1_000_000, 1_000_000, 980_000, 980_000, 950_000]
+        b = [10_000, 10_000, 10_100, 10_000]
+        positions = [{"value_cents": 1_000_000, "domain": "x"}]
+        rpt = analyzer.daily_report(positions, equity_series_by_strategy=[a, b])
+        assert rpt.var_95_cents > 0  # was 0 under the degenerate flat-concat path
+
+    def test_oversampled_identical_no_longer_zeros_var(self, analyzer):
+        # 200 identical snapshots (per-loop-tick writes) + a few real moves.
+        series = [1_000_000] * 200 + [950_000, 1_000_000, 900_000]
+        positions = [{"value_cents": 1_000_000, "domain": "x"}]
+        rpt = analyzer.daily_report(positions, equity_series_by_strategy=[series])
+        assert rpt.var_95_cents > 0
+
+    def test_flat_equity_series_still_supported(self, analyzer):
+        # Back-compat: the single equity_series path still computes cleanly.
+        series = [1_000_000, 990_000, 1_000_000, 980_000, 1_000_000]
+        positions = [{"value_cents": 1_000_000, "domain": "x"}]
+        rpt = analyzer.daily_report(positions, equity_series=series)
+        assert rpt.var_95_cents >= 0
+
+    def test_by_strategy_takes_precedence_over_flat(self, analyzer):
+        positions = [{"value_cents": 1_000_000, "domain": "x"}]
+        # If by_strategy is provided it is used; flat is ignored.
+        rpt = analyzer.daily_report(
+            positions,
+            equity_series=[1, 2, 3],  # would be nonsense if used
+            equity_series_by_strategy=[[1_000_000, 950_000, 1_000_000, 900_000]],
+        )
+        assert rpt.var_95_cents > 0

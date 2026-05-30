@@ -11,6 +11,105 @@ Override with: SIBYL_TEST_MODE=0 uv run pytest ... -n0
 
 import os
 
+import pytest
+
 os.environ.setdefault("SIBYL_TEST_MODE", "1")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("SIBYL_AUTH_DISABLED", "1")
+
+
+# External-service credentials that gate *network* dispatch. The unit suite runs
+# with `--disable-socket`, so any of these present in the ambient environment
+# (a developer's shell, or a CI runner's /etc/sibyl/env) can route code down a
+# real-network branch that the socket guard then blocks — a deterministic,
+# env-dependent failure that masquerades as a flake. The canonical case: a real
+# FINNHUB_API_KEY routed equities `_ingest_fundamentals` to the Finnhub HTTP path
+# instead of the documented FMP fallback (it "passed in isolation" only when an
+# addopts override dropped --disable-socket and the live API answered).
+#
+# This list is deliberately scoped to *external* data / broker / LLM API
+# credentials. Internal infra (DB_PASSWORD, SIBYL_DASHBOARD_*, SIBYL_AUTH_*) is
+# intentionally NOT scrubbed — auth/db/dashboard unit tests read those.
+_EXTERNAL_CREDENTIAL_ENV_VARS = frozenset(
+    {
+        # Equities / macro data providers
+        "FINNHUB_API_KEY",
+        "FMP_API_KEY",
+        "POLYGON_API_KEY",
+        "FRED_API_KEY",
+        "BLS_API_KEY",
+        "UNUSUAL_WHALES_API_KEY",
+        "UW_API_KEY",
+        "ODDS_API_KEY",
+        # Crypto data
+        "COINMETRICS_API_KEY",
+        "CRYPTOQUANT_API_KEY",
+        "DATALASTIC_API_KEY",
+        # Brokers / exchanges
+        "ALPACA_API_KEY",
+        "ALPACA_API_SECRET",
+        "ALPACA_SECRET_KEY",
+        "APCA_API_SECRET_KEY",
+        "KRAKEN_API_KEY",
+        "KRAKEN_API_SECRET",
+        "BYBIT_API_KEY",
+        "BYBIT_API_SECRET",
+        "KALSHI_PRIVATE_KEY",
+        "KALSHI_KEY_ID",
+        "POLYMARKET_API_KEY",
+        "POLYMARKET_API_SECRET",
+        "POLYMARKET_PASSPHRASE",
+        "POLYMARKET_ADDRESS",
+        "PUBLIC_API_SECRET",
+        "PUBLIC_ACCOUNT_ID",
+        # LLMs
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        # Notifications (Slack / Telegram bots dispatch real network calls too)
+        "SLACK_BOT_TOKEN",
+        "SLACK_APP_TOKEN",
+        "SLACK_SIGNING_SECRET",
+        "SLACK_WEBHOOK_URL",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_USER_ID",
+    }
+)
+
+
+@pytest.fixture(autouse=True)
+def _scrub_external_credentials(request, monkeypatch):
+    """Make unit tests hermetic w.r.t. ambient external-service credentials.
+
+    Runs for every test (autouse) at setup, before any explicitly-requested
+    fixture and before the test body — so a test that needs a key can still set
+    it via its own ``monkeypatch.setenv`` (which runs afterward and wins).
+
+    Skipped for ``@pytest.mark.integration`` tests, which legitimately hit real
+    APIs and need the credentials. (Integration runs clear the default
+    ``-m 'not integration'`` addopts via ``-o "addopts="``.)
+    """
+    if request.node.get_closest_marker("integration") is not None:
+        return
+    for var in _EXTERNAL_CREDENTIAL_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+
+def pytest_collection_modifyitems(config, items):
+    """Give XGBoost-fitting (`@pytest.mark.slow`) tests headroom over the global
+    30s timeout.
+
+    The global ``timeout = 30`` (pyproject.toml) is a hang-guard — it catches a
+    hung CLI/SDK call masquerading as a flake. But ``slow``-marked tests
+    legitimately *fit models*; under self-hosted-runner CPU contention
+    (pytest-xdist workers + many concurrent CI jobs competing for cores) even
+    SIBYL_TEST_MODE's reduced params can blow past 30s of wall-clock — not
+    compute — and red the ``test (domains)`` shard with spurious Timeout
+    failures (a different trainer test each run). Granting only the slow tests
+    180s removes the contention race while keeping the 30s hang-guard in force
+    for every other test; 180s is still far short of a true hang.
+
+    A pre-existing explicit ``@pytest.mark.timeout(...)`` on a test always wins.
+    """
+    for item in items:
+        if item.get_closest_marker("slow") and not item.get_closest_marker("timeout"):
+            item.add_marker(pytest.mark.timeout(180))

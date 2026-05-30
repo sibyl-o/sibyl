@@ -2167,6 +2167,104 @@ let festina_write_command =
                     e;
                   exit 1)))
 
+(* ── nn-forward subcommand ────────────────────── *)
+
+(** One-shot NN forward pass: read a JSON request from stdin, emit the outputs
+    as JSON to stdout. This is the shared quant-kernel boundary (ADR-007):
+    Python invokes `sibyl-dx nn-forward` so its hedge-policy inference runs the
+    *same* OCaml code path the production `Deep_hedger` strategy uses, rather
+    than a hand-maintained NumPy twin. The dispatch logic lives in
+    {!Sibyl_kernel.Handlers} so the one-shot command and the persistent `serve`
+    daemon share one implementation.
+
+    Request : \{ "weights": \{ "layers": [...] \},
+                "normalizer": \{ "means": [...], "stds": [...] \}?,
+                "inputs": [[float, ...], ...] \}
+    Response: \{ "outputs": [[float, ...], ...] \}
+    On any error, prints \{ "error": "<msg>" \} to stdout and exits 1. *)
+let nn_forward_command =
+  Command.basic
+    ~summary:
+      "Run Nn_inference forward passes over a JSON request from stdin \
+       (shared quant kernel; emits {\"outputs\":[[...]]} on stdout)"
+    (Command.Param.return (fun () ->
+       let emit json =
+         printf "%s\n" (Yojson.Safe.to_string json);
+         Out_channel.flush Out_channel.stdout
+       in
+       let content = In_channel.input_all In_channel.stdin in
+       match Or_error.try_with (fun () -> Yojson.Safe.from_string content) with
+       | Error e ->
+         emit (`Assoc [ "error", `String (sprintf "invalid JSON on stdin: %s" (Error.to_string_hum e)) ]);
+         exit 1
+       | Ok json ->
+         (match Sibyl_kernel.Handlers.handle_nn_forward json with
+          | Ok result -> emit result
+          | Error msg ->
+            emit (`Assoc [ "error", `String msg ]);
+            exit 1)))
+
+(* ── serve subcommand (ADR-007 A2) ────────────── *)
+
+(** Persistent JSON-RPC kernel: read one newline-delimited request per line on
+    stdin, write one response per line on stdout, loop until EOF. Pays the
+    OCaml/Core startup cost ONCE, so the Python {!DxKernel} client gets sub-ms
+    calls instead of ~30-80 ms spawn-per-call, fast enough for per-tick hosts.
+
+    Request : \{ "id": <any>, "method": "<name>", "params": \{...\} \}
+    Response: \{ "id": <same>, "result": \{...\} \}  | \{ "id": <same>, "error": "<msg>" \}
+
+    Blocking [In_channel]/[Out_channel] with explicit flush — deliberately NOT
+    Async (per the top-of-file note, Async shadows printf with a buffered
+    writer that won't flush in Command.basic). A malformed or failing request
+    yields an error response; it must NEVER kill the loop. *)
+let serve_command =
+  Command.basic
+    ~summary:
+      "Run a persistent JSON-RPC quant-kernel daemon (one request/response per \
+       line on stdin/stdout; ADR-007 A2)"
+    (Command.Param.return (fun () ->
+       let respond json =
+         Out_channel.output_string Out_channel.stdout (Yojson.Safe.to_string json);
+         Out_channel.newline Out_channel.stdout;
+         Out_channel.flush Out_channel.stdout
+       in
+       let handle_line line =
+         match Or_error.try_with (fun () -> Yojson.Safe.from_string line) with
+         | Error e ->
+           `Assoc
+             [ "id", `Null
+             ; "error", `String (sprintf "invalid JSON: %s" (Error.to_string_hum e))
+             ]
+         | Ok req ->
+           let id = Yojson.Safe.Util.member "id" req in
+           let params =
+             match Yojson.Safe.Util.member "params" req with
+             | `Null -> `Assoc []
+             | p -> p
+           in
+           (match Yojson.Safe.Util.member "method" req with
+            | `String meth ->
+              (* Defense in depth: even if a handler raises, never kill the loop. *)
+              let result =
+                try Sibyl_kernel.Handlers.dispatch meth params with
+                | exn -> Error (sprintf "handler raised: %s" (Exn.to_string exn))
+              in
+              (match result with
+               | Ok r -> `Assoc [ "id", id; "result", r ]
+               | Error msg -> `Assoc [ "id", id; "error", `String msg ])
+            | _ -> `Assoc [ "id", id; "error", `String "missing or non-string 'method'" ])
+       in
+       let rec loop () =
+         match In_channel.input_line In_channel.stdin with
+         | None -> () (* EOF: clean shutdown *)
+         | Some line ->
+           let line = String.strip line in
+           if not (String.is_empty line) then respond (handle_line line);
+           loop ()
+       in
+       loop ()))
+
 (* ── Main ────────────────────────────────────── *)
 
 let command =
@@ -2183,6 +2281,8 @@ let command =
     ; "status", status_command
     ; "backtest", backtest_command
     ; "festina-write", festina_write_command
+    ; "nn-forward", nn_forward_command
+    ; "serve", serve_command
     ]
 
 let () = Command_unix.run ~version:"0.3.0" command

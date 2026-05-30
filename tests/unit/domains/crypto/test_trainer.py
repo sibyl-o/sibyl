@@ -51,6 +51,9 @@ def _generate_price_data(
 
 @pytest.mark.slow
 class TestTrainer:
+    # Trains a real model; the global 30s pytest-timeout flaked under
+    # self-hosted-runner CPU contention (audit 2026-05-29). Give it headroom.
+    @pytest.mark.timeout(120)
     def test_train_produces_metrics(self, tmp_path):
         """Train on synthetic data and verify metrics are returned."""
         data_dir = tmp_path / "data"

@@ -111,29 +111,50 @@ class TailRiskEstimator:
         self._u: float = 0.0  # POT threshold
         self._n_exceed: int = 0  # Number of exceedances
         self._n_total: int = 0  # Total observations
+        # 95% CI on the tail-shape ξ, populated only by the R/EVT path (ADR-008);
+        # None when fitted via scipy (which gives a point estimate only).
+        self._shape_ci: tuple[float, float] | None = None
 
     @property
     def fitted(self) -> bool:
         """Whether GPD has been fitted to sufficient data."""
         return self._fitted
 
-    def fit(self, daily_returns: list[float]) -> None:
+    @property
+    def shape_ci(self) -> tuple[float, float] | None:
+        """95% CI on the tail-shape ξ, or None if fitted via scipy (no CI)."""
+        return self._shape_ci
+
+    def fit(self, daily_returns: list[float], *, rbridge: Any | None = None) -> None:
         """Fit GPD to losses exceeding the POT threshold.
 
         Args:
             daily_returns: List of daily return fractions (e.g. -0.02 = -2%).
                 Only negative returns contribute losses.
+            rbridge: Optional :class:`sibyl.ipc.r_bridge.RBridge`. When supplied,
+                the GPD is fitted via R ``evd::fpot`` (which also yields a
+                confidence interval on the tail shape ξ — see :attr:`shape_ci`).
+                On ANY failure (worker absent, ``evd`` missing, crash, malformed
+                response) this falls through to the scipy path below, unchanged
+                — the no-runtime-R guarantee (ADR-008).
         """
         # Convert to losses (positive values)
         losses = [-r for r in daily_returns if r < 0]
 
         if len(losses) < self.config.min_observations:
             self._fitted = False
+            self._shape_ci = None
             logger.debug(
                 "TailRiskEstimator: insufficient losses (%d < %d), skipping fit",
                 len(losses),
                 self.config.min_observations,
             )
+            return
+
+        # Optional R/EVT path. Returns True only on a clean fit; otherwise we
+        # fall through to the scipy path (fallback guarantee).
+        self._shape_ci = None
+        if rbridge is not None and self._fit_via_rbridge(losses, rbridge):
             return
 
         # Sort losses and compute threshold
@@ -184,6 +205,54 @@ class TailRiskEstimator:
             self._n_exceed,
             self._n_total,
         )
+
+    def _fit_via_rbridge(self, losses: list[float], rbridge: Any) -> bool:
+        """Fit the GPD via R ``evd::fpot``. Returns True on a clean fit, else
+        False so :meth:`fit` falls through to the scipy path (ADR-008)."""
+        try:
+            res = rbridge.fit_evt(
+                losses,
+                quantile=self.config.cvar_confidence,
+                threshold_quantile=self.config.threshold_quantile,
+            )
+        except Exception:
+            logger.warning("R EVT fit failed; falling back to scipy genpareto", exc_info=True)
+            return False
+        try:
+            shape = float(res["shape"])
+            scale = float(res["scale"])
+            threshold = float(res["threshold"])
+            n_exceed = int(res["n_exceedances"])
+        except (KeyError, TypeError, ValueError):
+            logger.warning("R EVT result malformed (%r); falling back to scipy", res)
+            return False
+        if not (math.isfinite(shape) and math.isfinite(scale) and scale > 0):
+            return False
+
+        self._c = shape
+        self._sigma = scale
+        self._u = threshold
+        self._n_exceed = n_exceed
+        self._n_total = len(losses)
+        lo, hi = res.get("shape_ci_lo"), res.get("shape_ci_hi")
+        self._shape_ci = (float(lo), float(hi)) if lo is not None and hi is not None else None
+        self._fitted = True
+
+        if self._c >= 1.0:
+            logger.warning(
+                "GPD shape >= 1.0 (%.4f) via R: distribution has infinite mean, CVaR undefined",
+                self._c,
+            )
+        logger.debug(
+            "GPD fit (R/evd): shape=%.4f ci=%s scale=%.4f threshold=%.6f exceedances=%d/%d",
+            self._c,
+            self._shape_ci,
+            self._sigma,
+            self._u,
+            self._n_exceed,
+            self._n_total,
+        )
+        return True
 
     @staticmethod
     def _compute_weights(

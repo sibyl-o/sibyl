@@ -1,10 +1,9 @@
 name: Test
 
 on:
+  workflow_dispatch:        # HYG-4: allow manual re-run
   push:
     branches: [main]
-    # Skip doc-only changes — they don't affect lint, OCaml, or config.
-    # Audit 2026-05-16. Same list as ci.yml.
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
@@ -18,64 +17,33 @@ on:
       - 'data/audit_findings_*.md'
       - '.serena/**'
 
-# Least-privilege default. No job in this workflow elevates today.
+# Least-privilege default.
 permissions:
   contents: read
 
 # Cancel in-flight runs on the same branch when a new commit lands.
-# See ci.yml for the rationale.
 concurrency:
-  group: test-${{ github.workflow }}-${{ github.ref }}
+  # DRY-11 (audit 2026-05-29): github.workflow already expands to "Test".
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   lint:
     runs-on: self-hosted
+    # SEC-1 (audit 2026-05-29): fork PRs must not run on the prod-host pool.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      # Defend against /tmp leftover bug class + $GITHUB_ENV bleed
-      # between jobs on self-hosted runners. See action.yml for full
-      # context.
+        with:
+          persist-credentials: false   # SEC-4
       - uses: ./.github/actions/clean-runner-tmp
-      # Per-runner UV_CACHE_DIR — mirrors the OPAMROOT pattern in the
-      # ocaml job. uv's global cache at ~/.cache/uv is shared across
-      # the 8 runners on gmk; cross-runner writes can corrupt the
-      # wheel cache. Per-runner partition prevents collisions.
-      - name: Configure UV_CACHE_DIR (per-runner partition)
-        run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
-
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: ./.github/actions/setup-sibyl-venv
         with:
-          enable-cache: true
-
-      - name: Cache .venv (with dashboard extra)
-        id: venv-cache
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: .venv
-          # Per-runner key — same fix as PR #88 (venv shebangs hardcode
-          # the populating runner's _work path). `--` separator after
-          # `runner.name` enforced by scripts/check-cache-keys.sh.
-          #
-          # MUST include `dashboard` in the key because the install step
-          # below uses `uv sync --extra dev --extra dashboard`. The old
-          # `--dev-` key was a false-positive cache hit against the
-          # dev-only venv from ci.yml, leaving the OpenAPI drift gate
-          # without fastapi (audit C2 follow-up; mirrors ci.yml:192).
-          key: venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-${{ hashFiles('uv.lock', 'pyproject.toml') }}
-          restore-keys: |
-            venv-${{ runner.os }}-${{ runner.name }}--dev-dashboard-
-
-      - name: Install dependencies
-        # Skip when the cache hit — the venv is already populated
-        # bit-for-bit. uv sync still does work on hit (resolve + verify);
-        # the guard cuts ~10s per job on no-op runs.
-        #
-        # `--extra dashboard` pulls in fastapi/uvicorn so the OpenAPI
-        # drift gate below can import sibyl.monitoring.ops_dashboard.
-        if: steps.venv-cache.outputs.cache-hit != 'true'
-        run: uv sync --extra dev --extra dashboard
+          # `--extra dashboard` pulls fastapi/uvicorn so the OpenAPI drift
+          # gate can import sibyl.monitoring.ops_dashboard.
+          extras: --extra dev --extra dashboard
+          cache-suffix: dev-dashboard
 
       - name: Ruff check
         run: uv run ruff check src/ tests/
@@ -83,116 +51,103 @@ jobs:
       - name: Ruff format check
         run: uv run ruff format --check src/ tests/
 
+      - name: Bandit SAST (GAP-7)
+        # Free-tier substitute for CodeQL. medium+ severity/confidence; the
+        # 7 pervasively-false-positive rule classes are skipped in
+        # [tool.bandit] (deterministic, unlike bandit's flaky -b baseline).
+        run: uv run bandit -c pyproject.toml -r src/sibyl -ll -ii -q
+
       - name: OpenAPI spec drift gate (ADR-006 C10)
-        # Compares docs/api/portal_openapi.yaml against what the live
-        # FastAPI app actually exposes via app.openapi(). --strict-added
-        # so a route added without an OpenAPI entry fails CI. CHANGED
-        # (signature drift) emits a warning but doesn't fail.
         run: uv run python scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard --strict-added
 
       - name: Observability write/read pair lint
-        # Fails on the recurring write-path-only-fix bug class
-        # (PRs #71/#78/#80/#123) where an observability table gains an
-        # insert but never gains a corresponding read. See
-        # scripts/check_observability_pairs.py for the table allowlist.
         run: uv run python scripts/check_observability_pairs.py
 
       - name: Test-time API drift lint
-        # Catches monkeypatch.setattr targets that no longer exist on
-        # the module — the 3-layer IBKR test-rot pattern (kwarg → _probe
-        # → tick()). UNIMPORTABLE entries are surfaced but don't block.
         run: uv run python scripts/check_test_api_drift.py
 
       - name: Portal innerHTML escape lint
-        # Catches the recurring ``${err}``-style anti-pattern (PRs #141 /
-        # #302) where an interpolation lands in innerHTML without going
-        # through App.escapeHtml(). Scoped to pages/*.html plus the two
-        # infra-JS files the 2026-05-22 audit (5th-pass) flagged. A
-        # baseline file grandfathers the 18 sinks audited safe-by-
-        # construction; new sinks fail.
         run: uv run python scripts/check_innerhtml_escapes.py
 
       - name: Pane → FastAPI route drift lint
-        # Catches /api/... URLs in portal JS/HTML that don't match any
-        # declared route — the pane silently 404s in production.
         run: uv run python scripts/check_panes_against_routes.py
 
       - name: Alembic destructive-migration lint (A12)
-        # Refuses `op.drop_table` / `drop_column` / `drop_index` /
-        # `drop_constraint` and `alter_column(nullable=False)` without a
-        # `# SAFETY: ...` justification within 5 lines above the call.
-        # --no-heads skips the `alembic heads` multi-head check — alembic
-        # itself isn't in this job's extras (only `dev + dashboard`).
-        # The integration job catches multi-head chains via the real
-        # migration run, so we don't lose coverage here.
         run: uv run python scripts/check_migration_safety.py --no-heads
 
-  # NOTE: The integration `test` job that spun up a postgres:15 service
-  # container was removed because the self-hosted runner's sibyl user
-  # isn't in the docker group on gmk-nucbox — the workflow setup fails
-  # before any tests run with "permission denied while trying to connect
-  # to the Docker daemon socket". Unit-test coverage is preserved via
-  # ci.yml's `test` job (`pytest tests/ -m 'not integration'`). Re-enable
-  # this job when `sudo usermod -aG docker sibyl` is applied on the
-  # runner host and the runner service is restarted.
+  # COR-11 / DRY-10 (audit 2026-05-29): the prior NOTE here claimed the
+  # integration `test` job's coverage was "preserved via ci.yml's `test`
+  # job (pytest tests/ -m 'not integration')". That was stale on two
+  # counts: (1) ci.yml's test job is now a 2-shard explicit-path matrix
+  # (domains / non-domains), not a flat `pytest tests/`; (2) the removed
+  # job's postgres-backed DB tests are NOT in those unit shards — real
+  # integration coverage lives in ci.yml's `integration` job (postgres
+  # service + alembic + NFL seed), which also now runs on push:main
+  # (COR-9). The Docker-group blocker that removed the old job is moot:
+  # ci.yml's integration job uses a service container, not the host docker
+  # socket. No coverage is lost here.
 
   ocaml:
     runs-on: self-hosted
+    # SEC-1: fork PRs must not run on the prod-host pool.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false   # SEC-4
       - uses: ./.github/actions/clean-runner-tmp
 
-      # Per-runner OPAMROOT. The 8 gh-runners on gmk (gmk-nucbox-{1..8})
-      # all share /home/sibyl/, which means by default they all use
-      # ~/.opam as the opam root. opam tracks every local switch path
-      # in that shared root's config — so when runner-A runs the
-      # setup-ocaml@v3 cleanup phase (`opam clean --all-switches`),
-      # it tries to clean switches whose _opam/ dirs belong to runners
-      # B, C, D. Once any of those workspaces have been GC'd, the cleanup
-      # errors with:
-      #   [ERROR] The selected switch /home/sibyl/gh-runner-4/_work/sibyl/sibyl
-      #   is not installed.
-      # → ocaml job goes red even though no real opam state is broken.
-      # Fix: each runner gets its own OPAMROOT keyed by runner.name. opam
-      # state is now fully partitioned across the pool; cleanup only
-      # touches the local runner's switches.
+      # Per-runner HOME — the actual opam-root partition lever.
       #
-      # `runner.*` context is NOT available in job-level `env:` (per GH
-      # Actions docs) — only in step-level expressions — so we set the
-      # env via $GITHUB_ENV from a step. All subsequent steps in the
-      # job inherit OPAMROOT.
-      - name: Configure OPAMROOT (per-runner partition)
+      # setup-ocaml@v3 derives the opam root from $HOME ($HOME/.opam) and
+      # IGNORES a pre-set OPAMROOT env var. The 8 gh-runners on gmk
+      # (gmk-nucbox-{1..8}) all share $HOME=/home/sibyl, so every runner
+      # used ONE shared root /home/sibyl/.opam. opam registers each local
+      # `opam switch create .` (the workspace _opam) into that shared root's
+      # installed-switches list, so the root accumulated EVERY runner's
+      # workspace switch (verified: /home/sibyl/.opam/config listed
+      # gh-runner-4 and gh-runner-7 workspaces simultaneously). The action's
+      # `opam repository --all-switches add` phase then tries to LOCK every
+      # switch in the root — so a job blocks on whichever OTHER runner's
+      # ocaml job is concurrently holding its _opam lock, and races the
+      # shared repo index into the chronic
+      #   [ERROR] ... ocaml-base-compiler unknown package   (opam exit 20)
+      # red-ocaml flake. The earlier per-runner-OPAMROOT mitigation was a
+      # no-op: setup-ocaml overrode it back to $HOME/.opam (the failing run
+      # locked /home/sibyl/.opam/default + a peer runner's _opam despite
+      # OPAMROOT=/home/sibyl/.opam-gmk-nucbox-2 being in the env).
+      #
+      # Fix: give each runner its OWN $HOME so $HOME/.opam is genuinely
+      # partitioned. --all-switches then only ever sees this runner's own
+      # switch → zero cross-runner lock contention. Each runner serves one
+      # job at a time, so its private root is never concurrently touched.
+      #
+      # `runner.*` is not available in job-level `env:`, so we export via
+      # $GITHUB_ENV from a step (inherited by all later steps, including the
+      # setup-ocaml action). checkout already ran above, so the per-runner
+      # HOME (no ~/.gitconfig) is fine for the remaining opam/dune steps.
+      - name: Configure per-runner HOME (opam-root partition)
         run: |
-          echo "OPAMROOT=/home/sibyl/.opam-${{ runner.name }}" >> "$GITHUB_ENV"
-          # OPAMTMP relocates opam's download/unpack scratch (default
-          # /tmp/opam-*) onto the home partition. The gh-runner /tmp is
-          # ~2.7 GB tmpfs; when 5+ PRs run the ocaml job concurrently
-          # against the 8-runner pool, parallel `opam install` fetches
-          # collide and one fails with:
-          #   OpamSolution.Fetch_fail "No space left on device"
-          # Hit 2× in this sprint (PRs #171, #173). /home has 790 GB
-          # free, so the fix is to relocate scratch off tmpfs. Per-runner
-          # path mirrors OPAMROOT to avoid the same cross-runner symlink
-          # corruption the OPAMROOT cache-prefix fix addresses above.
+          RUNNER_HOME="/home/sibyl/.ocaml-home-${{ runner.name }}"
+          mkdir -p "$RUNNER_HOME"
+          echo "HOME=$RUNNER_HOME" >> "$GITHUB_ENV"
+          # Keep OPAMROOT aligned with the new HOME so our own
+          # `opam exec -- dune ...` steps use the same partitioned root.
+          echo "OPAMROOT=$RUNNER_HOME/.opam" >> "$GITHUB_ENV"
+          # OPAMTMP/TMPDIR relocate opam's download+unpack scratch off the
+          # ~2.7 GB /tmp tmpfs (parallel `opam install` fetches across the
+          # pool exhausted it: OpamSolution.Fetch_fail "No space left on
+          # device", PRs #171/#173). /home has 790 GB free.
           OPAMTMP_DIR="/home/sibyl/opam-tmp-${{ runner.name }}"
           mkdir -p "$OPAMTMP_DIR"
           echo "OPAMTMP=$OPAMTMP_DIR" >> "$GITHUB_ENV"
           echo "TMPDIR=$OPAMTMP_DIR" >> "$GITHUB_ENV"
 
       - name: Clean stale _opam workspace dir
-        # If a previous run died mid-way through `opam switch --no-install
-        # create .`, the partial _opam/ dir survives in the runner's
-        # workspace and the next setup-ocaml step fails with:
-        #   [ERROR] Directory "/home/sibyl/gh-runner-N/_work/sibyl/sibyl/_opam"
-        #           already exists, please choose a different name
-        # and the action exits 2. Manual operator cleanup was required
-        # every time (memory feedback_ocaml_stale_opam_dir.md).
-        # Skip cleanup if another opam process is actively holding the
-        # switch lock (lsof check) — only relevant if two ocaml shards
-        # somehow share workspace, which shouldn't happen but is cheap
-        # to guard against.
+        # A run that died mid `opam switch create .` leaves a partial _opam/
+        # that fails the next setup-ocaml with "Directory already exists".
         run: |
           if [ -d _opam ]; then
               if [ -f _opam/.opam-switch/lock ] && lsof _opam/.opam-switch/lock >/dev/null 2>&1; then
@@ -206,28 +161,12 @@ jobs:
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@e32b06a3e831ff2fbc6f08cf35be2085e3918014 # v3
         with:
-          # Pin to 5.2.1 — opam's compiler yank cadence forces version
-          # bumps every couple weeks. History on this line:
-          #   - "5.1" (latest 5.1.x) → 5.1.1 yanked → PR #88
-          #   - "5.2.0" → yanked 2026-05-16 → PR #120
-          #   - "5.3.0" → yanked 2026-05-17 → PR #151
-          #   - "5.4.1" → yanked 2026-05-20 → PR #250
-          #   - "5.4.0" → yanked 2026-05-21 → PR #260
-          #   - "5.5.0" → setup-ocaml resolves against
-          #     ocaml/opam-repository where 5.5.0 only exists as
-          #     "5.5.0~alpha1/~alpha3/~beta1" (no stable release), so
-          #     the action errors with "Could not find any OCaml
-          #     compiler version matching '5.5.0' in the opam-
-          #     repository." → this PR
-          #   - "5.2.1" → stable, predates the 5.3/5.4 yank cluster.
-          #     5.4.x depends on the restructured ocaml-compiler
-          #     meta-package which appears to be what's getting
-          #     yanked. 5.2.1 uses the legacy `ocaml` dep so it's
-          #     decoupled from that breakage. Project requires
-          #     ocaml >= 5.1 per ocaml/dune-project.
-          # When the bump becomes necessary again, also delete the
-          # opam + dune-build caches via `gh api ... DELETE` so the
-          # next run repopulates against the new compiler.
+          # Pinned to 5.2.1 — opam's compiler yank cadence forced repeated
+          # bumps (5.1.1/5.2.0/5.3.0/5.4.1/5.4.0/5.5.0 all yanked or
+          # missing). 5.2.1 uses the legacy `ocaml` dep, decoupled from the
+          # restructured ocaml-compiler meta-package that keeps getting
+          # yanked. Project requires ocaml >= 5.1. When bumping, also delete
+          # the opam + dune caches via `gh api ... DELETE`.
           ocaml-compiler: "5.2.1"
           opam-repositories: |
             default: https://opam.ocaml.org
@@ -236,43 +175,34 @@ jobs:
           # populating runner's _work dir; cross-runner restore breaks
           # `opam exec -- dune build` with "Makefile.config: No such
           # file or directory". gmk-nucbox-{1..8} pool needs scoped caches.
-          cache-prefix: v3-${{ runner.name }}
+          #
+          # v4 (2026-05-29): the v3 caches snapshot the OLD shared
+          # /home/sibyl/.opam root, whose installed-switches listed every
+          # runner's workspace switch. Restoring that into the new
+          # per-runner $HOME would re-pollute the root with foreign
+          # absolute-path switch refs and resurrect the --all-switches
+          # cross-runner lock contention. Bump to v4 so each runner rebuilds
+          # a clean root containing only its own switch.
+          cache-prefix: v4-${{ runner.name }}
 
       - name: Cache opam switch
         id: opam-cache
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: _opam
-          # Double-hyphen separator after runner.name — same fix as
-          # PR #88 for the venv cache. Without it, restore-keys prefix
-          # `opam-Linux-gmk-nucbox-` prefix-matches the longer
-          # `opam-Linux-gmk-nucbox-2-...` cache when the job lands on
-          # the unnumbered `gmk-nucbox` runner, restoring runner-2's
-          # _opam (with /home/sibyl/gh-runner-2/... absolute symlinks)
-          # onto runner-1, which then fails with `Makefile.config: No
-          # such file or directory` because the symlinks dangle.
+          # `--` separator after runner.name (PR #88) — without it the
+          # restore-keys prefix cross-matches a numbered runner's cache.
           key: opam-${{ runner.os }}-${{ runner.name }}--${{ hashFiles('ocaml/sibyl_dx.opam', 'ocaml/dune-project') }}
           restore-keys: |
             opam-${{ runner.os }}-${{ runner.name }}--
 
-      # Phase L.24 — also cache dune's incremental build dir. Without
-      # this, every run re-compiles the whole 200-file lib + test tree
-      # from scratch (~60s on this runner). Keyed on the union of all
-      # ml/mli files so a no-op test push gets a near-instant build.
-      - name: Cache dune _build
-        id: dune-cache
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: ocaml/_build
-          # See opam-switch cache above for the double-hyphen rationale.
-          key: dune-build-${{ runner.os }}-${{ runner.name }}--${{ hashFiles('ocaml/sibyl_dx.opam', 'ocaml/dune-project', 'ocaml/lib/**/*.ml', 'ocaml/lib/**/*.mli', 'ocaml/test/**/*.ml') }}
-          restore-keys: |
-            dune-build-${{ runner.os }}-${{ runner.name }}--
+      # PERF-1 (2026-05-29): the dune `_build` actions/cache was removed —
+      # it was ~600MB/runner of the 10GB Actions-cache budget for a ~60s
+      # saving. A clean `dune build` below recompiles from scratch; cheap
+      # vs the eviction churn the oversized cache caused. The opam switch
+      # cache above stays (rebuilding it is the expensive ~3-5min path).
 
       - name: Install dependencies
-        # Skip the live opam install when the switch cache hit — the
-        # _opam dir is already fully populated. Saves ~3-5 min on
-        # no-op pushes.
         if: steps.opam-cache.outputs.cache-hit != 'true'
         working-directory: ocaml
         run: opam install . --deps-only --with-test -y
@@ -287,60 +217,31 @@ jobs:
 
   config-validate:
     runs-on: self-hosted
+    # SEC-1: fork PRs must not run on the prod-host pool.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 5
     env:
       SIBYL_TEST_MODE: "1"
 
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false   # SEC-4
       - uses: ./.github/actions/clean-runner-tmp
-      - name: Configure UV_CACHE_DIR (per-runner partition)
-        run: echo "UV_CACHE_DIR=/home/sibyl/.cache/uv-${{ runner.name }}" >> "$GITHUB_ENV"
-
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: ./.github/actions/setup-sibyl-venv
         with:
-          enable-cache: true
-
-      - name: Cache .venv
-        id: venv-cache
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: .venv
-          key: venv-${{ runner.os }}-${{ runner.name }}--dev-${{ hashFiles('uv.lock', 'pyproject.toml') }}
-          restore-keys: |
-            venv-${{ runner.os }}-${{ runner.name }}--dev-
-
-      - name: Install dependencies
-        if: steps.venv-cache.outputs.cache-hit != 'true'
-        run: uv sync --extra dev
+          extras: --extra dev
+          cache-suffix: dev
 
       - name: Validate configs
         run: uv run sibyl config validate --strict
       - name: Check deploy.conf ↔ pyproject prod extras
-        # F7 (audit 2026-05-16): catches the same class of drift the
-        # 2026-05-15 deploy-skill bug surfaced — deploy.conf listing a
-        # subset of extras that `uv sync --frozen` then strips. Reads
-        # /etc/sibyl/deploy.conf if present (deploy host), otherwise
-        # validates only the pyproject side from CI.
         run: bash scripts/check-deploy-extras.sh
 
       - name: Sibyl audit pipeline gate (Phase B #14)
-        # Promotes `sibyl audit pipeline` from runnable to required-green
-        # on `pull_request`. The 36+ checks under src/sibyl/auditing/checks/
-        # catch a long tail of code/config drift (anomaly dedup, chat_ops
-        # queue, config presence, dashboard wiring, festina source
-        # freshness, flywheel tournament liveness, model registry
-        # consistency, routines budget, runtime guards, systemd timers).
-        #
-        # CI runs without SIBYL_AUDIT_ENFORCE_PROD=1, so the two
-        # production-only checks (`lessons_store_round_trip`,
-        # `mcp_tools_enumerate`) self-skip with `info` when their
-        # optional extras (`mcp` from `openclaw`, PG from `nfl`) aren't
-        # reachable. gmk's /etc/sibyl/env sets ENFORCE_PROD=1 so the
-        # pre-flight `sibyl audit pipeline` there still gates on import.
-        #
-        # `--no-write-lessons` keeps the lessons table clean in CI.
-        # Default `--fail-on-block-deploy` exits non-zero only on
-        # block_deploy findings; WARN findings (host-state artifacts,
-        # tournament leaderboards, etc.) don't fail CI.
+        # The 36+ checks under src/sibyl/auditing/checks/ catch a long tail
+        # of code/config drift. CI runs without SIBYL_AUDIT_ENFORCE_PROD=1
+        # so production-only checks self-skip. --no-write-lessons keeps the
+        # lessons table clean; --fail-on-block-deploy (default) exits
+        # non-zero only on block_deploy findings.
         run: uv run sibyl audit pipeline --no-write-lessons

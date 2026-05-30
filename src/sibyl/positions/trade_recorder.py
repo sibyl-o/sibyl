@@ -81,6 +81,7 @@ class TradeRecorder:
         feature_snapshot: dict[str, Any] | None = None,
         model_version_id: str | None = None,
         active_lesson_ids: list[int] | None = None,
+        active_playbook_ids: list[int] | None = None,
         regime_tag: str | None = None,
         decision_path: str | None = None,
         extras: dict[str, Any] | None = None,
@@ -101,6 +102,11 @@ class TradeRecorder:
             raise ValueError(f"price_cents must be >= 0, got {price_cents}")
 
         ts = ts or datetime.now(UTC)
+        # Playbook attribution rides in extras (no schema change) so
+        # ConditioningEval can later slice lift by playbook alongside lesson.
+        extras_payload = dict(extras or {})
+        if active_playbook_ids:
+            extras_payload["active_playbook_ids"] = [int(p) for p in active_playbook_ids]
         with self._db.transaction() as conn, conn.cursor() as cur:
             cur.execute(
                 """
@@ -133,7 +139,7 @@ class TradeRecorder:
                     active_lesson_ids,
                     regime_tag,
                     decision_path,
-                    json.dumps(extras or {}),
+                    json.dumps(extras_payload),
                 ),
             )
             row = cur.fetchone()

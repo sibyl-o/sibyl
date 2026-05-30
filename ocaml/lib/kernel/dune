@@ -1,0 +1,6 @@
+(library
+ (name sibyl_kernel)
+ (public_name sibyl_dx.kernel)
+ (libraries core yojson sibyl_pricing sibyl_nn sibyl_contract)
+ (preprocess
+  (pps ppx_jane ppx_yojson_conv)))

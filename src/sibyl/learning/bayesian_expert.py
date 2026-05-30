@@ -385,10 +385,18 @@ class BayesianExpert:
         diag = artifact.get("diagnostics", {})
         max_rhat = diag.get("max_rhat") if "max_rhat" in diag else diag.get("rhat_max")
         min_ess = diag.get("min_ess_ratio") if "min_ess_ratio" in diag else diag.get("ess_bulk_min")
-        if max_rhat is not None and max_rhat > 1.05:
+        # Convergence threshold matches the export-side gate
+        # (cli/training.py: `converged = max_rhat <= 1.01`). This stays a
+        # structured WARNING, not a hard load-time gate yet (roadmap B0):
+        # tightening from the old 1.05 surfaces marginal posteriors without
+        # taking a domain offline. The offending parameter name is included
+        # when the artifact records it (max_rhat_param / rhat_max_param).
+        if max_rhat is not None and max_rhat > 1.01:
+            rhat_param = diag.get("max_rhat_param") or diag.get("rhat_max_param")
             logger.warning(
-                "Rhat > 1.05 (%s) in %s — MCMC may not have converged",
+                "Rhat %.4f > 1.01%s in %s — MCMC convergence questionable",
                 max_rhat,
+                f" (param {rhat_param})" if rhat_param else "",
                 p,
             )
         if min_ess is not None and min_ess < 0.1:

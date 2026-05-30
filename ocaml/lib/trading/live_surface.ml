@@ -204,17 +204,23 @@ let calibrate_all
   : underlying_surface list =
   match Sibyl_ipc.Bridge.read_options_chain bridge with
   | Ok (Some chain) ->
-    List.filter_map chain.tickers ~f:(fun ticker_data ->
+    (* Per-underlying calibration is pure, CPU-bound and independent → a natural
+       parallel map (roadmap D3). Default num_domains=1 = sequential = identical
+       to the old List.filter_map; SIBYL_DX_CALIB_DOMAINS opts in. Runs in the
+       synchronous `festina-write` batch path only — NOT the Async trader loop
+       (domainslib + Async do not compose). spot_prices is read-only here, so
+       concurrent Hashtbl reads are safe. *)
+    Parallel.map chain.tickers ~f:(fun (ticker_data : Sibyl_ipc.Message.options_chain_ticker) ->
       let underlying = ticker_data.underlying in
-      let spot = Hashtbl.find spot_prices underlying
-        |> Option.value ~default:0.0 in
-      if Float.(spot <= 0.0) then None
-      else
-        let surface = calibrate_underlying ~underlying ~spot
-          ~contracts:ticker_data.contracts in
-        if Option.is_some surface.svi_params then Some surface
-        else None
-    )
+      let spot = Hashtbl.find spot_prices underlying |> Option.value ~default:0.0 in
+      if Float.(spot <= 0.0)
+      then None
+      else (
+        let surface =
+          calibrate_underlying ~underlying ~spot ~contracts:ticker_data.contracts
+        in
+        if Option.is_some surface.svi_params then Some surface else None))
+    |> List.filter_opt
   | _ -> []
 
 (** Find the richest options to sell (highest z-score) and cheapest to buy (lowest). *)

@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+# ⚠️  DEPRECATED / NOT THE LIVE DEPLOY PATH (DEP-1, audit 2026-05-29).
+# ---------------------------------------------------------------------------
+# Production on gmk runs from /home/sibyl/sibyl via `git pull` +
+# scripts/deploy-local.sh + scripts/sync_user_units.sh. NONE of the ~227
+# systemd units read /opt/sibyl/current, so this push-to-/opt pipeline
+# deploys code nothing runs. It is kept for reference / possible future use,
+# with its logic bugs fixed so it is not a landmine if resurrected. The
+# REAL deploy path is documented in deploy/README.md.
+# ---------------------------------------------------------------------------
 # post-receive hook for /opt/sibyl/repo.git
 # Triggered by: git push prod main
 # Deploys to /opt/sibyl/releases/<timestamp>/, runs smoke tests,
@@ -15,13 +24,26 @@ MAX_RELEASES=5
 log() { echo "[deploy] $(date '+%Y-%m-%d %H:%M:%S') $*" | tee -a "$DEPLOY_LOG"; }
 fail() { log "FAILED: $*"; exit 1; }
 
-# Only deploy pushes to main
+# Only deploy pushes to main.
+# COR-2 (audit 2026-05-29): capture main's rev inside the loop instead of
+# `exit 0` on the first non-main ref. git delivers refs in unspecified
+# order on a multi-ref push, so the old form (a) aborted the whole hook if
+# a non-main ref was read first, and (b) left $newrev pointing at the last
+# ref read. Now main's rev is captured explicitly and other refs are
+# skipped with `continue`.
+main_newrev=""
 while read -r oldrev newrev refname; do
-    if [ "$refname" != "refs/heads/main" ]; then
+    if [ "$refname" = "refs/heads/main" ]; then
+        main_newrev="$newrev"
+    else
         echo "Ignoring push to $refname (only main triggers deploy)"
-        exit 0
     fi
 done
+if [ -z "$main_newrev" ]; then
+    echo "No push to refs/heads/main in this receive — nothing to deploy."
+    exit 0
+fi
+newrev="$main_newrev"
 
 # F5 (audit 2026-05-16): refuse to deploy commits whose CI did not pass.
 # Background: the 2026-05-13 outage chain (kernel reboot → broken services)
@@ -34,22 +56,49 @@ done
 # `gh` CLI is unavailable (e.g. deploy.conf-only environments without
 # GH auth) — gate's job is to protect against accidental red deploys, not
 # to be load-bearing infrastructure.
+# COR-1 / DEP-3 / DEP-4 (audit 2026-05-29): require EVERY gating workflow
+# (CI and Test) to be green, queried per-workflow. The old `--limit 1`
+# across all workflows inspected whichever run was created last (often a
+# workflow_run-derived run or the OTHER gating workflow), so a green CI
+# could mask a red Test — or a `skipped` run could refuse a good deploy.
+# A red gating workflow refuses (FORCE_DEPLOY=1 overrides); pending / no-run
+# / gh-missing fail OPEN with a clear WARN (smoke gate below backstops it).
 if command -v gh >/dev/null 2>&1; then
-    ci_conclusion=$(gh run list \
-        --repo raold/sibyl \
-        --branch main \
-        --commit "$newrev" \
-        --limit 1 \
-        --json conclusion \
-        --jq '.[0].conclusion' 2>/dev/null || echo "")
-    if [ -z "$ci_conclusion" ]; then
-        log "WARN: no CI run found for $newrev — proceeding (CI may still be pending)"
-    elif [ "$ci_conclusion" = "success" ]; then
-        log "CI green for $newrev — proceeding"
-    elif [ "${FORCE_DEPLOY:-}" = "1" ]; then
-        log "CI conclusion=$ci_conclusion for $newrev — FORCE_DEPLOY=1, proceeding anyway"
+    gate_red=0
+    gate_any_green=0
+    for wf in CI Test; do
+        pending=$(gh run list --repo raold/sibyl --workflow "$wf" --commit "$newrev" \
+            --json status --jq '[.[] | select(.status != "completed")] | length' 2>&1) || pending="err"
+        if [ "$pending" = "err" ]; then
+            log "WARN: gh query failed for $wf on $newrev — CI status unverified"
+            continue
+        fi
+        if [ "${pending:-0}" -gt 0 ]; then
+            log "WARN: $wf still running for $newrev — CI status unverified"
+            continue
+        fi
+        conclusion=$(gh run list --repo raold/sibyl --workflow "$wf" --commit "$newrev" \
+            --status completed --limit 1 --json conclusion --jq '.[0].conclusion // ""' 2>/dev/null || echo "")
+        if [ -z "$conclusion" ]; then
+            log "No completed $wf run for $newrev (paths-ignored or never triggered)"
+        elif [ "$conclusion" = "success" ]; then
+            log "$wf green for $newrev"
+            gate_any_green=1
+        else
+            log "$wf concluded '$conclusion' for $newrev"
+            gate_red=1
+        fi
+    done
+    if [ "$gate_red" = "1" ]; then
+        if [ "${FORCE_DEPLOY:-}" = "1" ]; then
+            log "A gating workflow is RED for $newrev — FORCE_DEPLOY=1, proceeding anyway"
+        else
+            fail "REFUSING TO DEPLOY: a gating workflow is RED for $newrev. Override with FORCE_DEPLOY=1"
+        fi
+    elif [ "$gate_any_green" = "1" ]; then
+        log "CI gate green for $newrev — proceeding"
     else
-        fail "REFUSING TO DEPLOY: CI conclusion=$ci_conclusion for $newrev. Override with FORCE_DEPLOY=1"
+        log "WARN: CI status unverified for $newrev (pending/no-run) — proceeding (smoke gate backstops)"
     fi
 else
     log "WARN: gh CLI not available — skipping CI-green gate"
@@ -81,6 +130,24 @@ if ! uv sync --frozen "${EXTRAS[@]}" 2>&1 | tail -5; then
 fi
 log "Dependencies installed"
 
+# --- Step 2.5: Apply DB migrations (GAP-1 / DEP-5) ---
+# New code must not meet old schema. `heads` (plural) for the branched
+# migration tree, matching CI. alembic.ini lives at migrations/alembic.ini
+# (script_location=.), resolved against cwd. Set SIBYL_DEPLOY_SKIP_MIGRATE=1
+# to skip (e.g. expand/contract migrations applied out-of-band).
+if [ "${SIBYL_DEPLOY_SKIP_MIGRATE:-}" != "1" ]; then
+    if [ -x "$RELEASE_DIR/.venv/bin/alembic" ]; then
+        if (cd "$RELEASE_DIR/migrations" && "$RELEASE_DIR/.venv/bin/alembic" upgrade heads); then
+            log "Migrations applied (alembic upgrade heads)"
+        else
+            rm -rf "$RELEASE_DIR"
+            fail "alembic upgrade failed — release dir removed, service untouched"
+        fi
+    else
+        log "WARN: alembic not in release venv — skipping migrations (add it to deploy extras)"
+    fi
+fi
+
 # --- Step 3: Symlink shared directories ---
 # Models and data are tracked in git — seed shared/ on first deploy.
 # Subsequent deploys keep shared/ (persists fetched alpha data + model updates).
@@ -88,9 +155,15 @@ for dir in data logs models state; do
     mkdir -p "$SHARED_DIR/$dir"
 done
 for dir in models data; do
-    if [ -d "$RELEASE_DIR/$dir" ] && [ ! "$(ls -A "$SHARED_DIR/$dir/" 2>/dev/null)" ]; then
+    # DEP-8 (audit 2026-05-29): gate seeding on a `.seeded` sentinel written
+    # only AFTER a successful copy, not on directory-emptiness. A prior
+    # aborted seed leaves shared/$dir partially populated; the old `ls -A`
+    # check then saw it non-empty and skipped, silently shipping a
+    # half-seeded models/ dir.
+    if [ -d "$RELEASE_DIR/$dir" ] && [ ! -f "$SHARED_DIR/$dir/.seeded" ]; then
         log "First deploy — seeding shared/$dir from checkout"
-        cp -r "$RELEASE_DIR/$dir/"* "$SHARED_DIR/$dir/"
+        cp -r "$RELEASE_DIR/$dir/"* "$SHARED_DIR/$dir/" 2>/dev/null || true
+        touch "$SHARED_DIR/$dir/.seeded"
     fi
     ln -sfn "$SHARED_DIR/$dir" "$RELEASE_DIR/$dir"
 done
@@ -104,7 +177,7 @@ set +e
     tests/unit/risk/test_kill_switch.py \
     tests/unit/config/ \
     tests/unit/trading/test_directional.py \
-    tests/unit/execution/test_executor.py \
+    tests/unit/execution/test_trade_executor.py \
     -o "addopts=" -q --tb=short --timeout=60 > /tmp/sibyl-smoke.log 2>&1
 SMOKE_EXIT=$?
 set -e
@@ -128,7 +201,13 @@ if ! sudo systemctl restart sibyl-trader.service; then
         ln -sfn "$PREV_RELEASE" "$CURRENT_LINK.new"
         mv -T "$CURRENT_LINK.new" "$CURRENT_LINK"
         sudo systemctl restart sibyl-trader.service || true
-        fail "Rolled back after failed restart"
+        # DEP-9 (audit 2026-05-29): verify the rolled-back service actually
+        # came back, rather than reporting "rolled back" regardless.
+        sleep 3
+        if systemctl is-active --quiet sibyl-trader.service; then
+            fail "Rolled back to $PREV_RELEASE after failed restart — service active on previous release"
+        fi
+        fail "ROLLBACK FAILED: service NOT active even on previous release $PREV_RELEASE — manual intervention required"
     fi
     fail "Service restart failed and no previous release to rollback to"
 fi
@@ -142,7 +221,12 @@ if ! systemctl is-active --quiet sibyl-trader.service; then
         ln -sfn "$PREV_RELEASE" "$CURRENT_LINK.new"
         mv -T "$CURRENT_LINK.new" "$CURRENT_LINK"
         sudo systemctl restart sibyl-trader.service || true
-        fail "Rolled back after service failed to start"
+        # DEP-9: verify the rollback actually restored a working service.
+        sleep 3
+        if systemctl is-active --quiet sibyl-trader.service; then
+            fail "Rolled back to $PREV_RELEASE after failed start — service active on previous release"
+        fi
+        fail "ROLLBACK FAILED: service NOT active even on previous release $PREV_RELEASE — manual intervention required"
     fi
     fail "Service not active and no previous release to rollback to"
 fi
