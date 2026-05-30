@@ -34,11 +34,17 @@ type daily_attribution =
 
     The Greeks-based estimate may not exactly match the actual P&L due to
     discrete hedging, bid-ask, and higher-order effects. The residual
-    captures this gap. *)
+    captures this gap.
+
+    [multiplier] is the contracts→underlying-units factor (default 100 for
+    listed equity options; pass 1.0 for Deribit crypto options, where one
+    contract is one coin). *)
 let compute_daily
+    ?(multiplier = 100.0)
     ~(positions : (Sibyl_contract.Greeks.t * float * float * int * bool) list)
     ~(total_pnl_cents : int)
     ~(date : string)
+    ()
   : daily_attribution =
   let delta_pnl = ref 0.0 in
   let gamma_pnl = ref 0.0 in
@@ -47,7 +53,7 @@ let compute_daily
 
   List.iter positions ~f:(fun (greeks, spot_change, vol_change, qty, is_short) ->
     let sign = if is_short then -1.0 else 1.0 in
-    let q = Float.of_int qty *. sign *. 100.0 in  (* 100 multiplier per contract *)
+    let q = Float.of_int qty *. sign *. multiplier in
 
     (* Delta P&L = delta × dS × qty × multiplier *)
     delta_pnl := !delta_pnl +. (greeks.delta *. spot_change *. q);
@@ -62,10 +68,13 @@ let compute_daily
     vega_pnl := !vega_pnl +. (greeks.vega *. vol_change *. q);
   );
 
-  let d = Float.to_int !delta_pnl in
-  let g = Float.to_int !gamma_pnl in
-  let t = Float.to_int !theta_pnl in
-  let v = Float.to_int !vega_pnl in
+  (* Round to nearest cent (cents-not-floats rule); Float.to_int alone
+     truncates toward zero and would bias each component low. *)
+  let to_cents x = Float.to_int (Float.round_nearest x) in
+  let d = to_cents !delta_pnl in
+  let g = to_cents !gamma_pnl in
+  let t = to_cents !theta_pnl in
+  let v = to_cents !vega_pnl in
   let residual = total_pnl_cents - d - g - t - v in
 
   { date; total_pnl_cents;
