@@ -178,6 +178,18 @@ class RBridge:
         )
         return result
 
+    def fit_garch(self, returns: list[float]) -> dict[str, Any]:
+        """Fit GARCH(1,1) via rugarch (roadmap Thread C).
+
+        ``returns`` are (zero-mean) period returns. Returns the fitted
+        ``omega``/``alpha``/``beta`` + ``log_likelihood``/``converged``.
+        rugarch's quasi-ML solver is more robust than the hand-rolled
+        ``scipy.optimize`` loop in ``trading.garch_vol``; callers keep that
+        loop as the fallback when the worker (or rugarch) is absent.
+        """
+        result: dict[str, Any] = self.request("fit_garch", {"returns": returns})
+        return result
+
     def close(self) -> None:
         with self._lock:
             self._kill_proc()

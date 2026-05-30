@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -73,11 +74,18 @@ class GARCHVolPredictor:
     def is_fitted(self) -> bool:
         return self._params is not None and self._params.converged
 
-    def fit(self, returns: np.ndarray) -> GARCHParams:
+    def fit(self, returns: np.ndarray, *, rbridge: Any | None = None) -> GARCHParams:
         """Fit GARCH(1,1) to return series via MLE.
 
         Args:
             returns: Array of log returns (or simple returns).
+            rbridge: Optional :class:`sibyl.ipc.r_bridge.RBridge`. When supplied,
+                the fit is attempted via rugarch (a more robust quasi-ML solver)
+                through the warm R worker; on ANY failure — worker absent,
+                rugarch not installed, non-convergence, malformed response — this
+                falls through to the scipy path below, unchanged (ADR-008
+                fallback guarantee). The downstream conditional-variance /
+                forecast machinery is identical either way.
 
         Returns:
             GARCHParams with fitted coefficients.
@@ -101,6 +109,13 @@ class GARCHVolPredictor:
             return self._params
 
         self._returns = r
+
+        # roadmap Thread C: prefer rugarch when an R worker is supplied; fall
+        # through to the scipy MLE on any failure.
+        if rbridge is not None and self._fit_via_rbridge(r, rbridge):
+            assert self._params is not None
+            return self._params
+
         var_r = float(np.var(r))
         if var_r <= 0:
             var_r = 1e-8
@@ -159,6 +174,46 @@ class GARCHVolPredictor:
             self._conditional_var = None
 
         return self._params
+
+    def _fit_via_rbridge(self, r: np.ndarray, rbridge: Any) -> bool:
+        """Fit GARCH(1,1) via rugarch through the R worker.
+
+        Returns True on a clean, converged, stationary fit (and sets
+        ``_params``/``_conditional_var``); returns False on ANY problem so
+        :meth:`fit` falls through to the scipy path (ADR-008 fallback).
+        """
+        try:
+            res = rbridge.fit_garch(r.tolist())
+        except Exception:
+            logger.warning("R GARCH fit failed; falling back to scipy", exc_info=True)
+            return False
+        try:
+            omega = float(res["omega"])
+            alpha = float(res["alpha"])
+            beta = float(res["beta"])
+            ll = float(res.get("log_likelihood", float("nan")))
+            converged = bool(res["converged"])
+        except (KeyError, TypeError, ValueError):
+            logger.warning("R GARCH result malformed (%r); falling back to scipy", res)
+            return False
+
+        # Reject anything not a valid, converged, stationary GARCH(1,1).
+        if not converged or not (omega > 0.0 and 0.0 <= alpha < 1.0 and 0.0 <= beta < 1.0):
+            return False
+        if alpha + beta >= 1.0:  # enforce stationarity, as the scipy path does
+            total = alpha + beta
+            alpha = alpha / total * 0.999
+            beta = beta / total * 0.999
+
+        self._params = GARCHParams(
+            omega=omega,
+            alpha=alpha,
+            beta=beta,
+            log_likelihood=ll,
+            converged=True,
+        )
+        self._conditional_var = self._compute_cond_var(r, omega, alpha, beta)
+        return True
 
     def predict_vol_increase(self) -> bool:
         """Predict whether next-period vol will be higher than current.

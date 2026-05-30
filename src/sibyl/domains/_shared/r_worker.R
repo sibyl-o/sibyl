@@ -37,13 +37,16 @@ respond <- function(obj) {
   flush(stdout())
 }
 
-METHODS <- c("ping", "fit_evt")
+METHODS <- c("ping", "fit_evt", "fit_garch")
 
 handle_ping <- function(params) {
   list(
     pong = TRUE,
     methods = METHODS,
-    evd_version = as.character(utils::packageVersion("evd"))
+    evd_version = as.character(utils::packageVersion("evd")),
+    # rugarch is loaded lazily by fit_garch (heavy C++ dep); report presence so
+    # callers can pick the R path vs the scipy fallback without a failed call.
+    rugarch_available = requireNamespace("rugarch", quietly = TRUE)
   )
 }
 
@@ -99,10 +102,52 @@ handle_fit_evt <- function(params) {
   )
 }
 
+# GARCH(1,1) via rugarch (roadmap Thread C). rugarch's quasi-ML solver is more
+# robust than the hand-rolled scipy.optimize loop in trading.garch_vol; this
+# returns the same (omega, alpha, beta) so the Python side reuses its existing
+# conditional-variance / forecast machinery. rugarch is loaded lazily (heavy
+# C++ dep) so the worker still STARTS without it — only this method errors,
+# which the Python caller maps to its scipy fallback.
+handle_fit_garch <- function(params) {
+  if (!requireNamespace("rugarch", quietly = TRUE)) {
+    stop("rugarch not installed (renv::install('rugarch') on the host)")
+  }
+  suppressMessages(suppressWarnings(require(rugarch, quietly = TRUE)))
+
+  r <- as.numeric(params$returns)
+  r <- r[is.finite(r)]
+  if (length(r) < 30L) stop("need >= 30 finite returns to fit GARCH(1,1)")
+
+  spec <- rugarch::ugarchspec(
+    variance.model = list(model = "sGARCH", garchOrder = c(1L, 1L)),
+    # Zero-mean: matches trading.garch_vol's convention (it models r^2 directly,
+    # no mean term), so the returned omega/alpha/beta are directly comparable.
+    mean.model = list(armaOrder = c(0L, 0L), include.mean = FALSE),
+    distribution.model = "norm"
+  )
+  fit <- tryCatch(
+    rugarch::ugarchfit(spec, data = r, solver = "hybrid"),
+    error = function(e) stop(sprintf("ugarchfit failed: %s", conditionMessage(e)))
+  )
+  cf <- rugarch::coef(fit)
+  conv <- tryCatch(isTRUE(fit@fit$convergence == 0L), error = function(e) FALSE)
+  ll <- tryCatch(as.numeric(rugarch::likelihood(fit)), error = function(e) NA_real_)
+
+  list(
+    omega = as.numeric(cf["omega"]),
+    alpha = as.numeric(cf["alpha1"]),
+    beta = as.numeric(cf["beta1"]),
+    log_likelihood = ll,
+    converged = conv,
+    n = length(r)
+  )
+}
+
 dispatch <- function(method, params) {
   switch(method,
     ping = handle_ping(params),
     fit_evt = handle_fit_evt(params),
+    fit_garch = handle_fit_garch(params),
     stop(sprintf("unknown method: %s", method))
   )
 }
