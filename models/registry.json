@@ -5327,7 +5327,7 @@
   "crypto_20260528_0200": {
     "domain": "crypto",
     "version": 0,
-    "path": "/home/sibyl/sibyl/models/crypto_20260528_0200",
+    "path": "models/_archive/crypto_20260528_0200",
     "status": "experimental",
     "trained_at": "2026-05-28T02:12:13.144752+00:00",
     "registered_at": "2026-05-28T02:12:13.533203+00:00",
@@ -5520,7 +5520,7 @@
   "crypto_20260528_0800": {
     "domain": "crypto",
     "version": 0,
-    "path": "/home/sibyl/sibyl/models/crypto_20260528_0800",
+    "path": "models/_archive/crypto_20260528_0800",
     "status": "experimental",
     "trained_at": "2026-05-28T08:14:36.712216+00:00",
     "registered_at": "2026-05-28T08:14:37.354805+00:00",
@@ -5713,7 +5713,7 @@
   "crypto_20260528_1400": {
     "domain": "crypto",
     "version": 0,
-    "path": "/home/sibyl/sibyl/models/crypto_20260528_1400",
+    "path": "models/_archive/crypto_20260528_1400",
     "status": "experimental",
     "trained_at": "2026-05-28T14:14:24.377570+00:00",
     "registered_at": "2026-05-28T14:14:24.760627+00:00",
