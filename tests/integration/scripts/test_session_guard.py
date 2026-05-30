@@ -93,7 +93,7 @@ def test_guard_blocks_claude_branch_commit_from_main(repo: Path) -> None:
     _run(["git", "add", "f.txt"], cwd=repo, check=True)
     r = _run(["git", "commit", "-m", "should-fail"], cwd=repo)
     assert r.returncode != 0, r.stdout + r.stderr
-    assert "claude/* commits forbidden from main checkout" in r.stderr
+    assert "forbidden from the main checkout" in r.stderr
 
 
 def test_guard_allows_main_branch_commit_from_main(repo: Path) -> None:
@@ -208,7 +208,7 @@ def test_session_start_aborts_main_checkout_on_claude_branch(repo: Path) -> None
     _run(["git", "checkout", "-qb", "claude/main-precursor"], cwd=repo, check=True)
     r = _run([str(SESSION_START)], cwd=repo)
     assert r.returncode == 2, r.stdout + r.stderr
-    assert "main checkout sitting on claude/* branch" in r.stderr
+    assert "MAIN CHECKOUT on" in r.stderr
 
 
 def test_session_start_clean_main(repo: Path) -> None:
@@ -358,4 +358,4 @@ def test_install_hook_on_main_checkout(repo: Path) -> None:
     _run(["git", "add", "f.txt"], cwd=repo, check=True)
     commit = _run(["git", "commit", "-m", "should-fail"], cwd=repo)
     assert commit.returncode != 0, commit.stdout + commit.stderr
-    assert "claude/* commits forbidden" in commit.stderr
+    assert "forbidden from the main checkout" in commit.stderr
