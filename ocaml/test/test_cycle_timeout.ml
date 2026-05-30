@@ -268,6 +268,62 @@ let test_signal_sets_running_false () =
     Alcotest.(check int) "no cycles run" 0 state.cycle_count;
     return ())
 
+(* ── IPC staleness circuit-breaker (roadmap D2) ────── *)
+
+(* A bridge pointing at an empty dir: the heartbeat file never exists, so
+   [check_sibyl_alive] returns false every cycle (deterministically stale).
+   We call run_strategy_cycle directly — the run_with_strategy loop writes a
+   heartbeat after each cycle, which would mask the staleness. *)
+let stale_bridge () =
+  let dir = Core_unix.mkdtemp "/tmp/d2_breaker_test_" in
+  Sibyl_ipc.Bridge.create ~base_dir:dir ()
+
+let d2_setup () =
+  let%bind result = Sibyl_exchange.Paper.connect () in
+  let conn = Result.ok_exn result in
+  Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+  let state = PaperTrader.create_state conn in
+  let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+  let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+  let strategy = make_strategy () in
+  return (state, kill_switch, risk_limits, strategy)
+
+let test_ipc_staleness_breaker_trips () =
+  run_async (fun () ->
+    let bridge = stale_bridge () in
+    let%bind (state, kill_switch, risk_limits, strategy) = d2_setup () in
+    let cycle () =
+      PaperTrader.run_strategy_cycle state ~instruments:[ btc_perp ]
+        ~strategy ~kill_switch ~risk_limits ~bridge
+        ~ipc_staleness_max_consecutive:2 ()
+    in
+    let%bind _ = cycle () in
+    Alcotest.(check int) "1 consecutive stale" 1 state.consecutive_ipc_stale;
+    Alcotest.(check bool) "not tripped at 1" true
+      (Result.is_ok (Sibyl_risk.Kill_switch.check kill_switch));
+    let%bind _ = cycle () in
+    Alcotest.(check int) "2 consecutive stale" 2 state.consecutive_ipc_stale;
+    Alcotest.(check bool) "tripped at threshold 2" true
+      (Result.is_error (Sibyl_risk.Kill_switch.check kill_switch));
+    return ())
+
+let test_ipc_staleness_no_param_never_trips () =
+  run_async (fun () ->
+    let bridge = stale_bridge () in
+    let%bind (state, kill_switch, risk_limits, strategy) = d2_setup () in
+    let cycle () =
+      (* No ~ipc_staleness_max_consecutive → default behavior: warn-only. *)
+      PaperTrader.run_strategy_cycle state ~instruments:[ btc_perp ]
+        ~strategy ~kill_switch ~risk_limits ~bridge ()
+    in
+    let%bind _ = cycle () in
+    let%bind _ = cycle () in
+    let%bind _ = cycle () in
+    Alcotest.(check bool) "counter still advances" true (state.consecutive_ipc_stale >= 1);
+    Alcotest.(check bool) "never tripped without the gate" true
+      (Result.is_ok (Sibyl_risk.Kill_switch.check kill_switch));
+    return ())
+
 (* ── Runner ─────────────────────────────────────────── *)
 
 let () =
@@ -286,4 +342,8 @@ let () =
       , [ Alcotest.test_case "default" `Quick test_config_timeout_default ] )
     ; ( "signal"
       , [ Alcotest.test_case "sets_running_false" `Quick test_signal_sets_running_false ] )
+    ; ( "ipc_staleness_breaker"
+      , [ Alcotest.test_case "trips_after_threshold" `Quick test_ipc_staleness_breaker_trips
+        ; Alcotest.test_case "no_param_never_trips" `Quick test_ipc_staleness_no_param_never_trips
+        ] )
     ]

@@ -10,7 +10,8 @@ open! Core
 let greeks ~delta ~gamma ~theta ~vega : Sibyl_contract.Greeks.t =
   { delta; gamma; theta; vega; rho = 0.0 }
 
-(* q (per position) = qty * sign * 100; sign = -1 when short. *)
+(* q (per position) = qty * sign * multiplier; sign = -1 when short;
+   multiplier defaults to 100 (listed equity options). *)
 
 let test_single_long () =
   let g = greeks ~delta:0.5 ~gamma:0.02 ~theta:(-0.1) ~vega:0.3 in
@@ -19,6 +20,7 @@ let test_single_long () =
       ~positions:[ (g, 2.0, 0.01, 10, false) ]
       ~total_pnl_cents:1000
       ~date:"2026-05-29"
+      ()
   in
   (* q = 10 * +1 * 100 = 1000 *)
   Alcotest.(check int) "delta" 1000 a.delta_pnl_cents (* 0.5 * 2 * 1000 *);
@@ -36,6 +38,7 @@ let test_short_flips_sign () =
       ~positions:[ (g, 2.0, 0.01, 10, true) ]
       ~total_pnl_cents:0
       ~date:"d"
+      ()
   in
   (* q = 10 * -1 * 100 = -1000 ; every component flips vs the long case *)
   Alcotest.(check int) "delta" (-1000) a.delta_pnl_cents;
@@ -53,21 +56,48 @@ let test_multi_position_delta_sums () =
       ~positions:[ (g1, 1.0, 0.0, 2, false); (g2, 1.0, 0.0, 4, false) ]
       ~total_pnl_cents:0
       ~date:"d"
+      ()
   in
   (* p1: 0.5 * 1 * 200 = +100 ; p2: -0.25 * 1 * 400 = -100 ; sum 0 *)
   Alcotest.(check int) "delta sum" 0 a.delta_pnl_cents
 
-let test_truncation_toward_zero () =
-  let g = greeks ~delta:0.333 ~gamma:0.0 ~theta:0.0 ~vega:0.0 in
-  let a =
+let test_rounds_to_nearest_cent () =
+  (* 0.336 * 1 * 100 = 33.6 -> round-to-nearest -> 34 (truncation would give 33).
+     The negative mirror -0.336 -> -33.6 -> -34. Locks the cents-not-floats
+     rounding fix (roadmap D4: Float.to_int truncated and biased components low). *)
+  let gp = greeks ~delta:0.336 ~gamma:0.0 ~theta:0.0 ~vega:0.0 in
+  let ap =
     Sibyl_trading.Pnl_attribution.compute_daily
-      ~positions:[ (g, 1.0, 0.0, 1, false) ]
+      ~positions:[ (gp, 1.0, 0.0, 1, false) ]
       ~total_pnl_cents:0
       ~date:"d"
+      ()
   in
-  (* 0.333 * 1 * 100 = 33.3 -> Float.to_int truncates toward zero -> 33.
-     (Documents the cents-truncation noted in ADR-006 / roadmap D4.) *)
-  Alcotest.(check int) "trunc" 33 a.delta_pnl_cents
+  Alcotest.(check int) "rounds 33.6 up" 34 ap.delta_pnl_cents;
+  let gn = greeks ~delta:(-0.336) ~gamma:0.0 ~theta:0.0 ~vega:0.0 in
+  let an =
+    Sibyl_trading.Pnl_attribution.compute_daily
+      ~positions:[ (gn, 1.0, 0.0, 1, false) ]
+      ~total_pnl_cents:0
+      ~date:"d"
+      ()
+  in
+  Alcotest.(check int) "rounds -33.6 down" (-34) an.delta_pnl_cents
+
+let test_multiplier_one_for_crypto () =
+  (* Deribit crypto options: one contract = one coin, so multiplier = 1.0
+     (not the listed-equity-options default of 100). *)
+  let g = greeks ~delta:0.5 ~gamma:0.0 ~theta:0.0 ~vega:0.0 in
+  let a =
+    Sibyl_trading.Pnl_attribution.compute_daily
+      ~multiplier:1.0
+      ~positions:[ (g, 2.0, 0.0, 10, false) ]
+      ~total_pnl_cents:0
+      ~date:"d"
+      ()
+  in
+  (* q = 10 * +1 * 1 = 10 ; delta P&L = 0.5 * 2 * 10 = 10 (would be 1000 at x100) *)
+  Alcotest.(check int) "delta at multiplier=1" 10 a.delta_pnl_cents
 
 let test_to_string_has_components () =
   let g = greeks ~delta:0.5 ~gamma:0.0 ~theta:0.0 ~vega:0.0 in
@@ -76,6 +106,7 @@ let test_to_string_has_components () =
       ~positions:[ (g, 2.0, 0.0, 1, false) ]
       ~total_pnl_cents:200
       ~date:"d"
+      ()
   in
   let s = Sibyl_trading.Pnl_attribution.to_string a in
   Alcotest.(check bool) "has delta glyph" true (String.is_substring s ~substring:"\xce\x94");
@@ -143,7 +174,8 @@ let () =
       , [ Alcotest.test_case "single_long" `Quick test_single_long
         ; Alcotest.test_case "short_flips_sign" `Quick test_short_flips_sign
         ; Alcotest.test_case "multi_position_delta_sums" `Quick test_multi_position_delta_sums
-        ; Alcotest.test_case "truncation_toward_zero" `Quick test_truncation_toward_zero
+        ; Alcotest.test_case "rounds_to_nearest_cent" `Quick test_rounds_to_nearest_cent
+        ; Alcotest.test_case "multiplier_one_for_crypto" `Quick test_multiplier_one_for_crypto
         ; Alcotest.test_case "to_string_components" `Quick test_to_string_has_components
         ] )
     ; ( "ipc_export"

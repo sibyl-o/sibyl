@@ -51,6 +51,9 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; mutable pending_slices : pending_slice list
     ; mutable last_regime : Regime.regime_state option
     ; mutable local_positions : position list  (** Locally tracked positions for reconciliation *)
+    ; mutable consecutive_ipc_stale : int
+      (** Cross-cycle count of consecutive stale/missing IPC cycles (roadmap D2
+          staleness circuit-breaker). Reset to 0 on the first fresh cycle. *)
     }
 
   (** Create initial state from a connection. *)
@@ -62,6 +65,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; pending_slices = []
     ; last_regime = None
     ; local_positions = []
+    ; consecutive_ipc_stale = 0
     }
 
   (** Execute a single signal by placing an order. *)
@@ -196,6 +200,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(pnl_tracker : Pnl_tracker.t option)
     ?(logger : Dx_log.t option)
     ?(ipc_heartbeat_timeout_s : float option)
+    ?(ipc_staleness_max_consecutive : int option)
     ?(metrics : Sibyl_monitoring.Metrics.t option)
     ()
     =
@@ -238,24 +243,73 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             ~reason:(sprintf "IPC halt from %s: %s" halt.source halt.reason)
         | _ -> ())
      | None -> ());
-    (* IPC: heartbeat staleness check *)
-    (match bridge, logger with
-     | Some b, Some l ->
+    (* IPC: heartbeat + file-presence staleness (roadmap D2). The per-cycle
+       freshness verdict is produced by the [Sibyl_ipc.Staleness] effect handler
+       — one [classify] = the single source of freshness policy, read sites just
+       perform [read_ipc] and react to Some/None. Performed in this SYNCHRONOUS
+       section (no Async bind) as the effect requires. The consecutive-stale
+       count lives in [state] because the staleness concern spans cycles, not a
+       single call. Default (ipc_staleness_max_consecutive = None) is unchanged:
+       warn-only, no escalation. *)
+    let stale_this_cycle = ref false in
+    (match bridge with
+     | Some b ->
+       let module S = Sibyl_ipc.Staleness in
        let max_age = Option.value ipc_heartbeat_timeout_s ~default:60.0 in
-       if not (Sibyl_ipc.Bridge.check_sibyl_alive b ~max_age_s:max_age) then
-         Dx_log.log_event l ~level:Warn ~event:"ipc_heartbeat_stale"
-           ~fields:[ "max_age_s", `Float max_age ]
-     | _ -> ());
-    (* IPC: file presence check (every 10 cycles) *)
-    (match bridge, logger with
-     | Some b, Some l when state.cycle_count > 0 && state.cycle_count % 10 = 0 ->
-       let status = Sibyl_ipc.Bridge.check_files b in
-       if not status.signals_present || not status.regime_present then
-         Dx_log.log_event l ~level:Warn ~event:"ipc_files_missing"
-           ~fields:[ "signals", `Bool status.signals_present
-                   ; "regime", `Bool status.regime_present
-                   ; "halt", `Bool status.halt_present
-                   ; "heartbeat", `Bool status.heartbeat_present ]
+       let check_files_now = state.cycle_count > 0 && state.cycle_count % 10 = 0 in
+       let files_status = lazy (Sibyl_ipc.Bridge.check_files b) in
+       let classify (key : string) : S.freshness =
+         match key with
+         | "heartbeat" ->
+           if Sibyl_ipc.Bridge.check_sibyl_alive b ~max_age_s:max_age
+           then S.Fresh `Null
+           else S.Stale
+         | "files" ->
+           let s = Lazy.force files_status in
+           if s.signals_present && s.regime_present then S.Fresh `Null else S.Missing
+         | _ -> S.Missing
+       in
+       (* max_consecutive is intentionally huge: each read is classified
+          independently within the cycle (never short-circuited); the
+          cross-cycle count is carried in [state] below. *)
+       S.with_circuit_breaker ~max_consecutive:Int.max_value ~classify
+         ~on_trip:(fun () -> ())
+         (fun () ->
+            (match S.read_ipc "heartbeat" with
+             | Some _ -> ()
+             | None ->
+               stale_this_cycle := true;
+               Option.iter logger ~f:(fun l ->
+                 Dx_log.log_event l ~level:Warn ~event:"ipc_heartbeat_stale"
+                   ~fields:[ "max_age_s", `Float max_age ]));
+            if check_files_now then
+              (match S.read_ipc "files" with
+               | Some _ -> ()
+               | None ->
+                 stale_this_cycle := true;
+                 let s = Lazy.force files_status in
+                 Option.iter logger ~f:(fun l ->
+                   Dx_log.log_event l ~level:Warn ~event:"ipc_files_missing"
+                     ~fields:[ "signals", `Bool s.signals_present
+                             ; "regime", `Bool s.regime_present
+                             ; "halt", `Bool s.halt_present
+                             ; "heartbeat", `Bool s.heartbeat_present ])))
+     | None -> ());
+    (* roadmap D2: cross-cycle staleness circuit-breaker, gated default-off.
+       After [n] consecutive stale/missing cycles, trip the kill switch (caught
+       immediately below) instead of logging indefinitely. *)
+    (if !stale_this_cycle
+     then state.consecutive_ipc_stale <- state.consecutive_ipc_stale + 1
+     else state.consecutive_ipc_stale <- 0);
+    (match ipc_staleness_max_consecutive with
+     | Some n when n > 0 && state.consecutive_ipc_stale >= n ->
+       Sibyl_risk.Kill_switch.trip kill_switch
+         ~reason:(sprintf "IPC stale %d consecutive cycles (>= %d)"
+                    state.consecutive_ipc_stale n);
+       Option.iter logger ~f:(fun l ->
+         Dx_log.log_event l ~level:Error_ ~event:"ipc_staleness_breaker_tripped"
+           ~fields:[ "consecutive", `Int state.consecutive_ipc_stale
+                   ; "threshold", `Int n ])
      | _ -> ());
     (* Layer 1: kill switch — checked BEFORE margin gate (cheapest, highest severity) *)
     match Sibyl_risk.Kill_switch.check kill_switch with
@@ -906,6 +960,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(pnl_tracker : Pnl_tracker.t option)
     ?(cycle_timeout_s : float option)
     ?(ipc_heartbeat_timeout_s : float option)
+    ?(ipc_staleness_max_consecutive : int option)
     ()
     =
     (* Preflight: run connectivity checks before trading loop *)
@@ -939,7 +994,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             ?order_tracker ?margin_cache ?liquidity_config ?data_quality_gate
             ?cvar_gate ?flash_crash ?vol_regime ?bridge_for_regime
             ?regime_max_stale_s ?signal_consumer ?reconciliation_config
-            ?margin_gate_config ?pnl_tracker ?logger ?ipc_heartbeat_timeout_s ()
+            ?margin_gate_config ?pnl_tracker ?logger ?ipc_heartbeat_timeout_s
+            ?ipc_staleness_max_consecutive ()
         in
         let%bind result =
           match cycle_timeout_s with
