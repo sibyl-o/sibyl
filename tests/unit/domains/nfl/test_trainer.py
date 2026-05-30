@@ -150,17 +150,20 @@ class TestTemporalSplit:
 class TestTrainPipeline:
     """Test the full train() method with synthetic data."""
 
+    @pytest.fixture(autouse=True)
+    def _seed_global_rng(self):
+        # Every method here trains a model whose split (ES carve-out) reads
+        # GLOBAL np.random — which under `-n 2` xdist is left in an arbitrary
+        # state by whatever test previously ran on the worker, occasionally
+        # producing a single-class core fold → flaky "y_train has 1 unique
+        # classes". Seeding before each method makes the whole class
+        # deterministic regardless of neighbor order. (2026-05-30: replaces
+        # the per-method seed added in #482, which left sibling methods like
+        # test_train_returns_metrics still flaky.)
+        np.random.seed(0)
+
     def test_train_produces_5_artifacts(self, mock_db, tmp_path):
         """Train with synthetic data, verify 5 files saved."""
-        # Seed GLOBAL np.random (audit 2026-05-29): the synthetic data below
-        # uses isolated RandomState instances, but the trainer's downstream
-        # path (XGBoost subsample / any ambient np.random) reads the global
-        # state — which under `-n 2` xdist is left in an arbitrary state by
-        # whatever test previously ran on the worker. That made the ES
-        # carve-out's core fold occasionally land single-class → flaky
-        # "y_train has 1 unique classes". Seeding global np.random makes the
-        # whole pipeline deterministic regardless of xdist neighbor order.
-        np.random.seed(0)
         # Create synthetic games. The XGBoost flake comes from the
         # trainer's internal early-stopping split: train=15 games
         # carves into core=5 + es=10. The val set has 5 games.
