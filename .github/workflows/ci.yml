@@ -81,6 +81,11 @@ jobs:
         # real files. A renamed/moved test silently bricked the (dormant)
         # post-receive deploy for 2+ months. This lint reds the PR instead.
         run: bash scripts/check_smoke_paths.sh
+      - name: check-session-guards
+        # 2026-05-30: regression test for the session-collision guards
+        # (_claude_git_pretool.sh main-read-only enforcement). Pure bash +
+        # a throwaway /tmp repo — keeps the guards from silently rotting.
+        run: bash scripts/test-session-guards.sh
 
   # Secret scanning — defense-in-depth replacement for GHAS-gated
   # secret scanning push protection (not available on private repos
