@@ -1,0 +1,12 @@
+# Gitignored files copied into every new git worktree (Claude Code feature:
+# https://code.claude.com/docs/en/worktrees.md — gitignore syntax, one per
+# line; tracked files are never duplicated). Lets `claude --worktree` /
+# `sibyl` (no-arg) + subagent worktrees inherit local config that isn't in git.
+#
+# .env carries DB_* + API creds the sibyl CLI needs. NOT .venv — a virtualenv
+# hard-codes absolute paths, so copying it breaks; the `sibyl <tag>` flow runs
+# `uv sync` instead. The bare `sibyl`/`--worktree` form is for inspection; for
+# app work that needs a venv, use `sibyl <tag>`.
+.env
+.env.local
+.env.*.local

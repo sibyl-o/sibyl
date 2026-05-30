@@ -133,21 +133,26 @@ if [[ $is_main_checkout -eq 1 ]] && [[ $main_git_allowed -eq 0 ]]; then
                 "Override (deliberate main maintenance): SIBYL_ALLOW_MAIN_GIT=1 <cmd>"
         fi
     fi
-    # 1b. Block index / commit / history mutation in the main checkout while on
-    #     any non-main branch. (Commits to 'main' itself stay allowed.)
-    if [[ "$current_branch" != "main" ]] \
-       && [[ "$command_str" =~ git[[:space:]]+(add|reset|commit|merge|rebase|stash|cherry-pick)([[:space:]]|$) ]]; then
-        block "git mutation on '$current_branch' from the shared MAIN checkout" \
+    # 1b. Block ALL index / commit / history mutation in the main checkout,
+    #     branch-agnostic. The shared tree is READ-ONLY for sessions — every
+    #     real edit happens in a worktree. Blocking 'main' commits too (not
+    #     just non-main) subsumes the now-retired sibyl-branch-guard's
+    #     "don't accidentally commit to main" rule and makes `sibyl -m`
+    #     genuinely read-only. `git worktree add`, fetch, pull, status, log
+    #     are NOT in the verb set, so worktree creation + inspection still
+    #     work. Deliberate main maintenance: SIBYL_ALLOW_MAIN_GIT=1 <cmd>.
+    if [[ "$command_str" =~ git[[:space:]]+(add|reset|commit|merge|rebase|stash|cherry-pick)([[:space:]]|$) ]]; then
+        block "git mutation in the shared MAIN checkout (read-only for sessions)" \
             "Checkout: $repo_root  (main / primary worktree)" \
-            "Branch:   $current_branch  (not 'main')" \
+            "Branch:   $current_branch" \
             "Command:  $command_str" \
             "" \
-            "Feature-branch work must live in an isolated worktree" \
+            "The shared checkout is read-only — all work happens in worktrees" \
             "(one session = one worktree = one branch):" \
             "" \
             "    sibyl <tag>          # or: scripts/new-claude-session.sh <tag>" \
             "" \
-            "Override (rare): SIBYL_ALLOW_MAIN_GIT=1 <cmd>"
+            "Override (deliberate main maintenance): SIBYL_ALLOW_MAIN_GIT=1 <cmd>"
     fi
 fi
 

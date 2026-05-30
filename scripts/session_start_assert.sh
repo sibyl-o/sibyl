@@ -11,7 +11,21 @@
 # Bypass: SIBYL_SESSION_GUARD_DISABLE=1 short-circuits to exit 0.
 set -uo pipefail
 
+# A globally-EXPORTED SIBYL_SESSION_GUARD_DISABLE silently turns off ALL the
+# session guards (this banner, the PreToolUse main-read-only guard, AND the
+# pre-commit guard). It is meant as a per-command/one-shot escape, NOT a
+# global setting — if it's leaking from the launching shell or `claude`
+# process env, EVERY session runs unprotected and the parallel-collision
+# class is back. Surface it LOUDLY before honoring it (2026-05-30: found set
+# process-wide for a whole session, masking the new guards entirely).
 if [[ -n "${SIBYL_SESSION_GUARD_DISABLE:-}" ]]; then
+    echo "" >&2
+    echo "  ⚠⚠  SIBYL_SESSION_GUARD_DISABLE=1 — ALL sibyl session guards are OFF" >&2
+    echo "      (main-checkout read-only + pre-commit + this banner). If you did" >&2
+    echo "      not mean to disable them, it is leaking from your shell/launch env." >&2
+    echo "      Check with:  env | grep SIBYL_SESSION_GUARD_DISABLE" >&2
+    echo "      Then:        unset SIBYL_SESSION_GUARD_DISABLE   # and relaunch" >&2
+    echo "" >&2
     exit 0
 fi
 

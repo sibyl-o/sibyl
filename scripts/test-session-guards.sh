@@ -10,6 +10,12 @@
 # the SIBYL_ALLOW_MAIN_GIT escape, path-checkout allowances, read-only git, and
 # that isolated worktrees are unaffected.
 set -uo pipefail
+# Hermetic: a leaked SIBYL_SESSION_GUARD_DISABLE (or any escape var) in the
+# ambient env would short-circuit every guard and turn this whole suite into
+# a false-green (exactly the 2026-05-30 footgun). Clear them so the test
+# always exercises the guards' real behavior.
+unset SIBYL_SESSION_GUARD_DISABLE SIBYL_ALLOW_MAIN_GIT \
+      SIBYL_BRANCH_GUARD_DISABLE SIBYL_SESSION_ENTER_GUARD_DISABLE 2>/dev/null || true
 GH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 TMP=$(mktemp -d /tmp/sibyl-guard-test.XXXXXX)
 WT="${TMP}-wt"
@@ -28,12 +34,15 @@ prew() { ( cd "$WT" && echo "{\"tool_input\":{\"command\":\"$1\"}}" | bash "$GH/
 sg()   { ( cd "$1" && bash "$GH/_session-guard.sh" >/dev/null 2>&1; echo $? ); }
 ss()   { ( cd "$1" && bash "$GH/session_start_assert.sh" >/dev/null 2>&1; echo $? ); }
 
-echo "== PreToolUse guard: MAIN checkout, on 'main' =="
+echo "== PreToolUse guard: MAIN checkout, on 'main' (read-only for sessions) =="
 git checkout -q main
-ck "main/main  git commit            ALLOW" 0 "$(pre 'git commit -m x')"
+ck "main/main  git commit            BLOCK" 2 "$(pre 'git commit -m x')"
+ck "main/main  ESCAPE var commit     ALLOW" 0 "$(pre 'SIBYL_ALLOW_MAIN_GIT=1 git commit -m x')"
 ck "main/main  git checkout feature  BLOCK" 2 "$(pre 'git checkout cicd-audit-fixes-2026-05-29')"
 ck "main/main  git switch  feature   BLOCK" 2 "$(pre 'git switch other')"
 ck "main/main  git checkout main      ALLOW" 0 "$(pre 'git checkout main')"
+ck "main/main  git worktree add       ALLOW" 0 "$(pre 'git worktree add ../wt -b x main')"
+ck "main/main  git fetch (read)      ALLOW" 0 "$(pre 'git fetch origin')"
 ck "main/main  git status (read)     ALLOW" 0 "$(pre 'git status')"
 
 echo "== PreToolUse guard: MAIN checkout, on RENAMED feature branch (prefix-evasion) =="
