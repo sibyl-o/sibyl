@@ -421,6 +421,50 @@ class LiveTrader:
         return frozenset(self._clients.keys())
 
     # ------------------------------------------------------------------
+    # Shadow paper-ledger producer (ADR-009 phase 2)
+    # ------------------------------------------------------------------
+
+    def _shadow_ledger_fill(self, order: Any, fill_price: int) -> None:
+        """Append a fill to the shadow paper-ledger event log.
+
+        ADR-009 phase 2: gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1`` and
+        fully fail-soft — the append-only log runs ALONGSIDE the authoritative
+        PnLTracker so a fold can be validated against it before any cutover.
+        Never affects the trading path: any error is swallowed, and the flag
+        is off by default.
+        """
+        import os
+
+        if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+            return
+        try:
+            from sibyl.learning.paper_ledger import (
+                LedgerEvent,
+                append_event,
+                idempotency_key,
+            )
+
+            domain = getattr(self._config, "domain", "") or "unknown"
+            side = getattr(order.side, "value", str(order.side))
+            occurred = datetime.now(UTC)
+            append_event(
+                LedgerEvent(
+                    domain=domain,
+                    event_type="fill",
+                    contract_id=order.contract_id,
+                    side=side,
+                    quantity=order.filled_quantity,
+                    price_cents=fill_price,
+                    occurred_at=occurred,
+                    idempotency_key=idempotency_key(
+                        "fill", order.contract_id, occurred, order.order_id
+                    ),
+                )
+            )
+        except Exception:  # pragma: no cover — shadow path must never break trading
+            logger.debug("shadow paper-ledger append failed", exc_info=True)
+
+    # ------------------------------------------------------------------
     # Checkpoint helper
     # ------------------------------------------------------------------
 
@@ -1652,6 +1696,11 @@ class LiveTrader:
             fill_price,
             order.filled_quantity,
         )
+        # Shadow paper-ledger producer (ADR-009 phase 2, off by default).
+        # Appends the same fill to the append-only event log so a fold can be
+        # validated against the live tracker before any cutover. Fail-soft +
+        # flag-gated — never affects the trading path.
+        self._shadow_ledger_fill(order, fill_price)
         # Broker positions just changed — flag so the next _poll_cycle
         # iteration re-fetches positions before evaluating the next
         # contract.
