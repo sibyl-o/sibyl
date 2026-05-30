@@ -1,7 +1,7 @@
 # ADR-008: R as a Statistical Service (warm worker)
 
 **Date:** 2026-05-29
-**Status:** Accepted (B1 worker + first method shipped; further methods planned)
+**Status:** Accepted (B1 worker + `fit_evt` + `fit_garch` shipped; copula/cointegration planned)
 **Builds on:** the R/Stan Bayesian layer, the file-IPC bridge, and ADR-007 (the
 symmetric OCaml `sibyl-dx serve` daemon — same stdio JSON-RPC shape).
 
@@ -68,13 +68,24 @@ restored.
 
 ## Roadmap (further methods — each is one more dispatch arm + `RBridge` method)
 
-- `fit_garch` (rugarch) → replace the hand-coded GARCH(1,1) MLE in
-  `trading/garch_vol.py`.
+- **`fit_garch` (rugarch) — SHIPPED.** Replaces the hand-coded GARCH(1,1)
+  `scipy.optimize` MLE in `trading/garch_vol.py` with rugarch's more robust
+  quasi-ML solver; `GARCHVolPredictor.fit(returns, rbridge=...)` prefers it and
+  falls through to the scipy loop on any failure. The worker **lazy-loads
+  rugarch** (heavy C++ dep) inside the handler so it still starts without it —
+  only `fit_garch` errors, which the Python side maps to the fallback. rugarch
+  is **not** on the Mac dev box or in CI, so the R method itself is verified on
+  gmk after `renv::install("rugarch")`; the Python integration + fallback are
+  unit-tested with a fake bridge. `ping` reports `rugarch_available`.
 - `fit_copula` (rvinecopulib) → t-copula tail dependence for
-  `risk/stress_scenarios.py` (today Gaussian-only).
+  `risk/stress_scenarios.py` (today Gaussian-only). Same lazy-load + gmk-restore
+  pattern as `fit_garch`.
 - `cointegration` (urca/egcm) → net-new stat-arb capability.
-- `sample_posterior` → live, drift-aware Bayesian credible intervals on top of
-  the static `posterior.json` (ADR-005 / the Bayesian layer), fallback intact.
+- ~~`sample_posterior`~~ → **landed Python-side instead (roadmap B2).** The
+  Bayesian experts already hold the full posterior draws, so drift-aware
+  credible intervals (`BayesianExpert.credible_interval_live`) are computed
+  locally — an R round-trip would only see a summary and be less faithful. R is
+  reserved here for estimators NumPy can't match, not redundant resampling.
 
 ## Verification
 
