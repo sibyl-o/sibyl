@@ -155,6 +155,62 @@ class TestAccountingConsistency:
         assert ok and residual == 0
         assert restored._cumulative_fees_cents == 20
 
+
+class TestPaperStateResidual:
+    """Pure disk-state version of the invariant (used by `sibyl paper reconcile`)."""
+
+    def test_balanced_open_position(self):
+        from sibyl.monitoring.pnl_tracker import paper_state_residual_cents
+
+        # initial 100000, bought 10@60 → cash 99400, one open lot basis 600.
+        state = {
+            "initial_equity_cents": 100_000,
+            "cash_cents": 99_400,
+            "realized_pnl_cents": 0,
+            "positions": {"KXNFL-KC": {"fills_fifo": [[60, 10]]}},
+        }
+        assert paper_state_residual_cents(state) == 0
+
+    def test_detects_imbalance(self):
+        from sibyl.monitoring.pnl_tracker import paper_state_residual_cents
+
+        state = {
+            "initial_equity_cents": 100_000,
+            "cash_cents": 100_400,  # +1000 cash with no realized booking
+            "realized_pnl_cents": 0,
+            "positions": {"KXNFL-KC": {"fills_fifo": [[60, 10]]}},
+        }
+        assert paper_state_residual_cents(state) == 1_000
+
+    def test_flat_book_balanced(self):
+        from sibyl.monitoring.pnl_tracker import paper_state_residual_cents
+
+        state = {
+            "initial_equity_cents": 100_000,
+            "cash_cents": 100_400,
+            "realized_pnl_cents": 400,  # closed at +400, flat
+            "positions": {},
+        }
+        assert paper_state_residual_cents(state) == 0
+
+    def test_uncheckable_schema_returns_none(self):
+        from sibyl.monitoring.pnl_tracker import paper_state_residual_cents
+
+        # Alpaca equities snapshot: positions have no fills_fifo.
+        state = {
+            "initial_equity_cents": 2_500_000,
+            "cash_cents": 100_000,
+            "realized_pnl_cents": 0,
+            "positions": {"AAPL": {"quantity": 10, "avg_entry_price": "180"}},
+        }
+        assert paper_state_residual_cents(state) is None
+
+    def test_missing_fields_returns_none(self):
+        from sibyl.monitoring.pnl_tracker import paper_state_residual_cents
+
+        assert paper_state_residual_cents({}) is None
+        assert paper_state_residual_cents({"cash_cents": 1}) is None
+
     def test_multiple_fills(self):
         """FIFO: buy 5@60 then 5@65, close 10 via NO@25 (YES=75) — oldest first."""
         tracker = PnLTracker(initial_equity_cents=100_000)

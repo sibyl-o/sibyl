@@ -29,6 +29,47 @@ from sibyl.markets.base import Position, Side
 logger = logging.getLogger(__name__)
 
 
+def paper_state_residual_cents(state: dict) -> int | None:
+    """Accounting residual for a persisted ``paper_<domain>_state.json`` dict.
+
+    Computes the same invariant as :meth:`PnLTracker.check_accounting_consistency`
+    but straight from a serialized state dict, so an operator tool can audit a
+    book on disk without instantiating a tracker::
+
+        residual = (cash + open_cost_basis - realized) - initial
+
+    ``open_cost_basis`` is summed from each open position's ``fills_fifo``
+    (``[[price, qty], ...]``). Returns ``None`` when the state lacks the
+    fields needed to compute it (e.g. the equities Alpaca snapshot, which
+    stores no ``fills_fifo``) — callers should treat ``None`` as "not
+    checkable from this schema" rather than "balanced".
+    """
+    try:
+        cash = int(state["cash_cents"])
+        realized = int(state["realized_pnl_cents"])
+        initial = int(state["initial_equity_cents"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    positions = state.get("positions")
+    if not isinstance(positions, dict):
+        return None
+    open_basis = 0
+    for pos in positions.values():
+        if not isinstance(pos, dict):
+            return None
+        fifo = pos.get("fills_fifo")
+        if not isinstance(fifo, list):
+            # Schema without per-lot fills (e.g. Alpaca snapshot) — not checkable.
+            return None
+        for lot in fifo:
+            try:
+                price, qty = int(lot[0]), int(lot[1])
+            except (TypeError, ValueError, IndexError):
+                return None
+            open_basis += price * qty
+    return (cash + open_basis - realized) - initial
+
+
 @dataclass
 class PnLConfig:
     """Configuration for P&L tracking."""
