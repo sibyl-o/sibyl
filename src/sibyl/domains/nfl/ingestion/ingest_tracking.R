@@ -108,6 +108,8 @@ ngs_columns <- list(
 
 stat_types <- c("passing", "rushing", "receiving")
 
+run_rows <- 0L # roadmap B0: rows written THIS run across all stat types (telemetry)
+
 for (stat_type in stat_types) {
   table_name <- paste0("nextgen_", stat_type)
   expected_cols <- ngs_columns[[stat_type]]
@@ -146,6 +148,7 @@ for (stat_type in stat_types) {
       dbExecute(con, sprintf("DELETE FROM %s WHERE season = %d", table_name, yr))
       dbWriteTable(con, table_name, ngs_weekly, append = TRUE, row.names = FALSE)
       dbCommit(con)
+      run_rows <- run_rows + nrow(ngs_weekly) # roadmap B0 (assignment lands in script scope)
       cat(sprintf("    Committed season %d: %d records\n", yr, nrow(ngs_weekly)))
     }, error = function(e) {
       dbRollback(con)
@@ -155,3 +158,19 @@ for (stat_type in stat_types) {
 }
 
 cat("\nDone.\n")
+
+# roadmap B0: emit per-run row count so `sibyl ingest` can detect a silent
+# 0-row run (NULL fetch -> exit 0). No-op unless SIBYL_TELEMETRY_FILE is set.
+.sibyl_tel <- local({
+  a <- commandArgs(trailingOnly = FALSE)
+  fa <- sub("^--file=", "", a[grep("^--file=", a)][1])
+  if (!is.na(fa) && nzchar(fa)) {
+    file.path(dirname(fa), "..", "..", "_shared", "r_telemetry.R")
+  } else {
+    ""
+  }
+})
+if (nzchar(.sibyl_tel) && file.exists(.sibyl_tel)) source(.sibyl_tel)
+if (exists("sibyl_emit_telemetry")) {
+  sibyl_emit_telemetry(run_rows, source = "tracking")
+}

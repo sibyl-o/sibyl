@@ -68,6 +68,8 @@ con <- dbConnect(
 )
 on.exit(dbDisconnect(con))
 
+run_rows <- 0L # roadmap B0: rows written THIS run (telemetry)
+
 for (yr in seasons) {
   cat(sprintf("Loading %d injuries...\n", yr))
 
@@ -134,6 +136,7 @@ for (yr in seasons) {
       dbWriteTable(con, "team_injury_load", team_injuries, append = TRUE, row.names = FALSE)
     }
     dbCommit(con)
+    run_rows <- run_rows + nrow(team_injuries) # roadmap B0 (assignment lands in script scope)
     cat(sprintf("  Committed season %d: %d team-week injury records\n", yr, nrow(team_injuries)))
   }, error = function(e) {
     dbRollback(con)
@@ -142,3 +145,19 @@ for (yr in seasons) {
 }
 
 cat("Done.\n")
+
+# roadmap B0: emit per-run row count so `sibyl ingest` can detect a silent
+# 0-row run (NULL fetch -> exit 0). No-op unless SIBYL_TELEMETRY_FILE is set.
+.sibyl_tel <- local({
+  a <- commandArgs(trailingOnly = FALSE)
+  fa <- sub("^--file=", "", a[grep("^--file=", a)][1])
+  if (!is.na(fa) && nzchar(fa)) {
+    file.path(dirname(fa), "..", "..", "_shared", "r_telemetry.R")
+  } else {
+    ""
+  }
+})
+if (nzchar(.sibyl_tel) && file.exists(.sibyl_tel)) source(.sibyl_tel)
+if (exists("sibyl_emit_telemetry")) {
+  sibyl_emit_telemetry(run_rows, source = "injuries")
+}

@@ -92,6 +92,7 @@ league_map <- c(
 
 divisions <- c("AL East", "AL Central", "AL West", "NL East", "NL Central", "NL West")
 
+run_rows <- 0L # roadmap B0: rows written THIS run (telemetry)
 for (yr in seasons) {
   cat(sprintf("Loading %d standings...\n", yr))
 
@@ -148,6 +149,7 @@ for (yr in seasons) {
     dbExecute(con, sprintf("DELETE FROM mlb_standings WHERE season = %d", yr))
     dbWriteTable(con, "mlb_standings", standings_df, append = TRUE, row.names = FALSE)
     dbCommit(con)
+    run_rows <- run_rows + nrow(standings_df) # roadmap B0 (committed rows only; top-level loop → script scope)
     cat(sprintf("  Committed season %d: %s standings rows inserted\n", yr, format(nrow(standings_df), big.mark = ",")))
   }, error = function(e) {
     dbRollback(con)
@@ -157,3 +159,19 @@ for (yr in seasons) {
 
 total <- as.integer(dbGetQuery(con, "SELECT COUNT(*) FROM mlb_standings")[[1]])
 cat(sprintf("\nDone. Total standings rows in database: %s\n", format(total, big.mark = ",")))
+
+# roadmap B0: emit per-run row count so the caller can detect a silent 0-row
+# run (NULL fetch -> exit 0). No-op unless SIBYL_TELEMETRY_FILE is set.
+.sibyl_tel <- local({
+  a <- commandArgs(trailingOnly = FALSE)
+  fa <- sub("^--file=", "", a[grep("^--file=", a)][1])
+  if (!is.na(fa) && nzchar(fa)) {
+    file.path(dirname(fa), "..", "..", "_shared", "r_telemetry.R")
+  } else {
+    ""
+  }
+})
+if (nzchar(.sibyl_tel) && file.exists(.sibyl_tel)) source(.sibyl_tel)
+if (exists("sibyl_emit_telemetry")) {
+  sibyl_emit_telemetry(run_rows, source = "mlb_standings")
+}
