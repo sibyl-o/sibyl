@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,21 +11,29 @@ from unittest.mock import MagicMock
 from sibyl.learning.model_tracker import PerModelTracker
 from sibyl.learning.settlement_bus import SettlementEvent
 
+# Distinct settlements need distinct identities. on_settlement now dedupes on
+# (contract_id, settled_at) (HIGH-2), so give each helper-built event a unique
+# contract_id; tests asserting accumulation are about *distinct* settlements,
+# not replays of one. The explicit dedup test below reuses a fixed identity.
+_counter = itertools.count()
+
 
 def _event(
     domain: str = "nfl",
     predicted_prob: float = 0.65,
     outcome: bool = True,
     pnl: int = 100,
+    contract_id: str | None = None,
+    settled_at: datetime | None = None,
 ) -> SettlementEvent:
     return SettlementEvent(
-        contract_id="TEST-01",
+        contract_id=contract_id or f"TEST-{next(_counter)}",
         predicted_prob=predicted_prob,
         outcome=outcome,
         realized_pnl_cents=pnl,
         side="YES",
         domain=domain,
-        settled_at=datetime.now(UTC),
+        settled_at=settled_at or datetime.now(UTC),
     )
 
 
@@ -226,6 +235,62 @@ class TestPersistence:
         assert loaded._accuracy_alert_threshold == 0.55
         assert loaded._min_predictions_for_alert == 30
         assert loaded._prior_strength == 7.0
+
+
+class TestSettlementDedup:
+    """HIGH-2: on_settlement must be idempotent per (contract_id, settled_at).
+
+    PgEventBus replays the last 24h on start(); without dedup every restart
+    re-folds the replayed window, inflating realized_pnl / accuracy / Brier.
+    """
+
+    def test_duplicate_settlement_ignored(self):
+        tracker = PerModelTracker()
+        ts = datetime(2026, 5, 30, 12, 0, 0, tzinfo=UTC)
+        ev = _event(contract_id="DUP-1", settled_at=ts, pnl=100, outcome=True)
+        tracker.on_settlement(ev)
+        # Replay the SAME settlement identity twice more.
+        tracker.on_settlement(_event(contract_id="DUP-1", settled_at=ts, pnl=100, outcome=True))
+        tracker.on_settlement(_event(contract_id="DUP-1", settled_at=ts, pnl=100, outcome=True))
+        m = tracker.get_metrics("nfl")
+        assert m.n_predictions == 1
+        assert m.realized_pnl_cents == 100  # counted once, not 300
+
+    def test_same_contract_different_settle_time_counts(self):
+        tracker = PerModelTracker()
+        c = "MULTI-1"
+        tracker.on_settlement(
+            _event(contract_id=c, settled_at=datetime(2026, 5, 1, tzinfo=UTC), pnl=100)
+        )
+        tracker.on_settlement(
+            _event(contract_id=c, settled_at=datetime(2026, 5, 2, tzinfo=UTC), pnl=100)
+        )
+        m = tracker.get_metrics("nfl")
+        assert m.n_predictions == 2
+        assert m.realized_pnl_cents == 200
+
+    def test_dedup_survives_restart_via_persistence(self, tmp_path: Path):
+        """Persist the seen-set so the first post-restart replay is a no-op."""
+        ts = datetime(2026, 5, 30, 12, 0, 0, tzinfo=UTC)
+        path = tmp_path / "tracker.json"
+        t1 = PerModelTracker(persist_path=path)
+        t1.on_settlement(_event(contract_id="R-1", settled_at=ts, pnl=500, outcome=True))
+        assert t1.get_metrics("nfl").realized_pnl_cents == 500
+
+        # Simulate restart + PgEventBus 24h replay of the same settlement.
+        t2 = PerModelTracker(persist_path=path)
+        assert t2.get_metrics("nfl").realized_pnl_cents == 500  # hydrated
+        t2.on_settlement(_event(contract_id="R-1", settled_at=ts, pnl=500, outcome=True))
+        assert t2.get_metrics("nfl").realized_pnl_cents == 500  # NOT 1000
+
+    def test_seen_set_roundtrips_through_save_load(self, tmp_path: Path):
+        ts = datetime(2026, 5, 30, tzinfo=UTC)
+        tracker = PerModelTracker()
+        tracker.on_settlement(_event(contract_id="S-1", settled_at=ts))
+        path = tmp_path / "t.json"
+        tracker.save(path)
+        loaded = PerModelTracker.load(path)
+        assert "S-1|" + ts.isoformat() in loaded._seen
 
 
 class TestMultipleDomains:

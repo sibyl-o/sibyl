@@ -207,7 +207,7 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
         # -- NAV --------------------------------------------------------------
         "account_nav_usd": Gauge(
             "sibyl_account_nav_usd",
-            "Account NAV USD per domain (cash + unrealized + realized) from paper state.",
+            "Account NAV USD per domain (equity_cents, else initial+realized+unrealized).",
             labelnames=("domain",),
             registry=registry,
         ),
@@ -592,12 +592,12 @@ def _collect_calibration_ece(metrics: dict[str, Any], project_root: Path) -> Non
 def _collect_strategy_sortino(metrics: dict[str, Any], project_root: Path) -> None:
     """Sortino ratio per strategy from paper_*_state.json pnl_history.
 
-    Mirrors DashboardDataReader._compute_metrics so the Grafana panel and
-    the dashboard's /api/strategies report agree. None (no downside) is
-    skipped — we never emit Infinity or NaN to Prometheus.
+    Uses the shared ``return_stats.sortino_ratio`` so the Grafana panel and
+    the dashboard P&L card agree (MEDIUM-2): un-annualized, matching the
+    card's convention. None (too few obs / no downside) is skipped — we
+    never emit Infinity or NaN to Prometheus.
     """
-    import math
-    import statistics
+    from sibyl.monitoring.return_stats import returns_from_equity, sortino_ratio
 
     for domain in _PAPER_STATE_FILES:
         state = _read_paper_state(project_root, domain)
@@ -613,20 +613,9 @@ def _collect_strategy_sortino(metrics: dict[str, Any], project_root: Path) -> No
                 equities.append(float(eq))
         if len(equities) < 3:
             continue
-        returns: list[float] = []
-        for prev, cur in zip(equities, equities[1:], strict=False):
-            if prev > 0:
-                returns.append((cur - prev) / prev)
-        if len(returns) < 2:
+        sortino = sortino_ratio(returns_from_equity(equities), periods_per_year=1.0, min_obs=2)
+        if sortino is None:
             continue
-        mean_r = statistics.mean(returns)
-        downside = [r for r in returns if r < 0]
-        if not downside:
-            continue  # no downside → Sortino undefined; skip emission
-        downside_std = math.sqrt(statistics.mean([r * r for r in downside]))
-        if downside_std <= 0:
-            continue
-        sortino = mean_r / downside_std
         try:
             metrics["strategy_sortino"].labels(strategy=domain).set(sortino)
         except (TypeError, ValueError):
@@ -720,21 +709,34 @@ def _collect_regime_state(metrics: dict[str, Any], project_root: Path) -> None:
 def _collect_account_nav(metrics: dict[str, Any], project_root: Path) -> None:
     """Per-domain account NAV in USD from paper_<domain>_state.json.
 
-    NAV = (cash_cents + unrealized_pnl_cents + realized_pnl_cents) / 100.
-    Missing fields default to 0. Skips domains whose state file is absent
-    or unreadable.
+    NAV uses the canonical equity figure: the persisted ``equity_cents``
+    when present, else ``initial_equity_cents + realized + unrealized``.
+
+    This is ``PnLTracker.total_equity_cents`` (monitoring/pnl_tracker.py),
+    whose docstring warns AGAINST the ``cash + unrealized`` form because
+    cash decreases on buys while unrealized only captures the *change* in
+    position value — so ``cash + unrealized + realized`` understates NAV by
+    the cost basis tied up in open positions. The portal card and CLI both
+    report the equity figure; Grafana previously used the cash form, so the
+    NAV gauge disagreed with every other surface for any book holding open
+    positions (audit 2026-05-30 HIGH-1). Aligned here.
     """
     for domain in _PAPER_STATE_FILES:
         state = _read_paper_state(project_root, domain)
         if state is None:
             continue
         try:
-            cash = int(state.get("cash_cents") or 0)
-            unreal = int(state.get("unrealized_pnl_cents") or 0)
-            real = int(state.get("realized_pnl_cents") or 0)
+            equity = state.get("equity_cents")
+            if equity is not None:
+                equity_cents = int(equity)
+            else:
+                initial = int(state.get("initial_equity_cents") or 0)
+                unreal = int(state.get("unrealized_pnl_cents") or 0)
+                real = int(state.get("realized_pnl_cents") or 0)
+                equity_cents = initial + unreal + real
         except (TypeError, ValueError):
             continue
-        nav_usd = (cash + unreal + real) / 100.0
+        nav_usd = equity_cents / 100.0
         try:
             metrics["account_nav_usd"].labels(domain=domain).set(nav_usd)
         except Exception:

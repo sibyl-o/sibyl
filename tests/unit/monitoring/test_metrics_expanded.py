@@ -176,10 +176,31 @@ class TestOpenPositions:
 
 
 class TestAccountNav:
-    def test_nav_summed_per_domain(self, stub_reader, project_root: Path):
-        # NAV = (cash + unrealized + realized) / 100 in USD.
-        # 50000 + 1500 - 200 = 51300 cents → $513.00
+    # NAV uses the canonical equity figure, NOT cash + unrealized + realized
+    # (audit 2026-05-30 HIGH-1). equity_cents wins when present; otherwise
+    # initial_equity_cents + realized + unrealized. Cash is irrelevant.
+    def test_nav_prefers_persisted_equity(self, stub_reader, project_root: Path):
+        # equity_cents present → used directly; 101000 cents → $1010.00.
+        # The cash form would have read 96000 → $960 (understated by the
+        # 5000c cost basis of the open position): proves they diverge.
         state = {
+            "equity_cents": 101000,
+            "cash_cents": 95000,
+            "unrealized_pnl_cents": 1000,
+            "realized_pnl_cents": 0,
+            "positions": {"AAPL": {"quantity": 1}},
+        }
+        (project_root / "data" / "paper_crypto_state.json").write_text(json.dumps(state))
+        body = _render(stub_reader, project_root)
+        line = _line_for(body, 'sibyl_account_nav_usd{domain="crypto"}')
+        assert line is not None
+        assert line.endswith(" 1010.0") or line.endswith(" 1010")
+
+    def test_nav_falls_back_to_initial_plus_pnl(self, stub_reader, project_root: Path):
+        # equity_cents absent → initial + realized + unrealized.
+        # 100000 + 1500 - 200 = 101300 cents → $1013.00 (cash ignored).
+        state = {
+            "initial_equity_cents": 100000,
             "cash_cents": 50000,
             "unrealized_pnl_cents": 1500,
             "realized_pnl_cents": -200,
@@ -189,21 +210,21 @@ class TestAccountNav:
         body = _render(stub_reader, project_root)
         line = _line_for(body, 'sibyl_account_nav_usd{domain="crypto"}')
         assert line is not None
-        assert line.endswith(" 513.0") or line.endswith(" 513")
+        assert line.endswith(" 1013.0") or line.endswith(" 1013")
 
     def test_missing_state_omits(self, stub_reader, project_root: Path):
         body = _render(stub_reader, project_root)
         assert 'sibyl_account_nav_usd{domain="crypto"}' not in body
 
     def test_missing_fields_default_zero(self, stub_reader, project_root: Path):
-        # cash_cents only, other fields absent → NAV = $200.
+        # Only cash present, no equity/initial/pnl → NAV = $0 (cash excluded).
         (project_root / "data" / "paper_nfl_state.json").write_text(
             json.dumps({"cash_cents": 20000})
         )
         body = _render(stub_reader, project_root)
         line = _line_for(body, 'sibyl_account_nav_usd{domain="nfl"}')
         assert line is not None
-        assert line.endswith(" 200.0") or line.endswith(" 200")
+        assert line.endswith(" 0.0") or line.endswith(" 0")
 
 
 # ---------------------------------------------------------------------------

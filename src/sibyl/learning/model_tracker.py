@@ -53,15 +53,26 @@ class PerModelTracker:
         self._min_predictions_for_alert = min_predictions_for_alert
         self._prior_strength = prior_strength
         self._domains: dict[str, DomainMetrics] = {}
+        # Seen-set of settlement identities already folded into the metrics,
+        # keyed "contract_id|settled_at" (HIGH-2 fix). This tracker subscribes
+        # to PgEventBus, which on start() REPLAYS the last 24h of sibyl_events;
+        # combined with monotonic `+=` accumulation and per-settlement persist,
+        # every restart double-counted the replayed window into realized_pnl /
+        # Brier / accuracy, compounding forever and biasing the portfolio
+        # allocator. Deduping by settlement identity makes on_settlement
+        # idempotent across replays + retries.
+        self._seen: set[str] = set()
         self._persist_path: Path | None = Path(persist_path) if persist_path else None
         if self._persist_path is not None and self._persist_path.exists():
             try:
                 hydrated = PerModelTracker.load(self._persist_path)
                 self._domains = hydrated._domains
+                self._seen = hydrated._seen
                 logger.info(
-                    "PerModelTracker hydrated from %s (%d domains)",
+                    "PerModelTracker hydrated from %s (%d domains, %d seen)",
                     self._persist_path,
                     len(self._domains),
+                    len(self._seen),
                 )
             except Exception:
                 logger.warning(
@@ -69,9 +80,30 @@ class PerModelTracker:
                     exc_info=True,
                 )
 
+    @staticmethod
+    def _settlement_key(event: SettlementEvent) -> str:
+        """Stable identity for a settlement: contract + settle time.
+
+        Mirrors the dedup key PgEventBus's docstring tells counting
+        subscribers to use. ``settled_at`` is rendered via isoformat so the
+        key round-trips through JSON persistence unchanged.
+        """
+        settled = getattr(event, "settled_at", None)
+        settled_s = settled.isoformat() if settled is not None else ""
+        return f"{event.contract_id}|{settled_s}"
+
     # -- SettlementSubscriber protocol ------------------------------------
 
     def on_settlement(self, event: SettlementEvent) -> None:
+        # Idempotency guard (HIGH-2): skip a settlement already folded in.
+        # PgEventBus replays the last 24h on start(), so without this the
+        # same settlement is counted once per restart.
+        key = self._settlement_key(event)
+        if key in self._seen:
+            logger.debug("PerModelTracker: duplicate settlement %s ignored", key)
+            return
+        self._seen.add(key)
+
         domain = event.domain or "unknown"
         metrics = self._domains.get(domain)
         if metrics is None:
@@ -149,6 +181,9 @@ class PerModelTracker:
             "accuracy_alert_threshold": self._accuracy_alert_threshold,
             "min_predictions_for_alert": self._min_predictions_for_alert,
             "prior_strength": self._prior_strength,
+            # Persist the seen-set so the dedup guard survives restarts —
+            # otherwise the first post-restart replay re-counts everything.
+            "seen": sorted(self._seen),
             "domains": {
                 name: {
                     "domain": m.domain,
@@ -172,6 +207,7 @@ class PerModelTracker:
             min_predictions_for_alert=data.get("min_predictions_for_alert", 20),
             prior_strength=data.get("prior_strength", 5.0),
         )
+        tracker._seen = set(data.get("seen", []))
         for name, m_data in data.get("domains", {}).items():
             tracker._domains[name] = DomainMetrics(
                 domain=m_data["domain"],

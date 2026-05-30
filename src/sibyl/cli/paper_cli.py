@@ -79,29 +79,15 @@ def status(
 
 def _state_to_row(state: dict[str, Any]) -> dict[str, Any]:
     """Same shape as the /api/portal/paper_trading row, derived locally."""
+    from sibyl.monitoring.pnl_history import pnl_window_cents
+
     equity = int(state.get("equity_cents") or 0)
     initial = int(state.get("initial_equity_cents") or 0)
     pnl_history = state.get("pnl_history") or []
     now_s = time.time()
 
     def _pnl_window(seconds: int) -> int:
-        if not pnl_history:
-            return 0
-        cutoff = now_s - seconds
-        ref_equity: int | None = None
-        for h in pnl_history:
-            if not isinstance(h, dict):
-                continue
-            try:
-                ts = float(h.get("ts") or 0)
-            except (TypeError, ValueError):
-                continue
-            if ts <= cutoff:
-                ref_equity = int(h.get("equity_cents") or 0)
-        if ref_equity is None:
-            first = pnl_history[0]
-            ref_equity = int(first.get("equity_cents") or 0) if isinstance(first, dict) else 0
-        return equity - ref_equity
+        return pnl_window_cents(pnl_history, equity, seconds, now_s)
 
     return {
         "book": state.get("label") or state.get("version") or state.get("file"),

@@ -1626,19 +1626,22 @@ def _restore_checkpoint(
             if isinstance(client, PaperMarketClient):
                 local_positions = pnl_tracker.open_positions
                 client.sync_positions_from_local(local_positions)
-                if local_positions:
-                    # Sync paper balance to PnL tracker's cash (the
-                    # authoritative source after checkpoint restore).
-                    # Cash is touched here, not in sync_positions_from_local,
-                    # because the method's contract is "positions only" \u2014
-                    # cash is a separate concern that the factory owns at
-                    # startup. Both are reset together for consistency.
-                    client._balance_cents = pnl_tracker._cash_cents
-                    logger.info(
-                        "Restored %d positions to paper client (balance: %d\u00a2)",
-                        len(local_positions),
-                        client._balance_cents,
-                    )
+                # Sync paper balance to PnL tracker's cash (the authoritative
+                # source after checkpoint restore) UNCONDITIONALLY. Cash is
+                # touched here, not in sync_positions_from_local, because that
+                # method's contract is "positions only" \u2014 cash is a separate
+                # concern the factory owns at startup.
+                # MEDIUM-5 (audit 2026-05-30): this used to run only when
+                # local_positions was non-empty, so a flat-book restart with
+                # non-zero realized P&L left the paper client at the fresh
+                # bankroll while the tracker carried realized \u2014 the two cash
+                # figures diverged after every flat restart. Reseed always.
+                client._balance_cents = pnl_tracker._cash_cents
+                logger.info(
+                    "Restored %d positions to paper client (balance: %d\u00a2)",
+                    len(local_positions),
+                    client._balance_cents,
+                )
     except FileNotFoundError:
         logger.info("No checkpoint at %s, starting fresh", trader_config.checkpoint_path)
 

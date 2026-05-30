@@ -145,6 +145,57 @@ class TestReadPaperStates:
         assert futures_rows[0]["file"] == "paper_futures_state.json"
         assert futures_rows[0]["total_pnl_cents"] == 50_000
 
+    def test_equities_horizon_variants_discovered(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        """CRITICAL-3: paper_equities_<horizon>_state.json files are visible.
+
+        These start with `paper_equities_`, not `paper_state_`, and aren't in
+        the registry — the old globs never matched them, so the horizon-soak
+        books were invisible on every surface.
+        """
+        data = project_root / "data"
+        _write_paper_state(data, 0, filename="paper_equities_state.json", realized_pnl_cents=10_000)
+        _write_paper_state(
+            data, 0, filename="paper_equities_250d_state.json", realized_pnl_cents=25_000
+        )
+        _write_paper_state(
+            data, 0, filename="paper_equities_120d_state.json", realized_pnl_cents=12_000
+        )
+        states = reader.read_paper_states()
+        eq_rows = {s["file"]: s for s in states if s.get("domain") == "equities"}
+        # All three discovered, none double-counted.
+        assert set(eq_rows) == {
+            "paper_equities_state.json",
+            "paper_equities_250d_state.json",
+            "paper_equities_120d_state.json",
+        }
+        assert eq_rows["paper_equities_250d_state.json"]["label"] == "Equities 250d"
+        assert eq_rows["paper_equities_120d_state.json"]["label"] == "Equities 120d"
+        # The bare canonical file keeps its registry label.
+        assert eq_rows["paper_equities_state.json"]["label"] == "Equities"
+
+    def test_win_rate_uses_closing_trades_denominator(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        """CRITICAL-2: win-rate divides by closing trades, not all fills.
+
+        2 wins / 4 closing trades = 50%, even though 100 total fills (mostly
+        opens) were logged. The old denominator (trade_count) made the rate
+        meaningless for the equities book.
+        """
+        _write_paper_state(
+            project_root / "data",
+            0,
+            filename="paper_equities_state.json",
+            trade_count=100,
+            winning_trades=2,
+            closing_trades=4,
+        )
+        states = reader.read_paper_states()
+        eq = next(s for s in states if s["file"] == "paper_equities_state.json")
+        assert eq["win_rate"] == 50.0  # 2/4, not 2/100
+
 
 # ============================================================
 # DashboardDataReader — trade logs

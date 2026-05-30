@@ -107,6 +107,7 @@ class PnLTracker:
         side: Side,
         price_cents: int,
         quantity: int,
+        fee_cents: int = 0,
     ) -> None:
         """Record a fill and update cash and realized P&L.
 
@@ -118,7 +119,17 @@ class PnLTracker:
         - Entry cost: 62 × qty
         - Exit proceeds: 70 × qty (you sell your YES contracts)
         - P&L = (70 - 62) × qty = 8 × qty
+
+        ``fee_cents`` is the exchange fee charged on THIS fill. It always
+        debits cash, and on a closing fill it also reduces realized P&L so
+        equity reflects net-of-fee economics. Defaults to 0 (MEDIUM-4: the
+        paper client charges a fee per fill but historically didn't pass it
+        here, so a non-zero paper fee would have made the tracker's cash
+        drift above the broker's — dormant at the fee=0 default, closed
+        structurally here).
         """
+        if fee_cents:
+            self._cash_cents -= fee_cents
         pos = self._positions.get(contract_id)
 
         if pos is None or pos.quantity == 0:
@@ -138,7 +149,11 @@ class PnLTracker:
             pos.fills_fifo.append((price_cents, quantity))
             return
 
-        # Closing fill (opposite side) — FIFO matching
+        # Closing fill (opposite side) — FIFO matching.
+        # The fee on a closing fill is a realized cost, so net it out of
+        # realized P&L (cash was already debited above).
+        if fee_cents:
+            self._realized_pnl_cents -= fee_cents
         remaining = quantity
 
         # Determine if this is equity/spot (BUY/SELL) vs prediction market (YES/NO)

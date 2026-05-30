@@ -62,6 +62,31 @@ class TestFillProcessing:
         assert tracker.trade_count == 1
         assert tracker.win_rate == 0.0
 
+    def test_fee_defaults_to_zero(self):
+        """MEDIUM-4: fee_cents defaults to 0 — existing behavior preserved."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KXNFL-KC", Side.YES, 60, 10)
+        assert tracker._cash_cents == 99_400  # no fee
+
+    def test_opening_fee_debits_cash(self):
+        """A fee on an opening fill debits cash but is not yet realized."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KXNFL-KC", Side.YES, 60, 10, fee_cents=25)
+        # Cash: 100000 - 60*10 - 25 = 99375
+        assert tracker._cash_cents == 99_375
+        assert tracker.realized_pnl_cents == 0
+
+    def test_closing_fee_reduces_realized_and_cash(self):
+        """MEDIUM-4: a fee on a closing fill nets out of realized P&L, so
+        the tracker's cash matches a fee-charging broker."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KXNFL-KC", Side.YES, 60, 10)  # open, no fee
+        tracker.record_fill("KXNFL-KC", Side.NO, 30, 10, fee_cents=15)  # close YES@70
+        # Realized = (70-60)*10 - 15 fee = 85
+        assert tracker.realized_pnl_cents == 85
+        # Cash: 99400 (after open) + 70*10=700 proceeds - 15 fee = 100085
+        assert tracker._cash_cents == 100_085
+
     def test_multiple_fills(self):
         """FIFO: buy 5@60 then 5@65, close 10 via NO@25 (YES=75) — oldest first."""
         tracker = PnLTracker(initial_equity_cents=100_000)
