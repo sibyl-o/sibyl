@@ -1,16 +1,18 @@
-"""Tests for the SettlementEvent empty-side guard in LiveTrader.
+"""Tests for the SettlementEvent side-inference + side_known dispatch.
 
-Pins behavior after audit 2026-05-24 §1.3: when ``sig_data`` lost its
-``side`` field (typically from positions checkpointed before
-side-tracking landed), publishing with ``side=""`` caused EXPLAIN
-consumers to flag every settlement as anomalous — engine of the MLB
-cascade producing 22 tickets/hour. Post-fix: infer side from the
-contract for known binary-market domains; skip publish + warn for
-anything we can't safely infer.
+Audit 2026-05-24 §1.3 → MEDIUM-3 (2026-05-30): when ``sig_data`` lost its
+``side`` field (positions checkpointed before side-tracking landed),
+publishing with ``side=""`` made EXPLAIN consumers flag every settlement
+as anomalous — the MLB cascade of 22 tickets/hour. The 2026-05-24 fix
+DROPPED such events, which also starved the counting subscribers and
+undercounted realized P&L. The MEDIUM-3 fix always publishes but marks
+``side_known=False`` so EXPLAIN consumers opt out while counting
+subscribers still receive it. We still try to infer a side for binary
+domains first.
 
-This file exercises the inference helper + the publish-or-skip dispatch
-in isolation. The full LiveTrader settlement path has its own
-end-to-end coverage in `test_live_trader.py`.
+This file exercises the inference helper + the side/side_known decision
+in isolation. The full LiveTrader settlement path has its own end-to-end
+coverage in `test_live_trader.py`.
 """
 
 from __future__ import annotations
@@ -81,45 +83,50 @@ def _make_minimal_trader_with_bus() -> tuple[LiveTrader, MagicMock]:
 
 
 class TestSettlementSideFallback:
-    """The three publish-or-skip cases the audit identified.
+    """The side / side_known decision cases (MEDIUM-3).
 
     These mirror the inline branch in `_settle_expired`; rather than
     re-running the whole settlement loop in tests, we exercise the
-    inference + decision logic directly. The decision logic is small
-    enough that this gives the same coverage at fraction of fixture
-    weight.
+    inference + decision logic directly.
     """
 
-    def _decide_side(
+    def _decide(
         self, trader: LiveTrader, sig_data: dict, contract_id: str, domain: str
-    ) -> str:
-        # Mirrors the inline logic in live_trader.py (the publish branch).
+    ) -> tuple[str, bool]:
+        # Mirrors the inline logic in live_trader.py (the publish branch):
+        # returns (side, side_known). Every case PUBLISHES; side_known
+        # gates whether EXPLAIN consumers act on it.
         side = sig_data.get("side", "") or ""
+        side_known = bool(side)
         if not side:
-            side = trader._infer_side_from_contract(contract_id, domain) or ""
-        return side
+            inferred = trader._infer_side_from_contract(contract_id, domain) or ""
+            if inferred:
+                side = inferred
+                side_known = True
+        return side, side_known
 
     def test_sig_data_side_present_passes_through(self) -> None:
         trader, _bus = _make_minimal_trader_with_bus()
-        side = self._decide_side(trader, {"side": "no"}, "KXMLB-X", "mlb")
-        assert side == "no"
+        side, known = self._decide(trader, {"side": "no"}, "KXMLB-X", "mlb")
+        assert side == "no" and known is True
 
     def test_empty_side_inferred_for_binary_kalshi(self) -> None:
-        """Empty side + Kalshi binary contract → infer YES."""
+        """Empty side + Kalshi binary contract → infer YES, side_known True."""
         trader, _bus = _make_minimal_trader_with_bus()
-        side = self._decide_side(trader, {"side": ""}, "KXMLB-26MAY24-DET", "mlb")
-        assert side == "yes"
+        side, known = self._decide(trader, {"side": ""}, "KXMLB-26MAY24-DET", "mlb")
+        assert side == "yes" and known is True
 
-    def test_empty_side_unresolvable_yields_empty_caller_skips(self) -> None:
-        """Empty side + unsafe-to-infer → "" → caller skips publish."""
+    def test_empty_side_unresolvable_published_side_unknown(self) -> None:
+        """Empty side + unsafe-to-infer → still published, side_known False
+        (MEDIUM-3: counted by money/learning subscribers, EXPLAIN opts out)."""
         trader, _bus = _make_minimal_trader_with_bus()
-        side = self._decide_side(trader, {"side": ""}, "ES2026M", "futures")
-        assert side == ""
+        side, known = self._decide(trader, {"side": ""}, "ES2026M", "futures")
+        assert side == "" and known is False
 
     def test_no_side_key_still_inferred_when_safe(self) -> None:
         """sig_data missing the key entirely (older checkpoints) still
         inferred for binary domains.
         """
         trader, _bus = _make_minimal_trader_with_bus()
-        side = self._decide_side(trader, {}, "KXBTC-26JUN0717-T78000", "crypto")
-        assert side == "yes"
+        side, known = self._decide(trader, {}, "KXBTC-26JUN0717-T78000", "crypto")
+        assert side == "yes" and known is True

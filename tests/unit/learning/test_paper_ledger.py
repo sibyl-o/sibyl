@@ -1,0 +1,286 @@
+"""Tests for the shadow paper-ledger event log (ADR-009 phase 2).
+
+Covers the pure fold (no DB) and the producer/loader/shadow-assert against a
+lightweight in-memory fake DB that mimics the ``UNIQUE(idempotency_key)
+ON CONFLICT DO NOTHING`` semantics.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import UTC, datetime
+
+from sibyl.learning.paper_ledger import (
+    LedgerEvent,
+    append_event,
+    fold_matches_tracker,
+    fold_to_tracker,
+    idempotency_key,
+    load_events,
+    seed_events_from_tracker,
+)
+from sibyl.markets.base import Side
+from sibyl.monitoring.pnl_tracker import PnLTracker
+
+TS = datetime(2026, 5, 30, 12, 0, 0, tzinfo=UTC)
+
+
+# ── In-memory fake DB mimicking the table + ON CONFLICT DO NOTHING ──────────
+
+
+class _FakeCursor:
+    def __init__(self, store: list[dict]):
+        self._store = store
+        self.rowcount = 0
+        self._result: list[tuple] = []
+
+    def execute(self, sql: str, params: tuple) -> None:
+        s = " ".join(sql.split())
+        if s.startswith("INSERT INTO paper_ledger_events"):
+            (
+                domain,
+                account,
+                event_type,
+                contract_id,
+                side,
+                quantity,
+                price_cents,
+                fee_cents,
+                multiplier,
+                realized,
+                occurred_at,
+                trace_id,
+                idem,
+            ) = params
+            # UNIQUE(domain, account, idempotency_key) ON CONFLICT DO NOTHING
+            if any(
+                r["domain"] == domain and r["account"] == account and r["idem"] == idem
+                for r in self._store
+            ):
+                self.rowcount = 0
+                return
+            self._store.append(
+                {
+                    "seq": len(self._store) + 1,
+                    "domain": domain,
+                    "account": account,
+                    "event_type": event_type,
+                    "contract_id": contract_id,
+                    "side": side,
+                    "quantity": quantity,
+                    "price_cents": price_cents,
+                    "fee_cents": fee_cents,
+                    "multiplier": multiplier,
+                    "realized": realized,
+                    "occurred_at": occurred_at,
+                    "trace_id": trace_id,
+                    "idem": idem,
+                }
+            )
+            self.rowcount = 1
+        elif s.startswith("SELECT") and "FROM paper_ledger_events" in s:
+            domain, account = params
+            rows = [r for r in self._store if r["domain"] == domain and r["account"] == account]
+            rows.sort(key=lambda r: r["seq"])
+            self._result = [
+                (
+                    r["domain"],
+                    r["account"],
+                    r["event_type"],
+                    r["contract_id"],
+                    r["side"],
+                    r["quantity"],
+                    r["price_cents"],
+                    r["fee_cents"],
+                    r["multiplier"],
+                    r["realized"],
+                    r["occurred_at"],
+                    r["trace_id"],
+                    r["idem"],
+                )
+                for r in rows
+            ]
+
+    def fetchall(self) -> list[tuple]:
+        return self._result
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class _FakeConn:
+    def __init__(self, store: list[dict]):
+        self._store = store
+
+    def cursor(self):
+        return _FakeCursor(self._store)
+
+
+class _FakeDB:
+    def __init__(self):
+        self._store: list[dict] = []
+
+    @contextmanager
+    def transaction(self):
+        yield _FakeConn(self._store)
+
+
+# ── idempotency key ─────────────────────────────────────────────────────────
+
+
+def test_idempotency_key_stable_and_discriminated():
+    k1 = idempotency_key("fill", "X", TS, "order-1")
+    k2 = idempotency_key("fill", "X", TS, "order-1")
+    k3 = idempotency_key("fill", "X", TS, "order-2")
+    assert k1 == k2
+    assert k1 != k3
+
+
+# ── pure fold ────────────────────────────────────────────────────────────────
+
+
+def test_fold_reproduces_round_trip():
+    events = [
+        LedgerEvent("crypto", "fill", "KXBTC", "yes", 10, 60, TS, "fill|KXBTC|a"),
+        LedgerEvent("crypto", "fill", "KXBTC", "no", 10, 30, TS, "fill|KXBTC|b"),
+    ]
+    folded = fold_to_tracker(events, 100_000)
+    # Mirror the same fills into a direct tracker.
+    ref = PnLTracker(initial_equity_cents=100_000)
+    ref.record_fill("KXBTC", Side.YES, 60, 10)
+    ref.record_fill("KXBTC", Side.NO, 30, 10)
+    assert folded._cash_cents == ref._cash_cents
+    assert folded.realized_pnl_cents == ref.realized_pnl_cents == 100
+
+    ok, _ = folded.check_accounting_consistency()
+    assert ok
+
+
+def test_fold_with_fees():
+    events = [
+        LedgerEvent("crypto", "fill", "X", "yes", 10, 60, TS, "a", fee_cents=20),
+    ]
+    folded = fold_to_tracker(events, 100_000)
+    # cash: 100000 - 600 - 20 = 99380; realized -20 (fee).
+    assert folded._cash_cents == 99_380
+    assert folded.realized_pnl_cents == -20
+
+
+def test_fold_skips_mtm_and_adjustment():
+    events = [
+        LedgerEvent("futures", "mtm", "ESM26", "buy", 1, 500000, TS, "m1", multiplier=50),
+        LedgerEvent("crypto", "adjustment", "X", "buy", 0, 0, TS, "adj1"),
+    ]
+    folded = fold_to_tracker(events, 100_000)
+    # Nothing applied — cash untouched, balanced.
+    assert folded._cash_cents == 100_000
+    ok, _ = folded.check_accounting_consistency()
+    assert ok
+
+
+# ── producer + loader + shadow assert against the fake DB ────────────────────
+
+
+def test_append_is_idempotent():
+    db = _FakeDB()
+    ev = LedgerEvent("crypto", "fill", "X", "yes", 10, 60, TS, "dup-key")
+    assert append_event(ev, db=db) is True
+    # Same idempotency_key → no-op.
+    assert append_event(ev, db=db) is False
+    assert len(load_events("crypto", db=db)) == 1
+
+
+def test_load_events_ordered():
+    db = _FakeDB()
+    append_event(LedgerEvent("crypto", "fill", "X", "yes", 10, 60, TS, "k1"), db=db)
+    append_event(LedgerEvent("crypto", "fill", "X", "no", 10, 30, TS, "k2"), db=db)
+    evs = load_events("crypto", db=db)
+    assert [e.idempotency_key for e in evs] == ["k1", "k2"]
+
+
+def test_fold_matches_tracker_ok_when_log_mirrors_live():
+    db = _FakeDB()
+    # Live tracker did a round trip.
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("X", Side.YES, 60, 10)
+    live.record_fill("X", Side.NO, 30, 10)
+    # Log captured the same two fills.
+    append_event(LedgerEvent("crypto", "fill", "X", "yes", 10, 60, TS, "k1"), db=db)
+    append_event(LedgerEvent("crypto", "fill", "X", "no", 10, 30, TS, "k2"), db=db)
+    ok, detail = fold_matches_tracker("crypto", live, db=db)
+    assert ok, detail
+    assert detail["cash_delta_cents"] == 0
+    assert detail["realized_delta_cents"] == 0
+
+
+def test_fold_matches_tracker_detects_missing_event():
+    db = _FakeDB()
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("X", Side.YES, 60, 10)
+    live.record_fill("X", Side.NO, 30, 10)  # closed in live, +100 realized
+    # Log MISSING the closing fill — fold will diverge.
+    append_event(LedgerEvent("crypto", "fill", "X", "yes", 10, 60, TS, "k1"), db=db)
+    ok, detail = fold_matches_tracker("crypto", live, db=db)
+    assert not ok
+    assert detail["realized_delta_cents"] != 0
+
+
+def test_fold_matches_tracker_skips_when_no_events():
+    db = _FakeDB()
+    live = PnLTracker(initial_equity_cents=100_000)
+    ok, detail = fold_matches_tracker("crypto", live, db=db)
+    assert ok
+    assert "skipped" in detail
+
+
+def test_seed_then_forward_activity_matches():
+    """Backfill seed reproduces the open book; forward fills validate against it."""
+    db = _FakeDB()
+    # Live tracker holds one open position (seeded) then opens another live.
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("OPEN1", Side.YES, 40, 10)  # pre-existing open book
+
+    # Seed the log from the current open book.
+    for ev in seed_events_from_tracker("crypto", live, TS):
+        append_event(ev, db=db)
+    # A fold of just the seed reproduces cash for the open book.
+    ok, detail = fold_matches_tracker("crypto", live, db=db)
+    assert ok, detail
+    assert detail["cash_delta_cents"] == 0
+
+    # Forward activity appended live + to the log stays consistent.
+    live.record_fill("OPEN2", Side.YES, 55, 5)
+    append_event(LedgerEvent("crypto", "fill", "OPEN2", "yes", 5, 55, TS, "fwd|OPEN2|1"), db=db)
+    ok2, detail2 = fold_matches_tracker("crypto", live, db=db)
+    assert ok2, detail2
+    assert detail2["cash_delta_cents"] == 0
+
+
+def test_seed_is_idempotent():
+    db = _FakeDB()
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("X", Side.YES, 40, 10)
+    seed = seed_events_from_tracker("crypto", live, TS)
+    for ev in seed:
+        append_event(ev, db=db)
+    # Re-running the backfill is a no-op (seed-scoped idempotency keys).
+    for ev in seed:
+        assert append_event(ev, db=db) is False
+    assert len(load_events("crypto", db=db)) == len(seed)
+
+
+def test_append_fail_soft_on_db_error():
+    class _BrokenDB:
+        @contextmanager
+        def transaction(self):
+            raise RuntimeError("pg down")
+            yield  # pragma: no cover
+
+    assert (
+        append_event(LedgerEvent("crypto", "fill", "X", "yes", 1, 50, TS, "k"), db=_BrokenDB())
+        is False
+    )
+    assert load_events("crypto", db=_BrokenDB()) == []

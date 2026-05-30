@@ -1,0 +1,307 @@
+"""Append-only paper-trading ledger event log (ADR-009 phase 2, SHADOW).
+
+The 2026-05-30 P&L audit found no canonical source of truth for paper money.
+ADR-009's cure is one append-only event log (`paper_ledger_events`, migration
+028) from which all money figures are derived. This module is **phase 2**: it
+provides the producer (`append_*`), the fold (`fold_to_tracker`), and the
+shadow assert (`fold_matches_tracker`) — but **switches no authority**. The
+live system keeps writing `PnLTracker` JSON checkpoints exactly as before; the
+log runs alongside so we can validate that a fold of the log reproduces the
+live tracker's cash / realized / positions before any cutover.
+
+Design:
+- **Idempotency** — every append carries an ``idempotency_key`` and the table
+  has ``UNIQUE(domain, account, idempotency_key)``. Writes use
+  ``ON CONFLICT DO NOTHING``: settlement replays, mirror calls, and crash
+  double-fires are no-ops. This is the single guard whose absence is the
+  audit's root cause.
+- **Fail-soft** — PG unavailable ⇒ ``append_*`` is a no-op and ``load_events``
+  returns ``[]``. The shadow path must never break the trader.
+- **Fold** — replays ``fill`` and ``settlement`` events into a fresh
+  :class:`PnLTracker` using the SAME ``record_fill`` / ``record_settlement``
+  math the live path uses, so the fold and the live tracker can only diverge
+  if an event is missing or mis-recorded (exactly what the shadow assert
+  surfaces).
+
+``mtm`` and ``adjustment`` events are accepted by the schema for the futures
+book + migration seam (ADR-009), but the phase-2 fold only needs ``fill`` and
+``settlement`` to validate the prediction-market / equity books; ``mtm`` fold
+support lands with the futures producer in a later phase.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime
+
+from sibyl.markets.base import Side
+from sibyl.monitoring.pnl_tracker import PnLTracker
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "LedgerEvent",
+    "idempotency_key",
+    "append_event",
+    "load_events",
+    "fold_to_tracker",
+    "fold_matches_tracker",
+    "seed_events_from_tracker",
+]
+
+
+@dataclass(frozen=True)
+class LedgerEvent:
+    """One row of ``paper_ledger_events`` (ADR-009 §1)."""
+
+    domain: str
+    event_type: str  # fill | settlement | mtm | adjustment
+    contract_id: str
+    side: str
+    quantity: int
+    price_cents: int
+    occurred_at: datetime
+    idempotency_key: str
+    account: str = "paper"
+    fee_cents: int = 0
+    multiplier: int = 1
+    realized_pnl_cents: int | None = None
+    trace_id: str | None = None
+
+
+def idempotency_key(
+    event_type: str,
+    contract_id: str,
+    occurred_at: datetime,
+    discriminator: str = "",
+) -> str:
+    """Stable per-event identity = ``type|cid|occurred_at_iso|discriminator``.
+
+    ``discriminator`` is the order_id for fills and the settle_id (or empty)
+    for settlements — it disambiguates two events that share a contract +
+    timestamp (e.g. two partial fills in the same poll cycle).
+    """
+    ts = occurred_at.isoformat() if isinstance(occurred_at, datetime) else str(occurred_at)
+    return f"{event_type}|{contract_id}|{ts}|{discriminator}"
+
+
+def append_event(event: LedgerEvent, *, db: object | None = None) -> bool:
+    """Append one event to the log, idempotently. Returns True if a row was
+    inserted, False if it already existed or PG is unavailable.
+
+    Fail-soft: any DB error logs at debug and returns False — the shadow
+    producer must never break the trading path.
+    """
+    try:
+        if db is None:
+            from sibyl.db import get_db
+
+            db = get_db()
+        with db.transaction() as conn, conn.cursor() as cur:  # type: ignore[attr-defined]
+            cur.execute(
+                """
+                INSERT INTO paper_ledger_events (
+                    domain, account, event_type, contract_id, side, quantity,
+                    price_cents, fee_cents, multiplier, realized_pnl_cents,
+                    occurred_at, trace_id, idempotency_key
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (domain, account, idempotency_key) DO NOTHING
+                """,
+                (
+                    event.domain,
+                    event.account,
+                    event.event_type,
+                    event.contract_id,
+                    event.side,
+                    event.quantity,
+                    event.price_cents,
+                    event.fee_cents,
+                    event.multiplier,
+                    event.realized_pnl_cents,
+                    event.occurred_at,
+                    event.trace_id,
+                    event.idempotency_key,
+                ),
+            )
+            return bool(cur.rowcount and cur.rowcount > 0)
+    except Exception:
+        logger.debug("paper_ledger append failed (shadow, fail-soft)", exc_info=True)
+        return False
+
+
+def load_events(
+    domain: str, *, account: str = "paper", db: object | None = None
+) -> list[LedgerEvent]:
+    """Load all events for an account in append (``seq``) order. ``[]`` on error."""
+    try:
+        if db is None:
+            from sibyl.db import get_db
+
+            db = get_db()
+        with db.transaction() as conn, conn.cursor() as cur:  # type: ignore[attr-defined]
+            cur.execute(
+                """
+                SELECT domain, account, event_type, contract_id, side, quantity,
+                       price_cents, fee_cents, multiplier, realized_pnl_cents,
+                       occurred_at, trace_id, idempotency_key
+                FROM paper_ledger_events
+                WHERE domain = %s AND account = %s
+                ORDER BY seq ASC
+                """,
+                (domain, account),
+            )
+            rows = cur.fetchall()
+    except Exception:
+        logger.debug("paper_ledger load failed (shadow, fail-soft)", exc_info=True)
+        return []
+    out: list[LedgerEvent] = []
+    for r in rows:
+        out.append(
+            LedgerEvent(
+                domain=r[0],
+                account=r[1],
+                event_type=r[2],
+                contract_id=r[3],
+                side=r[4],
+                quantity=r[5],
+                price_cents=r[6],
+                fee_cents=r[7],
+                multiplier=r[8],
+                realized_pnl_cents=r[9],
+                occurred_at=r[10],
+                trace_id=r[11],
+                idempotency_key=r[12],
+            )
+        )
+    return out
+
+
+def fold_to_tracker(events: list[LedgerEvent], initial_equity_cents: int) -> PnLTracker:
+    """Replay fill + settlement events into a fresh PnLTracker.
+
+    Uses the same ``record_fill`` / ``record_settlement`` math the live path
+    uses, so the fold reproduces live state exactly unless an event is missing
+    or mis-recorded. ``mtm`` / ``adjustment`` events are skipped in phase 2
+    (futures fold support lands with the futures producer).
+    """
+    tracker = PnLTracker(initial_equity_cents=initial_equity_cents)
+    for ev in events:
+        if ev.event_type == "fill":
+            try:
+                side = Side(ev.side)
+            except ValueError:
+                logger.debug("fold: unknown side %r on %s, skipping", ev.side, ev.contract_id)
+                continue
+            tracker.record_fill(
+                ev.contract_id, side, ev.price_cents, ev.quantity, fee_cents=ev.fee_cents
+            )
+        elif ev.event_type == "settlement":
+            # price_cents encodes the outcome: 100 = YES win, 0 = NO/loss.
+            outcome_yes = ev.price_cents >= 100
+            # avg_entry is reconstructed by the tracker's FIFO on the open
+            # position; settlement here books the binary payout. We pass the
+            # event's quantity + a per-event avg_entry of price-at-open via
+            # the realized_pnl_cents already computed at produce time is NOT
+            # re-derived — record_settlement recomputes from avg_entry, so we
+            # only call it when we have the open position folded in.
+            pos_qty = ev.quantity
+            entry = _open_avg_entry(tracker, ev.contract_id)
+            if entry is not None:
+                tracker.record_settlement(
+                    ev.contract_id, outcome_yes, quantity=pos_qty, avg_entry_cents=entry
+                )
+        # mtm / adjustment: phase-2 no-op (documented above)
+    return tracker
+
+
+def _open_avg_entry(tracker: PnLTracker, contract_id: str) -> int | None:
+    """VWAP entry of the tracker's open FIFO lots for ``contract_id``, or None."""
+    pos = tracker._positions.get(contract_id)  # noqa: SLF001 — same package intent
+    if pos is None or pos.quantity <= 0 or not pos.fills_fifo:
+        return None
+    total_cost = sum(price * qty for price, qty in pos.fills_fifo)
+    total_qty = sum(qty for _, qty in pos.fills_fifo)
+    if total_qty <= 0:
+        return None
+    return total_cost // total_qty
+
+
+def seed_events_from_tracker(
+    domain: str,
+    tracker: PnLTracker,
+    occurred_at: datetime,
+    *,
+    account: str = "paper",
+) -> list[LedgerEvent]:
+    """Build the opening ``fill`` events that reproduce a tracker's CURRENT
+    open positions, for backfilling the shadow log at soak start.
+
+    The JSON checkpoint only retains *open* FIFO lots (closed lots are gone),
+    so this seeds the fold's starting state to match the live tracker's open
+    book — forward activity is then validated against that baseline. It does
+    NOT reconstruct realized history (unavailable), so a freshly-seeded fold's
+    realized is 0; the shadow assert is meaningful for cash deltas on the open
+    book and for all activity appended live after the seed. Idempotency keys
+    are seed-scoped so re-running the backfill is a no-op.
+    """
+    events: list[LedgerEvent] = []
+    for cid, pos in tracker._positions.items():  # noqa: SLF001 — same-package seed
+        if pos.quantity <= 0:
+            continue
+        for i, (price, qty) in enumerate(pos.fills_fifo):
+            events.append(
+                LedgerEvent(
+                    domain=domain,
+                    account=account,
+                    event_type="fill",
+                    contract_id=cid,
+                    side=pos.side.value,
+                    quantity=qty,
+                    price_cents=price,
+                    occurred_at=occurred_at,
+                    idempotency_key=f"seed|{cid}|{i}",
+                )
+            )
+    return events
+
+
+def fold_matches_tracker(
+    domain: str,
+    live_tracker: PnLTracker,
+    *,
+    tolerance_cents: int = 5,
+    account: str = "paper",
+    db: object | None = None,
+) -> tuple[bool, dict]:
+    """Shadow assert: does a fold of the log reproduce the live tracker?
+
+    Returns ``(ok, detail)`` where ``detail`` carries the per-field deltas
+    (cash, realized) between the fold and the live tracker. ``ok`` is True
+    when both deltas are within ``tolerance_cents``. Used by the shadow soak
+    to surface un-instrumented mutation sites BEFORE any cutover — a non-zero
+    delta means an event the live path applied was never appended to the log
+    (or vice-versa). Never raises; PG-unavailable ⇒ ``(True, {skipped})`` so
+    the soak degrades quietly.
+    """
+    events = load_events(domain, account=account, db=db)
+    if not events:
+        return True, {"skipped": "no events (PG unavailable or empty log)"}
+    folded = fold_to_tracker(events, live_tracker._initial_equity_cents)  # noqa: SLF001
+    cash_delta = folded._cash_cents - live_tracker._cash_cents  # noqa: SLF001
+    realized_delta = folded.realized_pnl_cents - live_tracker.realized_pnl_cents
+    ok = abs(cash_delta) <= tolerance_cents and abs(realized_delta) <= tolerance_cents
+    detail = {
+        "domain": domain,
+        "n_events": len(events),
+        "fold_cash_cents": folded._cash_cents,  # noqa: SLF001
+        "live_cash_cents": live_tracker._cash_cents,  # noqa: SLF001
+        "cash_delta_cents": cash_delta,
+        "fold_realized_cents": folded.realized_pnl_cents,
+        "live_realized_cents": live_tracker.realized_pnl_cents,
+        "realized_delta_cents": realized_delta,
+        "ok": ok,
+    }
+    if not ok:
+        logger.warning("paper_ledger shadow fold MISMATCH: %s", detail)
+    return ok, detail

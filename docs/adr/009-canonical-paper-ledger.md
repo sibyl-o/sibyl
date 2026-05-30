@@ -95,8 +95,8 @@ On boot, rebuild `PnLTracker` by folding `paper_ledger_events` from `seq=0` (or 
 
 ## Phased rollout (each phase independently revertible)
 
-1. **[done — PR #501]** Display-bug fixes + single-tracker accounting invariant. No schema change.
-2. **Create `paper_ledger_events`** (new migration). Backfill from existing `data/paper_<domain>_state.json` `pnl_history` + `fills_fifo` + `settlements.jsonl`. Run in **shadow**: append events alongside existing writes, fold them, and assert the fold equals the live `PnLTracker` per domain — log divergences, do not switch.
+1. **[done — PR #501]** Display-bug fixes + single-tracker accounting invariant + MEDIUM-3 (always-publish + `side_known` opt-out). No schema change.
+2. **[done — migration 028 + `src/sibyl/learning/paper_ledger.py`]** `paper_ledger_events` table + the shadow substrate: `append_event` (idempotent `ON CONFLICT DO NOTHING`, fail-soft), `fold_to_tracker` (replays fills/settlements via the live `record_fill`/`record_settlement` math), `fold_matches_tracker` (per-domain shadow assert with cash/realized deltas), `seed_events_from_tracker` (backfill the open book at soak start). Wired into `LiveTrader._on_fill` behind `SIBYL_PAPER_LEDGER_SHADOW=1` (off by default, fail-soft). **Still shadow — switches no authority.** Remaining for this phase: a settlement-side producer + a periodic soak job that calls `fold_matches_tracker` and alerts on drift.
 3. **Wire the critic-found producers (G/H/I)** or explicitly scope them out with labelled views. Resolve before any cutover.
 4. **Reconcile-assert service** — soak it reading the shadow fold vs JSON vs broker; tune tolerance.
 5. **Cut over:** fold authoritative, JSON the snapshot. Retire the `PaperMarketClient.settle_contract` mirror, the empty-side suppression (MEDIUM-3), the guarded restart reseed (superseded by projection).

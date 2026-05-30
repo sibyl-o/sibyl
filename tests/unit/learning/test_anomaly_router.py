@@ -95,6 +95,49 @@ class TestSettlement:
             is None
         )
 
+    def test_side_known_false_opts_out_of_explain(self) -> None:
+        # MEDIUM-3: a side-less loss is published (counted elsewhere) but must
+        # NOT route to EXPLAIN — that was the 22-tickets/hour cascade engine.
+        assert (
+            route_anomaly(
+                "settlement",
+                {
+                    "contract_id": "X",
+                    "realized_pnl_cents": -(SETTLEMENT_LOSS_THRESHOLD_CENTS + 500),
+                    "domain": "mlb",
+                    "side_known": False,
+                },
+                now=NOW,
+            )
+            is None
+        )
+
+    def test_side_known_true_still_routes(self) -> None:
+        d = route_anomaly(
+            "settlement",
+            {
+                "contract_id": "X",
+                "realized_pnl_cents": -(SETTLEMENT_LOSS_THRESHOLD_CENTS + 500),
+                "domain": "mlb",
+                "side_known": True,
+            },
+            now=NOW,
+        )
+        assert isinstance(d, RouteDecision) and d.kind == "EXPLAIN"
+
+    def test_side_known_absent_defaults_to_routing(self) -> None:
+        # Legacy events without the field must behave as before (route).
+        d = route_anomaly(
+            "settlement",
+            {
+                "contract_id": "X",
+                "realized_pnl_cents": -(SETTLEMENT_LOSS_THRESHOLD_CENTS + 500),
+                "domain": "mlb",
+            },
+            now=NOW,
+        )
+        assert isinstance(d, RouteDecision) and d.kind == "EXPLAIN"
+
 
 # ── drift ───────────────────────────────────────────────────────────
 
