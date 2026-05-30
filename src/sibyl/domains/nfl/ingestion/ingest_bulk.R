@@ -70,6 +70,9 @@ on.exit(dbDisconnect(con))
 ALLOWED_TABLES <- c("rosters_weekly", "snap_counts", "pfr_passing", "pfr_defense",
                      "combine", "depth_charts", "ftn_charting", "participation")
 
+run_rows <- 0L # roadmap B0: rows written THIS run (telemetry). Functions below
+# accumulate into it via `<<-` since their dbWriteTable calls run in their own scope.
+
 # Helper: safe load + write with delete-season upsert pattern
 safe_ingest <- function(table_name, load_fn, seasons, transform_fn = identity) {
   stopifnot(table_name %in% ALLOWED_TABLES)
@@ -105,6 +108,7 @@ safe_ingest <- function(table_name, load_fn, seasons, transform_fn = identity) {
       dbExecute(con, sprintf("DELETE FROM %s WHERE season = %d", table_name, yr))
       dbWriteTable(con, table_name, as.data.frame(data), append = TRUE, row.names = FALSE)
       dbCommit(con)
+      run_rows <<- run_rows + nrow(data) # roadmap B0 (committed rows only)
       cat(sprintf("    Committed season %d: %d records\n", yr, nrow(data)))
     }, error = function(e) {
       dbRollback(con)
@@ -360,6 +364,7 @@ ingest_combine <- function(seasons) {
     }
     dbWriteTable(con, "combine", data, append = TRUE, row.names = FALSE)
     dbCommit(con)
+    run_rows <<- run_rows + nrow(data) # roadmap B0 (committed rows only)
     cat(sprintf("  Committed: %d combine records written\n", nrow(data)))
   }, error = function(e) {
     dbRollback(con)
@@ -609,3 +614,19 @@ if ("participation" %in% target_tables) ingest_participation(target_seasons)
 cat("\n==============================================\n")
 cat("Bulk ingestion complete.\n")
 cat("==============================================\n")
+
+# roadmap B0: emit per-run row count so `sibyl ingest` can detect a silent
+# 0-row run (NULL fetch -> exit 0). No-op unless SIBYL_TELEMETRY_FILE is set.
+.sibyl_tel <- local({
+  a <- commandArgs(trailingOnly = FALSE)
+  fa <- sub("^--file=", "", a[grep("^--file=", a)][1])
+  if (!is.na(fa) && nzchar(fa)) {
+    file.path(dirname(fa), "..", "..", "_shared", "r_telemetry.R")
+  } else {
+    ""
+  }
+})
+if (nzchar(.sibyl_tel) && file.exists(.sibyl_tel)) source(.sibyl_tel)
+if (exists("sibyl_emit_telemetry")) {
+  sibyl_emit_telemetry(run_rows, source = "bulk")
+}

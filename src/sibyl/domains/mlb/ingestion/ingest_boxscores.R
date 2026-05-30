@@ -264,6 +264,7 @@ parse_side <- function(players, team_id, game_id, season, game_date) {
 }
 
 # --- Main loop: per season ---
+run_rows <- 0L # roadmap B0: rows written THIS run (telemetry)
 for (yr in seasons) {
   cat(sprintf("Processing season %d boxscores...\n", yr))
 
@@ -356,6 +357,9 @@ for (yr in seasons) {
     }
 
     dbCommit(con)
+    run_rows <- run_rows +
+      ifelse(is.null(pitching_df), 0L, nrow(pitching_df)) +
+      ifelse(is.null(batting_df), 0L, nrow(batting_df)) # roadmap B0 (committed rows only; top-level loop → script scope; sums both tables)
     cat(sprintf("  Committed season %d: %s pitching + %s batting rows inserted\n",
                 yr,
                 format(ifelse(is.null(pitching_df), 0L, nrow(pitching_df)), big.mark = ","),
@@ -371,3 +375,19 @@ total_p <- as.integer(dbGetQuery(con, "SELECT COUNT(*) FROM mlb_game_pitching")[
 total_b <- as.integer(dbGetQuery(con, "SELECT COUNT(*) FROM mlb_game_batting")[[1]])
 cat(sprintf("\nDone. Totals in database: %s game pitching rows, %s game batting rows\n",
             format(total_p, big.mark = ","), format(total_b, big.mark = ",")))
+
+# roadmap B0: emit per-run row count so the caller can detect a silent 0-row
+# run (NULL fetch -> exit 0). No-op unless SIBYL_TELEMETRY_FILE is set.
+.sibyl_tel <- local({
+  a <- commandArgs(trailingOnly = FALSE)
+  fa <- sub("^--file=", "", a[grep("^--file=", a)][1])
+  if (!is.na(fa) && nzchar(fa)) {
+    file.path(dirname(fa), "..", "..", "_shared", "r_telemetry.R")
+  } else {
+    ""
+  }
+})
+if (nzchar(.sibyl_tel) && file.exists(.sibyl_tel)) source(.sibyl_tel)
+if (exists("sibyl_emit_telemetry")) {
+  sibyl_emit_telemetry(run_rows, source = "mlb_boxscores")
+}
