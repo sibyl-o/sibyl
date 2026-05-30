@@ -77,6 +77,12 @@ class PnLTracker:
         # Realized P&L
         self._realized_pnl_cents = 0
 
+        # Cumulative fees charged across all fills. Tracked so the
+        # accounting-consistency invariant (check_accounting_consistency)
+        # can account for fees, which are the one legitimate way cash
+        # leaves the book without a position-basis offset.
+        self._cumulative_fees_cents = 0
+
         # Unrealized P&L (updated externally via update_positions)
         self._unrealized_pnl_cents = 0
 
@@ -120,9 +126,12 @@ class PnLTracker:
         - Exit proceeds: 70 × qty (you sell your YES contracts)
         - P&L = (70 - 62) × qty = 8 × qty
 
-        ``fee_cents`` is the exchange fee charged on THIS fill. It always
-        debits cash, and on a closing fill it also reduces realized P&L so
-        equity reflects net-of-fee economics. Defaults to 0 (MEDIUM-4: the
+        ``fee_cents`` is the exchange fee charged on THIS fill. A fee is an
+        immediate realized cost regardless of whether the fill opens or
+        closes, so it debits cash AND reduces realized P&L — keeping
+        ``total_equity_cents`` (init+realized+unrealized) net-of-fees and
+        preserving the accounting invariant (see
+        :meth:`check_accounting_consistency`). Defaults to 0 (MEDIUM-4: the
         paper client charges a fee per fill but historically didn't pass it
         here, so a non-zero paper fee would have made the tracker's cash
         drift above the broker's — dormant at the fee=0 default, closed
@@ -130,6 +139,8 @@ class PnLTracker:
         """
         if fee_cents:
             self._cash_cents -= fee_cents
+            self._realized_pnl_cents -= fee_cents
+            self._cumulative_fees_cents += fee_cents
         pos = self._positions.get(contract_id)
 
         if pos is None or pos.quantity == 0:
@@ -150,10 +161,8 @@ class PnLTracker:
             return
 
         # Closing fill (opposite side) — FIFO matching.
-        # The fee on a closing fill is a realized cost, so net it out of
-        # realized P&L (cash was already debited above).
-        if fee_cents:
-            self._realized_pnl_cents -= fee_cents
+        # (The fee, if any, was already debited from cash and netted out of
+        # realized P&L above — it applies to opens and closes alike.)
         remaining = quantity
 
         # Determine if this is equity/spot (BUY/SELL) vs prediction market (YES/NO)
@@ -362,6 +371,52 @@ class PnLTracker:
         return self._winning_trades / self._trade_count
 
     # ------------------------------------------------------------------
+    # Accounting self-consistency (the audit's "loud-failure backstop")
+    # ------------------------------------------------------------------
+
+    def open_cost_basis_cents(self) -> int:
+        """Total entry cost of all open FIFO lots (Σ entry_price × qty).
+
+        For prediction-market sides (YES/NO) the entry price is the contract
+        price paid; for equity (BUY/SELL) it is the share price. Either way
+        this is the cash that left the book to open the positions still held.
+        """
+        total = 0
+        for pos in self._positions.values():
+            if pos.quantity <= 0:
+                continue
+            total += sum(price * qty for price, qty in pos.fills_fifo)
+        return total
+
+    def check_accounting_consistency(self, *, tolerance_cents: int = 0) -> tuple[bool, int]:
+        """Verify the tracker's books balance; return ``(ok, residual)``.
+
+        Every cash movement preserves one integer identity::
+
+            cash + open_cost_basis - realized == initial
+
+        Opening a position moves cash → basis (no change to the identity).
+        Closing moves basis → cash and books the difference as realized — the
+        terms cancel. Fees reduce both cash and realized in lockstep, so they
+        cancel too. The residual is therefore the signature of the audit's
+        entire bug class: a store mutated without its counterpart (e.g. a
+        settlement that credited cash but not realized, or vice-versa).
+
+        ``residual = (cash + open_cost_basis - realized) - initial``. ``ok``
+        is ``True`` when ``abs(residual) <= tolerance_cents``. A small
+        non-zero tolerance accommodates the ≤1¢-per-settlement realized-
+        attribution rounding on multi-fill positions (audit H6); the default
+        of 0 is exact for fee-free, single-lot books. This is a pure read —
+        it never mutates state and must never be made a hard assert on the
+        trader hot path (it would false-trip on H6 rounding); callers log a
+        warning or raise a soft alert.
+        """
+        residual = (
+            self._cash_cents + self.open_cost_basis_cents() - self._realized_pnl_cents
+        ) - self._initial_equity_cents
+        return abs(residual) <= tolerance_cents, residual
+
+    # ------------------------------------------------------------------
     # Position queries
     # ------------------------------------------------------------------
 
@@ -546,6 +601,7 @@ class PnLTracker:
             "day_start_equity_cents": self._day_start_equity_cents,
             "trade_count": self._trade_count,
             "winning_trades": self._winning_trades,
+            "cumulative_fees_cents": self._cumulative_fees_cents,
             "positions": positions,
             "start_time": self._start_time,
             "pnl_history": self._pnl_history,
@@ -602,6 +658,8 @@ class PnLTracker:
         tracker._day_start_equity_cents = state["day_start_equity_cents"]
         tracker._trade_count = state["trade_count"]
         tracker._winning_trades = state["winning_trades"]
+        # Optional — absent in checkpoints written before MEDIUM-4.
+        tracker._cumulative_fees_cents = state.get("cumulative_fees_cents", 0)
 
         for cid, pos_data in state.get("positions", {}).items():
             tracker._positions[cid] = _PositionState(

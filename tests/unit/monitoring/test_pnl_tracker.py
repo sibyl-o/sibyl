@@ -68,13 +68,17 @@ class TestFillProcessing:
         tracker.record_fill("KXNFL-KC", Side.YES, 60, 10)
         assert tracker._cash_cents == 99_400  # no fee
 
-    def test_opening_fee_debits_cash(self):
-        """A fee on an opening fill debits cash but is not yet realized."""
+    def test_opening_fee_debits_cash_and_realized(self):
+        """A fee on an opening fill is an immediate realized cost: it debits
+        cash AND reduces realized P&L, so equity is net-of-fees."""
         tracker = PnLTracker(initial_equity_cents=100_000)
         tracker.record_fill("KXNFL-KC", Side.YES, 60, 10, fee_cents=25)
         # Cash: 100000 - 60*10 - 25 = 99375
         assert tracker._cash_cents == 99_375
-        assert tracker.realized_pnl_cents == 0
+        # Fee is realized immediately (a cost), even on an open.
+        assert tracker.realized_pnl_cents == -25
+        # Equity reflects the fee: 100000 + (-25) + 0 = 99975
+        assert tracker.total_equity_cents == 99_975
 
     def test_closing_fee_reduces_realized_and_cash(self):
         """MEDIUM-4: a fee on a closing fill nets out of realized P&L, so
@@ -86,6 +90,70 @@ class TestFillProcessing:
         assert tracker.realized_pnl_cents == 85
         # Cash: 99400 (after open) + 70*10=700 proceeds - 15 fee = 100085
         assert tracker._cash_cents == 100_085
+
+
+class TestAccountingConsistency:
+    """The audit's 'loud-failure backstop': cash + open_basis - realized
+    == initial holds across every cash flow, so a residual flags exactly the
+    bug class where one store is mutated without its counterpart.
+    """
+
+    def test_invariant_holds_after_open(self):
+        t = PnLTracker(initial_equity_cents=100_000)
+        t.record_fill("KXNFL-KC", Side.YES, 60, 10)
+        ok, residual = t.check_accounting_consistency()
+        assert ok and residual == 0
+
+    def test_invariant_holds_after_round_trip(self):
+        t = PnLTracker(initial_equity_cents=100_000)
+        t.record_fill("KXNFL-KC", Side.YES, 60, 10)
+        t.record_fill("KXNFL-KC", Side.NO, 30, 10)  # close YES@70, +100
+        ok, residual = t.check_accounting_consistency()
+        assert ok and residual == 0
+
+    def test_invariant_holds_with_fees(self):
+        t = PnLTracker(initial_equity_cents=100_000)
+        t.record_fill("KXNFL-KC", Side.YES, 60, 10, fee_cents=20)
+        t.record_fill("KXNFL-KC", Side.NO, 30, 10, fee_cents=15)
+        ok, residual = t.check_accounting_consistency()
+        assert ok and residual == 0
+
+    def test_invariant_holds_with_equity_sides(self):
+        t = PnLTracker(initial_equity_cents=1_000_000)
+        t.record_fill("AAPL", Side.BUY, 18000, 5)  # buy 5 @ $180
+        t.record_fill("AAPL", Side.SELL, 18500, 5)  # sell 5 @ $185
+        ok, residual = t.check_accounting_consistency()
+        assert ok and residual == 0
+
+    def test_invariant_holds_after_settlement(self):
+        t = PnLTracker(initial_equity_cents=100_000)
+        t.record_fill("KXNFL-KC", Side.YES, 60, 10)
+        # Settle YES win → (100-60)*10 = +400 realized; cash += 60*10+400.
+        t.record_settlement("KXNFL-KC", outcome_yes=True, quantity=10, avg_entry_cents=60)
+        ok, residual = t.check_accounting_consistency(tolerance_cents=1)
+        assert ok, f"residual={residual}"
+        assert t.realized_pnl_cents == 400
+
+    def test_residual_detects_orphaned_cash_mutation(self):
+        """Simulate the audit's bug class: cash credited without realized.
+        The invariant must flag it."""
+        t = PnLTracker(initial_equity_cents=100_000)
+        t.record_fill("KXNFL-KC", Side.YES, 60, 10)
+        # Corrupt: settlement credited cash but forgot to book realized.
+        t._cash_cents += 1000
+        ok, residual = t.check_accounting_consistency()
+        assert not ok
+        assert residual == 1000
+
+    def test_invariant_survives_checkpoint_roundtrip(self, tmp_path):
+        t = PnLTracker(initial_equity_cents=100_000)
+        t.record_fill("KXNFL-KC", Side.YES, 60, 10, fee_cents=20)
+        path = tmp_path / "ckpt.json"
+        t.save_checkpoint(path)
+        restored = PnLTracker.from_checkpoint(path)
+        ok, residual = restored.check_accounting_consistency()
+        assert ok and residual == 0
+        assert restored._cumulative_fees_cents == 20
 
     def test_multiple_fills(self):
         """FIFO: buy 5@60 then 5@65, close 10 via NO@25 (YES=75) — oldest first."""
