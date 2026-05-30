@@ -590,6 +590,10 @@ def _serialize_settlement(event: SettlementEvent) -> dict:
     }
     if event.trace_id:
         payload["trace_id"] = event.trace_id
+    # Only persist side_known when False — the common case (True) is the
+    # default, so legacy rows and side-known events stay compact (MEDIUM-3).
+    if not event.side_known:
+        payload["side_known"] = False
     return payload
 
 
@@ -615,6 +619,8 @@ def _deserialize_settlement(payload: dict) -> SettlementEvent:
         domain=payload["domain"],
         settled_at=settled_at,
         trace_id=payload.get("trace_id"),
+        # Absent in legacy/side-known rows → defaults True (MEDIUM-3).
+        side_known=payload.get("side_known", True),
     )
 
 

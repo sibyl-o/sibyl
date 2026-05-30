@@ -112,6 +112,48 @@ class TestSerialization:
         event = _deserialize_settlement(payload)
         assert event.trace_id is None
 
+    def test_side_known_false_roundtrips(self):
+        """MEDIUM-3: side_known=False survives serialize → PG → deserialize."""
+        event = SettlementEvent(
+            contract_id="C001",
+            predicted_prob=0.5,
+            outcome=False,
+            realized_pnl_cents=-5000,
+            side="",
+            domain="mlb",
+            settled_at=datetime(2026, 5, 30, tzinfo=UTC),
+            side_known=False,
+        )
+        payload = _serialize_settlement(event)
+        assert payload["side_known"] is False
+        assert _deserialize_settlement(payload).side_known is False
+
+    def test_side_known_true_omitted_from_payload(self):
+        """The common case (True) stays out of the payload to keep it compact."""
+        event = SettlementEvent(
+            contract_id="C001",
+            predicted_prob=0.5,
+            outcome=True,
+            realized_pnl_cents=0,
+            side="yes",
+            domain="test",
+            settled_at=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        payload = _serialize_settlement(event)
+        assert "side_known" not in payload
+
+    def test_deserialize_legacy_payload_defaults_side_known_true(self):
+        payload = {
+            "contract_id": "C001",
+            "predicted_prob": 0.5,
+            "outcome": True,
+            "realized_pnl_cents": 0,
+            "side": "yes",
+            "domain": "test",
+            "settled_at": "2026-03-26T12:00:00+00:00",
+        }
+        assert _deserialize_settlement(payload).side_known is True
+
 
 # ── In-memory fallback (no PG) ─────────────────────────────────────
 

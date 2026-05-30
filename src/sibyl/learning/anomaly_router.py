@@ -92,6 +92,14 @@ def settlement_route(
     realized_pnl_cents = payload.get("realized_pnl_cents")
     if not isinstance(realized_pnl_cents, int | float):
         return None
+    # MEDIUM-3 (2026-05-30): a side-less settlement can't be meaningfully
+    # explained (the model's directional call is unknown), and routing one
+    # was the engine of the 22-tickets/hour EXPLAIN cascade. Opt out here so
+    # the event still reaches counting subscribers (PerModelTracker,
+    # ValidatorOutcomeRecorder) without spawning a noise ticket. Absent field
+    # ⇒ True (legacy/side-known events route as before).
+    if payload.get("side_known", True) is False:
+        return None
     if realized_pnl_cents >= -SETTLEMENT_LOSS_THRESHOLD_CENTS:
         return None
     contract_id = str(payload.get("contract_id") or "")

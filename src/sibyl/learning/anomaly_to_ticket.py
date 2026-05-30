@@ -66,6 +66,11 @@ def _settlement_event_to_payload(event: Any) -> dict[str, Any]:
         "outcome": getattr(event, "outcome", None),
         "side": getattr(event, "side", None),
         "domain": getattr(event, "domain", None),
+        # MEDIUM-3: side-less settlements are published (so counting
+        # subscribers see them) but must NOT generate EXPLAIN tickets — the
+        # router opts out on side_known=False. Defaults True for events
+        # without the field (legacy callers).
+        "side_known": getattr(event, "side_known", True),
         "settled_at": (
             event.settled_at.isoformat()
             if hasattr(event, "settled_at")

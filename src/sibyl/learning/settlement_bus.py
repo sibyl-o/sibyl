@@ -44,6 +44,17 @@ class SettlementEvent:
     that produced them — cross-process subscribers can only correlate
     fuzzily on ``(contract_id, time window)``. Optional + default None
     so legacy callers and historical PG rows remain valid.
+
+    ``side_known`` is ``False`` when the originating position's side could
+    not be determined or inferred (typically a position checkpointed before
+    side-tracking existed). Audit MEDIUM-3 (2026-05-30): such settlements
+    used to be *dropped* from the bus entirely to avoid the EXPLAIN cascade
+    they triggered — but that also starved the money/learning subscribers
+    (PerModelTracker, ValidatorOutcomeRecorder), undercounting realized P&L.
+    Now the event is always published; EXPLAIN-class consumers opt OUT when
+    ``side_known`` is False (they can't meaningfully explain a side-less
+    loss) while counting subscribers still receive it. Defaults True so
+    every existing caller and historical PG row is treated as side-known.
     """
 
     contract_id: str
@@ -54,6 +65,7 @@ class SettlementEvent:
     domain: str
     settled_at: datetime
     trace_id: str | None = None
+    side_known: bool = True
 
 
 @dataclass(frozen=True)

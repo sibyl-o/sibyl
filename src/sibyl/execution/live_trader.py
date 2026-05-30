@@ -2343,41 +2343,48 @@ class LiveTrader:
                     except Exception:  # pragma: no cover — defensive
                         pass
 
-                    # Audit 2026-05-24 §1.3: when sig_data lost the `side`
-                    # field (typically from positions checkpointed before
-                    # side-tracking was added), publishing with side=""
-                    # caused EXPLAIN consumers to flag every such settlement
-                    # as anomalous — engine of the MLB cascade producing
-                    # 22 tickets/hour. Fallback: try the static
-                    # ticker→domain resolver to infer YES for Kalshi binary
-                    # contracts (the dominant pattern: a position is opened
-                    # by buying the YES side of one contract). If even that
-                    # can't resolve, skip publish + log a warning rather
-                    # than publishing a corrupt event.
+                    # Audit 2026-05-24 §1.3 → MEDIUM-3 (2026-05-30): when
+                    # sig_data lost the `side` field (positions checkpointed
+                    # before side-tracking), publishing with side="" used to
+                    # make EXPLAIN consumers flag every such settlement as
+                    # anomalous — the MLB cascade of 22 tickets/hour. The old
+                    # fix DROPPED the event, which also starved the counting
+                    # subscribers (PerModelTracker, ValidatorOutcomeRecorder)
+                    # and undercounted realized P&L vs the money side. Now we
+                    # always publish — money mutation and bus publish are
+                    # all-or-nothing — but mark side_known=False so EXPLAIN
+                    # consumers opt out (they can't explain a side-less loss)
+                    # while counting subscribers still receive it. We still
+                    # try to infer a side for Kalshi binary contracts (the
+                    # dominant YES-open pattern) before falling back.
                     side = sig_data.get("side", "") or ""
+                    side_known = bool(side)
                     if not side:
-                        side = self._infer_side_from_contract(contract_id, domain) or ""
-                    if not side:
+                        inferred = self._infer_side_from_contract(contract_id, domain) or ""
+                        if inferred:
+                            side = inferred
+                            side_known = True
+                    if not side_known:
                         logger.warning(
-                            "settlement.publish_skipped contract=%s domain=%s "
-                            "reason=empty_side (audit trail still recorded; "
-                            "bus event suppressed to avoid EXPLAIN cascade)",
+                            "settlement.side_unknown contract=%s domain=%s "
+                            "(published with side_known=False — counted by "
+                            "money/learning subscribers, EXPLAIN opted out)",
                             contract_id,
                             domain,
                         )
-                    else:
-                        self._settlement_bus.publish(
-                            SettlementEvent(
-                                contract_id=contract_id,
-                                predicted_prob=sig_data.get("model_prob", 0.5),
-                                outcome=favorable,
-                                realized_pnl_cents=pnl,
-                                side=side,
-                                domain=domain,
-                                settled_at=datetime.now(UTC),
-                                trace_id=settlement_trace_id,
-                            )
+                    self._settlement_bus.publish(
+                        SettlementEvent(
+                            contract_id=contract_id,
+                            predicted_prob=sig_data.get("model_prob", 0.5),
+                            outcome=favorable,
+                            realized_pnl_cents=pnl,
+                            side=side,
+                            domain=domain,
+                            settled_at=datetime.now(UTC),
+                            trace_id=settlement_trace_id,
+                            side_known=side_known,
                         )
+                    )
 
                 # Remove from active contract list
                 if contract_id in self._config.contract_ids:
