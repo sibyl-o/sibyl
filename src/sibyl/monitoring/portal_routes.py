@@ -800,28 +800,14 @@ def _compute_drawdown(equities: list[float]) -> float:
 def _compute_sortino(returns: list[float], periods_per_year: float = 252.0) -> float | None:
     """Annualised Sortino over a list of period returns.
 
-    Standard form: downside deviation = sqrt(sum(min(0,r)^2) / N_total)
-    — denominator is total observations, NOT the count of negatives.
-    Requires ≥30 observations to avoid the small-N blow-up that made
-    a 16-point series report Sortino=2008.
-
-    Returns ``None`` when undefined (no losses, no variance, or
-    too-short window). H6 fix says we never return inf.
+    Thin wrapper over the shared ``return_stats.sortino_ratio`` (MEDIUM-2
+    consolidation): standard target-downside-deviation form, annualized, with
+    a 30-observation floor to avoid the small-N blow-up that made a 16-point
+    series report Sortino=2008. Returns ``None`` (never inf) when undefined.
     """
-    if len(returns) < 30:
-        return None
-    mean = sum(returns) / len(returns)
-    # Square only negative returns; sum-of-squares is divided by N
-    # (total observations) per the standard formulation.
-    downside_sq_sum = sum(r * r for r in returns if r < 0)
-    if downside_sq_sum <= 0:
-        return None
-    import math as _math
+    from sibyl.monitoring.return_stats import sortino_ratio
 
-    dd = (downside_sq_sum / len(returns)) ** 0.5
-    if dd <= 0:
-        return None
-    return float(mean / dd * _math.sqrt(periods_per_year))
+    return sortino_ratio(returns, periods_per_year=periods_per_year, min_obs=30)
 
 
 def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any]:
@@ -2788,30 +2774,18 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             # Day / week PnL derived from pnl_history. The first entry
             # older than `cutoff` is the reference equity; current minus
             # reference = window PnL. Falls back to 0 on insufficient
-            # history (a freshly-started book).
+            # history (a freshly-started book). ts is an ISO-8601 string,
+            # parsed via the shared pnl_history helper (CRITICAL-1 fix —
+            # the old inline float(ts) silently dropped every row and
+            # collapsed all windows to the all-time figure).
             import time as _t
+
+            from sibyl.monitoring.pnl_history import pnl_window_cents
 
             now_s = _t.time()
 
             def _pnl_window(seconds: int, history: list[Any] = pnl_history) -> int:
-                if not history:
-                    return 0
-                cutoff = now_s - seconds
-                ref_equity: int | None = None
-                for h in history:
-                    try:
-                        ts = float(h.get("ts") or 0)
-                    except (TypeError, ValueError):
-                        continue
-                    if ts <= cutoff:
-                        ref_equity = int(h.get("equity_cents") or 0)
-                if ref_equity is None:
-                    # All history is inside the window — use the oldest.
-                    first = history[0]
-                    ref_equity = (
-                        int(first.get("equity_cents") or 0) if isinstance(first, dict) else 0
-                    )
-                return equity - ref_equity
+                return pnl_window_cents(history, equity, seconds, now_s)
 
             day_pnl = _pnl_window(24 * 3600)
             wk_pnl = _pnl_window(7 * 24 * 3600)
@@ -5044,10 +5018,16 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     ) -> dict[str, Any]:
         """Festina synthetic NAV series — answers _is Festina profitable?_
 
-        Reads `festina_shadow_equity` (migration 022) populated by
-        `sibyl festina backfill-shadow-pnl`. Returns one point per
-        (run, horizon, benchmark) ordered by snapshot_at, plus the
-        cumulative excess P&L total for the green/red header badge.
+        Builds a cumulative P&L series from ``festina_shadow_pnl`` (migration
+        022) — one matured composite-cohort trade per point, ordered by
+        ``entry_date``, with a running cumulative for the green/red header
+        badge. HIGH-4 fix (audit 2026-05-30): this previously queried
+        ``festina_shadow_equity``, a table **no migration ever creates** — the
+        UndefinedTable error was swallowed and the endpoint returned
+        ``cumulative_excess_cents:0 / profitable:None`` on every call,
+        permanently mislabelling Festina as flat. ``benchmark`` is accepted for
+        backward compatibility but no longer filters (the per-trade table has no
+        benchmark column; excess is already benchmark-relative).
         """
         try:
             from sibyl.db import SibylDatabase
@@ -5056,14 +5036,17 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             with db.get_connection() as conn, conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT run_id, snapshot_at, nav_cents, long_pnl_cents,
-                           excess_pnl_cents, n_positions
-                    FROM festina_shadow_equity
-                    WHERE horizon_days = %s AND benchmark = %s
-                    ORDER BY snapshot_at DESC
+                    SELECT run_id, ticker, entry_date,
+                           hypothetical_pnl_cents, excess_return_pct
+                    FROM festina_shadow_pnl
+                    WHERE horizon_days = %s
+                      AND matured = TRUE
+                      AND cohort = 'festina_composite'
+                      AND hypothetical_pnl_cents IS NOT NULL
+                    ORDER BY entry_date DESC
                     LIMIT %s
                     """,
-                    (horizon, benchmark, limit),
+                    (horizon, limit),
                 )
                 rows = cur.fetchall()
         except Exception as exc:  # noqa: BLE001
@@ -5077,20 +5060,24 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "error": _safe_error(exc),
             }
 
-        # Re-sort ASC for chart consumption.
+        # Re-sort ASC (oldest→newest) and accumulate for chart consumption.
         rows = list(reversed(rows))
-        series = [
-            {
-                "run_id": int(r[0]),
-                "snapshot_at": (r[1].isoformat() if hasattr(r[1], "isoformat") else str(r[1])),
-                "nav_cents": int(r[2]),
-                "long_pnl_cents": int(r[3]),
-                "excess_pnl_cents": int(r[4]),
-                "n_positions": int(r[5]),
-            }
-            for r in rows
-        ]
-        cumulative = sum(int(s["excess_pnl_cents"]) for s in series)
+        series = []
+        running = 0
+        for r in rows:
+            pnl = int(r[3] or 0)
+            running += pnl
+            series.append(
+                {
+                    "run_id": int(r[0]),
+                    "ticker": str(r[1]),
+                    "entry_date": (r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2])),
+                    "pnl_cents": pnl,
+                    "cumulative_pnl_cents": running,
+                    "excess_return_pct": (float(r[4]) if r[4] is not None else None),
+                }
+            )
+        cumulative = running
         return {
             "horizon_days": horizon,
             "benchmark": benchmark,

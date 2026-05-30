@@ -435,6 +435,27 @@ class LiveTrader:
         """
         if not self._config.checkpoint_path:
             return
+        # Accounting self-consistency (audit 2026-05-30 'loud-failure
+        # backstop'): the tracker's books must balance — cash + open cost
+        # basis - realized == initial. A non-zero residual is the signature
+        # of a store mutated without its counterpart. SOFT only: log a
+        # warning (never raise — a ≤1¢/settlement H6 rounding artifact is
+        # expected) so silent divergence becomes visible in the journal.
+        try:
+            ok, residual = self._pnl_tracker.check_accounting_consistency(tolerance_cents=5)
+            if not ok:
+                logger.warning(
+                    "pnl_tracker accounting residual=%d¢ (cash=%d open_basis=%d "
+                    "realized=%d initial=%d) — books don't balance; possible "
+                    "store-divergence bug",
+                    residual,
+                    self._pnl_tracker._cash_cents,
+                    self._pnl_tracker.open_cost_basis_cents(),
+                    self._pnl_tracker.realized_pnl_cents,
+                    self._pnl_tracker._initial_equity_cents,
+                )
+        except Exception:  # pragma: no cover — diagnostic must never break save
+            logger.debug("accounting consistency check failed", exc_info=True)
         try:
             ks_state = self._risk_manager.kill_switch.snapshot_state()
             dd_state = self._drawdown_monitor.snapshot_state() if self._drawdown_monitor else None

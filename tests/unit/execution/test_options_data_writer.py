@@ -94,6 +94,58 @@ def test_writer_no_ibkr_keeps_chain_greeks_empty():
     assert w._ibkr is None
 
 
+class _EmptyStore:
+    """Store stub whose every loader raises — _build_entry's per-call
+    try/except yields safe defaults, isolating the shares_held read."""
+
+    def __getattr__(self, _name):
+        def _raise(*_a, **_k):
+            raise RuntimeError("no parquet in test")
+
+        return _raise
+
+
+def _write_equities_state(data_dir, positions: dict) -> None:
+    import json
+
+    # _build_entry reads <data_dir>/../paper_equities_state.json
+    state_path = data_dir.parent / "paper_equities_state.json"
+    state_path.write_text(json.dumps({"positions": positions}))
+
+
+def test_shares_held_read_from_quantity_key(tmp_path):
+    """MEDIUM-1: shares_held must read the canonical `quantity` key.
+
+    Before the fix the writer read `qty` (a key no writer emits) → 0 shares
+    for every name → OCaml covered calls mis-classified as naked.
+    """
+    data_dir = tmp_path / "equities"
+    data_dir.mkdir()
+    _write_equities_state(data_dir, {"AAPL": {"quantity": 15, "side": "long"}})
+    w = OptionsDataWriter(data_dir=str(data_dir))
+    entry = w._build_entry(_EmptyStore(), "aapl")
+    assert entry.shares_held == 15
+
+
+def test_shares_held_zero_when_absent(tmp_path):
+    data_dir = tmp_path / "equities"
+    data_dir.mkdir()
+    _write_equities_state(data_dir, {})
+    w = OptionsDataWriter(data_dir=str(data_dir))
+    entry = w._build_entry(_EmptyStore(), "aapl")
+    assert entry.shares_held == 0
+
+
+def test_shares_held_legacy_qty_string_fallback(tmp_path):
+    """A legacy state file written with the old string `qty` still parses."""
+    data_dir = tmp_path / "equities"
+    data_dir.mkdir()
+    _write_equities_state(data_dir, {"AAPL": {"qty": "12"}})
+    w = OptionsDataWriter(data_dir=str(data_dir))
+    entry = w._build_entry(_EmptyStore(), "aapl")
+    assert entry.shares_held == 12
+
+
 @pytest.mark.anyio
 async def test_writer_pulls_ibkr_when_provided():
     """When IBKR client is provided, _fetch_chain_greeks calls it."""
