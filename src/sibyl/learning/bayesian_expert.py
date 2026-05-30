@@ -217,6 +217,74 @@ class BayesianExpert:
         upper = float(np.percentile(probs, 100 * (1 - alpha / 2)))
         return (lower, upper)
 
+    def credible_interval_live(
+        self,
+        features: dict[str, float],
+        feature_names: list[str],
+        alpha: float = 0.05,
+        drift_scale: float = 1.0,
+    ) -> tuple[float, float]:
+        """Drift-aware credible interval (roadmap B2).
+
+        Widens the posterior-predictive spread by ``drift_scale`` (>= 1.0) around
+        the posterior mean, so the interval reflects *elevated* model uncertainty
+        when upstream features are drifting. Feed ``drift_scale`` from a drift
+        detector (e.g. ``monitoring.psi_monitor`` PSI band or
+        ``learning.drift_detector`` ADWIN) — 1.0 = no drift.
+
+        Sampling happens here, not via the R worker: the expert already holds the
+        full posterior draws (``coef_draws``/``intercept_draws``), so widening
+        them locally is exact, whereas an R round-trip would only see a summary.
+
+        At ``drift_scale == 1.0`` this returns *exactly* :meth:`credible_interval`
+        (the no-drift / R-absent fallback), so callers can always use this method.
+
+        Parameters
+        ----------
+        drift_scale:
+            Variance-inflation factor for the predictive draws; must be >= 1.0.
+
+        Returns
+        -------
+        (lower, upper) probability bounds — never narrower than the no-drift
+        interval.
+        """
+        if not self.is_fitted:
+            raise ValueError("BayesianExpert has not been loaded")
+        if not np.isfinite(drift_scale) or drift_scale < 1.0:
+            raise ValueError(f"drift_scale must be finite and >= 1.0, got {drift_scale}")
+        X = self._build_feature_vector(features)
+        logits = self._compute_logits(X, features)
+        probs = _sigmoid(logits)
+        mean = float(np.mean(probs))
+        # Widen each draw's distance from the mean; clip back to [0, 1]. At
+        # drift_scale == 1.0 this is the identity, so parity with
+        # credible_interval() holds by construction.
+        widened = np.clip(mean + (probs - mean) * drift_scale, 0.0, 1.0)
+        lower = float(np.percentile(widened, 100 * alpha / 2))
+        upper = float(np.percentile(widened, 100 * (1 - alpha / 2)))
+        return (lower, upper)
+
+    def predict_live(
+        self,
+        features: dict[str, float],
+        feature_names: list[str],
+        drift_scale: float = 1.0,
+        alpha: float = 0.05,
+    ) -> tuple[float, float, float]:
+        """Point estimate + drift-aware credible interval in one call (roadmap B2).
+
+        The point estimate is :meth:`predict_single` and is **drift-invariant** —
+        widening inflates dispersion, not the posterior mean. Returns
+        ``(point, lower, upper)``. With ``drift_scale == 1.0`` the interval equals
+        :meth:`credible_interval`.
+        """
+        point = self.predict_single(features, feature_names)
+        lower, upper = self.credible_interval_live(
+            features, feature_names, alpha=alpha, drift_scale=drift_scale
+        )
+        return (point, lower, upper)
+
     def on_observation(self, observed: float, predicted: float) -> None:
         """Online conjugate update (no-op in base class).
 
