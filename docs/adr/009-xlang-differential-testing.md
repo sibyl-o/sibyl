@@ -1,0 +1,143 @@
+# ADR-009: Cross-Language Differential Testing Discipline
+
+**Date:** 2026-05-30
+**Status:** Accepted (NN + BS parity shipped; SABR/Heston/SVI planned)
+**Builds on:** ADR-007 (OCaml quant kernel transport — gives Python a way to *call*
+OCaml for a result) and the pre-existing shared-vector pattern
+(`tests/shared_test_vectors/bs_reference.json`, validated by both
+`src/sibyl/pricing/bs.py` and `ocaml/lib/pricing/black_scholes.ml`).
+
+## Context
+
+Sibyl computes the same math in two languages on purpose. OCaml owns the
+production pricing/hedging kernel; Python keeps lighter re-implementations
+(`src/sibyl/pricing/bs.py`, the NumPy NN twin `policy_inference.py`) for offline
+work, feature generation, and fallback when the kernel is down. Two
+implementations of one formula can drift, and a silent drift in a pricer feeds a
+wrong number straight into a hedge size or an XGBoost feature.
+
+We already had **two different, undocumented testing regimes** for this and no
+stated rule for which to use:
+
+1. **Static golden vectors** — `bs_reference.json`: a frozen table of inputs →
+   expected outputs with a per-field `tolerances` block, checked by *both* sides
+   independently. Catches drift in either implementation against a pinned oracle,
+   needs no runtime coupling, runs on every shard.
+2. **Runtime parity** — ADR-007's `test_nn_ocaml_parity.py`: spawn the live OCaml
+   kernel and assert its output equals the Python twin's *for the same inputs*,
+   skip-if-binary-absent. Catches drift the static table can't — anything the
+   golden vectors don't enumerate, and the wire protocol itself (serialization,
+   units, the daemon dispatch path).
+
+The roadmap A1 step ("validate `price.bs` over a grid before migrating crypto
+pricers") forced the question that this ADR answers: **what tolerance is honest
+for a cross-language numerical equality, and which regime do we reach for?**
+
+### The empirical finding that motivates the tolerance rule
+
+When A1 first asserted OCaml `price.bs` `== pytest.approx(bs.py, rel=1e-9)` over a
+6-point grid, **all six failed**. Example: OCaml `3.6320723768...` vs Python
+`3.6320671844...` — agreement to ~**1e-6 relative**, not 1e-9.
+
+That is not a bug. Black-Scholes routes through `norm_cdf`, i.e. `erf`, and the
+two languages use **different `erf` implementations** (OCaml's stdlib vs Python's
+libm `math.erfc`). Transcendental functions are not bit-portable. So:
+
+- **NN parity holds at `rel=1e-12`** — the forward pass is pure multiply-add, no
+  transcendentals; the only gap is BLAS-vs-sequential summation order on a tiny
+  net.
+- **BS parity holds only at ~`1e-4`/`1e-5`** — exactly the tolerances
+  `bs_reference.json` already encoded (`price` abs `1e-4`, `delta`/`gamma`/`vega`
+  abs `1e-5`). The static golden file had the right numbers all along; the new
+  runtime harness just hadn't inherited them.
+
+A too-tight tolerance is worse than no test: it reds the build for a
+non-difference and trains everyone to loosen tolerances reflexively — the exact
+habit that lets a *real* drift slip through next time.
+
+## Decision
+
+Adopt one written discipline for every quantity Sibyl computes in both languages.
+
+1. **Two regimes, both required, distinct jobs.**
+   - *Static golden vectors* (`tests/shared_test_vectors/<model>_reference.json`)
+     are the **contract**. Both sides validate against them with no runtime
+     coupling, so they run on opam-less / R-less shards and pin each
+     implementation to a fixed oracle. This is the first line of defense and the
+     one that gates merges everywhere.
+   - *Runtime parity* (`tests/unit/.../*_parity.py`) is the **coupling check**.
+     It spawns the live kernel (ADR-007 `DxKernel`) and asserts the two
+     implementations agree on the same inputs, **skipping when the binary is
+     absent** so it never reds an opam-less shard. It catches drift the static
+     table doesn't enumerate and exercises the wire protocol (units,
+     serialization, dispatch).
+
+2. **Tolerance is set by the math, justified in a comment, and never loosened to
+   make a failure go away.**
+   - Pure arithmetic (NN forward, dot products, linear combinations): `rel=1e-12`,
+     `abs=1e-15`. Only summation order separates the implementations.
+   - Anything through a transcendental (`erf`/`norm_cdf`, `exp`/`log` chains,
+     quadrature): `abs ~1e-4` on price, `~1e-5` on first-order Greeks — matched
+     to the static golden file, justified inline as "different `erf`
+     implementations, not bit-portable."
+   - Convention gaps are asserted *as* gaps, not hidden: e.g. OCaml theta `/365`
+     vs `bs.py` `/365.25` is a ~0.07% day-count difference, asserted at `abs=1e-3`
+     with a comment, not silently absorbed into a wider price tolerance.
+   - **Units are normalized at the assertion, in the open.** The kernel returns
+     raw per-unit-vol vega/rho; `bs.py` returns per-1%. The parity test divides by
+     100 at the comparison with a comment — it does not pick a tolerance loose
+     enough to swallow a 100× unit error. A unit mismatch must red the test.
+
+3. **Perturb-one-side-goes-red is the acceptance criterion.** A parity/golden
+   test only counts if changing one implementation (a weight, a sign, a
+   day-count) reds *exactly one side*. A test that stays green under an
+   introduced drift is not a parity test.
+
+4. **A new bilingual quantity ships its vectors with its first call site.** When
+   a formula gains a second-language implementation (or a kernel method is added
+   in ADR-007/008), it lands together with (a) a `<model>_reference.json` entry
+   with an explicit `tolerances` block and (b) a skip-if-absent runtime parity
+   test. No "add tests later."
+
+## Consequences
+
+**Positive**
+- The OCaml↔Python BS boundary is now validated at runtime over a grid, not just
+  against a static table — this is the concrete gate ADR-010 (crypto-pricer
+  migration) depends on.
+- The honest cross-language precision (~1e-6 for BS, 1e-12 for the NN) is written
+  down, so the next person doesn't rediscover it by reddening the build and then
+  over-loosening.
+- "Tolerance set by the math + justified in a comment + perturb-one-side-red" is a
+  rule a reviewer can apply mechanically.
+
+**Negative / watch-items**
+- Runtime parity tests need the OCaml binary built; they skip otherwise, so a
+  shard that *should* run them but silently skips (binary build failed earlier)
+  gives false comfort. The OCaml build job is the backstop — it must stay
+  required.
+- Tolerances are a judgment call at the transcendental boundary. The rule is to
+  match the static golden file and justify in-comment, never to widen reactively;
+  a widened tolerance in a PR diff is a review red flag.
+- Two regimes is more surface than one. Justified because they fail for different
+  reasons (oracle drift vs live coupling/protocol drift) and run in different
+  environments (always vs binary-present).
+
+## Verification
+
+```bash
+cd ocaml && dune build && dune test          # static golden vectors, both models
+uv run pytest tests/unit/trading/hedging/test_pricing_parity.py \
+              tests/unit/trading/hedging/test_nn_ocaml_parity.py \
+              tests/unit/trading/hedging/test_nn_vectors.py -o "addopts=" -q
+# Acceptance: perturb a weight in nn_inference.ml OR a sign in bs.py → exactly one side reds.
+```
+
+## Revisit triggers
+
+- When a kernel pricing method (SABR/Heston/Bates/SVI) is exposed to Python per
+  ADR-007, add its golden vectors + runtime parity test under this discipline
+  before any Python call site consumes it.
+- When a parity tolerance is proposed for *loosening* in a PR, treat it as a
+  potential real drift until proven a convention/units artifact — re-derive the
+  expected gap from the math first.
