@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl research_queue stale-claim reclaim timer (every 5 min)
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=true
+Unit=sibyl-research-reclaim.service
+
+[Install]
+WantedBy=timers.target

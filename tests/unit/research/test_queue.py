@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
@@ -55,6 +56,10 @@ def _ticket_row(
 def fake_db():
     """Mock SibylDatabase with cursor + transaction context managers."""
     mock_cursor = MagicMock()
+    # reclaim_stale (now called opportunistically at the top of claim_next)
+    # does `[int(r[0]) for r in cur.fetchall()]`; default to empty so the
+    # comprehension is clean. Read-side tests override this as needed.
+    mock_cursor.fetchall.return_value = []
     mock_conn = MagicMock()
     mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
     mock_conn.cursor.return_value.__exit__.return_value = False
@@ -181,6 +186,9 @@ class TestClaimNext:
         mock_cursor.fetchone.return_value = _ticket_row()
         with patch("sibyl.research.queue.get_db", return_value=mock_db):
             q = ResearchQueue()
+            # Suppress the opportunistic reclaim so we assert the pure claim
+            # statements (reclaim is covered by TestReclaimStale below).
+            q._last_reclaim_monotonic = time.monotonic()
             q.claim_next(kinds=["AUDIT"])
         first_sql = mock_cursor.execute.call_args_list[0][0][0]
         assert "FOR UPDATE SKIP LOCKED" in first_sql
@@ -190,6 +198,7 @@ class TestClaimNext:
         mock_cursor.fetchone.return_value = _ticket_row()
         with patch("sibyl.research.queue.get_db", return_value=mock_db):
             q = ResearchQueue()
+            q._last_reclaim_monotonic = time.monotonic()  # suppress opportunistic reclaim
             t = q.claim_next(kinds=["AUDIT"], worker_id="07-research-audit.sh")
         assert t is not None
         assert t.status == "claimed"
@@ -350,3 +359,167 @@ class TestWorkerId:
         monkeypatch.delenv("USER", raising=False)
         wid = _default_worker_id()
         assert "unknown" in wid
+
+
+# ---- reclaim_stale (crashed-worker recovery) ------------------------
+
+
+class TestReclaimStale:
+    """ResearchQueue.reclaim_stale: recover tickets orphaned by a crashed
+    consumer (stuck in claimed/in_progress). Two UPDATEs in one txn —
+    dead-letter exhausted poison tickets first, then re-queue budgeted ones.
+    """
+
+    def _q(self, mock_db):
+        q = ResearchQueue()
+        # Don't let the opportunistic path in claim_next interfere — these
+        # tests call reclaim_stale() directly.
+        q._last_reclaim_monotonic = time.monotonic()
+        return q
+
+    def test_two_statements_dead_letter_before_requeue(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            self._q(mock_db).reclaim_stale()
+        # Exactly two UPDATEs, dead-letter first.
+        assert mock_cursor.execute.call_count == 2
+        dead_sql = mock_cursor.execute.call_args_list[0][0][0]
+        requeue_sql = mock_cursor.execute.call_args_list[1][0][0]
+        assert "status = 'failed'" in dead_sql
+        assert "status = 'queued'" in requeue_sql
+
+    def test_requeue_sql_shape_matches_fail_retry(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            self._q(mock_db).reclaim_stale()
+        requeue_sql = mock_cursor.execute.call_args_list[1][0][0]
+        assert "status = 'queued'" in requeue_sql
+        assert "retry_count = q.retry_count + 1" in requeue_sql
+        assert "claimed_by = NULL" in requeue_sql
+        assert "claimed_at = NULL" in requeue_sql
+        assert "FOR UPDATE SKIP LOCKED" in requeue_sql
+        # Re-queue must NEVER stamp completed_at (the row is going back to live).
+        assert "completed_at" not in requeue_sql
+
+    def test_dead_letter_sql_shape(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            self._q(mock_db).reclaim_stale()
+        dead_sql = mock_cursor.execute.call_args_list[0][0][0]
+        assert "status = 'failed'" in dead_sql
+        assert "retry_count >= %(max_retries)s" in dead_sql
+        assert "completed_at = now()" in dead_sql
+        assert "FOR UPDATE SKIP LOCKED" in dead_sql
+        assert "dead-lettered" in dead_sql
+
+    def test_both_statements_use_skip_locked(self, fake_db) -> None:
+        """Concurrency invariant: never steal a row a live worker holds."""
+        mock_db, mock_cursor = fake_db
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            self._q(mock_db).reclaim_stale()
+        for call in mock_cursor.execute.call_args_list:
+            assert "FOR UPDATE SKIP LOCKED" in call[0][0]
+
+    def test_both_statements_have_outer_where_status_recheck(self, fake_db) -> None:
+        """Transition-atomicity: a row that moved between subselect and
+        UPDATE becomes a no-op."""
+        mock_db, mock_cursor = fake_db
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            self._q(mock_db).reclaim_stale()
+        for call in mock_cursor.execute.call_args_list:
+            assert "q.status IN ('claimed', 'in_progress')" in call[0][0]
+
+    def test_per_status_timeouts_in_requeue(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            self._q(mock_db).reclaim_stale(claimed_timeout_s=600, in_progress_timeout_s=3600)
+        requeue_sql, requeue_params = mock_cursor.execute.call_args_list[1][0]
+        assert "status = 'claimed'" in requeue_sql
+        assert "status = 'in_progress'" in requeue_sql
+        assert requeue_params["claimed_timeout_s"] == 600
+        assert requeue_params["in_progress_timeout_s"] == 3600
+
+    def test_returns_id_lists(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        # First fetchall (dead-letter) -> [11, 12]; second (requeue) -> [21, 22, 23].
+        mock_cursor.fetchall.side_effect = [[(11,), (12,)], [(21,), (22,), (23,)]]
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            result = self._q(mock_db).reclaim_stale()
+        assert result == {"dead_lettered": [11, 12], "requeued": [21, 22, 23]}
+
+    def test_respects_limit_param(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            self._q(mock_db).reclaim_stale(limit=5)
+        for call in mock_cursor.execute.call_args_list:
+            sql, params = call[0]
+            assert "LIMIT %(limit)s" in sql
+            assert params["limit"] == 5
+
+    def test_env_default_knobs_used(self, fake_db, monkeypatch) -> None:
+        """reclaim_stale() with no kwargs uses the module-constant defaults."""
+        mock_db, mock_cursor = fake_db
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            self._q(mock_db).reclaim_stale()
+        # Default max_retries=3, claimed=600, in_progress=3600 (module consts).
+        dead_params = mock_cursor.execute.call_args_list[0][0][1]
+        requeue_params = mock_cursor.execute.call_args_list[1][0][1]
+        assert dead_params["max_retries"] == 3
+        assert requeue_params["claimed_timeout_s"] == 600
+        assert requeue_params["in_progress_timeout_s"] == 3600
+
+
+class TestClaimNextOpportunisticReclaim:
+    """claim_next runs a throttled, fail-soft reclaim_stale before claiming."""
+
+    def test_reclaim_fires_when_throttle_elapsed(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = None  # empty queue
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            q = ResearchQueue()
+            q._last_reclaim_monotonic = 0.0  # forces elapsed >> throttle
+            with patch.object(
+                q, "reclaim_stale", return_value={"requeued": [], "dead_lettered": []}
+            ) as spy:
+                q.claim_next(kinds=["AUDIT"])
+            spy.assert_called_once()
+            assert q._last_reclaim_monotonic > 0.0  # stamp updated
+
+    def test_reclaim_suppressed_within_throttle(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = None
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            q = ResearchQueue()
+            q._last_reclaim_monotonic = time.monotonic()  # just ran → within throttle
+            with patch.object(q, "reclaim_stale") as spy:
+                q.claim_next(kinds=["AUDIT"])
+            spy.assert_not_called()
+
+    def test_reclaim_error_does_not_block_claim(self, fake_db) -> None:
+        """A reclaim failure must never stop a consumer from claiming work."""
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = _ticket_row(kind="AUDIT")
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            q = ResearchQueue()
+            q._last_reclaim_monotonic = 0.0
+            with patch.object(q, "reclaim_stale", side_effect=RuntimeError("pg down")):
+                t = q.claim_next(kinds=["AUDIT"])
+        assert t is not None
+        assert t.status == "claimed"
+
+    def test_claim_still_issues_its_own_select_and_update(self, fake_db) -> None:
+        """Reclaim is additive — the claim SELECT + UPDATE are unchanged."""
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = _ticket_row(kind="AUDIT")
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            q = ResearchQueue()
+            with patch.object(
+                q, "reclaim_stale", return_value={"requeued": [], "dead_lettered": []}
+            ):
+                q.claim_next(kinds=["AUDIT"])
+        # With reclaim stubbed, the only executes are the claim SELECT + UPDATE.
+        select_sql = mock_cursor.execute.call_args_list[0][0][0]
+        update_sql = mock_cursor.execute.call_args_list[1][0][0]
+        assert "status = 'queued'" in select_sql
+        assert "FOR UPDATE SKIP LOCKED" in select_sql
+        assert "status='claimed'" in update_sql
