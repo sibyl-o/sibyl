@@ -1,0 +1,17 @@
+[Unit]
+Description=Sibyl research_queue stale-claim reclaim — recover crashed-worker tickets
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Requeue tickets stuck in claimed/in_progress past their age fence (a consumer
+# that crashed/was-SIGKILLed between claim_next and complete/fail leaves them
+# orphaned — claim_next only selects status='queued'). Poison tickets that hit
+# max_retries are dead-lettered to status='failed'. Benign no-op when nothing is
+# stuck. claim_next also runs this opportunistically; the timer is the
+# authoritative path that fires even when the whole consumer fleet is dead.
+# Timeouts/retries default to the SIBYL_RESEARCH_* env knobs (see /etc/sibyl/env).
+ExecStart=/bin/bash -lc 'cd /home/sibyl/sibyl && uv run sibyl research queue reclaim'

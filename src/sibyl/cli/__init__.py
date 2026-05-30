@@ -1658,6 +1658,34 @@ def queue_cancel(
     queue_cancel_impl(ticket_id)
 
 
+@queue_app.command("reclaim")
+def queue_reclaim(
+    claimed_timeout_s: int | None = typer.Option(
+        None,
+        "--claimed-timeout-s",
+        help="Age (s) after which a stuck 'claimed' ticket is reclaimed",
+    ),
+    in_progress_timeout_s: int | None = typer.Option(
+        None,
+        "--in-progress-timeout-s",
+        help="Age (s) after which a stuck 'in_progress' ticket is reclaimed",
+    ),
+    max_retries: int | None = typer.Option(
+        None,
+        "--max-retries",
+        help="Reclaim/fail budget; at the cap the ticket is dead-lettered",
+    ),
+    limit: int | None = typer.Option(
+        None, "--limit", help="Max rows touched per statement per run"
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Machine-readable JSON"),
+) -> None:
+    """Reclaim tickets orphaned by a crashed/killed worker (stuck claimed/in_progress)."""
+    from sibyl.cli.research_cli import queue_reclaim_impl
+
+    queue_reclaim_impl(claimed_timeout_s, in_progress_timeout_s, max_retries, limit, json_out)
+
+
 # ---------------------------------------------------------------------------
 # Dispatch sub-app — multi-agent task fan-out queue (migration 019)
 # ---------------------------------------------------------------------------

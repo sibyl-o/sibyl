@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import socket
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -23,6 +24,21 @@ from typing import Any
 from sibyl.db import get_db
 
 logger = logging.getLogger(__name__)
+
+# ---- stale-claim reclaim knobs ---------------------------------------
+#
+# A consumer that crashes / is SIGKILLed (e.g. the claude_cli
+# process-group-kill timeout path) after claim_next() but before
+# complete()/fail() leaves its ticket stuck in 'claimed' or 'in_progress'
+# forever — claim_next only ever selects status='queued', so the row is
+# silently lost. reclaim_stale() recovers such rows. Defaults read once
+# at import; reclaim_stale() args default to these so env + call-site
+# override both work.
+_CLAIMED_TIMEOUT_S = int(os.environ.get("SIBYL_RESEARCH_CLAIMED_TIMEOUT_S", "600"))
+_IN_PROGRESS_TIMEOUT_S = int(os.environ.get("SIBYL_RESEARCH_IN_PROGRESS_TIMEOUT_S", "3600"))
+_MAX_RETRIES = int(os.environ.get("SIBYL_RESEARCH_MAX_RETRIES", "3"))
+_RECLAIM_THROTTLE_S = int(os.environ.get("SIBYL_RESEARCH_RECLAIM_THROTTLE_S", "60"))
+_RECLAIM_LIMIT = int(os.environ.get("SIBYL_RESEARCH_RECLAIM_LIMIT", "100"))
 
 VALID_KINDS = frozenset(
     {
@@ -98,6 +114,10 @@ class ResearchQueue:
 
     def __init__(self) -> None:
         self._db = get_db()
+        # Monotonic stamp throttling the opportunistic reclaim_stale() call
+        # at the top of claim_next(); per-process, resets on restart (fine —
+        # reclaim is idempotent). See claim_next() / reclaim_stale().
+        self._last_reclaim_monotonic: float = 0.0
 
     # ---- write side --------------------------------------------------
 
@@ -156,6 +176,19 @@ class ResearchQueue:
         for k in kind_filter:
             if k not in VALID_KINDS:
                 raise ValueError(f"invalid kind: {k!r}")
+        # Opportunistic self-healing: throttled reclaim of crashed-worker
+        # claims so the queue recovers whenever ANY consumer polls (the
+        # sibyl-research-reclaim.timer is the authoritative path when the
+        # whole fleet is dead). Runs in its OWN committed transaction
+        # (reclaim_stale opens its own) BEFORE the claim below, and is
+        # fail-soft — a reclaim error must never block claiming work.
+        now_m = time.monotonic()
+        if now_m - self._last_reclaim_monotonic >= _RECLAIM_THROTTLE_S:
+            self._last_reclaim_monotonic = now_m
+            try:
+                self.reclaim_stale()
+            except Exception:  # noqa: BLE001 — reclaim is best-effort; never block claim
+                logger.warning("opportunistic reclaim_stale failed (continuing)", exc_info=True)
         with self._db.transaction() as conn, conn.cursor() as cur:
             cur.execute(
                 f"""
@@ -246,6 +279,137 @@ class ResearchQueue:
                 "WHERE ticket_id=%s AND status NOT IN ('completed','cancelled')",
                 (ticket_id,),
             )
+
+    def reclaim_stale(
+        self,
+        *,
+        claimed_timeout_s: int = _CLAIMED_TIMEOUT_S,
+        in_progress_timeout_s: int = _IN_PROGRESS_TIMEOUT_S,
+        max_retries: int = _MAX_RETRIES,
+        limit: int = _RECLAIM_LIMIT,
+    ) -> dict[str, list[int]]:
+        """Recover tickets stuck in 'claimed'/'in_progress' after a worker crash.
+
+        A consumer that dies (crash / SIGKILL / host reboot) between
+        ``claim_next`` and ``complete``/``fail`` leaves its ticket stuck —
+        ``claim_next`` only selects ``status='queued'``, so the row is
+        silently orphaned. This recovers them in ONE transaction:
+
+        1. **Dead-letter** rows whose ``retry_count`` already hit
+           ``max_retries`` → ``status='failed'`` (a TERMINAL status, so
+           ``claim_next`` never re-selects them). Evaluated FIRST so a
+           boundary ticket is failed exactly once, not requeued one extra
+           time. Bounds the poison-ticket loop (a ticket that always kills
+           its worker crashes at most ``max_retries`` times then exits).
+        2. **Re-queue** stale-but-budgeted rows using the exact
+           ``fail(retry=True)`` write-shape (``status='queued'``,
+           ``retry_count+1``, ``claimed_by``/``claimed_at`` NULL; never
+           touches ``completed_at``).
+
+        Per-status timeouts: a row stuck in ``claimed`` means the worker
+        died before ``mark_in_progress`` (short leash, default 600s); an
+        ``in_progress`` row must tolerate a genuine long run (long leash,
+        default 3600s). ``retry_count`` is SHARED with ``fail(retry=True)``
+        — one attempt budget, so a ticket that fails-with-retry then
+        crashes dead-letters sooner (intended "too many attempts" semantics).
+
+        Concurrency: three independent guards — the age fence on
+        ``claimed_at``, ``FOR UPDATE SKIP LOCKED`` on the candidate
+        subselect (a live worker holding the row is skipped; two
+        reclaimers never grab the same row), and an outer-WHERE status
+        re-check (a row that transitioned between subselect and UPDATE
+        becomes a no-op). Idempotent and safe to call concurrently from
+        both the opportunistic ``claim_next`` path and the timer.
+
+        Returns ``{"requeued": [...], "dead_lettered": [...]}`` ticket-id lists.
+        """
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            # STATEMENT 1 — dead-letter exhausted poison tickets first.
+            cur.execute(
+                """
+                UPDATE research_queue q
+                SET status = 'failed',
+                    completed_at = now(),
+                    claimed_by = NULL,
+                    claimed_at = NULL,
+                    error_message = 'dead-lettered: stale claim exceeded max_retries ('
+                        || q.retry_count || '); presumed crashed worker'
+                FROM (
+                    SELECT ticket_id
+                    FROM research_queue
+                    WHERE status IN ('claimed', 'in_progress')
+                      AND retry_count >= %(max_retries)s
+                      AND claimed_at IS NOT NULL
+                      AND claimed_at < now() - make_interval(secs => %(claimed_timeout_s)s)
+                    ORDER BY claimed_at ASC
+                    LIMIT %(limit)s
+                    FOR UPDATE SKIP LOCKED
+                ) AS picked
+                WHERE q.ticket_id = picked.ticket_id
+                  AND q.status IN ('claimed', 'in_progress')
+                RETURNING q.ticket_id
+                """,
+                {
+                    "max_retries": max_retries,
+                    "claimed_timeout_s": claimed_timeout_s,
+                    "limit": limit,
+                },
+            )
+            dead_lettered = [int(r[0]) for r in cur.fetchall()]
+            # STATEMENT 2 — re-queue stale claims that still have budget.
+            cur.execute(
+                """
+                UPDATE research_queue q
+                SET status = 'queued',
+                    retry_count = q.retry_count + 1,
+                    claimed_by = NULL,
+                    claimed_at = NULL,
+                    error_message = 'reclaimed: stale ' || q.status || ' claim by '
+                        || COALESCE(q.claimed_by, '?')
+                        || ' (held past timeout, presumed crashed worker)'
+                FROM (
+                    SELECT ticket_id
+                    FROM research_queue
+                    WHERE status IN ('claimed', 'in_progress')
+                      AND retry_count < %(max_retries)s
+                      AND claimed_at IS NOT NULL
+                      AND (
+                            (
+                                status = 'claimed'
+                                AND claimed_at
+                                    < now() - make_interval(secs => %(claimed_timeout_s)s)
+                            )
+                         OR (
+                                status = 'in_progress'
+                                AND claimed_at
+                                    < now() - make_interval(secs => %(in_progress_timeout_s)s)
+                            )
+                      )
+                    ORDER BY claimed_at ASC
+                    LIMIT %(limit)s
+                    FOR UPDATE SKIP LOCKED
+                ) AS picked
+                WHERE q.ticket_id = picked.ticket_id
+                  AND q.status IN ('claimed', 'in_progress')
+                RETURNING q.ticket_id
+                """,
+                {
+                    "max_retries": max_retries,
+                    "claimed_timeout_s": claimed_timeout_s,
+                    "in_progress_timeout_s": in_progress_timeout_s,
+                    "limit": limit,
+                },
+            )
+            requeued = [int(r[0]) for r in cur.fetchall()]
+        if dead_lettered or requeued:
+            logger.info(
+                "reclaim_stale: requeued=%d dead_lettered=%d (claimed_to=%ds in_progress_to=%ds)",
+                len(requeued),
+                len(dead_lettered),
+                claimed_timeout_s,
+                in_progress_timeout_s,
+            )
+        return {"requeued": requeued, "dead_lettered": dead_lettered}
 
     # ---- read side ---------------------------------------------------
 
