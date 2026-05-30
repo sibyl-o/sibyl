@@ -4,9 +4,12 @@
 open! Core
 
 let tmp_base () =
-  let dir = sprintf "/tmp/sibyl_dx_test_festina_writer_%d" (Random.int 100000) in
-  Core_unix.mkdir_p dir;
-  dir
+  (* mkdtemp (not mkdir_p + Random.int) so we get a guaranteed-fresh dir.
+     OCaml's Random is unseeded → the same sequence every process, and mkdir_p
+     reuses leftover dirs on the shared CI runner's /tmp, so a happy-path test's
+     spot_prices.json could pollute the "missing file → empty" expectation.
+     Matches the pattern in test_signal_consumer.ml. *)
+  Core_unix.mkdtemp "/tmp/sibyl_dx_test_festina_writer_"
 
 let make_bridge () =
   let base_dir = tmp_base () in
