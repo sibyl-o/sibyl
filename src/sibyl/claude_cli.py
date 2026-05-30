@@ -47,6 +47,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import signal
 import subprocess
 from dataclasses import dataclass, field
 from typing import Any
@@ -167,21 +168,48 @@ class ClaudeCliClient:
             "HOME": os.environ.get("HOME", ""),
             "TERM": "dumb",
         }
+        # start_new_session=True puts claude in its own process group so a
+        # timeout can SIGKILL the WHOLE tree, not just the direct child. A
+        # plain subprocess.run(timeout=) reaps only the child; claude's helper
+        # processes keep the stdout pipe open, so communicate() then blocks
+        # past the timeout — the hang that wedged the autonomous
+        # prompt-optimize consume (2026-05-29 gmk smoke test).
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 cmd,
-                input=prompt,
-                capture_output=True,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 env=safe_env,
-                timeout=self._timeout,
+                start_new_session=True,
             )
+        except FileNotFoundError as exc:
+            raise RuntimeError(
+                f"claude CLI binary not found at {self._binary!r}; "
+                "set SIBYL_CLAUDE_CLI_BIN or install the claude CLI"
+            ) from exc
+        try:
+            out, err = proc.communicate(input=prompt, timeout=self._timeout)
         except subprocess.TimeoutExpired as exc:
+            # SIGKILL the whole group, then reap so the pipe closes and we
+            # don't leak a zombie (communicate returns promptly once dead).
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                proc.communicate(timeout=5)
+            except (subprocess.TimeoutExpired, ValueError, OSError):
+                pass
             raise RuntimeError(f"claude CLI timed out after {self._timeout}s") from exc
         if proc.returncode != 0:
-            raise RuntimeError(f"claude CLI exited {proc.returncode}: {proc.stderr[:500]}")
+            raise RuntimeError(f"claude CLI exited {proc.returncode}: {(err or '')[:500]}")
 
-        stdout = proc.stdout.strip()
+        stdout = (out or "").strip()
         text = stdout
         usage = _CliUsage()
         try:

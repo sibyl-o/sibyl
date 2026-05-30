@@ -8,22 +8,38 @@ import swap.
 from __future__ import annotations
 
 import json
+import os
+import signal
+import subprocess
 
 import pytest
 
 from sibyl.claude_cli import Anthropic, ClaudeCliClient
 
 
-class _FakeCompletedProcess:
+class _FakePopen:
+    """Stand-in for ``subprocess.Popen``.
+
+    ``_invoke`` uses ``Popen`` + ``communicate()`` (not ``subprocess.run``) so
+    a timeout can kill claude's whole process group. ``communicate`` sets
+    ``returncode`` the way the real Popen does once the child exits.
+    """
+
     def __init__(self, returncode: int = 0, stdout: str = "", stderr: str = ""):
-        self.returncode = returncode
-        self.stdout = stdout
-        self.stderr = stderr
+        self._returncode = returncode
+        self._stdout = stdout
+        self._stderr = stderr
+        self.returncode: int | None = None
+        self.pid = 4242
+
+    def communicate(self, input=None, timeout=None):  # noqa: A002 - match stdlib kwarg name
+        self.returncode = self._returncode
+        return self._stdout, self._stderr
 
 
 class TestClaudeCliClient:
     def test_invokes_claude_binary_with_json_format(self, monkeypatch):
-        fake = _FakeCompletedProcess(
+        fake = _FakePopen(
             stdout=json.dumps(
                 {
                     "type": "result",
@@ -34,13 +50,20 @@ class TestClaudeCliClient:
         )
         captured = {}
 
-        def fake_run(cmd, **kwargs):
+        def fake_popen(cmd, **kwargs):
             captured["cmd"] = cmd
-            captured["input"] = kwargs.get("input")
             captured["env"] = kwargs.get("env")
+            captured["start_new_session"] = kwargs.get("start_new_session")
+            orig = fake.communicate
+
+            def comm(input=None, timeout=None):
+                captured["input"] = input
+                return orig(input=input, timeout=timeout)
+
+            fake.communicate = comm
             return fake
 
-        monkeypatch.setattr("subprocess.run", fake_run)
+        monkeypatch.setattr("subprocess.Popen", fake_popen)
 
         client = ClaudeCliClient()
         resp = client.messages.create(
@@ -54,20 +77,24 @@ class TestClaudeCliClient:
         assert "--print" in captured["cmd"]
         assert "--output-format" in captured["cmd"]
         assert "json" in captured["cmd"]
+        # Prompt is fed via communicate(input=...).
+        assert "What is 2+2?" in captured["input"]
+        # Own process group so a timeout can kill the whole tree.
+        assert captured["start_new_session"] is True
         # Response shape matches SDK.
         assert resp.content[0].text == "Hello from Claude"
         assert resp.usage.input_tokens == 42
         assert resp.usage.output_tokens == 7
 
     def test_env_is_scrubbed_of_secrets(self, monkeypatch):
-        fake = _FakeCompletedProcess(stdout='{"type":"result","result":"ok","usage":{}}')
+        fake = _FakePopen(stdout='{"type":"result","result":"ok","usage":{}}')
         captured = {}
 
-        def fake_run(cmd, **kwargs):
+        def fake_popen(cmd, **kwargs):
             captured["env"] = kwargs.get("env")
             return fake
 
-        monkeypatch.setattr("subprocess.run", fake_run)
+        monkeypatch.setattr("subprocess.Popen", fake_popen)
         monkeypatch.setenv("ALPACA_API_KEY", "secret-alpaca")
         monkeypatch.setenv("KALSHI_PRIVATE_KEY", "secret-kalshi")
         monkeypatch.setenv("SLACK_WEBHOOK_URL", "secret-slack")
@@ -85,9 +112,9 @@ class TestClaudeCliClient:
         assert "HOME" in env
 
     def test_raw_text_fallback_when_output_not_json(self, monkeypatch):
-        fake = _FakeCompletedProcess(stdout="Plain text reply, no JSON envelope.")
+        fake = _FakePopen(stdout="Plain text reply, no JSON envelope.")
 
-        monkeypatch.setattr("subprocess.run", lambda cmd, **kw: fake)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
 
         resp = ClaudeCliClient().messages.create(
             model="x", max_tokens=10, messages=[{"role": "user", "content": "hi"}]
@@ -95,8 +122,8 @@ class TestClaudeCliClient:
         assert resp.content[0].text == "Plain text reply, no JSON envelope."
 
     def test_nonzero_exit_raises(self, monkeypatch):
-        fake = _FakeCompletedProcess(returncode=2, stdout="", stderr="claude: not authenticated")
-        monkeypatch.setattr("subprocess.run", lambda cmd, **kw: fake)
+        fake = _FakePopen(returncode=2, stdout="", stderr="claude: not authenticated")
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
 
         with pytest.raises(RuntimeError, match="claude CLI exited 2"):
             ClaudeCliClient().messages.create(
@@ -104,14 +131,20 @@ class TestClaudeCliClient:
             )
 
     def test_system_and_user_messages_flattened(self, monkeypatch):
-        fake = _FakeCompletedProcess(stdout='{"type":"result","result":"ok","usage":{}}')
+        fake = _FakePopen(stdout='{"type":"result","result":"ok","usage":{}}')
         captured = {}
 
-        def fake_run(cmd, **kwargs):
-            captured["input"] = kwargs.get("input")
+        def fake_popen(cmd, **kwargs):
+            orig = fake.communicate
+
+            def comm(input=None, timeout=None):
+                captured["input"] = input
+                return orig(input=input, timeout=timeout)
+
+            fake.communicate = comm
             return fake
 
-        monkeypatch.setattr("subprocess.run", fake_run)
+        monkeypatch.setattr("subprocess.Popen", fake_popen)
 
         ClaudeCliClient().messages.create(
             model="x",
@@ -124,6 +157,60 @@ class TestClaudeCliClient:
         assert "You are a helpful assistant." in prompt
         assert "# User" in prompt
         assert "Solve 2+2." in prompt
+
+    def test_timeout_kills_process_group(self, monkeypatch):
+        """On timeout, _invoke SIGKILLs the whole process group (not just the
+        direct child) and reaps it, then raises. Fix for the hang that wedged
+        the autonomous prompt-optimize loop: claude's helper processes keep the
+        stdout pipe open, so a plain kill leaves communicate() blocking forever.
+        """
+        calls = {"communicate": 0}
+        recorded: dict[str, object] = {}
+
+        class _HangingPopen:
+            def __init__(self, *a, **k):
+                self.pid = 99999
+                self.returncode = None
+
+            def communicate(self, input=None, timeout=None):
+                calls["communicate"] += 1
+                if calls["communicate"] == 1:
+                    # First call simulates the hang hitting the timeout.
+                    raise subprocess.TimeoutExpired(cmd="claude", timeout=timeout)
+                return "", ""  # the post-kill reap call
+
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **k: _HangingPopen())
+        monkeypatch.setattr("os.getpgid", lambda pid: pid)
+        monkeypatch.setattr(
+            "os.killpg",
+            lambda pgid, sig: recorded.__setitem__("killed", (pgid, sig)),
+        )
+
+        with pytest.raises(RuntimeError, match="timed out"):
+            ClaudeCliClient().messages.create(
+                model="x", max_tokens=10, messages=[{"role": "user", "content": "hi"}]
+            )
+
+        # Killed the right group with SIGKILL, and reaped afterward.
+        assert recorded.get("killed") == (99999, signal.SIGKILL)
+        assert calls["communicate"] == 2
+
+    def test_missing_binary_raises_clear_error(self, monkeypatch):
+        monkeypatch.setenv("SIBYL_CLAUDE_CLI_BIN", "/nonexistent/claude-xyz-does-not-exist")
+
+        def boom(*a, **k):
+            raise FileNotFoundError(2, "No such file or directory")
+
+        monkeypatch.setattr("subprocess.Popen", boom)
+        with pytest.raises(RuntimeError, match="not found"):
+            ClaudeCliClient().messages.create(
+                model="x", max_tokens=10, messages=[{"role": "user", "content": "hi"}]
+            )
+
+
+# Reference signal/os so linters don't flag the imports as unused when the
+# above asserts are edited; they ARE used in test_timeout_kills_process_group.
+_ = (signal.SIGKILL, os.getpid)
 
 
 class TestAnthropicFactory:
