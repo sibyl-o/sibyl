@@ -324,6 +324,102 @@ let test_ipc_staleness_no_param_never_trips () =
       (Result.is_ok (Sibyl_risk.Kill_switch.check kill_switch));
     return ())
 
+(* ── Daily P&L-attribution publish (roadmap D4) ────── *)
+
+let make_strategy_with_greeks (g : Sibyl_contract.Greeks.t) =
+  Sibyl_trading.Strategy_intf.
+    { name = "test"
+    ; on_tick = (fun _obs _regime -> [])
+    ; on_fill = (fun _ -> ())
+    ; portfolio_greeks = (fun () -> g)
+    ; get_vol_arb_status = None
+    }
+
+let write_spot_fixture dir ~ticker ~price =
+  let json =
+    sprintf {|{"as_of":"t","source":"test","prices":{"%s":%f}}|} ticker price
+  in
+  Out_channel.write_all (dir ^/ "spot_prices.json") ~data:json
+
+let utc_today () = Date.today ~zone:Time_float.Zone.utc |> Date.to_string
+let utc_yesterday () =
+  Date.add_days (Date.today ~zone:Time_float.Zone.utc) (-1) |> Date.to_string
+
+(* Run one strategy cycle directly (the publish fires in its tail), with the
+   day-open snapshot pre-seeded so a fresh UTC day crosses the boundary. *)
+let test_daily_pnl_attribution_publish () =
+  run_async (fun () ->
+    let dir = Core_unix.mkdtemp "/tmp/d4_pnl_test_" in
+    let bridge = Sibyl_ipc.Bridge.create ~base_dir:dir () in
+    write_spot_fixture dir ~ticker:"BTC" ~price:95000.0;
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    (* prior daily boundary: spot $94000, equity 900000c, yesterday *)
+    state.prev_attr_spot <- Some 94000.0;
+    state.day_open_equity_cents <- 900_000;
+    state.last_attr_date <- utc_yesterday ();
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let greeks : Sibyl_contract.Greeks.t =
+      { delta = 0.5; gamma = 0.0; theta = 0.0; vega = 0.0; rho = 0.0 }
+    in
+    let strategy = make_strategy_with_greeks greeks in
+    let pnl_tracker = Sibyl_trading.Pnl_tracker.create ~initial_equity_cents:0 () in
+    Sibyl_trading.Pnl_tracker.update_mark pnl_tracker
+      ~unrealized_cents:0 ~equity_cents:1_000_000;
+    let%bind _ =
+      PaperTrader.run_strategy_cycle state ~instruments:[ btc_perp ]
+        ~strategy ~kill_switch ~risk_limits ~bridge ~pnl_tracker
+        ~primary_underlying:"BTC" ()
+    in
+    let path = dir ^/ "pnl_attribution.json" in
+    Alcotest.(check bool) "attribution file written" true (Sys_unix.file_exists_exn path);
+    let parsed =
+      Sibyl_ipc.Message.pnl_attribution_ipc_of_yojson
+        (Yojson.Safe.from_string (In_channel.read_all path))
+    in
+    Alcotest.(check string) "date is today (UTC)" (utc_today ()) parsed.date;
+    Alcotest.(check int) "n_days" 1 parsed.n_days;
+    (* total = equity delta = 1_000_000 - 900_000 = 100_000 *)
+    Alcotest.(check int) "total" 100_000 parsed.total_pnl_cents;
+    (* delta P&L = 0.5 * dS(1000) * qty(1) * multiplier(100) = 50_000 *)
+    Alcotest.(check int) "delta_pnl" 50_000 parsed.delta_pnl_cents;
+    Alcotest.(check int) "vega in residual (dVol=0)" 0 parsed.vega_pnl_cents;
+    (* residual = total - delta - gamma - theta - vega = 100_000 - 50_000 = 50_000 *)
+    Alcotest.(check int) "residual" 50_000 parsed.residual_cents;
+    (* day-open snapshot rolled forward *)
+    Alcotest.(check (option (float 0.001))) "prev_spot rolled" (Some 95000.0)
+      state.prev_attr_spot;
+    Alcotest.(check string) "last_attr_date rolled" (utc_today ()) state.last_attr_date;
+    return ())
+
+let test_no_republish_same_day () =
+  run_async (fun () ->
+    let dir = Core_unix.mkdtemp "/tmp/d4_pnl_test_" in
+    let bridge = Sibyl_ipc.Bridge.create ~base_dir:dir () in
+    write_spot_fixture dir ~ticker:"BTC" ~price:95000.0;
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    state.prev_attr_spot <- Some 94000.0;
+    state.day_open_equity_cents <- 900_000;
+    state.last_attr_date <- utc_today ();  (* already published today *)
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    let pnl_tracker = Sibyl_trading.Pnl_tracker.create ~initial_equity_cents:0 () in
+    let%bind _ =
+      PaperTrader.run_strategy_cycle state ~instruments:[ btc_perp ]
+        ~strategy ~kill_switch ~risk_limits ~bridge ~pnl_tracker
+        ~primary_underlying:"BTC" ()
+    in
+    Alcotest.(check bool) "no republish on the same UTC day" false
+      (Sys_unix.file_exists_exn (dir ^/ "pnl_attribution.json"));
+    return ())
+
 (* ── Runner ─────────────────────────────────────────── *)
 
 let () =
@@ -345,5 +441,9 @@ let () =
     ; ( "ipc_staleness_breaker"
       , [ Alcotest.test_case "trips_after_threshold" `Quick test_ipc_staleness_breaker_trips
         ; Alcotest.test_case "no_param_never_trips" `Quick test_ipc_staleness_no_param_never_trips
+        ] )
+    ; ( "pnl_attribution"
+      , [ Alcotest.test_case "daily_publish" `Quick test_daily_pnl_attribution_publish
+        ; Alcotest.test_case "no_republish_same_day" `Quick test_no_republish_same_day
         ] )
     ]
