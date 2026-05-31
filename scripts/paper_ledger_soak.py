@@ -46,71 +46,129 @@ def _domain_from_state_filename(name: str) -> str:
     return name.removeprefix("paper_").removesuffix("_state.json")
 
 
+# The copy-trade paper book writes outside data/ (gmk: /opt/sibyl/shared/state).
+# Overridable via SIBYL_COPY_STATE_PATH for tests / non-gmk hosts.
+def _copy_state_path() -> Path:
+    return Path(
+        os.environ.get(
+            "SIBYL_COPY_STATE_PATH", "/opt/sibyl/shared/state/paper_copy_trader_state.json"
+        )
+    )
+
+
+def _broker_leg(domain: str, data_dir: Path) -> dict[str, Any] | None:
+    """Read the latest broker-reconciliation verdict for a domain (phase 4).
+
+    The fold-vs-snapshot leg is what this soak computes directly; the
+    snapshot-vs-broker leg is already produced by ``daily_reconcile`` and
+    persisted to ``data/reconciliation/<target>/_history.jsonl``. Composing
+    both gives the three-way assert ADR-009 phase 4 calls for — fold ↔ snapshot
+    ↔ broker — without re-implementing any broker I/O here.
+
+    Returns the latest history row ({clean, balance_diff_cents, ...}) or None
+    when no reconciliation has run for this domain (most paper books have no
+    broker leg; only broker-backed books like equities-Alpaca do).
+    """
+    # domain → reconcile target name. Only broker-backed books have a target.
+    target = {"equities": "equities_alpaca"}.get(domain)
+    if target is None:
+        return None
+    hist = data_dir / "reconciliation" / target / "_history.jsonl"
+    if not hist.is_file():
+        return None
+    try:
+        lines = [ln for ln in hist.read_text().splitlines() if ln.strip()]
+        if not lines:
+            return None
+        row = json.loads(lines[-1])
+    except (OSError, ValueError):
+        return None
+    return {
+        "clean": bool(row.get("clean")),
+        "balance_diff_cents": int(row.get("balance_diff_cents") or 0),
+        "n_mismatches": int(row.get("n_mismatches") or 0),
+        "date": row.get("date"),
+    }
+
+
+def _soak_one_book(
+    state_path: Path, domain: str, *, tolerance_cents: int, db: object | None
+) -> dict[str, Any]:
+    """Fold + compare a single book. Returns a result dict (never raises)."""
+    from sibyl.learning.paper_ledger import fold_matches_tracker, fold_realized_matches
+    from sibyl.monitoring.pnl_tracker import PnLTracker
+
+    try:
+        raw = json.loads(state_path.read_text())
+    except Exception as exc:  # noqa: BLE001 — corrupt file shouldn't abort the sweep
+        return {"book": state_path.name, "domain": domain, "ok": True, "skipped": f"read: {exc}"}
+
+    # A residual snapshot (equities Alpaca, copy book) persists only a realized
+    # total — NOT a PnLTracker checkpoint (no cash_cents/fills_fifo) — so it
+    # gets the realized-only fold compare (ADR-009 phase 3).
+    is_tracker_ckpt = (
+        isinstance(raw, dict) and "cash_cents" in raw and "day_start_equity_cents" in raw
+    )
+    if not is_tracker_ckpt and isinstance(raw, dict) and "realized_pnl_cents" in raw:
+        ok, detail = fold_realized_matches(
+            domain, int(raw.get("realized_pnl_cents") or 0), tolerance_cents=tolerance_cents, db=db
+        )
+    else:
+        try:
+            tracker = PnLTracker.from_checkpoint(state_path)
+        except Exception as exc:  # noqa: BLE001 — a corrupt book shouldn't abort the sweep
+            return {
+                "book": state_path.name,
+                "domain": domain,
+                "ok": True,
+                "skipped": f"load: {exc}",
+            }
+        ok, detail = fold_matches_tracker(domain, tracker, tolerance_cents=tolerance_cents, db=db)
+
+    detail = dict(detail)
+    detail["book"] = state_path.name
+    detail.setdefault("domain", domain)
+    detail["ok"] = ok
+    return detail
+
+
 def run_soak(
     data_dir: Path | None = None,
     *,
     tolerance_cents: int = 5,
     db: object | None = None,
+    include_copy_book: bool = True,
 ) -> list[dict[str, Any]]:
-    """Fold the shadow log per book and compare to the live tracker.
+    """Fold the shadow log per book and compare to the live tracker/snapshot.
 
     Pure + side-effect-free (no webhook, no exit) so it is unit-testable.
     Returns one result dict per discovered book; ``ok=False`` flags drift,
-    ``skipped`` set when the log is empty / PG is unavailable.
+    ``skipped`` set when the log is empty / PG is unavailable. Covers every
+    ``data/paper_*_state.json`` book plus the copy-trade book (which lives
+    outside data/), so all non-LiveTrader money paths are validated.
     """
-    from sibyl.learning.paper_ledger import fold_matches_tracker, fold_realized_matches
-    from sibyl.monitoring.pnl_tracker import PnLTracker
-
     data_dir = data_dir or _data_dir()
     results: list[dict[str, Any]] = []
     for state_path in sorted(data_dir.glob("paper_*_state.json")):
         domain = _domain_from_state_filename(state_path.name)
+        results.append(_soak_one_book(state_path, domain, tolerance_cents=tolerance_cents, db=db))
 
-        # The equities Alpaca book is a residual snapshot, NOT a PnLTracker
-        # checkpoint (no cash_cents/fills_fifo). It persists only a realized
-        # total, so it gets the realized-only fold compare (ADR-009 phase 3).
-        # Detected by schema: has realized_pnl_cents but no fills-bearing
-        # positions / cash_cents.
-        try:
-            raw = json.loads(state_path.read_text())
-        except Exception as exc:  # noqa: BLE001 — corrupt file shouldn't abort the sweep
+    if include_copy_book:
+        copy_path = _copy_state_path()
+        if copy_path.is_file():
             results.append(
-                {"book": state_path.name, "domain": domain, "ok": True, "skipped": f"read: {exc}"}
-            )
-            continue
-        is_tracker_ckpt = (
-            isinstance(raw, dict) and "cash_cents" in raw and "day_start_equity_cents" in raw
-        )
-
-        if not is_tracker_ckpt and isinstance(raw, dict) and "realized_pnl_cents" in raw:
-            ok, detail = fold_realized_matches(
-                domain,
-                int(raw.get("realized_pnl_cents") or 0),
-                tolerance_cents=tolerance_cents,
-                db=db,
-            )
-        else:
-            try:
-                tracker = PnLTracker.from_checkpoint(state_path)
-            except Exception as exc:  # noqa: BLE001 — a corrupt book shouldn't abort the sweep
-                results.append(
-                    {
-                        "book": state_path.name,
-                        "domain": domain,
-                        "ok": True,
-                        "skipped": f"load: {exc}",
-                    }
-                )
-                continue
-            ok, detail = fold_matches_tracker(
-                domain, tracker, tolerance_cents=tolerance_cents, db=db
+                _soak_one_book(copy_path, "copy", tolerance_cents=tolerance_cents, db=db)
             )
 
-        detail = dict(detail)
-        detail["book"] = state_path.name
-        detail.setdefault("domain", domain)
-        detail["ok"] = ok
-        results.append(detail)
+    # Phase 4: attach the broker-reconciliation leg (snapshot ↔ broker) so a
+    # single soak result expresses the full three-way assert. A book is only
+    # ok if BOTH the fold leg (computed above) and the broker leg are clean.
+    for r in results:
+        leg = _broker_leg(r.get("domain", ""), data_dir)
+        if leg is not None:
+            r["broker_leg"] = leg
+            if not leg["clean"]:
+                r["ok"] = False
     return results
 
 
@@ -140,10 +198,28 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tolerance", type=int, default=5, help="Max |residual| cents per book.")
     p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON.")
     p.add_argument("--no-webhook", action="store_true", help="Skip webhook on drift.")
+    p.add_argument(
+        "--require-all",
+        action="store_true",
+        help=(
+            "Phase-7 cutover gate: a 'skipped' book (empty log) is treated as a "
+            "FAILURE, not a pass. Run this immediately before flipping "
+            "SIBYL_PAPER_LEDGER_CANONICAL=1 — it asserts EVERY book has a "
+            "non-empty, matching log, so cutover can't proceed on partial data."
+        ),
+    )
     args = p.parse_args(argv)
 
     results = run_soak(tolerance_cents=args.tolerance)
     drifted = [r for r in results if not r.get("ok")]
+    if args.require_all:
+        # A skipped book (empty log) is acceptable during the soak but NOT at
+        # the cutover gate — cutover on a partial log is exactly the
+        # clobber-risk reconcile_on_boot's completeness guard protects against.
+        skipped = [r for r in results if "skipped" in r]
+        for r in skipped:
+            if r not in drifted:
+                drifted.append(r)
 
     if args.as_json:
         print(json.dumps({"results": results, "n_drifted": len(drifted)}, indent=2, default=str))

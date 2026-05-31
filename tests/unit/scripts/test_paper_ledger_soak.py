@@ -247,6 +247,129 @@ def test_soak_equities_residual_detects_drift(tmp_path: Path):
     assert eq["realized_delta_cents"] == 5000 - 9999
 
 
+def test_soak_includes_copy_book(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """ADR-009 phase 3 follow-up: the copy book (outside data/) is folded too."""
+    import json as _json
+
+    data = tmp_path / "data"
+    data.mkdir(parents=True)
+    copy_path = tmp_path / "copy_state.json"
+    copy_path.write_text(
+        _json.dumps(
+            {
+                "initial_equity_cents": 100_000,
+                "realized_pnl_cents": 700,
+                "unrealized_pnl_cents": 0,
+                "positions": {},
+            }
+        )
+    )
+    monkeypatch.setenv("SIBYL_COPY_STATE_PATH", str(copy_path))
+
+    db = _FakeDB()
+    append_event(
+        LedgerEvent("copy", "adjustment", "0xA", "", 0, 0, TS, "c1", realized_pnl_cents=500),
+        db=db,
+    )
+    append_event(
+        LedgerEvent("copy", "adjustment", "0xB", "", 0, 0, TS, "c2", realized_pnl_cents=200),
+        db=db,
+    )
+    results = soak.run_soak(data, tolerance_cents=5, db=db)
+    copy = next(r for r in results if r["domain"] == "copy")
+    assert copy["ok"] is True
+    assert copy["fold_realized_cents"] == 700
+
+
+def test_soak_copy_book_detects_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import json as _json
+
+    data = tmp_path / "data"
+    data.mkdir(parents=True)
+    copy_path = tmp_path / "copy_state.json"
+    copy_path.write_text(
+        _json.dumps({"initial_equity_cents": 100_000, "realized_pnl_cents": 9999, "positions": {}})
+    )
+    monkeypatch.setenv("SIBYL_COPY_STATE_PATH", str(copy_path))
+    db = _FakeDB()
+    append_event(
+        LedgerEvent("copy", "adjustment", "0xA", "", 0, 0, TS, "c1", realized_pnl_cents=500),
+        db=db,
+    )
+    results = soak.run_soak(data, tolerance_cents=5, db=db)
+    copy = next(r for r in results if r["domain"] == "copy")
+    assert copy["ok"] is False
+    assert copy["realized_delta_cents"] == 500 - 9999
+
+
+def test_soak_copy_book_absent_is_fine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data = tmp_path / "data"
+    data.mkdir(parents=True)
+    monkeypatch.setenv("SIBYL_COPY_STATE_PATH", str(tmp_path / "no_such_copy.json"))
+    results = soak.run_soak(data, tolerance_cents=5, db=_FakeDB())
+    assert not any(r["domain"] == "copy" for r in results)
+
+
+def _write_reconcile_history(data_dir: Path, target: str, *, clean: bool) -> None:
+    import json as _json
+
+    hist = data_dir / "reconciliation" / target / "_history.jsonl"
+    hist.parent.mkdir(parents=True, exist_ok=True)
+    hist.write_text(
+        _json.dumps(
+            {"date": "2026-05-31", "clean": clean, "balance_diff_cents": 0, "n_mismatches": 0}
+        )
+        + "\n"
+    )
+
+
+def test_phase4_broker_leg_clean_keeps_ok(tmp_path: Path):
+    """Phase 4: a clean broker reconciliation leg leaves the book ok."""
+    data = tmp_path / "data"
+    _write_equities_residual_state(data, 5000)
+    _write_reconcile_history(data, "equities_alpaca", clean=True)
+    db = _FakeDB()
+    append_event(
+        LedgerEvent("equities", "adjustment", "AAPL", "", 0, 0, TS, "a1", realized_pnl_cents=5000),
+        db=db,
+    )
+    results = soak.run_soak(data, tolerance_cents=5, db=db, include_copy_book=False)
+    eq = next(r for r in results if r["domain"] == "equities")
+    assert eq["ok"] is True
+    assert eq["broker_leg"]["clean"] is True
+
+
+def test_phase4_dirty_broker_leg_flags_book(tmp_path: Path):
+    """Phase 4: a DIRTY broker leg flags the book even when the fold matches."""
+    data = tmp_path / "data"
+    _write_equities_residual_state(data, 5000)
+    _write_reconcile_history(data, "equities_alpaca", clean=False)
+    db = _FakeDB()
+    append_event(  # fold leg matches the snapshot perfectly …
+        LedgerEvent("equities", "adjustment", "AAPL", "", 0, 0, TS, "a1", realized_pnl_cents=5000),
+        db=db,
+    )
+    results = soak.run_soak(data, tolerance_cents=5, db=db, include_copy_book=False)
+    eq = next(r for r in results if r["domain"] == "equities")
+    # … but the broker leg is dirty → the three-way verdict is NOT ok.
+    assert eq["ok"] is False
+    assert eq["broker_leg"]["clean"] is False
+
+
+def test_phase4_no_broker_leg_for_non_broker_book(tmp_path: Path):
+    """A paper book with no broker target carries no broker_leg."""
+    data = tmp_path / "data"
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("X", Side.YES, 60, 10)
+    _write_checkpoint(data, "crypto", live)
+    db = _FakeDB()
+    for ev in seed_events_from_tracker("crypto", live, TS):
+        append_event(ev, db=db)
+    results = soak.run_soak(data, tolerance_cents=5, db=db, include_copy_book=False)
+    crypto = next(r for r in results if r["domain"] == "crypto")
+    assert "broker_leg" not in crypto
+
+
 def test_main_returns_nonzero_on_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     data = tmp_path / "data"
     live = PnLTracker(initial_equity_cents=100_000)
@@ -280,3 +403,45 @@ def test_main_returns_zero_when_clean(tmp_path: Path, monkeypatch: pytest.Monkey
 
     rc = soak.main(["--json", "--no-webhook"])
     assert rc == 0
+
+
+def test_require_all_treats_skipped_as_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Phase-7 cutover gate: --require-all fails when any book has an empty log."""
+    data = tmp_path / "data"
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("X", Side.YES, 60, 10)
+    _write_checkpoint(data, "crypto", live)  # checkpoint exists …
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(data))
+    monkeypatch.setenv("SIBYL_COPY_STATE_PATH", str(tmp_path / "no_copy.json"))
+
+    db = _FakeDB()  # … but NO events → the crypto book is "skipped"
+    orig = soak.run_soak
+    monkeypatch.setattr(
+        soak,
+        "run_soak",
+        lambda *a, **k: orig(data, tolerance_cents=5, db=db, include_copy_book=False),
+    )
+    # Normal soak: skipped is fine → rc 0.
+    assert soak.main(["--json", "--no-webhook"]) == 0
+    # Cutover gate: skipped is a failure → rc 1.
+    assert soak.main(["--json", "--no-webhook", "--require-all"]) == 1
+
+
+def test_require_all_passes_when_all_books_match(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data = tmp_path / "data"
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("X", Side.YES, 60, 10)
+    _write_checkpoint(data, "crypto", live)
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(data))
+    monkeypatch.setenv("SIBYL_COPY_STATE_PATH", str(tmp_path / "no_copy.json"))
+
+    db = _FakeDB()
+    for ev in seed_events_from_tracker("crypto", live, TS):
+        append_event(ev, db=db)
+    orig = soak.run_soak
+    monkeypatch.setattr(
+        soak,
+        "run_soak",
+        lambda *a, **k: orig(data, tolerance_cents=5, db=db, include_copy_book=False),
+    )
+    assert soak.main(["--json", "--no-webhook", "--require-all"]) == 0

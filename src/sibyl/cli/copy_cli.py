@@ -13,6 +13,53 @@ from rich.table import Table
 console = Console()
 
 
+def _shadow_ledger_copy_realized(token_id: str, realized_pnl_cents: int) -> None:
+    """Append a copy-trade realized-P&L 'adjustment' to the shadow ledger.
+
+    ADR-009 phase 3 follow-up: the copy-trade paper book runs on the
+    ``sibyl copy run`` loop (NOT LiveTrader) and accumulates realized P&L per
+    exit into ``paper_copy_trader_state.json`` — the last uninstrumented
+    non-LiveTrader money path. Like the equities residual book it has no FIFO
+    the canonical tracker can fold (discrete per-exit realized only), so it
+    emits an ``adjustment`` event carrying the realized delta. The soak then
+    compares Σ adjustments against the book's persisted ``realized_pnl_cents``.
+
+    Gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1``, fail-soft — never affects the
+    trading loop.
+    """
+    import os
+
+    if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+        return
+    try:
+        from datetime import UTC, datetime
+
+        from sibyl.learning.paper_ledger import (
+            LedgerEvent,
+            append_event,
+            idempotency_key,
+        )
+
+        occurred = datetime.now(UTC)
+        append_event(
+            LedgerEvent(
+                domain="copy",
+                event_type="adjustment",
+                contract_id=token_id,
+                side="",
+                quantity=0,
+                price_cents=0,
+                realized_pnl_cents=int(realized_pnl_cents),
+                occurred_at=occurred,
+                idempotency_key=idempotency_key("adjustment", token_id, occurred),
+            )
+        )
+    except Exception:  # noqa: BLE001 — shadow path must never break the copy loop
+        import logging
+
+        logging.getLogger("copy_trader").debug("copy shadow-ledger append failed", exc_info=True)
+
+
 def copy_profile_impl(top_n: int, max_trades: int, output: str) -> None:
     import asyncio as _asyncio
 
@@ -448,6 +495,7 @@ def copy_run_impl(
                                 paper_trades[0] += 1
                                 if pnl > 0:
                                     paper_wins[0] += 1
+                                _shadow_ledger_copy_realized(token_id, pnl)
                                 log.info(
                                     "EXIT %s: %s qty=%d entry=%dc exit=%dc pnl=%+dc",
                                     exit_info["reason"],
