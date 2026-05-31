@@ -2268,52 +2268,117 @@ let kernel_handle_line line : Yojson.Safe.t =
     pure, so concurrent connections share no mutable state. SIGPIPE is ignored
     so a client that hangs up mid-write raises EPIPE on that one connection
     instead of killing the daemon. *)
+let _serve_max_connections = 256
+let _serve_accept_error_exit_threshold = 100
+
 let serve_on_socket socket_path =
+  if String.is_empty socket_path then (
+    (* Guards `serve -socket ${SIBYL_DX_KERNEL_SOCK}` expanding empty (a botched
+       /etc/sibyl/env edit): binding ADDR_UNIX "" raises, and Restart=always
+       would crash-loop. Exit with a clear message instead. *)
+    Out_channel.output_string Out_channel.stderr
+      "sibyl-dx serve: -socket path is empty (check SIBYL_DX_KERNEL_SOCK)\n";
+    Out_channel.flush Out_channel.stderr;
+    Stdlib.exit 1);
   Stdlib.Sys.set_signal Stdlib.Sys.sigpipe Stdlib.Sys.Signal_ignore;
   (* Remove a stale socket file from a previous run before binding. *)
   (try Core_unix.unlink socket_path with _ -> ());
   let listen_fd =
     Core_unix.socket ~domain:Core_unix.PF_UNIX ~kind:Core_unix.SOCK_STREAM ~protocol:0 ()
   in
+  (* Owner-only, fail-closed: tighten umask so bind CREATES the socket at 0600
+     (no world-connectable window), then restore. The chmod is belt-and-braces;
+     the socket carries arbitrary pricing RPC — a local trust boundary. *)
+  let old_umask = Core_unix.umask 0o177 in
   Core_unix.bind listen_fd ~addr:(Core_unix.ADDR_UNIX socket_path);
-  (* Owner-only: the socket accepts arbitrary pricing RPC, a local trust
-     boundary — don't expose it to other users on a shared host. *)
+  ignore (Core_unix.umask old_umask : int);
   (try Core_unix.chmod socket_path ~perm:0o600 with _ -> ());
   Core_unix.listen listen_fd ~backlog:64;
   Out_channel.output_string Out_channel.stderr
     (sprintf "sibyl-dx serve: listening on unix:%s\n" socket_path);
   Out_channel.flush Out_channel.stderr;
+  (* Bound concurrent connection threads so a buggy/abusive same-user client
+     that opens connections without closing can't grow threads unbounded. *)
+  let conn_mutex = Caml_threads.Mutex.create () in
+  let conn_count = ref 0 in
+  let with_lock f =
+    Caml_threads.Mutex.lock conn_mutex;
+    Exn.protect ~f ~finally:(fun () -> Caml_threads.Mutex.unlock conn_mutex)
+  in
   let serve_conn conn_fd =
+    let release_slot () = with_lock (fun () -> decr conn_count) in
     (* [dup] so the in/out channels own distinct fds: closing one must not leave
        the other's GC finalizer to double-close a since-recycled descriptor. *)
-    let out_fd = Core_unix.dup conn_fd in
-    let in_chan = Core_unix.in_channel_of_descr conn_fd in
-    let out_chan = Core_unix.out_channel_of_descr out_fd in
-    let respond json =
-      Out_channel.output_string out_chan (Yojson.Safe.to_string json);
-      Out_channel.newline out_chan;
-      Out_channel.flush out_chan
-    in
-    let rec loop () =
-      match In_channel.input_line in_chan with
-      | None -> () (* client closed: clean per-connection shutdown *)
-      | Some line ->
-        let line = String.strip line in
-        if not (String.is_empty line) then respond (kernel_handle_line line);
-        loop ()
-    in
-    (try loop () with _ -> ());
-    (try In_channel.close in_chan with _ -> ());
-    (try Out_channel.close out_chan with _ -> ())
+    match Or_error.try_with (fun () -> Core_unix.dup conn_fd) with
+    | Error _ ->
+      (* dup failed (e.g. EMFILE near the fd limit): the channels never took
+         ownership of conn_fd, so close it ourselves — otherwise it leaks and
+         compounds toward fd exhaustion. *)
+      (try Core_unix.close conn_fd with _ -> ());
+      release_slot ()
+    | Ok out_fd ->
+      let in_chan = Core_unix.in_channel_of_descr conn_fd in
+      let out_chan = Core_unix.out_channel_of_descr out_fd in
+      let respond json =
+        Out_channel.output_string out_chan (Yojson.Safe.to_string json);
+        Out_channel.newline out_chan;
+        Out_channel.flush out_chan
+      in
+      let rec loop () =
+        match In_channel.input_line in_chan with
+        | None -> () (* client closed: clean per-connection shutdown *)
+        | Some line ->
+          let line = String.strip line in
+          if not (String.is_empty line) then respond (kernel_handle_line line);
+          loop ()
+      in
+      (try loop () with _ -> ());
+      (try In_channel.close in_chan with _ -> ()); (* closes conn_fd *)
+      (try Out_channel.close out_chan with _ -> ()); (* closes out_fd *)
+      release_slot ()
   in
-  let rec accept_loop () =
-    (match Or_error.try_with (fun () -> Core_unix.accept listen_fd) with
-     | Ok (conn_fd, _addr) ->
-       ignore (Caml_threads.Thread.create serve_conn conn_fd : Caml_threads.Thread.t)
-     | Error _ -> () (* transient accept error — keep serving *));
-    accept_loop ()
+  let spawn conn_fd =
+    let admit = with_lock (fun () ->
+      if !conn_count >= _serve_max_connections then false
+      else (incr conn_count; true))
+    in
+    if not admit then
+      (* At capacity: refuse rather than spawn an unbounded thread. *)
+      (try Core_unix.close conn_fd with _ -> ())
+    else (
+      match Or_error.try_with (fun () -> Caml_threads.Thread.create serve_conn conn_fd) with
+      | Ok (_ : Caml_threads.Thread.t) -> ()
+      | Error _ ->
+        (* Thread creation failed (e.g. resource ceiling): reclaim the fd and
+           the slot we just reserved so we don't leak either. *)
+        (try Core_unix.close conn_fd with _ -> ());
+        with_lock (fun () -> decr conn_count))
   in
-  accept_loop ()
+  let rec accept_loop consecutive_errors =
+    let consecutive_errors =
+      match Or_error.try_with (fun () -> Core_unix.accept listen_fd) with
+      | Ok (conn_fd, _addr) ->
+        spawn conn_fd;
+        0
+      | Error _ ->
+        (* A persistent accept error (EMFILE on fd exhaustion, EBADF on a dead
+           listen fd) would otherwise pin a CPU in a zero-delay retry spin —
+           and a spinning process never exits, so systemd Restart=always never
+           fires. Back off, and after a sustained run of failures exit non-zero
+           so systemd restarts us with a fresh socket. Transient errors (EINTR,
+           ECONNABORTED) reset the counter on the next success. *)
+        Caml_threads.Thread.delay 0.05;
+        let n = consecutive_errors + 1 in
+        if n > _serve_accept_error_exit_threshold then (
+          Out_channel.output_string Out_channel.stderr
+            "sibyl-dx serve: too many consecutive accept errors; exiting for restart\n";
+          Out_channel.flush Out_channel.stderr;
+          Stdlib.exit 1);
+        n
+    in
+    accept_loop consecutive_errors
+  in
+  accept_loop 0
 
 (** Persistent JSON-RPC kernel. Default: one request/response per line on
     stdin/stdout, looping until EOF (one client, what the {!DxKernel} spawn

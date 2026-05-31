@@ -16,12 +16,24 @@ connection** (the handlers are pure, so concurrent connections share no mutable
 state), so the whole `sibyl-dx` fleet can price off ONE warm kernel instead of each
 client spawning its own. `DxKernel(socket_path=…)` / `$SIBYL_DX_KERNEL_SOCK` connects
 to it and **falls back to spawning a private stdio daemon** when the socket is
-down/absent (latency degrades, correctness does not). Shipped under
-`deploy/systemd-user/sibyl-dx-kernel.service`, off the hot path until the fleet opts
-in (deploy/README.md "Shared quant-kernel activation"). Blocking `Core_unix` sockets +
-`Caml_threads.Thread`, deliberately not Async (same `printf`-shadowing rationale as the
-stdio loop); SIGPIPE ignored so a client hangup raises `EPIPE` on one connection
-instead of killing the daemon.
+down/absent (latency degrades, correctness does not; on the next request after the
+daemon recovers the client re-attaches to the socket and reaps the fallback —
+`_reset_transport` tears down both transports so they stay mutually exclusive).
+Shipped under `deploy/systemd-user/sibyl-dx-kernel.service`, off the hot path until
+the fleet opts in (deploy/README.md "Shared quant-kernel activation"). Blocking
+`Core_unix` sockets + `Caml_threads.Thread`, deliberately not Async (same
+`printf`-shadowing rationale as the stdio loop). Hardening (after an adversarial
+diff review): SIGPIPE ignored so a client hangup raises `EPIPE` on one connection
+instead of killing the daemon; the accept loop backs off on error and exits
+non-zero after a sustained failure run so systemd restarts a wedged listen fd
+(rather than spinning a CPU, which would never trip `Restart=always`); a connection
+cap bounds thread growth from a misbehaving same-user client; the socket is created
+0600 fail-closed (umask before bind, not just chmod); an empty `-socket` path exits
+with a message instead of crash-looping on a bad `bind`. There is deliberately **no
+idle read timeout** — a healthy `DxKernel` holds its connection open and idle
+between calls, so reaping idle connections would break the warm-client model; the
+trust boundary is the 0600 socket (single same-user host), and the cap is the
+thread-growth backstop.
 **Builds on:** the OCaml DX engine (`ocaml/`), the file-IPC bridge (`ocaml/lib/ipc/bridge.ml` ↔ `src/sibyl/ipc/bridge.py`), and the existing cross-language correctness pattern (`tests/shared_test_vectors/bs_reference.json`, validated by both `src/sibyl/pricing/bs.py` and `ocaml/lib/pricing/black_scholes.ml`).
 
 ## Context

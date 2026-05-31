@@ -201,6 +201,9 @@ The daemon ships **off the hot path**: it listens, but nothing connects until
 # 1. Install + start the daemon (it listens on /tmp/sibyl-dx/kernel.sock).
 ssh gmk
 cd /home/sibyl/sibyl && git pull
+# Build OCaml if needed — the deploy hook does NOT (the unit's ExecStartPre
+# `test -x main.exe` fails fast + StartLimit backs off if you skip this).
+deploy/scripts/build_ocaml_dx.sh        # or: cd ocaml && dune build bin/main.exe
 scripts/sync_user_units.sh
 systemctl --user enable --now sibyl-dx-kernel.service
 systemctl --user status sibyl-dx-kernel.service          # "listening on unix:..." in the journal

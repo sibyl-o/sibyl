@@ -227,7 +227,8 @@ class DxKernel:
         if self._proc is not None:
             try:
                 self._proc.kill()
-            except OSError:
+                self._proc.wait(timeout=5)  # reap, so a flapping socket can't leak zombies
+            except (OSError, subprocess.TimeoutExpired):
                 pass
             self._proc = None
 
@@ -246,6 +247,10 @@ class DxKernel:
         # on the read wrapper sees the same fd.
         self._rfile = s.makefile("r", encoding="utf-8")
         self._wfile = s.makefile("w", encoding="utf-8")
+        # The shared socket is live again — reap any private fallback daemon we
+        # spawned while it was down, so the two transports stay mutually
+        # exclusive (no orphaned subprocess across a down→up recovery).
+        self._kill_proc()
         return True
 
     def _close_sock(self) -> None:
@@ -281,11 +286,15 @@ class DxKernel:
         return proc.stdin, proc.stdout
 
     def _reset_transport(self) -> None:
-        """Tear down whichever transport is live so the next call rebuilds it."""
-        if self._sock is not None:
-            self._close_sock()
-        else:
-            self._kill_proc()
+        """Tear down BOTH transports so the next call rebuilds cleanly.
+
+        Tearing both down (not just whichever is active) keeps the transports
+        mutually exclusive: a stale fallback ``_proc`` can never be silently
+        reused after the socket recovers, and the active socket is dropped on
+        any transport error.
+        """
+        self._close_sock()
+        self._kill_proc()
 
     def request(
         self,

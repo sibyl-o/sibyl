@@ -19,7 +19,9 @@ Run locally after ``cd ocaml && dune build``::
 from __future__ import annotations
 
 import json
+import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -34,7 +36,11 @@ _SPEC = json.loads(VECTORS_PATH.read_text())
 
 
 @pytest.fixture
-def dx():
+def dx(monkeypatch):
+    # Pin spawn (stdio) mode regardless of ambient env: a developer who exported
+    # SIBYL_DX_KERNEL_SOCK to use the shared daemon would otherwise flip these
+    # stdio tests into socket mode (leaving _proc None → AttributeError).
+    monkeypatch.delenv("SIBYL_DX_KERNEL_SOCK", raising=False)
     try:
         k = kernel.DxKernel()
     except kernel.OCamlKernelUnavailable:
@@ -115,18 +121,20 @@ def test_restart_on_crash(dx):
 # ── shared Unix-domain-socket transport (ADR-007 A2) ────────────────────────
 
 
-@pytest.fixture
-def dx_socket(tmp_path):
-    """A shared ``sibyl-dx serve -socket`` daemon + a socket-mode DxKernel.
-
-    Yields ``(kernel, daemon_proc, socket_path)``. The daemon is started here
-    (not by the client) so socket-mode clients carry no ``_proc`` of their own.
-    """
+def _require_binary():
     try:
-        binary = kernel.ocaml_binary_path()
+        return kernel.ocaml_binary_path()
     except kernel.OCamlKernelUnavailable:
         pytest.skip("sibyl-dx binary not built (cd ocaml && dune build)")
-    sock_path = tmp_path / "kernel.sock"
+
+
+def _spawn_daemon(binary, sock_path):
+    """Start a ``serve -socket`` daemon and block until it ACCEPTS connections.
+
+    Probes by connecting, not by file existence — a stale socket file from a
+    prior daemon (the rebind case) exists immediately but isn't being listened
+    on until the new daemon unlinks + rebinds.
+    """
     proc = subprocess.Popen(  # noqa: S603 - trusted in-repo binary, no shell
         [str(binary), "serve", "-socket", str(sock_path)],
         stdin=subprocess.DEVNULL,
@@ -134,13 +142,32 @@ def dx_socket(tmp_path):
         stderr=subprocess.DEVNULL,
     )
     deadline = time.monotonic() + 10.0
-    while not sock_path.exists():
+    while True:
         if proc.poll() is not None:
-            pytest.fail("daemon exited before creating its socket")
+            pytest.fail("daemon exited before listening on its socket")
+        try:
+            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            probe.connect(str(sock_path))
+            probe.close()
+            return proc  # daemon is accepting
+        except OSError:
+            pass
         if time.monotonic() > deadline:
             proc.kill()
-            pytest.fail("daemon did not create its socket within 10s")
+            pytest.fail("daemon did not start listening within 10s")
         time.sleep(0.05)
+
+
+@pytest.fixture
+def dx_socket(tmp_path):
+    """A shared ``sibyl-dx serve -socket`` daemon + a socket-mode DxKernel.
+
+    Yields ``(kernel, daemon_proc, socket_path)``. The daemon is started here
+    (not by the client) so socket-mode clients carry no ``_proc`` of their own.
+    """
+    binary = _require_binary()
+    sock_path = tmp_path / "kernel.sock"
+    proc = _spawn_daemon(binary, sock_path)
     k = kernel.DxKernel(socket_path=sock_path)
     try:
         yield k, proc, sock_path
@@ -204,10 +231,7 @@ def test_env_var_selects_socket_mode(dx_socket, monkeypatch):
 
 
 def test_falls_back_to_spawn_when_daemon_absent(tmp_path):
-    try:
-        kernel.ocaml_binary_path()
-    except kernel.OCamlKernelUnavailable:
-        pytest.skip("sibyl-dx binary not built (cd ocaml && dune build)")
+    _require_binary()
     missing = tmp_path / "nonexistent.sock"
     k = kernel.DxKernel(socket_path=missing)
     try:
@@ -217,3 +241,110 @@ def test_falls_back_to_spawn_when_daemon_absent(tmp_path):
         assert k._proc is not None
     finally:
         k.close()
+
+
+def test_socket_concurrent_interleaved(dx_socket):
+    # The whole justification for the socket transport over the stdio daemon:
+    # many connections served CONCURRENTLY with no response crossing between
+    # them. Drive raw sockets so we control interleaving (write A and B, THEN
+    # read both) — a serialized/global-mutex daemon could not be distinguished
+    # by the sequential two-client test above, but is caught here.
+    _k, proc, sock_path = dx_socket
+
+    def _open():
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect(str(sock_path))
+        return s, s.makefile("rw", encoding="utf-8")
+
+    sa, fa = _open()
+    sb, fb = _open()
+    try:
+        fa.write(json.dumps({"id": "A", "method": "ping"}) + "\n")
+        fa.flush()
+        fb.write(json.dumps({"id": "B", "method": "ping"}) + "\n")
+        fb.flush()
+        # Read B first, then A — each must get ITS OWN id back.
+        resp_b = json.loads(fb.readline())
+        resp_a = json.loads(fa.readline())
+        assert resp_a["id"] == "A"
+        assert resp_b["id"] == "B"
+    finally:
+        sa.close()
+        sb.close()
+
+    # N threads hammering distinct connections — assert zero id crossings.
+    crossed: list[str] = []
+
+    def _worker(tag: str) -> None:
+        s, f = _open()
+        try:
+            for i in range(40):
+                rid = f"{tag}.{i}"
+                f.write(json.dumps({"id": rid, "method": "ping"}) + "\n")
+                f.flush()
+                if json.loads(f.readline()).get("id") != rid:
+                    crossed.append(rid)
+        finally:
+            s.close()
+
+    threads = [threading.Thread(target=_worker, args=(t,)) for t in "WXYZ"]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert crossed == []
+    assert proc.poll() is None  # daemon survived the concurrent load
+
+
+def test_stale_socket_rebind(tmp_path):
+    # gmk Restart=always / tmpfs reboot leaves a stale socket file behind; the
+    # daemon must unlink it before binding, else the restart fails EADDRINUSE.
+    binary = _require_binary()
+    sock_path = tmp_path / "kernel.sock"
+    proc1 = _spawn_daemon(binary, sock_path)
+    k1 = kernel.DxKernel(socket_path=sock_path)
+    try:
+        assert k1.ping()["pong"] is True
+    finally:
+        k1.close()
+    proc1.kill()
+    proc1.wait()
+    assert sock_path.exists()  # SIGKILL leaves the socket inode on disk
+    # A second daemon on the SAME path must come up (it unlinks the stale file).
+    proc2 = _spawn_daemon(binary, sock_path)
+    k2 = kernel.DxKernel(socket_path=sock_path)
+    try:
+        assert k2.ping()["pong"] is True
+        assert k2._sock is not None
+    finally:
+        k2.close()
+        proc2.kill()
+        proc2.wait()
+
+
+def test_falls_back_then_recovers(tmp_path):
+    # A client that started in spawn-fallback (daemon down) must transparently
+    # re-attach to the shared socket once a daemon appears AND reap its private
+    # fallback proc — the transports are mutually exclusive (no orphan).
+    binary = _require_binary()
+    sock_path = tmp_path / "kernel.sock"
+    k = kernel.DxKernel(socket_path=sock_path)
+    proc = None
+    try:
+        # No daemon yet → spawn fallback.
+        assert k.ping()["pong"] is True
+        assert k._sock is None
+        assert k._proc is not None
+        fallback_proc = k._proc
+        # Daemon comes up at the path.
+        proc = _spawn_daemon(binary, sock_path)
+        # Next request re-attaches to the socket and reaps the fallback.
+        assert k.ping()["pong"] is True
+        assert k._sock is not None
+        assert k._proc is None
+        assert fallback_proc.wait(timeout=5) is not None  # the orphan was killed
+    finally:
+        k.close()
+        if proc is not None:
+            proc.kill()
+            proc.wait()
