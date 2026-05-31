@@ -132,7 +132,7 @@ dev = [
     # no CI workflow currently enables it — the earlier "CI toggles it"
     # claim was aspirational. Kept as an available local accelerator; wire
     # SIBYL_USE_TESTMON into a shard or drop this dep if it stays unused.
-    "pytest-testmon>=2.1",
+    "pytest-testmon>=2.2.0",
     # Audit B3 / PR 3 (2026-05-16) — block network calls in unit tests.
     # Unit tests that hit the network are de-facto integration tests
     # and turn into flake sources (claude CLI hang, anthropic SDK
