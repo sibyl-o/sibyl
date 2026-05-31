@@ -1,7 +1,7 @@
 # ADR-008: R as a Statistical Service (warm worker)
 
 **Date:** 2026-05-29
-**Status:** Accepted (B1 worker + `fit_evt` + `fit_garch` shipped; copula/cointegration planned)
+**Status:** Accepted (B1 worker + `fit_evt`/`fit_garch`/`fit_copula`/`cointegration` shipped)
 **Builds on:** the R/Stan Bayesian layer, the file-IPC bridge, and ADR-007 (the
 symmetric OCaml `sibyl-dx serve` daemon — same stdio JSON-RPC shape).
 
@@ -77,10 +77,26 @@ restored.
   is **not** on the Mac dev box or in CI, so the R method itself is verified on
   gmk after `renv::install("rugarch")`; the Python integration + fallback are
   unit-tested with a fake bridge. `ping` reports `rugarch_available`.
-- `fit_copula` (rvinecopulib) → t-copula tail dependence for
-  `risk/stress_scenarios.py` (today Gaussian-only). Same lazy-load + gmk-restore
-  pattern as `fit_garch`.
-- `cointegration` (urca/egcm) → net-new stat-arb capability.
+- **`fit_copula` (`copula`) — SHIPPED.** Fits a multivariate Student-t copula
+  and returns its degrees of freedom `nu` (tail-heaviness). Wired into
+  `risk/stress_scenarios.py::copula_scenarios(..., rbridge=)`: with the worker it
+  draws the dependence from a multivariate-t (heavier *joint* tails — coincident
+  crashes) instead of the Gaussian copula, reusing the empirical-marginal
+  back-transform; on any failure it falls back to the Gaussian path (no behavior
+  change without `rbridge`). Uses the `copula` package (not rvinecopulib): a
+  single multivariate-t df is exactly what the scenario draw needs, and
+  `fitCopula(tCopula(...))` is the canonical fit — rvinecopulib's vines give
+  per-pair dfs that don't reduce to one `nu`.
+- **`cointegration` (`urca`) — SHIPPED (worker + RBridge).** Engle-Granger: OLS
+  hedge ratio (base `stats::lm`) + an ADF unit-root test on the residuals
+  (`urca::ur.df`). No live caller yet — a `StatArbStrategy` consumer is a
+  follow-on (there's no RBridge construction site in the trading path today;
+  only `tail_risk` injects one).
+- Both lazy-load their C++ lib inside the handler (the worker still starts
+  without it), `ping` reports `copula_available` / `urca_available`, and the
+  real round-trip is **gmk-verified after `renv::install` + `renv::snapshot`**
+  (`copula` and `urca` are not on the Mac box and CI does not `renv::restore`).
+  Mac/CI coverage is the Python integration + Gaussian fallback via fake bridges.
 - ~~`sample_posterior`~~ → **landed Python-side instead (roadmap B2).** The
   Bayesian experts already hold the full posterior draws, so drift-aware
   credible intervals (`BayesianExpert.credible_interval_live`) are computed

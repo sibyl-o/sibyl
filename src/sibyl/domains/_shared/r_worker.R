@@ -37,16 +37,19 @@ respond <- function(obj) {
   flush(stdout())
 }
 
-METHODS <- c("ping", "fit_evt", "fit_garch")
+METHODS <- c("ping", "fit_evt", "fit_garch", "fit_copula", "fit_cointegration")
 
 handle_ping <- function(params) {
   list(
     pong = TRUE,
     methods = METHODS,
     evd_version = as.character(utils::packageVersion("evd")),
-    # rugarch is loaded lazily by fit_garch (heavy C++ dep); report presence so
-    # callers can pick the R path vs the scipy fallback without a failed call.
-    rugarch_available = requireNamespace("rugarch", quietly = TRUE)
+    # Heavy C++ libs are loaded lazily by their handlers; report presence so a
+    # caller can pick the R path vs its pure-Python fallback without a failed
+    # call. All default to FALSE until the operator runs renv::install on the host.
+    rugarch_available = requireNamespace("rugarch", quietly = TRUE),
+    copula_available = requireNamespace("copula", quietly = TRUE),
+    urca_available = requireNamespace("urca", quietly = TRUE)
   )
 }
 
@@ -143,11 +146,65 @@ handle_fit_garch <- function(params) {
   )
 }
 
+# t-copula tail dependence via the `copula` package (Thread C). Fits a
+# multivariate Student-t copula on rank pseudo-observations and returns its
+# degrees of freedom `nu` — the tail-heaviness knob risk/stress_scenarios.py
+# uses to draw multivariate-t (heavier JOINT tails than the Gaussian copula).
+# A low nu => strong tail dependence. Lazy-loaded (heavy C++ via Rcpp/Boost) so
+# the worker still starts without it; Python falls back to the Gaussian copula.
+handle_fit_copula <- function(params) {
+  if (!requireNamespace("copula", quietly = TRUE)) {
+    stop("copula not installed (renv::install('copula') on the host)")
+  }
+  suppressMessages(suppressWarnings(require(copula, quietly = TRUE)))
+  rows <- lapply(params$returns_matrix, as.numeric)
+  m <- do.call(rbind, rows) # n_obs x n_assets
+  if (nrow(m) < 30L) stop("need >= 30 observations to fit a copula")
+  if (ncol(m) < 2L) stop("need >= 2 assets for a copula")
+  u <- copula::pobs(m) # pseudo-observations (ranks in (0,1))
+  d <- ncol(m)
+  fit <- copula::fitCopula(copula::tCopula(dim = d, dispstr = "un"), u, method = "itau.mpl")
+  est <- fit@estimate
+  nu <- as.numeric(est[length(est)]) # df is the final estimated parameter
+  list(nu = nu, n = nrow(m), d = d)
+}
+
+# Engle-Granger cointegration (Thread C): OLS hedge ratio (base stats::lm) +
+# an ADF unit-root test on the residuals via urca::ur.df. Cointegrated when the
+# ADF statistic rejects the unit root (stat < 5% critical value). urca is
+# lazy-loaded; stats::lm is base R so the hedge ratio is always computable.
+handle_fit_cointegration <- function(params) {
+  s1 <- as.numeric(params$series1)
+  s2 <- as.numeric(params$series2)
+  if (length(s1) != length(s2)) stop("series1 and series2 must be equal length")
+  if (length(s1) < 50L) stop("need >= 50 observations for cointegration")
+  lm_fit <- stats::lm(s1 ~ s2)
+  hedge_ratio <- as.numeric(stats::coef(lm_fit)[2])
+  resid <- as.numeric(stats::residuals(lm_fit))
+  if (!requireNamespace("urca", quietly = TRUE)) {
+    stop("urca not installed (renv::install('urca') on the host)")
+  }
+  suppressMessages(suppressWarnings(require(urca, quietly = TRUE)))
+  adf <- urca::ur.df(resid, type = "none", selectlags = "AIC")
+  adf_stat <- as.numeric(adf@teststat[1])
+  crit_5 <- as.numeric(adf@cval[1, "5pct"])
+  list(
+    hedge_ratio = hedge_ratio,
+    adf_stat = adf_stat,
+    adf_crit_5pct = crit_5,
+    cointegrated = adf_stat < crit_5,
+    n = length(s1),
+    method = "engle-granger"
+  )
+}
+
 dispatch <- function(method, params) {
   switch(method,
     ping = handle_ping(params),
     fit_evt = handle_fit_evt(params),
     fit_garch = handle_fit_garch(params),
+    fit_copula = handle_fit_copula(params),
+    fit_cointegration = handle_fit_cointegration(params),
     stop(sprintf("unknown method: %s", method))
   )
 }
