@@ -73,6 +73,9 @@ class NFLPredictionModel(PredictionModel):
         # Phase B #22 / audit F3: predict-time drift guard. Populated by load().
         self._feature_schema: Any | None = None
         self._schema_warn_seen: set[str] = set()
+        # roadmap B2: feature-drift monitor (PSI). None until load() finds a
+        # psi_reference.npz from the trainer; fail-soft (drift_scale → 1.0).
+        self._psi_monitor: Any = None
 
     def set_week(self, season: int, week: int) -> None:
         """Set the current season/week for feature extraction."""
@@ -180,6 +183,11 @@ class NFLPredictionModel(PredictionModel):
             except Exception:  # noqa: BLE001
                 logger.debug("read_feature_schema failed for %s", model_path, exc_info=True)
                 self._feature_schema = None
+
+            # roadmap B2: load the drift reference if the trainer wrote one.
+            from sibyl.monitoring.psi_monitor import load_psi_monitor
+
+            self._psi_monitor = load_psi_monitor(model_path)
 
             self._loaded = True
             logger.info(
@@ -322,11 +330,16 @@ class NFLPredictionModel(PredictionModel):
 
             confidence = max(0.1, 1.0 - (self._spread_std / 20.0))
 
+            # roadmap B2: drift_scale (>= 1.0) de-levers Kelly under feature
+            # drift via directional.py; 1.0 (no monitor / no drift) = exact no-op.
+            from sibyl.monitoring.drift_scale import drift_scale_for
+
             result = {
                 "probability": prob,
                 "confidence": confidence,
                 "prob_lower": prob_lower,
                 "prob_upper": prob_upper,
+                "drift_scale": drift_scale_for(self._psi_monitor, features),
                 "home_spread": round(home_spread, 1),
                 "total_points": round(total_points, 1),
                 "home_win_probability": round(home_win_prob, 3),

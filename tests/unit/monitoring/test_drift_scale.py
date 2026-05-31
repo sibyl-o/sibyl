@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from sibyl.monitoring.drift_scale import drift_scale_from_psi
+from sibyl.monitoring.drift_scale import drift_scale_for, drift_scale_from_psi
 
 
 class _Feat:
@@ -70,3 +70,48 @@ class TestDriftScaleFromPsi:
 
     def test_object_without_top_drifting_is_floor(self) -> None:
         assert drift_scale_from_psi(object()) == 1.0
+
+
+class _Monitor:
+    """Stand-in for FeaturePSIMonitor: ``check`` returns a preset _Result or raises."""
+
+    def __init__(self, result: _Result | None = None, *, raises: bool = False) -> None:
+        self._result = result
+        self._raises = raises
+        self.seen: dict | None = None
+
+    def check(self, features: dict) -> _Result:
+        self.seen = features
+        if self._raises:
+            raise RuntimeError("boom")
+        assert self._result is not None
+        return self._result
+
+
+class TestDriftScaleFor:
+    """The shared predict_full emit helper (NFL/NHL/MLB/equities rollout)."""
+
+    def test_none_monitor_is_noop(self) -> None:
+        # No psi_reference.npz shipped → no monitor → exact Kelly no-op.
+        assert drift_scale_for(None, {"a": 1.0}) == 1.0
+
+    def test_empty_features_is_noop(self) -> None:
+        assert drift_scale_for(_Monitor(_Result([0.9])), {}) == 1.0
+
+    def test_drifting_features_inflate(self) -> None:
+        assert drift_scale_for(_Monitor(_Result([0.30])), {"a": 1.0, "b": 2.0}) == 2.0
+
+    def test_stable_features_are_floor(self) -> None:
+        assert drift_scale_for(_Monitor(_Result([0.05])), {"a": 1.0}) == 1.0
+
+    def test_check_raising_is_failsoft(self) -> None:
+        assert drift_scale_for(_Monitor(raises=True), {"a": 1.0}) == 1.0
+
+    def test_non_numeric_values_dropped(self) -> None:
+        m = _Monitor(_Result([0.30]))
+        drift_scale_for(m, {"a": 1.0, "b": None, "c": "x", "d": True, "e": 2})
+        # None / str / bool dropped; only the genuine numerics reach check().
+        assert m.seen == {"a": 1.0, "e": 2.0}
+
+    def test_all_non_numeric_is_noop(self) -> None:
+        assert drift_scale_for(_Monitor(_Result([0.30])), {"b": None, "c": "x"}) == 1.0

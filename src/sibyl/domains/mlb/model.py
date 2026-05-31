@@ -100,6 +100,9 @@ class MLBPredictionModel(PredictionModel):
         # models/<dir>/{regime_,adaptive_,}conformal.json appears.
         self._conformal: Any = None
         self._feature_extractor: MLBFeatureExtractor | None = None
+        # roadmap B2: feature-drift monitor (PSI). None until load() finds a
+        # psi_reference.npz from the trainer; fail-soft (drift_scale → 1.0).
+        self._psi_monitor: Any = None
         self._bayesian_expert: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
         # Phase B #22 / audit F3: predict-time drift guard.
@@ -217,6 +220,11 @@ class MLBPredictionModel(PredictionModel):
                 logger.debug("read_feature_schema failed for %s", model_path, exc_info=True)
                 self._feature_schema = None
 
+            # roadmap B2: load the drift reference if the trainer wrote one.
+            from sibyl.monitoring.psi_monitor import load_psi_monitor
+
+            self._psi_monitor = load_psi_monitor(model_path)
+
             self._loaded = True
             logger.info(
                 "Loaded MLB models from %s (%d features, spread_std=%.1f, total_std=%.1f)",
@@ -277,6 +285,7 @@ class MLBPredictionModel(PredictionModel):
         games_df = context.get("games_df")
         extracted = games_df is not None and game["home_team"] and game["away_team"]
 
+        features: dict[str, Any] = {}  # always bound (drift_scale_for reads it below)
         if extracted:
             try:
                 features = self._extract_features(game, context)
@@ -376,11 +385,16 @@ class MLBPredictionModel(PredictionModel):
 
         confidence = max(0.1, 1.0 - (self._spread_std / 10.0)) if extracted else 0.0
 
+        # roadmap B2: drift_scale (>= 1.0) de-levers Kelly under feature drift
+        # via directional.py; 1.0 (no monitor / no drift) = exact no-op.
+        from sibyl.monitoring.drift_scale import drift_scale_for
+
         result: dict[str, Any] = {
             "probability": prob,
             "confidence": confidence,
             "prob_lower": prob_lower,
             "prob_upper": prob_upper,
+            "drift_scale": drift_scale_for(self._psi_monitor, features),
         }
         if bayesian_prob is not None:
             result["bayesian_prob"] = round(bayesian_prob, 6)

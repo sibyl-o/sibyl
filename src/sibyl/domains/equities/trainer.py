@@ -690,6 +690,13 @@ class EquitiesModelTrainer:
             training_time=time.time() - start_time,
         )
 
+        # roadmap B2: save the feature-drift reference (PSI) over the final
+        # training features (X_train is pruned to feature_names above), so the
+        # model's predict_full can de-lever Kelly under drift. Fail-soft.
+        from sibyl.monitoring.psi_monitor import save_psi_reference
+
+        save_psi_reference(self.output_dir, X_train, feature_names)
+
         # Slice E1: dump the cross-sectional panel for downstream consumers
         # (DL-expert orchestrator at sibyl.domains.equities.dl_experts.train_all).
         # Best-effort — failures here don't break v7 retrain.

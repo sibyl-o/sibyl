@@ -575,6 +575,13 @@ class NHLModelTrainer:
         with open(self.output_dir / "feature_names.json", "w") as f:
             json.dump(pruned_features, f, indent=2)
 
+        # roadmap B2: save the feature-drift reference (PSI) over the pruned
+        # training features, so the model's predict_full can de-lever Kelly
+        # under drift. Fail-soft; the next model load picks it up.
+        from sibyl.monitoring.psi_monitor import save_psi_reference
+
+        save_psi_reference(self.output_dir, X_train, pruned_features)
+
         sorted_importance = dict(
             sorted(feature_importance.items(), key=lambda x: x[1], reverse=True)
         )
