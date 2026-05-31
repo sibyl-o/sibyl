@@ -58,21 +58,54 @@ def run_soak(
     Returns one result dict per discovered book; ``ok=False`` flags drift,
     ``skipped`` set when the log is empty / PG is unavailable.
     """
-    from sibyl.learning.paper_ledger import fold_matches_tracker
+    from sibyl.learning.paper_ledger import fold_matches_tracker, fold_realized_matches
     from sibyl.monitoring.pnl_tracker import PnLTracker
 
     data_dir = data_dir or _data_dir()
     results: list[dict[str, Any]] = []
     for state_path in sorted(data_dir.glob("paper_*_state.json")):
         domain = _domain_from_state_filename(state_path.name)
+
+        # The equities Alpaca book is a residual snapshot, NOT a PnLTracker
+        # checkpoint (no cash_cents/fills_fifo). It persists only a realized
+        # total, so it gets the realized-only fold compare (ADR-009 phase 3).
+        # Detected by schema: has realized_pnl_cents but no fills-bearing
+        # positions / cash_cents.
         try:
-            tracker = PnLTracker.from_checkpoint(state_path)
-        except Exception as exc:  # noqa: BLE001 — a corrupt book shouldn't abort the sweep
+            raw = json.loads(state_path.read_text())
+        except Exception as exc:  # noqa: BLE001 — corrupt file shouldn't abort the sweep
             results.append(
-                {"book": state_path.name, "domain": domain, "ok": True, "skipped": f"load: {exc}"}
+                {"book": state_path.name, "domain": domain, "ok": True, "skipped": f"read: {exc}"}
             )
             continue
-        ok, detail = fold_matches_tracker(domain, tracker, tolerance_cents=tolerance_cents, db=db)
+        is_tracker_ckpt = (
+            isinstance(raw, dict) and "cash_cents" in raw and "day_start_equity_cents" in raw
+        )
+
+        if not is_tracker_ckpt and isinstance(raw, dict) and "realized_pnl_cents" in raw:
+            ok, detail = fold_realized_matches(
+                domain,
+                int(raw.get("realized_pnl_cents") or 0),
+                tolerance_cents=tolerance_cents,
+                db=db,
+            )
+        else:
+            try:
+                tracker = PnLTracker.from_checkpoint(state_path)
+            except Exception as exc:  # noqa: BLE001 — a corrupt book shouldn't abort the sweep
+                results.append(
+                    {
+                        "book": state_path.name,
+                        "domain": domain,
+                        "ok": True,
+                        "skipped": f"load: {exc}",
+                    }
+                )
+                continue
+            ok, detail = fold_matches_tracker(
+                domain, tracker, tolerance_cents=tolerance_cents, db=db
+            )
+
         detail = dict(detail)
         detail["book"] = state_path.name
         detail.setdefault("domain", domain)

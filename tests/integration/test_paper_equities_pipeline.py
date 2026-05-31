@@ -263,6 +263,47 @@ class TestBuildState:
         realized, winning, closing = pe.realized_from_trade_log()
         assert (realized, winning, closing) == (300, 1, 1)
 
+    def test_shadow_ledger_producer_noop_without_flag(self, monkeypatch):
+        """ADR-009 phase 3: equities shadow producer is OFF by default."""
+        monkeypatch.delenv("SIBYL_PAPER_LEDGER_SHADOW", raising=False)
+        called = []
+        # If the flag is off, append_event must never be reached.
+        import sibyl.learning.paper_ledger as pl
+
+        monkeypatch.setattr(pl, "append_event", lambda *a, **k: called.append(1))
+        pe._shadow_ledger_realized("AAPL", 5000, "order-1")
+        assert called == []
+
+    def test_shadow_ledger_producer_appends_with_flag(self, monkeypatch):
+        """With the flag on, it appends an 'adjustment' event carrying realized."""
+        monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
+        captured = {}
+        import sibyl.learning.paper_ledger as pl
+
+        def _fake_append(event, **k):
+            captured["event"] = event
+            return True
+
+        monkeypatch.setattr(pl, "append_event", _fake_append)
+        pe._shadow_ledger_realized("AAPL", 5000, "order-1")
+        ev = captured["event"]
+        assert ev.domain == "equities"
+        assert ev.event_type == "adjustment"
+        assert ev.contract_id == "AAPL"
+        assert ev.realized_pnl_cents == 5000
+
+    def test_shadow_ledger_producer_failsoft(self, monkeypatch):
+        """A DB error in the producer must never propagate to the trading path."""
+        monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
+        import sibyl.learning.paper_ledger as pl
+
+        def _boom(*a, **k):
+            raise RuntimeError("pg down")
+
+        monkeypatch.setattr(pl, "append_event", _boom)
+        # Must not raise.
+        pe._shadow_ledger_realized("AAPL", 5000, "order-1")
+
     def test_pnl_history_is_list_of_dicts(self):
         state = pe.build_state(
             _fake_account(),

@@ -14,6 +14,7 @@ from sibyl.learning.paper_ledger import (
     LedgerEvent,
     append_event,
     fold_matches_tracker,
+    fold_realized_matches,
     fold_to_tracker,
     idempotency_key,
     load_events,
@@ -203,16 +204,49 @@ def test_fold_settlement_no_side_loss_matches_live():
     assert folded.realized_pnl_cents == live.realized_pnl_cents
 
 
-def test_fold_skips_mtm_and_adjustment():
+def test_fold_skips_mtm():
     events = [
         LedgerEvent("futures", "mtm", "ESM26", "buy", 1, 500000, TS, "m1", multiplier=50),
-        LedgerEvent("crypto", "adjustment", "X", "buy", 0, 0, TS, "adj1"),
     ]
     folded = fold_to_tracker(events, 100_000)
-    # Nothing applied — cash untouched, balanced.
+    # mtm not yet folded — cash untouched, balanced.
     assert folded._cash_cents == 100_000
     ok, _ = folded.check_accounting_consistency()
     assert ok
+
+
+def test_fold_applies_adjustment_realized():
+    """ADR-009 phase 3: 'adjustment' events book realized P&L directly
+    (equities notional book has no FIFO). Invariant preserved."""
+    events = [
+        LedgerEvent("equities", "adjustment", "AAPL", "", 0, 0, TS, "a1", realized_pnl_cents=5000),
+        LedgerEvent("equities", "adjustment", "MSFT", "", 0, 0, TS, "a2", realized_pnl_cents=-2000),
+    ]
+    folded = fold_to_tracker(events, 2_500_000)
+    assert folded.realized_pnl_cents == 3000  # 5000 - 2000
+    assert folded._cash_cents == 2_503_000  # initial + realized (no open basis)
+    ok, residual = folded.check_accounting_consistency()
+    assert ok and residual == 0
+
+
+def test_fold_realized_matches_equities_book():
+    """Realized-only assert for the equities residual book."""
+    db = _FakeDB()
+    append_event(
+        LedgerEvent("equities", "adjustment", "AAPL", "", 0, 0, TS, "a1", realized_pnl_cents=5000),
+        db=db,
+    )
+    append_event(
+        LedgerEvent("equities", "adjustment", "MSFT", "", 0, 0, TS, "a2", realized_pnl_cents=1000),
+        db=db,
+    )
+    ok, detail = fold_realized_matches("equities", 6000, db=db)
+    assert ok, detail
+    assert detail["fold_realized_cents"] == 6000
+    # A book that diverged from the log:
+    ok2, detail2 = fold_realized_matches("equities", 9999, db=db)
+    assert not ok2
+    assert detail2["realized_delta_cents"] == 6000 - 9999
 
 
 # ── producer + loader + shadow assert against the fake DB ────────────────────

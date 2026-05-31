@@ -324,6 +324,20 @@ class PnLTracker:
                     total += ((100 - price) - entry_price) * lot_qty
         self._unrealized_pnl_cents = total
 
+    def record_adjustment(self, realized_pnl_cents: int) -> None:
+        """Book a realized-P&L adjustment that has no per-lot fill detail.
+
+        For books that realize P&L without a FIFO fill stream the tracker can
+        reconstruct — e.g. the equities Alpaca notional-order book (ADR-009
+        phase 3, ``adjustment`` ledger events). Moves both cash and realized by
+        the same amount so the accounting invariant
+        (``cash + open_cost_basis - realized == initial``) is preserved: the
+        realized gain is also cash in hand, and there is no open basis to
+        change.
+        """
+        self._cash_cents += realized_pnl_cents
+        self._realized_pnl_cents += realized_pnl_cents
+
     def record_settlement(
         self,
         contract_id: str,
