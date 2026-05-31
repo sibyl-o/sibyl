@@ -25,6 +25,19 @@ _spec.loader.exec_module(soak)
 TS = datetime(2026, 5, 31, 12, 0, 0, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_copy_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point the copy-book state path at a nonexistent file by default.
+
+    Without this, the copy-book discovery (default path
+    /opt/sibyl/shared/state/paper_copy_trader_state.json) could pick up a real
+    file on the runner and leak a 'copy' book into results — which broke
+    test_soak_handles_multiple_books in CI. Tests that exercise the copy book
+    override SIBYL_COPY_STATE_PATH explicitly.
+    """
+    monkeypatch.setenv("SIBYL_COPY_STATE_PATH", str(tmp_path / "_no_copy_state.json"))
+
+
 # Reuse the fake-DB shape from the paper_ledger tests via a local minimal copy.
 class _FakeCursor:
     def __init__(self, store: list[dict]):
