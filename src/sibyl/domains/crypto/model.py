@@ -336,6 +336,11 @@ class CryptoPredictionModel(PredictionModel):
         self._platt: dict[str, float] | None = None
         self._beta_cal: Any = None
         self._venn_abers: Any = None
+        # roadmap B2: long-lived feature-drift monitor (PSI). Accumulates a
+        # buffer of recent prediction features and emits a drift_scale that
+        # directional.py uses to de-lever Kelly. None until load() finds a
+        # psi_reference.npz; fail-soft (drift_scale defaults to 1.0).
+        self._psi_monitor: Any = None
         self._stacker: Any = None
         self._ensemble_models: list[Any] = []
         self._xgb_feature_names: list[str] | None = None
@@ -482,6 +487,20 @@ class CryptoPredictionModel(PredictionModel):
                     logger.info("Venn-ABERS calibrator loaded from %s", venn_path)
                 else:
                     self._venn_abers = None
+
+                # roadmap B2: load the PSI drift reference if the trainer wrote
+                # one (crypto/trainer._save_psi_reference). Fail-soft — drift
+                # monitoring is optional and never blocks prediction.
+                psi_path = Path(self._model_dir) / "psi_reference.npz"
+                if psi_path.exists():
+                    try:
+                        from sibyl.monitoring.psi_monitor import FeaturePSIMonitor
+
+                        self._psi_monitor = FeaturePSIMonitor.load_reference(str(psi_path))
+                        logger.info("PSI drift reference loaded from %s", psi_path)
+                    except Exception:
+                        logger.warning("PSI reference load failed (drift disabled)", exc_info=True)
+                        self._psi_monitor = None
 
                 # Load Dirichlet stacker if available
                 stacker_path = Path(self._model_dir) / "dirichlet_stacker.json"
@@ -1330,11 +1349,25 @@ class CryptoPredictionModel(PredictionModel):
         spot = self._spot_prices.get(asset, 0.0)
         tte = self._time_to_expiry(metadata)
 
+        # roadmap B2: feed this prediction's features into the drift monitor and
+        # emit a drift_scale (>= 1.0) that directional.py uses to de-lever Kelly
+        # under feature drift. Fail-soft: cold buffer / no monitor → 1.0 (no-op).
+        drift_scale = 1.0
+        if self._psi_monitor is not None and features:
+            try:
+                from sibyl.monitoring.drift_scale import drift_scale_from_psi
+
+                drift_scale = drift_scale_from_psi(self._psi_monitor.check(features))
+            except Exception:
+                logger.debug("drift_scale computation failed (defaulting to 1.0)", exc_info=True)
+                drift_scale = 1.0
+
         result = {
             "probability": prob,
             "confidence": confidence,
             "prob_lower": prob_lower,
             "prob_upper": prob_upper,
+            "drift_scale": drift_scale,
             "conformal_lower": conformal_lower,
             "conformal_upper": conformal_upper,
             "model_type": "crypto_ml",

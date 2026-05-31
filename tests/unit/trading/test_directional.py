@@ -3641,3 +3641,75 @@ class TestWeatherConsensusScaling:
         assert len(signals) == 1
         # No consensus scaling metadata should appear
         # (We just verify the strategy ran without error)
+
+
+class TestDirectionalDriftDeLever:
+    """roadmap B2: feature drift (drift_scale in full_output) de-levers Kelly via
+    a reduction in the Baker-McHale effective sample size (n_eff /= scale^2).
+    drift_scale=1.0 (or absent) must be an exact no-op. The cap is raised to
+    0.99 here so the shrinkage shows in the final size rather than being masked
+    by the quarter-Kelly cap."""
+
+    @staticmethod
+    def _qty(drift_scale: float | None) -> int:
+        # Fresh strategy per call — _compute_quantity touches group/portfolio
+        # Kelly budgets, so isolate each sizing decision.
+        cfg = DirectionalConfig(
+            min_edge_cents=1,
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            kelly_fraction_cap=0.99,
+            max_contracts_per_signal=1_000_000,
+        )
+        strat = DirectionalStrategy(config=cfg, model=_mock_model())
+        # Narrow interval → high n_eff so the no-drift bet is well-sized and the
+        # drift shrinkage is observable rather than already floored to zero.
+        full_output: dict = {"prob_lower": 0.68, "prob_upper": 0.72}
+        if drift_scale is not None:
+            full_output["drift_scale"] = drift_scale
+        return strat._compute_quantity(
+            model_prob=0.70,
+            price_cents=50,
+            meta_prob=0.70,
+            prob_lower=0.68,
+            prob_upper=0.72,
+            full_output=full_output,
+        )
+
+    def test_drift_scale_one_is_identity(self) -> None:
+        assert self._qty(1.0) == self._qty(None)
+
+    def test_drift_delevers_size(self) -> None:
+        q1 = self._qty(1.0)
+        q2 = self._qty(2.0)
+        assert q1 > 0
+        assert q2 < q1  # drift shrinks the position
+
+    def test_drift_monotone(self) -> None:
+        q1 = self._qty(1.0)
+        q15 = self._qty(1.5)
+        q2 = self._qty(2.0)
+        assert q1 >= q15 >= q2
+
+    def test_drift_scale_below_one_is_clamped(self) -> None:
+        # A bogus < 1.0 must NOT lever up — clamped to 1.0.
+        assert self._qty(0.5) == self._qty(1.0)
+
+    def test_malformed_drift_scale_is_noop(self) -> None:
+        cfg = DirectionalConfig(
+            min_edge_cents=1,
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
+            kelly_fraction_cap=0.99,
+            max_contracts_per_signal=1_000_000,
+        )
+        strat = DirectionalStrategy(config=cfg, model=_mock_model())
+        q = strat._compute_quantity(
+            model_prob=0.70,
+            price_cents=50,
+            meta_prob=0.70,
+            prob_lower=0.68,
+            prob_upper=0.72,
+            full_output={"prob_lower": 0.68, "prob_upper": 0.72, "drift_scale": "oops"},
+        )
+        assert q == self._qty(None)
