@@ -1,0 +1,32 @@
+[Unit]
+# Shared OCaml quant-kernel daemon (ADR-007 A2). Holds ONE warm sibyl-dx engine
+# and serves JSON-RPC pricing/Greeks/NN calls over a Unix-domain socket, one
+# thread per connection, so the whole sibyl-dx fleet can price off a single
+# process instead of paying ~30-80 ms of OCaml/Core startup per call. Pure
+# compute — no network, no exchange, no data deps.
+Description=Sibyl-DX shared quant-kernel daemon (ADR-007 A2, Unix-domain socket)
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+# Default socket path; /etc/sibyl/env (optional) may override. Setting
+# SIBYL_DX_KERNEL_SOCK in /etc/sibyl/env is ALSO how the consumer fleet opts in
+# to the shared kernel — see deploy/README.md "Shared quant-kernel activation".
+Environment=SIBYL_DX_KERNEL_SOCK=/tmp/sibyl-dx/kernel.sock
+EnvironmentFile=-/etc/sibyl/env
+# /tmp is tmpfs on gmk (wiped on reboot); recreate the IPC dir before binding.
+ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
+ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe serve -socket ${SIBYL_DX_KERNEL_SOCK}
+TimeoutStopSec=15
+KillSignal=SIGTERM
+# No external dependencies, so restart fast (unlike the exchange-facing dx
+# services that back off 600 s to respect venue rate limits).
+Restart=always
+RestartSec=5
+MemoryMax=512M
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-dx-kernel
+
+[Install]
+WantedBy=default.target

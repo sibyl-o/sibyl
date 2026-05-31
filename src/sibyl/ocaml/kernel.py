@@ -6,13 +6,13 @@ math. Historically Python could only exchange files with it over
 into the same compiled engine by shelling out to ``sibyl-dx <subcommand>``,
 which reads a JSON request on stdin and writes a JSON response on stdout.
 
-It is intentionally a thin, single-spawn-per-call shim: correct and debuggable,
-but it pays ~30-80 ms of OCaml/Core process startup per call. That is fine for
-offline parity checks and per-chain batch work; it is **not** for per-tick hot
-paths (the market-maker / beta-hedge loops stay on the NumPy twin in
-``sibyl.trading.hedging.policy_inference`` until the persistent ``serve`` daemon
-lands — ADR-007 phase A2). Every future call site should import this one helper
-so swapping the spawn for the daemon is a one-file change.
+:func:`call_ocaml` is intentionally a thin, single-spawn-per-call shim: correct
+and debuggable, but it pays ~30-80 ms of OCaml/Core process startup per call.
+That is fine for offline parity checks and per-chain batch work; for per-tick
+hot paths use the persistent :class:`DxKernel` (ADR-007 phase A2), which holds a
+warm kernel — either a private spawned ``serve`` subprocess or, via
+``$SIBYL_DX_KERNEL_SOCK``, a ``serve -socket PATH`` daemon shared by the whole
+fleet — so each call is a sub-ms round-trip.
 
 Binary resolution order:
     1. ``$SIBYL_DX_BIN``
@@ -26,10 +26,11 @@ from __future__ import annotations
 import json
 import os
 import select
+import socket
 import subprocess
 import threading
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 __all__ = [
     "DxKernel",
@@ -143,17 +144,27 @@ def nn_forward(
 
 
 class DxKernel:
-    """Long-lived ``sibyl-dx serve`` daemon client.
+    """Long-lived ``sibyl-dx serve`` daemon client, over a socket or stdio.
 
-    Spawns ONE persistent OCaml process and speaks newline-delimited JSON-RPC
-    over its stdio, so each call costs a pipe round-trip (sub-ms) instead of the
-    ~30-80 ms OCaml/Core startup that :func:`call_ocaml` pays per spawn. That
-    makes the kernel usable from per-tick hosts (market maker, beta hedge), not
-    just per-chain batch work.
+    Speaks newline-delimited JSON-RPC to a warm OCaml kernel, so each call costs
+    a round-trip (sub-ms) instead of the ~30-80 ms OCaml/Core startup that
+    :func:`call_ocaml` pays per spawn. That makes the kernel usable from
+    per-tick hosts (market maker, beta hedge), not just per-chain batch work.
+
+    Two transports, chosen at construction:
+
+    * **Shared socket** (opt-in via ``socket_path=`` or ``$SIBYL_DX_KERNEL_SOCK``):
+      connect to a ``sibyl-dx serve -socket PATH`` daemon that the whole sibyl-dx
+      systemd fleet shares (one warm kernel for all clients — the daemon runs a
+      thread per connection). If the daemon is down/absent, transparently
+      **falls back to spawning a private stdio daemon**, so a missing daemon
+      degrades latency, never correctness.
+    * **Private stdio** (default, unchanged): spawn one ``sibyl-dx serve``
+      subprocess and talk over its pipes — what every existing call site uses.
 
     Thread-safe: :meth:`request` serializes calls under a lock (the wire is a
-    single ordered request/response stream). Self-healing: a crashed daemon is
-    transparently restarted up to ``restart_limit`` times per call. Fail-soft:
+    single ordered request/response stream). Self-healing: a dead transport is
+    transparently rebuilt up to ``restart_limit`` times per call. Fail-soft:
     raises :class:`OCamlKernelUnavailable` / :class:`KernelError` so callers can
     fall back to a Python implementation rather than crash.
 
@@ -164,16 +175,44 @@ class DxKernel:
         px = kernel.request("price.heston", {"spot": 100, "strike": 100, ...})
     """
 
-    def __init__(self, *, binary: str | Path | None = None, restart_limit: int = 3) -> None:
-        # Resolve eagerly so construction fails fast if the binary is absent.
-        self._binary = str(binary) if binary is not None else str(ocaml_binary_path())
+    def __init__(
+        self,
+        *,
+        binary: str | Path | None = None,
+        socket_path: str | Path | None = None,
+        restart_limit: int = 3,
+    ) -> None:
+        # Socket mode is opt-in: explicit arg, else $SIBYL_DX_KERNEL_SOCK. When
+        # unset we spawn one private stdio daemon per client (unchanged default —
+        # every existing call site and test keeps its exact semantics).
+        env_sock = os.environ.get("SIBYL_DX_KERNEL_SOCK")
+        chosen = socket_path if socket_path is not None else env_sock
+        self._socket_path: str | None = str(chosen) if chosen else None
+        # In socket mode the binary is only needed for the spawn fallback, and a
+        # consumer host may not have it built — so resolve lazily. In spawn mode
+        # resolve eagerly to fail fast (preserves the old construction contract).
+        if binary is not None:
+            self._binary: str | None = str(binary)
+        elif self._socket_path is not None:
+            self._binary = None
+        else:
+            self._binary = str(ocaml_binary_path())
         self._proc: subprocess.Popen[str] | None = None
+        self._sock: socket.socket | None = None
+        self._rfile: IO[str] | None = None
+        self._wfile: IO[str] | None = None
         self._lock = threading.Lock()
         self._next_id = 0
         self._restart_limit = max(1, restart_limit)
 
+    # ── private stdio transport ─────────────────────────────────────────────
     def _ensure_proc(self) -> subprocess.Popen[str]:
         if self._proc is None or self._proc.poll() is not None:
+            # Lazy binary resolution for socket-mode fallback (raises
+            # OCamlKernelUnavailable if absent — a subclass of OSError, so the
+            # request() retry loop treats it as a transport failure).
+            if self._binary is None:
+                self._binary = str(ocaml_binary_path())
             self._proc = subprocess.Popen(  # noqa: S603 - trusted in-repo binary, no shell
                 [self._binary, "serve"],
                 stdin=subprocess.PIPE,
@@ -192,6 +231,62 @@ class DxKernel:
                 pass
             self._proc = None
 
+    # ── shared socket transport ─────────────────────────────────────────────
+    def _connect_sock(self) -> bool:
+        """Connect to the shared daemon. Return True on success, False if down."""
+        assert self._socket_path is not None
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.connect(self._socket_path)
+        except OSError:
+            return False
+        self._sock = s
+        # Text line-buffered file wrappers mirror the Popen stdio interface, so
+        # request() is transport-agnostic. They share the socket fd; select()
+        # on the read wrapper sees the same fd.
+        self._rfile = s.makefile("r", encoding="utf-8")
+        self._wfile = s.makefile("w", encoding="utf-8")
+        return True
+
+    def _close_sock(self) -> None:
+        for f in (self._rfile, self._wfile):
+            if f is not None:
+                try:
+                    f.close()
+                except OSError:
+                    pass
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+        self._sock = self._rfile = self._wfile = None
+
+    # ── transport selection ─────────────────────────────────────────────────
+    def _ensure_transport(self) -> tuple[IO[str], IO[str]]:
+        """Return ``(wfile, rfile)`` for the active transport.
+
+        Prefers the shared socket daemon; if it is down/absent, degrades to a
+        private spawned stdio daemon for this client.
+        """
+        if self._socket_path is not None:
+            if self._sock is None and not self._connect_sock():
+                proc = self._ensure_proc()
+                assert proc.stdin is not None and proc.stdout is not None
+                return proc.stdin, proc.stdout
+            assert self._wfile is not None and self._rfile is not None
+            return self._wfile, self._rfile
+        proc = self._ensure_proc()
+        assert proc.stdin is not None and proc.stdout is not None
+        return proc.stdin, proc.stdout
+
+    def _reset_transport(self) -> None:
+        """Tear down whichever transport is live so the next call rebuilds it."""
+        if self._sock is not None:
+            self._close_sock()
+        else:
+            self._kill_proc()
+
     def request(
         self,
         method: str,
@@ -204,36 +299,35 @@ class DxKernel:
             last_exc: Exception | None = None
             for _ in range(self._restart_limit):
                 try:
-                    proc = self._ensure_proc()
-                    assert proc.stdin is not None and proc.stdout is not None
+                    wfile, rfile = self._ensure_transport()
                     self._next_id += 1
                     rid = self._next_id
                     line = json.dumps({"id": rid, "method": method, "params": params or {}})
-                    proc.stdin.write(line + "\n")
-                    proc.stdin.flush()
+                    wfile.write(line + "\n")
+                    wfile.flush()
                     # Bound the blocking readline so a wedged daemon can't hang us.
-                    ready, _, _ = select.select([proc.stdout], [], [], timeout)
+                    ready, _, _ = select.select([rfile], [], [], timeout)
                     if not ready:
                         raise KernelError(f"sibyl-dx serve: '{method}' timed out after {timeout}s")
-                    resp_line = proc.stdout.readline()
+                    resp_line = rfile.readline()
                     if not resp_line:
-                        raise KernelError("sibyl-dx serve closed stdout (daemon died)")
+                        raise KernelError("sibyl-dx serve closed connection (daemon died)")
                     resp = json.loads(resp_line)
                     if resp.get("error"):
                         # A handler-level error is a real result, not a transport
-                        # failure — surface it without restarting the daemon.
+                        # failure — surface it without tearing down the transport.
                         raise KernelError(f"{method}: {resp['error']}")
                     return resp.get("result")
                 except KernelError as exc:
-                    # Distinguish handler errors (don't restart) from transport
-                    # errors (restart). Handler errors carry the "method:" prefix.
+                    # Distinguish handler errors (don't reset) from transport
+                    # errors (reset). Handler errors carry the "method:" prefix.
                     if str(exc).startswith(f"{method}:"):
                         raise
                     last_exc = exc
-                    self._kill_proc()
+                    self._reset_transport()
                 except (BrokenPipeError, ValueError, json.JSONDecodeError, OSError) as exc:
                     last_exc = exc
-                    self._kill_proc()
+                    self._reset_transport()
             raise KernelError(
                 f"sibyl-dx serve failed after {self._restart_limit} attempt(s): {last_exc}"
             )
@@ -258,6 +352,7 @@ class DxKernel:
 
     def close(self) -> None:
         with self._lock:
+            self._close_sock()
             self._kill_proc()
 
     def __enter__(self) -> DxKernel:

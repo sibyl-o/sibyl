@@ -137,6 +137,7 @@ All bootstraps:
 | **Derivatives (OCaml)** | | | |
 | `sibyl-dx-live.service` | notify | always-on | OCaml derivatives engine (live) |
 | `sibyl-dx-paper.service` | notify | always-on | OCaml derivatives engine (paper) |
+| `sibyl-dx-kernel.service` | simple | always-on | Shared quant-kernel daemon (ADR-007 A2): one warm engine serving JSON-RPC pricing/Greeks/NN over `unix:/tmp/sibyl-dx/kernel.sock`. Off the hot path until the fleet opts in — see "Shared quant-kernel activation" below. |
 | **Copy Trading** | | | |
 | `sibyl-copy-trader.service` | simple | always-on | Copy trader: monitor Polymarket wallets + execute (paper) |
 | **Monitoring** | | | |
@@ -183,6 +184,42 @@ Both trader services include:
 - `ProtectSystem=strict` + `ProtectHome=yes` + `NoNewPrivileges=yes`
 - `ReadWritePaths` limited to `/opt/sibyl/shared/{logs,models,state}`
 - Restart on failure with backoff (`RestartSec=10`)
+
+### Shared quant-kernel activation (ADR-007 A2)
+
+`sibyl-dx-kernel.service` runs ONE warm OCaml engine and serves pricing /
+Greeks / NN-forward over a Unix-domain socket (thread per connection). Python
+reaches it through `sibyl.ocaml.kernel.DxKernel`, which connects to the socket
+in `$SIBYL_DX_KERNEL_SOCK` and **falls back to spawning a private `serve`
+subprocess** if the daemon is down — so deploying the daemon is safe and inert
+until the fleet opts in, and an operator can roll back by just stopping it.
+
+The daemon ships **off the hot path**: it listens, but nothing connects until
+`SIBYL_DX_KERNEL_SOCK` is present in a consumer's environment. Two-step rollout:
+
+```bash
+# 1. Install + start the daemon (it listens on /tmp/sibyl-dx/kernel.sock).
+ssh gmk
+cd /home/sibyl/sibyl && git pull
+scripts/sync_user_units.sh
+systemctl --user enable --now sibyl-dx-kernel.service
+systemctl --user status sibyl-dx-kernel.service          # "listening on unix:..." in the journal
+# Smoke it without touching any consumer:
+SIBYL_DX_KERNEL_SOCK=/tmp/sibyl-dx/kernel.sock \
+  uv run python -c "from sibyl.ocaml.kernel import DxKernel; print(DxKernel().ping())"
+
+# 2. Opt the fleet in (deliberate cutover). Add ONE line to the shared env, then
+#    restart the consumers so they read it. Any service that does NOT read
+#    /etc/sibyl/env keeps spawning its own private daemon — no regression.
+echo 'SIBYL_DX_KERNEL_SOCK=/tmp/sibyl-dx/kernel.sock' | sudo tee -a /etc/sibyl/env
+systemctl --user restart sibyl-paper-crypto-dx.service   # … and other DxKernel consumers
+```
+
+Rollback: `sudo sed -i '/^SIBYL_DX_KERNEL_SOCK=/d' /etc/sibyl/env` + restart the
+consumers (they revert to spawn-per-client), then `systemctl --user disable
+--now sibyl-dx-kernel.service`. Note `/tmp` is tmpfs on gmk (wiped on reboot);
+the unit's `ExecStartPre=mkdir -p /tmp/sibyl-dx` recreates the dir, and the
+daemon unlinks any stale socket before binding.
 
 ## PostgreSQL Tuning
 

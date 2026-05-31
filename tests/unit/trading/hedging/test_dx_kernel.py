@@ -1,10 +1,15 @@
 """Integration test for the persistent DxKernel daemon client (ADR-007 A2).
 
-Exercises the real ``sibyl-dx serve`` process end-to-end: ping, NN parity vs the
-NumPy twin, a Heston price, process reuse, daemon survival after a handler error,
-and transparent restart-on-crash. Skips when the compiled binary is absent
-(opam-less CI shards); the OCaml-side handler logic is covered by
-``ocaml/test/test_kernel_handlers.ml``.
+Exercises the real ``sibyl-dx serve`` process end-to-end. Two transports:
+
+* **stdio** (default): ping, NN parity vs the NumPy twin, a Heston price, process
+  reuse, daemon survival after a handler error, transparent restart-on-crash.
+* **shared Unix-domain socket** (``-socket PATH`` daemon + ``socket_path=`` /
+  ``$SIBYL_DX_KERNEL_SOCK``): socket mode is selected, two clients share one
+  daemon, handler errors survive, and a missing daemon falls back to spawn.
+
+Skips when the compiled binary is absent (opam-less CI shards); the OCaml-side
+handler logic is covered by ``ocaml/test/test_kernel_handlers.ml``.
 
 Run locally after ``cd ocaml && dune build``::
 
@@ -14,6 +19,8 @@ Run locally after ``cd ocaml && dune build``::
 from __future__ import annotations
 
 import json
+import subprocess
+import time
 from pathlib import Path
 
 import numpy as np
@@ -103,3 +110,110 @@ def test_restart_on_crash(dx):
     # The next request transparently spawns a fresh daemon.
     assert dx.ping()["pong"] is True
     assert dx._proc.pid != pid1
+
+
+# ── shared Unix-domain-socket transport (ADR-007 A2) ────────────────────────
+
+
+@pytest.fixture
+def dx_socket(tmp_path):
+    """A shared ``sibyl-dx serve -socket`` daemon + a socket-mode DxKernel.
+
+    Yields ``(kernel, daemon_proc, socket_path)``. The daemon is started here
+    (not by the client) so socket-mode clients carry no ``_proc`` of their own.
+    """
+    try:
+        binary = kernel.ocaml_binary_path()
+    except kernel.OCamlKernelUnavailable:
+        pytest.skip("sibyl-dx binary not built (cd ocaml && dune build)")
+    sock_path = tmp_path / "kernel.sock"
+    proc = subprocess.Popen(  # noqa: S603 - trusted in-repo binary, no shell
+        [str(binary), "serve", "-socket", str(sock_path)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    deadline = time.monotonic() + 10.0
+    while not sock_path.exists():
+        if proc.poll() is not None:
+            pytest.fail("daemon exited before creating its socket")
+        if time.monotonic() > deadline:
+            proc.kill()
+            pytest.fail("daemon did not create its socket within 10s")
+        time.sleep(0.05)
+    k = kernel.DxKernel(socket_path=sock_path)
+    try:
+        yield k, proc, sock_path
+    finally:
+        k.close()
+        proc.kill()
+        proc.wait()
+
+
+def test_socket_mode_selected(dx_socket):
+    k, _proc, _sock = dx_socket
+    resp = k.ping()
+    assert resp["pong"] is True
+    # The socket transport is active — no private subprocess was spawned.
+    assert k._sock is not None
+    assert k._proc is None
+
+
+def test_socket_mode_price(dx_socket):
+    k, _proc, _sock = dx_socket
+    r = k.request(
+        "price.bs",
+        {"spot": 100, "strike": 100, "tte": 1.0, "vol": 0.2, "rate": 0.05, "is_call": True},
+    )
+    assert r["price"] > 0.0
+
+
+def test_socket_shared_by_two_clients(dx_socket):
+    k1, proc, sock_path = dx_socket
+    k2 = kernel.DxKernel(socket_path=sock_path)
+    try:
+        assert k1.ping()["pong"] is True
+        assert k2.ping()["pong"] is True
+        # One daemon serves both clients; neither spawned its own.
+        assert k1._proc is None
+        assert k2._proc is None
+        assert proc.poll() is None
+    finally:
+        k2.close()
+
+
+def test_socket_handler_error_survives(dx_socket):
+    k, proc, _sock = dx_socket
+    with pytest.raises(kernel.KernelError):
+        k.request("bogus.method")
+    # A handler error must not kill the shared daemon nor our connection.
+    assert k.ping()["pong"] is True
+    assert proc.poll() is None
+
+
+def test_env_var_selects_socket_mode(dx_socket, monkeypatch):
+    _k, _proc, sock_path = dx_socket
+    monkeypatch.setenv("SIBYL_DX_KERNEL_SOCK", str(sock_path))
+    k = kernel.DxKernel()
+    try:
+        assert k.ping()["pong"] is True
+        assert k._sock is not None
+        assert k._proc is None
+    finally:
+        k.close()
+
+
+def test_falls_back_to_spawn_when_daemon_absent(tmp_path):
+    try:
+        kernel.ocaml_binary_path()
+    except kernel.OCamlKernelUnavailable:
+        pytest.skip("sibyl-dx binary not built (cd ocaml && dune build)")
+    missing = tmp_path / "nonexistent.sock"
+    k = kernel.DxKernel(socket_path=missing)
+    try:
+        # No daemon at that path → connect fails → spawn a private stdio daemon.
+        assert k.ping()["pong"] is True
+        assert k._sock is None
+        assert k._proc is not None
+    finally:
+        k.close()
