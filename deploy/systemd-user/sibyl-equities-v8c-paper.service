@@ -1,13 +1,22 @@
 [Unit]
-Description=Sibyl equities v8c paper trader (residualized alpha, Alpaca)
+# RETIRED 2026-05-31 (E1-OP-2): the v8c shadow soak no longer depends on a
+# live directional daemon. Equities alpha is a weekly cross-sectional rank,
+# not a per-poll directional edge, so this trader only ever logged no_edge
+# (trade_count=0) and was crash-looping on a 60s watchdog it could never
+# satisfy while idle. The soak now computes walk-forward Rank IC offline
+# (scripts/equities_v8c_soak_monitor.py). Kept in-repo as a reversible
+# research artifact; not auto-enabled. Operator: systemctl --user disable.
+Description=Sibyl equities v8c paper trader (RETIRED — soak moved to offline IC)
 StartLimitBurst=5
 StartLimitIntervalSec=300
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=notify
-NotifyAccess=main
+# Type=simple + no WatchdogSec, matching the v7 sibling sibyl-paper-equities.service.
+# The slow equities cycle idles far past any short watchdog window; a 60s
+# WatchdogSec previously SIGABRT'd it in a restart loop.
+Type=simple
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run \
@@ -15,7 +24,6 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run \
     --config /etc/sibyl/paper_equities_v8c.toml \
     --domain equities \
     --yes
-WatchdogSec=60
 TimeoutStopSec=30
 KillSignal=SIGTERM
 Restart=always
@@ -37,5 +45,5 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-equities-v8c
 
-[Install]
-WantedBy=multi-user.target
+# No [Install] section: this unit is retired and must NOT auto-start. To run
+# it ad-hoc as a research experiment: systemctl --user start (one-shot).
