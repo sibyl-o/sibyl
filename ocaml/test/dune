@@ -98,6 +98,8 @@
   test_heston_vectors
   test_sabr_vectors
   test_american_vectors
+  test_bates_vectors
+  test_rough_heston_vectors
   test_pricing_properties
   test_csp_strategy
   test_put_write_strategy

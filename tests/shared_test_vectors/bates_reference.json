@@ -1,0 +1,108 @@
+{
+  "_comment": "Bates (1996) SV+jumps golden FROZEN from the OCaml engine (no Python twin). Regression pin; correctness anchored by closed-form limit in test_bates_parity.py (intensity->0 == Heston, put-call parity).",
+  "tolerances": {
+    "price": 1e-09
+  },
+  "vectors": [
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 100,
+        "v0": 0.04,
+        "kappa": 1.5,
+        "theta": 0.04,
+        "sigma": 0.3,
+        "rho": -0.6,
+        "intensity": 0.5,
+        "jump_mean": -0.1,
+        "jump_vol": 0.15,
+        "tte_days": 90,
+        "rate": 0.05,
+        "is_put": false
+      },
+      "expected": {
+        "price": 5.065929042091412
+      }
+    },
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 110,
+        "v0": 0.04,
+        "kappa": 1.5,
+        "theta": 0.04,
+        "sigma": 0.3,
+        "rho": -0.6,
+        "intensity": 1.0,
+        "jump_mean": -0.1,
+        "jump_vol": 0.15,
+        "tte_days": 90,
+        "rate": 0.05,
+        "is_put": false
+      },
+      "expected": {
+        "price": 1.523576570473594
+      }
+    },
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 90,
+        "v0": 0.04,
+        "kappa": 1.5,
+        "theta": 0.04,
+        "sigma": 0.3,
+        "rho": -0.6,
+        "intensity": 0.5,
+        "jump_mean": -0.15,
+        "jump_vol": 0.2,
+        "tte_days": 90,
+        "rate": 0.05,
+        "is_put": true
+      },
+      "expected": {
+        "price": 1.4765920106488848
+      }
+    },
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 100,
+        "v0": 0.09,
+        "kappa": 1.0,
+        "theta": 0.09,
+        "sigma": 0.4,
+        "rho": -0.5,
+        "intensity": 2.0,
+        "jump_mean": -0.05,
+        "jump_vol": 0.1,
+        "tte_days": 365,
+        "rate": 0.03,
+        "is_put": false
+      },
+      "expected": {
+        "price": 14.316617300442118
+      }
+    },
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 100,
+        "v0": 0.04,
+        "kappa": 2.0,
+        "theta": 0.04,
+        "sigma": 0.35,
+        "rho": -0.7,
+        "intensity": 0.8,
+        "jump_mean": -0.12,
+        "jump_vol": 0.18,
+        "tte_days": 30,
+        "rate": 0.05,
+        "is_put": false
+      },
+      "expected": {
+        "price": 2.9202667818679515
+      }
+    }
+  ]
+}

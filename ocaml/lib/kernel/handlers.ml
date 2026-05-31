@@ -40,6 +40,7 @@ let opt_bool key ~default json =
 let methods =
   [ "ping"; "nn.forward"; "price.bs"; "iv.bs"; "price.heston"; "iv.heston"
   ; "svi.total_variance"; "svi.iv"; "price.sabr"; "iv.sabr"; "price.american"
+  ; "price.bates"; "price.rough_heston"
   ]
 
 let handle_ping (_params : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
@@ -275,6 +276,60 @@ let handle_american (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
          ])
   | Error e -> Error (Sexp.to_string_hum (American.sexp_of_error e))
 
+(** Bates (1996) SV-with-jumps price — Heston + lognormal Poisson jumps. params:
+    \{spot, strike, v0, kappa, theta, sigma, rho, intensity, jump_mean,
+    jump_vol, tte_days?, rate?, is_put?\}. intensity=0 collapses to Heston (a
+    closed-form limit the parity test checks). No Python twin. *)
+let handle_bates (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  let open Result.Let_syntax in
+  let%bind spot = req_float "spot" json in
+  let%bind strike = req_float "strike" json in
+  let%bind v0 = req_float "v0" json in
+  let%bind kappa = req_float "kappa" json in
+  let%bind theta = req_float "theta" json in
+  let%bind sigma = req_float "sigma" json in
+  let%bind rho = req_float "rho" json in
+  let%bind intensity = req_float "intensity" json in
+  let%bind jump_mean = req_float "jump_mean" json in
+  let%bind jump_vol = req_float "jump_vol" json in
+  let tte = opt_float "tte_days" ~default:30.0 json /. 365.0 in
+  let rate = opt_float "rate" ~default:0.05 json in
+  let option_type = if opt_bool "is_put" ~default:false json then Put else Call in
+  let p : Bates.params =
+    { heston = { v0; kappa; theta; sigma; rho }
+    ; jump = { intensity; mean = jump_mean; vol_jump = jump_vol }
+    }
+  in
+  match Bates.price p ~spot ~strike ~tte ~rate ~option_type with
+  | Some price -> Ok (`Assoc [ "price", `Float price ])
+  | None -> Error "bates.price returned None (check params / tte)"
+
+(** Rough Heston (fractional-volatility) price via the fractional Riccati /
+    Adams solver. params: \{spot, strike, v0, kappa, theta, sigma, rho, h,
+    tte_days?, rate?, is_put?, n_steps?\}. h is the Hurst exponent (0 < h < 0.5);
+    h→0.5 approaches classical Heston (a limit the parity test checks, at the
+    Adams-discretization tolerance). No Python twin. *)
+let handle_rough_heston (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  let open Result.Let_syntax in
+  let%bind spot = req_float "spot" json in
+  let%bind strike = req_float "strike" json in
+  let%bind v0 = req_float "v0" json in
+  let%bind kappa = req_float "kappa" json in
+  let%bind theta = req_float "theta" json in
+  let%bind sigma = req_float "sigma" json in
+  let%bind rho = req_float "rho" json in
+  let%bind h = req_float "h" json in
+  let tte = opt_float "tte_days" ~default:30.0 json /. 365.0 in
+  let rate = opt_float "rate" ~default:0.05 json in
+  let n_steps = Int.of_float (opt_float "n_steps" ~default:200.0 json) in
+  let option_type = if opt_bool "is_put" ~default:false json then Put else Call in
+  match
+    Rough_heston.price Rough_heston.{ v0; kappa; theta; sigma; rho; h } ~spot ~strike ~tte ~rate
+      ~option_type ~n_steps ()
+  with
+  | Some price -> Ok (`Assoc [ "price", `Float price ])
+  | None -> Error "rough_heston.price returned None (check params / tte)"
+
 (** Dispatch one request by method name. Unknown methods are a clean error,
     never an exception. *)
 let dispatch (meth : string) (params : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
@@ -290,4 +345,6 @@ let dispatch (meth : string) (params : Yojson.Safe.t) : (Yojson.Safe.t, string) 
   | "svi.total_variance" -> handle_svi_total_variance params
   | "svi.iv" -> handle_svi_iv params
   | "price.american" -> handle_american params
+  | "price.bates" -> handle_bates params
+  | "price.rough_heston" -> handle_rough_heston params
   | other -> Error (sprintf "unknown method: %s" other)

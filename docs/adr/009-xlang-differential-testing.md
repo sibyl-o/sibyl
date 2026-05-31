@@ -177,8 +177,16 @@ uv run pytest tests/unit/trading/hedging/test_pricing_parity.py \
   parameters by ~1% — fixed by threading `r` through `_bs_call`/`_bs_delta`. (Also
   `r=0` raises `ZeroDivisionError` in Python — out of the BAW domain, guarded in
   the OCaml port.) Unblocks ADR-010 Blocker 1.
-- **Bates / Rough Heston** — pending, same OCaml-self-golden + closed-form-limit
-  template (Bates intensity→0 ≡ Heston; Rough Heston h→0.5 ≈ Heston at ~1e-2).
+- **Bates** — `bates_reference.json` + `test_bates_vectors.ml` +
+  `test_bates_parity.py`, kernel `price.bates`. Frozen-from-engine golden +
+  closed-form limits: jump intensity λ→0 ≡ Heston (**exact** — the jump CF
+  becomes 1) and put-call parity (exact). Both pricers came out clean here (no
+  bug, unlike SABR/American) — the limits confirm correctness.
+- **Rough Heston** — `rough_heston_reference.json` + `test_rough_heston_vectors.ml`
+  + `test_rough_heston_parity.py`, kernel `price.rough_heston`. Frozen golden (at
+  n_steps=200) + limits: Hurst h→0.5 approaches classical Heston (≈2.4e-2 at
+  h=0.49, the Adams fractional-ODE discretization gap — asserted at 5e-2) and
+  put-call parity (exact).
 
 ## Revisit triggers
 
