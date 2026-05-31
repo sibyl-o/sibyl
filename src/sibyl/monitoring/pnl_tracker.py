@@ -338,6 +338,20 @@ class PnLTracker:
         self._cash_cents += realized_pnl_cents
         self._realized_pnl_cents += realized_pnl_cents
 
+    def record_mtm(self, daily_pnl_cents: int) -> None:
+        """Book a daily mark-to-market variation (futures, ADR-009 A2).
+
+        Futures realize P&L by daily variation margin, not binary settlement:
+        ``daily_pnl = (settle - prior) * qty * multiplier`` is transferred in
+        cash each session (``MarkToMarketSettler``). Like ``record_adjustment``
+        this moves cash and realized by the same amount, preserving the
+        accounting invariant — the variation margin is realized cash with no
+        open-basis change. Distinct method (vs ``record_adjustment``) so the
+        fold can map ``mtm`` events explicitly and the semantics stay legible.
+        """
+        self._cash_cents += daily_pnl_cents
+        self._realized_pnl_cents += daily_pnl_cents
+
     def record_settlement(
         self,
         contract_id: str,

@@ -1578,7 +1578,10 @@ def _restore_checkpoint(
             from sibyl.learning.paper_ledger import reconcile_on_boot
 
             _domain = getattr(trader_config, "domain", "") or "unknown"
-            pnl_tracker = reconcile_on_boot(_domain, pnl_tracker)
+            # Fold the account this trader actually produces into (A1): a live
+            # trader must reconcile against live events, not the paper book.
+            _account = "live" if getattr(trader_config, "mode", "") == "live" else "paper"
+            pnl_tracker = reconcile_on_boot(_domain, pnl_tracker, account=_account)
 
         # Restore KillSwitch state from checkpoint (prevents the killer
         # bug where peak equity resets to bankroll on crash-restart,

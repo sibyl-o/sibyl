@@ -156,6 +156,17 @@ class TestAccountingConsistency:
         ok, residual = t.check_accounting_consistency()
         assert ok and residual == 0
 
+    def test_record_mtm_preserves_invariant(self):
+        """ADR-009 A2: record_mtm books daily variation margin into cash +
+        realized in lockstep, preserving the accounting invariant."""
+        t = PnLTracker(initial_equity_cents=1_000_000)
+        t.record_mtm(12000)  # +$120 daily variation
+        t.record_mtm(-4500)  # -$45 next session
+        assert t.realized_pnl_cents == 7500
+        assert t._cash_cents == 1_007_500
+        ok, residual = t.check_accounting_consistency()
+        assert ok and residual == 0
+
     def test_invariant_survives_checkpoint_roundtrip(self, tmp_path):
         t = PnLTracker(initial_equity_cents=100_000)
         t.record_fill("KXNFL-KC", Side.YES, 60, 10, fee_cents=20)
