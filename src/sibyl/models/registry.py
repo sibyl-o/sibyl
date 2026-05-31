@@ -65,6 +65,12 @@ class ModelEntry:
     description: str = ""
     parent_version: str | None = None
 
+    # Free-form tags. ``dl_expert`` is load-bearing: ADR-005 §5 /
+    # adr005_gate.count_dl_experts() counts entries tagged "dl_expert" to gate
+    # the DirichletStacker re-enable + deep-hedger NN unfreeze + PPO RL. The
+    # counter reads ``tags`` from the JSON, so the field must serialize.
+    tags: list[str] = field(default_factory=list)
+
 
 VALID_STATUSES = {
     "production",
@@ -704,6 +710,7 @@ def _dict_to_entry(d: dict[str, Any]) -> ModelEntry:
         model_size_bytes=d.get("model_size_bytes", 0),
         description=d.get("description", ""),
         parent_version=d.get("parent_version"),
+        tags=d.get("tags", []),
     )
 
 
@@ -739,4 +746,6 @@ def _row_to_entry(row: dict[str, Any]) -> ModelEntry:
         model_size_bytes=row.get("model_size_bytes", 0),
         description=row.get("description", ""),
         parent_version=row.get("parent_version"),
+        # tags column may not exist in older PG schemas — _json_or → [] when absent.
+        tags=_json_or(row.get("tags"), []),
     )

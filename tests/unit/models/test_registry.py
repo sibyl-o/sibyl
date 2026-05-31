@@ -76,6 +76,29 @@ class TestRegistryOperations:
         reg = ModelRegistry(path=tmp_path / "registry.json")
         assert reg.get("nonexistent") is None
 
+    def test_tags_round_trip_through_json(self, tmp_path):
+        """ADR-005 §5: the `tags` field must survive register → save → reload,
+        else dl_expert-tagged cohort models are invisible to count_dl_experts
+        (the gate for DirichletStacker / deep-hedger NN / PPO RL)."""
+        path = tmp_path / "registry.json"
+        reg = ModelRegistry(path=path)
+        reg.register(_make_entry("crypto_tft_v17", tags=["dl_expert"]))
+        # Reload from disk via a fresh registry instance.
+        reloaded = ModelRegistry(path=path).get("crypto_tft_v17")
+        assert reloaded is not None
+        assert reloaded.tags == ["dl_expert"]
+
+    def test_dl_expert_tag_counted_end_to_end(self, tmp_path):
+        """Register a dl_expert-tagged entry → count_dl_experts sees it
+        through the real ModelEntry serialization (not a hand-written dict)."""
+        from sibyl.learning.adr005_gate import count_dl_experts
+
+        path = tmp_path / "registry.json"
+        reg = ModelRegistry(path=path)
+        reg.register(_make_entry("crypto_tft_v17", tags=["dl_expert"]))
+        reg.register(_make_entry("crypto_v5"))  # untagged
+        assert count_dl_experts(path) == 1
+
     def test_register_invalid_status(self, tmp_path):
         reg = ModelRegistry(path=tmp_path / "registry.json")
         entry = _make_entry(status="invalid")
