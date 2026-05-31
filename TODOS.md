@@ -23,6 +23,31 @@ GitHub Pro ($4/mo) is required to enable rulesets / branch protection on private
 
 ---
 
+## Open — Session 2026-05-31 (end-of-cycle leverage review + v1.0 GA status)
+
+Provenance: strategy brainstorm grounded in the last 50 merged PRs (#441–#505), 721 commits/30d, churn data, and 3 Explore passes (flywheel completeness, xlang correctness, dev-process). Full map: `~/.claude/plans/i-want-to-1-cryptic-dream.md`.
+
+**Leverage map — four vectors, ranked (leverage × tractability):**
+
+- [ ] **LV-1 (P1) — Activate the alpha flywheel** ⭐ highest upside. ADR-005 loop is built but **dormant** — 1 promotion ever (equities_v8c, 2026-05-10). Blockers (verified): (a) `scripts/hypothesis_to_tournament.py:53` `SUPPORTED_ORIGINS = frozenset({"weekly_synthesis"})` — anomalies become lessons, never challengers; (b) 6/7 domains have `total_rounds=0` in `data/research/tournament_state_*.json` — scorers never fired (seam is `tournament_registry._SCORERS`, only equities+crypto wired); (c) no funnel observability (`ops_dashboard.py` leaderboard-snapshot only; `auditing/checks/flywheel.py` only WARNs at 14d-stale); (d) `learning/adr005_gate.py` is read-only, no auto-unlock. Build plan B0–B4 in the plan file. **Prereq B0 == E1-OP-2 below.**
+- [ ] **LV-2 (P2) — Xlang correctness / unblock ADR-010.** ADR-009 parity harness covers only BS+NN. Unguarded: `domains/crypto/american_pricer.py` (BAW, live, no OCaml baseline — ADR-010 blocker #1); `ocaml/lib/pricing/{heston,sabr,bates,rough_heston}.ml` (OCaml-only, feed live Festina signals, no Python cross-check); `vol_surface.py` SVI fitter drift. First PR: `price.heston`/`price.sabr` golden vectors + `test_heston_parity.py` (extends shipped harness).
+- [ ] **LV-3 (P2) — Cut the green-keeping tax.** ~15 of last 50 PRs were CI/process firefighting. `monitoring/portal_routes.py` = ~7,000 lines / ~40 routes (the #1 conflict magnet); no merge-gate (free-tier, §C8 waiver) → red-main merges; no PR-dedup (#495/#496 collided; this docs sync itself collided with #506); `models/README.md` referenced (CLAUDE.md) but **missing**. First PRs: split portal_routes into `routes_{dashboard,trading,research,monitoring}.py` + `register_routes(app)`; `gh pr` dup-title + CI-green checks in `just pre-push`; generate KEY_CLASSES.md + models/README.md weekly.
+- [ ] **LV-4 (P1) — Finish v1.0 GA** (criteria status below; mostly soak-gated, pulled by LV-1 + E1-OP-2).
+
+**Remaining work to v1.0 GA** (ADR-006 §12 criteria; verified 2026-05-31 — version=0.4.0, tag=v0.4.0):
+- [x] **C1** version==tag (`0.4.0`==`v0.4.0`) · **C6** CHANGELOG `[1.0.0]` entry exists (UNRELEASED) · **C7** ADR-006 Accepted · **C8** branch-protection **waiver** documented (§C8 above) · **C9** `release.sh` executable + v0.4.0 release exists. *(5 hygiene gates already pass.)*
+- [ ] **C5 (P0, THE gating gate)** — ≥30 days on gmk with no P0/P1 incident. The soak clock is the long pole; **at risk from open P0 E1-OP-2** (broken v8c soak data). Fix E1-OP-2, then let the clock run clean.
+- [ ] **C4 (P1)** — halt re-trip eliminated: confirm `gh issue list --label P1-C --state open` == 0 AND 7 consecutive days with 0 production halts on gmk.
+- [ ] **C11 (P1)** — `uv run pytest tests/integration/ -m integration` green on devdb01 (the session-guard assertions were un-blocked by #500; re-confirm the full suite).
+- [ ] **C12 (P1)** — product evidence: `curl /api/portal/halts/active` == 0 AND `/api/portal/risk-gates` 7 layers all `currently_tripped=false` AND `sibyl model list --status=shadow_production` ≥1 (equities_v8c present today; verify gates clear on gmk).
+- [ ] **C2 / C3 (P2)** — debt-ledger closure: confirm `docs/audits/2026-05-14/00-summary.md` has no open P0 and `docs/postmortems/2026-05-13-multi-domain-outage.md` no dangling P1 without a referenced PR. Any `[ ]` still open in this TODOS.md at cut → becomes a 1.1 commitment (ADR-006 §C2/C3).
+- [ ] **C10 (P2)** — re-confirm `scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard` exits 0 (was healthy per T1-3; re-verify at cut).
+
+**Cross-cutting P0 (unblocks both LV-1 and C5/C12) — carried from E1-OP-2 (2026-05-23):**
+- [ ] **E1-OP-2 (P0) — v8c fill→soak pipeline rot.** `n_fills=0` for both variants in `data/validation/equities_v8c_soak.parquet` since 2026-05-23 → canary records DEMOTE on broken data, AND the flywheel has no validator outcomes to score. gmk diagnostic in the 2026-05-23 section below. This single fix advances the flywheel (LV-1 B0) and the GA soak (C5/C12).
+
+---
+
 ## Open — Session 2026-05-24 (web-orchestrated consolidation — 9 PRs)
 
 Plan: `~/.claude/plans/system-reminder-you-re-running-in-stateful-diffie.md`. Branch: `claude/post-consolidation-sync-2026-05-24`. Triggered by operator-end-of-day prompt covering 12 distinct questions across infra, learning loop, OCaml/R/Bayesian, git/PR workflow, and long-horizon equity signal capture (the $MU lead-time thesis).

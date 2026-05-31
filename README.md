@@ -14,7 +14,7 @@ Crypto · Economics · Equities · NFL · MLB · NHL · Weather
 
 Sibyl is a domain-agnostic prediction market and equity trading system supporting seven domains via a plugin architecture and six exchanges (Kalshi, Public.com, IBKR, Alpaca, Kraken, Polymarket) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing, Greeks, and vol-arb strategies via file-based IPC.
 
-As of v1.0 GA (PR #188, 2026-05-18) the canonical primary production strategy is **Equities v7** — a LightGBM LambdaRank cross-sectional ranker (252d horizon, Rank IC=0.139, IR=1.056) operated under the **Festina** discipline (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate). Six non-equity domains run autonomous paper-trading flywheels and may promote to live routing via the per-domain ADR-004 gate. See [`docs/adr/`](docs/adr/) for the strategic ADRs (002 Festina · 003 futures overlay · 004 multi-domain fan-out · 005 autonomous learning loop).
+The canonical primary production strategy is **Equities v7** — a LightGBM LambdaRank cross-sectional ranker (252d horizon, Rank IC=0.139, IR=1.056) operated under the **Festina** discipline (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate). Six non-equity domains run autonomous paper-trading flywheels and may promote to live routing via the per-domain ADR-004 gate. Current release is **v0.4.0** (2026-05-16); **v1.0 GA is in progress**, gated on the twelve mechanical criteria in [`docs/adr/006-v1.0-ga-readiness.md`](docs/adr/006-v1.0-ga-readiness.md) (mostly soak-gated — 30 days incident-free). See [`docs/adr/`](docs/adr/) for the strategic ADRs (002 Festina · 003 futures overlay · 004 multi-domain fan-out · 005 autonomous learning loop · 006 GA readiness · 007–010 OCaml kernel + cross-language parity).
 
 ### System Overview
 
@@ -576,7 +576,7 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 | Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist) |
 | Systemd units | 400 (233 system-scope + 167 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
 | Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
-| Latest release | v0.4.0 (2026-05-16) — v1.0 GA shipped via PR #188 (2026-05-18), tag pending |
+| Latest release | v0.4.0 (2026-05-16); v1.0 GA in progress per ADR-006 (12 mechanical criteria, soak-gated) |
 
 See [CLAUDE.md](CLAUDE.md) for the complete module map, key classes, and implementation details.
 
