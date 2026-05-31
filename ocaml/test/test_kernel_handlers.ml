@@ -97,6 +97,51 @@ let test_heston () =
   | Error e -> Alcotest.failf "price.heston failed: %s" e
   | Ok r -> Alcotest.(check bool) "heston price positive" true Float.(num (member "price" r) > 0.0)
 
+let svi_params =
+  `Assoc
+    [ "a", `Float 0.04
+    ; "b", `Float 0.10
+    ; "rho", `Float (-0.20)
+    ; "m", `Float 0.0
+    ; "sigma", `Float 0.30
+    ; "log_moneyness", `Float 0.0
+    ]
+
+let test_svi_total_variance () =
+  match dispatch "svi.total_variance" svi_params with
+  | Error e -> Alcotest.failf "svi.total_variance failed: %s" e
+  | Ok r ->
+    (* ATM (k=m=0): w = a + b*sigma = 0.04 + 0.10*0.30 = 0.07 (exact). *)
+    Alcotest.(check (float 1e-12)) "ATM total variance" 0.07 (num (member "total_variance" r))
+
+let test_svi_iv () =
+  let p =
+    `Assoc
+      [ "a", `Float 0.04
+      ; "b", `Float 0.10
+      ; "rho", `Float (-0.20)
+      ; "m", `Float 0.0
+      ; "sigma", `Float 0.30
+      ; "log_moneyness", `Float 0.0
+      ; "tte_years", `Float 0.25
+      ]
+  in
+  match dispatch "svi.iv" p with
+  | Error e -> Alcotest.failf "svi.iv failed: %s" e
+  | Ok r ->
+    (* iv = sqrt(0.07 / 0.25) = sqrt(0.28). *)
+    Alcotest.(check (float 1e-12)) "ATM iv" (Float.sqrt 0.28) (num (member "iv" r))
+
+let test_svi_iv_rejects_nonpositive_tte () =
+  let p =
+    `Assoc
+      [ "a", `Float 0.04; "b", `Float 0.10; "rho", `Float (-0.20); "m", `Float 0.0
+      ; "sigma", `Float 0.30; "log_moneyness", `Float 0.0; "tte_years", `Float 0.0 ]
+  in
+  match dispatch "svi.iv" p with
+  | Ok _ -> Alcotest.fail "tte=0 should error"
+  | Error _ -> ()
+
 let test_unknown_method () =
   match dispatch "bogus.method" (`Assoc []) with
   | Ok _ -> Alcotest.fail "unknown method should error"
@@ -117,6 +162,9 @@ let () =
         ; Alcotest.test_case "price_bs" `Quick test_price_bs
         ; Alcotest.test_case "iv_roundtrip" `Quick test_iv_roundtrip
         ; Alcotest.test_case "heston" `Quick test_heston
+        ; Alcotest.test_case "svi_total_variance" `Quick test_svi_total_variance
+        ; Alcotest.test_case "svi_iv" `Quick test_svi_iv
+        ; Alcotest.test_case "svi_iv_rejects_nonpositive_tte" `Quick test_svi_iv_rejects_nonpositive_tte
         ; Alcotest.test_case "unknown_method" `Quick test_unknown_method
         ; Alcotest.test_case "missing_field" `Quick test_missing_field
         ] )
