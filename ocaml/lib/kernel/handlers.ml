@@ -37,7 +37,10 @@ let opt_bool key ~default json =
 (* ── Handlers ──────────────────────────────────── *)
 
 (** Methods this kernel understands — also returned by [ping] for discovery. *)
-let methods = [ "ping"; "nn.forward"; "price.bs"; "iv.bs"; "price.heston" ]
+let methods =
+  [ "ping"; "nn.forward"; "price.bs"; "iv.bs"; "price.heston"
+  ; "svi.total_variance"; "svi.iv"
+  ]
 
 let handle_ping (_params : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
   Ok
@@ -162,6 +165,40 @@ let handle_heston (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
   | Some price -> Ok (`Assoc [ "price", `Float price ])
   | None -> Error "heston.price returned None (check params / tte)"
 
+(** SVI total variance w(k) = a + b·(rho·(k-m) + sqrt((k-m)²+sigma²)). The one
+    exotic with an EXACT Python twin (crypto/vol_surface.py:_svi_total_variance),
+    so this is a genuine two-sided parity contract at 1e-12 (pure arithmetic, no
+    transcendentals). params: \{a, b, rho, m, sigma, log_moneyness\}. *)
+let handle_svi_total_variance (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  let open Result.Let_syntax in
+  let%bind a = req_float "a" json in
+  let%bind b = req_float "b" json in
+  let%bind rho = req_float "rho" json in
+  let%bind m = req_float "m" json in
+  let%bind sigma = req_float "sigma" json in
+  let%bind k = req_float "log_moneyness" json in
+  let w = Vol_surface.total_variance Vol_surface.{ a; b; rho; m; sigma } k in
+  Ok (`Assoc [ "total_variance", `Float w ])
+
+(** SVI implied vol iv = sqrt(max(0,w) / tte). Twin of
+    crypto/vol_surface.py:VolSurfaceFitter.interpolate_vol. [tte_years] is in
+    YEARS (SVI works in year-fraction directly, unlike the BS handlers' days).
+    params: \{a, b, rho, m, sigma, log_moneyness, tte_years\}. *)
+let handle_svi_iv (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  let open Result.Let_syntax in
+  let%bind a = req_float "a" json in
+  let%bind b = req_float "b" json in
+  let%bind rho = req_float "rho" json in
+  let%bind m = req_float "m" json in
+  let%bind sigma = req_float "sigma" json in
+  let%bind k = req_float "log_moneyness" json in
+  let%bind tte = req_float "tte_years" json in
+  match
+    Vol_surface.interpolate_vol Vol_surface.{ a; b; rho; m; sigma } ~log_moneyness:k ~tte
+  with
+  | Some iv -> Ok (`Assoc [ "iv", `Float iv ])
+  | None -> Error "svi.iv: tte must be > 0"
+
 (** Dispatch one request by method name. Unknown methods are a clean error,
     never an exception. *)
 let dispatch (meth : string) (params : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
@@ -171,4 +208,6 @@ let dispatch (meth : string) (params : Yojson.Safe.t) : (Yojson.Safe.t, string) 
   | "price.bs" -> handle_price params
   | "iv.bs" -> handle_iv params
   | "price.heston" -> handle_heston params
+  | "svi.total_variance" -> handle_svi_total_variance params
+  | "svi.iv" -> handle_svi_iv params
   | other -> Error (sprintf "unknown method: %s" other)

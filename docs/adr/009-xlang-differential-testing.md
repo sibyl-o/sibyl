@@ -133,9 +133,25 @@ uv run pytest tests/unit/trading/hedging/test_pricing_parity.py \
 # Acceptance: perturb a weight in nn_inference.ml OR a sign in bs.py → exactly one side reds.
 ```
 
+## Rollout
+
+- **NN** — `nn_reference.json` + `test_nn_ocaml_parity.py` at `rel=1e-12` (pure
+  multiply-add; no transcendentals).
+- **Black-Scholes** — `bs_reference.json` + `test_pricing_parity.py`. (See the
+  empirical finding above; tightens to ~1e-12 once OCaml gains an erf-accurate
+  `norm_cdf` — a planned foundational increment.)
+- **SVI (Gatheral)** — `svi_reference.json` + `test_svi_vectors.{ml,py}` +
+  `test_svi_parity.py`, kernel methods `svi.total_variance` / `svi.iv`. **The one
+  exotic with a genuine two-sided twin**: `crypto/vol_surface.py` and
+  `ocaml/lib/pricing/vol_surface.ml` implement the *identical* closed form, which
+  is pure arithmetic, so parity is `1e-12` — the strongest possible signal.
+- **Heston / SABR / Bates / Rough Heston** — pending. No Python twin → validate
+  OCaml-self golden vectors *anchored by closed-form limits* (Heston σ→0 ≡ BS;
+  SABR ν→0 ≡ flat; put-call parity), at the looser quadrature/Hagan tolerances.
+
 ## Revisit triggers
 
-- When a kernel pricing method (SABR/Heston/Bates/SVI) is exposed to Python per
+- When a kernel pricing method (SABR/Heston/Bates) is exposed to Python per
   ADR-007, add its golden vectors + runtime parity test under this discipline
   before any Python call site consumes it.
 - When a parity tolerance is proposed for *loosening* in a PR, treat it as a
