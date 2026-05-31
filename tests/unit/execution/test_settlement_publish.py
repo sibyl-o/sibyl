@@ -130,3 +130,30 @@ class TestSettlementSideFallback:
         trader, _bus = _make_minimal_trader_with_bus()
         side, known = self._decide(trader, {}, "KXBTC-26JUN0717-T78000", "crypto")
         assert side == "yes" and known is True
+
+
+# ── B2: validator-outcome write ordering (audit GAP 3 confirmed-negative) ──
+
+
+def test_validator_outcome_bridge_precedes_settlement_suppression() -> None:
+    """Audit GAP 3 / B2: the MEDIUM-3 fix claimed validator_outcomes.jsonl is
+    unaffected by the side-less settlement suppression because the §2 bridge
+    write runs BEFORE the bus-publish/side_known block. Pin that ordering
+    structurally (source position) so a future refactor can't move the bridge
+    below the suppression and silently starve the tournament scorers.
+    """
+    import inspect
+
+    from sibyl.execution.live_trader import LiveTrader
+
+    src = inspect.getsource(LiveTrader._settle_expired)
+    bridge_pos = src.find("_write_validator_outcome_row(")
+    side_known_pos = src.find("side_known = bool(")
+    publish_pos = src.find("_settlement_bus.publish(")
+
+    assert bridge_pos != -1, "validator-outcome bridge call not found in _settle_expired"
+    assert side_known_pos != -1, "side_known suppression logic not found"
+    assert publish_pos != -1, "settlement bus publish not found"
+    # The inline bridge must precede BOTH the side_known gate and the publish.
+    assert bridge_pos < side_known_pos, "validator bridge must run before side_known suppression"
+    assert bridge_pos < publish_pos, "validator bridge must run before the bus publish"
