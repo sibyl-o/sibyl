@@ -169,6 +169,14 @@ uv run pytest tests/unit/trading/hedging/test_pricing_parity.py \
   none checked an absolute IV. This is the differential-testing thesis in one
   bug: a magnitude error invisible to relational tests, caught the instant an
   absolute golden + a closed-form limit were added.
+- **American (BAW)** — `american_reference.json` + `test_american_vectors.{ml,py}`,
+  kernel `price.american`. OCaml `American.price_call` ports the Python
+  `BAWPricer` (the reference of record), matching to **~1e-14**. Like SABR,
+  building it **caught a Python bug**: the European leg ignored a per-call `r`
+  override (used `self._r`), so a per-call rate disagreed with the BAW
+  parameters by ~1% — fixed by threading `r` through `_bs_call`/`_bs_delta`. (Also
+  `r=0` raises `ZeroDivisionError` in Python — out of the BAW domain, guarded in
+  the OCaml port.) Unblocks ADR-010 Blocker 1.
 - **Bates / Rough Heston** — pending, same OCaml-self-golden + closed-form-limit
   template (Bates intensity→0 ≡ Heston; Rough Heston h→0.5 ≈ Heston at ~1e-2).
 

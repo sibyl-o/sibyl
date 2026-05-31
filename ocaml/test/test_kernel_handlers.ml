@@ -177,6 +177,19 @@ let test_svi_iv_rejects_nonpositive_tte () =
   | Ok _ -> Alcotest.fail "tte=0 should error"
   | Error _ -> ()
 
+let test_american () =
+  let p =
+    `Assoc
+      [ "spot", `Float 100.0; "strike", `Float 100.0; "vol", `Float 0.3
+      ; "tte_days", `Float 90.0; "rate", `Float 0.05 ]
+  in
+  match dispatch "price.american" p with
+  | Error e -> Alcotest.failf "price.american failed: %s" e
+  | Ok r ->
+    let am = num (member "american_price" r) in
+    let eu = num (member "european_price" r) in
+    Alcotest.(check bool) "american >= european > 0" true Float.(am >= eu && eu > 0.0)
+
 let test_unknown_method () =
   match dispatch "bogus.method" (`Assoc []) with
   | Ok _ -> Alcotest.fail "unknown method should error"
@@ -203,6 +216,7 @@ let () =
         ; Alcotest.test_case "svi_total_variance" `Quick test_svi_total_variance
         ; Alcotest.test_case "svi_iv" `Quick test_svi_iv
         ; Alcotest.test_case "svi_iv_rejects_nonpositive_tte" `Quick test_svi_iv_rejects_nonpositive_tte
+        ; Alcotest.test_case "american" `Quick test_american
         ; Alcotest.test_case "unknown_method" `Quick test_unknown_method
         ; Alcotest.test_case "missing_field" `Quick test_missing_field
         ] )
