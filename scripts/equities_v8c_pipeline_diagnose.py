@@ -38,7 +38,7 @@ V7_VARIANT = "equities_baseline"
 V8C_VARIANT = "equities_v8c_shadow"
 DAEMON_UNITS = (
     "sibyl-paper-equities.service",
-    "sibyl-paper-equities-v8c.service",
+    "sibyl-equities-v8c-paper.service",
 )
 
 
@@ -223,13 +223,13 @@ def build_report() -> dict[str, Any]:
 def _hints_for(diagnosis: str) -> list[str]:
     return {
         "branch_1_daemon_down": [
-            "systemctl --user status sibyl-paper-equities-v8c.service",
-            "journalctl --user -u sibyl-paper-equities-v8c.service --since '24h ago' | tail -100",
+            "systemctl --user status sibyl-equities-v8c-paper.service",
+            "journalctl --user -u sibyl-equities-v8c-paper.service --since '24h ago' | tail -100",
             "If exit-code, see PWD guard postmortem 2026-05-13 §14.",
         ],
         "branch_1_or_2_v8c_specific": [
             (
-                "journalctl --user -u sibyl-paper-equities-v8c.service --since '7 days ago'"
+                "journalctl --user -u sibyl-equities-v8c-paper.service --since '7 days ago'"
                 " | grep -iE 'signal|publish|recommend|skip'"
             ),
             "Verify config: cat configs/paper_equities_v8c.toml | grep -E 'tournament|variant'",

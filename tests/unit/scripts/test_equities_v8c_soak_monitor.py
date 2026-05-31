@@ -1,11 +1,8 @@
-"""Tests for scripts/equities_v8c_soak_monitor.py.
+"""Tests for ``scripts/equities_v8c_soak_monitor.py`` (offline walk-forward IC).
 
-Covers:
-  * parquet output structure + idempotent re-append
-  * rank IC / Sharpe / hit-rate computation
-  * early-stop gate triggers after 2 consecutive weeks below 0.08
-  * webhook dispatcher is wired (we stub it out) and decision JSONL
-    is appended exactly once per trip
+The monitor scores the v7 + v8c model dirs via
+``score_round_for_challenger``. Tests inject a stub ``score_fn`` so no
+real equities price data / model artifacts are needed.
 """
 
 from __future__ import annotations
@@ -13,312 +10,244 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-_SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+MODULE_PATH = REPO_ROOT / "scripts" / "equities_v8c_soak_monitor.py"
+
+
+def _load_module():
+    spec = importlib.util.spec_from_file_location("equities_v8c_soak_monitor", MODULE_PATH)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 @pytest.fixture
 def soak_module():
-    path = _SCRIPTS_DIR / "equities_v8c_soak_monitor.py"
-    spec = importlib.util.spec_from_file_location("equities_v8c_soak_monitor", path)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["equities_v8c_soak_monitor"] = mod
-    spec.loader.exec_module(mod)
-    try:
-        yield mod
-    finally:
-        sys.modules.pop("equities_v8c_soak_monitor", None)
+    return _load_module()
 
 
-# ----------------------------------------------------------- stub rec queue
+# ------------------------------------------------------------- stub scorer
 
 
-class _StubRec:
-    def __init__(
-        self,
-        *,
-        strategy: str,
-        confidence: float,
-        realized_pnl_cents: int,
-        updated_at: str,
-        status: str = "filled",
-    ) -> None:
-        self.strategy = strategy
-        self.confidence = confidence
-        self.realized_pnl_cents = realized_pnl_cents
-        self.updated_at = updated_at
-        self.status = status
+class _StubRound:
+    """Mimics tournament.RoundResult — only the fields the monitor reads."""
+
+    def __init__(self, ic: float | None, n_observations: int = 400):
+        self.ic = ic
+        self.n_observations = n_observations
 
 
-class _StubQueue:
-    """Minimal stand-in for ``RecommendationQueue`` used by the monitor."""
+def _make_score_fn(ic_by_variant: dict[str, float | None]):
+    """Return a score_fn that yields a fixed IC per challenger_name."""
 
-    def __init__(self, recs: list[_StubRec]) -> None:
-        self._recs = recs
+    def _fn(*, challenger_name: str, model_dir: str, as_of: str, horizon_days: int, data_dir: str):
+        return _StubRound(ic_by_variant.get(challenger_name))
 
-    def current_state(self) -> dict[str, _StubRec]:
-        return {str(i): rec for i, rec in enumerate(self._recs)}
-
-
-def _iso(ts: datetime) -> str:
-    return ts.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return _fn
 
 
-# ---------------------------------------------------------- stat primitives
-
-
-def test_spearman_ic_monotone(soak_module):
-    # Perfectly positively correlated ranks → IC == 1
-    xs = [0.1, 0.2, 0.3, 0.4, 0.5]
-    ys = [10, 20, 30, 40, 50]
-    assert soak_module.spearman_ic(xs, ys) == pytest.approx(1.0, abs=1e-9)
-
-
-def test_spearman_ic_anti(soak_module):
-    xs = [0.1, 0.2, 0.3, 0.4, 0.5]
-    ys = [50, 40, 30, 20, 10]
-    assert soak_module.spearman_ic(xs, ys) == pytest.approx(-1.0, abs=1e-9)
-
-
-def test_spearman_ic_empty(soak_module):
-    assert soak_module.spearman_ic([], []) == 0.0
-    assert soak_module.spearman_ic([1.0], [1.0]) == 0.0
-
-
-def test_hit_rate_and_sharpe(soak_module):
-    assert soak_module.hit_rate([1, -1, 1, 1]) == pytest.approx(0.75)
-    assert soak_module.hit_rate([]) == 0.0
-    # All same → sharpe = 0 (zero variance)
-    assert soak_module.sharpe_annualized([5, 5, 5]) == 0.0
-    assert soak_module.sharpe_annualized([]) == 0.0
-
-
-# --------------------------------------------------------- parquet output
-
-
-def test_run_writes_parquet_with_both_variants(tmp_path, soak_module):
-    now = datetime(2026, 4, 30, 5, 0, tzinfo=UTC)
-    # Positive correlation for v8c
-    v8c_recs = [
-        _StubRec(
-            strategy="equities_v8c_shadow",
-            confidence=0.1 * i,
-            realized_pnl_cents=i * 100,
-            updated_at=_iso(now - timedelta(days=i % 7)),
+def _registry(tmp_path: Path) -> Path:
+    """Write a minimal registry.json with v7 + v8c entries."""
+    reg = tmp_path / "registry.json"
+    reg.write_text(
+        json.dumps(
+            {
+                "equities_v7": {"domain": "equities", "status": "production", "path": "models/v7"},
+                "equities_v8c": {
+                    "domain": "equities",
+                    "status": "shadow_production",
+                    "path": "models/v8c",
+                },
+            }
         )
-        for i in range(1, 10)
-    ]
-    # Flat for v7
-    v7_recs = [
-        _StubRec(
-            strategy="equities_baseline",
-            confidence=0.5,
-            realized_pnl_cents=10 * (i % 3 - 1),
-            updated_at=_iso(now - timedelta(days=i % 7)),
-        )
-        for i in range(1, 10)
-    ]
-    queue = _StubQueue(v8c_recs + v7_recs)
+    )
+    return reg
 
-    parquet = tmp_path / "soak.parquet"
-    decisions = tmp_path / "decisions.jsonl"
+
+# --------------------------------------------------------------- date helper
+
+
+def test_trailing_month_end_dates_are_past_and_ordered(soak_module):
+    now = datetime(2026, 5, 31, tzinfo=UTC)
+    dates = soak_module.trailing_month_end_dates(now=now, n=3)
+    assert len(dates) == 3
+    # Oldest-first (chronological) for clean parquet appends.
+    assert dates == sorted(dates)
+    # Each is ≥ the 252d horizon in the past (no truncated forward window).
+    for d in dates:
+        assert (now.date() - d).days >= soak_module.DEFAULT_HORIZON_DAYS
+
+
+# --------------------------------------------------------------- run() / IC
+
+
+def test_run_writes_ic_rows_for_both_variants(tmp_path, soak_module):
+    now = datetime(2026, 5, 31, tzinfo=UTC)
+    score_fn = _make_score_fn({"equities_baseline": 0.139, "equities_v8c_shadow": 0.112})
+    out_parquet = tmp_path / "soak.parquet"
 
     summary = soak_module.run(
         now=now,
-        parquet_path=parquet,
-        decisions_path=decisions,
-        queue=queue,
+        parquet_path=out_parquet,
+        decisions_path=tmp_path / "decisions.jsonl",
+        registry_path=_registry(tmp_path),
+        n_dates=3,
+        score_fn=score_fn,
         fire_webhook=False,
     )
 
-    assert summary["rows_written"] == 4  # 2 variants × 2 windows
-    assert set(summary["variants"].keys()) == {
-        "equities_baseline",
-        "equities_v8c_shadow",
-    }
-    # v8c should have strong positive IC, v7 should not
-    assert summary["variants"]["equities_v8c_shadow"]["rank_ic_14d"] > 0.5
-    assert summary["variants"]["equities_baseline"]["rank_ic_14d"] <= 0.5
+    assert out_parquet.exists()
+    # 2 variants × 3 dates
+    assert summary["rows_written"] == 6
+    assert summary["n_dates"] == 3
 
     import pandas as pd
 
-    df = pd.read_parquet(parquet)
-    assert set(df["variant"].unique()) == {
-        "equities_baseline",
-        "equities_v8c_shadow",
-    }
-    assert set(df["window_days"].unique()) == {7, 14}
-    assert len(df) == 4
+    df = pd.read_parquet(out_parquet)
+    assert set(df["variant"]) == {"equities_baseline", "equities_v8c_shadow"}
+    # No phantom-fill columns remain.
+    assert "n_fills" not in df.columns
+    assert "rank_ic" in df.columns
+
+    v8c = df[df["variant"] == "equities_v8c_shadow"]
+    assert v8c["rank_ic"].iloc[0] == pytest.approx(0.112)
+    # ic_ratio = 0.112 / 0.139 ≈ 0.806 → decision-grade, not zero.
+    assert v8c["rank_ic_ratio"].iloc[0] == pytest.approx(0.112 / 0.139, abs=1e-6)
+    assert v8c["ic_delta"].iloc[0] == pytest.approx(0.112 - 0.139, abs=1e-9)
 
 
-def test_run_is_idempotent_same_day(tmp_path, soak_module):
-    now = datetime(2026, 4, 30, 5, 0, tzinfo=UTC)
-    queue = _StubQueue(
-        [
-            _StubRec(
-                strategy="equities_v8c_shadow",
-                confidence=0.5,
-                realized_pnl_cents=100,
-                updated_at=_iso(now - timedelta(days=1)),
-            ),
-            _StubRec(
-                strategy="equities_baseline",
-                confidence=0.5,
-                realized_pnl_cents=100,
-                updated_at=_iso(now - timedelta(days=1)),
-            ),
-        ]
+def test_run_is_idempotent_same_dates(tmp_path, soak_module):
+    now = datetime(2026, 5, 31, tzinfo=UTC)
+    score_fn = _make_score_fn({"equities_baseline": 0.139, "equities_v8c_shadow": 0.112})
+    out_parquet = tmp_path / "soak.parquet"
+    kwargs = dict(
+        now=now,
+        parquet_path=out_parquet,
+        decisions_path=tmp_path / "decisions.jsonl",
+        registry_path=_registry(tmp_path),
+        n_dates=3,
+        score_fn=score_fn,
+        fire_webhook=False,
     )
-    parquet = tmp_path / "soak.parquet"
-    decisions = tmp_path / "decisions.jsonl"
     for _ in range(3):
+        soak_module.run(**kwargs)
+
+    import pandas as pd
+
+    df = pd.read_parquet(out_parquet)
+    # 3 reruns over the same 3 dates → still 6 rows (idempotent overwrite).
+    assert len(df) == 6
+
+
+def test_run_resolves_model_dirs_from_registry(tmp_path, soak_module):
+    """A missing model id raises a clear KeyError, not a silent zero."""
+    now = datetime(2026, 5, 31, tzinfo=UTC)
+    reg = tmp_path / "registry.json"
+    reg.write_text(json.dumps({"equities_v7": {"path": "models/v7"}}))  # no v8c
+    with pytest.raises(KeyError, match="equities_v8c"):
         soak_module.run(
             now=now,
-            parquet_path=parquet,
-            decisions_path=decisions,
-            queue=queue,
+            parquet_path=tmp_path / "soak.parquet",
+            decisions_path=tmp_path / "decisions.jsonl",
+            registry_path=reg,
+            n_dates=1,
+            score_fn=_make_score_fn({"equities_baseline": 0.13}),
             fire_webhook=False,
         )
 
+
+def test_none_ic_maps_to_zero(tmp_path, soak_module):
+    """score_round_for_challenger returns ic=None when <2 names; we store 0.0."""
+    now = datetime(2026, 5, 31, tzinfo=UTC)
+    score_fn = _make_score_fn({"equities_baseline": None, "equities_v8c_shadow": None})
+    out_parquet = tmp_path / "soak.parquet"
+    soak_module.run(
+        now=now,
+        parquet_path=out_parquet,
+        decisions_path=tmp_path / "decisions.jsonl",
+        registry_path=_registry(tmp_path),
+        n_dates=1,
+        score_fn=score_fn,
+        fire_webhook=False,
+    )
     import pandas as pd
 
-    df = pd.read_parquet(parquet)
-    # Even after three runs on the same day, we should still have
-    # exactly 4 rows (2 variants × 2 windows).
-    assert len(df) == 4
+    df = pd.read_parquet(out_parquet)
+    assert (df["rank_ic"] == 0.0).all()
 
 
-# --------------------------------------------------------- early-stop gate
+# --------------------------------------------------------------- early-stop
 
 
-def _seed_soak_parquet(
-    parquet: Path,
-    soak_module: Any,
-    *,
-    variant: str,
-    ic_values: list[tuple[str, float]],
-) -> None:
-    """Write pre-computed (as_of, rank_ic) rows directly to parquet."""
+def test_check_early_stop_trips_after_two_bad_dates(tmp_path, soak_module):
     import pandas as pd
 
-    rows = []
-    for as_of, ic in ic_values:
-        rows.append(
-            {
-                "as_of": as_of,
-                "variant": variant,
-                "window_days": 14,
-                "n_fills": 30,
-                "rank_ic": ic,
-                "sharpe": 1.0,
-                "hit_rate": 0.55,
-            }
-        )
-    pd.DataFrame(rows).to_parquet(parquet, index=False)
+    rows = [
+        {
+            "as_of": d,
+            "variant": "equities_v8c_shadow",
+            "n_names": 400,
+            "rank_ic": 0.05,  # below the 0.08 floor
+            "ic_v7": 0.14,
+            "ic_delta": -0.09,
+            "rank_ic_ratio": 0.36,
+        }
+        for d in ("2026-03-31", "2026-04-30")
+    ]
+    pd.DataFrame(rows).to_parquet(tmp_path / "soak.parquet")
+    tripped, reason = soak_module.check_early_stop(tmp_path / "soak.parquet")
+    assert tripped
+    assert "below" in reason.lower()
 
 
-def test_check_early_stop_trips_after_two_bad_weeks(tmp_path, soak_module):
-    parquet = tmp_path / "soak.parquet"
-    # 14 daily rows, IC well below 0.08 across two consecutive weeks
-    base = datetime(2026, 5, 5, tzinfo=UTC)
-    rows = []
-    for i in range(14):
-        rows.append(((base + timedelta(days=i)).date().isoformat(), 0.02))
-    _seed_soak_parquet(parquet, soak_module, variant="equities_v8c_shadow", ic_values=rows)
+def test_check_early_stop_not_tripped_when_healthy(tmp_path, soak_module):
+    import pandas as pd
 
-    tripped, reason = soak_module.check_early_stop(parquet, variant="equities_v8c_shadow")
-    assert tripped is True
-    assert "below" in reason.lower() or "0.08" in reason
-
-
-def test_check_early_stop_not_tripped_when_ic_healthy(tmp_path, soak_module):
-    parquet = tmp_path / "soak.parquet"
-    base = datetime(2026, 5, 5, tzinfo=UTC)
-    rows = [((base + timedelta(days=i)).date().isoformat(), 0.15) for i in range(14)]
-    _seed_soak_parquet(parquet, soak_module, variant="equities_v8c_shadow", ic_values=rows)
-    tripped, _ = soak_module.check_early_stop(parquet, variant="equities_v8c_shadow")
-    assert tripped is False
+    rows = [
+        {
+            "as_of": d,
+            "variant": "equities_v8c_shadow",
+            "n_names": 400,
+            "rank_ic": 0.15,
+            "ic_v7": 0.14,
+            "ic_delta": 0.01,
+            "rank_ic_ratio": 1.07,
+        }
+        for d in ("2026-03-31", "2026-04-30")
+    ]
+    pd.DataFrame(rows).to_parquet(tmp_path / "soak.parquet")
+    tripped, _ = soak_module.check_early_stop(tmp_path / "soak.parquet")
+    assert not tripped
 
 
 def test_check_early_stop_insufficient_history(tmp_path, soak_module):
-    parquet = tmp_path / "soak.parquet"
-    base = datetime(2026, 5, 5, tzinfo=UTC)
-    # Only 3 rows — not enough
-    rows = [((base + timedelta(days=i)).date().isoformat(), 0.01) for i in range(3)]
-    _seed_soak_parquet(parquet, soak_module, variant="equities_v8c_shadow", ic_values=rows)
-    tripped, reason = soak_module.check_early_stop(parquet, variant="equities_v8c_shadow")
-    assert tripped is False
+    tripped, reason = soak_module.check_early_stop(tmp_path / "missing.parquet")
+    assert not tripped
     assert "insufficient" in reason.lower()
 
 
-def test_run_writes_demote_decision_when_tripped(tmp_path, soak_module, monkeypatch):
-    parquet = tmp_path / "soak.parquet"
+def test_run_writes_demote_when_ic_below_floor(tmp_path, soak_module):
+    """End-to-end: a sub-floor v8c IC over the scored dates files a DEMOTE."""
+    now = datetime(2026, 5, 31, tzinfo=UTC)
+    score_fn = _make_score_fn({"equities_baseline": 0.14, "equities_v8c_shadow": 0.04})
+    out_parquet = tmp_path / "soak.parquet"
     decisions = tmp_path / "decisions.jsonl"
-
-    # Pre-seed two consecutive weeks of low IC
-    base = datetime(2026, 5, 5, tzinfo=UTC)
-    rows = [((base + timedelta(days=i)).date().isoformat(), 0.02) for i in range(14)]
-    _seed_soak_parquet(parquet, soak_module, variant="equities_v8c_shadow", ic_values=rows)
-
-    # Also seed v7 rows so both variants appear
-    rows_v7 = [((base + timedelta(days=i)).date().isoformat(), 0.14) for i in range(14)]
-    import pandas as pd
-
-    v7_df = pd.DataFrame(
-        [
-            {
-                "as_of": a,
-                "variant": "equities_baseline",
-                "window_days": 14,
-                "n_fills": 30,
-                "rank_ic": ic,
-                "sharpe": 1.0,
-                "hit_rate": 0.55,
-            }
-            for a, ic in rows_v7
-        ]
-    )
-    combined = pd.concat([pd.read_parquet(parquet), v7_df], ignore_index=True)
-    combined.to_parquet(parquet, index=False)
-
-    # Make sure webhook dispatch is a no-op
-    called: list[str] = []
-    monkeypatch.setattr(soak_module, "_fire_webhook", lambda reason: called.append(reason))
-
-    queue = _StubQueue([])  # no recent fills; we only care about the gate
-
-    now = base + timedelta(days=15)
     summary = soak_module.run(
         now=now,
-        parquet_path=parquet,
+        parquet_path=out_parquet,
         decisions_path=decisions,
-        queue=queue,
-        fire_webhook=True,
+        registry_path=_registry(tmp_path),
+        n_dates=2,
+        score_fn=score_fn,
+        fire_webhook=False,
     )
-
-    assert summary["early_stop_tripped"] is True
     assert summary["demote_recommended"] is True
     assert decisions.exists()
-    contents = decisions.read_text().strip().splitlines()
-    assert len(contents) == 1
-    rec = json.loads(contents[0])
-    assert rec["decision"] == "RECOMMENDED_DEMOTE"
-    assert rec["variant"] == "equities_v8c_shadow"
-    assert called, "webhook dispatcher should have been invoked"
-
-    # Running again same day: the decisions file must NOT grow again
-    soak_module.run(
-        now=now,
-        parquet_path=parquet,
-        decisions_path=decisions,
-        queue=queue,
-        fire_webhook=True,
-    )
-    contents2 = decisions.read_text().strip().splitlines()
-    assert len(contents2) == 1
+    assert "RECOMMENDED_DEMOTE" in decisions.read_text()

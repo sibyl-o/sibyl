@@ -11,17 +11,21 @@ this script makes the single go/no-go call.
 
 Decision rule
 -------------
-Let :math:`M_{v8c}` and :math:`M_{v7}` be the *last* 14d-window rows for
-each variant (or the mean of the last 7 daily readings, whichever is
-less noisy — we default to mean).  Consider the triple
-``(rank_ic, sharpe, hit_rate)``.
+The soak monitor writes walk-forward Rank IC rows for v7 (baseline) and
+v8c (shadow) — see ``equities_v8c_soak_monitor.py``. We take the mean v8c
+``rank_ic`` and mean v7 ``rank_ic`` over the scored as_of dates and gate
+on the **IC ratio** ``ic_v8c / ic_v7`` — the same ratio the equities
+tournament uses for IC-ratio promotion.
 
-  * v8c **promotes** if it beat v7 on ≥ 2 of those three metrics AND
-    did not lose by more than 10% on any of the three.
-  * Otherwise v8c is **rejected** (demoted to ``deprecated``).
+  * v8c **promotes** iff ``ic_ratio >= 1.05`` (v8c beats v7 by ≥5%).
+  * Otherwise v8c is **rejected** (held in shadow / demoted).
   * If soak data is missing or RECOMMENDED_DEMOTE was already filed by
-    the daily monitor, the decision is **insufficient_data** or
+    the monitor, the decision is **insufficient_data** or
     **early_demoted** respectively.
+
+(With current models v8c IC≈0.112 < v7 IC≈0.139 ⇒ ratio≈0.81 ⇒ reject —
+the first decision-grade verdict the soak has produced; the old pipeline
+read phantom directional fills that were always 0.)
 
 Actions
 -------
@@ -76,40 +80,19 @@ SOAK_END_DATE = date(2026, 5, 21)
 V7_VARIANT = "equities_baseline"
 V8C_VARIANT = "equities_v8c_shadow"
 
-METRIC_KEYS: tuple[str, ...] = ("rank_ic", "sharpe", "hit_rate")
-LOSS_CEILING_PCT = 0.10  # v8c may not lose by >10% on any metric
-WINS_REQUIRED = 2
+# v8c promotes iff its mean Rank IC is at least this ratio of v7's.
+PROMOTE_IC_RATIO = 1.05
 
 
 # ----------------------------------------------------------- metric helpers
 
 
-def _latest_mean(
-    df: pd.DataFrame,
-    *,
-    variant: str,
-    window_days: int,
-    n_tail: int = 7,
-) -> dict[str, float] | None:
-    """Average the last ``n_tail`` daily rows for ``variant`` at window_days."""
-    sub = df[(df["variant"] == variant) & (df["window_days"] == window_days)]
-    if sub.empty:
+def _mean_ic(df: pd.DataFrame, *, variant: str) -> float | None:
+    """Mean walk-forward Rank IC across all scored as_of rows for ``variant``."""
+    sub = df[df["variant"] == variant]
+    if sub.empty or "rank_ic" not in sub.columns:
         return None
-    sub = sub.sort_values("as_of").tail(n_tail)
-    if sub.empty:
-        return None
-    return {k: float(sub[k].mean()) for k in METRIC_KEYS}
-
-
-def _relative_delta(prod: float, cand: float) -> float:
-    """Relative change (cand - prod) / |prod|.  Sign-preserving."""
-    if prod == 0.0:
-        if cand > 0:
-            return 1.0
-        if cand < 0:
-            return -1.0
-        return 0.0
-    return (cand - prod) / abs(prod)
+    return float(sub["rank_ic"].mean())
 
 
 def evaluate_soak(
@@ -117,87 +100,37 @@ def evaluate_soak(
 ) -> dict[str, Any]:
     """Compute the promote/reject decision from a soak DataFrame.
 
-    Returns a dict with keys:
+    Gates on the IC ratio ``mean(ic_v8c) / mean(ic_v7)``. Returns a dict:
       * ``decision``: "promote" | "reject" | "insufficient_data"
       * ``reason``: human-readable rationale
-      * ``v7_metrics`` / ``v8c_metrics``: dicts of the 3 metrics
-      * ``deltas``: per-metric relative delta (v8c vs v7)
-      * ``wins`` / ``losses``: lists of metric names
+      * ``ic_v7`` / ``ic_v8c`` / ``ic_ratio``: the scalar metrics
     """
-    v7 = _latest_mean(df, variant=V7_VARIANT, window_days=14)
-    v8c = _latest_mean(df, variant=V8C_VARIANT, window_days=14)
+    v7 = _mean_ic(df, variant=V7_VARIANT)
+    v8c = _mean_ic(df, variant=V8C_VARIANT)
     if v7 is None or v8c is None:
-        missing = []
-        if v7 is None:
-            missing.append(V7_VARIANT)
-        if v8c is None:
-            missing.append(V8C_VARIANT)
+        missing = [name for name, v in ((V7_VARIANT, v7), (V8C_VARIANT, v8c)) if v is None]
         return {
             "decision": "insufficient_data",
-            "reason": f"Missing 14d soak rows for: {', '.join(missing)}",
-            "v7_metrics": v7 or {},
-            "v8c_metrics": v8c or {},
-            "deltas": {},
-            "wins": [],
-            "losses": [],
+            "reason": f"Missing soak IC rows for: {', '.join(missing)}",
+            "ic_v7": v7,
+            "ic_v8c": v8c,
+            "ic_ratio": None,
         }
 
-    deltas: dict[str, float] = {}
-    wins: list[str] = []
-    losses: list[tuple[str, float]] = []
-    for metric in METRIC_KEYS:
-        p = v7[metric]
-        c = v8c[metric]
-        d = _relative_delta(p, c)
-        deltas[metric] = d
-        if c > p:  # any positive improvement counts as a "beat"
-            wins.append(metric)
-        if d <= -LOSS_CEILING_PCT:
-            losses.append((metric, d))
-
-    if losses:
-        worst = min(losses, key=lambda t: t[1])
-        reason = (
-            f"REJECT: v8c regressed on {worst[0]} by {worst[1] * 100:+.1f}% "
-            f"(> {LOSS_CEILING_PCT * 100:.0f}% ceiling)"
-        )
-        return {
-            "decision": "reject",
-            "reason": reason,
-            "v7_metrics": v7,
-            "v8c_metrics": v8c,
-            "deltas": deltas,
-            "wins": wins,
-            "losses": [name for name, _ in losses],
-        }
-
-    if len(wins) >= WINS_REQUIRED:
-        reason = (
-            f"PROMOTE: v8c beat v7 on {len(wins)}/{len(METRIC_KEYS)} metrics "
-            f"({', '.join(wins)}) without any >{LOSS_CEILING_PCT * 100:.0f}% regression"
-        )
-        return {
-            "decision": "promote",
-            "reason": reason,
-            "v7_metrics": v7,
-            "v8c_metrics": v8c,
-            "deltas": deltas,
-            "wins": wins,
-            "losses": [],
-        }
-
-    reason = (
-        f"REJECT: v8c beat v7 on only {len(wins)}/{len(METRIC_KEYS)} metrics "
-        f"(need >= {WINS_REQUIRED})"
-    )
+    ratio = (v8c / v7) if v7 not in (0.0, -0.0) else 0.0
+    if ratio >= PROMOTE_IC_RATIO:
+        decision, verb = "promote", "PROMOTE"
+        tail = f"beats v7 by ≥{(PROMOTE_IC_RATIO - 1) * 100:.0f}%"
+    else:
+        decision, verb = "reject", "REJECT"
+        tail = f"below the {PROMOTE_IC_RATIO:.2f} promote ratio"
+    reason = f"{verb}: v8c Rank IC {v8c:.4f} vs v7 {v7:.4f} (ratio {ratio:.3f}) — {tail}"
     return {
-        "decision": "reject",
+        "decision": decision,
         "reason": reason,
-        "v7_metrics": v7,
-        "v8c_metrics": v8c,
-        "deltas": deltas,
-        "wins": wins,
-        "losses": [],
+        "ic_v7": v7,
+        "ic_v8c": v8c,
+        "ic_ratio": ratio,
     }
 
 
@@ -237,44 +170,32 @@ def _render_markdown(
         "",
         f"**Rationale:** {result['reason']}",
         "",
-        "## Soak metrics (mean of last 7 daily 14d-window rows)",
+        "## Soak metric (mean walk-forward Rank IC over scored as_of dates)",
         "",
-        "| Metric | v7 (prod) | v8c (shadow) | Δ rel. |",
+        "| Metric | v7 (prod) | v8c (shadow) | ratio |",
         "| --- | ---: | ---: | ---: |",
     ]
-    v7 = result.get("v7_metrics") or {}
-    v8c = result.get("v8c_metrics") or {}
-    deltas = result.get("deltas") or {}
-    for k in METRIC_KEYS:
-        p = v7.get(k)
-        c = v8c.get(k)
-        d = deltas.get(k)
-        lines.append(
-            f"| {k} | "
-            f"{'n/a' if p is None else f'{p:.4f}'} | "
-            f"{'n/a' if c is None else f'{c:.4f}'} | "
-            f"{'n/a' if d is None else f'{d * 100:+.1f}%'} |"
-        )
-    wins = result.get("wins") or []
-    losses = result.get("losses") or []
+    ic_v7 = result.get("ic_v7")
+    ic_v8c = result.get("ic_v8c")
+    ratio = result.get("ic_ratio")
+    lines.append(
+        f"| rank_ic | "
+        f"{'n/a' if ic_v7 is None else f'{ic_v7:.4f}'} | "
+        f"{'n/a' if ic_v8c is None else f'{ic_v8c:.4f}'} | "
+        f"{'n/a' if ratio is None else f'{ratio:.3f}'} |"
+    )
     lines += [
-        "",
-        f"**Wins:** {', '.join(wins) if wins else '—'}",
-        "",
-        f"**Losses (>10% regression):** {', '.join(losses) if losses else '—'}",
         "",
         "## Gate rule",
         "",
-        f"- Promote iff v8c beats v7 on ≥ {WINS_REQUIRED} of "
-        f"{len(METRIC_KEYS)} metrics ({', '.join(METRIC_KEYS)})",
-        f"- AND v8c does not regress by >{LOSS_CEILING_PCT * 100:.0f}% on any metric.",
+        f"- Promote iff mean(ic_v8c) / mean(ic_v7) >= {PROMOTE_IC_RATIO:.2f} "
+        "(walk-forward Rank IC, the metric EquityTournament uses).",
         "",
         "## Execution",
         "",
         "- On `promote`: invokes `sibyl autopilot canary --domain equities`"
         " to run the shared promotion machinery.",
-        "- On `reject`: invokes `sibyl model deprecate <shadow_id>` "
-        "(best effort).",
+        "- On `reject`: invokes `sibyl model deprecate <shadow_id>` (best effort).",
         "",
         "Generated by `scripts/equities_v8c_canary_decision.py`.",
     ]
@@ -308,11 +229,9 @@ def _append_decision_jsonl(
         "variant": V8C_VARIANT,
         "decision": result["decision"].upper(),
         "reason": result["reason"],
-        "v7_metrics": result.get("v7_metrics") or {},
-        "v8c_metrics": result.get("v8c_metrics") or {},
-        "deltas": result.get("deltas") or {},
-        "wins": result.get("wins") or [],
-        "losses": result.get("losses") or [],
+        "ic_v7": result.get("ic_v7"),
+        "ic_v8c": result.get("ic_v8c"),
+        "ic_ratio": result.get("ic_ratio"),
         "source": "equities_v8c_canary_decision",
     }
     line = json.dumps(record, sort_keys=True) + "\n"
@@ -390,22 +309,18 @@ def run(
         result: dict[str, Any] = {
             "decision": "reject",
             "reason": f"Early-stop gate tripped during soak: {early_reason}",
-            "v7_metrics": {},
-            "v8c_metrics": {},
-            "deltas": {},
-            "wins": [],
-            "losses": [],
+            "ic_v7": None,
+            "ic_v8c": None,
+            "ic_ratio": None,
             "early_demoted": True,
         }
     elif not parquet_path.exists():
         result = {
             "decision": "insufficient_data",
             "reason": f"Soak parquet not found at {parquet_path}",
-            "v7_metrics": {},
-            "v8c_metrics": {},
-            "deltas": {},
-            "wins": [],
-            "losses": [],
+            "ic_v7": None,
+            "ic_v8c": None,
+            "ic_ratio": None,
         }
     else:
         df = pd.read_parquet(parquet_path)
