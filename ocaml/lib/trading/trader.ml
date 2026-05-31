@@ -54,6 +54,14 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; mutable consecutive_ipc_stale : int
       (** Cross-cycle count of consecutive stale/missing IPC cycles (roadmap D2
           staleness circuit-breaker). Reset to 0 on the first fresh cycle. *)
+    ; mutable pnl_accumulator : Pnl_attribution.accumulator
+      (** Running cumulative Greek-P&L attribution (roadmap D4 daily publish). *)
+    ; mutable last_attr_date : string
+      (** UTC YYYY-MM-DD of the last P&L-attribution publish; "" = never. *)
+    ; mutable prev_attr_spot : float option
+      (** Underlying spot (dollars) at the previous daily boundary, for dS. *)
+    ; mutable day_open_equity_cents : int
+      (** Equity (cents) at the previous daily boundary, for the day's total P&L. *)
     }
 
   (** Create initial state from a connection. *)
@@ -66,6 +74,10 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; last_regime = None
     ; local_positions = []
     ; consecutive_ipc_stale = 0
+    ; pnl_accumulator = Pnl_attribution.create_accumulator ()
+    ; last_attr_date = ""
+    ; prev_attr_spot = None
+    ; day_open_equity_cents = 0
     }
 
   (** Execute a single signal by placing an order. *)
@@ -165,6 +177,73 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     state.pending_slices <- updated;
     !found
 
+  (** Greek-decomposed daily P&L attribution publish (roadmap D4).
+
+      Pure observability — runs at the END of a cycle, reads net portfolio
+      Greeks + the underlying spot + equity, and writes [pnl_attribution.json]
+      once per UTC day. NEVER affects trading decisions; fail-soft (the IPC
+      write returns a Result we ignore, [compute_daily] is total).
+
+      Net [portfolio_greeks ()] already folds in qty x contract-multiplier
+      (see portfolio.ml), so it is passed as ONE synthetic position (qty=1) and
+      [compute_daily]'s multiplier does only the residual dollars->cents (=100).
+      dVol=0.0 -> vega lands in [residual_cents]: there is no implied-vol feed
+      in the base loop, and fabricating one would corrupt the attribution. *)
+  let maybe_publish_pnl_attribution state ~bridge ~strategy ~pnl_tracker
+        ~primary_underlying ~logger =
+    match bridge, pnl_tracker, primary_underlying with
+    | Some b, Some (pt : Pnl_tracker.t), Some underlying ->
+      let today = Date.today ~zone:Time_float.Zone.utc |> Date.to_string in
+      if String.equal today state.last_attr_date
+      then () (* already published for this UTC day *)
+      else (
+        let spot_opt =
+          List.Assoc.find (Sibyl_ipc.Bridge.read_spot_prices b) underlying
+            ~equal:String.equal
+        in
+        let equity = pt.last_equity_cents in
+        match spot_opt, state.prev_attr_spot with
+        | Some spot, Some prev_spot ->
+          let ds = spot -. prev_spot in
+          let greeks = strategy.Strategy_intf.portfolio_greeks () in
+          let total_pnl_cents = equity - state.day_open_equity_cents in
+          let daily =
+            Pnl_attribution.compute_daily
+              ~positions:[ (greeks, ds, 0.0, 1, false) ]
+              ~total_pnl_cents
+              ~date:today
+              ()
+          in
+          Pnl_attribution.accumulate state.pnl_accumulator daily;
+          let msg =
+            Pnl_attribution.to_message_ipc state.pnl_accumulator daily
+              ~updated_at:(Sibyl_ipc.Bridge.now_iso ())
+          in
+          ignore
+            (Sibyl_ipc.Bridge.write_pnl_attribution b msg : (unit, string) Result.t);
+          Option.iter logger ~f:(fun l ->
+            Dx_log.log_event l ~level:Info ~event:"pnl_attribution_published"
+              ~fields:[ "date", `String today
+                      ; "total_cents", `Int total_pnl_cents
+                      ; "theta_cents", `Int daily.theta_pnl_cents
+                      ; "delta_cents", `Int daily.delta_pnl_cents ]);
+          state.prev_attr_spot <- Some spot;
+          state.day_open_equity_cents <- equity;
+          state.last_attr_date <- today
+        | Some spot, None ->
+          (* First roll: record the reference snapshot, skip the publish (no
+             prior spot/equity -> no honest dS or day P&L yet). *)
+          state.prev_attr_spot <- Some spot;
+          state.day_open_equity_cents <- equity;
+          state.last_attr_date <- today
+        | None, _ ->
+          (* Underlying spot absent from spot_prices.json: do NOT fabricate dS.
+             Consume the day (record equity + date) so we don't publish a wrong
+             value later in it; prev_attr_spot is left for the next real spot. *)
+          state.day_open_equity_cents <- equity;
+          state.last_attr_date <- today)
+    | _ -> ()
+
   (** Run one strategy cycle with full risk pipeline.
 
       Flow: kill_switch -> VPIN -> collect OBs -> on_tick -> risk checks ->
@@ -201,6 +280,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(logger : Dx_log.t option)
     ?(ipc_heartbeat_timeout_s : float option)
     ?(ipc_staleness_max_consecutive : int option)
+    ?(primary_underlying : string option)
     ?(metrics : Sibyl_monitoring.Metrics.t option)
     ()
     =
@@ -845,6 +925,9 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
            ~session_realized_cents:pt.session_realized_cents
            ~equity_cents:pt.last_equity_cents
        | _ -> ());
+      (* IPC: daily Greek-P&L attribution (roadmap D4) — pure observability *)
+      maybe_publish_pnl_attribution state ~bridge ~strategy ~pnl_tracker
+        ~primary_underlying ~logger;
       return
         { orderbook_ok = ob_ok
         ; signals_generated = signals_total
@@ -961,6 +1044,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(cycle_timeout_s : float option)
     ?(ipc_heartbeat_timeout_s : float option)
     ?(ipc_staleness_max_consecutive : int option)
+    ?(primary_underlying : string option)
     ()
     =
     (* Preflight: run connectivity checks before trading loop *)
@@ -995,7 +1079,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             ?cvar_gate ?flash_crash ?vol_regime ?bridge_for_regime
             ?regime_max_stale_s ?signal_consumer ?reconciliation_config
             ?margin_gate_config ?pnl_tracker ?logger ?ipc_heartbeat_timeout_s
-            ?ipc_staleness_max_consecutive ()
+            ?ipc_staleness_max_consecutive ?primary_underlying ()
         in
         let%bind result =
           match cycle_timeout_s with

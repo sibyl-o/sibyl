@@ -415,6 +415,9 @@ type trading_context =
   ; signal_consumer : Sibyl_trading.Signal_consumer.t option
   ; reconciliation_config : Sibyl_config.Schema.reconciliation_config option
   ; pnl_tracker : Sibyl_trading.Pnl_tracker.t
+  ; primary_underlying : string option
+    (** Underlying for the daily P&L-attribution publish (roadmap D4); the first
+        Option/Future's underlying, or None for a Binary-only / empty book. *)
   }
 
 (** Build a trading context from config, positions, and initial equity.
@@ -1013,13 +1016,21 @@ let build_trading_context
     Sibyl_trading.Pnl_tracker.create
       ~initial_equity_cents:initial_equity_cents ()
   in
+  let primary_underlying =
+    (* roadmap D4: the book's underlying for the daily P&L-attribution publish.
+       Single-underlying books only; Binary (prediction-market) instruments have
+       no single spot, so they yield None and the publish stays dormant. *)
+    List.find_map instruments ~f:(function
+      | Option { underlying; _ } | Future { underlying; _ } -> Some underlying
+      | Binary _ -> None)
+  in
   { config; instruments; strategy; interval; kill_switch; risk_limits
   ; bridge; position_limits; logger; order_tracker; slippage; margin_cache
   ; checkpoint_path; preflight; vpin; execution_config; kyle_lambda
   ; propagator; feed_metrics; exec_algorithm; liquidity_config
   ; data_quality_gate; cvar_gate; flash_crash; vol_regime; regime_max_stale_s
   ; margin_gate_config; signal_consumer; reconciliation_config
-  ; pnl_tracker
+  ; pnl_tracker; primary_underlying
   }
 
 (* ── Paper subcommand (async — delta hedge with live data) ── *)
@@ -1255,6 +1266,7 @@ let paper_command =
            let%bind () =
              PaperTrader.run_with_strategy trader_state
                ~instruments:ctx.instruments ~strategy:ctx.strategy
+               ?primary_underlying:ctx.primary_underlying
                ~kill_switch:ctx.kill_switch ~risk_limits:ctx.risk_limits
                ~interval:ctx.interval ~on_cycle ~on_checkpoint ~bridge:ctx.bridge
                ~position_limits:ctx.position_limits
@@ -1480,6 +1492,7 @@ let live_command =
            let%bind () =
              DeribitTrader.run_with_strategy trader_state
                ~instruments:ctx.instruments ~strategy:ctx.strategy
+               ?primary_underlying:ctx.primary_underlying
                ~kill_switch:ctx.kill_switch ~risk_limits:ctx.risk_limits
                ~interval:ctx.interval ~on_cycle ~on_checkpoint ~bridge:ctx.bridge
                ~position_limits:ctx.position_limits
@@ -1691,6 +1704,7 @@ let paper_alpaca_command =
            let%bind () =
              AlpacaTrader.run_with_strategy trader_state
                ~instruments:ctx.instruments ~strategy:ctx.strategy
+               ?primary_underlying:ctx.primary_underlying
                ~kill_switch:ctx.kill_switch ~risk_limits:ctx.risk_limits
                ~interval:ctx.interval ~on_cycle ~on_checkpoint ~bridge:ctx.bridge
                ~position_limits:ctx.position_limits
@@ -1876,6 +1890,7 @@ let paper_kalshi_command =
            let%bind () =
              KalshiTrader.run_with_strategy trader_state
                ~instruments:ctx.instruments ~strategy:ctx.strategy
+               ?primary_underlying:ctx.primary_underlying
                ~kill_switch:ctx.kill_switch ~risk_limits:ctx.risk_limits
                ~interval:ctx.interval ~on_cycle ~on_checkpoint ~bridge:ctx.bridge
                ~position_limits:ctx.position_limits
@@ -1989,6 +2004,7 @@ let paper_ibkr_command =
            let%bind () =
              IbkrTrader.run_with_strategy trader_state
                ~instruments:ctx.instruments ~strategy:ctx.strategy
+               ?primary_underlying:ctx.primary_underlying
                ~kill_switch:ctx.kill_switch ~risk_limits:ctx.risk_limits
                ~interval:ctx.interval ~on_cycle ~on_checkpoint ~bridge:ctx.bridge
                ~position_limits:ctx.position_limits
