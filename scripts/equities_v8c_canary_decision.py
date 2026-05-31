@@ -82,6 +82,10 @@ V8C_VARIANT = "equities_v8c_shadow"
 
 # v8c promotes iff its mean Rank IC is at least this ratio of v7's.
 PROMOTE_IC_RATIO = 1.05
+# A model with walk-forward IC below this floor has no usable skill and is
+# never promotable, regardless of the ratio. Guards the degenerate case where
+# the v7 baseline IC is itself non-positive (the ratio is then meaningless).
+MIN_PROMOTE_IC = 0.02
 
 
 # ----------------------------------------------------------- metric helpers
@@ -117,17 +121,55 @@ def evaluate_soak(
             "ic_ratio": None,
         }
 
-    ratio = (v8c / v7) if v7 not in (0.0, -0.0) else 0.0
-    if ratio >= PROMOTE_IC_RATIO:
-        decision, verb = "promote", "PROMOTE"
-        tail = f"beats v7 by ≥{(PROMOTE_IC_RATIO - 1) * 100:.0f}%"
+    # The ratio is reported for context but is NOT trusted as the gate: when
+    # both ICs are negative, v8c/v7 is spuriously positive (a worse, more-
+    # negative v8c gives ratio > 1), which would mis-promote a model with no
+    # skill. Three sequential absolute-skill gates instead, conservative by
+    # design (promote is the dangerous direction; ADR-005 still requires
+    # operator sign-off downstream).
+    ratio = (v8c / v7) if v7 not in (0.0, -0.0) else None
+    ratio_str = f"{ratio:.3f}" if ratio is not None else "n/a"
+    margin_pct = f"≥{(PROMOTE_IC_RATIO - 1) * 100:.0f}%"
+
+    # Three sequential absolute-skill gates, evaluated cheapest-first; the
+    # first that matches decides. Conservative by design — promote is the
+    # dangerous direction, and ADR-005 still requires operator sign-off.
+    if v7 <= 0.0:
+        # Gate 1 — trustworthy baseline. v7 is the proven production model
+        # (historical IC≈0.139). A non-positive walk-forward IC over the soak
+        # window means the WINDOW is anomalous (replay/feature-availability
+        # gap, unusual regime), not that v7 is bad — and a ratio against a
+        # non-positive denominator is meaningless. Never promote off it.
+        decision, verb, tail = (
+            "reject",
+            "REJECT",
+            f"v7 baseline IC {v7:.4f} is non-positive — soak window not trustworthy "
+            "for a promote decision (likely a replay/data-availability gap)",
+        )
+    elif v8c < MIN_PROMOTE_IC:
+        # Gate 2 — v8c must show real positive skill, not merely beat a weak v7.
+        decision, verb, tail = (
+            "reject",
+            "REJECT",
+            f"v8c IC below the {MIN_PROMOTE_IC} skill floor (no usable edge)",
+        )
+    elif v8c >= v7 * PROMOTE_IC_RATIO:
+        # Gate 3 — v8c clears the floor AND beats v7 by the required margin.
+        decision, verb, tail = (
+            "promote",
+            "PROMOTE",
+            f"clears IC floor {MIN_PROMOTE_IC} and beats v7 by {margin_pct}",
+        )
     else:
-        decision, verb = "reject", "REJECT"
-        tail = f"below the {PROMOTE_IC_RATIO:.2f} promote ratio"
-    reason = f"{verb}: v8c Rank IC {v8c:.4f} vs v7 {v7:.4f} (ratio {ratio:.3f}) — {tail}"
+        decision, verb, tail = (
+            "reject",
+            "REJECT",
+            f"does not beat v7 by the required {margin_pct} margin",
+        )
+
     return {
         "decision": decision,
-        "reason": reason,
+        "reason": f"{verb}: v8c Rank IC {v8c:.4f} vs v7 {v7:.4f} (ratio {ratio_str}) — {tail}",
         "ic_v7": v7,
         "ic_v8c": v8c,
         "ic_ratio": ratio,

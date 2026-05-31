@@ -93,6 +93,36 @@ def test_evaluate_soak_insufficient_data(canary_module):
     assert result["decision"] == "insufficient_data"
 
 
+def test_evaluate_soak_both_negative_does_not_misfire_promote(canary_module):
+    """Regression: two negative ICs give a spuriously positive ratio. v8c is
+    WORSE (more negative) than v7, so the gate must REJECT — not promote on the
+    >1 ratio. This is the real gmk case (v7≈-0.002, v8c≈-0.005)."""
+    df = _soak_df(canary_module, ic_v7=-0.002, ic_v8c=-0.0046)
+    result = canary_module.evaluate_soak(df)
+    assert result["decision"] == "reject"
+    # ratio is reported but must NOT drive the decision.
+    assert result["ic_ratio"] > 1.0  # the spurious-positive ratio
+    assert "non-positive" in result["reason"]
+
+
+def test_evaluate_soak_negative_baseline_is_untrustworthy_window(canary_module):
+    """v7 is the proven production model; a non-positive v7 IC means the soak
+    window is anomalous, so even a skilled v8c must NOT promote off it."""
+    df = _soak_df(canary_module, ic_v7=-0.01, ic_v8c=0.05)
+    result = canary_module.evaluate_soak(df)
+    assert result["decision"] == "reject"
+    assert "non-positive" in result["reason"]
+
+
+def test_evaluate_soak_skill_floor(canary_module):
+    """v8c beats a weak positive v7 by ratio but has no real skill (below the
+    floor) → reject."""
+    df = _soak_df(canary_module, ic_v7=0.005, ic_v8c=0.015)  # ratio 3.0 but <0.02
+    result = canary_module.evaluate_soak(df)
+    assert result["decision"] == "reject"
+    assert "skill floor" in result["reason"]
+
+
 def test_run_force_writes_doc_and_jsonl(tmp_path, canary_module):
     df = _soak_df(canary_module, ic_v7=0.13, ic_v8c=0.15)
     parquet = tmp_path / "soak.parquet"
