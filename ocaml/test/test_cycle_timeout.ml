@@ -420,6 +420,113 @@ let test_no_republish_same_day () =
       (Sys_unix.file_exists_exn (dir ^/ "pnl_attribution.json"));
     return ())
 
+(* A 9-strike BS-priced call chain (IV=0.25, 30d) the SVI calibrator recovers —
+   mirrors test_live_surface's proven fixture. Published iv=0 so effective_iv
+   inverts from mid (free-Alpaca shape). Writes options_chain.json so the D4
+   publish can source today's ATM IV and attribute vega (dVol). *)
+let write_chain_fixture dir ~underlying ~spot =
+  (* Build the chain JSON directly (the Message `to_yojson` is not exposed in
+     the .mli — IPC only reads chains). Keys match options_chain_queue_of_yojson,
+     incl. the [@key "type"] on contract_type. *)
+  let tte_days = 30.0 in
+  let tte = tte_days /. 365.0 in
+  let rate = 0.05 in
+  let target_iv = 0.25 in
+  let expiry =
+    Date.to_string
+      (Date.add_days (Date.today ~zone:Time_float.Zone.utc) (Int.of_float tte_days))
+  in
+  let strikes = [ 220.0; 230.0; 240.0; 245.0; 250.0; 255.0; 260.0; 270.0; 280.0 ] in
+  let contract_json k : Yojson.Safe.t =
+    let bs_price =
+      match
+        Sibyl_pricing.Black_scholes.price
+          { spot; strike = k; tte; vol = target_iv; rate
+          ; option_type = Sibyl_contract.Instrument.Call }
+      with
+      | Ok p -> p
+      | Error _ -> Alcotest.fail "BS pricing setup failed"
+    in
+    `Assoc
+      [ "occ_symbol", `String (sprintf "%s%dC" underlying (Int.of_float k))
+      ; "underlying", `String underlying
+      ; "strike", `Float k
+      ; "expiry", `String expiry
+      ; "type", `String "call"
+      ; "bid", `Float (bs_price -. 0.05)
+      ; "ask", `Float (bs_price +. 0.05)
+      ; "last", `Float bs_price
+      ; "volume", `Int 100
+      ; "oi", `Int 50
+      ; "iv", `Float 0.0
+      ; "delta", `Float 0.0
+      ; "gamma", `Float 0.0
+      ; "theta", `Float 0.0
+      ; "vega", `Float 0.0
+      ]
+  in
+  let json : Yojson.Safe.t =
+    `Assoc
+      [ ( "tickers"
+        , `List
+            [ `Assoc
+                [ "underlying", `String underlying
+                ; "contracts", `List (List.map strikes ~f:contract_json)
+                ]
+            ] )
+      ; "total_contracts", `Int (List.length strikes)
+      ; "updated_at", `String "t"
+      ]
+  in
+  Out_channel.write_all (dir ^/ "options_chain.json") ~data:(Yojson.Safe.to_string json)
+
+(* With an options chain present, the publish calibrates an SVI surface, samples
+   today's 30d ATM IV (~0.25), diffs against the seeded prior (0.20), and
+   attributes vega — instead of dumping it in the residual (the dVol=0 case
+   covered by [test_daily_pnl_attribution_publish]). *)
+let test_daily_pnl_attribution_vega () =
+  run_async (fun () ->
+    let dir = Core_unix.mkdtemp "/tmp/d4_vega_test_" in
+    let bridge = Sibyl_ipc.Bridge.create ~base_dir:dir () in
+    write_spot_fixture dir ~ticker:"AAPL" ~price:250.0;
+    write_chain_fixture dir ~underlying:"AAPL" ~spot:250.0;
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    (* prior boundary: spot $248, ATM vol 0.20, equity 900000c, yesterday *)
+    state.prev_attr_spot <- Some 248.0;
+    state.prev_attr_vol <- Some 0.20;
+    state.day_open_equity_cents <- 900_000;
+    state.last_attr_date <- utc_yesterday ();
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let greeks : Sibyl_contract.Greeks.t =
+      { delta = 0.0; gamma = 0.0; theta = 0.0; vega = 10.0; rho = 0.0 }
+    in
+    let strategy = make_strategy_with_greeks greeks in
+    let pnl_tracker = Sibyl_trading.Pnl_tracker.create ~initial_equity_cents:0 () in
+    Sibyl_trading.Pnl_tracker.update_mark pnl_tracker
+      ~unrealized_cents:0 ~equity_cents:1_000_000;
+    let%bind _ =
+      PaperTrader.run_strategy_cycle state ~instruments:[ btc_perp ]
+        ~strategy ~kill_switch ~risk_limits ~bridge ~pnl_tracker
+        ~primary_underlying:"AAPL" ()
+    in
+    let path = dir ^/ "pnl_attribution.json" in
+    Alcotest.(check bool) "attribution written" true (Sys_unix.file_exists_exn path);
+    let parsed =
+      Sibyl_ipc.Message.pnl_attribution_ipc_of_yojson
+        (Yojson.Safe.from_string (In_channel.read_all path))
+    in
+    (* vega>0 and dVol = today_atm(~0.25) - prior(0.20) > 0 → vega is ATTRIBUTED
+       (positive), no longer dumped in the residual. *)
+    Alcotest.(check bool) "vega attributed (dVol sourced from SVI ATM IV)" true
+      (parsed.vega_pnl_cents > 0);
+    Alcotest.(check bool) "prev_attr_vol rolled to today's ATM IV" true
+      (Option.is_some state.prev_attr_vol);
+    return ())
+
 (* ── Runner ─────────────────────────────────────────── *)
 
 let () =
@@ -445,5 +552,6 @@ let () =
     ; ( "pnl_attribution"
       , [ Alcotest.test_case "daily_publish" `Quick test_daily_pnl_attribution_publish
         ; Alcotest.test_case "no_republish_same_day" `Quick test_no_republish_same_day
+        ; Alcotest.test_case "vega_attributed" `Quick test_daily_pnl_attribution_vega
         ] )
     ]
