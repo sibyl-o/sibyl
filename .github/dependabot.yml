@@ -44,3 +44,11 @@ updates:
       # Patch + minor protobuf bumps still flow through.
       - dependency-name: "protobuf"
         update-types: ["version-update:semver-major"]
+      # Block pandas 3.x bumps until river releases a compatible version.
+      # Every released river (through 0.24.2) requires pandas<3.0, and river
+      # is a core dependency (online-learning loop), so uv cannot resolve the
+      # graph with pandas>=3.0 — the bump fails at `uv sync`, before any test.
+      # See PR #474 for the resolution-conflict evidence.
+      # Patch + minor pandas bumps still flow through.
+      - dependency-name: "pandas"
+        update-types: ["version-update:semver-major"]
