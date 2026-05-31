@@ -39,21 +39,28 @@ When A1 first asserted OCaml `price.bs` `== pytest.approx(bs.py, rel=1e-9)` over
 6-point grid, **all six failed**. Example: OCaml `3.6320723768...` vs Python
 `3.6320671844...` — agreement to ~**1e-6 relative**, not 1e-9.
 
-That is not a bug. Black-Scholes routes through `norm_cdf`, i.e. `erf`, and the
-two languages use **different `erf` implementations** (OCaml's stdlib vs Python's
-libm `math.erfc`). Transcendental functions are not bit-portable. So:
+At the time that was not a bug: Black-Scholes routes through `norm_cdf`, i.e.
+`erf`, and the two languages used **different `erf` implementations** (OCaml's
+Abramowitz-Stegun 26.2.17, ~7.5e-8, vs Python's libm `math.erfc`). So:
 
 - **NN parity holds at `rel=1e-12`** — the forward pass is pure multiply-add, no
   transcendentals; the only gap is BLAS-vs-sequential summation order on a tiny
   net.
-- **BS parity holds only at ~`1e-4`/`1e-5`** — exactly the tolerances
-  `bs_reference.json` already encoded (`price` abs `1e-4`, `delta`/`gamma`/`vega`
-  abs `1e-5`). The static golden file had the right numbers all along; the new
-  runtime harness just hadn't inherited them.
+- **BS parity held only at ~`1e-4`/`1e-5`** — the tolerances `bs_reference.json`
+  encoded.
 
 A too-tight tolerance is worse than no test: it reds the build for a
 non-difference and trains everyone to loosen tolerances reflexively — the exact
 habit that lets a *real* drift slip through next time.
+
+**Update (gap closed).** OCaml's `Math_utils.norm_cdf` is now a faithful port of
+CPython's own `math.erf`/`math.erfc` (Taylor series for `|x|<1.5`, continued
+fraction beyond) — the same algorithm `bs.py` relies on. BS parity is therefore
+now **bit-identical up to float op-order (≤1e-12)**, the same bar as the NN:
+`test_pricing_parity.py` asserts `abs=1e-12, rel=0.0` and `bs_reference.json` is
+regenerated at full precision with `1e-9` tolerances. The lesson stands — the
+tolerance was right *for the algorithm in use*; the principled fix was to make
+the algorithms match, **never** to loosen further.
 
 ## Decision
 
@@ -137,9 +144,11 @@ uv run pytest tests/unit/trading/hedging/test_pricing_parity.py \
 
 - **NN** — `nn_reference.json` + `test_nn_ocaml_parity.py` at `rel=1e-12` (pure
   multiply-add; no transcendentals).
-- **Black-Scholes** — `bs_reference.json` + `test_pricing_parity.py`. (See the
-  empirical finding above; tightens to ~1e-12 once OCaml gains an erf-accurate
-  `norm_cdf` — a planned foundational increment.)
+- **Black-Scholes** — `bs_reference.json` (full-precision, `1e-9`) +
+  `test_pricing_parity.py` (`abs=1e-12`). Now bit-identical to Python: OCaml's
+  `norm_cdf` is a CPython-`erf` port (`Math_utils.erf`/`erfc`, directly tested in
+  `test_math_utils.ml` against `math.erf`/`erfc` at `1e-15`). The old ~1e-4 gap is
+  closed (see the *Update* above).
 - **SVI (Gatheral)** — `svi_reference.json` + `test_svi_vectors.{ml,py}` +
   `test_svi_parity.py`, kernel methods `svi.total_variance` / `svi.iv`. **The one
   exotic with a genuine two-sided twin**: `crypto/vol_surface.py` and
