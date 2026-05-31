@@ -463,6 +463,11 @@ def train_and_register(
         hyperparams=kwargs,
         description=description or f"v17 cohort member — {architecture}",
         parent_version="crypto_v16b",
+        # ADR-005 §5: tag cohort members as DL experts so
+        # adr005_gate.count_dl_experts() sees them — the load-bearing gate for
+        # the DirichletStacker re-enable + deep-hedger NN unfreeze + PPO RL.
+        # Without this tag the trained experts are invisible to the gate.
+        tags=["dl_expert"],
     )
     registry.register(entry)
     logger.info(
