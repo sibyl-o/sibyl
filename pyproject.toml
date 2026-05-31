@@ -76,7 +76,7 @@ deep = [
 # deserialization → RCE on from_pretrained) plus CVE-2025-14926/14927.
 fomc-nlp = ["transformers>=5.5.4"]
 rl = [
-    "stable-baselines3>=2.0",
+    "stable-baselines3>=2.8.0",
     "gymnasium>=0.28",
 ]
 dashboard = ["fastapi>=0.136.3", "uvicorn[standard]>=0.34", "prometheus-client>=0.25.0"]
