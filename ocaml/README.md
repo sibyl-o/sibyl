@@ -6,7 +6,7 @@ OCaml arm of the Sibyl prediction market system, focused on low-latency derivati
 
 ```
 Python Sibyl (ML + domains)          OCaml Sibyl-DX (pricing + hedging)
-  6 domain plugins                     Black-Scholes / Greeks
+  7 domain plugins                     Black-Scholes / Greeks
   XGBoost / ensemble models            Delta hedge + vol arb strategies
   Risk hierarchy (6 layers)            Position limits (4 layers)
   15+ trading strategies               Strategy dispatch + A-C slicing
@@ -36,9 +36,10 @@ Python Sibyl (ML + domains)          OCaml Sibyl-DX (pricing + hedging)
 | `deep_hedger` | SBDH binary weights loader for the Bühler (2019) deep-hedging policy (tests + RL export path) | 196 |
 | `monitoring` | Ring-buffer histograms + atomic counters + JSON snapshot for IPC observability export | 135 |
 | `effects` | Functor-based effect/handler scaffold (log / price / risk) — **not** OCaml-5 algebraic effects; explicit functors for testability + retry / dry-run / pipeline combinators | 198 |
-| **Total lib** | | **~22,261** |
-| `bin/main.ml` | CLI: `price`, `iv`, `risk`, `status`, `backtest`, `paper`, `paper-alpaca`, `paper-kalshi`, `paper-ibkr`, `live`, `festina-write` | 2,187 |
-| **Tests** | 91 test files, ~22K LOC (Alcotest) | 22,387 |
+| `kernel` | Pure JSON request handlers for the quant kernel (ADR-007): one dispatch table backs both one-shot CLI subcommands and the persistent `serve` JSON-RPC daemon | 174 |
+| **Total lib** | | **~22,738** |
+| `bin/main.ml` | CLI: `price`, `iv`, `risk`, `paper`, `paper-alpaca`, `paper-kalshi`, `paper-ibkr`, `live`, `status`, `backtest`, `festina-write`, `nn-forward`, `serve` | 2,287 |
+| **Tests** | 97 test files, ~22K LOC (Alcotest) | 22,859 |
 
 ## Python Parity Tracker
 
@@ -102,9 +103,9 @@ What has been ported from Python Sibyl, what hasn't, and what's OCaml-native.
 
 | Python Module | Reason |
 |---------------|--------|
-| `domains/` (6 plugins) | ML models stay in Python (XGBoost, ensemble, etc.) |
-| `learning/` (28 files) | Calibration, stacking, regime detection — Python ML stack |
-| `monitoring/` (24 files) | Observability layer — DuckDB, structured logs, TCA |
+| `domains/` (7 plugins) | ML models stay in Python (XGBoost, ensemble, etc.) |
+| `learning/` (95 files) | Calibration, stacking, regime detection — Python ML stack |
+| `monitoring/` (66 files) | Observability layer — DuckDB, structured logs, TCA |
 | ~~`execution/` advanced~~ | ~~TWAP/VWAP, propagator~~ **Done** (Phase 7) |
 | `trading/` strategies | Directional, mean reversion, signal ensemble — Python handles signal generation |
 | `risk/` layers 4-6 | Feature health, drift gate — ML-dependent, stay in Python |
@@ -198,6 +199,7 @@ ocaml/
 │   ├── deep_hedger/               # SBDH weights loader (Bühler 2019 policy)
 │   ├── monitoring/                # Ring-buffer metrics + JSON snapshot for IPC
 │   ├── effects/                   # Functor-based effect/handler scaffold (not OCaml-5 effects)
+│   ├── kernel/                    # Pure JSON quant-kernel handlers (ADR-007: CLI + serve daemon)
 │   └── backtesting/               # Backtest engine, data loader, result metrics
 ├── test/                          # 90+ unit test suites + integration
 │   └── integration/               # 2 integration test suites

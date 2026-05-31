@@ -6,7 +6,7 @@ At the start of every session, activate Serena for code intelligence:
 ```
 call mcp__plugin_serena_serena__activate_project with project="sibyl"
 ```
-Use Serena's symbolic tools (`find_symbol`, `get_symbols_overview`, `find_referencing_symbols`) for navigating the 941-file codebase instead of grepping entire files.
+Use Serena's symbolic tools (`find_symbol`, `get_symbols_overview`, `find_referencing_symbols`) for navigating the 1037-file codebase instead of grepping entire files.
 
 ## Overview
 
@@ -111,7 +111,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/db.py` | PG connection pool (SibylDatabase). |
 | `src/sibyl/cache.py` | TTLCache (monotonic). |
 | `src/sibyl/log_config.py` | structlog config + log_timing() context manager. |
-| `deploy/` | 371 systemd units (226 system + 145 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
+| `deploy/` | 400 systemd units (233 system + 167 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
 
 ## Key ABCs & Hierarchies
 
@@ -242,11 +242,11 @@ NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injur
 
 > Counts drift fast — treat as a snapshot. Audit history, production-hardening enumeration, and infra growth detail live in `docs/SESSION_LOG.md`; load-bearing hardening internals in `docs/KEY_CLASSES.md`.
 
-- ~967 Python src + 39 R + 7 SQL + 6 Stan + 202 OCaml + 371 deploy units (226 system / 145 user), ~302K LOC src, 22 alembic migrations
+- ~1037 Python src + 43 R + 7 SQL + 6 Stan + 214 OCaml + 400 deploy units (233 system / 167 user), ~332K LOC src, 28 alembic migrations
 - ~19,902 unit + 613 integration tests, CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
-- **Production models** (6): Crypto v16b (53 ft, 84.49% acc), NFL v3 (418 ft, 61.8% acc), Equities v7 (97 ft, IC=0.139, IR=1.056, LightGBM LambdaRank 252d), Economics Bayesian v3, MLB v1, NHL v1 (+ NHLFuturesModel), Weather v2. **Shadow** (1): Equities v8c (102 ft, IC=0.112, soak vs v7 since 2026-04-23). Retention: `models/CLEANUP_POLICY.md`.
+- **Production models** (6): Crypto v16b (53 ft, 84.49% acc), NFL v3 (418 ft, 61.8% acc), Equities v7 (97 ft, IC=0.139, IR=1.056, LightGBM LambdaRank 252d), Economics Bayesian v3, MLB v2, NHL v1 (+ NHLFuturesModel), Weather v2. **Shadow** (1): Equities v8c (102 ft, IC=0.112, soak vs v7 since 2026-04-23). Retention: `models/CLEANUP_POLICY.md`.
 - Research registry: ~408 items / 22 categories; ResearchScout: 35 sources in `configs/research_sources.toml`, IDF-weighted dedup
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`

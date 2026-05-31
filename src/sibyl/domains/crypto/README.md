@@ -21,7 +21,7 @@ BTC/ETH binary price contracts on Kalshi and Polymarket. The most complex domain
 ### Prediction Pipeline
 
 ```
-Contract ──▶ CryptoFeatureExtractor (170 features)
+Contract ──▶ CryptoFeatureExtractor (214 features)
                     │
          ┌──────────┼──────────────────┬──────────────┐
          ▼          ▼                  ▼              ▼
@@ -45,7 +45,7 @@ Contract ──▶ CryptoFeatureExtractor (170 features)
              (P(trade profitable))
 ```
 
-## Feature Extractor (170 features, 22+ groups, frequency-aware)
+## Feature Extractor (214 features, 22+ groups, frequency-aware)
 
 The extractor accepts an `interval` parameter (`"1h"`, `"4h"`, `"1d"`) and scales all lookback windows via `_bars()` so feature semantics remain consistent across bar frequencies (e.g., `ret_7d` always represents 7 calendar days of return regardless of interval).
 
@@ -175,7 +175,7 @@ Integrated as 3rd expert in DirichletStacker alongside ML and BS.
 | `polymarket_parser.py` | `PolymarketCryptoParser` -- registry-backed token lookup |
 | `options_implied.py` | `OptionsImpliedCalculator` -- 4-method probability extraction (vertical spread, z-score, touch, BAW American) |
 | `settlement_rules.py` | `SettlementRuleEngine` -- timezone-aware settlement zone detection, edge boost |
-| `features/extractor.py` | `CryptoFeatureExtractor` -- 170 features across 22+ groups |
+| `features/extractor.py` | `CryptoFeatureExtractor` -- 214 features across 22+ groups |
 | `features/denoising.py` | `SavitzkyGolayDenoiser` -- S-G smoothing on training features |
 | `features/frac_diff.py` | `FractionalDifferentiator` -- De Prado AFML Ch.5, training-time only |
 | `data/fetcher.py` | Binance OHLCV fetcher |
