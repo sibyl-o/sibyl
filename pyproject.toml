@@ -80,7 +80,7 @@ rl = [
     "gymnasium>=0.28",
 ]
 dashboard = ["fastapi>=0.136.3", "uvicorn[standard]>=0.34", "prometheus-client>=0.25.0"]
-visual-audit = ["playwright>=1.48"]
+visual-audit = ["playwright>=1.60.0"]
 openclaw = [
     "mcp>=1.27.1",
     "python-multipart>=0.0.29",
