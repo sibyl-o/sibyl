@@ -56,6 +56,24 @@ def _copy_state_path() -> Path:
     )
 
 
+# Live-money books (ADR-009 A1). Each entry is (checkpoint_path, domain). Live
+# books fold against account='live'. Default covers configs/live_crypto.toml
+# (data/live_state.json, domain=crypto). Overridable via SIBYL_LIVE_BOOKS as a
+# comma-separated "path:domain" list for additional live configs / tests.
+def _live_books(data_dir: Path) -> list[tuple[Path, str]]:
+    raw = os.environ.get("SIBYL_LIVE_BOOKS", "")
+    if raw.strip():
+        out: list[tuple[Path, str]] = []
+        for entry in raw.split(","):
+            entry = entry.strip()
+            if not entry or ":" not in entry:
+                continue
+            p, _, dom = entry.rpartition(":")
+            out.append((Path(p), dom))
+        return out
+    return [(data_dir / "live_state.json", "crypto")]
+
+
 def _broker_leg(domain: str, data_dir: Path) -> dict[str, Any] | None:
     """Read the latest broker-reconciliation verdict for a domain (phase 4).
 
@@ -92,9 +110,18 @@ def _broker_leg(domain: str, data_dir: Path) -> dict[str, Any] | None:
 
 
 def _soak_one_book(
-    state_path: Path, domain: str, *, tolerance_cents: int, db: object | None
+    state_path: Path,
+    domain: str,
+    *,
+    tolerance_cents: int,
+    db: object | None,
+    account: str = "paper",
 ) -> dict[str, Any]:
-    """Fold + compare a single book. Returns a result dict (never raises)."""
+    """Fold + compare a single book. Returns a result dict (never raises).
+
+    ``account`` selects which ledger book to fold against ('paper' or 'live',
+    ADR-009 A1) — a live trader's events live under account='live'.
+    """
     from sibyl.learning.paper_ledger import fold_matches_tracker, fold_realized_matches
     from sibyl.monitoring.pnl_tracker import PnLTracker
 
@@ -111,7 +138,11 @@ def _soak_one_book(
     )
     if not is_tracker_ckpt and isinstance(raw, dict) and "realized_pnl_cents" in raw:
         ok, detail = fold_realized_matches(
-            domain, int(raw.get("realized_pnl_cents") or 0), tolerance_cents=tolerance_cents, db=db
+            domain,
+            int(raw.get("realized_pnl_cents") or 0),
+            tolerance_cents=tolerance_cents,
+            account=account,
+            db=db,
         )
     else:
         try:
@@ -123,11 +154,14 @@ def _soak_one_book(
                 "ok": True,
                 "skipped": f"load: {exc}",
             }
-        ok, detail = fold_matches_tracker(domain, tracker, tolerance_cents=tolerance_cents, db=db)
+        ok, detail = fold_matches_tracker(
+            domain, tracker, tolerance_cents=tolerance_cents, account=account, db=db
+        )
 
     detail = dict(detail)
     detail["book"] = state_path.name
     detail.setdefault("domain", domain)
+    detail["account"] = account
     detail["ok"] = ok
     return detail
 
@@ -138,6 +172,7 @@ def run_soak(
     tolerance_cents: int = 5,
     db: object | None = None,
     include_copy_book: bool = True,
+    include_live_books: bool = True,
 ) -> list[dict[str, Any]]:
     """Fold the shadow log per book and compare to the live tracker/snapshot.
 
@@ -168,6 +203,19 @@ def run_soak(
             results.append(
                 _soak_one_book(copy_path, "copy", tolerance_cents=tolerance_cents, db=db)
             )
+
+    if include_live_books:
+        for live_path, live_domain in _live_books(data_dir):
+            if live_path.is_file():
+                results.append(
+                    _soak_one_book(
+                        live_path,
+                        live_domain,
+                        tolerance_cents=tolerance_cents,
+                        db=db,
+                        account="live",
+                    )
+                )
 
     # Phase 4: attach the broker-reconciliation leg (snapshot ↔ broker) so a
     # single soak result expresses the full three-way assert. A book is only

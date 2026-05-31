@@ -26,16 +26,17 @@ TS = datetime(2026, 5, 31, 12, 0, 0, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
-def _isolate_copy_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Point the copy-book state path at a nonexistent file by default.
+def _isolate_external_books(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point copy/live book discovery at nonexistent paths by default.
 
-    Without this, the copy-book discovery (default path
-    /opt/sibyl/shared/state/paper_copy_trader_state.json) could pick up a real
-    file on the runner and leak a 'copy' book into results — which broke
-    test_soak_handles_multiple_books in CI. Tests that exercise the copy book
-    override SIBYL_COPY_STATE_PATH explicitly.
+    Without this, the copy-book (default /opt/sibyl/shared/state/...) or
+    live-book (default data/live_state.json) discovery could pick up a real
+    file on the runner and leak an extra book into results — which broke
+    test_soak_handles_multiple_books in CI. Tests that exercise those books
+    override SIBYL_COPY_STATE_PATH / SIBYL_LIVE_BOOKS explicitly.
     """
     monkeypatch.setenv("SIBYL_COPY_STATE_PATH", str(tmp_path / "_no_copy_state.json"))
+    monkeypatch.setenv("SIBYL_LIVE_BOOKS", str(tmp_path / "_no_live_state.json") + ":crypto")
 
 
 # Reuse the fake-DB shape from the paper_ledger tests via a local minimal copy.
@@ -135,6 +136,13 @@ class _FakeDB:
 def _write_checkpoint(data_dir: Path, domain: str, tracker: PnLTracker) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
     tracker.save_checkpoint(data_dir / f"paper_{domain}_state.json")
+
+
+def _with_account(ev: LedgerEvent, account: str) -> LedgerEvent:
+    """Clone a LedgerEvent (frozen) under a different account (live/paper)."""
+    import dataclasses
+
+    return dataclasses.replace(ev, account=account)
 
 
 def test_soak_ok_when_log_mirrors_live(tmp_path: Path):
@@ -490,3 +498,58 @@ def test_require_all_passes_when_all_books_match(tmp_path: Path, monkeypatch: py
         lambda *a, **k: orig(data, tolerance_cents=5, db=db, include_copy_book=False),
     )
     assert soak.main(["--json", "--no-webhook", "--require-all"]) == 0
+
+
+def test_soak_live_book_folds_against_live_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """ADR-009 A1: a live book (data/live_state.json) folds against account='live'."""
+    data = tmp_path / "data"
+    data.mkdir(parents=True)
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("BTC", Side.YES, 60, 10)
+    live.save_checkpoint(data / "live_state.json")
+    monkeypatch.setenv("SIBYL_LIVE_BOOKS", str(data / "live_state.json") + ":crypto")
+
+    db = _FakeDB()
+    # Live events under account='live' (mirror the open book).
+    for ev in seed_events_from_tracker("crypto", live, TS):
+        append_event(_with_account(ev, "live"), db=db)
+
+    results = soak.run_soak(data, tolerance_cents=5, db=db, include_copy_book=False)
+    live_rows = [r for r in results if r.get("account") == "live"]
+    assert len(live_rows) == 1
+    assert live_rows[0]["domain"] == "crypto"
+    assert live_rows[0]["ok"] is True
+
+
+def test_soak_live_and_paper_same_domain_dont_collide(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A1 core: live + paper crypto books are separate accounts — the live
+    book's drift must not be masked by paper events and vice-versa."""
+    data = tmp_path / "data"
+    data.mkdir(parents=True)
+    # paper crypto: matched
+    paper = PnLTracker(initial_equity_cents=100_000)
+    paper.record_fill("BTC", Side.YES, 50, 4)
+    paper.save_checkpoint(data / "paper_crypto_state.json")
+    # live crypto: log will be MISSING its close → should drift
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("BTC", Side.YES, 60, 10)
+    live.record_fill("BTC", Side.NO, 30, 10)  # closed +100 in live
+    live.save_checkpoint(data / "live_state.json")
+    monkeypatch.setenv("SIBYL_LIVE_BOOKS", str(data / "live_state.json") + ":crypto")
+
+    db = _FakeDB()
+    for ev in seed_events_from_tracker("crypto", paper, TS):
+        append_event(ev, db=db)  # account='paper'
+    # live log only has the open (missing the close) → live should drift
+    append_event(
+        _with_account(LedgerEvent("crypto", "fill", "BTC", "yes", 10, 60, TS, "lk1"), "live"),
+        db=db,
+    )
+
+    results = soak.run_soak(data, tolerance_cents=5, db=db, include_copy_book=False)
+    paper_row = next(r for r in results if r["domain"] == "crypto" and r.get("account") == "paper")
+    live_row = next(r for r in results if r["domain"] == "crypto" and r.get("account") == "live")
+    assert paper_row["ok"] is True  # paper matched, not contaminated by live
+    assert live_row["ok"] is False  # live drift surfaced independently

@@ -216,7 +216,11 @@ def fold_to_tracker(events: list[LedgerEvent], initial_equity_cents: int) -> PnL
             # ADR-009 phase 3). Books realized + cash directly.
             if ev.realized_pnl_cents is not None:
                 tracker.record_adjustment(ev.realized_pnl_cents)
-        # mtm: phase-2 no-op (futures fold support lands with the futures producer)
+        elif ev.event_type == "mtm":
+            # Futures daily mark-to-market variation (ADR-009 A2). The producer
+            # records the per-session daily P&L delta in realized_pnl_cents.
+            if ev.realized_pnl_cents is not None:
+                tracker.record_mtm(ev.realized_pnl_cents)
     return tracker
 
 

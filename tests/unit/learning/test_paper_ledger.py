@@ -205,12 +205,47 @@ def test_fold_settlement_no_side_loss_matches_live():
     assert folded.realized_pnl_cents == live.realized_pnl_cents
 
 
-def test_fold_skips_mtm():
+def test_fold_applies_mtm_daily_variation():
+    """ADR-009 A2: futures 'mtm' events book the daily variation margin
+    (realized_pnl_cents) directly. Invariant preserved."""
     events = [
-        LedgerEvent("futures", "mtm", "ESM26", "buy", 1, 500000, TS, "m1", multiplier=50),
+        # Two daily marks: +$120 then -$45 variation.
+        LedgerEvent(
+            "futures",
+            "mtm",
+            "ESM26",
+            "buy",
+            1,
+            500000,
+            TS,
+            "m1",
+            multiplier=50,
+            realized_pnl_cents=12000,
+        ),
+        LedgerEvent(
+            "futures",
+            "mtm",
+            "ESM26",
+            "buy",
+            1,
+            499100,
+            TS,
+            "m2",
+            multiplier=50,
+            realized_pnl_cents=-4500,
+        ),
     ]
+    folded = fold_to_tracker(events, 1_000_000)
+    assert folded.realized_pnl_cents == 7500  # 12000 - 4500
+    assert folded._cash_cents == 1_007_500  # initial + variation (no open basis)
+    ok, residual = folded.check_accounting_consistency()
+    assert ok and residual == 0
+
+
+def test_fold_mtm_no_realized_is_noop():
+    """An mtm event without realized_pnl_cents (malformed) is a safe no-op."""
+    events = [LedgerEvent("futures", "mtm", "ESM26", "buy", 1, 500000, TS, "m1", multiplier=50)]
     folded = fold_to_tracker(events, 100_000)
-    # mtm not yet folded — cash untouched, balanced.
     assert folded._cash_cents == 100_000
     ok, _ = folded.check_accounting_consistency()
     assert ok

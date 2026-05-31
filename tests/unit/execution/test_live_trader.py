@@ -582,6 +582,30 @@ class TestMarkToMarket:
         mocks["risk_manager"].update_equity.assert_called()
         await trader.stop()
 
+    def test_bankroll_fed_from_total_equity_not_cash(self):
+        """Audit GAP 6 / B3: update_bankroll (which scales weather Kelly via
+        pair_trader/tail_harvester) must be fed from PnLTracker.total_equity_cents
+        — the HIGH-1-correct equity formula — NOT a cash-based number. Pin it
+        structurally so the HIGH-1 cash-NAV bug can't leak into Kelly sizing.
+        """
+        import inspect
+
+        from sibyl.execution.live_trader import LiveTrader
+
+        # Both cycle paths that compute `equity` then call update_bankroll must
+        # source it from total_equity_cents.
+        for fn_name in ("_poll_cycle", "_on_fill_callback"):
+            fn = getattr(LiveTrader, fn_name, None)
+            if fn is None:
+                continue
+            src = inspect.getsource(fn)
+            if "update_bankroll(" not in src:
+                continue
+            assert "total_equity_cents" in src, (
+                f"{fn_name} calls update_bankroll but does not source equity from "
+                "total_equity_cents — HIGH-1 cash-NAV contamination risk"
+            )
+
 
 # ============================================================
 # Stats

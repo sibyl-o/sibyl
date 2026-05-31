@@ -424,6 +424,18 @@ class LiveTrader:
     # Shadow paper-ledger producer (ADR-009 phase 2)
     # ------------------------------------------------------------------
 
+    def _ledger_account(self) -> str:
+        """Ledger ``account`` tag for this trader — 'live' or 'paper'.
+
+        The shadow ledger keys on ``UNIQUE(domain, account, idempotency_key)``.
+        Without distinguishing live from paper, a live and a paper book for the
+        same domain would collide on identical (domain, idempotency_key) — so
+        the account tag (ADR-009 A1) keeps the two books' events separate. The
+        live producers are not paper-gated; the account tag is what makes them
+        safe to run in both modes.
+        """
+        return "live" if getattr(self._config, "mode", "") == "live" else "paper"
+
     def _shadow_ledger_fill(self, order: Any, fill_price: int) -> None:
         """Append a fill to the shadow paper-ledger event log.
 
@@ -431,7 +443,8 @@ class LiveTrader:
         fully fail-soft — the append-only log runs ALONGSIDE the authoritative
         PnLTracker so a fold can be validated against it before any cutover.
         Never affects the trading path: any error is swallowed, and the flag
-        is off by default.
+        is off by default. Fires for BOTH paper and live traders; the account
+        tag (``_ledger_account``) keeps the two books' events distinct.
         """
         import os
 
@@ -450,6 +463,7 @@ class LiveTrader:
             append_event(
                 LedgerEvent(
                     domain=domain,
+                    account=self._ledger_account(),
                     event_type="fill",
                     contract_id=order.contract_id,
                     side=side,
@@ -489,6 +503,7 @@ class LiveTrader:
             append_event(
                 LedgerEvent(
                     domain=domain or "unknown",
+                    account=self._ledger_account(),
                     event_type="settlement",
                     contract_id=contract_id,
                     side="",  # settle_contract derives favorability from the held lot
