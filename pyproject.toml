@@ -141,7 +141,7 @@ dev = [
     # test that opens a TCP socket fails fast with a clear error.
     # Integration tests (-m integration) bypass via the addopts split
     # already in place.
-    "pytest-socket>=0.7",
+    "pytest-socket>=0.8.0",
     "hypothesis>=6.100",
     "ruff>=0.15.14",  # 2026-05-25: bumped to bust stale gmk-nucbox CI venv cache
     "mypy>=1.13",
