@@ -194,6 +194,59 @@ def test_soak_corrupt_checkpoint_skipped_not_fatal(tmp_path: Path):
     assert "skipped" in crypto
 
 
+def _write_equities_residual_state(data_dir: Path, realized_pnl_cents: int) -> None:
+    """The Alpaca residual schema — NOT a PnLTracker checkpoint."""
+    import json
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "paper_equities_state.json").write_text(
+        json.dumps(
+            {
+                "initial_equity_cents": 2_500_000,
+                "equity_cents": 2_500_000 + realized_pnl_cents,
+                "realized_pnl_cents": realized_pnl_cents,
+                "unrealized_pnl_cents": 0,
+                "positions": {},
+                "pnl_history": [],
+            }
+        )
+    )
+
+
+def test_soak_equities_residual_realized_only_ok(tmp_path: Path):
+    """ADR-009 phase 3: equities book uses realized-only fold (no tracker ckpt)."""
+    data = tmp_path / "data"
+    _write_equities_residual_state(data, 6000)
+    db = _FakeDB()
+    append_event(
+        LedgerEvent("equities", "adjustment", "AAPL", "", 0, 0, TS, "a1", realized_pnl_cents=5000),
+        db=db,
+    )
+    append_event(
+        LedgerEvent("equities", "adjustment", "MSFT", "", 0, 0, TS, "a2", realized_pnl_cents=1000),
+        db=db,
+    )
+    results = soak.run_soak(data, tolerance_cents=5, db=db)
+    eq = next(r for r in results if r["domain"] == "equities")
+    assert eq["ok"] is True
+    assert eq["fold_realized_cents"] == 6000
+    assert eq["live_realized_cents"] == 6000
+
+
+def test_soak_equities_residual_detects_drift(tmp_path: Path):
+    data = tmp_path / "data"
+    _write_equities_residual_state(data, 9999)  # book says 9999 …
+    db = _FakeDB()
+    append_event(  # … but the log only has 5000
+        LedgerEvent("equities", "adjustment", "AAPL", "", 0, 0, TS, "a1", realized_pnl_cents=5000),
+        db=db,
+    )
+    results = soak.run_soak(data, tolerance_cents=5, db=db)
+    eq = next(r for r in results if r["domain"] == "equities")
+    assert eq["ok"] is False
+    assert eq["realized_delta_cents"] == 5000 - 9999
+
+
 def test_main_returns_nonzero_on_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     data = tmp_path / "data"
     live = PnLTracker(initial_equity_cents=100_000)

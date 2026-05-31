@@ -372,6 +372,44 @@ def log_trade(trade: dict[str, Any]) -> None:
         f.write(json.dumps(trade, default=str) + "\n")
 
 
+def _shadow_ledger_realized(symbol: str, realized_pnl_cents: int, order_id: str | None) -> None:
+    """Append an equities realized-P&L 'adjustment' to the shadow ledger.
+
+    ADR-009 phase 3: the equities Alpaca book is a non-LiveTrader loop the
+    phase-2 fill/settlement producers never see (audit GAP 7). It uses NOTIONAL
+    (dollar-amount) orders, so the trade log carries no fill price×qty and there
+    is no FIFO to reconstruct — only a per-close ``realized_pnl_cents`` (captured
+    from Alpaca's unrealized_pl at the close). So we emit an ``adjustment`` event
+    carrying that realized delta directly, rather than a ``fill`` the fold would
+    try (and fail) to FIFO-match. The soak compares Σ adjustments against
+    ``paper_equities_state.json:realized_pnl_cents`` — realized-to-realized.
+
+    Gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1``, fail-soft — never affects the
+    trading path.
+    """
+    if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+        return
+    try:
+        from sibyl.learning.paper_ledger import LedgerEvent, append_event, idempotency_key
+
+        occurred = datetime.now(UTC)
+        append_event(
+            LedgerEvent(
+                domain="equities",
+                event_type="adjustment",
+                contract_id=symbol,
+                side="",
+                quantity=0,
+                price_cents=0,
+                realized_pnl_cents=int(realized_pnl_cents),
+                occurred_at=occurred,
+                idempotency_key=idempotency_key("adjustment", symbol, occurred, order_id or ""),
+            )
+        )
+    except Exception:  # noqa: BLE001 — shadow path must never break trading
+        logger.debug("equities shadow-ledger append failed", exc_info=True)
+
+
 def realized_from_trade_log(trade_log: Path | None = None) -> tuple[int, int, int]:
     """Reconstruct realized P&L + win/loss counts from the trade log.
 
@@ -733,6 +771,7 @@ async def rebalance(
                         "realized_pnl_cents": realized_pnl_cents,
                     }
                 )
+                _shadow_ledger_realized(ticker, realized_pnl_cents, result.get("id"))
             except Exception as e:
                 logger.error("CLOSE %s failed: %s", ticker, e)
             await asyncio.sleep(0.3)
@@ -807,6 +846,7 @@ async def rebalance(
                             "realized_pnl_cents": realized_pnl_cents,
                         }
                     )
+                    _shadow_ledger_realized(ticker, realized_pnl_cents, order.get("id"))
                 else:
                     order = await submit_order(client, ticker, amount, side="buy")
                     logger.info(

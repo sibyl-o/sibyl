@@ -145,6 +145,17 @@ class TestAccountingConsistency:
         assert not ok
         assert residual == 1000
 
+    def test_record_adjustment_preserves_invariant(self):
+        """ADR-009 phase 3: record_adjustment books realized + cash in
+        lockstep, so the accounting invariant stays exact."""
+        t = PnLTracker(initial_equity_cents=100_000)
+        t.record_adjustment(5000)
+        t.record_adjustment(-2000)
+        assert t.realized_pnl_cents == 3000
+        assert t._cash_cents == 103_000
+        ok, residual = t.check_accounting_consistency()
+        assert ok and residual == 0
+
     def test_invariant_survives_checkpoint_roundtrip(self, tmp_path):
         t = PnLTracker(initial_equity_cents=100_000)
         t.record_fill("KXNFL-KC", Side.YES, 60, 10, fee_cents=20)

@@ -211,7 +211,12 @@ def fold_to_tracker(events: list[LedgerEvent], initial_equity_cents: int) -> PnL
             # None on missing/closed position) — keeps the fold robust to a
             # settlement whose opening fills predate the log's seed.
             tracker.settle_contract(ev.contract_id, market_outcome_yes)
-        # mtm / adjustment: phase-2 no-op (documented above)
+        elif ev.event_type == "adjustment":
+            # Realized P&L with no per-lot fill detail (equities notional book,
+            # ADR-009 phase 3). Books realized + cash directly.
+            if ev.realized_pnl_cents is not None:
+                tracker.record_adjustment(ev.realized_pnl_cents)
+        # mtm: phase-2 no-op (futures fold support lands with the futures producer)
     return tracker
 
 
@@ -292,4 +297,44 @@ def fold_matches_tracker(
     }
     if not ok:
         logger.warning("paper_ledger shadow fold MISMATCH: %s", detail)
+    return ok, detail
+
+
+def fold_realized_matches(
+    domain: str,
+    expected_realized_cents: int,
+    *,
+    tolerance_cents: int = 5,
+    account: str = "paper",
+    db: object | None = None,
+) -> tuple[bool, dict]:
+    """Realized-only shadow assert for books with no PnLTracker checkpoint.
+
+    The equities Alpaca book (ADR-009 phase 3) realizes P&L via notional
+    orders and persists only ``realized_pnl_cents`` in ``paper_equities_state
+    .json`` — there is no FIFO tracker to compare cash/positions against. So we
+    fold the log (whose ``adjustment`` events carry per-close realized) and
+    compare the SUM of realized against the book's persisted realized total.
+    Realized-to-realized; cash/positions are out of scope for this book.
+
+    Returns ``(ok, detail)``; ``skipped`` when the log is empty / PG is down.
+    """
+    events = load_events(domain, account=account, db=db)
+    if not events:
+        return True, {"skipped": "no events (PG unavailable or empty log)"}
+    # initial_equity is irrelevant for a realized-only sum; fold from 0.
+    folded = fold_to_tracker(events, 0)
+    delta = folded.realized_pnl_cents - expected_realized_cents
+    ok = abs(delta) <= tolerance_cents
+    detail = {
+        "domain": domain,
+        "n_events": len(events),
+        "fold_realized_cents": folded.realized_pnl_cents,
+        "live_realized_cents": expected_realized_cents,
+        "realized_delta_cents": delta,
+        "cash_delta_cents": 0,  # n/a for this book — keeps the soak schema uniform
+        "ok": ok,
+    }
+    if not ok:
+        logger.warning("paper_ledger realized-only fold MISMATCH: %s", detail)
     return ok, detail
