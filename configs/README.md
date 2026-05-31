@@ -6,15 +6,10 @@ Paper trading configuration profiles for local development and testing. Each TOM
 
 ```
   configs/
-  ├── paper_crypto.toml        Crypto-only (v6), $10K bankroll, 30s poll
-  ├── paper_crypto_v6.toml     Crypto v6 A/B control, isolated state
-  ├── paper_crypto_v7.toml     Crypto v7 A/B experiment, isolated state
-  ├── paper_crypto_v8.toml     Crypto v8 (CUSUM+TailGAN+TFT), isolated state
-  ├── paper_crypto_v9.toml     Crypto v9 (uniqueness+denoise), isolated state
-  ├── paper_crypto_v10.toml    Crypto v10 (118→32 Boruta, PBO 0.867), isolated state
+  ├── paper_crypto.toml        Crypto-only (v16b), $10K bankroll, 30s poll
   ├── paper_crypto_v11.toml    Crypto v11 (+ChronosLite+NeuralRegime+HMM), isolated state
-  ├── paper_crypto_v12.toml    Crypto v12 (all 9 experts, 6 DL artifacts), isolated state
-  ├── paper_crypto_v13.toml    Crypto v13 (60-feature, 7-expert stacker), isolated state
+  ├── paper_crypto_v14.toml    Crypto v14 A/B experiment, isolated state
+  ├── paper_crypto_v17_cohort.toml  Crypto v17 challenger cohort, isolated state
   ├── paper_crypto_dx.toml     Crypto + OCaml DX bridge, isolated state
   ├── live_crypto.toml         Crypto LIVE ($100 real money, conservative risk)
   ├── paper_economics.toml     Economics-only, $10K bankroll, 60s poll
@@ -25,26 +20,30 @@ Paper trading configuration profiles for local development and testing. Each TOM
   ├── paper_nhl.toml           NHL game-level, $1K bankroll
   ├── paper_weather_v1.toml    Weather v1 (bias-corrected GFS), $1K bankroll
   ├── paper_weather_v2.toml    Weather v2 (ensemble + strategies), $1K bankroll
-  ├── paper_equities.toml      Equities (Claude analyst + XGBoost), $15K bankroll
+  ├── paper_equities.toml      Equities (Claude analyst + LightGBM), $15K bankroll
   ├── paper_all_domains.toml   All 7 domains, $20K bankroll, multi-domain
   └── paper_copy_trader.toml   Copy trader (Polymarket wallet mirroring), $100 bankroll
 ```
+
+> The directory also contains many additional profiles not enumerated above —
+> options/DX strategy configs (`paper_alpaca_*`, `paper_deribit`, `paper_kalshi_dx`,
+> `paper_ibkr_dx`, `paper_vrp`, `paper_harvester`), venue configs (`paper_public`,
+> `paper_kraken`, `paper_all_venues`), equities horizon sweeps
+> (`paper_equities_{30,60,90,120,250}d`, `paper_equities_alpaca`, `paper_equities_v8c`),
+> shadow/cohort configs (`shadow_crypto_v16b`, `paper_nfl_cohort`), and infra configs
+> (`allocation`, `architect`, `autopilot`, `supervisor`, `tournament`, `watchdog`,
+> `cross_domain_priors`, `research_sources`, etc.). Run `ls configs/*.toml` for the full list.
 
 ## Profile Comparison
 
 | Config | Domain(s) | Bankroll | Max Daily Loss | Kelly Cap | Poll Interval | Contracts |
 |--------|-----------|----------|----------------|-----------|---------------|-----------|
-| `paper_crypto` | crypto (v6) | $10,000 | 10% | 0.15 | 30s | auto-generated |
-| `paper_crypto_v6` | crypto (v6) | $10,000 | 10% | 0.15 | 30s | auto-generated |
-| `paper_crypto_v7` | crypto (v7) | $10,000 | 10% | 0.15 | 30s | auto-generated |
-| `paper_crypto_v8` | crypto (v8) | $10,000 | 10% | 0.15 | 30s | auto-generated |
-| `paper_crypto_v9` | crypto (v9) | $10,000 | 10% | 0.15 | 30s | auto-generated |
-| `paper_crypto_v10` | crypto (v10) | $10,000 | 10% | 0.15 | 30s | auto-generated |
+| `paper_crypto` | crypto (v16b) | $10,000 | 10% | 0.15 | 30s | auto-generated |
 | `paper_crypto_v11` | crypto (v11) | $10,000 | 10% | 0.15 | 30s | auto-generated |
-| `paper_crypto_v12` | crypto (v12) | $10,000 | 10% | 0.15 | 30s | auto-generated |
-| `paper_crypto_v13` | crypto (v13) | $10,000 | 10% | 0.15 | 30s | auto-generated |
+| `paper_crypto_v14` | crypto (v14) | $10,000 | 10% | 0.15 | 30s | auto-generated |
+| `paper_crypto_v17_cohort` | crypto (v17) | $10,000 | 10% | 0.15 | 30s | auto-generated |
 | `paper_crypto_dx` | crypto (DX) | $10,000 | 10% | 0.15 | 30s | auto-generated |
-| `live_crypto` | crypto (v9) | **$100** | **1%** | **0.10** | 60s | real only |
+| `live_crypto` | crypto (v16b) | **$100** | **1%** | **0.10** | 60s | real only |
 | `paper_economics` | economics | $10,000 | 5% | 0.10 | 60s | manual list |
 | `paper_multi` | nfl, crypto | $1,000 | 5% | 0.12 | 30s | manual list |
 | `paper_nfl` | nfl | $1,000 | 5% | 0.25 | 5s | manual list |
@@ -138,18 +137,14 @@ NFL futures using Elo + Monte Carlo model. Slow-moving contracts (season-long). 
 
 ## VPIN Gate
 
-The VPIN (Volume-Synchronized Probability of Informed Trading) gate is **disabled** (`enforce_vpin_gate = false`) in paper configs v8–v12. Paper clients only see the trader's own fills — no simulated market flow — so VPIN always reads 1.000 imbalance (100% toxic), blocking all trades. Live config keeps `enforce_vpin_gate = true` since real market flow provides meaningful toxicity signals.
-
-| Config | VPIN Gate |
-|--------|-----------|
-| `paper_crypto_v6/v7` | `true` (legacy, pre-fix) |
-| `paper_crypto_v8–v13` | `false` |
-| `live_crypto` | `true` |
+The VPIN (Volume-Synchronized Probability of Informed Trading) gate (`enforce_vpin_gate`) can over-block in paper mode: paper clients only see the trader's own fills — no simulated market flow — so VPIN can read 1.000 imbalance (100% toxic), blocking all trades. Live config keeps `enforce_vpin_gate = true` since real market flow provides meaningful toxicity signals. Check each config's `[risk]` block (`grep enforce_vpin_gate configs/*.toml`) for the current setting.
 
 ## Production Configs
 
 Production config templates live in `deploy/`:
 - `deploy/config.prod.toml` -- live trading (NFL + crypto)
 - `deploy/config.paper-crypto.toml` -- production paper trading on mini PC
+- `deploy/config.paper-equities.toml` -- production paper trading for equities
+- `deploy/config.paper-equities.toml` -- production paper trading for equities
 
 These reference `/opt/sibyl/shared/` paths and read secrets from `/etc/sibyl/env` via systemd `EnvironmentFile`.

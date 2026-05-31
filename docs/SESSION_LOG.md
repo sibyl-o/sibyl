@@ -2,20 +2,27 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (as of 2026-04-15)
+## Summary Stats (as of 2026-05-31)
 
-- 713 Python source files + 39 R + 5 SQL + 5 Stan + 174 OCaml lib + 37 deploy units, ~227K LOC src, ~226K LOC tests
-- 15,732 unit tests + 292 integration tests (all passing)
+- 1037 Python source + 43 R + 7 SQL + 6 Stan + 214 OCaml (lib+test) + 400 deploy units (233 system + 167 user), ~332K LOC src
+- ~21,500 unit tests + integration (PR-gated + nightly on main tip per COR-9)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
-- ruff src/ tests/: 0 errors
-- 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
-- 6 exchanges: Kalshi (live), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary brokerage)
-- Production models: NFL v3 (418 features, 61.8% acc), Crypto v16b (53 features, 84.49% acc, 0.934 AUC), Equities v7 (97 features, IC=0.139, LightGBM LambdaRank), v8c candidate (102 features, IC=0.112, residualized)
-- Production infra: 37 systemd units (27 services + 10 timers), deploy hook, 3 bootstraps, PG tuning
-- Research registry: 407 items across 22 categories
-- 72 registered models
+- ruff src/ tests/: 0 errors; bandit SAST gated (GAP-7)
+- 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities (+ futures plugin, ADR-003)
+- 7 exchanges + paper: Kalshi (live), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary), Bybit
+- Production models (6): NFL v3 (418 ft, 61.8% acc), Crypto v16b (53 ft, 84.49% acc, 0.934 AUC), Equities v7 (97 ft, IC=0.139, LightGBM LambdaRank), Economics Bayesian v3, MLB v2, NHL v1 (+ NHLFuturesModel), Weather v2; Shadow (1): Equities v8c (102 ft, IC=0.112)
+- 28 alembic migrations · Research registry: 408 items across 22 categories
+- 134 registered models (6 production + 1 shadow + experimental/deprecated)
 
 ## Per-Session Changelog
+
+### 2026-05-29 → 31 — CI/CD audit remediation + session-guard consolidation (11 PRs)
+
+Operator-triggered "audit my CI/CD pipeline." 87-agent adversarially-verified audit (7 dimensions → per-finding verification → completeness critic) found 72 standing findings; ~60 fixed in code, rest dispositioned in `docs/OPERATOR_ACTIONS.md`.
+
+- **CI/CD remediation** (#458, #477, #481, #482, #486): `setup-sibyl-venv` composite action (DRY); SEC-1 fork-gating of all self-hosted PR jobs; real gitleaks binary gate (was a `continue-on-error` no-op) with `.gitleaks-baseline.json` → later `[tool.bandit]` skips; bandit SAST (GAP-7); dependabot grouping; `alembic upgrade heads` added to the LIVE deploy path (`deploy-local.sh`) — the `/opt` `post-receive` pipeline was confirmed dead (broken smoke path since 2026-03-15) and deprecated; nightly pip-audit gate + cache-GC + coverage; the ci-fail dispatcher hard-gated to red-main-only (SEC-2 critical). PERF-1: the 10GB GitHub Actions cache cap is unraisable, so venv+dune caches were moved off it onto the per-runner local `UV_CACHE_DIR` (1TB disk); `KEEP=1` nightly GC. COR-9: integration extracted to a `workflow_call` reusable workflow run by ci.yml (PR) + nightly.yml (main tip). Flaky gating tests made deterministic (`-p no:randomly` on shards; class-level `np.random` seed for the NFL trainer tests).
+- **Session-guard consolidation** (#493, #497, #500): collapsed 3 overlapping collision guards / 4 escape vars → ONE PreToolUse layer (`_claude_git_pretool.sh`, main checkout fully read-only, branch-agnostic) + 2 vars; `retire_legacy_guards.sh` (post-merge); loud warning when `SIBYL_SESSION_GUARD_DISABLE` is set process-wide (found masking every guard for a whole session); hermetic 26-case `test-session-guards.sh` wired into CI; `.worktreeinclude`. The integration job being PR-only let #493's reworded guard messages red main undetected — a live demonstration of the COR-9 gap.
+- Docs synced (this entry) — see Summary Stats above.
 
 ### 2026-05-28 — content migrated out of CLAUDE.md (size trim)
 

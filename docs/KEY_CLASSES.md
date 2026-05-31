@@ -175,7 +175,7 @@
 - `/api/portal/validator_progress` (`monitoring/portal_routes.py`) — **Phase 5**: per-model_id Brier rollup from `data/validator_outcomes.jsonl` over 7d/30d windows. Ranks ascending (lower Brier = better). `_infer_architecture()` helper splits cohort (TFT/Mamba/iTransformer/KAN/WaveNet) from production (v16b)
 - `/api/festina/pnl` (`monitoring/portal_routes.py`) — **Phase 3**: composite cohort × horizon (mean excess %, total hypothetical P&L, wins/losses, Sharpe-ish) + composite-minus-baseline attribution + hit_rate_by_verdict + mature_n/pending_n counters
 - `paper_app` (`cli/paper_cli.py`) — **Phase 5b**: terminal-friendly CLI mirror. `sibyl paper status [--domain X] [--json]` reads the same paper-state JSON files as the dashboard, renders a rich table with NAV / day-wk-mo PnL / Sharpe / max-DD / status badge
-- `ResearchRegistry` — Per-category JSON-backed ML research tracker (193 items across 17 categories, dirty-tracking saves, dependency graph, benchmarks)
+- `ResearchRegistry` — Per-category JSON-backed ML research tracker (408 items across 22 categories, dirty-tracking saves, dependency graph, benchmarks)
 - `ResearchEntry` — dataclass: item_id, status lifecycle, code_targets, papers, benchmark results
 - `CalibrationAuditor` — unified calibration diagnostics: Brier decomposition (Murphy 1973: reliability + resolution + uncertainty), per-bucket regime classification, ECE, rich console report, JSON export for regime gate
 - `CalibrationAuditResult` — dataclass: per-bucket BucketStats, BrierDecomposition, regime_map, ECE, Brier score

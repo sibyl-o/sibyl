@@ -67,15 +67,15 @@ Test suite for Sibyl. 949 test files, covering 18,222 unit tests + 391 integrati
       │   ├── alpaca/
       │   ├── kraken/
       │   └── ibkr/
-      ├── execution/                  27 files (live trader, executor, arb, microprice, robustness)
+      ├── execution/                  64 files (live trader, executor, arb, microprice, robustness)
       ├── integrations/               MLflow, DuckDB, Prefect
-      ├── learning/                   28 files (calibration, drift, stacking, ensemble, bayesian)
+      ├── learning/                   94 files (calibration, drift, stacking, ensemble, bayesian)
       ├── markets/                    ABC, paper client, market router
       ├── models/                     Model registry
       ├── monitoring/                 PnL, alerts, calibration, trade logger, SHAP
       ├── research/                   Research registry
-      ├── risk/                       11 files (6-layer risk hierarchy)
-      ├── trading/                    30 files (strategies, Kelly, ensemble, selectors)
+      ├── risk/                       25 files (6-layer risk hierarchy)
+      ├── trading/                    106 files (strategies, Kelly, ensemble, selectors)
       ├── test_cache.py               TTLCache utility
       ├── test_domain_plugin_audit.py DomainRegistry routing hardening
       ├── test_log_config.py          structlog configuration
