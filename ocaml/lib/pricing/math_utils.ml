@@ -15,33 +15,78 @@ let pi = Float.pi
 let norm_pdf x =
   Float.exp (-0.5 *. x *. x) /. Float.sqrt (2.0 *. pi)
 
-(** Standard normal cumulative distribution function.
+(* ── Error function (erf / erfc) ─────────────────
 
-    Abramowitz & Stegun approximation 26.2.17.
-    Max absolute error < 7.5e-8 over the entire real line. *)
-let norm_cdf x =
-  if Float.compare x (-10.0) < 0
+   A faithful port of CPython's [math.erf]/[math.erfc] (Modules/mathmodule.c):
+   a Taylor series for |x| < 1.5 and a continued fraction beyond. We match
+   CPython's algorithm deliberately — [src/sibyl/pricing/bs.py] computes its
+   normal CDF as [0.5 * math.erfc(-x/sqrt 2)], so using the same algorithm here
+   makes OCaml's BS pricing agree with Python's to ~1e-13 (vs ~7.5e-8 for the
+   old Abramowitz-Stegun 26.2.17 approximation). See ADR-009. *)
+
+let _sqrtpi = 1.772453850905516027298167483341145182798
+
+(* CPython tuning constants (Modules/mathmodule.c). *)
+let _erf_series_cutoff = 1.5
+let _erf_series_terms = 25
+let _erfc_contfrac_cutoff = 30.0
+let _erfc_contfrac_terms = 50
+
+(** erf(x) for |x| < 1.5 via the Taylor series
+    erf(x) = (2/√π)·x·e^{-x²}·Σ_k (2x²)^k / (1·3·5···(2k+1)). *)
+let erf_series x =
+  let x2 = x *. x in
+  let acc = ref 0.0 in
+  let fk = ref (Float.of_int _erf_series_terms +. 0.5) in
+  for _ = 0 to _erf_series_terms - 1 do
+    acc := 2.0 +. (x2 *. !acc /. !fk);
+    fk := !fk -. 1.0
+  done;
+  !acc *. x *. Float.exp (Float.neg x2) /. _sqrtpi
+
+(** erfc(x) for x >= 1.5 via the continued fraction (Lentz-style recurrence). *)
+let erfc_contfrac x =
+  if Float.(x >= _erfc_contfrac_cutoff)
   then 0.0
-  else if Float.compare x 10.0 > 0
-  then 1.0
   else (
-    (* A&S 26.2.17 coefficients *)
-    let b1 = 0.319381530 in
-    let b2 = -0.356563782 in
-    let b3 = 1.781477937 in
-    let b4 = -1.821255978 in
-    let b5 = 1.330274429 in
-    let p = 0.2316419 in
-    let ax = Float.abs x in
-    let t = 1.0 /. (1.0 +. (p *. ax)) in
-    (* Horner evaluation: poly = ((((b5*t + b4)*t + b3)*t + b2)*t + b1)*t *)
-    let poly =
-      ((((b5 *. t +. b4) *. t +. b3) *. t +. b2) *. t +. b1) *. t
-    in
-    let q = norm_pdf ax *. poly in
-    if Float.compare x 0.0 >= 0
-    then 1.0 -. q
-    else q)
+    let x2 = x *. x in
+    let a = ref 0.0 and da = ref 0.5 in
+    let p = ref 1.0 and p_last = ref 0.0 in
+    let q = ref (0.5 +. x2) and q_last = ref 1.0 in
+    for _ = 0 to _erfc_contfrac_terms - 1 do
+      a := !a +. !da;
+      da := !da +. 2.0;
+      let b = !da +. x2 in
+      let temp_p = !p in
+      p := (b *. !p) -. (!a *. !p_last);
+      p_last := temp_p;
+      let temp_q = !q in
+      q := (b *. !q) -. (!a *. !q_last);
+      q_last := temp_q
+    done;
+    !p /. !q *. x *. Float.exp (Float.neg x2) /. _sqrtpi)
+
+(** Error function erf(x), matching Python's [math.erf] to ~1e-15. *)
+let erf x =
+  let ax = Float.abs x in
+  if Float.(ax < _erf_series_cutoff)
+  then erf_series x
+  else (
+    let cf = erfc_contfrac ax in
+    if Float.(x > 0.0) then 1.0 -. cf else cf -. 1.0)
+
+(** Complementary error function erfc(x), matching Python's [math.erfc]. *)
+let erfc x =
+  let ax = Float.abs x in
+  if Float.(ax < _erf_series_cutoff)
+  then 1.0 -. erf_series x
+  else (
+    let cf = erfc_contfrac ax in
+    if Float.(x > 0.0) then cf else 2.0 -. cf)
+
+(** Standard normal cumulative distribution function, Φ(x) = ½·erfc(-x/√2).
+    Uses the CPython-matching {!erfc} so OCaml ↔ Python BS parity is ~1e-13. *)
+let norm_cdf x = 0.5 *. erfc (Float.neg x /. Float.sqrt 2.0)
 
 (* ── Gamma function (Lanczos approximation) ────── *)
 
