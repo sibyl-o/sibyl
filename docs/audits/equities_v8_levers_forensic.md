@@ -168,3 +168,17 @@ This is the headline tension: a higher IC mean is not strictly better when the v
 - Stacked-levers result (above): the original 2026-05-02 forensic that motivated this one-at-a-time pass.
 - Substrate PR: #380 (lands `train_equities_v8_lever_ablation.py`).
 - Tracking: TODOS #44 (PR-2.E3).
+
+## v9 meta-features promoted to shadow (2026-05-31)
+
+Trained `equities_v8_use_meta_features_2026-05-31` (the `use_meta_features` lever ALONE, the other two off) on gmk and promoted `experimental → shadow_production`. It clears the 6-metric gate decisively vs v7:
+
+| Metric | v9-metafeats | v7 | ratio (need) |
+|---|---|---|---|
+| Rank IC | 0.1584 | 0.1391 | 1.138 (≥0.95) ✅ |
+| IC IR | 1.221 | 1.056 | 1.156 (≥0.95) ✅ |
+| Hit | 97.3% | 89.9% | 1.083 (≥0.95) ✅ |
+| PBO | 0.000 | — | <0.10 ✅ |
+| Monotonicity | 1.00 | 0.70 | ✅ |
+
+This empirically confirms the one-at-a-time forensic: `use_meta_features` alone is **additive** (+13.9% IC) — the opposite of the bundled v8c (−20%), which stacked it with the two degrading levers (`residualize_target`, `rank_normalize`). 147 features after Boruta-SHAP; 148 eval periods. Now in a 4-week shadow soak against v7; shadow→production still requires operator `/promote_from_shadow` + the full gate over the soak window (single-point gate pass ≠ promotion). Registry backed up to `models/registry.json.bak-v9mf-*`.
