@@ -169,6 +169,40 @@ def test_fold_with_fees():
     assert folded.realized_pnl_cents == -20
 
 
+def test_fold_settlement_yes_win_matches_live():
+    """Settlement fold replays through settle_contract — byte-identical to live."""
+    # Live: buy YES @60 x10, market resolves YES → win.
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("KXBTC", Side.YES, 60, 10)
+    live.settle_contract("KXBTC", market_outcome_yes=True)
+
+    # Fold the same fill + a settlement event (price 100 = YES resolved).
+    events = [
+        LedgerEvent("crypto", "fill", "KXBTC", "yes", 10, 60, TS, "f1"),
+        LedgerEvent("crypto", "settlement", "KXBTC", "", 0, 100, TS, "s1"),
+    ]
+    folded = fold_to_tracker(events, 100_000)
+    assert folded._cash_cents == live._cash_cents
+    assert folded.realized_pnl_cents == live.realized_pnl_cents
+    # YES@60 → win pays 100 → +40/contract = +400.
+    assert folded.realized_pnl_cents == 400
+
+
+def test_fold_settlement_no_side_loss_matches_live():
+    """A NO-side holder wins when the market resolves NO — fold must agree."""
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("KXBTC", Side.NO, 30, 10)  # hold NO @30
+    live.settle_contract("KXBTC", market_outcome_yes=False)  # NO resolves → NO wins
+
+    events = [
+        LedgerEvent("crypto", "fill", "KXBTC", "no", 10, 30, TS, "f1"),
+        LedgerEvent("crypto", "settlement", "KXBTC", "", 0, 0, TS, "s1"),  # price 0 = NO
+    ]
+    folded = fold_to_tracker(events, 100_000)
+    assert folded._cash_cents == live._cash_cents
+    assert folded.realized_pnl_cents == live.realized_pnl_cents
+
+
 def test_fold_skips_mtm_and_adjustment():
     events = [
         LedgerEvent("futures", "mtm", "ESM26", "buy", 1, 500000, TS, "m1", multiplier=50),

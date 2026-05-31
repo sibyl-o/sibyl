@@ -464,6 +464,44 @@ class LiveTrader:
         except Exception:  # pragma: no cover — shadow path must never break trading
             logger.debug("shadow paper-ledger append failed", exc_info=True)
 
+    def _shadow_ledger_settlement(
+        self, contract_id: str, domain: str, market_outcome_yes: bool, pnl_cents: int
+    ) -> None:
+        """Append a settlement to the shadow paper-ledger event log.
+
+        ADR-009 phase 2, gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1``,
+        fail-soft. ``price_cents`` encodes the market outcome (100 = YES, 0 =
+        NO) so the fold's ``settle_contract`` reproduces the live realized P&L;
+        ``realized_pnl_cents`` carries the realized delta for cross-check.
+        """
+        import os
+
+        if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+            return
+        try:
+            from sibyl.learning.paper_ledger import (
+                LedgerEvent,
+                append_event,
+                idempotency_key,
+            )
+
+            occurred = datetime.now(UTC)
+            append_event(
+                LedgerEvent(
+                    domain=domain or "unknown",
+                    event_type="settlement",
+                    contract_id=contract_id,
+                    side="",  # settle_contract derives favorability from the held lot
+                    quantity=0,
+                    price_cents=100 if market_outcome_yes else 0,
+                    realized_pnl_cents=pnl_cents,
+                    occurred_at=occurred,
+                    idempotency_key=idempotency_key("settlement", contract_id, occurred),
+                )
+            )
+        except Exception:  # pragma: no cover — shadow path must never break trading
+            logger.debug("shadow paper-ledger settlement append failed", exc_info=True)
+
     # ------------------------------------------------------------------
     # Checkpoint helper
     # ------------------------------------------------------------------
@@ -2434,6 +2472,13 @@ class LiveTrader:
                             side_known=side_known,
                         )
                     )
+
+                # Shadow paper-ledger producer (ADR-009 phase 2, off by
+                # default). `favorable` here is the market_outcome_yes value
+                # passed to settle_contract, so the fold replays the identical
+                # settlement. Outside the bus block so it fires even when the
+                # bus is absent.
+                self._shadow_ledger_settlement(contract_id, domain, favorable, pnl)
 
                 # Remove from active contract list
                 if contract_id in self._config.contract_ids:
