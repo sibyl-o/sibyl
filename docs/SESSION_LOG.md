@@ -4,7 +4,7 @@
 
 ## Summary Stats (as of 2026-05-31)
 
-- 1037 Python source + 43 R + 7 SQL + 6 Stan + 214 OCaml (lib+test) + 400 deploy units (233 system + 167 user), ~332K LOC src
+- 1037 Python source + 43 R + 7 SQL + 6 Stan + 214 OCaml (lib+test) + 401 deploy units (233 system + 168 user, +sibyl-dx-kernel ADR-007 A2), ~332K LOC src
 - ~21,500 unit tests + integration (PR-gated + nightly on main tip per COR-9)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors; bandit SAST gated (GAP-7)
@@ -15,6 +15,15 @@
 - 134 registered models (6 production + 1 shadow + experimental/deprecated)
 
 ## Per-Session Changelog
+
+### 2026-05-31 — OCaml/R integration Phase-3: A2 daemon + Thread-C activation + B2/D4 (4 PRs)
+
+Operator "keep going" on the three forward follow-ons after Phase-2. All four merged; each its own worktree/PR off `origin/main`, squash-merged.
+
+- **#520 — A2 shared Unix-domain-socket quant kernel (ADR-007).** `sibyl-dx serve -socket PATH` listens on a UDS, one `Caml_threads.Thread` per connection (the `Sibyl_kernel.Handlers` dispatch is pure → no shared mutable state), so the whole `sibyl-dx` fleet can price/Greek/NN off ONE warm engine instead of each client spawning its own. `DxKernel(socket_path=)` / `$SIBYL_DX_KERNEL_SOCK` is a dual transport that **falls back to spawning a private stdio daemon** when the socket is down (mutually exclusive; reaps the fallback on recovery). `deploy/systemd-user/sibyl-dx-kernel.service` ships **off the hot path** until `/etc/sibyl/env` opt-in (README "Shared quant-kernel activation"). Shipped with a **hardening commit after an adversarial multi-dimension review** (19 raw → 10 confirmed findings): the headline was a real HIGH — the accept loop zero-delay-retried on a *persistent* `accept` error (EMFILE on fd-exhaustion / EBADF), pinning a CPU forever, and a spinning process never exits so `Restart=always` never fired → now backs off 50ms + exits-for-restart after a sustained run; plus fd-leak-on-dup-raise, orphan-`_proc`-on-recovery, empty-socket bind-crash-loop + missing StartLimit, fail-closed 0600 via umask-before-bind, and the previously-untested thread-per-connection concurrency (added an interleaved + 4-thread-hammer test asserting zero id-crossing).
+- **#532 — Thread-C gmk activation.** `docs/runbooks/r_worker_stats_libs.md` + `scripts/verify_r_worker_libs.py`: the operator-gated `renv::install(rugarch, copula, urca)` + `renv::snapshot` + per-method round-trip verify (`--require` hard-gates). Activates `fit_garch`/`fit_copula`/`fit_cointegration` on gmk (the worker/RBridge/callers already shipped; the C++ libs aren't on Mac/CI). Operator action — not yet run.
+- **#535 — D4 real `dVol` for vega attribution.** The daily P&L-attribution publish hardcoded `dVol=0` (vega → residual); it now SVI-calibrates the options chain already in IPC once per UTC day (`Live_surface.calibrate_underlying` + `Festina_writer.atm_iv_at_days`, 30d ATM, `effective_iv` inverts free-Alpaca zero-IV chains) and diffs day-over-day. The Phase-2 plan's "no clean vol feed → blocked" was over-conservative — it's cleanly reachable from existing calibration. Fail-soft (no chain / fit fails / no prior → `dVol=0`, vega in residual, never fabricated); new `prev_attr_vol` trader state.
+- **#537 — B2 drift-scale Kelly de-lever rollout to NFL/NHL/MLB/equities.** Two shared fail-soft helpers (`drift_scale.drift_scale_for`, `psi_monitor.{save_psi_reference,load_psi_monitor}`); each domain's `load()` reads `psi_reference.npz`, `predict_full` emits `drift_scale`, trainer writes the reference over the pruned features. Activates on each domain's NEXT autonomous retrain (no manual retrain). **Scope was 4, not the plan's assumed 5/6** — per-domain verification found economics DOES NOT FIT (rule-based+Bayesian, no trainer/training DataFrame) and weather PARTIAL (scalar forecasts, no named-feature dict for PSI); both excluded. NHL/MLB needed a `features={}` init (was only bound inside `if extracted` → would NameError on the fallback path).
 
 ### 2026-05-29 → 31 — CI/CD audit remediation + session-guard consolidation (11 PRs)
 

@@ -96,7 +96,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/autopilot/` | Scheduled training → candidate eval → auto-promote loop. Closes the model lifecycle without operator action per ADR-005. |
 | `src/sibyl/optim/` | GEPA-style reflective prompt optimizer + reusable evolve→constraint-gate→draft-PR harness. `StringConstantsArtifact` (AST-locate prompt constants → git patch), `ReflectiveMutator`, `optimize()` Pareto loop, `gates` (diff-size/semantic/fitness/tests, fail-closed + `SIBYL_OPTIM_BYPASS_*`), `pr_writer.draft_pr_from_diff` (shared with kill_switch_investigator), `runner.run_optimization`. `rewards/` wires 4 artifacts: equities-analyst (Rank IC), fed-statement (directional Spearman), explain (LLM-judge), sec-scout (event-study). CLI: `sibyl optimize list/build-panel/prompt`. |
 | `src/sibyl/ingestion/` | Generic order-book + trade ingest → per-day parquet for LOBReplayEngine + QueuePositionModel. |
-| `src/sibyl/ipc/` | File-based bridge to OCaml DX (`/tmp/sibyl-dx/*.json`). DXBridge writer/reader, Heartbeat/HaltState/Order messages. |
+| `src/sibyl/ipc/` | File-based bridge to OCaml DX (`/tmp/sibyl-dx/*.json`). DXBridge writer/reader, Heartbeat/HaltState/Order messages. Plus `r_bridge.py` (warm Rscript JSON-RPC worker, ADR-008). The synchronous-CALL complement is `src/sibyl/ocaml/kernel.py::DxKernel` (ADR-007): JSON-RPC to a warm `sibyl-dx serve` engine over a private stdio subprocess or, via `$SIBYL_DX_KERNEL_SOCK`, a fleet-shared `sibyl-dx-kernel.service` Unix-domain socket. |
 | `src/sibyl/llm/` | Pluggable LLM clients (Anthropic / OpenAI / Ollama) with shared `messages.create()` shape; `factory.get_llm_client()` selects via env. |
 | `src/sibyl/mcp/` | MCP server exposing ops-portal API to OpenClaw / Claude sessions (sibyl_lessons, halt, clear-killswitch tools). |
 | `src/sibyl/positions/` | Unified positions ledger + reconcilers (Alpaca / IBKR / Kalshi / paper) + drift policy + DriftEvaluator. PR #19 + Phase-1 lineage. |
@@ -242,7 +242,7 @@ NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injur
 
 > Counts drift fast — treat as a snapshot. Audit history, production-hardening enumeration, and infra growth detail live in `docs/SESSION_LOG.md`; load-bearing hardening internals in `docs/KEY_CLASSES.md`.
 
-- ~1037 Python src + 43 R + 7 SQL + 6 Stan + 214 OCaml + 400 deploy units (233 system / 167 user), ~332K LOC src, 28 alembic migrations
+- ~1037 Python src + 43 R + 7 SQL + 6 Stan + 214 OCaml + 401 deploy units (233 system / 168 user), ~332K LOC src, 28 alembic migrations
 - ~22K unit (collected) + 613 integration tests, CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
