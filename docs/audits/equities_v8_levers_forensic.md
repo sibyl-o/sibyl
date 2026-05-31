@@ -168,6 +168,7 @@ This is the headline tension: a higher IC mean is not strictly better when the v
 - Stacked-levers result (above): the original 2026-05-02 forensic that motivated this one-at-a-time pass.
 - Substrate PR: #380 (lands `train_equities_v8_lever_ablation.py`).
 - Tracking: TODOS #44 (PR-2.E3).
+<<<<<<< HEAD
 
 ## v9 meta-features promoted to shadow (2026-05-31)
 
@@ -182,3 +183,19 @@ Trained `equities_v8_use_meta_features_2026-05-31` (the `use_meta_features` leve
 | Monotonicity | 1.00 | 0.70 | ✅ |
 
 This empirically confirms the one-at-a-time forensic: `use_meta_features` alone is **additive** (+13.9% IC) — the opposite of the bundled v8c (−20%), which stacked it with the two degrading levers (`residualize_target`, `rank_normalize`). 147 features after Boruta-SHAP; 148 eval periods. Now in a 4-week shadow soak against v7; shadow→production still requires operator `/promote_from_shadow` + the full gate over the soak window (single-point gate pass ≠ promotion). Registry backed up to `models/registry.json.bak-v9mf-*`.
+||||||| parent of d027ef4f (docs(equities): record v8c demotion (C1))
+=======
+
+---
+
+## v8c demotion (2026-05-31)
+
+`equities_v8c` demoted `shadow_production → experimental` on gmk via
+`ModelRegistry.promote("equities_v8c", "experimental")`. Evidence (three independent, all agree):
+
+1. **Soak verdict** — `data/validation/equities_v8c_decisions.jsonl` recorded `RECOMMENDED_DEMOTE` for 3 consecutive days (2026-05-29/30/31): "rolling 14d Rank IC below 0.08 for 2 consecutive weeks (W21=0.0000, W22=0.0000)".
+2. **6-metric gate** — Rank IC 0.1115 vs v7 0.1391 = IC ratio 0.801, below the ≥0.95 floor → gate REJECT (structural, per the stacked-levers result above).
+3. **Forensic** — v8c's bundled levers degrade the training signal; the IC loss is structural, not noise.
+
+v8c never routed to live (shadow only), so demotion has no live-capital impact. Reversible via re-promote. Registry backed up to `models/registry.json.bak-*` before the change. The standing v9 path is `use_meta_features` alone (the one additive lever) — tracked as `equities_v9_metafeats` (training run, this session).
+>>>>>>> d027ef4f (docs(equities): record v8c demotion (C1))
