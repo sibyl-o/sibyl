@@ -315,6 +315,38 @@ def test_soak_copy_book_detects_drift(tmp_path: Path, monkeypatch: pytest.Monkey
     assert copy["realized_delta_cents"] == 500 - 9999
 
 
+def test_copy_book_mirrored_into_data_not_double_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """gmk mirrors the copy book into data/, so it's reachable by BOTH the glob
+    (→ domain 'copy_trader') and the explicit path (→ domain 'copy', the
+    producer's domain). Only the explicit 'copy' entry must appear — the glob
+    one is spurious and would never match logged events."""
+    import json as _json
+
+    data = tmp_path / "data"
+    data.mkdir(parents=True)
+    state = {"initial_equity_cents": 100_000, "realized_pnl_cents": 500, "positions": {}}
+    # Mirrored copy in data/ (glob would pick this up as 'copy_trader') …
+    (data / "paper_copy_trader_state.json").write_text(_json.dumps(state))
+    # … and the canonical explicit copy path.
+    copy_path = tmp_path / "copy_state.json"
+    copy_path.write_text(_json.dumps(state))
+    monkeypatch.setenv("SIBYL_COPY_STATE_PATH", str(copy_path))
+
+    db = _FakeDB()
+    append_event(
+        LedgerEvent("copy", "adjustment", "0xA", "", 0, 0, TS, "c1", realized_pnl_cents=500),
+        db=db,
+    )
+    results = soak.run_soak(data, tolerance_cents=5, db=db)
+    copy_results = [r for r in results if r["domain"] in ("copy", "copy_trader")]
+    # Exactly ONE copy entry, under the producer's domain 'copy'.
+    assert len(copy_results) == 1
+    assert copy_results[0]["domain"] == "copy"
+    assert copy_results[0]["ok"] is True
+
+
 def test_soak_copy_book_absent_is_fine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     data = tmp_path / "data"
     data.mkdir(parents=True)

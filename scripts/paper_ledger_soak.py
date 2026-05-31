@@ -150,6 +150,15 @@ def run_soak(
     data_dir = data_dir or _data_dir()
     results: list[dict[str, Any]] = []
     for state_path in sorted(data_dir.glob("paper_*_state.json")):
+        # The copy book may also be mirrored into data/ (gmk syncs
+        # /opt/sibyl/shared/state → data/). It is handled ONCE below via the
+        # explicit copy path with domain="copy" — the domain the producer
+        # (copy_cli._shadow_ledger_copy_realized) actually writes. Skipping it
+        # here avoids a spurious second entry under domain="copy_trader" (the
+        # filename-derived name) that would never match any logged events and
+        # forever report a falsely-clean "skipped".
+        if state_path.name == "paper_copy_trader_state.json":
+            continue
         domain = _domain_from_state_filename(state_path.name)
         results.append(_soak_one_book(state_path, domain, tolerance_cents=tolerance_cents, db=db))
 
