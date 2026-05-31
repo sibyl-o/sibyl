@@ -97,6 +97,41 @@ let test_heston () =
   | Error e -> Alcotest.failf "price.heston failed: %s" e
   | Ok r -> Alcotest.(check bool) "heston price positive" true Float.(num (member "price" r) > 0.0)
 
+let test_iv_heston () =
+  let p =
+    `Assoc
+      [ "spot", `Float 100.0; "strike", `Float 100.0; "v0", `Float 0.04
+      ; "kappa", `Float 1.5; "theta", `Float 0.04; "sigma", `Float 0.3
+      ; "rho", `Float (-0.6); "tte_days", `Float 90.0 ]
+  in
+  match dispatch "iv.heston" p with
+  | Error e -> Alcotest.failf "iv.heston failed: %s" e
+  | Ok r ->
+    (* ATM-ish Heston IV ≈ √v0 = 0.20 *)
+    Alcotest.(check (float 0.03)) "iv near sqrt(v0)" 0.20 (num (member "iv" r))
+
+let test_sabr_iv () =
+  let p =
+    `Assoc
+      [ "alpha", `Float 0.20; "rho", `Float (-0.3); "nu", `Float 0.40
+      ; "forward", `Float 100.0; "strike", `Float 110.0; "tte_days", `Float 90.0 ]
+  in
+  match dispatch "iv.sabr" p with
+  | Error e -> Alcotest.failf "iv.sabr failed: %s" e
+  | Ok r ->
+    (* Post-fix: 10%-OTM IV is a SANE perturbation of alpha (~0.196), not ~5×. *)
+    Alcotest.(check bool) "iv.sabr OTM sane" true Float.(num (member "iv" r) > 0.15 && num (member "iv" r) < 0.25)
+
+let test_sabr_price () =
+  let p =
+    `Assoc
+      [ "alpha", `Float 0.25; "rho", `Float (-0.2); "nu", `Float 0.30
+      ; "spot", `Float 100.0; "strike", `Float 100.0; "tte_days", `Float 90.0; "rate", `Float 0.05 ]
+  in
+  match dispatch "price.sabr" p with
+  | Error e -> Alcotest.failf "price.sabr failed: %s" e
+  | Ok r -> Alcotest.(check bool) "sabr price positive" true Float.(num (member "price" r) > 0.0)
+
 let svi_params =
   `Assoc
     [ "a", `Float 0.04
@@ -162,6 +197,9 @@ let () =
         ; Alcotest.test_case "price_bs" `Quick test_price_bs
         ; Alcotest.test_case "iv_roundtrip" `Quick test_iv_roundtrip
         ; Alcotest.test_case "heston" `Quick test_heston
+        ; Alcotest.test_case "iv_heston" `Quick test_iv_heston
+        ; Alcotest.test_case "sabr_iv" `Quick test_sabr_iv
+        ; Alcotest.test_case "sabr_price" `Quick test_sabr_price
         ; Alcotest.test_case "svi_total_variance" `Quick test_svi_total_variance
         ; Alcotest.test_case "svi_iv" `Quick test_svi_iv
         ; Alcotest.test_case "svi_iv_rejects_nonpositive_tte" `Quick test_svi_iv_rejects_nonpositive_tte

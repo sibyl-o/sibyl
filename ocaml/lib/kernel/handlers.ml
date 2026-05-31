@@ -38,8 +38,8 @@ let opt_bool key ~default json =
 
 (** Methods this kernel understands — also returned by [ping] for discovery. *)
 let methods =
-  [ "ping"; "nn.forward"; "price.bs"; "iv.bs"; "price.heston"
-  ; "svi.total_variance"; "svi.iv"
+  [ "ping"; "nn.forward"; "price.bs"; "iv.bs"; "price.heston"; "iv.heston"
+  ; "svi.total_variance"; "svi.iv"; "price.sabr"; "iv.sabr"
   ]
 
 let handle_ping (_params : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
@@ -165,6 +165,27 @@ let handle_heston (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
   | Some price -> Ok (`Assoc [ "price", `Float price ])
   | None -> Error "heston.price returned None (check params / tte)"
 
+(** Heston BS-implied vol: price the Heston call, invert to a BS vol. params:
+    same as price.heston (forward F = spot·e^{rT} is computed internally).
+    params: \{spot, strike, v0, kappa, theta, sigma, rho, tte_days?, rate?\}. *)
+let handle_iv_heston (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  let open Result.Let_syntax in
+  let%bind spot = req_float "spot" json in
+  let%bind strike = req_float "strike" json in
+  let%bind v0 = req_float "v0" json in
+  let%bind kappa = req_float "kappa" json in
+  let%bind theta = req_float "theta" json in
+  let%bind sigma = req_float "sigma" json in
+  let%bind rho = req_float "rho" json in
+  let tte = opt_float "tte_days" ~default:30.0 json /. 365.0 in
+  let rate = opt_float "rate" ~default:0.05 json in
+  let f = spot *. Float.exp (rate *. tte) in
+  match
+    Heston.implied_vol Heston.{ v0; kappa; theta; sigma; rho } ~f ~k:strike ~tte ~rate
+  with
+  | Some iv -> Ok (`Assoc [ "iv", `Float iv ])
+  | None -> Error "iv.heston: price/IV inversion failed (check params / tte)"
+
 (** SVI total variance w(k) = a + b·(rho·(k-m) + sqrt((k-m)²+sigma²)). The one
     exotic with an EXACT Python twin (crypto/vol_surface.py:_svi_total_variance),
     so this is a genuine two-sided parity contract at 1e-12 (pure arithmetic, no
@@ -199,6 +220,38 @@ let handle_svi_iv (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
   | Some iv -> Ok (`Assoc [ "iv", `Float iv ])
   | None -> Error "svi.iv: tte must be > 0"
 
+(** SABR (Hagan β=1) BS price. params: \{alpha, rho, nu, spot, strike,
+    tte_days?, rate?, is_put?\}. No Python twin — validated by the OCaml-self
+    golden + closed-form limits (ν→0 ⇒ flat-α IV; put-call parity). *)
+let handle_sabr_price (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  let open Result.Let_syntax in
+  let%bind alpha = req_float "alpha" json in
+  let%bind rho = req_float "rho" json in
+  let%bind nu = req_float "nu" json in
+  let%bind spot = req_float "spot" json in
+  let%bind strike = req_float "strike" json in
+  let tte = opt_float "tte_days" ~default:30.0 json /. 365.0 in
+  let rate = opt_float "rate" ~default:0.05 json in
+  let option_type = if opt_bool "is_put" ~default:false json then Put else Call in
+  match Sabr.price Sabr.{ alpha; rho; nu } ~spot ~strike ~tte ~rate ~option_type with
+  | Some price -> Ok (`Assoc [ "price", `Float price ])
+  | None -> Error "sabr.price returned None (check params / tte)"
+
+(** SABR (Hagan β=1) implied vol. params: \{alpha, rho, nu, forward, strike,
+    tte_days?\} — SABR IV is naturally forward-space, so [forward] is passed
+    directly (no rate). *)
+let handle_sabr_iv (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  let open Result.Let_syntax in
+  let%bind alpha = req_float "alpha" json in
+  let%bind rho = req_float "rho" json in
+  let%bind nu = req_float "nu" json in
+  let%bind f = req_float "forward" json in
+  let%bind k = req_float "strike" json in
+  let tte = opt_float "tte_days" ~default:30.0 json /. 365.0 in
+  match Sabr.implied_vol Sabr.{ alpha; rho; nu } ~f ~k ~tte with
+  | Some iv -> Ok (`Assoc [ "iv", `Float iv ])
+  | None -> Error "sabr.iv returned None (check params / tte)"
+
 (** Dispatch one request by method name. Unknown methods are a clean error,
     never an exception. *)
 let dispatch (meth : string) (params : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
@@ -208,6 +261,9 @@ let dispatch (meth : string) (params : Yojson.Safe.t) : (Yojson.Safe.t, string) 
   | "price.bs" -> handle_price params
   | "iv.bs" -> handle_iv params
   | "price.heston" -> handle_heston params
+  | "iv.heston" -> handle_iv_heston params
+  | "price.sabr" -> handle_sabr_price params
+  | "iv.sabr" -> handle_sabr_iv params
   | "svi.total_variance" -> handle_svi_total_variance params
   | "svi.iv" -> handle_svi_iv params
   | other -> Error (sprintf "unknown method: %s" other)

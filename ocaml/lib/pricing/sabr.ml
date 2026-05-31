@@ -30,7 +30,6 @@ let implied_vol params ~f ~k ~tte =
   then None
   else (
     let { alpha; rho; nu } = params in
-    let fk = f *. k in
     let log_fk = Float.log (f /. k) in
     (* ATM case: K ≈ F — use limit form to avoid 0/0 *)
     if Float.(Float.abs log_fk < 1e-10)
@@ -39,13 +38,16 @@ let implied_vol params ~f ~k ~tte =
          Standard Hagan β=1 formula — no α²/(24F²) term for lognormal backbone *)
       let correction =
         ((2.0 -. 3.0 *. rho *. rho) /. 24.0 *. nu *. nu)
-        +. (rho *. nu *. alpha /. (4.0 *. f))
+        +. (rho *. nu *. alpha /. 4.0)
       in
       Some (alpha *. (1.0 +. correction *. tte)))
     else (
-      (* General case *)
-      let sqrt_fk = Float.sqrt fk in
-      let z = nu /. alpha *. sqrt_fk *. log_fk in
+      (* General case. Hagan β=1: z = (ν/α)·ln(F/K). For general β it carries a
+         (FK)^((1-β)/2) factor, which is 1 at β=1 — multiplying by √(FK) here was
+         a bug that scaled z by ~F (≈100), exploding the OTM smile ~5×. The
+         existing qualitative tests (skew direction, positivity) all still passed
+         because they never checked an absolute IV. *)
+      let z = nu /. alpha *. log_fk in
       (* x(z) = ln((√(1 - 2ρz + z²) + z - ρ) / (1 - ρ)) *)
       let disc_sq = 1.0 -. 2.0 *. rho *. z +. z *. z in
       if Float.(disc_sq < 0.0) then Some alpha  (* degenerate — fall back to ATM *)
@@ -59,7 +61,7 @@ let implied_vol params ~f ~k ~tte =
         (* Standard Hagan β=1 correction — no α²(2-3ρ²)/(24FK) term for lognormal *)
         let correction =
           ((2.0 -. 3.0 *. rho *. rho) /. 24.0 *. nu *. nu)
-          +. (rho *. nu *. alpha /. (4.0 *. sqrt_fk))
+          +. (rho *. nu *. alpha /. 4.0)
         in
         Some (alpha *. z_over_xz *. (1.0 +. correction *. tte)))))
 

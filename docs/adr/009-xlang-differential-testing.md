@@ -154,9 +154,23 @@ uv run pytest tests/unit/trading/hedging/test_pricing_parity.py \
   exotic with a genuine two-sided twin**: `crypto/vol_surface.py` and
   `ocaml/lib/pricing/vol_surface.ml` implement the *identical* closed form, which
   is pure arithmetic, so parity is `1e-12` — the strongest possible signal.
-- **Heston / SABR / Bates / Rough Heston** — pending. No Python twin → validate
-  OCaml-self golden vectors *anchored by closed-form limits* (Heston σ→0 ≡ BS;
-  SABR ν→0 ≡ flat; put-call parity), at the looser quadrature/Hagan tolerances.
+- **Heston** — `heston_reference.json` (frozen-from-engine regression pin, 1e-9)
+  + `test_heston_vectors.ml` + `test_heston_parity.py`, kernel `price.heston` /
+  `iv.heston`. No Python twin, so correctness is anchored by closed-form limits:
+  vol-of-vol σ→0 ≡ BS (to ~3e-3, the Gauss-Laguerre quadrature floor) and
+  put-call parity (exact, 1e-9).
+- **SABR (Hagan β=1)** — `sabr_reference.json` + `test_sabr_vectors.ml` +
+  `test_sabr_parity.py`, kernel `price.sabr` / `iv.sabr`; anchored by ν→0 ≡ flat
+  α (exact) and ATM ≈ α. **This increment caught a real production bug**: `z`
+  carried a spurious `√(FK)` factor (the general-β `(FK)^((1-β)/2)`, which is 1
+  at β=1), scaling `z` by ~F and exploding the OTM smile ~5× (a 10%-OTM IV read
+  0.99 instead of 0.20). The pre-existing SABR tests all passed because every one
+  was *qualitative* (skew direction, positivity, self-consistent calibration) —
+  none checked an absolute IV. This is the differential-testing thesis in one
+  bug: a magnitude error invisible to relational tests, caught the instant an
+  absolute golden + a closed-form limit were added.
+- **Bates / Rough Heston** — pending, same OCaml-self-golden + closed-form-limit
+  template (Bates intensity→0 ≡ Heston; Rough Heston h→0.5 ≈ Heston at ~1e-2).
 
 ## Revisit triggers
 

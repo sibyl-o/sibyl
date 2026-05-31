@@ -1,0 +1,86 @@
+{
+  "_comment": "SABR (Hagan beta=1) implied-vol golden FROZEN from the OCaml engine (no Python twin), AFTER fixing the spurious sqrt(FK) factor in z. Regression pin; correctness anchored by closed-form limits in test_sabr_parity.py (nu->0 ~ flat alpha, ATM ~ alpha). See ADR-009.",
+  "tolerances": {
+    "iv": 1e-09
+  },
+  "vectors": [
+    {
+      "inputs": {
+        "alpha": 0.2,
+        "rho": -0.3,
+        "nu": 0.4,
+        "forward": 100,
+        "strike": 100,
+        "tte_days": 90
+      },
+      "expected": {
+        "iv": 0.2002728767123288
+      }
+    },
+    {
+      "inputs": {
+        "alpha": 0.2,
+        "rho": -0.3,
+        "nu": 0.4,
+        "forward": 100,
+        "strike": 110,
+        "tte_days": 90
+      },
+      "expected": {
+        "iv": 0.19566608390050724
+      }
+    },
+    {
+      "inputs": {
+        "alpha": 0.2,
+        "rho": -0.3,
+        "nu": 0.4,
+        "forward": 100,
+        "strike": 90,
+        "tte_days": 90
+      },
+      "expected": {
+        "iv": 0.20777543004937357
+      }
+    },
+    {
+      "inputs": {
+        "alpha": 0.25,
+        "rho": -0.5,
+        "nu": 0.35,
+        "forward": 100,
+        "strike": 100,
+        "tte_days": 30
+      },
+      "expected": {
+        "iv": 0.24990635702054795
+      }
+    },
+    {
+      "inputs": {
+        "alpha": 0.3,
+        "rho": 0.0,
+        "nu": 0.5,
+        "forward": 100,
+        "strike": 120,
+        "tte_days": 365
+      },
+      "expected": {
+        "iv": 0.3108452394975799
+      }
+    },
+    {
+      "inputs": {
+        "alpha": 0.15,
+        "rho": -0.6,
+        "nu": 0.6,
+        "forward": 100,
+        "strike": 80,
+        "tte_days": 180
+      },
+      "expected": {
+        "iv": 0.19441296252862697
+      }
+    }
+  ]
+}
