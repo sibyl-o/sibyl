@@ -60,6 +60,10 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       (** UTC YYYY-MM-DD of the last P&L-attribution publish; "" = never. *)
     ; mutable prev_attr_spot : float option
       (** Underlying spot (dollars) at the previous daily boundary, for dS. *)
+    ; mutable prev_attr_vol : float option
+      (** ATM implied vol at the previous daily boundary, for dVol (roadmap D4
+          vega attribution). [None] = no prior/uncalibrated → vega stays in the
+          residual that cycle. *)
     ; mutable day_open_equity_cents : int
       (** Equity (cents) at the previous daily boundary, for the day's total P&L. *)
     }
@@ -77,6 +81,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; pnl_accumulator = Pnl_attribution.create_accumulator ()
     ; last_attr_date = ""
     ; prev_attr_spot = None
+    ; prev_attr_vol = None
     ; day_open_equity_cents = 0
     }
 
@@ -187,8 +192,33 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       Net [portfolio_greeks ()] already folds in qty x contract-multiplier
       (see portfolio.ml), so it is passed as ONE synthetic position (qty=1) and
       [compute_daily]'s multiplier does only the residual dollars->cents (=100).
-      dVol=0.0 -> vega lands in [residual_cents]: there is no implied-vol feed
-      in the base loop, and fabricating one would corrupt the attribution. *)
+      dVol is the day-over-day change in the underlying's 30d ATM implied vol,
+      from a real SVI calibration ([today_atm_iv]); when that is unavailable
+      (no chain, underlying absent, fit fails, or no prior reference) it is 0.0
+      and vega lands in [residual_cents] — never fabricated. *)
+
+  (** Today's 30d ATM implied vol for [underlying], or [None] if it can't be
+      sourced cleanly. Reads the options chain already in IPC and runs the SAME
+      SVI calibration + ATM sampling the festina writer uses ([effective_iv]
+      BS-inverts free-Alpaca zero-IV chains). Runs once per UTC day from the
+      attribution publish, so the calibration cost is negligible. Fail-soft:
+      any gap returns [None] and the caller leaves vega in the residual. *)
+  let today_atm_iv bridge ~underlying ~spot : float option =
+    match Sibyl_ipc.Bridge.read_options_chain bridge with
+    | Ok (Some chain) ->
+      (match
+         List.find chain.tickers
+           ~f:(fun (td : Sibyl_ipc.Message.options_chain_ticker) ->
+             String.equal td.underlying underlying)
+       with
+       | None -> None
+       | Some td ->
+         let surface =
+           Live_surface.calibrate_underlying ~underlying ~spot ~contracts:td.contracts
+         in
+         Festina_writer.atm_iv_at_days surface ~tte_days:30.0)
+    | _ -> None
+
   let maybe_publish_pnl_attribution state ~bridge ~strategy ~pnl_tracker
         ~primary_underlying ~logger =
     match bridge, pnl_tracker, primary_underlying with
@@ -205,11 +235,17 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
         match spot_opt, state.prev_attr_spot with
         | Some spot, Some prev_spot ->
           let ds = spot -. prev_spot in
+          let today_vol = today_atm_iv b ~underlying ~spot in
+          let dvol =
+            match today_vol, state.prev_attr_vol with
+            | Some t, Some p -> t -. p
+            | _ -> 0.0 (* no clean current/prior ATM IV → vega stays in residual *)
+          in
           let greeks = strategy.Strategy_intf.portfolio_greeks () in
           let total_pnl_cents = equity - state.day_open_equity_cents in
           let daily =
             Pnl_attribution.compute_daily
-              ~positions:[ (greeks, ds, 0.0, 1, false) ]
+              ~positions:[ (greeks, ds, dvol, 1, false) ]
               ~total_pnl_cents
               ~date:today
               ()
@@ -226,14 +262,18 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
               ~fields:[ "date", `String today
                       ; "total_cents", `Int total_pnl_cents
                       ; "theta_cents", `Int daily.theta_pnl_cents
-                      ; "delta_cents", `Int daily.delta_pnl_cents ]);
+                      ; "delta_cents", `Int daily.delta_pnl_cents
+                      ; "vega_cents", `Int daily.vega_pnl_cents ]);
           state.prev_attr_spot <- Some spot;
+          state.prev_attr_vol <- today_vol;
           state.day_open_equity_cents <- equity;
           state.last_attr_date <- today
         | Some spot, None ->
-          (* First roll: record the reference snapshot, skip the publish (no
-             prior spot/equity -> no honest dS or day P&L yet). *)
+          (* First roll: record the reference snapshot (spot + ATM vol), skip
+             the publish (no prior spot/equity -> no honest dS/dVol or day P&L
+             yet). *)
           state.prev_attr_spot <- Some spot;
+          state.prev_attr_vol <- today_atm_iv b ~underlying ~spot;
           state.day_open_equity_cents <- equity;
           state.last_attr_date <- today
         | None, _ ->
