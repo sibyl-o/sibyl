@@ -1,15 +1,39 @@
 # ADR-007: OCaml Shared Quant Kernel — Transport
 
 **Date:** 2026-05-29
-**Status:** Accepted (Phases A0 + A2 shipped; A1/A3 planned)
+**Status:** Accepted (Phases A0 + A2 shipped, incl. the shared UDS daemon; A1/A3 shipped per ADR-009/010)
 **A2 update (2026-05-29):** the persistent `sibyl-dx serve` daemon landed. Request
 handlers were extracted into `ocaml/lib/kernel/handlers.ml` (`Sibyl_kernel.Handlers`,
 pure + unit-tested) so the one-shot `nn-forward` subcommand and the daemon share one
-dispatch path. Methods: `ping`, `nn.forward`, `price.bs`, `iv.bs`, `price.heston`
-(adding SABR/Bates/SVI is one dispatch arm each). Python client: `DxKernel` /
-`get_kernel()` in `src/sibyl/ocaml/kernel.py` — long-lived `Popen`, lock-serialized,
-`select`-bounded reads, restart-on-crash. Transport is stdio Popen-per-process; the
-optional shared UDS daemon + `sibyl-dx-kernel.service` remain future work.
+dispatch path. Methods now span the full pricer set: `ping`, `nn.forward`,
+`price.bs`/`iv.bs`, `price.heston`/`iv.heston`, `svi.total_variance`/`svi.iv`,
+`price.sabr`/`iv.sabr`, `price.american`, `price.bates`, `price.rough_heston`. Python
+client: `DxKernel` / `get_kernel()` in `src/sibyl/ocaml/kernel.py` — long-lived,
+lock-serialized, `select`-bounded reads, transparent rebuild-on-crash.
+**A2 shared-socket update (2026-05-31):** the optional Unix-domain-socket transport
+shipped. `sibyl-dx serve -socket PATH` listens on a UDS, **one OS thread per
+connection** (the handlers are pure, so concurrent connections share no mutable
+state), so the whole `sibyl-dx` fleet can price off ONE warm kernel instead of each
+client spawning its own. `DxKernel(socket_path=…)` / `$SIBYL_DX_KERNEL_SOCK` connects
+to it and **falls back to spawning a private stdio daemon** when the socket is
+down/absent (latency degrades, correctness does not; on the next request after the
+daemon recovers the client re-attaches to the socket and reaps the fallback —
+`_reset_transport` tears down both transports so they stay mutually exclusive).
+Shipped under `deploy/systemd-user/sibyl-dx-kernel.service`, off the hot path until
+the fleet opts in (deploy/README.md "Shared quant-kernel activation"). Blocking
+`Core_unix` sockets + `Caml_threads.Thread`, deliberately not Async (same
+`printf`-shadowing rationale as the stdio loop). Hardening (after an adversarial
+diff review): SIGPIPE ignored so a client hangup raises `EPIPE` on one connection
+instead of killing the daemon; the accept loop backs off on error and exits
+non-zero after a sustained failure run so systemd restarts a wedged listen fd
+(rather than spinning a CPU, which would never trip `Restart=always`); a connection
+cap bounds thread growth from a misbehaving same-user client; the socket is created
+0600 fail-closed (umask before bind, not just chmod); an empty `-socket` path exits
+with a message instead of crash-looping on a bad `bind`. There is deliberately **no
+idle read timeout** — a healthy `DxKernel` holds its connection open and idle
+between calls, so reaping idle connections would break the warm-client model; the
+trust boundary is the 0600 socket (single same-user host), and the cap is the
+thread-growth backstop.
 **Builds on:** the OCaml DX engine (`ocaml/`), the file-IPC bridge (`ocaml/lib/ipc/bridge.ml` ↔ `src/sibyl/ipc/bridge.py`), and the existing cross-language correctness pattern (`tests/shared_test_vectors/bs_reference.json`, validated by both `src/sibyl/pricing/bs.py` and `ocaml/lib/pricing/black_scholes.ml`).
 
 ## Context
@@ -53,12 +77,14 @@ rolled out in phases. The transport itself is the decision; the math stays exact
   `Sibyl_pricing.{Black_scholes,Heston,Sabr,Bates,Rough_heston,Vol_surface}`. First use is
   *validation* (cross-check the Python hand-rolls), not migration.
 
-- **A2 (planned): persistent `sibyl-dx serve` daemon** — newline-delimited JSON-RPC over stdio
+- **A2 (shipped): persistent `sibyl-dx serve` daemon** — newline-delimited JSON-RPC
   (blocking `In_channel`/`Out_channel` + explicit flush, **not** Async — Async shadows `printf` with
-  a buffered writer; documented at `bin/main.ml:16-19`), method dispatch, content-hash weight cache.
-  Amortizes the ~30-80 ms Core process startup to sub-ms per call, which unblocks the per-tick
-  hedge/market-maker hot paths. Optional Unix-domain-socket transport reusing the `copy_signals.sock`
-  pattern (`ocaml/lib/ipc/bridge.ml`), under a `sibyl-dx-kernel.service` unit.
+  a buffered writer; documented at `bin/main.ml:16-19`), method dispatch via the shared
+  `Sibyl_kernel.Handlers.dispatch`. Amortizes the ~30-80 ms Core process startup to sub-ms per call,
+  which unblocks the per-tick hedge/market-maker hot paths. Two transports off the SAME dispatch:
+  **stdio** (`serve`, one private daemon per client — the `DxKernel` default + fallback) and a
+  **shared Unix-domain socket** (`serve -socket PATH`, thread-per-connection) under
+  `deploy/systemd-user/sibyl-dx-kernel.service`, so one warm kernel serves the whole fleet.
 
 - **Rejected: `ocaml-ctypes` / shared-object FFI.** Embedding the Core/Async runtime + its GC in the
   CPython address space is fragile (two runtimes, signal/scheduler conflicts), needs flexdll/`-fPIC`

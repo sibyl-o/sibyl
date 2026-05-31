@@ -15,6 +15,7 @@
   core
   core_unix
   core_unix.command_unix
+  threads.posix
   async
   ppx_yojson_conv_lib
   sibyl_contract
