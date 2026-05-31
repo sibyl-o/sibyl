@@ -18,7 +18,9 @@ References:
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -88,12 +90,18 @@ class StressScenarioGenerator:
         self,
         historical_returns: np.ndarray,
         asset_names: list[str],
+        *,
+        rbridge: Any | None = None,
     ) -> list[StressScenario]:
         """Generate stress scenarios using the configured method.
 
         Args:
             historical_returns: (n_days, n_assets) matrix of daily returns.
             asset_names: Asset name for each column.
+            rbridge: Optional :class:`sibyl.ipc.r_bridge.RBridge`. When supplied
+                (and the copula generator is active), the dependence structure is
+                drawn from a multivariate-t copula fitted in R (heavier joint
+                tails); on any failure it falls through to the Gaussian copula.
 
         Returns:
             List of :class:`StressScenario` instances.
@@ -111,7 +119,7 @@ class StressScenarioGenerator:
         if method == "tail":
             return self.tail_scenarios(returns, self.config.tail_percentile)
         # default: copula
-        return self.copula_scenarios(returns, self.config.n_scenarios)
+        return self.copula_scenarios(returns, self.config.n_scenarios, rbridge=rbridge)
 
     def historical_replay(
         self,
@@ -191,8 +199,10 @@ class StressScenarioGenerator:
         self,
         returns: np.ndarray,
         n: int,
+        rbridge: Any | None = None,
     ) -> list[StressScenario]:
-        """Generate synthetic scenarios via Gaussian copula.
+        """Generate synthetic scenarios via a Gaussian (or, with ``rbridge``, a
+        Student-t) copula.
 
         Steps:
             1. Compute Spearman rank correlations.
@@ -249,11 +259,25 @@ class StressScenarioGenerator:
         z = self._rng.standard_normal((n, n_assets))
         correlated_z = z @ L.T  # (n, n_assets)
 
-        # 4. Back-transform via empirical marginals
-        # Map standard normal quantiles to empirical return quantiles
-        from scipy.stats import norm  # local import to keep top-level lightweight
+        # 4. Back-transform via empirical marginals (shared by both copulas).
+        # roadmap Thread C: with an R worker, fit a t-copula and draw the
+        # dependence from a multivariate-t (heavier JOINT tails — coincident
+        # crashes) instead of the Gaussian copula. On any failure, nu is None and
+        # the Gaussian path runs unchanged (no behavior change without rbridge).
+        nu = self._fit_t_copula_via_rbridge(returns, rbridge) if rbridge is not None else None
+        if nu is not None:
+            from scipy.stats import t as student_t
 
-        uniform = norm.cdf(correlated_z)  # (n, n_assets) in [0, 1]
+            # Multivariate-t = correlated normal scaled by sqrt(nu / chi2_nu).
+            g = self._rng.chisquare(nu, size=n) / nu
+            t_samples = correlated_z / np.sqrt(g)[:, None]
+            uniform = student_t.cdf(t_samples, df=nu)  # (n, n_assets) in [0, 1]
+            scenario_type = "synthetic_t"
+        else:
+            from scipy.stats import norm  # local import to keep top-level lightweight
+
+            uniform = norm.cdf(correlated_z)  # (n, n_assets) in [0, 1]
+            scenario_type = "synthetic"
         sorted_returns = np.sort(returns, axis=0)  # (n_days, n_assets)
 
         synthetic = np.empty((n, n_assets), dtype=np.float64)
@@ -274,13 +298,37 @@ class StressScenarioGenerator:
                 StressScenario(
                     returns=ret,
                     probability=1.0 / n,
-                    scenario_type="synthetic",
+                    scenario_type=scenario_type,
                     severity=severity,
                     label=f"copula_{i}",
                 )
             )
 
         return scenarios
+
+    def _fit_t_copula_via_rbridge(self, returns: np.ndarray, rbridge: Any) -> float | None:
+        """Fit a Student-t copula via the R worker and return its degrees of
+        freedom ``nu``. On ANY failure (worker absent, ``copula`` missing,
+        malformed response, out-of-range ``nu``) returns ``None`` so
+        :meth:`copula_scenarios` falls back to the Gaussian copula (the no-R path
+        is byte-for-byte unchanged)."""
+        if returns.ndim != 2 or returns.shape[1] < 2 or returns.shape[0] < 30:
+            return None
+        try:
+            res = rbridge.fit_copula(returns.tolist())
+        except Exception:
+            logger.warning("R t-copula fit failed; falling back to Gaussian copula", exc_info=True)
+            return None
+        try:
+            nu = float(res["nu"])
+        except (KeyError, TypeError, ValueError):
+            logger.warning("R copula result malformed (%r); Gaussian fallback", res)
+            return None
+        # Clamp to a sane t-copula df range; outside it the draw is unstable or
+        # indistinguishable from Gaussian, so prefer the Gaussian path.
+        if not math.isfinite(nu) or nu < 2.0 or nu > 100.0:
+            return None
+        return nu
 
     def tail_scenarios(
         self,

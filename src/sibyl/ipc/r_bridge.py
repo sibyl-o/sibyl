@@ -190,6 +190,27 @@ class RBridge:
         result: dict[str, Any] = self.request("fit_garch", {"returns": returns})
         return result
 
+    def fit_copula(self, returns_matrix: list[list[float]]) -> dict[str, Any]:
+        """Fit a multivariate Student-t copula via the R ``copula`` package
+        (roadmap Thread C). ``returns_matrix`` is rows of per-asset returns
+        (n_obs × n_assets). Returns the fitted degrees of freedom ``nu`` — the
+        tail-heaviness knob ``risk.stress_scenarios`` uses to draw multivariate-t
+        scenarios (heavier joint tails than the Gaussian copula). Callers keep
+        the Gaussian path as the fallback when the worker (or copula) is absent.
+        """
+        result: dict[str, Any] = self.request("fit_copula", {"returns_matrix": returns_matrix})
+        return result
+
+    def fit_cointegration(self, series1: list[float], series2: list[float]) -> dict[str, Any]:
+        """Engle-Granger cointegration test via ``urca`` (roadmap Thread C):
+        OLS hedge ratio + an ADF unit-root test on the residuals. Returns
+        ``hedge_ratio`` / ``adf_stat`` / ``adf_crit_5pct`` / ``cointegrated``.
+        """
+        result: dict[str, Any] = self.request(
+            "fit_cointegration", {"series1": series1, "series2": series2}
+        )
+        return result
+
     def close(self) -> None:
         with self._lock:
             self._kill_proc()
