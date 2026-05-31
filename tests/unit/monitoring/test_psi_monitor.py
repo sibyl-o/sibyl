@@ -13,6 +13,8 @@ from sibyl.monitoring.psi_monitor import (
     FeaturePSI,
     FeaturePSIMonitor,
     PSIDriftResult,
+    load_psi_monitor,
+    save_psi_reference,
 )
 
 # ---------------------------------------------------------------------------
@@ -738,3 +740,45 @@ class TestFeatureHealthCheckerPSIIntegration:
         result = checker.check_features({"x": 1.0, "y": 2.0})
         assert result.psi_result is None
         assert not result.psi_drift_detected
+
+
+# ---------------------------------------------------------------------------
+# save_psi_reference / load_psi_monitor (roadmap B2 trainer↔model helpers)
+# ---------------------------------------------------------------------------
+
+
+class TestSaveLoadPsiReference:
+    def test_roundtrip(self, tmp_path) -> None:
+        rng = np.random.default_rng(0)
+        df = pd.DataFrame(
+            {
+                "f1": rng.normal(size=200),
+                "f2": rng.normal(size=200),
+                "ignore_me": rng.normal(size=200),
+            }
+        )
+        save_psi_reference(tmp_path, df, ["f1", "f2"])
+        assert (tmp_path / "psi_reference.npz").exists()
+
+        monitor = load_psi_monitor(tmp_path)
+        assert monitor is not None
+        # Only the named feature columns are referenced (ignore_me excluded).
+        assert set(monitor.feature_names) == {"f1", "f2"}
+        # check() runs on a same-shaped feature dict without error.
+        assert monitor.check({"f1": 0.0, "f2": 0.0}) is not None
+
+    def test_load_missing_is_none(self, tmp_path) -> None:
+        assert load_psi_monitor(tmp_path) is None
+
+    def test_save_no_matching_columns_writes_nothing(self, tmp_path) -> None:
+        df = pd.DataFrame({"a": [1.0, 2.0, 3.0]})
+        save_psi_reference(tmp_path, df, ["does_not_exist"])
+        assert not (tmp_path / "psi_reference.npz").exists()
+
+    def test_save_failure_is_failsoft(self, tmp_path) -> None:
+        # A non-existent parent dir would raise on write; save_psi_reference must
+        # swallow it (PSI must never block model saving). No file, no raise.
+        bad = tmp_path / "nope" / "deeper"
+        df = pd.DataFrame({"f1": [1.0, 2.0, 3.0]})
+        save_psi_reference(bad, df, ["f1"])
+        assert not (bad / "psi_reference.npz").exists()

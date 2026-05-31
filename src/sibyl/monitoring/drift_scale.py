@@ -54,3 +54,33 @@ def drift_scale_from_psi(result: Any, *, floor: float = 1.0, cap: float = 2.0) -
         return floor
     frac = min((max_psi - _STABLE_PSI) / (_SIGNIFICANT_PSI - _STABLE_PSI), 1.0)
     return floor + (cap - floor) * frac
+
+
+def drift_scale_for(monitor: Any, features: Any, *, floor: float = 1.0, cap: float = 2.0) -> float:
+    """Fail-soft ``drift_scale`` for a model's ``predict_full`` emit (roadmap B2).
+
+    Feeds this prediction's ``features`` (a ``{name: value}`` mapping) into the
+    model's :class:`~sibyl.monitoring.psi_monitor.FeaturePSIMonitor` and maps the
+    result through :func:`drift_scale_from_psi`. This is the shared one-liner the
+    NFL/NHL/MLB/equities ``predict_full`` methods call (crypto predates it and
+    keeps its inline version).
+
+    Fail-soft to ``floor`` (1.0, an exact Kelly no-op) whenever ``monitor`` is
+    ``None`` (no ``psi_reference.npz`` shipped yet), the features are empty, or
+    anything raises — so the rollout is byte-identically inert until a domain's
+    trainer writes a reference. Non-numeric / ``None`` feature values are dropped
+    before the PSI check.
+    """
+    if monitor is None or not features:
+        return floor
+    try:
+        clean = {
+            k: float(v)
+            for k, v in features.items()
+            if isinstance(v, (int, float)) and not isinstance(v, bool)
+        }
+        if not clean:
+            return floor
+        return drift_scale_from_psi(monitor.check(clean), floor=floor, cap=cap)
+    except Exception:
+        return floor

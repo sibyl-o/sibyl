@@ -95,6 +95,9 @@ class EquitiesPredictionModel(PredictionModel):
         # ``load()`` via ``read_feature_schema(model_dir)`` — None for legacy
         # model directories that pre-date the per-trainer schema wiring.
         self._feature_schema: Any | None = None
+        # roadmap B2: feature-drift monitor (PSI). None until load() finds a
+        # psi_reference.npz from the trainer; fail-soft (drift_scale → 1.0).
+        self._psi_monitor: Any = None
         # Don't re-warn on identical drift on every predict call — surface
         # the schema mismatch once per (model_dir, frozenset(diff)) instance.
         self._schema_warn_seen: set[str] = set()
@@ -261,6 +264,11 @@ class EquitiesPredictionModel(PredictionModel):
             except Exception:  # noqa: BLE001
                 logger.debug("read_feature_schema failed for %s", model_path, exc_info=True)
                 self._feature_schema = None
+
+            # roadmap B2: load the drift reference if the trainer wrote one.
+            from sibyl.monitoring.psi_monitor import load_psi_monitor
+
+            self._psi_monitor = load_psi_monitor(model_path)
 
             self._loaded = True
             logger.info(
@@ -707,9 +715,14 @@ class EquitiesPredictionModel(PredictionModel):
         feature_frac = features_present / features_total if features_total > 0 else 0.0
         confidence = max(0.1, min(1.0, feature_frac))
 
+        # roadmap B2: drift_scale (>= 1.0) de-levers Kelly under feature drift
+        # via directional.py; 1.0 (no monitor / no drift) = exact no-op.
+        from sibyl.monitoring.drift_scale import drift_scale_for
+
         return {
             "probability": prob,
             "confidence": confidence,
+            "drift_scale": drift_scale_for(self._psi_monitor, features),
             "raw_probability": raw_prob,
             "expert_probs": expert_probs,
             "features_present": features_present,

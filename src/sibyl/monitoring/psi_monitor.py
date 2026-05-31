@@ -567,3 +567,53 @@ class FeaturePSIMonitor:
     def has_reference(self) -> bool:
         """True if ``set_reference()`` has been called and produced >= 1 feature."""
         return len(self._feature_names) > 0
+
+
+# ── trainer/model B2 helpers ────────────────────────────────────────────────
+# Shared write/read of a domain's drift reference, so the NFL/NHL/MLB/equities
+# trainers and models reuse one code path instead of copying the inline blocks
+# crypto shipped first. All fail-soft: a PSI failure never blocks training or
+# prediction — drift monitoring is purely additive.
+
+
+def save_psi_reference(
+    output_dir: str | Path,
+    train_df: pd.DataFrame,
+    feature_names: list[str],
+) -> None:
+    """Fit + save a :class:`FeaturePSIMonitor` reference (roadmap B2 rollout).
+
+    Writes ``<output_dir>/psi_reference.npz`` from the named feature columns
+    present in ``train_df``. The next time the model ``load()``s, drift-aware
+    Kelly de-levering activates (until then it is an exact no-op). Silently skips
+    on any error so a PSI failure never blocks model saving.
+    """
+    try:
+        available = [f for f in feature_names if f in train_df.columns]
+        if not available:
+            logger.debug("PSI reference: no feature columns in train_df, skipping")
+            return
+        monitor = FeaturePSIMonitor()
+        monitor.set_reference(train_df[available])
+        path = Path(output_dir) / "psi_reference.npz"
+        monitor.save_reference(path)
+        logger.info("PSI reference saved to %s (%d features)", path, len(available))
+    except Exception:
+        logger.warning("PSI reference save failed (non-critical), skipping", exc_info=True)
+
+
+def load_psi_monitor(model_dir: str | Path) -> FeaturePSIMonitor | None:
+    """Load ``<model_dir>/psi_reference.npz`` into a monitor, or ``None``.
+
+    Fail-soft: returns ``None`` when the file is absent (the steady state until a
+    domain's trainer writes one) or unreadable, so drift monitoring is opt-in and
+    never blocks model loading.
+    """
+    try:
+        path = Path(model_dir) / "psi_reference.npz"
+        if not path.exists():
+            return None
+        return FeaturePSIMonitor.load_reference(str(path))
+    except Exception:
+        logger.warning("PSI reference load failed (drift disabled)", exc_info=True)
+        return None
