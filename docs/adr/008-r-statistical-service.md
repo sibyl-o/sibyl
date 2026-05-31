@@ -97,6 +97,9 @@ restored.
   real round-trip is **gmk-verified after `renv::install` + `renv::snapshot`**
   (`copula` and `urca` are not on the Mac box and CI does not `renv::restore`).
   Mac/CI coverage is the Python integration + Gaussian fallback via fake bridges.
+  The gmk activation (install all three, snapshot, verify each round-trip) is a
+  one-command operator runbook: `docs/runbooks/r_worker_stats_libs.md` +
+  `scripts/verify_r_worker_libs.py` (`--require rugarch,copula,urca` to gate it).
 - ~~`sample_posterior`~~ → **landed Python-side instead (roadmap B2).** The
   Bayesian experts already hold the full posterior draws, so drift-aware
   credible intervals (`BayesianExpert.credible_interval_live`) are computed
