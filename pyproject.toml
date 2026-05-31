@@ -82,7 +82,7 @@ rl = [
 dashboard = ["fastapi>=0.136.3", "uvicorn[standard]>=0.34", "prometheus-client>=0.25.0"]
 visual-audit = ["playwright>=1.60.0"]
 openclaw = [
-    "mcp>=1.27.1",
+    "mcp>=1.27.2",
     "python-multipart>=0.0.29",
     "lancedb>=0.30.2",
     "pyarrow>=15",
