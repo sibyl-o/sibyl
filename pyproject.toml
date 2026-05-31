@@ -125,7 +125,7 @@ dev = [
     # GAP-7 (audit 2026-05-29) — bandit SAST, the free-tier substitute for
     # the (tier-gated) GitHub CodeQL. medium+ severity/confidence; 7
     # false-positive rule classes skipped in [tool.bandit] (see that block).
-    "bandit>=1.8",
+    "bandit>=1.9.4",
     # Phase L.27 — pytest-testmon tracks per-test source coverage and
     # only re-runs tests whose covered source has changed since the last
     # run. OPT-IN only: pass ``--testmon`` locally. NOTE (audit 2026-05-29):
