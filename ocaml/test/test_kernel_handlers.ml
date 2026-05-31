@@ -190,6 +190,30 @@ let test_american () =
     let eu = num (member "european_price" r) in
     Alcotest.(check bool) "american >= european > 0" true Float.(am >= eu && eu > 0.0)
 
+let test_bates () =
+  let p =
+    `Assoc
+      [ "spot", `Float 100.0; "strike", `Float 100.0; "v0", `Float 0.04
+      ; "kappa", `Float 1.5; "theta", `Float 0.04; "sigma", `Float 0.3
+      ; "rho", `Float (-0.6); "intensity", `Float 0.5; "jump_mean", `Float (-0.10)
+      ; "jump_vol", `Float 0.15; "tte_days", `Float 90.0; "rate", `Float 0.05 ]
+  in
+  match dispatch "price.bates" p with
+  | Error e -> Alcotest.failf "price.bates failed: %s" e
+  | Ok r -> Alcotest.(check bool) "bates price positive" true Float.(num (member "price" r) > 0.0)
+
+let test_rough_heston () =
+  let p =
+    `Assoc
+      [ "spot", `Float 100.0; "strike", `Float 100.0; "v0", `Float 0.04
+      ; "kappa", `Float 1.5; "theta", `Float 0.04; "sigma", `Float 0.3
+      ; "rho", `Float (-0.6); "h", `Float 0.10; "tte_days", `Float 90.0; "rate", `Float 0.05 ]
+  in
+  match dispatch "price.rough_heston" p with
+  | Error e -> Alcotest.failf "price.rough_heston failed: %s" e
+  | Ok r ->
+    Alcotest.(check bool) "rough_heston price positive" true Float.(num (member "price" r) > 0.0)
+
 let test_unknown_method () =
   match dispatch "bogus.method" (`Assoc []) with
   | Ok _ -> Alcotest.fail "unknown method should error"
@@ -217,6 +241,8 @@ let () =
         ; Alcotest.test_case "svi_iv" `Quick test_svi_iv
         ; Alcotest.test_case "svi_iv_rejects_nonpositive_tte" `Quick test_svi_iv_rejects_nonpositive_tte
         ; Alcotest.test_case "american" `Quick test_american
+        ; Alcotest.test_case "bates" `Quick test_bates
+        ; Alcotest.test_case "rough_heston" `Quick test_rough_heston
         ; Alcotest.test_case "unknown_method" `Quick test_unknown_method
         ; Alcotest.test_case "missing_field" `Quick test_missing_field
         ] )

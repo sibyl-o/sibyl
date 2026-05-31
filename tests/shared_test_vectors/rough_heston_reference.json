@@ -1,0 +1,98 @@
+{
+  "_comment": "Rough Heston (fractional vol, Adams solver) golden FROZEN from the OCaml engine (no Python twin). Regression pin; correctness anchored by closed-form limit in test_rough_heston_parity.py (h->0.5 ~ Heston, at the Adams discretization tolerance). n_steps=200 default \u2014 golden is for that grid.",
+  "tolerances": {
+    "price": 1e-09
+  },
+  "vectors": [
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 100,
+        "v0": 0.04,
+        "kappa": 1.5,
+        "theta": 0.04,
+        "sigma": 0.3,
+        "rho": -0.6,
+        "h": 0.1,
+        "tte_days": 90,
+        "rate": 0.05,
+        "is_put": false
+      },
+      "expected": {
+        "price": 5.3570278589813825
+      }
+    },
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 110,
+        "v0": 0.04,
+        "kappa": 1.5,
+        "theta": 0.04,
+        "sigma": 0.3,
+        "rho": -0.6,
+        "h": 0.1,
+        "tte_days": 90,
+        "rate": 0.05,
+        "is_put": false
+      },
+      "expected": {
+        "price": 1.327776697603099
+      }
+    },
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 90,
+        "v0": 0.04,
+        "kappa": 1.5,
+        "theta": 0.04,
+        "sigma": 0.3,
+        "rho": -0.6,
+        "h": 0.15,
+        "tte_days": 90,
+        "rate": 0.05,
+        "is_put": true
+      },
+      "expected": {
+        "price": 1.3274771627299755
+      }
+    },
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 100,
+        "v0": 0.09,
+        "kappa": 1.0,
+        "theta": 0.09,
+        "sigma": 0.4,
+        "rho": -0.5,
+        "h": 0.2,
+        "tte_days": 180,
+        "rate": 0.03,
+        "is_put": false
+      },
+      "expected": {
+        "price": 9.45083615373234
+      }
+    },
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 100,
+        "v0": 0.04,
+        "kappa": 2.0,
+        "theta": 0.04,
+        "sigma": 0.3,
+        "rho": -0.7,
+        "h": 0.05,
+        "tte_days": 30,
+        "rate": 0.05,
+        "is_put": false
+      },
+      "expected": {
+        "price": 3.766348296282999
+      }
+    }
+  ]
+}
