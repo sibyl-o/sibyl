@@ -25,6 +25,7 @@ _REPO = Path(__file__).resolve().parents[3]
 _ALLOWED_PRODUCERS = {
     "src/sibyl/execution/live_trader.py",  # phase 2: fill + settlement producers
     "scripts/paper_equities.py",  # phase 3: equities residual 'adjustment' producer
+    "src/sibyl/cli/copy_cli.py",  # phase 3 follow-up: copy-book 'adjustment' producer
     # The module that DEFINES append_event is not itself a producer, but the
     # grep matches its def/usage — allow it.
     "src/sibyl/learning/paper_ledger.py",

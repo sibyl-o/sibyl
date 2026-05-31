@@ -18,6 +18,7 @@ from sibyl.learning.paper_ledger import (
     fold_to_tracker,
     idempotency_key,
     load_events,
+    reconcile_on_boot,
     seed_events_from_tracker,
 )
 from sibyl.markets.base import Side
@@ -352,3 +353,84 @@ def test_append_fail_soft_on_db_error():
         is False
     )
     assert load_events("crypto", db=_BrokenDB()) == []
+
+
+class TestReconcileOnBoot:
+    """ADR-009 phase 5 cutover: fold-vs-checkpoint reconciliation at boot."""
+
+    def test_agreeing_log_returns_checkpoint_unchanged(self):
+        db = _FakeDB()
+        ckpt = PnLTracker(initial_equity_cents=100_000)
+        ckpt.record_fill("X", Side.YES, 60, 10)
+        for ev in seed_events_from_tracker("crypto", ckpt, TS):
+            append_event(ev, db=db)
+        out = reconcile_on_boot("crypto", ckpt, db=db)
+        assert out is ckpt  # unchanged object — log adds nothing
+
+    def test_empty_log_returns_checkpoint(self):
+        db = _FakeDB()
+        ckpt = PnLTracker(initial_equity_cents=100_000)
+        ckpt.record_fill("X", Side.YES, 60, 10)
+        out = reconcile_on_boot("crypto", ckpt, db=db)
+        assert out is ckpt
+
+    def test_disagreement_fold_wins(self):
+        db = _FakeDB()
+        # Checkpoint says realized=0 (only an open); log says a close happened.
+        ckpt = PnLTracker(initial_equity_cents=100_000)
+        ckpt.record_fill("X", Side.YES, 60, 10)  # open only → realized 0
+        append_event(LedgerEvent("crypto", "fill", "X", "yes", 10, 60, TS, "k1"), db=db)
+        append_event(
+            LedgerEvent("crypto", "fill", "X", "no", 10, 30, TS, "k2"), db=db
+        )  # close +100
+        out = reconcile_on_boot("crypto", ckpt, db=db)
+        assert out is not ckpt  # replaced by the fold
+        assert out.realized_pnl_cents == 100  # the fold's realized wins
+
+    def test_disagreement_preserves_aux_state(self):
+        db = _FakeDB()
+        ckpt = PnLTracker(initial_equity_cents=100_000)
+        ckpt.record_fill("X", Side.YES, 60, 10)
+        ckpt._auxiliary = {"kill_switch": {"triggered": True}, "drawdown": None}
+        append_event(LedgerEvent("crypto", "fill", "X", "yes", 10, 60, TS, "k1"), db=db)
+        append_event(LedgerEvent("crypto", "fill", "X", "no", 10, 30, TS, "k2"), db=db)
+        out = reconcile_on_boot("crypto", ckpt, db=db)
+        # Non-ledger aux state carried forward onto the winning fold.
+        assert out._auxiliary["kill_switch"] == {"triggered": True}
+
+    def test_error_returns_checkpoint(self):
+        class _BrokenDB:
+            def transaction(self):
+                raise RuntimeError("pg down")
+
+        ckpt = PnLTracker(initial_equity_cents=100_000)
+        ckpt.record_fill("X", Side.YES, 60, 10)
+        # load_events fails-soft to [] → empty → returns checkpoint.
+        out = reconcile_on_boot("crypto", ckpt, db=_BrokenDB())
+        assert out is ckpt
+
+    def test_partial_log_does_not_clobber_checkpoint(self):
+        """COMPLETENESS GUARD: a seeded (partial) log folds to LOWER realized
+        than the checkpoint — it must NOT win (would wipe valid history)."""
+        db = _FakeDB()
+        # Checkpoint carries real realized history (e.g. +5000 from past closes).
+        ckpt = PnLTracker(initial_equity_cents=100_000)
+        ckpt._realized_pnl_cents = 5000
+        ckpt._cash_cents = 105_000
+        # Log was seeded from the open book only → realized ~0 (one open fill).
+        append_event(LedgerEvent("crypto", "fill", "X", "yes", 10, 60, TS, "seed1"), db=db)
+        out = reconcile_on_boot("crypto", ckpt, db=db)
+        # Fold realized (0) << checkpoint realized (5000) → keep checkpoint.
+        assert out is ckpt
+        assert out.realized_pnl_cents == 5000
+
+    def test_fold_more_complete_still_wins(self):
+        """When the fold's realized is HIGHER (more complete), it still wins."""
+        db = _FakeDB()
+        ckpt = PnLTracker(initial_equity_cents=100_000)
+        ckpt.record_fill("X", Side.YES, 60, 10)  # open only → realized 0
+        append_event(LedgerEvent("crypto", "fill", "X", "yes", 10, 60, TS, "k1"), db=db)
+        append_event(LedgerEvent("crypto", "fill", "X", "no", 10, 30, TS, "k2"), db=db)  # +100
+        out = reconcile_on_boot("crypto", ckpt, db=db)
+        assert out is not ckpt
+        assert out.realized_pnl_cents == 100

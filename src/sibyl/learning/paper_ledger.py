@@ -338,3 +338,76 @@ def fold_realized_matches(
     if not ok:
         logger.warning("paper_ledger realized-only fold MISMATCH: %s", detail)
     return ok, detail
+
+
+def reconcile_on_boot(
+    domain: str,
+    checkpoint_tracker: PnLTracker,
+    *,
+    tolerance_cents: int = 5,
+    account: str = "paper",
+    db: object | None = None,
+) -> PnLTracker:
+    """ADR-009 phase 5 cutover: return the AUTHORITATIVE tracker at boot.
+
+    Gated by the caller (``SIBYL_PAPER_LEDGER_CANONICAL=1``). Folds the log and
+    compares to the checkpoint-loaded tracker:
+
+    * agree within tolerance (or empty log) → return the checkpoint tracker
+      unchanged (the log adds nothing; safe).
+    * disagree → the FOLD WINS. We log a CRITICAL warning (the checkpoint and
+      the event log diverged — a real incident) and return the folded tracker,
+      because the append-only log is the canonical source once cutover is on.
+
+    The fold preserves the checkpoint's auxiliary state (kill-switch /
+    drawdown / tracked_orders) since those are not ledger-derived. Returns the
+    checkpoint tracker untouched on any error — cutover must never brick boot.
+    """
+    try:
+        events = load_events(domain, account=account, db=db)
+        if not events:
+            return checkpoint_tracker
+        folded = fold_to_tracker(events, checkpoint_tracker._initial_equity_cents)  # noqa: SLF001
+        cash_delta = folded._cash_cents - checkpoint_tracker._cash_cents  # noqa: SLF001
+        realized_delta = folded.realized_pnl_cents - checkpoint_tracker.realized_pnl_cents
+        if abs(cash_delta) <= tolerance_cents and abs(realized_delta) <= tolerance_cents:
+            return checkpoint_tracker
+        # COMPLETENESS GUARD (critical, adversarial-review finding): "fold wins"
+        # is only safe when the fold is at least as COMPLETE as the checkpoint.
+        # A shadow log is SEEDED from open positions only (seed_events_from_tracker
+        # cannot reconstruct closed-trade history), so a freshly-seeded log folds
+        # to realized≈0. If the fold's realized is materially LOWER than the
+        # checkpoint's, the log is presumptively partial — NOT more authoritative,
+        # just less complete. Clobbering here would wipe valid realized history
+        # (e.g. the first settlement after a seed). Refuse: keep the checkpoint.
+        # The soak (fold_matches_tracker, run continuously) is the right place to
+        # detect genuine drift; cutover must never DESTROY history on a partial log.
+        if realized_delta < -tolerance_cents:
+            logger.warning(
+                "paper_ledger reconcile_on_boot: fold realized (%dc) < checkpoint "
+                "realized (%dc) for %s — log is partial/seeded, NOT more "
+                "authoritative; keeping checkpoint to avoid clobbering valid history.",
+                folded.realized_pnl_cents,
+                checkpoint_tracker.realized_pnl_cents,
+                domain,
+            )
+            return checkpoint_tracker
+        logger.critical(
+            "paper_ledger CANONICAL cutover: fold ≠ checkpoint for %s "
+            "(Δcash=%dc Δrealized=%dc) — FOLD WINS (log is canonical). "
+            "checkpoint=%s fold=%s",
+            domain,
+            cash_delta,
+            realized_delta,
+            checkpoint_tracker.summary(),
+            folded.summary(),
+        )
+        # Carry forward non-ledger auxiliary state + unrealized (mark-to-market
+        # is recomputed each cycle anyway, but keep the checkpoint's last value).
+        folded._auxiliary = checkpoint_tracker._auxiliary  # noqa: SLF001
+        folded._unrealized_pnl_cents = checkpoint_tracker._unrealized_pnl_cents  # noqa: SLF001
+        folded._pnl_history = checkpoint_tracker._pnl_history  # noqa: SLF001
+        return folded
+    except Exception:  # noqa: BLE001 — cutover must never brick boot
+        logger.warning("paper_ledger reconcile_on_boot failed; using checkpoint", exc_info=True)
+        return checkpoint_tracker

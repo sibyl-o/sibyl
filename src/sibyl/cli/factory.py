@@ -1566,6 +1566,20 @@ def _restore_checkpoint(
         pnl_tracker = PnLTracker.from_checkpoint(trader_config.checkpoint_path)
         logger.info("Loaded PnL checkpoint from %s", trader_config.checkpoint_path)
 
+        # ADR-009 phase 5 cutover (FLAG-GATED, default OFF): when
+        # SIBYL_PAPER_LEDGER_CANONICAL=1, the append-only event log is
+        # authoritative — fold it and let it win over the checkpoint on any
+        # disagreement (logged CRITICAL). Default (flag unset) is a no-op:
+        # the checkpoint tracker is returned unchanged, exactly as before.
+        # Gated on the operator having run a clean shadow soak first.
+        import os
+
+        if os.environ.get("SIBYL_PAPER_LEDGER_CANONICAL") == "1":
+            from sibyl.learning.paper_ledger import reconcile_on_boot
+
+            _domain = getattr(trader_config, "domain", "") or "unknown"
+            pnl_tracker = reconcile_on_boot(_domain, pnl_tracker)
+
         # Restore KillSwitch state from checkpoint (prevents the killer
         # bug where peak equity resets to bankroll on crash-restart,
         # effectively doubling permissible daily loss)
