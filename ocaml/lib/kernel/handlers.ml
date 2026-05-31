@@ -39,7 +39,7 @@ let opt_bool key ~default json =
 (** Methods this kernel understands — also returned by [ping] for discovery. *)
 let methods =
   [ "ping"; "nn.forward"; "price.bs"; "iv.bs"; "price.heston"; "iv.heston"
-  ; "svi.total_variance"; "svi.iv"; "price.sabr"; "iv.sabr"
+  ; "svi.total_variance"; "svi.iv"; "price.sabr"; "iv.sabr"; "price.american"
   ]
 
 let handle_ping (_params : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
@@ -252,6 +252,29 @@ let handle_sabr_iv (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
   | Some iv -> Ok (`Assoc [ "iv", `Float iv ])
   | None -> Error "sabr.iv returned None (check params / tte)"
 
+(** Barone-Adesi-Whaley American-call price (the early-close model crypto uses
+    for prediction-market contracts). OCaml port of crypto/american_pricer.py,
+    validated cross-language at ~1e-9. params: \{spot, strike, vol, tte_days?,
+    rate?\}. Returns european_price / american_price / early_exercise_premium /
+    critical_price. Call-only. *)
+let handle_american (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  let open Result.Let_syntax in
+  let%bind spot = req_float "spot" json in
+  let%bind strike = req_float "strike" json in
+  let%bind vol = req_float "vol" json in
+  let tte = opt_float "tte_days" ~default:30.0 json /. 365.0 in
+  let rate = opt_float "rate" ~default:0.05 json in
+  match American.price_call American.{ spot; strike; tte; vol; rate } with
+  | Ok r ->
+    Ok
+      (`Assoc
+         [ "european_price", `Float r.european_price
+         ; "american_price", `Float r.american_price
+         ; "early_exercise_premium", `Float r.early_exercise_premium
+         ; "critical_price", `Float r.critical_price
+         ])
+  | Error e -> Error (Sexp.to_string_hum (American.sexp_of_error e))
+
 (** Dispatch one request by method name. Unknown methods are a clean error,
     never an exception. *)
 let dispatch (meth : string) (params : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
@@ -266,4 +289,5 @@ let dispatch (meth : string) (params : Yojson.Safe.t) : (Yojson.Safe.t, string) 
   | "iv.sabr" -> handle_sabr_iv params
   | "svi.total_variance" -> handle_svi_total_variance params
   | "svi.iv" -> handle_svi_iv params
+  | "price.american" -> handle_american params
   | other -> Error (sprintf "unknown method: %s" other)

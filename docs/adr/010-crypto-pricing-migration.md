@@ -1,7 +1,17 @@
 # ADR-010: Crypto Pricing Migration to the OCaml Kernel (Gated)
 
 **Date:** 2026-05-30
-**Status:** Proposed — **gated, not started.** Documents the gate, the blockers,
+**Status:** Proposed — **Blocker 1 CLEARED (2026-05-31); Phases 2-3 still gated.**
+A closed-form BAW pricer now exists in OCaml (`ocaml/lib/pricing/american.ml`,
+kernel method `price.american`), matching the Python `BAWPricer` to ~1e-14 under
+the ADR-009 discipline (`american_reference.json` + `test_american_vectors.{ml,py}`).
+Building it also surfaced — and fixed — a latent Python bug: `BAWPricer`'s
+European leg (`_bs_call`/`_bs_delta`) ignored a per-call `r` override and used
+`self._r`, so a per-call rate disagreed with the BAW parameters (~1% on
+`r ≠ 0.05`; harmless on the production default path). The migration itself
+(Phases 2-3 below) remains gated. Original text follows.
+
+**Status (original):** Proposed — **gated, not started.** Documents the gate, the blockers,
 and the validation contract that must pass *before* any migration line lands.
 **Builds on:** ADR-007 (the kernel transport that makes OCaml pricers callable
 from Python), ADR-009 (the differential-testing discipline this migration's
@@ -31,7 +41,13 @@ and what must be true to take it.
 
 ## The two blockers
 
-### Blocker 1 — OCaml has no Barone-Adesi-Whaley American pricer
+### Blocker 1 — OCaml has no Barone-Adesi-Whaley American pricer — **CLEARED**
+
+> **Resolved 2026-05-31.** `ocaml/lib/pricing/american.ml` is a line-for-line
+> port of `BAWPricer.price_call` (kernel method `price.american`), matching the
+> Python pricer to ~1e-14 (both use the erf-accurate `norm_cdf`). r≤0 (out of the
+> BAW domain — the Python pricer raises `ZeroDivisionError` there) is guarded to
+> return the European value. The original blocker text is preserved below.
 
 `american_pricer.py` is a **closed-form** BAW approximation: European BS price +
 an early-exercise premium with the critical price `S*` found by Newton-Raphson.

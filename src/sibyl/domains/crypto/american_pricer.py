@@ -90,29 +90,42 @@ class BAWPricer:
         self._max_iter = max_iterations
         self._tol = tol
 
-    def _bs_call(self, S: float, K: float, T: float, sigma: float) -> float:
-        """European Black-Scholes call price."""
+    def _bs_call(self, S: float, K: float, T: float, sigma: float, r: float | None = None) -> float:
+        """European Black-Scholes call price.
+
+        ``r`` defaults to ``self._r`` but may be overridden so a per-call rate
+        flows through consistently. Previously these helpers always used
+        ``self._r`` even when ``price_call`` received a different ``r``, so the
+        European leg and the BAW parameters disagreed — a latent bug surfaced by
+        cross-language differential testing (harmless on the default path, where
+        ``r is None`` and the production code uses the constructor's rate).
+        """
+        r = r if r is not None else self._r
         if T <= 0 or sigma <= 0 or S <= 0 or K <= 0:
             return max(S - K, 0.0)
 
         sqrt_T = math.sqrt(T)
-        d1 = (math.log(S / K) + (self._r + 0.5 * sigma**2) * T) / (sigma * sqrt_T)
+        d1 = (math.log(S / K) + (r + 0.5 * sigma**2) * T) / (sigma * sqrt_T)
         d2 = d1 - sigma * sqrt_T
 
-        return S * _norm_cdf(d1) - K * math.exp(-self._r * T) * _norm_cdf(d2)
+        return S * _norm_cdf(d1) - K * math.exp(-r * T) * _norm_cdf(d2)
 
-    def _bs_put(self, S: float, K: float, T: float, sigma: float) -> float:
+    def _bs_put(self, S: float, K: float, T: float, sigma: float, r: float | None = None) -> float:
         """European Black-Scholes put price via put-call parity."""
-        call = self._bs_call(S, K, T, sigma)
-        return call - S + K * math.exp(-self._r * T)
+        r = r if r is not None else self._r
+        call = self._bs_call(S, K, T, sigma, r)
+        return call - S + K * math.exp(-r * T)
 
-    def _bs_delta(self, S: float, K: float, T: float, sigma: float) -> float:
+    def _bs_delta(
+        self, S: float, K: float, T: float, sigma: float, r: float | None = None
+    ) -> float:
         """Black-Scholes call delta (dC/dS)."""
+        r = r if r is not None else self._r
         if T <= 0 or sigma <= 0 or S <= 0 or K <= 0:
             return 1.0 if S > K else 0.0
 
         sqrt_T = math.sqrt(T)
-        d1 = (math.log(S / K) + (self._r + 0.5 * sigma**2) * T) / (sigma * sqrt_T)
+        d1 = (math.log(S / K) + (r + 0.5 * sigma**2) * T) / (sigma * sqrt_T)
         return _norm_cdf(d1)
 
     def price_call(
@@ -170,8 +183,8 @@ class BAWPricer:
         S_star = K * 1.5  # Initial guess above strike
 
         for _ in range(self._max_iter):
-            c_bs = self._bs_call(S_star, K, T, sigma)
-            delta = self._bs_delta(S_star, K, T, sigma)
+            c_bs = self._bs_call(S_star, K, T, sigma, r)
+            delta = self._bs_delta(S_star, K, T, sigma, r)
 
             # Equation: S* - K = c_bs(S*) + (1 - delta(S*)) * S* / q2
             lhs = S_star - K
@@ -181,8 +194,8 @@ class BAWPricer:
             f_val = lhs - rhs
             # Approximate derivative (avoid second-order Greeks)
             eps = S_star * 1e-5
-            c_bs_up = self._bs_call(S_star + eps, K, T, sigma)
-            delta_up = self._bs_delta(S_star + eps, K, T, sigma)
+            c_bs_up = self._bs_call(S_star + eps, K, T, sigma, r)
+            delta_up = self._bs_delta(S_star + eps, K, T, sigma, r)
             rhs_up = c_bs_up + (1.0 - delta_up) * (S_star + eps) / q2
             f_up = (S_star + eps) - K - rhs_up
 
@@ -200,14 +213,14 @@ class BAWPricer:
             S_star = S_star_new
 
         # Compute American call price
-        c_european = self._bs_call(S, K, T, sigma)
+        c_european = self._bs_call(S, K, T, sigma, r)
 
         if S >= S_star:
             # Exercise immediately
             c_american = S - K
         else:
             # Early exercise premium
-            A2 = (S_star / q2) * (1.0 - self._bs_delta(S_star, K, T, sigma))
+            A2 = (S_star / q2) * (1.0 - self._bs_delta(S_star, K, T, sigma, r))
             premium = A2 * (S / S_star) ** q2
             c_american = c_european + premium
 
