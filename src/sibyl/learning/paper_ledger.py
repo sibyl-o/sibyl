@@ -180,10 +180,19 @@ def load_events(
 def fold_to_tracker(events: list[LedgerEvent], initial_equity_cents: int) -> PnLTracker:
     """Replay fill + settlement events into a fresh PnLTracker.
 
-    Uses the same ``record_fill`` / ``record_settlement`` math the live path
-    uses, so the fold reproduces live state exactly unless an event is missing
-    or mis-recorded. ``mtm`` / ``adjustment`` events are skipped in phase 2
-    (futures fold support lands with the futures producer).
+    Replays through the SAME tracker methods the live path uses — fills via
+    ``record_fill``, settlements via ``settle_contract`` — so the fold
+    reproduces live state byte-for-byte (including the ``round()`` avg-entry in
+    ``settle_contract``) unless an event is missing or mis-recorded, which is
+    exactly what the shadow assert surfaces. ``mtm`` / ``adjustment`` events
+    are skipped in phase 2 (futures fold support lands with the futures
+    producer).
+
+    Settlement encoding (matches the producer in ``LiveTrader._settle_expired``):
+    ``price_cents`` = 100 when the market question resolved YES, else 0. The
+    open position (with its held side) is already folded in, so
+    ``settle_contract`` derives the favorable/unfavorable payout exactly as
+    live.
     """
     tracker = PnLTracker(initial_equity_cents=initial_equity_cents)
     for ev in events:
@@ -197,34 +206,13 @@ def fold_to_tracker(events: list[LedgerEvent], initial_equity_cents: int) -> PnL
                 ev.contract_id, side, ev.price_cents, ev.quantity, fee_cents=ev.fee_cents
             )
         elif ev.event_type == "settlement":
-            # price_cents encodes the outcome: 100 = YES win, 0 = NO/loss.
-            outcome_yes = ev.price_cents >= 100
-            # avg_entry is reconstructed by the tracker's FIFO on the open
-            # position; settlement here books the binary payout. We pass the
-            # event's quantity + a per-event avg_entry of price-at-open via
-            # the realized_pnl_cents already computed at produce time is NOT
-            # re-derived — record_settlement recomputes from avg_entry, so we
-            # only call it when we have the open position folded in.
-            pos_qty = ev.quantity
-            entry = _open_avg_entry(tracker, ev.contract_id)
-            if entry is not None:
-                tracker.record_settlement(
-                    ev.contract_id, outcome_yes, quantity=pos_qty, avg_entry_cents=entry
-                )
+            market_outcome_yes = ev.price_cents >= 100
+            # No-op when the position isn't folded in (settle_contract returns
+            # None on missing/closed position) — keeps the fold robust to a
+            # settlement whose opening fills predate the log's seed.
+            tracker.settle_contract(ev.contract_id, market_outcome_yes)
         # mtm / adjustment: phase-2 no-op (documented above)
     return tracker
-
-
-def _open_avg_entry(tracker: PnLTracker, contract_id: str) -> int | None:
-    """VWAP entry of the tracker's open FIFO lots for ``contract_id``, or None."""
-    pos = tracker._positions.get(contract_id)  # noqa: SLF001 — same package intent
-    if pos is None or pos.quantity <= 0 or not pos.fills_fifo:
-        return None
-    total_cost = sum(price * qty for price, qty in pos.fills_fifo)
-    total_qty = sum(qty for _, qty in pos.fills_fifo)
-    if total_qty <= 0:
-        return None
-    return total_cost // total_qty
 
 
 def seed_events_from_tracker(

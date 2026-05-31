@@ -1,0 +1,229 @@
+"""Tests for scripts/paper_ledger_soak.py — the ADR-009 phase-2 shadow soak."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from sibyl.learning.paper_ledger import LedgerEvent, append_event, seed_events_from_tracker
+from sibyl.markets.base import Side
+from sibyl.monitoring.pnl_tracker import PnLTracker
+
+# Path-load the script (scripts/ isn't a package).
+_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "paper_ledger_soak.py"
+_spec = importlib.util.spec_from_file_location("paper_ledger_soak", _SCRIPT)
+assert _spec is not None and _spec.loader is not None
+soak = importlib.util.module_from_spec(_spec)
+sys.modules["paper_ledger_soak"] = soak
+_spec.loader.exec_module(soak)
+
+TS = datetime(2026, 5, 31, 12, 0, 0, tzinfo=UTC)
+
+
+# Reuse the fake-DB shape from the paper_ledger tests via a local minimal copy.
+class _FakeCursor:
+    def __init__(self, store: list[dict]):
+        self._store = store
+        self.rowcount = 0
+        self._result: list[tuple] = []
+
+    def execute(self, sql: str, params: tuple) -> None:
+        s = " ".join(sql.split())
+        if s.startswith("INSERT INTO paper_ledger_events"):
+            row = dict(
+                zip(
+                    [
+                        "domain",
+                        "account",
+                        "event_type",
+                        "contract_id",
+                        "side",
+                        "quantity",
+                        "price_cents",
+                        "fee_cents",
+                        "multiplier",
+                        "realized",
+                        "occurred_at",
+                        "trace_id",
+                        "idem",
+                    ],
+                    params,
+                    strict=True,
+                )
+            )
+            if any(
+                r["domain"] == row["domain"]
+                and r["account"] == row["account"]
+                and r["idem"] == row["idem"]
+                for r in self._store
+            ):
+                self.rowcount = 0
+                return
+            row["seq"] = len(self._store) + 1
+            self._store.append(row)
+            self.rowcount = 1
+        elif s.startswith("SELECT") and "FROM paper_ledger_events" in s:
+            domain, account = params
+            rows = sorted(
+                (r for r in self._store if r["domain"] == domain and r["account"] == account),
+                key=lambda r: r["seq"],
+            )
+            self._result = [
+                (
+                    r["domain"],
+                    r["account"],
+                    r["event_type"],
+                    r["contract_id"],
+                    r["side"],
+                    r["quantity"],
+                    r["price_cents"],
+                    r["fee_cents"],
+                    r["multiplier"],
+                    r["realized"],
+                    r["occurred_at"],
+                    r["trace_id"],
+                    r["idem"],
+                )
+                for r in rows
+            ]
+
+    def fetchall(self) -> list[tuple]:
+        return self._result
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class _FakeConn:
+    def __init__(self, store):
+        self._store = store
+
+    def cursor(self):
+        return _FakeCursor(self._store)
+
+
+class _FakeDB:
+    def __init__(self):
+        self._store: list[dict] = []
+
+    @contextmanager
+    def transaction(self):
+        yield _FakeConn(self._store)
+
+
+def _write_checkpoint(data_dir: Path, domain: str, tracker: PnLTracker) -> None:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    tracker.save_checkpoint(data_dir / f"paper_{domain}_state.json")
+
+
+def test_soak_ok_when_log_mirrors_live(tmp_path: Path):
+    data = tmp_path / "data"
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("X", Side.YES, 60, 10)
+    _write_checkpoint(data, "crypto", live)
+
+    db = _FakeDB()
+    for ev in seed_events_from_tracker("crypto", live, TS):
+        append_event(ev, db=db)
+
+    results = soak.run_soak(data, tolerance_cents=5, db=db)
+    crypto = next(r for r in results if r["domain"] == "crypto")
+    assert crypto["ok"] is True
+    assert crypto["cash_delta_cents"] == 0
+
+
+def test_soak_detects_drift(tmp_path: Path):
+    data = tmp_path / "data"
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("X", Side.YES, 60, 10)
+    live.record_fill("X", Side.NO, 30, 10)  # closed → +100 realized in live
+    _write_checkpoint(data, "crypto", live)
+
+    db = _FakeDB()
+    # Log MISSING the closing fill → fold diverges from live.
+    append_event(LedgerEvent("crypto", "fill", "X", "yes", 10, 60, TS, "k1"), db=db)
+
+    results = soak.run_soak(data, tolerance_cents=5, db=db)
+    crypto = next(r for r in results if r["domain"] == "crypto")
+    assert crypto["ok"] is False
+    assert crypto["realized_delta_cents"] != 0
+
+
+def test_soak_skips_empty_log(tmp_path: Path):
+    data = tmp_path / "data"
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("X", Side.YES, 60, 10)
+    _write_checkpoint(data, "crypto", live)
+
+    db = _FakeDB()  # no events appended
+    results = soak.run_soak(data, tolerance_cents=5, db=db)
+    crypto = next(r for r in results if r["domain"] == "crypto")
+    assert crypto["ok"] is True
+    assert "skipped" in crypto
+
+
+def test_soak_handles_multiple_books(tmp_path: Path):
+    data = tmp_path / "data"
+    db = _FakeDB()
+    for dom in ("crypto", "nfl"):
+        t = PnLTracker(initial_equity_cents=100_000)
+        t.record_fill("X", Side.YES, 50, 4)
+        _write_checkpoint(data, dom, t)
+        for ev in seed_events_from_tracker(dom, t, TS):
+            append_event(ev, db=db)
+    results = soak.run_soak(data, tolerance_cents=5, db=db)
+    assert {r["domain"] for r in results} == {"crypto", "nfl"}
+    assert all(r["ok"] for r in results)
+
+
+def test_soak_corrupt_checkpoint_skipped_not_fatal(tmp_path: Path):
+    data = tmp_path / "data"
+    data.mkdir(parents=True)
+    (data / "paper_crypto_state.json").write_text("{not valid json")
+    results = soak.run_soak(data, tolerance_cents=5, db=_FakeDB())
+    crypto = next(r for r in results if r["domain"] == "crypto")
+    assert crypto["ok"] is True
+    assert "skipped" in crypto
+
+
+def test_main_returns_nonzero_on_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data = tmp_path / "data"
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("X", Side.YES, 60, 10)
+    live.record_fill("X", Side.NO, 30, 10)
+    _write_checkpoint(data, "crypto", live)
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(data))
+
+    # Patch the module's fold to use a fake DB missing the close → drift.
+    db = _FakeDB()
+    append_event(LedgerEvent("crypto", "fill", "X", "yes", 10, 60, TS, "k1"), db=db)
+    orig_run = soak.run_soak
+    monkeypatch.setattr(soak, "run_soak", lambda *a, **k: orig_run(data, tolerance_cents=5, db=db))
+
+    rc = soak.main(["--json", "--no-webhook"])
+    assert rc == 1
+
+
+def test_main_returns_zero_when_clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data = tmp_path / "data"
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("X", Side.YES, 60, 10)
+    _write_checkpoint(data, "crypto", live)
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(data))
+
+    db = _FakeDB()
+    for ev in seed_events_from_tracker("crypto", live, TS):
+        append_event(ev, db=db)
+    orig_run = soak.run_soak
+    monkeypatch.setattr(soak, "run_soak", lambda *a, **k: orig_run(data, tolerance_cents=5, db=db))
+
+    rc = soak.main(["--json", "--no-webhook"])
+    assert rc == 0
