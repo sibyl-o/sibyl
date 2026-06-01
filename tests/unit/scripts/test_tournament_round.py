@@ -175,6 +175,72 @@ class TestProcessTicket:
         assert outcome.skipped is True
         assert outcome.skip_reason == "unknown_challenger"
 
+    def test_model_id_filter_lifted_from_spec_into_payload(self):
+        """Regression: a per-model challenger's model_id_filter must reach the
+        scorer, else the v17 DL cohort (crypto_tft_v17 …) scores its round IC
+        over EVERY model's outcomes instead of its own."""
+        t = _fake_tournament(challengers=["crypto_tft_v17"])
+        t.state.challengers["crypto_tft_v17"] = {
+            "active": True,
+            "model_id_filter": "crypto_tft_v17",
+        }
+        q = _fake_queue()
+        scorer = _scorer_returns(_make_round_result(ic=0.12))
+        mod.process_ticket(
+            _ticket(ticket_id=7, challenger_name="crypto_tft_v17"),
+            target_domain="crypto",
+            tournament=t,
+            scorer=scorer,
+            queue=q,
+            as_of="2026-04-30T00:00:00+00:00",
+            dry_run=False,
+        )
+        assert scorer.called
+        passed_payload = scorer.call_args[0][0]
+        assert passed_payload.get("model_id_filter") == "crypto_tft_v17"
+
+    def test_ticket_model_id_filter_overrides_spec(self):
+        """An explicit ticket model_id_filter wins over the registered spec."""
+        t = _fake_tournament(challengers=["crypto_tft_v17"])
+        t.state.challengers["crypto_tft_v17"] = {
+            "active": True,
+            "model_id_filter": "crypto_tft_v17",
+        }
+        q = _fake_queue()
+        scorer = _scorer_returns(_make_round_result())
+        mod.process_ticket(
+            _ticket(
+                ticket_id=8,
+                challenger_name="crypto_tft_v17",
+                extra={"model_id_filter": "explicit_override"},
+            ),
+            target_domain="crypto",
+            tournament=t,
+            scorer=scorer,
+            queue=q,
+            as_of="2026-04-30T00:00:00+00:00",
+            dry_run=False,
+        )
+        passed_payload = scorer.call_args[0][0]
+        assert passed_payload.get("model_id_filter") == "explicit_override"
+
+    def test_no_filter_when_spec_has_none(self):
+        """A challenger with no model_id_filter leaves payload unfiltered."""
+        t = _fake_tournament(challengers=["plain"])  # {"active": True} only
+        q = _fake_queue()
+        scorer = _scorer_returns(_make_round_result())
+        mod.process_ticket(
+            _ticket(ticket_id=9, challenger_name="plain"),
+            target_domain="crypto",
+            tournament=t,
+            scorer=scorer,
+            queue=q,
+            as_of="2026-04-30T00:00:00+00:00",
+            dry_run=False,
+        )
+        passed_payload = scorer.call_args[0][0]
+        assert passed_payload.get("model_id_filter") is None
+
     def test_dry_run_does_not_call_scorer_or_queue(self):
         t = _fake_tournament()
         q = _fake_queue()
