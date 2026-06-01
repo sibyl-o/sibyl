@@ -120,6 +120,15 @@ class ValueScorer:
 
         self._extractor = EquitiesFeatureExtractor()
 
+        # SPY market series for gkx_* risk features (beta/coskewness/etc).
+        # Loaded once; the builder filters to <= as_of per score() call.
+        # Empty frame is fine — the 6 SPY-dependent risk features then NaN,
+        # matching trainer behaviour when SPY history is thin.
+        try:
+            self._spy_prices = self._store.load_prices("SPY")
+        except Exception:
+            self._spy_prices = None
+
     def score(
         self,
         ticker: str,
@@ -160,6 +169,22 @@ class ValueScorer:
                 prices=prices_pit,
                 fundamentals=fund_dict,
                 fundamentals_history=fund_history,
+            )
+            # gkx_* firm characteristics — shared builder, same as training.
+            # Without this the offline replay IC collapses (gkx = ~28% of v7
+            # importance, NaN here pre-fix). sr_* still NaN in this single-
+            # ticker path (no cohort for sector medians) — restored in the
+            # batch drivers (PR2), unchanged here.
+            from sibyl.domains.equities.firm_characteristics import compute_gkx_features
+
+            features.update(
+                compute_gkx_features(
+                    prices_pit,
+                    fund_dict,
+                    ticker,
+                    str(as_of.date()) if hasattr(as_of, "date") else str(as_of),
+                    spy_prices=self._spy_prices,
+                )
             )
             feature_vec = pd.DataFrame(
                 [{fn: features.get(fn, float("nan")) for fn in self._feature_names}]
