@@ -1252,3 +1252,87 @@ class TestCVaRGateAdaptiveWindow:
         gate.update(returns, regime="bear", vol_percentile=0.90)
         # bear(0.5) * high_vol(0.8) = 0.4 → 100*0.4=40 > min_refit_obs=10
         assert gate.estimator.fitted is True
+
+
+# ============================================================
+# CVaRGate.update_equity — D8
+# ============================================================
+
+
+class TestCVaRGateUpdateEquity:
+    """update_equity() makes cents thresholds track the live bankroll."""
+
+    def test_default_equity_seeded_from_config(self):
+        """Without calling update_equity, _equity_cents == config.equity_cents."""
+        gate = CVaRGate(TailRiskConfig(equity_cents=250_000))
+        assert gate._equity_cents == 250_000
+
+    def test_update_equity_rejects_zero(self, caplog):
+        import logging
+
+        gate = CVaRGate(TailRiskConfig(equity_cents=100_000))
+        with caplog.at_level(logging.WARNING, logger="sibyl.risk.tail_risk"):
+            gate.update_equity(0)
+        assert gate._equity_cents == 100_000  # unchanged
+        assert any("non-positive" in r.message for r in caplog.records)
+
+    def test_update_equity_rejects_negative(self):
+        gate = CVaRGate(TailRiskConfig(equity_cents=100_000))
+        gate.update_equity(-500)
+        assert gate._equity_cents == 100_000  # unchanged
+
+    def test_update_equity_sets_value(self):
+        gate = CVaRGate(TailRiskConfig(equity_cents=100_000))
+        gate.update_equity(500_000)
+        assert gate._equity_cents == 500_000
+
+    def test_equity_increase_moves_cvar_cents_proportionally(self):
+        """cvar_cents = round(cvar_fraction * equity), so doubling the live
+        equity (via update_equity) doubles the reported cvar_cents at check()."""
+        config = TailRiskConfig(
+            elevated_cvar_cents=999_999,  # keep both thresholds out of the way
+            extreme_cvar_cents=9_999_999,
+            equity_cents=100_000,
+        )
+        gate = CVaRGate(config=config)
+        gate.update(make_extreme_loss_returns(n=200))
+        small = gate.check(_signal()).cvar_cents
+        assert small is not None and small > 0
+        gate.update_equity(1_000_000)  # 10x
+        large = gate.check(_signal()).cvar_cents
+        # Same fitted fraction, 10x equity → ~10x cents (allow rounding slack).
+        assert large > small * 5
+
+    def test_equity_increase_crosses_extreme_threshold(self):
+        """The core D8 fix: a bankroll that grows past the point where the same
+        tail fraction exceeds extreme_cvar_cents must flip the gate to blocked."""
+        config = TailRiskConfig(
+            elevated_cvar_cents=9_999_999,  # below extreme (config requires <)
+            extreme_cvar_cents=10_000_000,  # block only when cvar_cents crosses this
+            equity_cents=100_000,
+        )
+        gate = CVaRGate(config=config)
+        gate.update(make_extreme_loss_returns(n=200))
+        at_small = gate.check(_signal())
+        assert at_small.approved is True  # small bankroll → below extreme threshold
+        # Grow equity so the SAME tail fraction now exceeds extreme_cvar_cents.
+        gate.update_equity(500_000_000)
+        at_large = gate.check(_signal())
+        assert at_large.approved is False
+        assert at_large.is_extreme is True
+
+    def test_risk_manager_propagates_equity_to_gate(self):
+        """RiskManager.update_equity forwards the new equity to its CVaR gate."""
+        from unittest.mock import MagicMock
+
+        from sibyl.risk.risk_manager import RiskManager
+
+        gate = CVaRGate(TailRiskConfig(equity_cents=100_000))
+        rm = MagicMock(spec=RiskManager)
+        # Exercise the real method against a real gate + mocked kill switch.
+        rm._cvar_gate = gate
+        rm._lock = __import__("threading").Lock()
+        rm._kill_switch = MagicMock()
+        rm._kill_switch.update_equity.return_value = None
+        RiskManager.update_equity(rm, 750_000)
+        assert gate._equity_cents == 750_000
