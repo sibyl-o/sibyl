@@ -1900,3 +1900,70 @@ class TestTournamentPublisher:
         assert recs == []
         # signal.metadata should not contain rec_request_id
         assert "rec_request_id" not in (signal.metadata or {})
+
+
+# ============================================================
+# D3: trade-approval gate init must fail-CLOSED in live mode
+# ============================================================
+
+
+class TestApprovalGateInitFailClosed:
+    """D3: if the TradeApprovalGate cannot initialise, a *live* trader must
+    refuse to start (fail-closed); paper/observe traders proceed with gate=None
+    (a substrate outage must not kill a paper run)."""
+
+    @staticmethod
+    def _build(mode: str, monkeypatch) -> LiveTrader:
+        import sibyl.execution.trade_approval as tap
+
+        class _BrokenGate:
+            def __init__(self, *a, **kw):
+                raise RuntimeError("simulated PG outage")
+
+        monkeypatch.setattr(tap, "TradeApprovalGate", _BrokenGate)
+        # Isolate the gate-init behaviour from the ADR-002 venue policy that
+        # also runs at mode=live; that policy is exercised by its own tests.
+        monkeypatch.setattr(LiveTrader, "_enforce_production_venue_policy", lambda self: None)
+
+        config = LiveTraderConfig(
+            mode=mode,
+            contract_ids=["KXNFL-KC"],
+            poll_interval_seconds=0.01,
+        )
+        client = AsyncMock(spec=MarketClient)
+        return LiveTrader(
+            config=config,
+            client=client,
+            strategy=MagicMock(spec=TradingStrategy),
+            risk_manager=MagicMock(spec=RiskManager),
+            executor=MagicMock(spec=TradeExecutor),
+            pnl_tracker=MagicMock(spec=PnLTracker),
+        )
+
+    def test_live_mode_gate_init_failure_raises(self, monkeypatch) -> None:
+        """mode=live + gate init raises → LiveTrader.__init__ raises RuntimeError."""
+        with pytest.raises(RuntimeError, match="failed to initialise in live mode"):
+            self._build("live", monkeypatch)
+
+    def test_paper_mode_gate_init_failure_does_not_raise(self, monkeypatch) -> None:
+        """mode=paper + gate init raises → trader starts with gate=None."""
+        # paper mode resolves env-mode to "off" by default, so the gate is never
+        # constructed; force it to attempt construction to prove the except path
+        # still does not raise for non-live modes.
+        monkeypatch.setenv("SIBYL_TRADE_APPROVAL_MODE", "observe")
+        trader = self._build("paper", monkeypatch)
+        assert trader._approval_gate is None
+
+    def test_observe_env_with_paper_config_does_not_raise(self, monkeypatch) -> None:
+        """observe env-mode on a paper-config trader → gate=None, no raise."""
+        monkeypatch.setenv("SIBYL_TRADE_APPROVAL_MODE", "observe")
+        trader = self._build("paper", monkeypatch)
+        assert trader._approval_gate is None
+
+    def test_supported_modes_guard(self) -> None:
+        """Regression guard: the fail-closed branch keys on config.mode=='live'."""
+        import inspect
+
+        src = inspect.getsource(LiveTrader.__init__)
+        assert 'self._config.mode == "live"' in src
+        assert "failed to initialise in live mode" in src
