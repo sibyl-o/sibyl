@@ -1,0 +1,264 @@
+<div class="page-title">
+  Risk Lens · attribution + drift de-lever + tail copula
+  <span class="muted" style="font-size: 11px">
+    D4 P&amp;L attribution · B2 drift arming · t-copula tail stress · 60s refresh
+  </span>
+</div>
+
+<!-- Top stat strip: P&L attribution headline -->
+<div class="grid cols-12" id="risklens-strip" style="margin-bottom: 8px; gap: 8px">
+  <div class="span-3" data-stat="rl-total-pnl"></div>
+  <div class="span-3" data-stat="rl-theta"></div>
+  <div class="span-3" data-stat="rl-directional"></div>
+  <div class="span-3" data-stat="rl-vega"></div>
+</div>
+
+<div class="grid cols-12">
+  <!-- D4 P&L attribution -->
+  <div class="span-7">
+    <div class="widget" data-widget-id="rl-attribution">
+      <div class="widget-header">
+        <span class="title">P&amp;L attribution · Greeks decomposition</span>
+        <span class="muted" id="rl-attr-ts">OCaml DX · daily boundary</span>
+      </div>
+      <div class="widget-body">
+        <div id="rl-attr-mount"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Copula tail stress -->
+  <div class="span-5">
+    <div class="widget" data-widget-id="rl-copula">
+      <div class="widget-header">
+        <span class="title">Tail copula · t vs Gaussian</span>
+        <span class="muted">equal-weight portfolio · observability only</span>
+      </div>
+      <div class="widget-body">
+        <div id="rl-copula-mount"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="grid cols-12" style="margin-top: 8px">
+  <!-- B2 drift de-lever armed status -->
+  <div class="span-12">
+    <div class="widget" data-widget-id="rl-drift">
+      <div class="widget-header">
+        <span class="title">Feature-drift de-lever · armed per production model</span>
+        <span class="muted" id="rl-drift-summary">B2 Kelly shrink</span>
+      </div>
+      <div class="widget-body">
+        <div id="rl-drift-mount"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets || {};
+  const state = { pollTimer: null };
+
+  function fmtCents(c) {
+    if (c == null) return "—";
+    return App.fmtUSDDelta ? App.fmtUSDDelta(c / 100) : `$${(c / 100).toLocaleString()}`;
+  }
+  function fmtPct(x, dp) {
+    if (x == null) return "—";
+    return `${(x * 100).toFixed(dp == null ? 2 : dp)}%`;
+  }
+
+  // ─────────── stat strip ───────────
+  function renderStrip(attr) {
+    const strip = document.getElementById("risklens-strip");
+    if (!strip) return;
+    const ok = attr && attr.status === "ok";
+    const comp = (ok && attr.components) || {};
+    const directional = ok ? (comp.delta || 0) + (comp.gamma || 0) : null;
+    W.StatCard.render(strip.querySelector("[data-stat=rl-total-pnl]"), {
+      title: "TOTAL P&L",
+      value: ok ? fmtCents(attr.total_pnl_cents) : "—",
+      delta: ok ? `${attr.n_days ?? 0}d book` : "no attribution",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=rl-theta]"), {
+      title: "THETA CARRY",
+      value: ok ? fmtCents(comp.theta) : "—",
+      delta: "time decay",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=rl-directional]"), {
+      title: "DIRECTIONAL",
+      value: directional == null ? "—" : fmtCents(directional),
+      delta: "delta + gamma",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=rl-vega]"), {
+      title: "VEGA (VOL)",
+      value: ok ? fmtCents(comp.vega) : "—",
+      delta: "vol exposure",
+    });
+  }
+
+  // ─────────── D4 attribution ───────────
+  function renderAttribution(attr) {
+    const root = document.getElementById("rl-attr-mount");
+    const tsEl = document.getElementById("rl-attr-ts");
+    if (!root) return;
+    if (!attr || attr.status === "no_attribution") {
+      root.innerHTML = `<div class="muted" style="font-size:11px">
+        ${App.escapeHtml(attr && attr.detail
+          ? attr.detail
+          : "No P&L attribution published yet.")}
+      </div>`;
+      if (tsEl) tsEl.textContent = "no attribution";
+      return;
+    }
+    if (attr.status === "error") {
+      root.innerHTML = `<div class="page-error">attribution read failed: ${App.escapeHtml(attr.detail || "?")}</div>`;
+      return;
+    }
+    if (tsEl && attr.date) tsEl.textContent = `as of ${App.escapeHtml(String(attr.date))}`;
+    const comp = attr.components || {};
+    const cum = attr.cumulative || {};
+    const rows = [
+      { component: "Theta (carry)", period: comp.theta, cumulative: cum.theta },
+      { component: "Delta (directional)", period: comp.delta, cumulative: cum.delta },
+      { component: "Gamma (convexity)", period: comp.gamma, cumulative: cum.gamma },
+      { component: "Vega (vol)", period: comp.vega, cumulative: cum.vega },
+      { component: "Residual", period: comp.residual, cumulative: null },
+    ];
+    W.DenseTable.render(root, {
+      pageSize: 25,
+      search: false,
+      columns: [
+        { key: "component", label: "Component",
+          render: r => `<strong>${App.escapeHtml(r.component)}</strong>` },
+        { key: "period", label: "This period",
+          render: r => r.period == null ? "—"
+            : `<span class="${r.period < 0 ? "neg" : "pos"}">${App.escapeHtml(fmtCents(r.period))}</span>` },
+        { key: "cumulative", label: "Cumulative",
+          render: r => r.cumulative == null ? "—"
+            : `<span class="${r.cumulative < 0 ? "neg" : "pos"}">${App.escapeHtml(fmtCents(r.cumulative))}</span>` },
+      ],
+      rows,
+    });
+  }
+
+  // ─────────── copula tail stress ───────────
+  function renderCopula(cop) {
+    const root = document.getElementById("rl-copula-mount");
+    if (!root) return;
+    if (!cop || cop.status === "data_unavailable") {
+      root.innerHTML = `<div class="muted" style="font-size:11px">
+        ${App.escapeHtml(cop && cop.detail
+          ? cop.detail
+          : "Copula stress data unavailable.")}
+      </div>`;
+      return;
+    }
+    if (cop.status === "error") {
+      root.innerHTML = `<div class="page-error">copula stress failed: ${App.escapeHtml(cop.detail || "?")}</div>`;
+      return;
+    }
+    const g = cop.gaussian || {};
+    const t = cop.t_copula || {};
+    const nuText = cop.t_copula_nu == null
+      ? (cop.r_available ? "—" : "R worker down → Gaussian only")
+      : `ν = ${cop.t_copula_nu}`;
+    const wideText = cop.tail_widening == null ? "—" : `${cop.tail_widening}×`;
+    const basketText = (cop.basket || []).join(" ");
+    root.innerHTML = `
+      <table class="dense">
+        <tr><th></th><th>Worst case</th><th>5% CVaR</th></tr>
+        <tr><th>Gaussian copula</th>
+          <td>${App.escapeHtml(fmtPct(g.worst_case))}</td>
+          <td>${App.escapeHtml(fmtPct(g.cvar_5pct))}</td></tr>
+        <tr><th>Student-t copula</th>
+          <td><span class="neg">${App.escapeHtml(fmtPct(t.worst_case))}</span></td>
+          <td><span class="neg">${App.escapeHtml(fmtPct(t.cvar_5pct))}</span></td></tr>
+      </table>
+      <table class="dense" style="margin-top:6px">
+        <tr><th>Tail widening (t / Gaussian CVaR)</th><td><strong>${App.escapeHtml(wideText)}</strong></td></tr>
+        <tr><th>t-copula df</th><td>${App.escapeHtml(nuText)}</td></tr>
+        <tr><th>Basket (${App.escapeHtml(String(cop.n_assets ?? 0))} × ${App.escapeHtml(String(cop.n_days ?? 0))}d)</th>
+          <td>${App.escapeHtml(basketText)}</td></tr>
+      </table>
+      <div class="muted" style="font-size:10px; margin-top:6px">
+        ${App.escapeHtml(cop.note || "observability only — does not gate trading")}
+      </div>`;
+  }
+
+  // ─────────── B2 drift de-lever ───────────
+  function renderDrift(drift) {
+    const root = document.getElementById("rl-drift-mount");
+    const sumEl = document.getElementById("rl-drift-summary");
+    if (!root) return;
+    if (!drift || drift.status === "error") {
+      root.innerHTML = `<div class="page-error">drift status read failed: ${App.escapeHtml((drift && drift.detail) || "?")}</div>`;
+      return;
+    }
+    const env = drift.envelope || {};
+    if (sumEl) {
+      sumEl.textContent = `${drift.armed_count ?? 0}/${drift.total_count ?? 0} armed · `
+        + `de-lever ${env.floor ?? 1}×→${env.cap ?? 2}× over PSI ${env.psi_stable ?? 0.1}–${env.psi_significant ?? 0.25}`;
+    }
+    const models = drift.models || [];
+    if (models.length === 0) {
+      root.innerHTML = `<div class="muted" style="font-size:11px">no production models in registry</div>`;
+      return;
+    }
+    W.DenseTable.render(root, {
+      pageSize: 25,
+      search: false,
+      columns: [
+        { key: "domain", label: "Domain",
+          render: r => `<strong>${App.escapeHtml(r.domain)}</strong>` },
+        { key: "model_id", label: "Model",
+          render: r => App.escapeHtml(String(r.model_id)) },
+        { key: "armed", label: "De-lever",
+          render: r => r.armed
+            ? `<span class="badge pos">armed</span>`
+            : `<span class="badge muted">no reference</span>` },
+        { key: "n_reference_features", label: "Ref features",
+          render: r => r.n_reference_features == null ? "—" : String(r.n_reference_features) },
+        { key: "n_model_features", label: "Model features",
+          render: r => r.n_model_features == null ? "—" : String(r.n_model_features) },
+      ],
+      rows: models,
+    });
+  }
+
+  // ─────────── loader ───────────
+  async function loadRiskLens() {
+    try {
+      const data = await App.fetchJSON("/api/portal/risk-lens");
+      renderStrip(data.pnl_attribution || {});
+      renderAttribution(data.pnl_attribution || {});
+      renderCopula(data.copula_stress || {});
+      renderDrift(data.drift_scale || {});
+    } catch (err) {
+      const root = document.getElementById("rl-attr-mount");
+      if (root) root.innerHTML = `<div class="page-error">/api/portal/risk-lens load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
+
+  function startPolling() {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(() => {
+      if (!document.getElementById("rl-attr-mount")) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+        return;
+      }
+      loadRiskLens();
+    }, 60000);
+  }
+
+  App.pages = App.pages || {};
+  App.pages["risk-lens"] = function () {
+    loadRiskLens();
+    startPolling();
+  };
+})();
+</script>

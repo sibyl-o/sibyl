@@ -2449,6 +2449,36 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
 
+  /api/portal/risk-lens:
+    get:
+      tags: [risk]
+      summary: Risk-lens panel — P&L attribution, drift de-lever, tail copula
+      description: |
+        Surfaces three risk-substrate sources that previously had no
+        dashboard visibility, one payload for the `/portal/risk-lens` page:
+
+          * D4 Greeks-decomposed P&L attribution (theta-carry vs
+            directional delta/gamma vs vega), read from the OCaml DX
+            trader's IPC (`pnl_attribution.json`); `no_attribution`
+            until the trader publishes one.
+          * B2 feature-drift de-lever armed-status per production model —
+            which models ship a PSI reference that arms the Kelly shrink
+            (the live `drift_scale` is a per-prediction input and isn't
+            persisted), plus the de-lever envelope.
+          * Copula tail stress — Student-t vs Gaussian copula
+            portfolio worst-case + 5% CVaR on a liquid-ETF basket
+            (observability only; does not gate trading). Gaussian
+            fallback when the R worker is down.
+
+        Each sub-section soft-fails to a `status` field so the page
+        still renders when one source is unavailable.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
 
   /api/portal/playbooks:
     get:

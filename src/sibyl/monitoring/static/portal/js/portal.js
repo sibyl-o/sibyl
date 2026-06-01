@@ -16,7 +16,7 @@
                        "6": "audit", "7": "chatops", "8": "architect", "9": "cicd", "0": "settings" };
   const G_PAGE_KEYS = { "o": "tomorrow", "l": "live", "s": "strategies", "r": "risk", "m": "models",
                          "k": "markets", "a": "audit", "c": "chatops", "x": "architect",
-                         "d": "cicd", "u": "futures", ",": "settings" };
+                         "d": "cicd", "u": "futures", "v": "risk-lens", ",": "settings" };
 
   const App = window.SibylPortal = {
     state: {
