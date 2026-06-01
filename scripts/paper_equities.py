@@ -218,6 +218,19 @@ def score_universe(
     extractor = EquitiesFeatureExtractor()
     tickers = universe.get_tickers()
 
+    # SPY series for gkx_* risk features (beta/coskewness/downside_beta).
+    # This is the PRODUCTION Festina scorer (festina_bootstrap_v7_artifact
+    # → score_universe); it builds feature vectors directly and bypasses
+    # model._extract_features, so it needs its own gkx wiring — without it
+    # the live equities_v7.json artifact serves all gkx_* (28% of v7
+    # importance) as NaN. See compute_gkx_features / the gkx-parity work.
+    try:
+        _spy_prices = store.load_prices("SPY")
+        if _spy_prices.empty:
+            _spy_prices = None
+    except Exception:
+        _spy_prices = None
+
     logger.info(
         "Scoring %d tickers with %s model (%d features)...",
         len(tickers),
@@ -288,6 +301,24 @@ def score_universe(
         except Exception as e:
             logger.debug("Feature extraction failed for %s: %s", ticker, e)
             continue
+
+        # gkx_* firm characteristics — production Festina path. Scored live
+        # (as_of=now, full-history prices → PIT-consistent). Restores ~28% of
+        # v7 importance this scorer served as NaN.
+        try:
+            from sibyl.domains.equities.firm_characteristics import compute_gkx_features
+
+            features.update(
+                compute_gkx_features(
+                    prices,
+                    fund_dict,
+                    ticker,
+                    str(as_of_utc.date()),
+                    spy_prices=_spy_prices,
+                )
+            )
+        except Exception as e:
+            logger.debug("gkx computation failed for %s: %s", ticker, e)
 
         # Score
         try:
