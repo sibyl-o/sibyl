@@ -32,6 +32,7 @@ __all__ = [
     "RBridge",
     "RWorkerError",
     "RWorkerUnavailable",
+    "get_rbridge",
     "rscript_path",
 ]
 
@@ -220,3 +221,31 @@ class RBridge:
 
     def __exit__(self, *_exc: object) -> None:
         self.close()
+
+
+_default_rbridge: RBridge | None = None
+_default_rbridge_lock = threading.Lock()
+_rbridge_unavailable = False
+
+
+def get_rbridge() -> RBridge | None:
+    """Process-wide :class:`RBridge` singleton, or ``None`` when R is unavailable.
+
+    The fail-soft counterpart to :func:`sibyl.ocaml.kernel.get_kernel` for callers
+    that want the warm R worker but must degrade to their NumPy/scipy fallback
+    when R/the worker is absent: every R-stats caller (CVaR EVT, GARCH vol, stat-arb
+    cointegration) passes ``rbridge=get_rbridge()`` and treats ``None`` as "use the
+    fallback". Lazy + thread-safe; remembers an unavailable worker so we don't pay
+    the spawn/resolve cost on every call.
+    """
+    global _default_rbridge, _rbridge_unavailable
+    with _default_rbridge_lock:
+        if _rbridge_unavailable:
+            return None
+        if _default_rbridge is None:
+            try:
+                _default_rbridge = RBridge()
+            except RWorkerUnavailable:
+                _rbridge_unavailable = True
+                return None
+        return _default_rbridge

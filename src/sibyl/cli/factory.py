@@ -2103,7 +2103,12 @@ def create_live_trader(
             refit_interval_trades=config.risk.cvar_refit_interval,
             ewma_halflife_days=config.risk.cvar_ewma_halflife_days,
         )
-        cvar_gate = CVaRGate(config=cvar_config)
+        # roadmap: feed the warm R worker (evd) so the GPD tail fit also yields a
+        # shape-xi confidence interval. get_rbridge() is None when R is absent →
+        # CVaRGate stays on the scipy fit (fail-soft, no regression).
+        from sibyl.ipc.r_bridge import get_rbridge
+
+        cvar_gate = CVaRGate(config=cvar_config, rbridge=get_rbridge())
 
     # Load drift detectors from model directories (if artifacts exist)
     pca_detector = None

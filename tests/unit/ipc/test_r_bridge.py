@@ -104,3 +104,15 @@ def test_restart_on_crash(rb) -> None:
     rb._proc.kill()
     rb._proc.wait()
     assert rb.ping()["pong"] is True  # transparently restarted
+
+
+def test_get_rbridge_none_when_rscript_absent(monkeypatch) -> None:
+    """get_rbridge() fail-soft: returns None (not raising) when R is unavailable,
+    so every R-stats caller degrades to its NumPy/scipy fallback. No real R needed."""
+    # Reset the process-wide singleton so this is deterministic regardless of order
+    # (monkeypatch restores both at teardown).
+    monkeypatch.setattr(r_bridge, "_default_rbridge", None, raising=False)
+    monkeypatch.setattr(r_bridge, "_rbridge_unavailable", False, raising=False)
+    monkeypatch.setenv("SIBYL_RSCRIPT_BIN", "/nonexistent/path/to/Rscript")
+    assert r_bridge.get_rbridge() is None
+    assert r_bridge.get_rbridge() is None  # cached unavailable, still None
