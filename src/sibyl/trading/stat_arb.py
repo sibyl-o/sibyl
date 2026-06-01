@@ -50,6 +50,12 @@ class StatArbConfig(StrategyConfig):
     cooldown_seconds: int = 30
     min_edge_cents: int = 2  # Minimum spread divergence in cents
     spread_mode: Literal["price", "log_price", "auto"] = "price"
+    # Cointegration gate (urca via the warm R worker, else a manual Engle-Granger
+    # ADF fallback). Default OFF (advisory) — pairs trade on z-score as before;
+    # when True, a pair only generates signals once it's confirmed cointegrated,
+    # so we don't mean-revert a spread that isn't actually stationary.
+    require_cointegration: bool = False
+    cointegration_recheck_interval: int = 20  # re-test every N new observations
 
 
 @dataclass
@@ -75,6 +81,12 @@ class PairState:
     # Auto-mode: track both until locked
     _log_spread_history: deque = field(default_factory=lambda: deque(maxlen=100))
     _auto_locked: str | None = None
+    # Cointegration gate: per-leg price histories (for the Engle-Granger test) +
+    # the cached verdict. None = not yet tested / unknown (advisory: don't block).
+    price_a_history: deque = field(default_factory=lambda: deque(maxlen=100))
+    price_b_history: deque = field(default_factory=lambda: deque(maxlen=100))
+    cointegrated: bool | None = None
+    _coint_checked_at: int = 0  # spread_history length at last cointegration test
 
     def _raw_spread(self, mode: str) -> float | None:
         """Compute spread in the given mode."""
@@ -121,6 +133,51 @@ class PairState:
         if spread is not None and mean is not None and std is not None and std > 0:
             return (spread - mean) / std
         return None
+
+
+def _engle_granger_cointegrated(
+    a: list[float], b: list[float], *, crit_5pct: float = -3.34
+) -> bool | None:
+    """Manual Engle-Granger cointegration test (no statsmodels) — the fallback
+    when the R worker (urca) is unavailable.
+
+    OLS ``a = c + beta*b`` → residuals (the candidate cointegrating spread), then
+    a Dickey-Fuller t-test on the residuals (``Δr_t = c + gamma*r_{t-1}``).
+    Returns True when the unit-root null is rejected at ~5%, False otherwise, None
+    on degenerate input. The default ``crit_5pct=-3.34`` is the Engle-Granger
+    *residual-based* 5% critical value (one regressor + constant, MacKinnon 2010)
+    — NOT the plain DF -2.86, which would false-positive on spurious regressions
+    of independent random walks. No augmentation lags — a deliberately simple
+    proxy for the degraded path; urca is the real test.
+    """
+    import numpy as np
+
+    av = np.asarray(a, dtype=float)
+    bv = np.asarray(b, dtype=float)
+    if len(av) < 20 or len(av) != len(bv):
+        return None
+    X = np.column_stack([np.ones(len(bv)), bv])
+    try:
+        coef, *_ = np.linalg.lstsq(X, av, rcond=None)
+        resid = av - X @ coef
+        r_lag = resid[:-1]
+        dr = np.diff(resid)
+        if len(r_lag) < 10 or float(np.std(r_lag)) < 1e-12:
+            return None
+        xd = np.column_stack([np.ones(len(r_lag)), r_lag])
+        beta, *_ = np.linalg.lstsq(xd, dr, rcond=None)
+        e = dr - xd @ beta
+        dof = len(dr) - 2
+        if dof < 1:
+            return None
+        sigma2 = float(e @ e) / dof
+        se = math.sqrt(sigma2 * float(np.linalg.inv(xd.T @ xd)[1, 1]))
+        if se <= 0:
+            return None
+        t_stat = float(beta[1]) / se
+    except (np.linalg.LinAlgError, ValueError):
+        return None
+    return bool(t_stat < crit_5pct)
 
 
 class StatArbStrategy(TradingStrategy):
@@ -179,6 +236,8 @@ class StatArbStrategy(TradingStrategy):
             spread_history=deque(maxlen=self._config.lookback_window),
             spread_mode=self._config.spread_mode,
             _log_spread_history=deque(maxlen=self._config.lookback_window),
+            price_a_history=deque(maxlen=self._config.lookback_window),
+            price_b_history=deque(maxlen=self._config.lookback_window),
         )
 
         # Map contracts to pairs for fast lookup
@@ -221,6 +280,10 @@ class StatArbStrategy(TradingStrategy):
             spread = pair.current_spread
             if spread is not None:
                 pair.spread_history.append(spread)
+                # Aligned per-leg price histories for the cointegration test.
+                if pair.price_a is not None and pair.price_b is not None:
+                    pair.price_a_history.append(float(pair.price_a))
+                    pair.price_b_history.append(float(pair.price_b))
 
             # Auto mode: also track log spread for variance comparison
             if pair.spread_mode == "auto" and pair._auto_locked is None:
@@ -248,10 +311,48 @@ class StatArbStrategy(TradingStrategy):
 
         return signals
 
+    def _check_cointegration(self, pair: PairState) -> bool | None:
+        """Engle-Granger cointegration verdict for the pair's two legs.
+
+        Primary: urca's ADF via the warm R worker (``get_rbridge().fit_cointegration``).
+        Fallback (R absent): the manual :func:`_engle_granger_cointegrated`. Returns
+        True/False, or None when there isn't enough aligned history to decide
+        (advisory — :meth:`_check_pair` doesn't block on None).
+        """
+        a = list(pair.price_a_history)
+        b = list(pair.price_b_history)
+        n = min(len(a), len(b))
+        if n < self._config.min_observations:
+            return None
+        a, b = a[-n:], b[-n:]
+        try:
+            from sibyl.ipc.r_bridge import get_rbridge
+
+            rb = get_rbridge()
+            if rb is not None:
+                verdict = rb.fit_cointegration(a, b).get("cointegrated")
+                if isinstance(verdict, bool):
+                    return verdict
+        except Exception:
+            logger.debug("R cointegration failed; using Python Engle-Granger", exc_info=True)
+        return _engle_granger_cointegrated(a, b)
+
     def _check_pair(self, pair: PairState) -> list[Signal]:
         """Check a pair for stat arb opportunity."""
         if len(pair.spread_history) < self._config.min_observations:
             return []
+
+        # Cointegration gate (opt-in). Only mean-revert a spread that's actually
+        # stationary. Advisory when the verdict is unknown (None) — don't block.
+        if self._config.require_cointegration:
+            n = len(pair.spread_history)
+            if pair.cointegrated is None or (
+                n - pair._coint_checked_at >= self._config.cointegration_recheck_interval
+            ):
+                pair.cointegrated = self._check_cointegration(pair)
+                pair._coint_checked_at = n
+            if pair.cointegrated is False:
+                return []  # not cointegrated → no mean-reversion signal
 
         z = pair.z_score
         if z is None:
