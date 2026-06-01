@@ -353,6 +353,14 @@ class LiveTrader:
             except ImportError:
                 pass
 
+        # Watchdog cycle-progress timestamps (monotonic). The dedicated
+        # _watchdog_heartbeat_loop reads these to decide whether to feed the
+        # systemd watchdog: it pings while idle/healthy but withholds the ping
+        # once a single poll cycle has been running longer than
+        # _WATCHDOG_MAX_CYCLE_SECONDS, so a wedged cycle is still restarted.
+        self._cycle_start_monotonic: float | None = None
+        self._cycle_end_monotonic: float = 0.0
+
         # Fill dedup: prevent double-counting if callback fires twice for same order
         self._processed_fill_ids: set[str] = set()
         self._max_fill_id_cache = 10_000  # Prevent unbounded growth
@@ -729,25 +737,36 @@ class LiveTrader:
         if getattr(self._config, "ipc_heartbeat_interval_seconds", 0) > 0:
             self._tasks.append(asyncio.create_task(self._ipc_heartbeat_loop()))
 
+        # Kick the heartbeat loop (feeds the systemd watchdog on its own
+        # clock, decoupled from poll_interval_seconds). Without this a
+        # daily-cadence trader (equities, poll_interval=86400) can never feed a
+        # 30-min WatchdogSec from inside the poll loop, so systemd SIGABRTs it
+        # ~48×/day. See _watchdog_heartbeat_loop.
+        if self._sd_notify and self._watchdog_usec() > 0:
+            self._tasks.append(asyncio.create_task(self._watchdog_heartbeat_loop()))
+
         while self._running:
             try:
                 from sibyl.log_config import log_timing
 
+                self._cycle_start_monotonic = time.monotonic()
                 with log_timing(logger, "poll_cycle", cycle=self._cycles + 1):
                     await self._poll_cycle()
+                self._cycle_end_monotonic = time.monotonic()
+                self._cycle_start_monotonic = None
 
                 # Hot-reload when supervisor sends SIGUSR1
                 if self._reload_requested:
                     self._apply_config_reload()
                     self._apply_override_reload()
                     self._reload_requested = False
-
-                # Tell systemd watchdog we're alive
-                if self._sd_notify:
-                    self._sd_notify("WATCHDOG=1")
             except asyncio.CancelledError:
                 break
             except Exception as exc:
+                # Cycle raised — clear the in-flight marker so the watchdog
+                # heartbeat doesn't misread a failed cycle as a wedged one.
+                # The error itself is handled by the kill-switch path below.
+                self._cycle_start_monotonic = None
                 self._api_errors += 1
                 logger.exception("Error in poll cycle")
                 if getattr(exc, "transient", False):
@@ -1911,6 +1930,89 @@ class LiveTrader:
     # ------------------------------------------------------------------
     # Background tasks
     # ------------------------------------------------------------------
+
+    # Hard ceiling on how long a single poll cycle may run before the
+    # watchdog heartbeat withholds its ping (letting systemd SIGABRT a
+    # genuinely wedged cycle). Generous vs the slowest observed equities
+    # cycle (~41s with Alpaca rate-limit backoff) so normal operation never
+    # trips it, but far below any sane WatchdogSec so a real hang is caught.
+    _WATCHDOG_MAX_CYCLE_SECONDS: float = 600.0
+
+    @staticmethod
+    def _watchdog_usec() -> int:
+        """systemd's WatchdogSec for this unit, in microseconds (0 if unset).
+
+        systemd exports ``WATCHDOG_USEC`` (and ``WATCHDOG_PID`` on newer
+        versions) into the service environment when ``WatchdogSec=`` is
+        configured. Returns 0 when not running under a watchdog-enabled unit
+        (manual runs, tests, units without WatchdogSec) so the heartbeat loop
+        is simply never started.
+        """
+        import os
+
+        raw = os.environ.get("WATCHDOG_USEC", "").strip()
+        if not raw:
+            return 0
+        try:
+            usec = int(raw)
+        except ValueError:
+            return 0
+        # WATCHDOG_PID, when present, scopes the watchdog to a specific PID —
+        # honor it so a heartbeat from a forked child doesn't count.
+        wd_pid = os.environ.get("WATCHDOG_PID", "").strip()
+        if wd_pid and wd_pid != str(os.getpid()):
+            return 0
+        return max(0, usec)
+
+    async def _watchdog_heartbeat_loop(self) -> None:
+        """Feed the systemd watchdog on its own clock, not the poll cadence.
+
+        Pings ``WATCHDOG=1`` every ``WATCHDOG_USEC / 2`` (the conventional
+        half-interval safety margin), independent of
+        ``poll_interval_seconds``. This is what lets a daily-cadence trader
+        (equities, ``poll_interval=86400``) coexist with a 30-min
+        ``WatchdogSec`` — the old per-cycle ping inside ``run()`` could only
+        fire once a day, so systemd SIGABRT'd the process ~48×/day.
+
+        Liveness is *gated on cycle progress*, so the watchdog keeps its real
+        meaning: if a single poll cycle has been in-flight longer than
+        ``_WATCHDOG_MAX_CYCLE_SECONDS``, the ping is withheld and systemd
+        restarts the wedged process. An idle trader between daily polls
+        (no cycle in flight) is healthy and keeps pinging.
+        """
+        usec = self._watchdog_usec()
+        if usec <= 0 or not self._sd_notify:
+            return
+        # Half-interval, floored at 1s so tiny test/edge configs still tick.
+        interval_s = max(1.0, (usec / 1_000_000.0) / 2.0)
+        logger.info(
+            "watchdog heartbeat loop started (WatchdogSec=%.0fs, ping every %.0fs)",
+            usec / 1_000_000.0,
+            interval_s,
+        )
+        while self._running:
+            try:
+                await asyncio.sleep(interval_s)
+                if not self._running:
+                    break
+                in_flight = self._cycle_start_monotonic
+                if in_flight is not None:
+                    elapsed = time.monotonic() - in_flight
+                    if elapsed > self._WATCHDOG_MAX_CYCLE_SECONDS:
+                        # Wedged cycle — withhold the ping so systemd restarts
+                        # us. Log loudly; this is a real fault, not idle time.
+                        logger.error(
+                            "watchdog: poll cycle in-flight %.0fs > %.0fs ceiling — "
+                            "withholding WATCHDOG=1 to force systemd restart",
+                            elapsed,
+                            self._WATCHDOG_MAX_CYCLE_SECONDS,
+                        )
+                        continue
+                self._sd_notify("WATCHDOG=1")
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                logger.debug("watchdog heartbeat tick failed", exc_info=True)
 
     async def _equity_snapshot_loop(self) -> None:
         """Periodic equity recording for monitoring."""
