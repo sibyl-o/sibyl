@@ -20,10 +20,14 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from sibyl.domains.equities.firm_characteristics import (
+    SECTOR_RELATIVE_BASES,
     FirmCharacteristicsCalculator,
+    apply_sector_relative,
     compute_gkx_features,
+    compute_sector_medians,
 )
 
 
@@ -157,3 +161,74 @@ class TestGkxBuilderParity:
         out = compute_gkx_features(prices, _fundamentals(), "AAPL", as_of, spy_prices=spy_thin)
         assert "gkx_beta" in out
         assert out["gkx_beta"] is None or np.isnan(out["gkx_beta"])
+
+
+class TestSectorRelative:
+    """Cohort sector-median sr_* features (PR2).
+
+    Reproduces the trainer's per-(date, sector) recipe at score time: the
+    batch scorers have the full cohort, so a per-sector median over that
+    cohort (group>=5) matches training. Before this, sr_* (~11% of v7
+    importance) was NaN in production.
+    """
+
+    def _sector_map(self, n_tech: int, n_fin: int) -> dict[str, str]:
+        m = {f"T{i}": "Technology" for i in range(n_tech)}
+        m.update({f"F{i}": "Financials" for i in range(n_fin)})
+        return m
+
+    def _rows(self, n_tech: int, n_fin: int) -> dict[str, dict[str, float]]:
+        # pe_ratio increasing per ticker so medians are predictable.
+        rows: dict[str, dict[str, float]] = {}
+        for i in range(n_tech):
+            rows[f"T{i}"] = {"pe_ratio": float(10 + i), "roic": 0.10 + 0.01 * i}
+        for i in range(n_fin):
+            rows[f"F{i}"] = {"pe_ratio": float(20 + i), "roic": 0.05 + 0.01 * i}
+        return rows
+
+    def test_median_only_for_groups_ge_5(self) -> None:
+        """Sector with <5 tickers gets no median; >=5 does."""
+        rows = self._rows(n_tech=6, n_fin=3)  # tech qualifies, financials don't
+        smap = self._sector_map(6, 3)
+        meds = compute_sector_medians(rows, smap)
+        assert "Technology" in meds
+        assert "Financials" not in meds  # only 3 tickers < 5 floor
+        # tech pe_ratio = 10..15 → median 12.5
+        assert meds["Technology"]["pe_ratio"] == pytest.approx(12.5)
+
+    def test_apply_subtracts_sector_median(self) -> None:
+        rows = self._rows(n_tech=6, n_fin=0)
+        smap = self._sector_map(6, 0)
+        meds = compute_sector_medians(rows, smap)
+        # T0 pe_ratio=10, sector median=12.5 → sr_pe_ratio = -2.5
+        sr = apply_sector_relative(rows["T0"], "T0", smap, meds)
+        assert sr["sr_pe_ratio"] == pytest.approx(10.0 - 12.5)
+
+    def test_sub5_sector_yields_no_sr_keys(self) -> None:
+        rows = self._rows(n_tech=0, n_fin=3)
+        smap = self._sector_map(0, 3)
+        meds = compute_sector_medians(rows, smap)
+        sr = apply_sector_relative(rows["F0"], "F0", smap, meds)
+        assert sr == {}  # no median for a sub-5 sector → no sr_* features
+
+    def test_unknown_sector_yields_no_sr(self) -> None:
+        rows = self._rows(n_tech=6, n_fin=0)
+        smap = self._sector_map(6, 0)
+        meds = compute_sector_medians(rows, smap)
+        # ticker not in sector_map
+        sr = apply_sector_relative({"pe_ratio": 11.0}, "UNKNOWN", smap, meds)
+        assert sr == {}
+
+    def test_nan_base_excluded_from_median(self) -> None:
+        rows = self._rows(n_tech=6, n_fin=0)
+        rows["T0"]["pe_ratio"] = float("nan")  # one NaN
+        smap = self._sector_map(6, 0)
+        meds = compute_sector_medians(rows, smap)
+        # 5 valid values (11..15) → median 13.0; NaN row excluded
+        assert meds["Technology"]["pe_ratio"] == pytest.approx(13.0)
+
+    def test_bases_constant_matches_trainer(self) -> None:
+        """The local SECTOR_RELATIVE_BASES must match the trainer's list."""
+        from sibyl.domains.equities.trainer import EquitiesModelTrainer
+
+        assert list(SECTOR_RELATIVE_BASES) == EquitiesModelTrainer.SECTOR_RELATIVE_BASES

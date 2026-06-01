@@ -1018,3 +1018,110 @@ def compute_gkx_features(
         market_returns=spy_rets,
     )
     return {f"gkx_{k}": v for k, v in result.characteristics.items()}
+
+
+# Sector-relative (sr_*) bases — kept in sync with
+# EquitiesModelTrainer.SECTOR_RELATIVE_BASES. Duplicated here (not imported)
+# so the score-time helper has no dependency on the heavy trainer module.
+SECTOR_RELATIVE_BASES: tuple[str, ...] = (
+    "pe_ratio",
+    "pb_ratio",
+    "ev_ebitda",
+    "roic",
+    "roe",
+    "gross_margin",
+    "operating_margin",
+    "debt_to_equity",
+    "revenue_growth_yoy",
+    "ret_3m",
+)
+
+# Minimum cohort size per sector for a sector median to be computed. Mirrors
+# the trainer's group-size floor (trainer.py _add_sector_relative_features).
+_SECTOR_MIN_COUNT = 5
+
+
+def compute_sector_medians(
+    rows: dict[str, dict[str, float]],
+    sector_map: dict[str, str],
+) -> dict[str, dict[str, float]]:
+    """Cohort sector medians for the sr_* features, per sector.
+
+    Reproduces the trainer's single-date sr_* recipe at score time: median
+    of each base feature within each (sector) group, computed over the
+    *scored cohort* — only groups with >= ``_SECTOR_MIN_COUNT`` tickers get a
+    median (smaller groups → no median → sr_* NaN, exactly as training).
+
+    The batch scorers (paper_equities.score_universe, score_equities_v7_impl,
+    the backtester universe loop) all have the full cohort in hand for a
+    single as-of date, so a per-sector median over that cohort matches the
+    train-time per-(date, sector) median. The single-ticker live path has no
+    cohort and so leaves sr_* NaN (unchanged behaviour).
+
+    Args:
+        rows: ``{ticker: feature_dict}`` for the scored cohort. Each
+            feature_dict should carry the SECTOR_RELATIVE_BASES values the
+            extractor produced.
+        sector_map: ``{ticker: GICS sector}``.
+
+    Returns:
+        ``{sector: {base: median}}`` — only sectors/bases that cleared the
+        min-count floor. Consumers look up ``medians[sector][base]`` and skip
+        (leave sr_* NaN) on a miss.
+    """
+    # Collect base values per sector.
+    by_sector: dict[str, dict[str, list[float]]] = {}
+    for ticker, feats in rows.items():
+        sector = sector_map.get(ticker)
+        if not sector:
+            continue
+        bucket = by_sector.setdefault(sector, {})
+        for base in SECTOR_RELATIVE_BASES:
+            v = feats.get(base)
+            if v is None:
+                continue
+            fv = float(v)
+            if fv != fv:  # NaN
+                continue
+            bucket.setdefault(base, []).append(fv)
+
+    medians: dict[str, dict[str, float]] = {}
+    for sector, bases in by_sector.items():
+        sec_med: dict[str, float] = {}
+        for base, vals in bases.items():
+            if len(vals) >= _SECTOR_MIN_COUNT:
+                sec_med[base] = float(np.median(vals))
+        if sec_med:
+            medians[sector] = sec_med
+    return medians
+
+
+def apply_sector_relative(
+    features: dict[str, float],
+    ticker: str,
+    sector_map: dict[str, str],
+    sector_medians: dict[str, dict[str, float]],
+) -> dict[str, float]:
+    """Return the ``sr_*`` features for one ticker given cohort medians.
+
+    ``sr_{base} = base - sector_median[sector][base]`` when both the ticker's
+    base value and the sector median exist; otherwise the sr_* key is omitted
+    (caller's feature vector then fills NaN), matching the trainer.
+    """
+    sector = sector_map.get(ticker)
+    out: dict[str, float] = {}
+    if not sector:
+        return out
+    sec_med = sector_medians.get(sector)
+    if not sec_med:
+        return out
+    for base in SECTOR_RELATIVE_BASES:
+        val = features.get(base)
+        med = sec_med.get(base)
+        if val is None or med is None:
+            continue
+        fv = float(val)
+        if fv != fv:  # NaN
+            continue
+        out[f"sr_{base}"] = fv - med
+    return out
