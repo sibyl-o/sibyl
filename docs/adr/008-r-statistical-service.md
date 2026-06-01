@@ -100,6 +100,11 @@ restored.
   The gmk activation (install all three, snapshot, verify each round-trip) is a
   one-command operator runbook: `docs/runbooks/r_worker_stats_libs.md` +
   `scripts/verify_r_worker_libs.py` (`--require rugarch,copula,urca` to gate it).
+  Gmk activation 2026-06-01: rugarch/urca live + round-trip-verified; `copula`
+  needs the system `libgsl-dev` (its `gsl` dep), and the first real round-trip
+  caught a `handle_fit_copula` bug — `jsonlite(simplifyVector=TRUE)` delivers
+  `returns_matrix` as a matrix, so the old `lapply()` flattened it element-wise;
+  fixed with an `is.matrix` coercion (verified `nu` round-trips on gmk).
 - ~~`sample_posterior`~~ → **landed Python-side instead (roadmap B2).** The
   Bayesian experts already hold the full posterior draws, so drift-aware
   credible intervals (`BayesianExpert.credible_interval_live`) are computed

@@ -157,8 +157,18 @@ handle_fit_copula <- function(params) {
     stop("copula not installed (renv::install('copula') on the host)")
   }
   suppressMessages(suppressWarnings(require(copula, quietly = TRUE)))
-  rows <- lapply(params$returns_matrix, as.numeric)
-  m <- do.call(rbind, rows) # n_obs x n_assets
+  # returns_matrix arrives via jsonlite::fromJSON(simplifyVector = TRUE), which
+  # collapses a JSON [[..],[..]] into an R *matrix*. lapply() over a matrix
+  # iterates ELEMENT-wise, flattening it to scalars -> rbind yields a 1-column
+  # matrix -> the >= 2 assets check below wrongly fails (and the production
+  # stress_scenarios t-copula path silently falls back to Gaussian). Coerce
+  # robustly, handling both the simplified matrix and a list-of-rows fallback.
+  rm_ <- params$returns_matrix
+  m <- if (is.matrix(rm_)) {
+    matrix(as.numeric(rm_), nrow = nrow(rm_), ncol = ncol(rm_))
+  } else {
+    do.call(rbind, lapply(rm_, as.numeric))
+  } # n_obs x n_assets
   if (nrow(m) < 30L) stop("need >= 30 observations to fit a copula")
   if (ncol(m) < 2L) stop("need >= 2 assets for a copula")
   u <- copula::pobs(m) # pseudo-observations (ranks in (0,1))
