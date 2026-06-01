@@ -115,6 +115,20 @@ def process_ticket(
             skip_reason="unknown_challenger",
         )
 
+    # Plumb the registered ChallengerSpec.model_id_filter into the scorer
+    # payload. Without this, a per-model challenger (e.g. the crypto v17 DL
+    # cohort: crypto_tft_v17, crypto_mamba_v17, …) is scored with
+    # model_id_filter=None, so its round IC is computed over EVERY model's
+    # validator outcomes instead of its own — the 5 cohort experts could
+    # never accumulate their own walk-forward IC. The TOURNAMENT_RUN ticket
+    # payload may set model_id_filter explicitly (wins); otherwise we lift it
+    # from the registered spec. challengers[name] is asdict(spec)|{"active":…}.
+    spec = tournament.state.challengers[challenger_name]
+    if not payload.get("model_id_filter"):
+        spec_filter = spec.get("model_id_filter")
+        if spec_filter:
+            payload = {**payload, "model_id_filter": spec_filter}
+
     if dry_run:
         print(
             f"[tour-round] (dry-run) would score domain={domain} "
