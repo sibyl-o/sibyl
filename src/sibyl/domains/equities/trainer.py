@@ -1576,31 +1576,25 @@ class EquitiesModelTrainer:
                     )
                     continue
 
-                # GKX firm characteristics (Gu-Kelly-Xiu 2020)
+                # GKX firm characteristics (Gu-Kelly-Xiu 2020). Computed via
+                # the shared builder so the score-time paths (live predict,
+                # ValueScorer, Festina scorer) produce byte-identical gkx_*
+                # features — closes the present-at-train / NaN-at-serve skew.
                 try:
                     from sibyl.domains.equities.firm_characteristics import (
-                        FirmCharacteristicsCalculator,
+                        compute_gkx_features,
                     )
 
-                    _gkx = FirmCharacteristicsCalculator()
-                    # GKX needs DatetimeIndex on price_df
-                    _gkx_prices = prices_pit.copy()
-                    _gkx_prices = _gkx_prices.set_index(pd.DatetimeIndex(_gkx_prices["date"]))
-                    _spy_rets = None
-                    if not spy_prices.empty:
-                        _spy = spy_prices[spy_prices["date"] <= dt].sort_values("date")
-                        if len(_spy) > 20:
-                            _spy_rets = _spy.set_index("date")["close"].pct_change().dropna()
-
-                    _gkx_result = _gkx.compute_all(
-                        _gkx_prices,
-                        fund_dict or {},
-                        ticker,
-                        str(dt.date()) if hasattr(dt, "date") else str(dt),
-                        market_returns=_spy_rets,
+                    _as_of = str(dt.date()) if hasattr(dt, "date") else str(dt)
+                    features.update(
+                        compute_gkx_features(
+                            prices_pit,
+                            fund_dict,
+                            ticker,
+                            _as_of,
+                            spy_prices=spy_prices if not spy_prices.empty else None,
+                        )
                     )
-                    for k, v in _gkx_result.characteristics.items():
-                        features[f"gkx_{k}"] = v
                 except Exception:
                     pass  # GKX features are optional; extractor features suffice
 

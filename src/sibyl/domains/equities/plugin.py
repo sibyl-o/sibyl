@@ -85,6 +85,18 @@ class EquitiesDomainPlugin(DomainPlugin):
             if not prices.empty:
                 ctx["prices"] = prices
 
+            # SPY market series for gkx_* risk features (beta/coskewness/
+            # downside_beta). Without this the model's gkx_* block is NaN at
+            # predict time — these are ~28% of v7 importance. Cheap single
+            # parquet via the already-open store; the model filters to
+            # <= as_of and tolerates an empty/missing frame.
+            try:
+                spy = store.load_prices("SPY")
+                if not spy.empty:
+                    ctx["spy_prices"] = spy
+            except Exception:
+                logger.debug("SPY load for gkx features failed", exc_info=True)
+
             fundamentals_df = store.load_fundamentals(ticker)
             if not fundamentals_df.empty:
                 ctx["fundamentals"] = fundamentals_df.iloc[-1].to_dict()

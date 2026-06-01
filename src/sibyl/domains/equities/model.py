@@ -798,6 +798,36 @@ class EquitiesPredictionModel(PredictionModel):
         )
         result: dict[str, float | None] = {k: v for k, v in raw.items()}
 
+        # gkx_* firm characteristics — shared builder, identical to training.
+        # These carry ~28% of v7 importance and were NaN on every live
+        # prediction before this wiring (present-at-train / NaN-at-serve skew).
+        # PIT-safety: filter prices to <= as_of before the builder so a
+        # historical-as_of scan can't compute gkx on future-inclusive prices
+        # (plugin.get_prediction_context loads UNFILTERED history).
+        prices_ctx = context.get("prices")
+        if prices_ctx is not None and len(prices_ctx):
+            from sibyl.domains.equities.firm_characteristics import compute_gkx_features
+
+            as_of = context.get("as_of")
+            prices_pit = prices_ctx
+            if as_of is not None and "date" in getattr(prices_ctx, "columns", []):
+                try:
+                    prices_pit = prices_ctx[prices_ctx["date"] <= as_of]
+                except Exception:
+                    prices_pit = prices_ctx
+            try:
+                result.update(
+                    compute_gkx_features(
+                        prices_pit,
+                        context.get("fundamentals"),
+                        ticker,
+                        str(as_of) if as_of is not None else "",
+                        spy_prices=context.get("spy_prices"),
+                    )
+                )
+            except Exception:
+                logger.debug("gkx feature computation failed for %s", ticker, exc_info=True)
+
         # Sector-relative features: computed from sector medians if provided.
         # At inference time, the scanner/pipeline passes sector_medians dict
         # with keys matching SECTOR_RELATIVE_BASES → median values.
