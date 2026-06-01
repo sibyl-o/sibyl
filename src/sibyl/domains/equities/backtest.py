@@ -120,14 +120,40 @@ class ValueScorer:
 
         self._extractor = EquitiesFeatureExtractor()
 
-        # SPY market series for gkx_* risk features (beta/coskewness/etc).
-        # Loaded once; the builder filters to <= as_of per score() call.
-        # Empty frame is fine — the 6 SPY-dependent risk features then NaN,
-        # matching trainer behaviour when SPY history is thin.
-        try:
-            self._spy_prices = self._store.load_prices("SPY")
-        except Exception:
-            self._spy_prices = None
+        # E1-OP-4: full point-in-time feature assembly, shared with the trainer.
+        # Built lazily on first score() (regime fit + batch-map loads are costly)
+        # and cached, so a full universe sweep pays the shared-context cost once.
+        # This subsumes the prior single-feature gkx_* wiring (#548): the shared
+        # build_feature_row computes gkx_* (and the other ~37 source groups) via
+        # the same code the trainer uses.
+        self._efa_ctx: dict[str, Any] | None = None
+        self._frames_cache: dict[str, dict[str, Any]] = {}
+
+    def _ensure_ctx(self) -> dict[str, Any]:
+        """Build (once) the shared feature-assembly context.
+
+        Uses a minimal config matching the production value preset — only
+        ``use_altdata_features`` is consulted by the assembly, and v7 trained
+        with it False (altdata defaults to NaN, byte-identical to v7).
+        """
+        if self._efa_ctx is None:
+            from sibyl.domains.equities import equity_feature_assembly as efa
+            from sibyl.domains.equities.trainer import EquitiesTrainerConfig
+
+            config = EquitiesTrainerConfig.value_preset()
+            self._efa_ctx = efa.build_shared_context(self._store, config)
+            # Peer context spans the full universe; build it once over the
+            # tickers actually present in the store so peer momentum/PE features
+            # populate exactly as in training.
+            try:
+                from sibyl.domains.equities.data.universe import EquityUniverse
+
+                self._efa_ctx.update(
+                    efa.build_peer_context(self._store, EquityUniverse().get_tickers())
+                )
+            except Exception:
+                logger.debug("peer context unavailable for scorer", exc_info=True)
+        return self._efa_ctx
 
     def score(
         self,
@@ -135,57 +161,32 @@ class ValueScorer:
         as_of: pd.Timestamp,
         prices_pit: pd.DataFrame,
     ) -> float | None:
-        """Score a single ticker at a point in time."""
-        fundamentals = self._store.load_fundamentals(ticker, end=as_of)
-        fund_dict = None
-        fund_history = None
-        if not fundamentals.empty:
-            fund_sorted = fundamentals.sort_values("date")
-            fund_pit = fund_sorted[fund_sorted["date"] <= as_of]
-            if not fund_pit.empty:
-                fund_dict = fund_pit.iloc[-1].to_dict()
-                if len(fund_pit) >= 2:
-                    fund_history = fund_pit.to_dict("records")
+        """Score a single ticker at a point in time.
 
-        # Merge earnings signals
-        earnings = self._store.load_earnings(ticker)
-        if fund_dict is not None and not earnings.empty:
-            from sibyl.domains.equities.data.earnings_fetcher import EarningsFetcher
-
-            earn_pit = earnings[earnings["date"] <= as_of]
-            if not earn_pit.empty:
-                earn_signals = EarningsFetcher.compute_earnings_signals(earn_pit.to_dict("records"))
-                fund_dict["earnings_surprise_avg"] = earn_signals["avg_surprise_pct"]
-                fund_dict["earnings_surprise_streak"] = earn_signals["surprise_streak"]
-                fund_dict["revenue_beat_rate"] = earn_signals["revenue_beat_rate"]
-
-                event_signals = EarningsFetcher.compute_earnings_event_signals(
-                    earn_pit.to_dict("records"), prices_pit, as_of=as_of
-                )
-                fund_dict.update(event_signals)
+        Assembles the FULL ~38-source point-in-time feature vector via the shared
+        ``equity_feature_assembly`` (the same code the trainer uses), then runs
+        the model. Prior to E1-OP-4 this passed only prices+fundamentals to the
+        extractor, leaving ~60% of features NaN-imputed and collapsing Rank IC.
+        """
+        from sibyl.domains.equities import equity_feature_assembly as efa
 
         try:
-            features = self._extractor.extract(
+            ctx = self._ensure_ctx()
+            frames = self._frames_cache.get(ticker)
+            if frames is None:
+                frames = efa.load_ticker_frames(self._store, ticker)
+                self._frames_cache[ticker] = frames
+            features = efa.build_feature_row(
+                self._store,
+                ctx,
+                frames,
+                ticker,
+                as_of,
+                extractor=self._extractor,
                 prices=prices_pit,
-                fundamentals=fund_dict,
-                fundamentals_history=fund_history,
             )
-            # gkx_* firm characteristics — shared builder, same as training.
-            # Without this the offline replay IC collapses (gkx = ~28% of v7
-            # importance, NaN here pre-fix). sr_* still NaN in this single-
-            # ticker path (no cohort for sector medians) — restored in the
-            # batch drivers (PR2), unchanged here.
-            from sibyl.domains.equities.firm_characteristics import compute_gkx_features
-
-            features.update(
-                compute_gkx_features(
-                    prices_pit,
-                    fund_dict,
-                    ticker,
-                    str(as_of.date()) if hasattr(as_of, "date") else str(as_of),
-                    spy_prices=self._spy_prices,
-                )
-            )
+            if features is None:
+                return None
             feature_vec = pd.DataFrame(
                 [{fn: features.get(fn, float("nan")) for fn in self._feature_names}]
             )
