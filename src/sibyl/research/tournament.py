@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import statistics
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -31,6 +32,17 @@ from typing import Any
 from sibyl.trading.festina._stats import rank_correlation
 
 logger = logging.getLogger(__name__)
+
+
+def _tournament_adr005_bypass() -> bool:
+    """True if SIBYL_TOURNAMENT_BYPASS_ADR005_GATE is truthy (env escape hatch,
+    mirrors hedger_gate.py / rl_deploy_gate.py)."""
+    return os.environ.get("SIBYL_TOURNAMENT_BYPASS_ADR005_GATE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
 
 # Default leaderboard location — under data/research/ which is gitignored
 # for runtime state files (matches existing patterns like data/festina/).
@@ -61,6 +73,12 @@ class ChallengerSpec:
     source_ticket_id: int | None = None  # HYPOTHESIS ticket that spawned this
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     notes: str = ""
+    # Free-form tags. ``dl_expert`` is load-bearing (D2): auto_promote_eligible
+    # gates challengers tagged "dl_expert" behind the ADR-005 §5 preconditions
+    # (≥5 DL experts in registry + sufficient settlement signal) before flipping
+    # them to shadow_production. Plain LightGBM/XGBoost challengers carry an empty
+    # list and are unaffected.
+    tags: list[str] = field(default_factory=list)
     # Per-challenger inference path (plan item #2). When set, the binary
     # scorer only consumes validator_outcome rows whose ``model_id``
     # matches this string — so each challenger scores its *own*
@@ -521,6 +539,45 @@ class Tournament:
             spec = self.state.challengers.get(entry.challenger_name) or {}
             # Challengers carry parent_model_id; that's the registry key.
             model_id = spec.get("parent_model_id") or entry.challenger_name
+            # ADR-005 §5 gate (D2) — applies ONLY to DL/NN challengers tagged
+            # "dl_expert". Plain LightGBM/XGBoost challengers (empty tags) skip
+            # this block. Fail-closed: gate import/eval failure → held.
+            if "dl_expert" in (spec.get("tags") or []) and not _tournament_adr005_bypass():
+                try:
+                    from sibyl.learning.adr005_gate import evaluate_adr005_preconditions
+
+                    pre = evaluate_adr005_preconditions()
+                    if not pre.passed:
+                        logger.info(
+                            "adr005 gate held auto-promote of %s (%s): %s",
+                            entry.challenger_name,
+                            model_id,
+                            pre.reason,
+                        )
+                        decisions.append(
+                            AutoPromoteDecision(
+                                challenger_name=entry.challenger_name,
+                                model_id=model_id,
+                                promoted=False,
+                                reason=f"adr005_gate:{pre.reason}",
+                            )
+                        )
+                        continue
+                except Exception as gate_exc:  # noqa: BLE001 — fail-closed
+                    logger.warning(
+                        "adr005 gate import/eval failed for %s — holding promotion: %s",
+                        entry.challenger_name,
+                        gate_exc,
+                    )
+                    decisions.append(
+                        AutoPromoteDecision(
+                            challenger_name=entry.challenger_name,
+                            model_id=model_id,
+                            promoted=False,
+                            reason=f"adr005_gate:eval_error:{gate_exc}",
+                        )
+                    )
+                    continue
             try:
                 registry.promote(model_id, to_status="shadow_production")
                 decisions.append(
