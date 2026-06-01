@@ -121,7 +121,7 @@ dev = [
     # GAP-5 (audit 2026-05-29) — coverage measurement for the nightly
     # advisory coverage job. No hard threshold (single-operator system);
     # surfaces coverage drift before it becomes a blind spot.
-    "pytest-cov>=5.0",
+    "pytest-cov>=7.1.0",
     # GAP-7 (audit 2026-05-29) — bandit SAST, the free-tier substitute for
     # the (tier-gated) GitHub CodeQL. medium+ severity/confidence; 7
     # false-positive rule classes skipped in [tool.bandit] (see that block).
