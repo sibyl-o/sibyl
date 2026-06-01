@@ -87,6 +87,16 @@ class EquityIndexBetaHedgeConfig(StrategyConfig):
     normalizer_path: str | None = None
     assumed_iv: float = 0.18  # ATM IV feature proxy for the index (annualized)
 
+    # ── Kernel-resident inference (ADR-007 A2, gated) ───────────────────
+    # When True AND the warm sibyl-dx kernel is reachable, the policy forward
+    # pass runs through the OCaml ``Deep_hedger`` NN via ``get_kernel()`` — the
+    # canonical engine — instead of the NumPy twin. The two are parity-identical
+    # (the twin is byte-for-byte the same math, enforced by
+    # ``test_nn_ocaml_parity``), so this changes *where* the forward runs, never
+    # the result. Falls back to the twin on ANY kernel error, and is a no-op
+    # until an operator opts in, so default behaviour is byte-identical.
+    use_kernel_inference: bool = False
+
 
 class EquityIndexBetaHedge(TradingStrategy):
     """Pure beta-overlay strategy.
@@ -111,6 +121,9 @@ class EquityIndexBetaHedge(TradingStrategy):
         self._policy: object | None = None
         self._normalizer: object | None = None
         self._policy_loaded = False
+        # Raw weights blob ({"layers": [...]}) for the OCaml kernel path — the
+        # nn_forward "net" payload. None unless a policy is loaded.
+        self._policy_weights: dict[str, object] | None = None
 
     @property
     def name(self) -> str:
@@ -411,7 +424,7 @@ class EquityIndexBetaHedge(TradingStrategy):
             input_dim=policy.input_dim,  # type: ignore[attr-defined]
         )
         x = self._normalizer.normalize(features)  # type: ignore[attr-defined]
-        frac = policy.forward_scalar(x)  # type: ignore[attr-defined]  # tanh ∈ [-1, 1]
+        frac = self._forward_policy_scalar(policy, x)  # tanh ∈ [-1, 1]
         util = min(abs(float(frac)), 1.0)
 
         move = (analytical_target - current_hedge_quantity) * util
@@ -438,12 +451,38 @@ class EquityIndexBetaHedge(TradingStrategy):
 
             self._policy = load_policy(path)
             self._normalizer = load_normalizer(norm_path)
+            # Stash the raw weights blob for the OCaml kernel path (the nn_forward
+            # "net" payload); load_policy validated it, so json.loads can't be the
+            # first to fail here.
+            self._policy_weights = json.loads(Path(path).read_text())
             logger.info("beta hedge: loaded learned policy from %s", path)
         except (OSError, ValueError, KeyError) as exc:
             logger.warning("beta hedge: policy load failed (%s) — analytical only", exc)
             self._policy = None
             self._normalizer = None
+            self._policy_weights = None
         return self._policy
+
+    def _forward_policy_scalar(self, policy, x: np.ndarray) -> float:  # type: ignore[no-untyped-def]
+        """Terminal tanh output of the hedge policy for feature vector ``x``.
+
+        Default: the NumPy twin (``policy.forward_scalar``). When
+        ``use_kernel_inference`` is set AND the warm sibyl-dx kernel is reachable,
+        route the forward pass through the OCaml ``Deep_hedger`` NN
+        (``get_kernel().nn_forward``) — the canonical engine, parity-identical to
+        the twin — and fall back to the twin on ANY kernel error (binary absent,
+        daemon down, malformed response). So flipping the flag changes *where* the
+        forward runs, never the hedge it produces.
+        """
+        if self._cfg.use_kernel_inference and self._policy_weights is not None:
+            try:
+                from sibyl.ocaml.kernel import get_kernel
+
+                out = get_kernel().nn_forward(self._policy_weights, [x.tolist()])
+                return float(out[0][0])
+            except Exception as exc:  # noqa: BLE001 — kernel down/absent → NumPy twin
+                logger.debug("beta hedge: kernel nn_forward failed (%s) — NumPy twin", exc)
+        return float(policy.forward_scalar(x))  # type: ignore[attr-defined]
 
     def _build_policy_features(self, *, current_hedge_quantity: int, input_dim: int) -> np.ndarray:
         """Build the 8-feature cold-start window matching OCaml ``compute_features``.
