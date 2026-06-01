@@ -240,6 +240,9 @@ def score_universe(
 
     scores: dict[str, float] = {}
     quality_data: dict[str, dict] = {}
+    # Pass-1 staging: (ticker, features, quality) collected before prediction
+    # so sr_* sector medians can be computed over the full scored cohort.
+    staged: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
 
     def _latest_dict(df: pd.DataFrame) -> dict | None:
         if df.empty:
@@ -320,15 +323,6 @@ def score_universe(
         except Exception as e:
             logger.debug("gkx computation failed for %s: %s", ticker, e)
 
-        # Score
-        try:
-            fv = pd.DataFrame([{fn: features.get(fn, float("nan")) for fn in feat_names}])
-            score = float(mdl.predict(fv)[0])
-            scores[ticker] = score
-        except Exception as e:
-            logger.debug("Prediction failed for %s: %s", ticker, e)
-            continue
-
         # Collect quality data for ValuePortfolioBuilder
         qd: dict[str, Any] = {}
         if fund_dict:
@@ -346,6 +340,37 @@ def score_universe(
             if az is not None:
                 qd["altman_z"] = az
 
+        # Stage for the second pass — sr_* features need the whole cohort's
+        # base values to compute per-sector medians, so prediction happens
+        # after the loop (not here).
+        staged.append((ticker, features, qd))
+
+    # ── Pass 2: sector-relative features + batch-style prediction ──────────
+    # sr_* (sector-relative, ~11% of v7 importance) = base - median(sector)
+    # over the SCORED cohort, group>=5 (mirrors the trainer's per-(date,
+    # sector) recipe). Without this the sr_* features served NaN. The cohort
+    # is the universe we just scored, so the median basis matches training.
+    from sibyl.domains.equities.firm_characteristics import (
+        apply_sector_relative,
+        compute_sector_medians,
+    )
+
+    sector_map = universe.sector_map
+    cohort_feats = {tk: feats for tk, feats, _qd in staged}
+    sector_medians = compute_sector_medians(cohort_feats, sector_map)
+
+    for ticker, features, qd in staged:
+        try:
+            features.update(apply_sector_relative(features, ticker, sector_map, sector_medians))
+        except Exception as e:
+            logger.debug("sr_* computation failed for %s: %s", ticker, e)
+        try:
+            fv = pd.DataFrame([{fn: features.get(fn, float("nan")) for fn in feat_names}])
+            score = float(mdl.predict(fv)[0])
+            scores[ticker] = score
+        except Exception as e:
+            logger.debug("Prediction failed for %s: %s", ticker, e)
+            continue
         quality_data[ticker] = qd
 
     logger.info("Scored %d / %d tickers", len(scores), len(tickers))
