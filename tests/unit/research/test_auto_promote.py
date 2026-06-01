@@ -210,3 +210,119 @@ class TestAutoPromoteEligible:
         decisions = tournament.auto_promote_eligible(leaderboard, registry, dsr_floor=0.5)
 
         assert decisions[0].promoted is True
+
+
+# ── ADR-005 §5 gate wiring (D2) ──────────────────────────────────────
+
+
+class TestAdr005GateInAutoPromote:
+    """dl_expert-tagged challengers are held when ADR-005 preconditions fail;
+    plain challengers and bypassed sessions are unaffected."""
+
+    @staticmethod
+    def _patch_gate(monkeypatch, *, passed: bool, reason: str | None = None):
+        from sibyl.learning.adr005_gate import Adr005PreconditionResult
+        from sibyl.research.tournament import ChallengerSpec  # noqa: F401
+
+        result = Adr005PreconditionResult(passed, reason, {})
+        monkeypatch.setattr(
+            "sibyl.learning.adr005_gate.evaluate_adr005_preconditions",
+            lambda *a, **k: result,
+        )
+
+    def test_plain_challenger_not_gated(self, tournament, monkeypatch):
+        """Challenger with no tags bypasses the ADR-005 gate entirely."""
+        from sibyl.research.tournament import ChallengerSpec
+
+        # Even if the gate would fail, a plain challenger must promote.
+        self._patch_gate(monkeypatch, passed=False, reason="insufficient_dl_experts")
+        tournament.register_challenger(ChallengerSpec(name="plain", parent_model_id="m_plain"))
+        registry = MagicMock()
+
+        decisions = tournament.auto_promote_eligible([_entry(name="plain")], registry)
+
+        assert decisions[0].promoted is True
+        registry.promote.assert_called_once_with("m_plain", to_status="shadow_production")
+
+    def test_dl_challenger_held_when_gate_fails(self, tournament, monkeypatch):
+        from sibyl.research.tournament import ChallengerSpec
+
+        self._patch_gate(monkeypatch, passed=False, reason="insufficient_dl_experts")
+        tournament.register_challenger(
+            ChallengerSpec(name="dl", parent_model_id="m_dl", tags=["dl_expert"])
+        )
+        registry = MagicMock()
+
+        decisions = tournament.auto_promote_eligible([_entry(name="dl")], registry)
+
+        assert decisions[0].promoted is False
+        assert "adr005_gate:insufficient_dl_experts" in decisions[0].reason
+        registry.promote.assert_not_called()
+
+    def test_dl_challenger_passes_when_gate_passes(self, tournament, monkeypatch):
+        from sibyl.research.tournament import ChallengerSpec
+
+        self._patch_gate(monkeypatch, passed=True, reason=None)
+        tournament.register_challenger(
+            ChallengerSpec(name="dlok", parent_model_id="m_dlok", tags=["dl_expert"])
+        )
+        registry = MagicMock()
+
+        decisions = tournament.auto_promote_eligible([_entry(name="dlok")], registry)
+
+        assert decisions[0].promoted is True
+        registry.promote.assert_called_once_with("m_dlok", to_status="shadow_production")
+
+    def test_bypass_env_skips_gate_for_dl_challenger(self, tournament, monkeypatch):
+        from sibyl.research.tournament import ChallengerSpec
+
+        monkeypatch.setenv("SIBYL_TOURNAMENT_BYPASS_ADR005_GATE", "1")
+        self._patch_gate(monkeypatch, passed=False, reason="insufficient_dl_experts")
+        tournament.register_challenger(
+            ChallengerSpec(name="dlby", parent_model_id="m_dlby", tags=["dl_expert"])
+        )
+        registry = MagicMock()
+
+        decisions = tournament.auto_promote_eligible([_entry(name="dlby")], registry)
+
+        assert decisions[0].promoted is True
+        registry.promote.assert_called_once()
+
+    def test_gate_eval_error_holds_promotion(self, tournament, monkeypatch):
+        from sibyl.research.tournament import ChallengerSpec
+
+        monkeypatch.setattr(
+            "sibyl.learning.adr005_gate.evaluate_adr005_preconditions",
+            MagicMock(side_effect=RuntimeError("gate broken")),
+        )
+        tournament.register_challenger(
+            ChallengerSpec(name="dlerr", parent_model_id="m_dlerr", tags=["dl_expert"])
+        )
+        registry = MagicMock()
+
+        decisions = tournament.auto_promote_eligible([_entry(name="dlerr")], registry)
+
+        assert decisions[0].promoted is False
+        assert "adr005_gate:eval_error" in decisions[0].reason
+        registry.promote.assert_not_called()
+
+    def test_mixed_dl_and_plain_challengers(self, tournament, monkeypatch):
+        """Only the dl_expert entry is gated; the plain entry promotes."""
+        from sibyl.research.tournament import ChallengerSpec
+
+        self._patch_gate(monkeypatch, passed=False, reason="insufficient_dl_experts")
+        tournament.register_challenger(ChallengerSpec(name="p2", parent_model_id="m_p2"))
+        tournament.register_challenger(
+            ChallengerSpec(name="dl2", parent_model_id="m_dl2", tags=["dl_expert"])
+        )
+        registry = MagicMock()
+
+        decisions = tournament.auto_promote_eligible(
+            [_entry(name="p2"), _entry(name="dl2")], registry
+        )
+
+        promoted = [d for d in decisions if d.promoted]
+        held = [d for d in decisions if not d.promoted]
+        assert [d.challenger_name for d in promoted] == ["p2"]
+        assert [d.challenger_name for d in held] == ["dl2"]
+        registry.promote.assert_called_once_with("m_p2", to_status="shadow_production")
