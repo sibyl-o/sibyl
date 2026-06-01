@@ -64,6 +64,11 @@ class FunnelReport:
     window_days: int
     stages: list[FunnelStage] = field(default_factory=list)
     drop_offs: dict[str, float | None] = field(default_factory=dict)
+    # D6: per-domain counts for each stage that carries domain info.
+    # Shape: {stage_name: {domain: count}}. Lets operators see which domain a
+    # funnel stall is in instead of only an aggregate. Absent for scout_findings
+    # (domain-agnostic text file); untagged items bucket under "".
+    breakdown: dict[str, dict[str, int]] = field(default_factory=dict)
 
     @property
     def total_promotions(self) -> int:
@@ -143,10 +148,20 @@ class AlphaFunnel:
 
         drop_offs = self._compute_drop_offs(stages)
 
+        # D6: per-domain breakdown for the stages that carry domain info.
+        # scout_findings is domain-agnostic (text file) → no entry.
+        breakdown = {
+            "hypothesis_tickets": self._breakdown_queue_window(kind="HYPOTHESIS"),
+            "tournament_runs": self._breakdown_queue_window(kind="TOURNAMENT_RUN"),
+            "auto_promotions": self._breakdown_lessons_window(kind="auto_promotion"),
+            "auto_deprecations": self._breakdown_lessons_window(kind="auto_deprecation"),
+        }
+
         return FunnelReport(
             window_days=self._window_days,
             stages=stages,
             drop_offs=drop_offs,
+            breakdown=breakdown,
         )
 
     def to_dict(self, report: FunnelReport) -> dict[str, Any]:
@@ -157,6 +172,8 @@ class AlphaFunnel:
             "drop_offs": dict(report.drop_offs),
             "overall_conversion": report.overall_conversion,
             "total_promotions": report.total_promotions,
+            # D6: additive — existing consumers ignore unknown keys.
+            "breakdown": report.breakdown,
         }
 
     # ------------------------------------------------------------------
@@ -207,6 +224,55 @@ class AlphaFunnel:
                 exc_info=True,
             )
             return 0
+
+    def _breakdown_queue_window(self, *, kind: str) -> dict[str, int]:
+        """Per-domain counts for a queue-backed stage within the window (D6).
+
+        Mirrors :meth:`_count_queue_window` but buckets by
+        ``ticket.payload["domain"]`` (untagged → ""). Same single
+        ``list_tickets`` call — zero extra DB round-trips.
+        """
+        try:
+            queue = self._get_queue()
+            tickets = queue.list_tickets(kind=kind, limit=10_000)
+        except Exception:
+            logger.warning(
+                "alpha_funnel: breakdown queue.list_tickets(kind=%s) failed",
+                kind,
+                exc_info=True,
+            )
+            return {}
+        cutoff = self._now - timedelta(days=self._window_days)
+        out: dict[str, int] = {}
+        for t in tickets:
+            if _to_utc(t.created_at) < cutoff:
+                continue
+            payload = getattr(t, "payload", None) or {}
+            domain = str(payload.get("domain") or "")
+            out[domain] = out.get(domain, 0) + 1
+        return out
+
+    def _breakdown_lessons_window(self, *, kind: str) -> dict[str, int]:
+        """Per-domain counts for a lessons-backed stage within the window (D6).
+
+        Buckets ``Lesson.domain`` (None → "") for the same rows
+        :meth:`_count_lessons_window` counts.
+        """
+        try:
+            lessons = self._get_lessons()
+            rows = lessons.list_recent(kinds=[kind], days=self._window_days, limit=10_000)
+        except Exception:
+            logger.warning(
+                "alpha_funnel: breakdown lessons.list_recent(kind=%s) failed",
+                kind,
+                exc_info=True,
+            )
+            return {}
+        out: dict[str, int] = {}
+        for row in rows:
+            domain = str(getattr(row, "domain", None) or "")
+            out[domain] = out.get(domain, 0) + 1
+        return out
 
     @staticmethod
     def _compute_drop_offs(stages: list[FunnelStage]) -> dict[str, float | None]:
