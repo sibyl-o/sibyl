@@ -244,8 +244,22 @@ class LiveTrader:
                     self._approval_gate.threshold_usd,
                     session_id,
                 )
-        except Exception as exc:  # noqa: BLE001 — gate must never block startup
-            logger.warning("trade-approval gate disabled (init failed: %s)", exc)
+        except Exception as exc:  # noqa: BLE001
+            if self._config.mode == "live":
+                # Fail-closed: a live trader without its approval gate is a
+                # safety hole (D3). Raise so __init__ never completes and the
+                # event loop never starts. For paper/observe/off modes the gate
+                # is best-effort — a substrate outage must not kill a paper run.
+                raise RuntimeError(
+                    "trade-approval gate failed to initialise in live mode — "
+                    f"refusing to start without safety gate: {exc}"
+                ) from exc
+            logger.warning(
+                "trade-approval gate disabled (init failed: %s); "
+                "proceeding because mode=%s is not live",
+                exc,
+                self._config.mode,
+            )
             self._approval_gate = None
         self._price_feed = price_feed
         self._price_history = price_history
