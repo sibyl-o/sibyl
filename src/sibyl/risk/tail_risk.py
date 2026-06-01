@@ -554,11 +554,34 @@ class CVaRGate:
         # keep working unchanged.
         self._event_bus = event_bus
         self._domain = domain
+        # Live equity for cents-threshold conversion (updated by update_equity()).
+        # Seeded from config so callers that never call update_equity() are
+        # unaffected — fixes D8 (static equity_cents frozen at construction).
+        self._equity_cents: int = self.config.equity_cents
 
     @property
     def estimator(self) -> TailRiskEstimator:
         """Direct access to the underlying estimator."""
         return self._estimator
+
+    def update_equity(self, equity_cents: int) -> None:
+        """Update the portfolio equity used for CVaR cents-threshold conversion.
+
+        Call this whenever the kill switch reports a new equity value so the
+        elevated/extreme thresholds stay proportional to actual portfolio size.
+        The config default is preserved when this is never called (D8).
+
+        Args:
+            equity_cents: Current portfolio value in cents (must be > 0;
+                non-positive values are ignored with a warning).
+        """
+        if equity_cents <= 0:
+            logger.warning(
+                "CVaRGate.update_equity: ignoring non-positive value %d",
+                equity_cents,
+            )
+            return
+        self._equity_cents = equity_cents
 
     def update(
         self,
@@ -625,7 +648,7 @@ class CVaRGate:
         try:
             cvar_cents = self._estimator.cvar_cents(
                 self.config.cvar_confidence,
-                self.config.equity_cents,
+                self._equity_cents,  # D8: live equity, not the static config seed
             )
         except ValueError:
             # shape >= 1.0 → infinite mean → extreme tail risk, block
