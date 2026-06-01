@@ -12,12 +12,16 @@ thrust and the only domain with a Tournament class. Tickets for other
 domains stay queued (skip-and-log) until Stage 3b lands per-domain
 Tournament classes (CryptoTournament/NFLTournament/...).
 
-Origin filter: only ``weekly_synthesis`` HYPOTHESIS tickets carry the
-structured ``{title, rationale, feature_additions, feature_subset}``
-payload that ChallengerSpec needs. Other origins (``feature_drift``,
-``alpha_decay``) emit thinner payloads and are skipped here — turning
-those into challengers is a Stage 3b concern (drop-feature challenger,
-retrain-on-recent-data challenger).
+Origin filter: ``weekly_synthesis`` HYPOTHESIS tickets carry a structured
+``{title, rationale, feature_additions, feature_subset}`` payload. The
+anomaly router (``anomaly_router.py``) also emits HYPOTHESIS tickets with
+thinner payloads — ``feature_drift`` (drift_route) and ``alpha_decay``
+(alpha_decay_route), both carrying ``domain`` but no title/feature list
+(``settlement_loss`` is kind=EXPLAIN, a different path, and is NOT here).
+``_spec_kwargs_from_payload`` defaults the thin fields gracefully (slug
+from ticket_id, empty feature_additions), so all three origins now
+materialize into valid challengers — closing the anomaly arm of the
+ADR-005 flywheel (D1).
 
 Idempotency: HYPOTHESIS tickets are claim-based. We use ``claim_next``
 to atomically transition queued→claimed, and only call ``complete`` on
@@ -49,8 +53,14 @@ DEFAULT_MAX_SPAWN = 5
 DEFAULT_TOURNAMENT_ROUNDS = 8
 
 
-# Origins that produce a TOURNAMENT_RUN-compatible payload.
-SUPPORTED_ORIGINS = frozenset({"weekly_synthesis"})
+# Origins that produce a TOURNAMENT_RUN-compatible HYPOTHESIS payload.
+# weekly_synthesis = structured payload; feature_drift / alpha_decay come
+# from the anomaly router (anomaly_router.py: drift_route / alpha_decay_route,
+# both kind=HYPOTHESIS) with thinner payloads that _spec_kwargs_from_payload
+# defaults gracefully. settlement_loss is kind=EXPLAIN (different path) and
+# is intentionally NOT here. Widening this set closes the anomaly arm of the
+# ADR-005 flywheel (D1).
+SUPPORTED_ORIGINS = frozenset({"weekly_synthesis", "feature_drift", "alpha_decay"})
 
 # Domains with a registered Tournament class. Resolved at runtime via
 # the tournament_registry to avoid duplicate domain lists drifting.
