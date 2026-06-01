@@ -145,6 +145,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read   # actions/checkout (job-level perms REPLACE the workflow default, so re-declare it)
       actions: write   # gh cache delete
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
