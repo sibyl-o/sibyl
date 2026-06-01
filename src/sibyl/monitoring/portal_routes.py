@@ -113,6 +113,7 @@ PAGES = {
     # positions, TSMOM signals, beta-hedge target, CME roll
     # calendar, and the allocation snapshot.
     "futures": "futures.html",
+    "risk-lens": "risk-lens.html",
     "settings": "settings.html",
 }
 
@@ -4906,6 +4907,27 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         from sibyl.monitoring.futures_panel import FuturesPanelReader
 
         reader = FuturesPanelReader(project_root)
+        return reader.assemble().to_dict()
+
+    @router.get("/api/portal/risk-lens")
+    async def api_portal_risk_lens(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Risk-lens panel — three risk-substrate sources with no prior surface.
+
+        * D4 Greeks-decomposed P&L attribution (theta-carry vs directional vs
+          vega), read from the OCaml trader's IPC.
+        * B2 feature-drift de-lever armed-status per production model (which
+          models ship a PSI reference that arms the Kelly shrink).
+        * Copula tail stress — t-copula vs Gaussian-copula portfolio worst-case +
+          5% CVaR on a liquid-ETF basket (observability; does not gate trading).
+
+        Each section soft-fails to a status result. See
+        ``monitoring/risk_lens_panel.py`` for the assembly logic.
+        """
+        from sibyl.monitoring.risk_lens_panel import RiskLensPanelReader
+
+        reader = RiskLensPanelReader(project_root)
         return reader.assemble().to_dict()
 
     @router.get("/api/portal/equities-horizons")
