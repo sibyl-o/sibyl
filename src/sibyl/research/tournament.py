@@ -83,11 +83,16 @@ class RoundResult:
 
     challenger_name: str
     round_at: str  # ISO timestamp (round date)
-    ic: float | None  # Spearman rank IC; None if degenerate input
+    ic: float | None  # raw 252d-return Spearman rank IC; None if degenerate input
     n_observations: int
     n_tickers: int
     cohort_label: str = ""  # e.g., "2026-Q1", "earnings-week"
     notes: str = ""
+    # E1-OP-5b: the SAME sector-neutral / vol-adjusted percentile-rank metric the
+    # trainer + canary use (~0.139 for v7), so the soak number is comparable to
+    # that reference. `ic` (raw-return Spearman) stays the #538 gate input — this
+    # is reporting-legibility, not a gate change. None when not computable.
+    ic_adjusted: float | None = None
 
 
 @dataclass
@@ -853,9 +858,11 @@ def score_round_for_challenger(
     skipped — this matches Sibyl's existing PIT discipline (see
     DataAccessor) and keeps the IC honest.
     """
+    import numpy as np
     import pandas as pd
 
     from sibyl.domains.equities.backtest import ValueScorer
+    from sibyl.domains.equities.cross_sectional import build_regression_target, compute_rank_ic
     from sibyl.domains.equities.data.store import EquityDataStore
     from sibyl.domains.equities.data.universe import EquityUniverse
 
@@ -868,6 +875,8 @@ def score_round_for_challenger(
 
     scores: list[float] = []
     realized: list[float] = []
+    tickers_kept: list[str] = []  # E1-OP-5b: parallel to scores, for the adjusted-IC cross-section
+    vols: list[float] = []  # trailing-60d realized vol per kept ticker (vol-adjust)
     n_skipped = 0
 
     for ticker in tickers:
@@ -900,17 +909,46 @@ def score_round_for_challenger(
             continue
         scores.append(s)
         realized.append(return_pct)
+        tickers_kept.append(ticker)
+        # E1-OP-5b: trailing-60d realized vol (std of daily returns), mirroring the
+        # trainer's vol-adjust. NaN when too few obs → build_regression_target floors it.
+        closes = prices_pit["close"].to_numpy(dtype=float)
+        daily_ret = np.diff(closes) / closes[:-1] if len(closes) > 1 else np.array([])
+        trailing = daily_ret[-60:]
+        vols.append(float(np.std(trailing)) if len(trailing) >= 20 else float("nan"))
 
     n = len(scores)
     ic = rank_correlation(scores, realized) if n >= 2 else None
+
+    # E1-OP-5b: also report the sector-neutral / vol-adjusted percentile-rank IC —
+    # the SAME metric the trainer + canary use (v7 ≈ 0.139) — so this number is
+    # comparable to that reference. The raw `ic` above stays the #538 gate input
+    # (its thresholds were calibrated on it); this is purely for legibility. Needs
+    # a real cross-section (compute_rank_ic requires >= 10 names/date). Fail-soft.
+    ic_adjusted: float | None = None
+    if n >= 10:
+        try:
+            rdf = pd.DataFrame(
+                {"date": [as_of] * n, "ticker": tickers_kept, "fwd_return": realized}
+            )
+            vol_series = pd.Series(vols, index=rdf.index)
+            target = build_regression_target(
+                rdf, sector_map=universe.sector_map, vol_series=vol_series
+            )
+            res = compute_rank_ic(np.asarray(scores), target.to_numpy(), np.asarray([as_of] * n))
+            ic_adjusted = res.rank_ic if res.rank_ic == res.rank_ic else None  # NaN-guard
+        except Exception:
+            logger.debug("adjusted rank_ic failed; reporting raw ic only", exc_info=True)
+
     logger.info(
-        "tournament round: challenger=%s as_of=%s horizon=%d n_obs=%d skipped=%d ic=%s",
+        "tournament round: challenger=%s as_of=%s horizon=%d n_obs=%d skipped=%d ic=%s ic_adj=%s",
         challenger_name,
         as_of,
         horizon_days,
         n,
         n_skipped,
         f"{ic:.4f}" if ic is not None else "None",
+        f"{ic_adjusted:.4f}" if ic_adjusted is not None else "None",
     )
     return RoundResult(
         challenger_name=challenger_name,
@@ -920,6 +958,7 @@ def score_round_for_challenger(
         n_tickers=len(tickers),
         cohort_label=cohort_label,
         notes=f"horizon={horizon_days}d skipped={n_skipped}",
+        ic_adjusted=ic_adjusted,
     )
 
 

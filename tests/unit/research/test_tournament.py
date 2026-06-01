@@ -409,6 +409,9 @@ class TestScoreRoundForChallenger:
         # Mock universe
         mock_universe = MagicMock()
         mock_universe.get_tickers.return_value = tickers
+        # Real dict (not a MagicMock) so the E1-OP-5b build_regression_target path
+        # works; a single sector keeps the neutralization rank-preserving.
+        mock_universe.sector_map = {t: "Information Technology" for t in tickers}
 
         # Mock ValueScorer
         mock_scorer = MagicMock()
@@ -463,6 +466,32 @@ class TestScoreRoundForChallenger:
         assert result.ic > 0.99  # near-perfect rank correlation
         assert result.n_observations == 3
         assert result.n_tickers == 3
+
+    def test_ic_adjusted_reported_for_full_cross_section(self) -> None:
+        # E1-OP-5b: with a real cross-section (>= 10 names) the soak also reports
+        # the sector-neutral/vol-adjusted rank_ic (comparable to v7's ~0.139),
+        # alongside the raw-return Spearman that stays the #538 gate input.
+        from sibyl.research.tournament import score_round_for_challenger
+
+        tickers = [f"T{i:02d}" for i in range(12)]
+        scores = {t: float(i) for i, t in enumerate(tickers)}  # monotonic
+        as_of_prices = {t: 100.0 for t in tickers}
+        fwd_prices = {t: 100.0 + i for i, t in enumerate(tickers)}  # monotonic returns
+
+        scorer_p, store_p, universe_p = self._patch_universe_and_store(
+            tickers, scores, as_of_prices, fwd_prices
+        )
+        with scorer_p, store_p, universe_p:
+            result = score_round_for_challenger(
+                challenger_name="ch1",
+                model_dir="models/equities_v7",
+                as_of="2024-01-15",
+            )
+
+        assert result.ic is not None and result.ic > 0.99  # raw metric unchanged
+        # the adjusted metric was computed (not None) and tracks the monotonic setup
+        assert result.ic_adjusted is not None
+        assert result.ic_adjusted > 0.9
 
     def test_anticorrelation_returns_negative_ic(self) -> None:
         from sibyl.research.tournament import score_round_for_challenger
