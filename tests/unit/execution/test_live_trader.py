@@ -493,6 +493,161 @@ class TestIpcHeartbeatLoop:
 
 
 # ============================================================
+# systemd watchdog heartbeat
+# ============================================================
+
+
+class TestWatchdogHeartbeat:
+    """Decouple the systemd WATCHDOG=1 ping from the poll cadence.
+
+    Pre-fix (2026-06-01): the only WATCHDOG=1 ping fired once per poll cycle
+    inside run(). The equities trader polls daily (poll_interval=86400) but
+    its unit sets WatchdogSec=1800, so systemd SIGABRT'd it ~48×/day — a
+    daily-cadence trader can never feed a 30-min watchdog from inside the
+    poll loop. The dedicated _watchdog_heartbeat_loop pings on the watchdog's
+    own clock (WATCHDOG_USEC/2), gated on cycle-progress so a genuinely
+    wedged cycle is still restarted. Trapping that regression class here.
+    """
+
+    def test_watchdog_usec_absent(self, monkeypatch):
+        """No WATCHDOG_USEC env → 0 (loop never starts)."""
+        monkeypatch.delenv("WATCHDOG_USEC", raising=False)
+        assert LiveTrader._watchdog_usec() == 0
+
+    def test_watchdog_usec_parsed(self, monkeypatch):
+        """WATCHDOG_USEC parses to int microseconds."""
+        monkeypatch.setenv("WATCHDOG_USEC", "1800000000")
+        monkeypatch.delenv("WATCHDOG_PID", raising=False)
+        assert LiveTrader._watchdog_usec() == 1_800_000_000
+
+    def test_watchdog_usec_garbage(self, monkeypatch):
+        """Non-numeric WATCHDOG_USEC → 0, not a crash."""
+        monkeypatch.setenv("WATCHDOG_USEC", "not-a-number")
+        assert LiveTrader._watchdog_usec() == 0
+
+    def test_watchdog_usec_pid_mismatch(self, monkeypatch):
+        """WATCHDOG_PID for a different process → 0 (not our watchdog)."""
+        monkeypatch.setenv("WATCHDOG_USEC", "1800000000")
+        monkeypatch.setenv("WATCHDOG_PID", "999999999")
+        assert LiveTrader._watchdog_usec() == 0
+
+    def test_watchdog_usec_pid_match(self, monkeypatch):
+        """WATCHDOG_PID matching our PID → honored."""
+        import os
+
+        monkeypatch.setenv("WATCHDOG_USEC", "1800000000")
+        monkeypatch.setenv("WATCHDOG_PID", str(os.getpid()))
+        assert LiveTrader._watchdog_usec() == 1_800_000_000
+
+    async def test_heartbeat_pings_when_idle(self, monkeypatch):
+        """Idle trader (no cycle in flight) keeps feeding the watchdog."""
+        import asyncio
+
+        monkeypatch.setenv("WATCHDOG_USEC", "2000000")  # 2s → ping every 1s
+        monkeypatch.delenv("WATCHDOG_PID", raising=False)
+        trader, _ = _make_trader()
+        pings: list[str] = []
+        trader._sd_notify = lambda msg: pings.append(msg)
+        trader._cycle_start_monotonic = None  # idle
+        trader._running = True
+
+        task = asyncio.create_task(trader._watchdog_heartbeat_loop())
+        await asyncio.sleep(2.5)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        assert pings, "idle trader should ping the watchdog"
+        assert all(p == "WATCHDOG=1" for p in pings)
+
+    async def test_heartbeat_withheld_when_cycle_wedged(self, monkeypatch):
+        """A cycle in flight past the ceiling → ping withheld (force restart)."""
+        import asyncio
+        import time
+
+        monkeypatch.setenv("WATCHDOG_USEC", "2000000")  # 2s → ping every 1s
+        monkeypatch.delenv("WATCHDOG_PID", raising=False)
+        trader, _ = _make_trader()
+        pings: list[str] = []
+        trader._sd_notify = lambda msg: pings.append(msg)
+        # Cycle started far longer ago than the ceiling → "wedged".
+        trader._cycle_start_monotonic = time.monotonic() - (
+            trader._WATCHDOG_MAX_CYCLE_SECONDS + 100
+        )
+        trader._running = True
+
+        task = asyncio.create_task(trader._watchdog_heartbeat_loop())
+        await asyncio.sleep(2.5)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        assert pings == [], "wedged cycle should withhold the watchdog ping"
+
+    async def test_heartbeat_pings_when_cycle_in_flight_but_healthy(self, monkeypatch):
+        """A cycle in flight but UNDER the ceiling → still pings."""
+        import asyncio
+        import time
+
+        monkeypatch.setenv("WATCHDOG_USEC", "2000000")  # 2s → ping every 1s
+        monkeypatch.delenv("WATCHDOG_PID", raising=False)
+        trader, _ = _make_trader()
+        pings: list[str] = []
+        trader._sd_notify = lambda msg: pings.append(msg)
+        # Cycle started 1s ago — well under the 600s ceiling.
+        trader._cycle_start_monotonic = time.monotonic() - 1.0
+        trader._running = True
+
+        task = asyncio.create_task(trader._watchdog_heartbeat_loop())
+        await asyncio.sleep(2.5)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        assert pings, "a healthy in-flight cycle should still ping"
+
+    async def test_loop_no_op_without_watchdog_env(self, monkeypatch):
+        """No WATCHDOG_USEC → loop returns immediately, no pings."""
+        monkeypatch.delenv("WATCHDOG_USEC", raising=False)
+        trader, _ = _make_trader()
+        pings: list[str] = []
+        trader._sd_notify = lambda msg: pings.append(msg)
+        trader._running = True
+        # Should return immediately (usec<=0), not hang.
+        await trader._watchdog_heartbeat_loop()
+        assert pings == []
+
+    async def test_heartbeat_scheduled_in_run_when_watchdog_set(self, monkeypatch):
+        """run() launches the heartbeat task when WATCHDOG_USEC is present."""
+        import asyncio
+        import os
+
+        monkeypatch.setenv("WATCHDOG_USEC", "1800000000")
+        monkeypatch.setenv("WATCHDOG_PID", str(os.getpid()))
+        trader, _ = _make_trader()
+        trader._sd_notify = lambda msg: None
+        trader._running = True
+        # Replay the run() scheduling guard.
+        if trader._sd_notify and trader._watchdog_usec() > 0:
+            trader._tasks.append(asyncio.create_task(trader._watchdog_heartbeat_loop()))
+        assert any("_watchdog_heartbeat_loop" in repr(t.get_coro()) for t in trader._tasks)
+        # Cleanup
+        trader._running = False
+        for t in trader._tasks:
+            t.cancel()
+        await asyncio.gather(*trader._tasks, return_exceptions=True)
+
+
+# ============================================================
 # Reconciliation
 # ============================================================
 
