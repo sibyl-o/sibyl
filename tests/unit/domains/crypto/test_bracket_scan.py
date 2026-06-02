@@ -25,7 +25,7 @@ def _ladder(event="KXBTC-26JUN0213", expiry="2026-06-02T21:00:00Z"):
     # one event: less tail, 5 between brackets [floor..], greater tail
     ms = [_mkt(f"{event}-T63200", event, "less", None, 63200, expiry)]
     for lo in range(63200, 63700, 100):
-        ms.append(_mkt(f"{event}-B{lo+50}", event, "between", lo, lo + 99.99, expiry))
+        ms.append(_mkt(f"{event}-B{lo + 50}", event, "between", lo, lo + 99.99, expiry))
     ms.append(_mkt(f"{event}-T63699.99", event, "greater", 63699.99, None, expiry))
     return ms
 

@@ -171,8 +171,12 @@ class TestParseFromMarket:
         # know the bounds and (wrongly) calls a B-bracket 'price_below'.
         string_only = parser.parse("KXETH-26JUN0213-B2080")
         assert string_only.contract_type == "price_below"  # the mis-spec
-        market = {"ticker": "KXETH-26JUN0213-B2080", "strike_type": "between",
-                  "floor_strike": 2070.0, "cap_strike": 2089.99}
+        market = {
+            "ticker": "KXETH-26JUN0213-B2080",
+            "strike_type": "between",
+            "floor_strike": 2070.0,
+            "cap_strike": 2089.99,
+        }
         authoritative = parser.parse_from_market(market)
         assert authoritative.contract_type == "price_between"  # corrected
 

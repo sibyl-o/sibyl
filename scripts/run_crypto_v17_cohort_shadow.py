@@ -95,6 +95,28 @@ def _build_daemon(config_path: Path, data_dir: Path):
     price_service = CryptoPriceService(store, interval=config.interval)
     parser = CryptoContractParser()
 
+    # Live Kalshi scan client for bracket-aware contract discovery (the cohort
+    # must see real scalar-bracket markets, not synthetic single-threshold
+    # tickers). When use_live_scan is off, or the client can't be created
+    # (missing creds offline), the daemon falls back to the synthetic path.
+    scan_client = None
+    if config.use_live_scan:
+        try:
+            from sibyl.exchanges.kalshi.auth import KalshiAuth
+            from sibyl.exchanges.kalshi.client import KalshiClient
+
+            scan_client = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
+            logger.info(
+                "v17 cohort: live Kalshi bracket scan ENABLED (cap_between=%d)",
+                config.cap_between,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "v17 cohort: could not create Kalshi scan client; "
+                "falling back to synthetic contract generation",
+                exc_info=True,
+            )
+
     # Eager-load all configured predictors at startup. Skip any whose
     # artifacts are missing or unloadable (logged with the model_id +
     # exception class) instead of crashing the whole daemon — the v17
@@ -156,6 +178,7 @@ def _build_daemon(config_path: Path, data_dir: Path):
         # dict has the same NaN holes as the substrate-only Phase 3b
         # daemon.
         data_store=store,
+        scan_client=scan_client,
     )
     return daemon, config
 
