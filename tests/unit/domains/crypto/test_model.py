@@ -82,12 +82,76 @@ class TestPredictFull:
         assert result["probability"] < 0.20
 
     def test_below_contract_inverts(self, model):
-        """price_below is complement of price_above."""
+        """price_below is complement of price_above (single-threshold tails only)."""
         meta_above = _btc_metadata(100_000, direction="above")
         meta_below = _btc_metadata(100_000, direction="below")
         prob_above = model.predict_full("KXBTC-test", meta_above)["probability"]
         prob_below = model.predict_full("KXBTC-test", meta_below)["probability"]
         assert prob_above + prob_below == pytest.approx(1.0, abs=0.02)
+
+
+def _btc_between(floor: int, cap: int) -> ContractMetadata:
+    """Between-bracket BTC metadata (the scalar-bracket case)."""
+    return ContractMetadata(
+        domain="crypto",
+        contract_type="price_between",
+        raw_id=f"KXBTC-260301-B{(floor + cap) // 2}",
+        extra={
+            "asset": "BTC",
+            "strike": (floor + cap) // 2,
+            "strike_type": "between",
+            "floor": float(floor),
+            "cap": float(cap),
+            "direction": "between",
+            "expiry_year": 2027,
+            "expiry_month": 1,
+            "expiry_day": 1,
+        },
+    )
+
+
+class TestBracketBetween:
+    """between brackets get a coherent BS band probability, not P(S>K)."""
+
+    def test_routes_to_band_path(self, model):
+        result = model.predict_full("KXBTC-b", _btc_between(99_000, 101_000))
+        assert result["model_type"] == "crypto_band_bs"
+        assert result["band_prob_method"] == "bs_digital_spread"
+        assert 0.0 < result["probability"] < 1.0
+
+    def test_band_is_below_above_floor(self, model):
+        # P(floor<=S<=cap) must be < P(S>=floor) — the band is a subset.
+        band = model.predict_full("KXBTC-b", _btc_between(95_000, 105_000))["probability"]
+        above_floor = model.predict_full("KXBTC-a", _btc_metadata(95_000, "above"))["probability"]
+        assert band < above_floor
+
+    def test_wider_band_higher_prob(self, model):
+        narrow = model.predict_full("KXBTC-n", _btc_between(99_000, 101_000))["probability"]
+        wide = model.predict_full("KXBTC-w", _btc_between(80_000, 120_000))["probability"]
+        assert wide > narrow
+
+    def test_band_matches_digital_spread(self, model):
+        # Explicitly equals N(d2_floor) - N(d2_cap) under the model's vol/tte.
+        from sibyl.domains.crypto.event_ladder import (
+            band_probability_single,
+            lognormal_p_above,
+        )
+
+        meta = _btc_between(90_000, 110_000)
+        tte = model._time_to_expiry(meta)
+        expected = band_probability_single(
+            strike_type="between",
+            floor=90_000.0,
+            cap=110_000.0,
+            p_above=lognormal_p_above(100_000.0, 0.65, tte, rate=model._r),
+        )
+        got = model.predict_full("KXBTC-b", meta)["probability"]
+        assert got == pytest.approx(max(0.01, min(0.99, expected)), abs=1e-6)
+
+    def test_does_not_satisfy_complement_identity(self, model):
+        # A band is NOT 1 - anything; guard against the old threshold assumption.
+        band = model.predict_full("KXBTC-b", _btc_between(99_000, 101_000))["probability"]
+        assert band < 0.5  # a narrow band far from certain
 
 
 class TestPredict:

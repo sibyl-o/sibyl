@@ -920,6 +920,16 @@ class CryptoPredictionModel(PredictionModel):
                     _DEFAULT_PRICES_DATE,
                 )
 
+        # Scalar-bracket (between) contracts answer P(floor <= S <= cap), NOT a
+        # single threshold. The XGBoost / options-implied / stacker machinery
+        # below all predict P(S > K); routing a between bracket through them
+        # answers the WRONG question (the crypto bracket mis-spec). Compute a
+        # coherent band probability from the BS lognormal survival function and
+        # return early. Genuine tails (greater/less, contract_type price_above/
+        # price_below) keep the existing P(S>K) path — already correct.
+        if metadata.contract_type == "price_between":
+            return self._predict_between(metadata, **context)
+
         # ML path: use XGBoost if model loaded and price data available
         if self._xgb_model is not None:
             result = self._predict_ml(metadata, **context)
@@ -1461,6 +1471,87 @@ class CryptoPredictionModel(PredictionModel):
             "vol": vol,
             "tte_years": round(tte, 6),
             "d2": round(d2, 4),
+        }
+
+    def _predict_between(self, metadata: ContractMetadata, **context: Any) -> dict[str, Any]:
+        """Coherent band probability for a scalar-bracket (between) contract.
+
+        P(floor <= S_T <= cap) via the Black-Scholes lognormal digital spread
+        ``N(d2_floor) - N(d2_cap)`` — i.e. ``event_ladder.band_probability_single``
+        with a lognormal ``p_above`` (monotone, so coherent by construction;
+        never negative). This is the principled estimate for a between bracket;
+        the XGBoost model only knows P(S>K) and cannot express a band coherently
+        from a single call (adversarial-review blocker).
+
+        The single-threshold beta/Platt calibrators and the calibration tracker
+        are deliberately NOT applied: they were fitted on P(S>K) outcomes and are
+        invalid for a band probability (``cal(a)-cal(b) != cal(a-b)``). Vol
+        priority mirrors ``_predict_baseline`` (live IV > realized > default).
+        """
+        from sibyl.domains.crypto.event_ladder import (
+            band_probability_single,
+            lognormal_p_above,
+        )
+
+        asset = metadata.extra.get("asset", "BTC")
+        floor = metadata.extra.get("floor")
+        cap = metadata.extra.get("cap")
+        spot = self._spot_prices.get(asset, 0.0)
+
+        implied_vol = context.get("implied_vol")
+        if implied_vol is not None and implied_vol > 0:
+            vol = implied_vol
+        else:
+            realized_vol = self._realized_vol_from_context(context)
+            vol = (
+                realized_vol if realized_vol is not None else self._vols.get(asset, DEFAULT_BTC_VOL)
+            )
+        tte = self._time_to_expiry(metadata)
+
+        if floor is None or cap is None or spot <= 0:
+            return {
+                "probability": 0.5,
+                "confidence": 0.0,
+                "model_type": "crypto_band",
+                "should_trade": False,
+                "error": "invalid bracket parameters",
+            }
+
+        if tte <= 0:
+            # Expired: intrinsic — did spot land inside [floor, cap]?
+            intrinsic = 0.99 if (float(floor) <= spot <= float(cap)) else 0.01
+            return {
+                "probability": intrinsic,
+                "confidence": 0.0,
+                "model_type": "crypto_band",
+                "asset": asset,
+                "spot": spot,
+                "floor": floor,
+                "cap": cap,
+                "expired": True,
+            }
+
+        p_above = lognormal_p_above(spot, vol, tte, rate=self._r)
+        prob = band_probability_single(
+            strike_type="between",
+            floor=float(floor),
+            cap=float(cap),
+            p_above=p_above,
+        )
+        prob = max(0.01, min(0.99, prob))
+        confidence = max(0.1, min(0.8, 1.0 / (1.0 + tte * 365)))
+        return {
+            "probability": prob,
+            "confidence": confidence,
+            "model_type": "crypto_band_bs",
+            "should_trade": True,
+            "band_prob_method": "bs_digital_spread",
+            "asset": asset,
+            "spot": spot,
+            "floor": floor,
+            "cap": cap,
+            "vol": vol,
+            "tte_years": round(tte, 6),
         }
 
     @staticmethod
