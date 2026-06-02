@@ -60,3 +60,16 @@ updates:
       # Patch + minor gymnasium bumps still flow through.
       - dependency-name: "gymnasium"
         update-types: ["version-update:semver-major"]
+      # Hold river at the currently-locked 0.23.0. river 0.22 made drift.ADWIN
+      # "comply with the reference MOA implementation" — a numerical change to
+      # the exact drift detector the live online-learning flywheel uses
+      # (calibration-error + SHAP streams -> anomaly->ticket). That change is
+      # ALREADY in (0.23.0 is locked/installed); 0.25's Rust reimplementation is
+      # bit-identical to the Cython baseline, so chasing it buys only speed with
+      # no test coverage of drift-trigger timing. Block 0.x minor/major bumps
+      # (0.21->0.25 is a semver-minor) until a drift-timing validation exists;
+      # 0.23.x patches still flow. See PR #547 (closed) for the review.
+      - dependency-name: "river"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-major"
