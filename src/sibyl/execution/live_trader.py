@@ -2094,6 +2094,45 @@ class LiveTrader:
                                 "Reconciler local-state refresh failed",
                                 exc_info=True,
                             )
+                    # D10: read OCaml DX positions and feed both the risk manager
+                    # (consolidated exposure) and the reconciler (surface DX drift
+                    # as a discrepancy). No-op when DXBridge isn't configured
+                    # (_dx_bridge is None — the default).
+                    if self._dx_bridge is not None:
+                        try:
+                            dx_ledger = self._dx_bridge.read_positions()
+                            if dx_ledger is not None:
+                                from sibyl.markets.base import Position as _Pos
+                                from sibyl.markets.base import Side as _Side
+
+                                dx_mkt_positions: list[_Pos] = []
+                                for entry in dx_ledger.positions:
+                                    try:
+                                        dx_mkt_positions.append(
+                                            _Pos(
+                                                contract_id=entry.instrument,
+                                                side=_Side.BUY,  # OCaml long positions
+                                                quantity=abs(int(entry.quantity)),
+                                                avg_entry_cents=int(entry.avg_price_cents),
+                                                domain="dx",
+                                                asset_class=entry.asset_class or "",
+                                            )
+                                        )
+                                    except Exception:
+                                        logger.debug(
+                                            "DX position entry conversion failed: %r",
+                                            entry,
+                                        )
+                                self._risk_manager.update_external_positions(dx_mkt_positions)
+                            else:
+                                # No file yet — clear stale external positions so the
+                                # risk manager doesn't hold OCaml state across a DX
+                                # restart that hasn't written.
+                                self._risk_manager.update_external_positions([])
+                            if hasattr(self._reconciler, "update_dx_positions"):
+                                self._reconciler.update_dx_positions(dx_ledger)
+                        except Exception:
+                            logger.debug("DX position read/refresh failed", exc_info=True)
                     report = await self._reconciler.run(
                         auto_fix=auto_fix,
                     )

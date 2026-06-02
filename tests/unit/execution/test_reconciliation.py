@@ -655,3 +655,102 @@ class TestAutoFixMissingPosition:
         report2 = await recon.run(auto_fix=True)
         assert report2.clean
         assert report2.auto_fixes_applied == 0
+
+
+# ============================================================
+# DX position drift check (D10)
+# ============================================================
+
+
+class TestDXPositionCheck:
+    """_check_dx_positions surfaces OCaml DX drift as dx_position discrepancies
+    (observability only — no PG ledger write)."""
+
+    def _ledger(self, entries, *, age_s: float = 0.0):
+        from datetime import UTC, datetime, timedelta
+
+        from sibyl.ipc.message import PositionLedger
+
+        ts = (datetime.now(UTC) - timedelta(seconds=age_s)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        return PositionLedger(
+            positions=entries,
+            total_equity_cents=1_000_000,
+            net_delta=0.0,
+            updated_at=ts,
+            source="dx",
+        )
+
+    def _entry(self, instrument: str, quantity: int):
+        from datetime import UTC, datetime
+
+        from sibyl.ipc.message import PositionEntry
+
+        return PositionEntry(
+            instrument=instrument,
+            quantity=quantity,
+            avg_price_cents=4500,
+            delta=0.5,
+            updated_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        )
+
+    async def test_no_dx_ledger_is_clean(self):
+        """_dx_ledger defaults to None → no dx_position discrepancies."""
+        recon = Reconciler(_mock_client(), local_positions=[])
+        report = await recon.run()
+        assert [d for d in report.discrepancies if d.category == "dx_position"] == []
+
+    async def test_matching_dx_positions_clean(self):
+        local = [_position("BTC-PERP", Side.BUY, 10)]
+        recon = Reconciler(_mock_client(positions=local), local_positions=local)
+        recon.update_dx_positions(self._ledger([self._entry("BTC-PERP", 10)]))
+        report = await recon.run()
+        assert [d for d in report.discrepancies if d.category == "dx_position"] == []
+
+    async def test_small_mismatch_is_warning(self):
+        local = [_position("ETH-PERP", Side.BUY, 8)]
+        recon = Reconciler(_mock_client(positions=local), local_positions=local)
+        recon.update_dx_positions(self._ledger([self._entry("ETH-PERP", 10)]))  # diff 2
+        report = await recon.run()
+        dx = [d for d in report.discrepancies if d.category == "dx_position"]
+        assert len(dx) == 1
+        assert dx[0].severity == "warning"
+        assert dx[0].contract_id == "ETH-PERP"
+        assert dx[0].auto_fixable is False
+
+    async def test_large_mismatch_is_critical(self):
+        local = [_position("SOL-PERP", Side.BUY, 2)]
+        recon = Reconciler(_mock_client(positions=local), local_positions=local)
+        recon.update_dx_positions(self._ledger([self._entry("SOL-PERP", 20)]))  # diff 18
+        report = await recon.run()
+        dx = [d for d in report.discrepancies if d.category == "dx_position"]
+        assert len(dx) == 1
+        assert dx[0].severity == "critical"
+
+    async def test_dx_position_unknown_to_local_flags_full_qty(self):
+        """DX holds a position the local book has none of → diff = full DX qty."""
+        recon = Reconciler(_mock_client(positions=[]), local_positions=[])
+        recon.update_dx_positions(self._ledger([self._entry("XRP-PERP", 3)]))
+        report = await recon.run()
+        dx = [d for d in report.discrepancies if d.category == "dx_position"]
+        assert len(dx) == 1
+        assert dx[0].contract_id == "XRP-PERP"
+
+    async def test_stale_ledger_warns_and_skips_per_position(self):
+        """A stale ledger emits exactly one warning and no per-position checks."""
+        local = [_position("BTC-PERP", Side.BUY, 8)]
+        recon = Reconciler(_mock_client(positions=local), local_positions=local)
+        # 10 min old vs 300s threshold; entry qty would otherwise mismatch.
+        recon.update_dx_positions(self._ledger([self._entry("BTC-PERP", 99)], age_s=600))
+        report = await recon.run()
+        dx = [d for d in report.discrepancies if d.category == "dx_position"]
+        assert len(dx) == 1
+        assert dx[0].severity == "warning"
+        assert "stale" in dx[0].description
+
+    async def test_update_dx_positions_overwrites_previous(self):
+        local = [_position("BTC-PERP", Side.BUY, 10)]
+        recon = Reconciler(_mock_client(positions=local), local_positions=local)
+        recon.update_dx_positions(self._ledger([self._entry("BTC-PERP", 50)]))  # would flag
+        recon.update_dx_positions(self._ledger([self._entry("BTC-PERP", 10)]))  # matches
+        report = await recon.run()
+        assert [d for d in report.discrepancies if d.category == "dx_position"] == []
