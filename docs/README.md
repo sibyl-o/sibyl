@@ -27,7 +27,7 @@ Documentation and planning artifacts for Sibyl.
 
 | Path | Purpose |
 |------|---------|
-| `adr/` | Architecture Decision Records (ADRs 001-010) |
+| `adr/` | Architecture Decision Records (ADRs 001-013; index + numbering convention in `adr/README.md`) |
 | `api/` | Generated API specs (e.g. `portal_openapi.yaml`) |
 | `audit/` | Audit-framework outputs / findings |
 | `audits/` | Code audits, expert panel reports, dashboard audits (date-prefixed) |

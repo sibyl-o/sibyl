@@ -16,6 +16,16 @@
 
 ## Per-Session Changelog
 
+### 2026-06-02 — v1.0 GA-readiness drift audit + ADR renumber
+
+Operator: "working toward GA 1.0 — add a GitHub milestone, and do you agree with the criteria / has the project drifted?" Audited ADR-006's 12 mechanical criteria (C1–C12) against current state. Verdict: the *strategy* hasn't drifted — the project is **soak-gated, not work-gated** (v0.4.0 cut 2026-05-16 → 17/30 days of C5 soak; earliest cut ~2026-06-15) — but the **verification machinery** had drifted in ways that would let 1.0 cut on hollow gates:
+
+- **C4/C5 were passing vacuously.** Their `gh` queries depend on labels `incident-p0`/`incident-p1`/`P1-C` that **never existed in the repo**, so "0 incidents" was unfalsifiable. Created the three labels.
+- **C5's verification command was buggy.** `find … -newer docs/adr/006-v1.0-ga-readiness.md` is mtime-based, so editing an *old* postmortem false-trips the 30-day-clean gate (proven: the 05-13 postmortem shared the ADR's mtime). Replaced with a filing-date check + an incident-issue query scoped to since-the-v0.4.0-tag.
+- **ADR number collisions.** Two files each named `006-*` and `009-*`. Renumbered the later/less-referenced of each pair: deep-hedger `006 → 012`, canonical-paper-ledger `009 → 013`; GA-readiness keeps 006, xlang-differential-testing keeps 009. Both renamed files carry a `**Renumbered:**` header note; all live refs updated. New [`docs/adr/README.md`](adr/README.md) index table + numbering convention to stop recurrence.
+- **`pyproject.toml` → `0.4.1-dev`** — restores the `docs/RELEASE.md` §6 next-`-dev` invariant (was pinned at `0.4.0`); C1 is satisfied at the cut when the release PR bumps to `1.0.0`.
+- Created the `v1.0.0` GitHub milestone (due 2026-06-15). Runtime gates still to verify on gmk before the cut: **C10** (OpenAPI drift), **C11** (integration green), **C12** (futures overlay + 7 risk layers green + ≥1 `shadow_production` model).
+
 ### 2026-06-01 → 02 — P&L-audit → equities alpha bug → crypto DL-expert debug (≈14 PRs)
 
 Started as "my P&L is fucked — need a canonical source of truth for paper money," became a deep audit-and-fix sweep across equities + the crypto DL cohort. Theme throughout: **a green signal rarely means what it looks like** — verifying what each "pass" actually covers caught a real problem at every step and produced better fixes than the obvious ones.
@@ -52,7 +62,7 @@ stayed in CLAUDE.md, which now points to this section + KEY_CLASSES.md + the ADR
 
 **Strategic Direction — full prose of consolidated bullets:**
 
-- *Deep hedger cross-domain rollout (ADR-006, 2026-05-25)*: The OCaml `Deep_hedger` NN
+- *Deep hedger cross-domain rollout (ADR-012, formerly ADR-006, 2026-05-25)*: The OCaml `Deep_hedger` NN
   substrate is unfrozen behind a programmatic deploy gate that mirrors ADR-005 §5.
   `src/sibyl/trading/hedging/` adds per-underlying Heston calibration
   (`heston_calibrator.py`), the fail-closed gate (`hedger_gate.py`, ≥5 DL experts + ≥100
@@ -80,7 +90,7 @@ stayed in CLAUDE.md, which now points to this section + KEY_CLASSES.md + the ADR
 
 **Module Map — full prose of compressed rows:**
 
-- `src/sibyl/trading/hedging/`: Deep-hedger cross-domain glue (ADR-006): HestonCalibrator
+- `src/sibyl/trading/hedging/`: Deep-hedger cross-domain glue (ADR-012, formerly ADR-006): HestonCalibrator
   (per-underlying seed from live SVI term structure), hedger_gate (fail-closed ADR-005 §5
   deploy gate — shared preconditions in `learning/adr005_gate.py`), promote (staging→prod
   weight promotion), policy_inference (activation-aware NumPy twin of OCaml `Nn_inference`,
@@ -151,7 +161,7 @@ New dashboard endpoints from the same audit (all in `portal_routes.py`):
 | `/api/portal/rolling-ic` | Per-domain rolling Rank IC with ADR-002 0.08 trigger threshold |
 | `/api/portal/calendar/24h` | Next-24h operational calendar (settlements + timers + macro events) |
 | `/api/portal/lessons/embeddings_status` | LanceDB sidecar health |
-| `/api/portal/deep-hedger` | Deep-hedger deploy-gate + promotion state per underlying (ADR-006); `active_path` = nn vs analytical_fallback |
+| `/api/portal/deep-hedger` | Deep-hedger deploy-gate + promotion state per underlying (ADR-012, formerly ADR-006); `active_path` = nn vs analytical_fallback |
 
 New page: `/portal/futures` (nav `g u`). Updated pages: live (Portfolio Greeks + DX live
 cards), festina (OCaml outputs strip), paper-trading (multi-horizon + DX strategies tables),
@@ -1473,7 +1483,7 @@ End-to-end inspection of every paper book × every horizon × every derivative v
 **Files changed:** 5 new configs, 11 new systemd units (10 horizons + festina-mature + crypto-DX + kalshi-DX + ibkr-DX), 1 migration, 1 new Python module (`shadow_pnl.py`), 1 new CLI module (`paper_cli.py`), 1 new dashboard page, 2 new OCaml subcommands, 7 edits across `trainer.py`/`model.py`/`ops_dashboard.py`/`portal_routes.py`/`festina_cli.py`/`repo.py`/`festina.html`/`index.html`/`tournament.toml`/`cli/__init__.py`, 30+ new tests.
 
 
-### Deep Hedger NN Cross-Domain Rollout — 2026-05-25 (ADR-006)
+### Deep Hedger NN Cross-Domain Rollout — 2026-05-25 (ADR-012, formerly ADR-006)
 
 Unfroze the dormant OCaml `Deep_hedger` NN substrate (the inference engine + crypto trainer existed since T1.3 but were deferred by ADR-005 §5 and never deployed — 0 weights anywhere → always analytical fallback). Ships the cross-domain infra behind a programmatic deploy gate so production behavior is unchanged until the §5 preconditions clear.
 

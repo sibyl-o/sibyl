@@ -5,7 +5,7 @@ _See AGENTS.md for the read/write protocol._
 
 ## Persistent context
 
-- **Deep hedger cross-domain rollout (ADR-006, 2026-05-25)**: Unfroze the
+- **Deep hedger cross-domain rollout (ADR-012, formerly ADR-006, 2026-05-25)**: Unfroze the
   dormant OCaml `Deep_hedger` NN substrate behind a programmatic deploy gate
   that mirrors ADR-005 §5 (≥5 DL experts + ≥100 settlement ticks/3 domains +
   staged NN CVaR₉₅ beats analytical). New `src/sibyl/trading/hedging/` package:

@@ -17,6 +17,21 @@ single source of truth going forward.
 
 ## [Unreleased]
 
+### Changed
+- **ADR renumber (2026-06-02):** resolved two number collisions — deep-hedger
+  unfreeze `ADR-006 → ADR-012`, canonical paper ledger `ADR-009 → ADR-013`.
+  `ADR-006` now unambiguously = v1.0 GA Readiness, `ADR-009` = cross-language
+  differential testing. Added `docs/adr/README.md` (index + numbering convention).
+- `pyproject.toml` → `0.4.1-dev` — restores the `docs/RELEASE.md` §6 next-`-dev`
+  invariant between releases.
+
+### Hardening
+- **v1.0 GA gate de-drift (ADR-006).** Created the `incident-p0`/`incident-p1`/`P1-C`
+  GitHub labels that C4/C5 query — they were absent, so those gates passed
+  vacuously. Fixed C5's verification: the mtime-based `find -newer` false-tripped
+  on edits to old postmortems → now a filing-date check + a since-v0.4.0-tag
+  incident-issue query.
+
 Future work. See `docs/RELEASE.md` for the release process and
 `~/.claude/plans/vast-sniffing-hickey.md` for the path to v1.0.
 
@@ -28,7 +43,7 @@ Future work. See `docs/RELEASE.md` for the release process and
 v1.0 ships when, and only when, every one is verified passing. No
 marketing date. Status as of 2026-05-25 cut-prep:
 
-- **C1** ✅ pyproject + git tag match
+- **C1** ⏳ version/tag — in-tree is `0.4.1-dev` (next-`-dev` per `docs/RELEASE.md` §6); satisfied at the cut when the release PR bumps `pyproject.toml` to `1.0.0`
 - **C2** ✅ All P0 audit items closed (P0-A halt-panel PG join, P0-B
   ibgateway `Restart=always`, P0-C stat-card.js XSS via `escapeText`)
 - **C3** ✅ Postmortem 2026-05-13 P1 ledger empty

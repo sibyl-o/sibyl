@@ -1,0 +1,37 @@
+# Architecture Decision Records
+
+Each ADR captures one significant, hard-to-reverse decision and the reasoning behind it. They are append-only history: supersede with a new ADR rather than rewriting an accepted one.
+
+## Index
+
+| # | Title | Date | Status |
+|---|-------|------|--------|
+| [001](001-exception-discipline.md) | Exception Discipline | 2026-04-16 | Accepted |
+| [002](002-festina-operating-discipline.md) | Festina Operating Discipline | 2026-04-18 | Accepted (§1, §3–§5 superseded by ADR-004) |
+| [003](003-futures-overlay-layer.md) | Futures as Overlay Layer (ADR-002 Amendment) | 2026-05-02 | Accepted |
+| [004](004-multi-domain-fanout.md) | Multi-Domain Fan-Out (supersedes ADR-002 §1, §3–§5) | 2026-05-09 | Accepted |
+| [005](005-autonomous-multi-domain-learning.md) | Autonomous Multi-Domain Learning Fan-Out | 2026-05-10 | Accepted |
+| [006](006-v1.0-ga-readiness.md) | v1.0 GA Readiness Criteria | 2026-05-16 | Accepted |
+| [007](007-ocaml-quant-kernel-transport.md) | OCaml Shared Quant Kernel — Transport | 2026-05-29 | Accepted (A0 + A2 shipped) |
+| [008](008-r-statistical-service.md) | R as a Statistical Service (warm worker) | 2026-05-29 | Accepted (B1 worker shipped) |
+| [009](009-xlang-differential-testing.md) | Cross-Language Differential Testing Discipline | 2026-05-30 | Accepted (NN + BS parity shipped) |
+| [010](010-crypto-pricing-migration.md) | Crypto Pricing Migration to the OCaml Kernel (Gated) | 2026-05-30 | Proposed (Blocker 1 cleared; Phases 2–3 gated) |
+| [011](011-model-artifact-store-deploy-topology.md) | Model Registry → PostgreSQL + Deploy Topology | 2026-06-01 | Accepted (Phase 1 in progress) |
+| [012](012-deep-hedger-unfreeze.md) | Deep-Hedger NN Cross-Domain Rollout (Gated Unfreeze) | 2026-05-25 | Accepted — *renumbered from ADR-006* |
+| [013](013-canonical-paper-ledger.md) | Canonical Paper-Trading Ledger (Event-Sourced Money) | 2026-05-30 | Proposed — *renumbered from ADR-009* |
+
+**Next free number: 014.**
+
+## Numbering convention
+
+- Numbers are assigned sequentially and are **permanent once an ADR is committed**. Before opening an ADR, check this table (or `ls docs/adr/`) for the next free number — do not reuse a number that already has a file.
+- **Renumbering history (2026-06-02):** two collisions existed where two files shared a number. They were resolved by moving the later / less-referenced file of each pair to the next free number:
+  - ADR-006 *deep-hedger unfreeze* → **ADR-012** (006 kept by *v1.0 GA Readiness*; deep-hedger had 1 filename ref vs 7).
+  - ADR-009 *canonical paper ledger* → **ADR-013** (009 kept by *xlang differential testing*, which is Accepted and depended on by ADR-007/ADR-010).
+  - Both renamed files carry a `**Renumbered:**` header note. Historical prose referring to "ADR-006 deep-hedger" now means ADR-012; "ADR-009 paper ledger" now means ADR-013.
+
+## Cross-cutting threads
+
+- **Operating discipline / production posture:** 002 → 003 → 004 → 005 → **006 (v1.0 GA gate)**.
+- **OCaml/R quant substrate:** 007 (transport) + 008 (R service) + 009 (differential testing) → 010 (crypto pricing migration) + 012 (deep hedger).
+- **Money & registry truth:** 011 (registry → PG) + 013 (canonical paper ledger).
