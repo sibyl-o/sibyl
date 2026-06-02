@@ -54,6 +54,13 @@ class SettlementEvent:
     domain: str
     settled_at: datetime
     trace_id: str | None = None
+    # Scalar-bracket geometry carried through to outcome rows so the tournament
+    # and audits can distinguish a between-bracket settle from a threshold one.
+    # Optional + None (trace_id precedent): legacy callers and historical PG/JSONL
+    # rows deserialize unchanged.
+    strike_type: str | None = None  # "greater" | "less" | "between" | "custom"
+    floor_strike: float | None = None
+    cap_strike: float | None = None
 
 
 @dataclass(frozen=True)

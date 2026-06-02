@@ -9,6 +9,7 @@ from sibyl.exchanges.kalshi.schemas import (
     parse_contract,
     parse_fill,
     parse_market_data,
+    parse_market_listing,
     parse_order,
     parse_orderbook,
     parse_position,
@@ -405,6 +406,121 @@ class TestParseContract:
         }
         contract = parse_contract(data)
         assert contract.is_active is False
+
+    def test_between_bracket_geometry_extracted(self):
+        """Scalar-bracket 'between' market carries floor/cap/strike_type."""
+        data = {
+            "ticker": "KXETH-26JUN0213-B2080",
+            "event_ticker": "KXETH-26JUN0213",
+            "title": "Ethereum price at Jun 2, 2026 at 1pm EDT?",
+            "subtitle": "$2,070 to 2,089.99",
+            "market_type": "scalar",
+            "status": "active",
+            "strike_type": "between",
+            "floor_strike": 2070,
+            "cap_strike": 2089.99,
+        }
+        contract = parse_contract(data)
+        assert contract.strike_type == "between"
+        assert contract.floor_strike == 2070.0
+        assert contract.cap_strike == 2089.99
+        assert contract.result is None
+
+    def test_greater_tail_open_top(self):
+        """'greater' tail has floor only, cap None."""
+        data = {
+            "ticker": "KXBTC-26JUN0213-T81799.99",
+            "strike_type": "greater",
+            "floor_strike": 81799.99,
+            "status": "active",
+        }
+        contract = parse_contract(data)
+        assert contract.strike_type == "greater"
+        assert contract.floor_strike == 81799.99
+        assert contract.cap_strike is None
+
+    def test_less_tail_open_bottom(self):
+        """'less' tail has cap only, floor None."""
+        data = {
+            "ticker": "KXETH-26JUN0213-T1230",
+            "strike_type": "less",
+            "cap_strike": 1230,
+            "status": "active",
+        }
+        contract = parse_contract(data)
+        assert contract.strike_type == "less"
+        assert contract.floor_strike is None
+        assert contract.cap_strike == 1230.0
+
+    def test_finalized_result_extracted(self):
+        """A finalized market exposes its authoritative result."""
+        data = {
+            "ticker": "KXETH-26MAY2917-B2080",
+            "strike_type": "between",
+            "floor_strike": 2060,
+            "cap_strike": 2099.99,
+            "status": "finalized",
+            "result": "no",
+        }
+        contract = parse_contract(data)
+        assert contract.result == "no"
+        assert contract.is_active is False
+
+    def test_threshold_contract_has_no_bracket_fields(self):
+        """A plain binary (NFL) parses with None bracket geometry (no regression)."""
+        data = {
+            "ticker": "KXNFL-26-WIN-KC",
+            "market_type": "binary",
+            "status": "active",
+        }
+        contract = parse_contract(data)
+        assert contract.strike_type is None
+        assert contract.floor_strike is None
+        assert contract.cap_strike is None
+
+
+class TestParseMarketListing:
+    """Lightweight scan dict must surface scalar-bracket geometry."""
+
+    def test_between_bracket_fields_present(self):
+        data = {
+            "ticker": "KXBTC-26JUN0213-B67950",
+            "event_ticker": "KXBTC-26JUN0213",
+            "title": "Bitcoin price?",
+            "status": "active",
+            "market_type": "scalar",
+            "strike_type": "between",
+            "floor_strike": 67900,
+            "cap_strike": 67999.99,
+            "yes_bid": 10,
+            "yes_ask": 12,
+        }
+        listing = parse_market_listing(data)
+        assert listing["strike_type"] == "between"
+        assert listing["floor_strike"] == 67900.0
+        assert listing["cap_strike"] == 67999.99
+        assert listing["yes_bid"] == 10
+
+    def test_tails_carry_single_bound(self):
+        greater = parse_market_listing(
+            {"ticker": "KXBTC-X-T100000", "strike_type": "greater", "floor_strike": 100000}
+        )
+        assert greater["strike_type"] == "greater"
+        assert greater["floor_strike"] == 100000.0
+        assert greater["cap_strike"] is None
+
+        less = parse_market_listing(
+            {"ticker": "KXBTC-X-T50000", "strike_type": "less", "cap_strike": 50000}
+        )
+        assert less["strike_type"] == "less"
+        assert less["floor_strike"] is None
+        assert less["cap_strike"] == 50000.0
+
+    def test_non_bracket_listing_has_none_geometry(self):
+        listing = parse_market_listing({"ticker": "KXNHLGAME-X-TOR", "status": "active"})
+        assert listing["strike_type"] is None
+        assert listing["floor_strike"] is None
+        assert listing["cap_strike"] is None
 
 
 # ============================================================
