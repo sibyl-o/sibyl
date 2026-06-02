@@ -47,7 +47,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent, SettlementSubscriber
+from sibyl.learning.settlement_bus import (
+    MarkToMarketEvent,
+    MtmSubscriber,
+    SettlementBus,
+    SettlementEvent,
+    SettlementSubscriber,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +145,20 @@ class PgEventBus:
     def subscribe(self, subscriber: SettlementSubscriber) -> None:
         """Register a local subscriber (identical to SettlementBus)."""
         self._local_bus.subscribe(subscriber)
+
+    def subscribe_mtm(self, subscriber: MtmSubscriber) -> None:
+        """Register a local mark-to-market subscriber (delegates to the wrapped
+        bus). The MTM channel is local-only here — daily marks carry no
+        cross-process anomaly semantics, so no PG fan-out is needed."""
+        self._local_bus.subscribe_mtm(subscriber)
+
+    def publish_mtm(self, event: MarkToMarketEvent) -> None:
+        """Publish a daily mark-to-market event (delegates to the wrapped bus).
+
+        Drop-in parity with ``SettlementBus.publish_mtm`` so the MTM channel
+        works whether the trader runs on ``SettlementBus`` or ``PgEventBus``.
+        """
+        self._local_bus.publish_mtm(event)
 
     def publish(self, event: SettlementEvent) -> None:
         """Publish settlement event: local delivery + PG INSERT."""

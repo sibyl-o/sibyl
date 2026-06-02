@@ -147,6 +147,18 @@ def create_settlement_subscribers(
             bus.subscribe(refit_trigger)
             subscribers.append(refit_trigger)
 
+    # ADR-009 A2: SHADOW-gated MTM producer for the futures book — appends the
+    # daily variation margin to the paper ledger so the fold covers the one book
+    # that realizes via mark-to-market, not FIFO open/close fills. No-op unless
+    # SIBYL_PAPER_LEDGER_SHADOW=1; ready-but-dormant until the MarkToMarketSettler
+    # is driven live (it is backtest-only today).
+    if "futures" in domain_names:
+        from sibyl.learning.paper_ledger_mtm import LedgerMtmSubscriber
+
+        mtm_producer = LedgerMtmSubscriber(domain="futures", account="paper")
+        bus.subscribe_mtm(mtm_producer)
+        subscribers.append(mtm_producer)
+
     # Calibration drift detector → feeds the DriftGate
     from sibyl.learning.drift_detector import CalibrationDriftDetector
 
