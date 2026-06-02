@@ -241,6 +241,16 @@
           render: r => r.max_drawdown_pct == null ? "—" : `${Number(r.max_drawdown_pct).toFixed(1)}%` },
         { key: "soak_verdict", label: "Soak",
           render: r => r.soak_verdict ? `<span class="badge">${App.escapeHtml(r.soak_verdict)}</span>` : "—" },
+        { key: "state_age_s", label: "Age",
+          // Writer freshness (audit L1): a book whose LiveTrader died days ago
+          // showed its last NAV beside healthy books; "Status" is kill-switch
+          // state, orthogonal to liveness. The endpoint already returns
+          // state_age_s — surface it, red >1h, amber >15m.
+          render: r => {
+            if (r.state_age_s == null) return "—";
+            const cls = r.state_age_s > 3600 ? "neg" : (r.state_age_s > 900 ? "warn" : "pos");
+            return `<span class="${cls}">${App.escapeHtml(App.fmtAge(r.state_age_s))}</span>`;
+          } },
         { key: "kill_switch_active", label: "Status",
           render: r => r.kill_switch_active
             ? `<span class="badge warn">HALTED</span>`
@@ -308,7 +318,18 @@
           { key: "broker_qty", label: "Broker qty" },
           { key: "drift_qty", label: "Drift" },
           { key: "account", label: "Account" },
-          { key: "last_reconciled_at", label: "Reconciled" },
+          { key: "broker_reconciled_ts", label: "Reconciled",
+            // audit M4: was bound to last_reconciled_at, a field to_dict() never
+            // emits, so the column was permanently blank. Real field is
+            // broker_reconciled_ts; render its age.
+            render: r => {
+              if (!r.broker_reconciled_ts) return `<span class="muted">never</span>`;
+              const t = Date.parse(r.broker_reconciled_ts);
+              if (isNaN(t)) return "—";
+              const mins = (Date.now() - t) / 60000;
+              const cls = mins > 60 ? "neg" : (mins > 20 ? "warn" : "pos");
+              return `<span class="${cls}">${App.escapeHtml(mins < 60 ? Math.round(mins) + "m" : (mins/60).toFixed(1) + "h")} ago</span>`;
+            } },
         ],
         rows: positions,
       });

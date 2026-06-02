@@ -196,7 +196,15 @@
       return;
     }
     const strategies = s.strategies;
-    summary.textContent = `${strategies.length} strategies · ${s.window_days}d window`;
+    // audit H7: the risk page (VaR/ES/equity) used to stamp `as_of=now`
+    // regardless of how stale the backing paper_*_state.json files were. The
+    // series now stamps as_of to the OLDEST contributing file + a data_age_s;
+    // surface it so a frozen-writer page can't masquerade as live. The same
+    // state files back /api/risk-report, so this age applies to the whole page.
+    const ageStr = s.data_age_s != null ? App.fmtAge(s.data_age_s) : "?";
+    summary.textContent = `${strategies.length} strategies · ${s.window_days}d window · as of ${ageStr} ago`;
+    summary.classList.remove("warn", "neg");
+    if (s.data_age_s != null && s.data_age_s > 3600) summary.classList.add(s.data_age_s > 86400 ? "neg" : "warn");
 
     // Small-multiples — one sparkline per strategy, each on its OWN
     // y-axis. The previous overlay rendering was dominated by the one
