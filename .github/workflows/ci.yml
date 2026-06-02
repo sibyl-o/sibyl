@@ -298,6 +298,10 @@ jobs:
         # only a few torch files so we name them to avoid re-running those
         # large dirs (the `test` shard already covers their non-torch tests).
         # -p no:randomly for gating reproducibility (matches the `test` shards).
+        # --timeout=300 overrides the 60s pyproject global: DL backward passes
+        # legitimately run long when this self-hosted pool is saturated (the
+        # recurring load-induced timeout flakes). A real hang still trips the
+        # 30-min job wall timeout. (Mamba carries its own timeout(300) marker.)
         run: |
           uv run pytest \
             tests/unit/domains/crypto \
@@ -309,9 +313,9 @@ jobs:
             tests/unit/learning/test_temporal_contrastive.py \
             tests/unit/learning/test_sequence_normalizer.py \
             tests/unit/scripts/test_train_deep_hedger.py \
-            -q -n 2 -p no:randomly -m 'not integration and not serial'
+            -q -n 2 -p no:randomly --timeout=300 -m 'not integration and not serial'
           uv run pytest \
             tests/unit/domains/crypto \
             tests/unit/domains/equities/dl_experts \
-            -q -n 0 -p no:randomly -m 'not integration and serial' || \
+            -q -n 0 -p no:randomly --timeout=300 -m 'not integration and serial' || \
               test "$?" = 5
