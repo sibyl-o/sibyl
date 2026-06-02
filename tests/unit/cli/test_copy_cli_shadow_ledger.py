@@ -45,3 +45,32 @@ def test_copy_producer_failsoft(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(pl, "append_event", _boom)
     # Must not raise — the copy loop must never break on a shadow append.
     copy_cli._shadow_ledger_copy_realized("0xtoken", 500)
+
+
+# ── cumulative-realized restore (fix: per-session reset → drift) ──────
+
+
+def test_restore_copy_realized_from_state(tmp_path):
+    import json
+
+    p = tmp_path / "paper_copy_trader_state.json"
+    p.write_text(json.dumps({"realized_pnl_cents": 410, "unrealized_pnl_cents": 0}))
+    assert copy_cli._restore_copy_realized_cents(p) == 410
+
+
+def test_restore_copy_realized_missing_file_is_zero(tmp_path):
+    assert copy_cli._restore_copy_realized_cents(tmp_path / "nope.json") == 0
+
+
+def test_restore_copy_realized_corrupt_is_zero(tmp_path):
+    p = tmp_path / "bad.json"
+    p.write_text("{not json")
+    assert copy_cli._restore_copy_realized_cents(p) == 0
+
+
+def test_restore_copy_realized_missing_key_is_zero(tmp_path):
+    import json
+
+    p = tmp_path / "state.json"
+    p.write_text(json.dumps({"unrealized_pnl_cents": 5}))
+    assert copy_cli._restore_copy_realized_cents(p) == 0
