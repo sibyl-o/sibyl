@@ -68,6 +68,7 @@ def _fake_predictor(*, model_id: str, architecture: str, lookback: int, prob: fl
     p.model_id = model_id
     p.architecture = architecture
     p.lookback = lookback
+    p._cohort_version = "v17"  # real str (record_known_prediction guards on isinstance)
     p.predict = MagicMock(
         return_value=SingleExpertPrediction(
             probability=prob,
@@ -591,3 +592,78 @@ class TestEndToEnd:
         rows = _read_jsonl(decisions_path)
         model_ids = sorted({row["signal"]["model_id"] for row in rows})
         assert model_ids == ["crypto_tft_v17", "crypto_wavenet_v17"]
+
+
+def _event(event="KXBTC-26JUN0213") -> list[dict]:
+    """A full bracket event: less tail, 2 between brackets, greater tail."""
+    return [
+        {
+            "ticker": f"{event}-T100",
+            "event_ticker": event,
+            "strike_type": "less",
+            "cap_strike": 100,
+        },
+        {
+            "ticker": f"{event}-B105",
+            "event_ticker": event,
+            "strike_type": "between",
+            "floor_strike": 100,
+            "cap_strike": 110,
+        },
+        {
+            "ticker": f"{event}-B115",
+            "event_ticker": event,
+            "strike_type": "between",
+            "floor_strike": 110,
+            "cap_strike": 120,
+        },
+        {
+            "ticker": f"{event}-T120",
+            "event_ticker": event,
+            "strike_type": "greater",
+            "floor_strike": 120,
+        },
+    ]
+
+
+class TestEventLadderCohort:
+    """Real bracket events go through the coherent event-ladder, not per-contract."""
+
+    def test_records_band_prob_per_bracket_per_challenger(self, tmp_path, decisions_path):
+        daemon = _build_daemon(tmp_path, decisions_path)
+        daemon._list_markets = MagicMock(return_value=_event())  # type: ignore[method-assign]
+        result = daemon.cycle()
+        # 4 brackets × 2 challengers = 8 rows, via the event-ladder path.
+        assert result.n_rows_recorded == 8
+        rows = _read_jsonl(decisions_path)
+        assert {r["signal"]["strategy"] for r in rows} == {"v17_cohort_shadow_ladder"}
+        assert {r["signal"]["model_id"] for r in rows} == {
+            "crypto_tft_v17",
+            "crypto_wavenet_v17",
+        }
+
+    def test_band_probs_sum_to_one_per_challenger(self, tmp_path, decisions_path):
+        # Constant predictor → coherent PMF still telescopes to 1 across the event.
+        daemon = _build_daemon(tmp_path, decisions_path)
+        daemon._list_markets = MagicMock(return_value=_event())  # type: ignore[method-assign]
+        daemon.cycle()
+        rows = _read_jsonl(decisions_path)
+        by_model: dict[str, float] = {}
+        for r in rows:
+            by_model[r["signal"]["model_id"]] = by_model.get(r["signal"]["model_id"], 0.0) + float(
+                r["signal"]["model_prob"]
+            )
+        for total in by_model.values():
+            assert total == pytest.approx(1.0, abs=1e-6)
+
+    def test_mixed_bracket_and_plain_route_separately(self, tmp_path, decisions_path):
+        daemon = _build_daemon(tmp_path, decisions_path)
+        markets = _event() + [_market("KXETH-260215-T3000")]  # plain (no geometry)
+        daemon._list_markets = MagicMock(return_value=markets)  # type: ignore[method-assign]
+        daemon.cycle()
+        rows = _read_jsonl(decisions_path)
+        strategies = {r["signal"]["strategy"] for r in rows}
+        assert strategies == {"v17_cohort_shadow_ladder", "v17_cohort_shadow"}
+        # plain ETH contract recorded via per-contract path
+        eth = [r for r in rows if r["contract_id"] == "KXETH-260215-T3000"]
+        assert {r["signal"]["strategy"] for r in eth} == {"v17_cohort_shadow"}

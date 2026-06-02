@@ -52,6 +52,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sibyl.domains.base import ContractMetadata
 from sibyl.domains.crypto.data.store_loaders import (
     COINMETRICS_METRICS as _COINMETRICS_METRICS,
 )
@@ -67,6 +68,7 @@ from sibyl.domains.crypto.data.store_loaders import (
 from sibyl.domains.crypto.data.store_loaders import (
     load_supplementary_context as _load_supplementary_context,
 )
+from sibyl.domains.crypto.event_ladder import band_probabilities, event_boundaries
 from sibyl.domains.crypto.sequence_builder import build_contract_sequence
 
 if TYPE_CHECKING:
@@ -354,10 +356,150 @@ class CohortShadowDaemon:
         base["metadata"] = meta_dict
         return base
 
+    def _boundary_metadata(self, ref_meta: Any, boundary: float) -> ContractMetadata:
+        """Threshold metadata at a boundary (for the P(S>boundary) sequence).
+
+        Clones the event's asset/expiry from ``ref_meta`` and sets a single
+        strike = ``boundary`` with ``price_above`` type, so the built sequence's
+        moneyness is ``log(spot/boundary)`` — exactly the P(S>K) framing the
+        challengers were trained on. The event-ladder then composes these into
+        coherent band probabilities.
+        """
+        extra = dict(ref_meta.extra or {})
+        extra["strike"] = boundary
+        extra["direction"] = "above"
+        for k in ("floor", "cap", "strike_type"):
+            extra.pop(k, None)
+        return ContractMetadata(
+            domain="crypto",
+            contract_type="price_above",
+            raw_id=f"{extra.get('asset', 'X')}-boundary-{boundary}",
+            extra=extra,
+        )
+
+    def _process_event(
+        self,
+        markets: list[dict[str, Any]],
+        spot: dict[str, float],
+        now: datetime,
+        result: CycleResult,
+    ) -> None:
+        """Event-ladder band probabilities for one scalar-bracket event.
+
+        Build a max-lookback sequence at each distinct boundary (shared across
+        challengers), then for each challenger compose its P(S>boundary) outputs
+        into coherent per-bracket band probabilities and record one row per
+        (bracket, challenger).
+        """
+        ref_meta = None
+        for m in markets:
+            ref_meta = self._parser.parse_from_market(m)
+            if ref_meta is not None:
+                break
+        if ref_meta is None:
+            for m in markets:
+                result.errors_by_contract[m.get("ticker", "?")] = "unparseable"
+            return
+        asset = (ref_meta.extra or {}).get("asset") or "BTC"
+        boundaries = event_boundaries(markets)
+        if not boundaries:
+            return
+        prices = self._prices_for_metadata(asset)
+        if prices is None or prices.empty:
+            for m in markets:
+                result.errors_by_contract[m.get("ticker", "?")] = "no_prices"
+            return
+        context = self._load_context(asset, now)
+
+        # One sequence per boundary, built at max lookback and shared by all
+        # challengers (the feature sequence is challenger-independent).
+        seq_by_boundary: dict[float, Any] = {}
+        for b in boundaries:
+            seq_by_boundary[b] = build_contract_sequence(
+                extractor=self._extractor,
+                prices=prices,
+                metadata=self._boundary_metadata(ref_meta, b),
+                as_of=now,
+                lookback=self._max_lookback,
+                feature_names=self._feature_names,
+                context=context,
+            )
+
+        result.n_contracts_extracted += len(markets)
+        base_signal = self._base_signal_for(ref_meta.raw_id, ref_meta, spot)
+
+        for predictor in self._predictors:
+
+            def _p_above(boundary: float, _pred: Any = predictor) -> float:
+                seq = seq_by_boundary.get(boundary)
+                if seq is None:
+                    return 0.5  # no history → uninformative
+                try:
+                    return float(_pred.predict(seq[-_pred.lookback :]).probability)
+                except Exception:  # noqa: BLE001 — one bad predict never poisons the event
+                    return 0.5
+
+            ladder = band_probabilities(markets, _p_above)
+            for m in markets:
+                ticker = m.get("ticker") or m.get("contract_id")
+                if ticker is None:
+                    continue
+                band_prob = ladder.probs.get(ticker)
+                if band_prob is None:
+                    continue
+                rec = self._runner.record_known_prediction(
+                    contract_id=ticker,
+                    model_id=predictor.model_id,
+                    probability=band_prob,
+                    base_signal=base_signal,
+                    extra_metadata={
+                        "band_prob_method": "event_ladder",
+                        "coherence_violations": ladder.n_violations,
+                        "strike_type": m.get("strike_type"),
+                        "floor": m.get("floor_strike"),
+                        "cap": m.get("cap_strike"),
+                    },
+                )
+                if rec.recorded:
+                    result.n_rows_recorded += 1
+                else:
+                    result.n_rows_skipped += 1
+
+    def _process_plain(
+        self, market: dict[str, Any], spot: dict[str, float], now: datetime, result: CycleResult
+    ) -> None:
+        """Per-contract recording for geometry-less (synthetic/offline) markets."""
+        ticker = market.get("ticker") or market.get("contract_id") or "?"
+        try:
+            cid, sequences, metadata = self._sequences_for_market(market, now)
+        except Exception as exc:  # noqa: BLE001
+            result.errors_by_contract[ticker] = f"extract:{type(exc).__name__}"
+            logger.debug("cohort sequence build failed for %s: %s", ticker, exc, exc_info=True)
+            return
+        if cid is None:
+            result.errors_by_contract[ticker] = "unparseable"
+            return
+        if not sequences:
+            result.errors_by_contract[cid] = "no_sequence"
+            return
+        result.n_contracts_extracted += 1
+        base_signal = self._base_signal_for(cid, metadata, spot)
+        try:
+            rows = self._runner.record_contract(
+                contract_id=cid, sequences=sequences, base_signal=base_signal
+            )
+        except Exception as exc:  # noqa: BLE001 — never crash the loop
+            result.errors_by_contract[cid] = f"runner:{type(exc).__name__}"
+            logger.debug("cohort runner failed for %s: %s", cid, exc, exc_info=True)
+            return
+        recorded = sum(1 for r in rows if r.recorded)
+        result.n_rows_recorded += recorded
+        result.n_rows_skipped += len(rows) - recorded
+
     # ── main loop ───────────────────────────────────────────────────
 
     def cycle(self) -> CycleResult:
-        """Run one full sweep over today's bracket ladder."""
+        """Run one full sweep: event-ladder for real brackets, per-contract for synthetic."""
         result = CycleResult()
         now = self._now_fn()
         spot = self._snapshot_spot()
@@ -371,37 +513,25 @@ class CohortShadowDaemon:
         if not markets:
             return result
 
-        for market in markets:
-            ticker = market.get("ticker") or market.get("contract_id") or "?"
-            try:
-                cid, sequences, metadata = self._sequences_for_market(market, now)
-            except Exception as exc:  # noqa: BLE001
-                result.errors_by_contract[ticker] = f"extract:{type(exc).__name__}"
-                logger.debug("cohort sequence build failed for %s: %s", ticker, exc, exc_info=True)
-                continue
-            if cid is None:
-                result.errors_by_contract[ticker] = "unparseable"
-                continue
-            if not sequences:
-                result.errors_by_contract[cid] = "no_sequence"
-                continue
+        _bracket_types = ("greater", "less", "between")
+        bracket_markets = [m for m in markets if m.get("strike_type") in _bracket_types]
+        plain_markets = [m for m in markets if m.get("strike_type") not in _bracket_types]
 
-            result.n_contracts_extracted += 1
-            base_signal = self._base_signal_for(cid, metadata, spot)
+        # Real scalar-bracket markets → coherent event-ladder band probabilities.
+        by_event: dict[str, list[dict[str, Any]]] = {}
+        for m in bracket_markets:
+            by_event.setdefault(m.get("event_ticker") or m.get("ticker") or "", []).append(m)
+        for ev_markets in by_event.values():
             try:
-                rows = self._runner.record_contract(
-                    contract_id=cid,
-                    sequences=sequences,
-                    base_signal=base_signal,
-                )
-            except Exception as exc:  # noqa: BLE001 — never crash the loop
-                result.errors_by_contract[cid] = f"runner:{type(exc).__name__}"
-                logger.debug("cohort runner failed for %s: %s", cid, exc, exc_info=True)
-                continue
+                self._process_event(ev_markets, spot, now, result)
+            except Exception as exc:  # noqa: BLE001 — one event never crashes the cycle
+                for m in ev_markets:
+                    result.errors_by_contract[m.get("ticker", "?")] = f"event:{type(exc).__name__}"
+                logger.debug("cohort event processing failed: %s", exc, exc_info=True)
 
-            recorded = sum(1 for r in rows if r.recorded)
-            result.n_rows_recorded += recorded
-            result.n_rows_skipped += len(rows) - recorded
+        # Synthetic/offline markets (no geometry) → per-contract path.
+        for market in plain_markets:
+            self._process_plain(market, spot, now, result)
 
         return result
 

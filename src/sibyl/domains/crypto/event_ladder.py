@@ -221,8 +221,8 @@ def lognormal_p_above(
     return _p
 
 
-def _iter_boundaries(markets: Iterable[dict[str, Any]]) -> list[float]:
-    """Public helper: sorted distinct boundaries for an event's markets."""
+def event_boundaries(markets: Iterable[dict[str, Any]]) -> list[float]:
+    """Sorted distinct floor/cap boundaries for an event's markets."""
     s: set[float] = set()
     for m in markets:
         _, floor, cap = _market_bounds(m)
