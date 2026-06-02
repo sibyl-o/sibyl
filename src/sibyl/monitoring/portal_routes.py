@@ -827,8 +827,13 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
     from datetime import timedelta
 
     cutoff = datetime.now(UTC) - timedelta(days=days)
+    now_epoch = datetime.now(UTC).timestamp()
     data_dir = project_root / "data"
     strategies_out: list[dict[str, Any]] = []
+    # Track each contributing state file's mtime so `as_of` reflects the data's
+    # actual freshness (the OLDEST file) rather than wall-clock now — H7: the
+    # risk page previously stamped `now` regardless of how stale the inputs were.
+    mtimes: list[float] = []
 
     for state_path in sorted(data_dir.glob("paper_*_state.json")):
         try:
@@ -874,6 +879,13 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
         sortino = _compute_sortino(returns)
         dd = _compute_drawdown(equities)
 
+        try:
+            mtime = state_path.stat().st_mtime
+        except OSError:
+            mtime = None
+        if mtime is not None:
+            mtimes.append(mtime)
+
         strategy_name = state_path.stem.removeprefix("paper_").removesuffix("_state")
         strategies_out.append(
             {
@@ -884,6 +896,9 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
                 "dd_pct": round(dd * 100.0, 2),
                 "sortino_30d": round(sortino, 3) if sortino is not None else None,
                 "n_points": len(windowed),
+                # Age of this strategy's state file (s); lets the page grey out
+                # individual stale books rather than trusting a global as_of.
+                "state_age_s": (round(now_epoch - mtime, 1) if mtime is not None else None),
                 "points": _downsample(windowed, max_n=200),
             }
         )
@@ -896,9 +911,14 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
     best_sortino_vals = [s["sortino_30d"] for s in strategies_out if s["sortino_30d"] is not None]
     best_sortino = max(best_sortino_vals) if best_sortino_vals else None
 
+    # as_of = the OLDEST contributing file's mtime (the page is only as fresh as
+    # its stalest input); data_age_s lets the front-end render an "as of <age>"
+    # staleness badge. Falls back to now when no files contributed.
+    oldest_mtime = min(mtimes) if mtimes else now_epoch
     payload = {
         "window_days": days,
-        "as_of": datetime.now(UTC).isoformat(timespec="seconds"),
+        "as_of": datetime.fromtimestamp(oldest_mtime, UTC).isoformat(timespec="seconds"),
+        "data_age_s": round(now_epoch - oldest_mtime, 1),
         "strategies": strategies_out,
         "summary": {
             "n_strategies": len(strategies_out),
@@ -4081,7 +4101,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     "unrealized_pnl_cents": int(s.get("unrealized_pnl_cents") or 0),
                     "open_positions": int(s.get("open_positions") or 0),
                     "kill_switch_active": bool(s.get("kill_switch_active")),
-                    "last_activity_at": s.get("last_activity_at"),
+                    # audit L2: last_activity_at was always null (no writer sets
+                    # it). Surface state_age_s (writer freshness, populated by the
+                    # reader) instead — a meaningful liveness signal.
+                    "state_age_s": s.get("state_age_s"),
                 }
             )
         # Stable sort by label for deterministic UI ordering.

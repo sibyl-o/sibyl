@@ -2643,9 +2643,16 @@ def create_app(project_root: Path | None = None) -> Any:
                     qty = pos.get("quantity", 0)
                     fills = pos.get("fills_fifo", [])
                     avg_price = fills[0][0] if fills and fills[0] else 50
+                    # Apply the contract multiplier so options (×100) and futures
+                    # (×50/×10) notional isn't understated in VaR/ES/concentration
+                    # (audit M1). Defaults to 1 (current behaviour) for books whose
+                    # paper-state record doesn't carry a multiplier yet — the
+                    # write-side (PnLTracker position serialization) threading the
+                    # field through is the follow-up that makes this bite.
+                    multiplier = int(pos.get("multiplier", 1) or 1)
                     positions.append(
                         {
-                            "value_cents": abs(qty) * avg_price,
+                            "value_cents": abs(qty) * avg_price * multiplier,
                             "domain": domain,
                         }
                     )
