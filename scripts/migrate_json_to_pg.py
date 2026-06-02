@@ -130,13 +130,13 @@ def migrate_models(models_dir: Path, *, dry_run: bool) -> int:
                         trained_at, registered_at, n_features, features,
                         n_features_original, assets, val_year, n_train, n_val,
                         metrics, platt, feature_importance, hyperparams,
-                        model_size_bytes, description, parent_version
+                        model_size_bytes, description, parent_version, tags
                     ) VALUES (
                         %s, %s, %s, %s, %s,
                         %s, %s, %s, %s,
                         %s, %s, %s, %s, %s,
                         %s, %s, %s, %s,
-                        %s, %s, %s
+                        %s, %s, %s, %s
                     )
                     ON CONFLICT (model_id) DO UPDATE SET
                         domain              = EXCLUDED.domain,
@@ -158,7 +158,8 @@ def migrate_models(models_dir: Path, *, dry_run: bool) -> int:
                         hyperparams         = EXCLUDED.hyperparams,
                         model_size_bytes    = EXCLUDED.model_size_bytes,
                         description         = EXCLUDED.description,
-                        parent_version      = EXCLUDED.parent_version
+                        parent_version      = EXCLUDED.parent_version,
+                        tags                = EXCLUDED.tags
                     """,
                     (
                         model_id,
@@ -182,6 +183,7 @@ def migrate_models(models_dir: Path, *, dry_run: bool) -> int:
                         _int_or_none(m.get("model_size_bytes")) or 0,
                         m.get("description", ""),
                         m.get("parent_version"),
+                        _jb(m.get("tags") or []),
                     ),
                 )
     console.print(f"  [green]OK[/green] Upserted {count} models")
@@ -221,6 +223,7 @@ def export_models(models_dir: Path) -> int:
             "model_size_bytes": r["model_size_bytes"],
             "description": r["description"],
             "parent_version": r["parent_version"],
+            "tags": r.get("tags") or [],
         }
     _write_json(models_dir / "registry.json", out)
     console.print(f"  [green]OK[/green] Exported {len(out)} models")

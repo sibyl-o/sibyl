@@ -20,7 +20,6 @@ Fail-closed: any missing signal holds the gate.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -51,20 +50,19 @@ class Adr005PreconditionResult:
 def count_dl_experts(registry_path: str | Path = "models/registry.json") -> int:
     """Count registry entries tagged ``dl_expert`` (ADR-005 Verification (f)).
 
-    Fail-closed: returns 0 on any read/parse error so the gate holds.
+    Reads via :class:`~sibyl.models.registry.ModelRegistry` so it honors
+    ``SIBYL_REGISTRY_BACKEND`` (PostgreSQL or JSON). ADR-011 Phase 1 makes PG
+    the source of truth, where a direct ``registry.json`` read would miss the
+    tags. Fail-closed: returns 0 on any error so the gate holds.
     """
     try:
-        blob = json.loads(Path(registry_path).read_text())
-    except (OSError, json.JSONDecodeError) as exc:
+        from sibyl.models.registry import ModelRegistry
+
+        registry = ModelRegistry(path=registry_path)  # honors SIBYL_REGISTRY_BACKEND
+        return sum(1 for e in registry.list_all() if "dl_expert" in (e.tags or []))
+    except Exception as exc:  # noqa: BLE001 — fail-closed gate: any error → 0 experts
         logger.warning("adr005 gate: registry read failed: %s", exc)
         return 0
-    if isinstance(blob, dict):
-        entries = [v for v in blob.values() if isinstance(v, dict)]
-    elif isinstance(blob, list):
-        entries = [v for v in blob if isinstance(v, dict)]
-    else:
-        return 0
-    return sum(1 for v in entries if "dl_expert" in (v.get("tags") or []))
 
 
 def evaluate_adr005_preconditions(

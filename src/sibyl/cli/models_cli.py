@@ -203,6 +203,33 @@ def model_promote_impl(model_id: str, to_status: str) -> None:
         console.print(f"[dim]{old_prod.model_id} -> deprecated[/]")
 
 
+def model_tag_impl(model_id: str, tags: list[str], *, remove: bool = False) -> None:
+    """Add or remove free-form tags on a model entry.
+
+    ``dl_expert`` is load-bearing (ADR-005 §5 gate). Re-registers via the
+    backend, so it persists to PostgreSQL or JSON per SIBYL_REGISTRY_BACKEND
+    (ADR-011 Phase 1). Idempotent — adding an existing tag is a no-op.
+    """
+    from sibyl.models.registry import ModelRegistry
+
+    registry = ModelRegistry()
+    entry = registry.get(model_id)
+    if entry is None:
+        console.print(f"[red]Model '{model_id}' not found.[/]")
+        raise typer.Exit(1)
+
+    current = set(entry.tags or [])
+    updated = (current - set(tags)) if remove else (current | set(tags))
+    entry.tags = sorted(updated)
+    registry.register(entry)
+
+    action = "removed" if remove else "added"
+    console.print(
+        f"[green]{model_id}[/] tags {action} {tags} -> now {entry.tags} "
+        f"(via {registry._backend} backend)",
+    )
+
+
 def model_scan_impl(models_dir: str) -> None:
     from sibyl.models.registry import ModelRegistry
 

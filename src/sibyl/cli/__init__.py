@@ -1969,6 +1969,20 @@ def model_promote(
     model_promote_impl(model_id, to_status)
 
 
+@model_app.command("tag")
+def model_tag(
+    model_id: str = typer.Argument(help="Model ID to tag"),
+    tags: list[str] = typer.Argument(help="Tag(s) to add, e.g. dl_expert"),
+    remove: bool = typer.Option(
+        False, "--remove", help="Remove the given tag(s) instead of adding"
+    ),
+) -> None:
+    """Add or remove free-form tags on a model (e.g. dl_expert for the ADR-005 gate)."""
+    from sibyl.cli.models_cli import model_tag_impl
+
+    model_tag_impl(model_id, tags, remove=remove)
+
+
 @model_app.command("scan")
 def model_scan(
     models_dir: str = typer.Option("models", help="Models directory to scan"),

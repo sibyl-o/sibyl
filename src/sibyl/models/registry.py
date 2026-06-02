@@ -293,12 +293,12 @@ class ModelRegistry:
             model_id, domain, version, path, status, trained_at, registered_at,
             n_features, features, n_features_original, assets, val_year,
             n_train, n_val, metrics, platt, feature_importance,
-            hyperparams, model_size_bytes, description, parent_version
+            hyperparams, model_size_bytes, description, parent_version, tags
         ) VALUES (
             %s, %s, %s, %s, %s, %s, %s,
             %s, %s, %s, %s, %s,
             %s, %s, %s, %s, %s,
-            %s, %s, %s, %s
+            %s, %s, %s, %s, %s
         )
         ON CONFLICT (model_id) DO UPDATE SET
             domain = EXCLUDED.domain,
@@ -319,7 +319,8 @@ class ModelRegistry:
             hyperparams = EXCLUDED.hyperparams,
             model_size_bytes = EXCLUDED.model_size_bytes,
             description = EXCLUDED.description,
-            parent_version = EXCLUDED.parent_version
+            parent_version = EXCLUDED.parent_version,
+            tags = EXCLUDED.tags
     """
 
     def _pg_upsert(self, entry: ModelEntry) -> None:
@@ -348,6 +349,7 @@ class ModelRegistry:
                 entry.model_size_bytes,
                 entry.description,
                 entry.parent_version,
+                json.dumps(entry.tags),
             ),
         )
 
