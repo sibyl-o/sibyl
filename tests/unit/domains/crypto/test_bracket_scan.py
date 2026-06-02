@@ -41,7 +41,7 @@ class TestSelectEventLadder:
         assert types.count("between") == 2  # capped
         # the two between kept are nearest spot (63450) → mids 63449.995, 63549.995
         betw = [m for m in sel if m["strike_type"] == "between"]
-        mids = sorted(((m["floor_strike"] + m["cap_strike"]) / 2 for m in betw))
+        mids = sorted((m["floor_strike"] + m["cap_strike"]) / 2 for m in betw)
         assert abs(mids[0] - 63450) < 60
 
     def test_picks_soonest_expiring_event(self):

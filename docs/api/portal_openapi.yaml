@@ -2599,6 +2599,43 @@ paths:
               schema:
                 $ref: '#/components/schemas/ValidatorProgressResponse'
 
+  /api/portal/crypto-flywheel:
+    get:
+      tags: [risk]
+      summary: Crypto bracket flywheel funnel (decisions → settled → IC)
+      description: |
+        Per-challenger funnel for the crypto scalar-bracket cohort: decisions
+        recorded → outcomes settled (PR4 Kalshi-result poller) → band-prediction
+        IC, plus pending-settlement (decided contracts with no outcome yet — the
+        early warning the poller is missing Kalshi's ~2-3d result window).
+        Read-only over ``validator_decisions.jsonl`` + ``validator_outcomes.jsonl``
+        + the tournament scorer. Companion to ``/api/portal/validator_progress``.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  domain: { type: string }
+                  total_decisions: { type: integer }
+                  total_outcomes: { type: integer }
+                  distinct_contracts_decided: { type: integer }
+                  distinct_contracts_settled: { type: integer }
+                  pending_settlement: { type: integer }
+                  challengers:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        model_id: { type: string }
+                        decisions: { type: integer }
+                        settled_outcomes: { type: integer }
+                        ic: { type: number, nullable: true }
+                        n_scored: { type: integer }
+                        last_settled_at: { type: string, nullable: true }
+
   /api/festina/pnl:
     get:
       tags: [festina]

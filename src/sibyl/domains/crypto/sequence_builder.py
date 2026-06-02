@@ -118,9 +118,10 @@ def _as_datetime(ts: Any, *, fallback: datetime) -> datetime:
     to_py = getattr(ts, "to_pydatetime", None)
     if callable(to_py):
         try:
-            return to_py()
+            converted = to_py()
         except Exception:  # noqa: BLE001
             return fallback
+        return converted if isinstance(converted, datetime) else fallback
     return fallback
 
 

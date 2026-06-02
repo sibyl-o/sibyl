@@ -149,7 +149,10 @@ def _filings_df(rows):
 
 def _prices_df(dates_closes):
     return pd.DataFrame(
-        {"date": pd.to_datetime([d for d, _ in dates_closes]), "close": [c for _, c in dates_closes]}
+        {
+            "date": pd.to_datetime([d for d, _ in dates_closes]),
+            "close": [c for _, c in dates_closes],
+        }
     )
 
 
@@ -164,10 +167,10 @@ def test_eligible_filings_filters_and_caps():
             ]
         )
     }
-    prices = {"AAA": _prices_df([("2025-01-10", 100.0), ("2025-02-10", 105.0), ("2025-03-01", 110.0)])}
-    elig = _eligible_filings(
-        filings, prices, horizon_days=5, form_types=("8-K",), max_filings=10
-    )
+    prices = {
+        "AAA": _prices_df([("2025-01-10", 100.0), ("2025-02-10", 105.0), ("2025-03-01", 110.0)])
+    }
+    elig = _eligible_filings(filings, prices, horizon_days=5, form_types=("8-K",), max_filings=10)
     accs = [e[2] for e in elig]
     assert "a3" not in accs  # 10-K filtered out
     assert "a4" not in accs  # no future price for the return
