@@ -276,6 +276,55 @@ def _generate_samples_duckdb(
         if cross_asset_df is not None and not cross_asset_df.empty:
             cross_slice = cross_asset_df[cross_asset_df["timestamp"] <= as_of_ts]
 
+        # PERF (2026-06-02): extract the ~205 strike/expiry-INVARIANT features
+        # ONCE per timestamp, not once per (strike, expiry) grid cell. The full
+        # feature extraction (CUSUM, SVI fit, realized-kernel, RSI, drawdown,
+        # …) depends only on prices[:idx] + the per-timestamp slices above —
+        # NOT on strike/expiry. Only ``_contract_features`` (moneyness, tte_days,
+        # norm_distance, iv_rv_gap) varies per cell, and it is cheap closed-form.
+        # The previous code re-ran the whole extractor per cell → 40× redundant
+        # work on the default 10-strike × 4-expiry grid (>4h + 9GB cohort
+        # retrains). Hoisting it makes extraction O(timestamps), ~40× faster;
+        # output rows are byte-identical (the 3 varying features are still
+        # recomputed per cell from the same _contract_features).
+        mev_signals = mev_cache.latest_at(as_of) if mev_cache is not None else None
+        # A representative meta for the shared extract — the contract-specific
+        # block it produces is overwritten per cell below, so the strike/expiry
+        # here are irrelevant to the retained features.
+        first_row = group.iloc[0]
+        repr_days = int(first_row["expiry_days"])
+        repr_strike = int(current_price * float(first_row["strike_pct"])) or 1
+        repr_expiry = as_of + timedelta(days=repr_days)
+        repr_meta = ContractMetadata(
+            domain="crypto",
+            contract_type="price_above",
+            raw_id=f"TRAIN-{asset}-{repr_strike}-{repr_days}d",
+            extra={
+                "asset": asset,
+                "strike": repr_strike,
+                "expiry_year": repr_expiry.year,
+                "expiry_month": repr_expiry.month,
+                "expiry_day": repr_expiry.day,
+            },
+        )
+        shared_features = extractor.extract(
+            prices.iloc[: idx_int + 1],
+            repr_meta,
+            as_of,
+            funding_rates=funding_slice,
+            open_interest=oi_slice,
+            implied_vol=implied_vol,
+            macro=macro_slice,
+            cross_asset_prices=cross_slice,
+            fear_greed=fear_greed_slice,
+            defi_data=defi_data,
+            onchain_data=onchain_data,
+            mev_signals=mev_signals or None,
+        )
+        # vol_features needed by _contract_features for iv_rv_gap (invariant, but
+        # recomputed in the per-cell call for byte-identity with the old path).
+        shared_vol = {"vol_30d": shared_features.get("vol_30d")}
+
         for _, label_row in group.iterrows():
             strike_pct = float(label_row["strike_pct"])
             days = int(label_row["expiry_days"])
@@ -298,23 +347,16 @@ def _generate_samples_duckdb(
                 },
             )
 
-            mev_signals = mev_cache.latest_at(as_of) if mev_cache is not None else None
-            features = extractor.extract(
-                prices.iloc[: idx_int + 1],
-                meta,
-                as_of,
-                funding_rates=funding_slice,
-                open_interest=oi_slice,
-                implied_vol=implied_vol,
-                macro=macro_slice,
-                cross_asset_prices=cross_slice,
-                fear_greed=fear_greed_slice,
-                defi_data=defi_data,
-                onchain_data=onchain_data,
-                mev_signals=mev_signals or None,
+            # Per-cell: copy the shared invariant block, overwrite only the 4
+            # contract-specific features (cheap closed form). Byte-identical to
+            # the old per-cell full extract.
+            row: dict[str, Any] = dict(shared_features)
+            row.update(
+                extractor._contract_features(current_price, meta, as_of, implied_vol, shared_vol)
             )
+
             # Compute BS baseline probability for edge residual target
-            realized_vol = features.get("vol_30d", 0.65)
+            realized_vol = row.get("vol_30d", 0.65)
             if realized_vol is None or np.isnan(realized_vol):
                 realized_vol = 0.65  # Default BTC vol
             tte_years = days / 365.0
@@ -325,7 +367,6 @@ def _generate_samples_duckdb(
                 tte_years,
             )
 
-            row: dict[str, Any] = {**features}
             row["label"] = label
             row["bs_prob"] = bs_prob
             row["as_of"] = as_of
@@ -408,6 +449,46 @@ def _generate_samples_pandas(
             else None
         )
 
+        # PERF (2026-06-02): hoist the strike/expiry-INVARIANT extract out of
+        # the pct×days grid — once per timestamp, not per cell (mirror of the
+        # DuckDB-path fix). cross_slice/mev are also invariant within the
+        # timestamp. Only _contract_features varies per cell. Byte-identical
+        # output; ~(strikes×expiries)× fewer extractions.
+        cross_slice = None
+        if cross_asset_df is not None and not cross_asset_df.empty:
+            cross_slice = cross_asset_df[cross_asset_df["timestamp"] <= as_of_ts]
+        mev_signals = mev_cache.latest_at(as_of) if mev_cache is not None else None
+        repr_strike = int(current_price * strike_pcts[0]) or 1
+        repr_days = expiry_days[0]
+        repr_expiry = as_of + timedelta(days=repr_days)
+        repr_meta = ContractMetadata(
+            domain="crypto",
+            contract_type="price_above",
+            raw_id=f"TRAIN-{asset}-{repr_strike}-{repr_days}d",
+            extra={
+                "asset": asset,
+                "strike": repr_strike,
+                "expiry_year": repr_expiry.year,
+                "expiry_month": repr_expiry.month,
+                "expiry_day": repr_expiry.day,
+            },
+        )
+        shared_features = extractor.extract(
+            prices.iloc[: i + 1],
+            repr_meta,
+            as_of,
+            funding_rates=funding_slice,
+            open_interest=oi_slice,
+            implied_vol=implied_vol,
+            macro=macro_slice,
+            cross_asset_prices=cross_slice,
+            fear_greed=fear_greed_slice,
+            defi_data=defi_data,
+            onchain_data=onchain_data,
+            mev_signals=mev_signals or None,
+        )
+        shared_vol = {"vol_30d": shared_features.get("vol_30d")}
+
         for pct in strike_pcts:
             strike = int(current_price * pct)
             if strike <= 0:
@@ -421,7 +502,7 @@ def _generate_samples_pandas(
                 future_price = float(prices.iloc[future_idx]["close"])
                 label = 1 if future_price > strike else 0
 
-                # Build metadata for feature extraction
+                # Build metadata for the per-cell contract features.
                 expiry_dt = as_of + timedelta(days=days)
                 meta = ContractMetadata(
                     domain="crypto",
@@ -436,28 +517,15 @@ def _generate_samples_pandas(
                     },
                 )
 
-                # Time-filter cross-asset data
-                cross_slice = None
-                if cross_asset_df is not None and not cross_asset_df.empty:
-                    cross_slice = cross_asset_df[cross_asset_df["timestamp"] <= as_of_ts]
-
-                mev_signals = mev_cache.latest_at(as_of) if mev_cache is not None else None
-                features = extractor.extract(
-                    prices.iloc[: i + 1],
-                    meta,
-                    as_of,
-                    funding_rates=funding_slice,
-                    open_interest=oi_slice,
-                    implied_vol=implied_vol,
-                    macro=macro_slice,
-                    cross_asset_prices=cross_slice,
-                    fear_greed=fear_greed_slice,
-                    defi_data=defi_data,
-                    onchain_data=onchain_data,
-                    mev_signals=mev_signals or None,
+                row: dict[str, Any] = dict(shared_features)
+                row.update(
+                    extractor._contract_features(
+                        current_price, meta, as_of, implied_vol, shared_vol
+                    )
                 )
+
                 # Compute BS baseline probability for edge residual target
-                realized_vol = features.get("vol_30d", 0.65)
+                realized_vol = row.get("vol_30d", 0.65)
                 if realized_vol is None or np.isnan(realized_vol):
                     realized_vol = 0.65  # Default BTC vol
                 tte_years = days / 365.0
@@ -468,7 +536,6 @@ def _generate_samples_pandas(
                     tte_years,
                 )
 
-                row: dict[str, Any] = {**features}
                 row["label"] = label
                 row["bs_prob"] = bs_prob_val
                 row["as_of"] = as_of
