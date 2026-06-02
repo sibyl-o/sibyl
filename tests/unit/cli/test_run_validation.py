@@ -62,10 +62,16 @@ class TestValidateOptionHelper:
         _validate_option("", VALID_DOMAINS, "domain")
 
     def test_invalid_value_raises_exit(self):
-        """Invalid value raises typer.Exit (click.exceptions.Exit)."""
-        from click.exceptions import Exit as ClickExit
+        """Invalid value raises typer.Exit.
 
-        with pytest.raises(ClickExit) as exc_info:
+        Catch ``typer.Exit`` (what ``_validate_option`` raises and prod code catches),
+        not ``click.exceptions.Exit`` — typer >=0.26 vendors click internally as
+        ``typer._click`` so ``typer.Exit`` is no longer the top-level ``click.Exit``.
+        ``typer.Exit`` is the version-stable identity across both.
+        """
+        import typer
+
+        with pytest.raises(typer.Exit) as exc_info:
             _validate_option("politics", VALID_DOMAINS, "domain")
         assert exc_info.value.exit_code == 1
 
