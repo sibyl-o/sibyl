@@ -50,7 +50,9 @@ from sibyl.db import get_db
 logger = logging.getLogger(__name__)
 
 
-VALID_BROKERS = frozenset({"alpaca", "kalshi", "polymarket", "kraken", "bybit", "paper", "ibkr"})
+VALID_BROKERS = frozenset(
+    {"alpaca", "kalshi", "polymarket", "kraken", "bybit", "paper", "ibkr", "public"}
+)
 VALID_SIDES = frozenset({"YES", "NO", "BUY", "SELL", "LONG", "SHORT"})
 
 
