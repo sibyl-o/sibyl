@@ -269,6 +269,20 @@ def main(argv: list[str] | None = None) -> int:
 
     results = run_soak(tolerance_cents=args.tolerance)
     drifted = [r for r in results if not r.get("ok")]
+    # audit M2: a book with an empty log folds to (True, {skipped}) — a vacuous
+    # pass. If EVERY book is skipped the soak validates nothing, yet returned a
+    # silent green, making "not running" (shadow producer off) indistinguishable
+    # from "everything reconciles". Surface that as a YELLOW health state.
+    n_skipped = sum(1 for r in results if "skipped" in r)
+    all_skipped = bool(results) and n_skipped == len(results)
+    health = "yellow" if (all_skipped and not args.require_all) else "green"
+    if all_skipped and not args.require_all:
+        logger.warning(
+            "paper-ledger soak is VACUOUS: all %d book(s) have empty logs "
+            "(shadow producer SIBYL_PAPER_LEDGER_SHADOW likely off) — the "
+            "fold-vs-tracker reconcile is not validating anything.",
+            len(results),
+        )
     if args.require_all:
         # A skipped book (empty log) is acceptable during the soak but NOT at
         # the cutover gate — cutover on a partial log is exactly the
@@ -279,7 +293,19 @@ def main(argv: list[str] | None = None) -> int:
                 drifted.append(r)
 
     if args.as_json:
-        print(json.dumps({"results": results, "n_drifted": len(drifted)}, indent=2, default=str))
+        print(
+            json.dumps(
+                {
+                    "results": results,
+                    "n_drifted": len(drifted),
+                    "n_skipped": n_skipped,
+                    "all_skipped": all_skipped,
+                    "health": health,
+                },
+                indent=2,
+                default=str,
+            )
+        )
     else:
         for r in results:
             if "skipped" in r:

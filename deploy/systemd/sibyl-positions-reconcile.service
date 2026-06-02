@@ -1,0 +1,36 @@
+[Unit]
+Description=Sibyl positions reconciler (broker truth -> unified positions_ledger)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Pulls live broker positions (Kalshi / Alpaca / IBKR / Public) + paper-book
+# state into the unified positions_ledger every 10 min. Audit H9 (2026-06-01):
+# this previously ran ONLY from crontab — no Restart=, no watchdog, invisible to
+# the dashboard's failed-units pane — so a silent cron death froze the live-broker
+# ledger (the Positions page) while it served stale rows as current. As a monitored
+# systemd unit a failure now surfaces in `systemctl --user status` + the ops
+# dashboard. Distinct from sibyl-daily-reconciler (paper checkpoint vs exchange,
+# daily) and sibyl-fill-reconciler (fills only, 10 min): this is the positions/
+# basis/mark snapshot across ALL brokers.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/positions_reconcile.py
+
+# The runner exits 1 when it finds live-account drift breaches or per-reconciler
+# errors (audit H8) — those also write a CRITICAL alert to data/alerts.jsonl +
+# fire the webhook, which are the primary signals. Accept exit 1 at the systemd
+# level so a real reconciliation finding isn't indistinguishable from a crash;
+# exit 2+ remains a genuine failure.
+SuccessExitStatus=0 1
+
+TimeoutStartSec=600
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-positions-reconcile
+
+[Install]
+WantedBy=default.target

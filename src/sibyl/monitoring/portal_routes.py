@@ -2721,10 +2721,25 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         by_account: dict[str, int] = {}
         by_domain: dict[str, int] = {}
         total_basis = 0
+        oldest_reconciled: datetime | None = None
         for r in rows:
             by_account[r.account] = by_account.get(r.account, 0) + 1
             by_domain[r.domain] = by_domain.get(r.domain, 0) + 1
             total_basis += r.local_basis_cents
+            # Track the OLDEST broker reconcile across rows, so the dashboard can
+            # tell whether the reconcile job is alive (audit H9: the runner had no
+            # systemd unit, so a silent cron death froze the ledger while the
+            # endpoint served stale rows as current — with no age field to notice).
+            if r.broker_reconciled_ts is not None and (
+                oldest_reconciled is None or r.broker_reconciled_ts < oldest_reconciled
+            ):
+                oldest_reconciled = r.broker_reconciled_ts
+        reconcile_age_s: float | None = None
+        if oldest_reconciled is not None:
+            ts = oldest_reconciled
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=UTC)
+            reconcile_age_s = round((datetime.now(UTC) - ts).total_seconds(), 1)
 
         # Drift summary — separate evaluator so the policy stays the
         # source of truth (the ledger has the raw drift columns but
@@ -2739,6 +2754,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "total_basis_cents": total_basis,
                 "drift_breach_count": len(drift_report.breaches),
                 "drift_breaches": [b.to_dict() for b in drift_report.breaches],
+                # Freshness of the broker-reconcile (oldest row); the front-end
+                # greys/flags the page when this exceeds the ~10-min cadence.
+                "oldest_broker_reconciled_ts": (
+                    oldest_reconciled.isoformat() if oldest_reconciled else None
+                ),
+                "reconcile_age_s": reconcile_age_s,
             },
         }
 

@@ -229,7 +229,18 @@
       renderAccountFilter(summary.by_account || {});
       renderAccounts(data.positions || []);
       const asof = document.getElementById("pos-asof");
-      if (asof) asof.textContent = `ledger via positions-reconcile (10-min cadence)`;
+      if (asof) {
+        // Reconcile freshness (audit H9): a stale age means the reconcile job
+        // (now a monitored systemd unit) may be down and these rows are frozen.
+        const age = summary.reconcile_age_s;
+        asof.classList.remove("warn", "neg");
+        if (age == null) {
+          asof.textContent = "ledger via positions-reconcile (10-min cadence)";
+        } else {
+          asof.textContent = `reconciled ${App.fmtAge(age)} ago · 10-min cadence`;
+          if (age > 1800) asof.classList.add(age > 7200 ? "neg" : "warn");
+        }
+      }
     } catch (err) {
       const root = document.getElementById("pos-accounts-mount");
       if (root) root.innerHTML = `<div class="page-error">/api/portal/positions/ledger load failed: ${App.escapeHtml(err.message || String(err))}</div>`;

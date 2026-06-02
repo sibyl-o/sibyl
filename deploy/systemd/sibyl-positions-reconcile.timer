@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl positions reconciler timer (every 10 min)
+
+[Timer]
+# Every 10 minutes, matching the prior crontab cadence. Persistent=true so a
+# missed window (host asleep/rebooted) fires on resume rather than silently
+# skipping — the live-broker ledger should never go stale unnoticed.
+OnBootSec=3min
+OnUnitActiveSec=10min
+Persistent=true
+RandomizedDelaySec=30
+
+[Install]
+WantedBy=timers.target
