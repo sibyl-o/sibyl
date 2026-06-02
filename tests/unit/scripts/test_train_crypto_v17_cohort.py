@@ -481,3 +481,50 @@ class TestSamplesCache:
         assert rc == 0
         sentinel.assert_not_called()
         assert cache.is_file()
+
+
+class TestAvailabilityFilter:
+    """The NaN-floor fix: drop dead/sparse features so the DL nets train on
+    real signal instead of nan_to_num'd constant-zero noise (which makes them
+    emit near-0.5 → coin-flip Brier IC ~0.75)."""
+
+    def _panel(self) -> pd.DataFrame:
+        # 10 rows: feat_full 100% populated, feat_dead all-NaN, feat_sparse 20%.
+
+        return pd.DataFrame(
+            {
+                "feat_full": [float(i) for i in range(10)],
+                "feat_dead": [float("nan")] * 10,
+                "feat_sparse": [1.0, 2.0] + [float("nan")] * 8,  # 20% available
+            }
+        )
+
+    def test_drops_dead_and_sparse_below_threshold(self, driver):
+        cols = ["feat_full", "feat_dead", "feat_sparse"]
+        kept = driver._apply_availability_filter(self._panel(), cols, 50.0)
+        assert kept == ["feat_full"]  # only the >=50% feature survives
+
+    def test_threshold_zero_keeps_everything(self, driver):
+        cols = ["feat_full", "feat_dead", "feat_sparse"]
+        kept = driver._apply_availability_filter(self._panel(), cols, 0.0)
+        assert kept == cols  # disabled → no filtering
+
+    def test_lower_threshold_keeps_sparse(self, driver):
+        cols = ["feat_full", "feat_dead", "feat_sparse"]
+        kept = driver._apply_availability_filter(self._panel(), cols, 15.0)
+        # feat_sparse is 20% available → survives a 15% cut; feat_dead (0%) doesn't.
+        assert set(kept) == {"feat_full", "feat_sparse"}
+
+    def test_all_dropped_raises(self, driver):
+
+        panel = pd.DataFrame({"a": [float("nan")] * 5, "b": [float("nan")] * 5})
+        with pytest.raises(RuntimeError, match="dropped ALL features"):
+            driver._apply_availability_filter(panel, ["a", "b"], 50.0)
+
+    def test_cli_flag_default_is_50(self, driver):
+        args = driver._build_parser().parse_args([])
+        assert args.min_availability_pct == 50.0
+
+    def test_cli_flag_override(self, driver):
+        args = driver._build_parser().parse_args(["--min-availability-pct", "0"])
+        assert args.min_availability_pct == 0.0
