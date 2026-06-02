@@ -2198,13 +2198,31 @@ class LiveTrader:
                     else:
                         self._consecutive_recon_critical = 0
                 else:
-                    # Fallback: basic position/balance check
-                    positions = await self._client.get_positions()
-                    balance = await self._client.get_balance_cents()
+                    # Fallback: basic position/balance check across ALL venues.
+                    # Single-venue traders have one entry so behaviour is
+                    # identical to the pre-fix direct call. Multi-venue traders
+                    # (ADR-003 Phase 1: ibkr+kraken) previously polled only the
+                    # primary venue, so secondary-venue drift was invisible on
+                    # this path — now all venues are covered (D11), mirroring the
+                    # per-venue iteration used elsewhere in the loop.
+                    total_positions = 0
+                    total_balance = 0
+                    for venue, cli in self._clients.items():
+                        try:
+                            venue_positions = await cli.get_positions()
+                            venue_balance = await cli.get_balance_cents()
+                            total_positions += len(venue_positions)
+                            total_balance += venue_balance
+                        except Exception:
+                            logger.debug(
+                                "Reconciliation fallback: venue %s query failed",
+                                venue,
+                                exc_info=True,
+                            )
                     logger.info(
                         "Reconciliation: %d positions, balance=%d¢",
-                        len(positions),
-                        balance,
+                        total_positions,
+                        total_balance,
                     )
             except asyncio.CancelledError:
                 break
