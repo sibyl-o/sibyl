@@ -159,13 +159,23 @@ class TFTTrainer:
 
         device = get_device()
 
+        # Fit per-feature z-score on the TRAIN split, apply to both, persist
+        # with the model (no train/serve skew). Unnormalized features degrade
+        # the sequence nets (the 2026-06-02 Mamba saturation; TFT degrades to
+        # base-rate ~0.5). Normalize BEFORE nan_to_num so missing → feature
+        # mean (0 after centering).
+        from sibyl.learning.sequence_expert import SequenceNormalizer
+
+        X_train_raw = X_seq[:n_train].astype(np.float32)
+        normalizer = SequenceNormalizer.fit(X_train_raw)
+
         X_train = torch.nan_to_num(
-            torch.from_numpy(X_seq[:n_train].astype(np.float32)),
+            torch.from_numpy(normalizer.transform(X_train_raw)),
             nan=0.0,
         )
         y_train = torch.from_numpy(y_seq[:n_train].astype(np.float32))
         X_val = torch.nan_to_num(
-            torch.from_numpy(X_seq[n_train:].astype(np.float32)),
+            torch.from_numpy(normalizer.transform(X_seq[n_train:].astype(np.float32))),
             nan=0.0,
         )
         y_val = torch.from_numpy(y_seq[n_train:].astype(np.float32))
@@ -183,6 +193,7 @@ class TFTTrainer:
             multi_horizon=multi_horizon,
             use_quantiles=use_quantiles,
         )
+        model._normalizer = normalizer
 
         # Verify accelerator works with this model (LSTM+MIOpen can fail on ROCm)
         if device.type in ("cuda", "mps"):

@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from sibyl.learning.sequence_expert import SequenceExpert
+from sibyl.learning.sequence_expert import SequenceExpert, SequenceNormalizer
 
 logger = logging.getLogger(__name__)
 
@@ -276,6 +276,7 @@ class WaveNetCryptoModel(SequenceExpert):
         self._net = _WaveNetNetwork(input_dim, self.config)
         self._device = get_device()
         self._fitted = False
+        self._normalizer: SequenceNormalizer | None = None
 
     @property
     def lookback(self) -> int:
@@ -304,9 +305,13 @@ class WaveNetCryptoModel(SequenceExpert):
         if single:
             X_seq = X_seq[np.newaxis, ...]  # (1, L, F)
 
+        X_in = X_seq.astype(np.float32)
+        if self._normalizer is not None:
+            X_in = self._normalizer.transform(X_in)
+
         self._net.eval()
         with torch.no_grad():
-            x = torch.from_numpy(X_seq.astype(np.float32))
+            x = torch.from_numpy(X_in)
             x = torch.nan_to_num(x, nan=0.0)
             # Move data to the same device as the network parameters
             net_device = next(self._net.parameters()).device
@@ -343,6 +348,7 @@ class WaveNetCryptoModel(SequenceExpert):
             "kernel_size": self.config.kernel_size,
             "dropout": self.config.dropout,
             "fitted": self._fitted,
+            "normalizer": self._normalizer.to_dict() if self._normalizer is not None else None,
         }
         (save_dir / "config.json").write_text(json.dumps(meta, indent=2))
 
@@ -367,4 +373,5 @@ class WaveNetCryptoModel(SequenceExpert):
             torch.load(load_dir / "wavenet.pt", weights_only=True, map_location="cpu"),
         )
         model._fitted = meta.get("fitted", True)
+        model._normalizer = SequenceNormalizer.from_dict(meta.get("normalizer"))
         return model
