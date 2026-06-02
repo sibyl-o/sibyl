@@ -71,6 +71,7 @@ def seed_one_book(
         append_event,
         load_events,
         seed_events_from_tracker,
+        seed_genesis_marker,
         seed_realized_baseline,
     )
     from sibyl.monitoring.pnl_tracker import PnLTracker
@@ -119,6 +120,13 @@ def seed_one_book(
     else:
         result["reason"] = "neither a tracker checkpoint nor a realized residual"
         return result
+
+    # A real book at zero-state (no open positions, no realized) seeds nothing —
+    # its log would stay empty and fail the --require-all gate. Emit one genesis
+    # marker so the log is non-empty and folds to the zero-state exactly.
+    if not events:
+        events = seed_genesis_marker(domain, occurred_at, account=account)
+        result["genesis"] = True
 
     result["action"] = "seeded" if not dry_run else "dry-run"
     result["n_events"] = len(events)
