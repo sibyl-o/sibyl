@@ -20,11 +20,23 @@ from migrate_json_to_pg import _priority  # noqa: E402  (scripts/ not a package)
 @pytest.mark.parametrize(
     ("val", "expected"),
     [
-        (1, 1), (2, 2), (3, 3), (4, 4), (5, 5),  # plain ints incl. the backlog tier
-        ("P1", 1), ("P2", 2), ("P3", 3), ("P4", 4),  # "Pn" strings
-        ("5", 5), (" P3 ", 3),  # numeric string / whitespace
-        (None, 3), ("junk", 3), ("", 3),  # unparseable -> mid default
-        (0, 1), (6, 5), (99, 5),  # clamp to 1-5
+        (1, 1),
+        (2, 2),
+        (3, 3),
+        (4, 4),
+        (5, 5),  # plain ints incl. the backlog tier
+        ("P1", 1),
+        ("P2", 2),
+        ("P3", 3),
+        ("P4", 4),  # "Pn" strings
+        ("5", 5),
+        (" P3 ", 3),  # numeric string / whitespace
+        (None, 3),
+        ("junk", 3),
+        ("", 3),  # unparseable -> mid default
+        (0, 1),
+        (6, 5),
+        (99, 5),  # clamp to 1-5
     ],
 )
 def test_priority_coercion(val, expected):
