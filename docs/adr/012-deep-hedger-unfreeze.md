@@ -1,7 +1,8 @@
-# ADR-006: Deep-Hedger NN Cross-Domain Rollout (Gated Unfreeze)
+# ADR-012: Deep-Hedger NN Cross-Domain Rollout (Gated Unfreeze)
 
 **Date:** 2026-05-25
 **Status:** Accepted
+**Renumbered:** 2026-06-02 — was filed as ADR-006, renumbered to ADR-012 to resolve a number collision with [ADR-006: v1.0 GA Readiness](006-v1.0-ga-readiness.md) (written 2026-05-16). Historical references to "ADR-006" for the deep-hedger unfreeze (incl. ADR-005 §5's forward-reference) point here.
 **Builds on:** ADR-005 §5 (deferral of PPO RL + deep-hedger NN training), ADR-003 (futures overlay), ADR-002 §1 (OCaml DX equity-option overlay)
 **Defers to ADR-005 §5 preconditions:** this ADR describes the rollout; it does **not** declare the gate met.
 
@@ -12,7 +13,7 @@ ADR-005 §5 deferred deep-hedger NN training until two preconditions hold:
 1. **≥5 diverse DL experts** trained and serving calibrated probabilities in a production prediction stack (the DirichletStacker re-enable trigger, tracked by `src/sibyl/domains/crypto/stacker_gate.py`).
 2. **≥100 settlement-conditioned scoring ticks** across ≥3 of the 7 domains.
 
-ADR-005 §140 said: "once §5's two preconditions are both met … write a focused ADR-006 (or an §5 amendment) describing the rollout of the deferred pieces." This is that ADR.
+ADR-005 §140 said: "once §5's two preconditions are both met … write a focused ADR-006 (or an §5 amendment) describing the rollout of the deferred pieces." This is that ADR (filed as ADR-006, since renumbered to ADR-012 — see the **Renumbered** note above).
 
 The deep-hedger *substrate* already exists but is dormant:
 

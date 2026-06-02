@@ -137,7 +137,7 @@ triggers below.)
 
 ## Revisit triggers
 
-- **Unfreeze PPO RL execution + deep hedger NN training:** once §5's two preconditions are both met. At that point write a focused ADR-006 (or an §5 amendment) describing the rollout of the deferred pieces.
+- **Unfreeze PPO RL execution + deep hedger NN training:** once §5's two preconditions are both met. At that point write a focused ADR describing the rollout of the deferred pieces. *(This was done: the deep-hedger unfreeze was filed as ADR-006, since renumbered to [ADR-012](012-deep-hedger-unfreeze.md) — 006 now belongs to the v1.0 GA-readiness ADR.)*
 - **Pull auto-shadow-promotion if drift detection fails its job:** if more than one `shadow_production` model in a quarter ends up auto-demoted because the soak tracker missed obvious degradation, the auto-promote-to-shadow gate is broken — revert §4 and re-require operator approval at paper → shadow.
 - **Per-domain auto-demotion runaway:** if a domain produces ≥3 auto-demotions in a quarter, the tournament gates for that domain are mis-calibrated; pause auto-promotion for that domain pending a recalibration ADR.
 - **ADR-002's own revisit triggers (Equities v7 Rank IC < 0.08 for 2 quarters, or new retail venue with inside-quote options fills) continue to apply independently.** Degradation of v7 alpha is grounds to reopen the broader strategic frame, not just §1.

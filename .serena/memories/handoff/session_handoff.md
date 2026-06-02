@@ -2,7 +2,7 @@
 
 Mac-side session: a full audit of the GitHub Actions CI/CD pipeline (72 findings, all fixed) followed by consolidation of the local git-discipline guard system. Closed with a 9-layer `/sync` documentation pass. Prior handoff archived at `handoff/_archive/session_handoff_2026-05-17_festina-empty-scores.md`.
 
-> The intervening sessions (05-18 → 05-30) did not write a Serena handoff; their per-session detail lives in the home auto-memory index `~/.claude/projects/-Users-dro-rice-sibyl/memory/MEMORY.md`. Most relevant: dashboard audit closeouts (05-22/24/25), the paper-P&L SoT audit + ADR-009 (05-30, PR #501 NOT merged), the OCaml/R integration roadmap (05-29, ADR-007 + PR #456/#457), and the GEPA prompt-optimizer harness (`src/sibyl/optim/`).
+> The intervening sessions (05-18 → 05-30) did not write a Serena handoff; their per-session detail lives in the home auto-memory index `~/.claude/projects/-Users-dro-rice-sibyl/memory/MEMORY.md`. Most relevant: dashboard audit closeouts (05-22/24/25), the paper-P&L SoT audit + ADR-013 (formerly ADR-009; 05-30, PR #501 NOT merged), the OCaml/R integration roadmap (05-29, ADR-007 + PR #456/#457), and the GEPA prompt-optimizer harness (`src/sibyl/optim/`).
 
 ## What landed this session
 
@@ -22,7 +22,7 @@ Mac-side session: a full audit of the GitHub Actions CI/CD pipeline (72 findings
 9-layer `/sync`: refreshed stale stats across 15 living docs (py src 967→1037, OCaml 202→214, deploy units →400, model registry →134, crypto features 170→214, exchanges →7, equities XGBoost→LightGBM, MLB v1→v2) + a SESSION_LOG entry + `core/project_overview` memory. Docs-only → CI `paths-ignore` skips it.
 
 ## Open / deferred
-- **PR #501** (paper-P&L SoT fixes + `sibyl paper reconcile`) — NOT merged; phases 2-7 + ADR-009 event-log cure deferred. See `project_paper_pnl_audit_2026-05-30`.
+- **PR #501** (paper-P&L SoT fixes + `sibyl paper reconcile`) — NOT merged; phases 2-7 + ADR-013 (formerly ADR-009) event-log cure deferred. See `project_paper_pnl_audit_2026-05-30`.
 - **COR-9 nightly integration on `main`** — the structural gap that let #493's regression through; still a follow-up.
 - OCaml/R roadmap remaining threads: A2 serve daemon, B1 warm R worker, Thread C R-stats, D2-D4 (ADRs 008/009 TBD).
 

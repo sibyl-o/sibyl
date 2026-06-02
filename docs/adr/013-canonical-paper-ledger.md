@@ -1,7 +1,8 @@
-# ADR-009: Canonical Paper-Trading Ledger (Event-Sourced Money)
+# ADR-013: Canonical Paper-Trading Ledger (Event-Sourced Money)
 
 **Date:** 2026-05-30
 **Status:** Proposed
+**Renumbered:** 2026-06-02 — was filed as ADR-009, renumbered to ADR-013 to resolve a number collision with [ADR-009: Cross-Language Differential Testing](009-xlang-differential-testing.md) (same date; that one is Accepted and depended on by ADR-007/ADR-010). Historical references to "ADR-009" for the paper-ledger work point here.
 **Builds on:** audit `docs/audits/2026-05-30-paper-pnl-source-of-truth.md`; PR #501 (display-bug fixes + accounting invariant)
 **Supersedes (intent):** the de-facto status of `data/paper_<domain>_state.json` as an *independent* ledger
 
