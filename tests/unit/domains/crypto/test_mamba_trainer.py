@@ -312,8 +312,15 @@ class TestMambaNormalization:
     def test_normalizer_fitted_and_attached(self) -> None:
         df, cols = _make_large_scale_df()
         model = MambaTrainer().train(
-            df=df, feature_cols=cols, lookback=8, n_epochs=4, patience=3,
-            d_model=8, d_inner=16, d_state=8, n_layers=1,
+            df=df,
+            feature_cols=cols,
+            lookback=8,
+            n_epochs=4,
+            patience=3,
+            d_model=8,
+            d_inner=16,
+            d_state=8,
+            n_layers=1,
         )
         assert model._normalizer is not None
         assert model._normalizer.mean.shape == (len(cols),)
@@ -325,14 +332,19 @@ class TestMambaNormalization:
         NOT a single saturated value."""
         df, cols = _make_large_scale_df()
         model = MambaTrainer().train(
-            df=df, feature_cols=cols, lookback=8, n_epochs=8, patience=4,
-            d_model=16, d_inner=32, d_state=8, n_layers=2,
+            df=df,
+            feature_cols=cols,
+            lookback=8,
+            n_epochs=8,
+            patience=4,
+            d_model=16,
+            d_inner=32,
+            d_state=8,
+            n_layers=2,
         )
         # Score many DISTINCT large-scale sequences from the panel.
         feats = df[cols].values.astype(np.float32)
-        probs = np.array(
-            [model.predict_single(feats[i - 8 : i]) for i in range(8, len(feats))]
-        )
+        probs = np.array([model.predict_single(feats[i - 8 : i]) for i in range(8, len(feats))])
         assert np.isfinite(probs).all()
         # All in (0,1) and NOT collapsed to a single value (the bug signature).
         assert probs.min() >= 0.0 and probs.max() <= 1.0
@@ -345,17 +357,22 @@ class TestMambaNormalization:
     def test_normalizer_survives_save_load(self, tmp_path) -> None:
         df, cols = _make_large_scale_df()
         model = MambaTrainer().train(
-            df=df, feature_cols=cols, lookback=8, n_epochs=3, patience=2,
-            d_model=8, d_inner=16, d_state=8, n_layers=1,
+            df=df,
+            feature_cols=cols,
+            lookback=8,
+            n_epochs=3,
+            patience=2,
+            d_model=8,
+            d_inner=16,
+            d_state=8,
+            n_layers=1,
         )
         save_dir = tmp_path / "mamba"
         model.save(str(save_dir))
         assert "normalizer" in json.loads((save_dir / "config.json").read_text())
         reloaded = MambaCryptoModel.load(str(save_dir))
         assert reloaded._normalizer is not None
-        np.testing.assert_allclose(
-            reloaded._normalizer.mean, model._normalizer.mean, rtol=1e-5
-        )
+        np.testing.assert_allclose(reloaded._normalizer.mean, model._normalizer.mean, rtol=1e-5)
         # Same input → same prediction across save/load (stats applied identically).
         seq = df[cols].values[:8].astype(np.float32)
         assert abs(model.predict_single(seq) - reloaded.predict_single(seq)) < 1e-5
@@ -365,8 +382,15 @@ class TestMambaNormalization:
         _normalizer=None and runs as identity — backward compatible."""
         df, cols = _make_large_scale_df(n=120)
         model = MambaTrainer().train(
-            df=df, feature_cols=cols, lookback=8, n_epochs=2, patience=2,
-            d_model=8, d_inner=16, d_state=8, n_layers=1,
+            df=df,
+            feature_cols=cols,
+            lookback=8,
+            n_epochs=2,
+            patience=2,
+            d_model=8,
+            d_inner=16,
+            d_state=8,
+            n_layers=1,
         )
         save_dir = tmp_path / "mamba_legacy"
         model.save(str(save_dir))
