@@ -41,7 +41,7 @@ dependencies = [
 claude = ["anthropic>=0.105.2"]
 nfl = [
     "xgboost>=2.0",
-    "scikit-learn>=1.8.0",
+    "scikit-learn>=1.9.0",
     "psycopg2-binary>=2.9.12",
     "numpy>=2.4.6",
     "scipy>=1.17.1",
