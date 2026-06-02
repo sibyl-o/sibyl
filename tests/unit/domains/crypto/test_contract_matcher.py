@@ -150,6 +150,27 @@ class TestKalshiToCanonical:
         assert c is not None
         assert c.strike == 97500  # Truncated to int
 
+    def test_between_bracket_dropped(self):
+        # 'between' brackets are not 2-sided and have no single canonical strike;
+        # the 2-state matcher must drop them rather than emit a misleading single.
+        meta = ContractMetadata(
+            domain="crypto",
+            contract_type="price_between",
+            raw_id="KXETH-26JUN0213-B2080",
+            extra={
+                "asset": "ETH",
+                "strike": 2080,
+                "direction": "between",
+                "strike_type": "between",
+                "floor": 2070.0,
+                "cap": 2089.99,
+                "expiry_year": 2026,
+                "expiry_month": 6,
+                "expiry_day": 2,
+            },
+        )
+        assert kalshi_to_canonical(meta) is None
+
 
 # ---------------------------------------------------------------------------
 # polymarket_to_canonical

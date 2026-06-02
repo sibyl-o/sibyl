@@ -276,6 +276,71 @@ class CohortShadowRunner:
                 )
         return results
 
+    def record_known_prediction(
+        self,
+        *,
+        contract_id: str,
+        model_id: str,
+        probability: float,
+        base_signal: dict[str, Any],
+        extra_metadata: dict[str, Any] | None = None,
+        domain: str = "crypto",
+        strategy: str = "v17_cohort_shadow_ladder",
+    ) -> CohortRecordResult:
+        """Write one decision row for a PRE-COMPUTED probability.
+
+        The event-ladder path derives a between-bracket's coherent band
+        probability from the challenger's ``P(S>boundary)`` outputs across the
+        whole event (see :mod:`sibyl.domains.crypto.event_ladder`), not from a
+        single ``predictor.predict`` on one sequence. This records that band
+        prob directly, still attributed to the challenger's ``model_id`` so the
+        tournament's per-challenger scorer picks it up.
+        """
+        from sibyl.domains.crypto.single_expert_predictor import SingleExpertPrediction
+
+        predictor = self._predictors.get(model_id)
+        if predictor is None:
+            return CohortRecordResult(
+                model_id=model_id,
+                architecture="",
+                probability=None,
+                recorded=False,
+                reason="unknown_model",
+            )
+        meta: dict[str, Any] = {"model_id": model_id, "architecture": predictor.architecture}
+        cohort_version = getattr(predictor, "_cohort_version", None)
+        if isinstance(cohort_version, str) and cohort_version:
+            meta["cohort_version"] = cohort_version
+        if extra_metadata:
+            meta.update(extra_metadata)
+        prediction = SingleExpertPrediction(
+            probability=float(probability),
+            model_id=model_id,
+            architecture=predictor.architecture,
+            lookback=predictor.lookback,
+            metadata=meta,
+        )
+        with self._lock:
+            signal = self._build_synthetic_signal(
+                contract_id=contract_id,
+                base=base_signal,
+                prediction=prediction,
+                domain=domain,
+                strategy=strategy,
+            )
+            ok = self._write_decision(signal)
+            if ok:
+                self.stats.rows_recorded += 1
+            else:
+                self.stats.rows_skipped += 1
+        return CohortRecordResult(
+            model_id=model_id,
+            architecture=predictor.architecture,
+            probability=float(probability),
+            recorded=ok,
+            reason="" if ok else "ledger_write_failed",
+        )
+
     # ── internals ────────────────────────────────────────────────────
 
     def _build_synthetic_signal(

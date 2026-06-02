@@ -614,6 +614,16 @@ def _serialize_settlement(event: SettlementEvent) -> dict:
     # default, so legacy rows and side-known events stay compact (MEDIUM-3).
     if not event.side_known:
         payload["side_known"] = False
+    # Scalar-bracket geometry — MUST round-trip cross-process or the bracket
+    # remediation is silently undone on gmk (PgEventBus is the live bus there;
+    # tournament/anomaly subscribers run in separate processes). Dropped when
+    # None so threshold events stay compact.
+    if event.strike_type is not None:
+        payload["strike_type"] = event.strike_type
+    if event.floor_strike is not None:
+        payload["floor_strike"] = event.floor_strike
+    if event.cap_strike is not None:
+        payload["cap_strike"] = event.cap_strike
     return payload
 
 
@@ -641,6 +651,9 @@ def _deserialize_settlement(payload: dict) -> SettlementEvent:
         trace_id=payload.get("trace_id"),
         # Absent in legacy/side-known rows → defaults True (MEDIUM-3).
         side_known=payload.get("side_known", True),
+        strike_type=payload.get("strike_type"),
+        floor_strike=payload.get("floor_strike"),
+        cap_strike=payload.get("cap_strike"),
     )
 
 

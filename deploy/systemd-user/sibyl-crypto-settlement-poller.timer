@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl crypto shadow-settlement poller timer (hourly; must beat Kalshi's ~2-3d 404)
+
+[Timer]
+# Hourly so each day's 5PM-ET settlements are captured well inside Kalshi's
+# ~2-3 day result-availability window even across a reboot. Idempotent: once a
+# result is written/cached the poller no longer queries that contract, so
+# repeated runs are near no-ops. Persistent=true catches up after downtime.
+OnCalendar=hourly
+Persistent=true
+Unit=sibyl-crypto-settlement-poller.service
+
+[Install]
+WantedBy=timers.target

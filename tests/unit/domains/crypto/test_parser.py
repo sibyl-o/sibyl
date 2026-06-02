@@ -140,3 +140,81 @@ class TestCacheKey:
         meta1 = parser.parse("KXBTC-26FEB2017-B69000")
         meta2 = parser.parse("KXBTC-26FEB2017-B70000")
         assert meta1.extra["cache_key"] != meta2.extra["cache_key"]
+
+
+class TestParseFromMarket:
+    """Authoritative bracket-aware parse using a scanned Kalshi market object."""
+
+    def test_between_bracket_yields_price_between(self, parser):
+        # Real Kalshi shape: B-ticker is a 'between' bracket, NOT 'below'.
+        market = {
+            "ticker": "KXETH-26JUN0213-B2080",
+            "strike_type": "between",
+            "floor_strike": 2070.0,
+            "cap_strike": 2089.99,
+        }
+        meta = parser.parse_from_market(market)
+        assert meta is not None
+        assert meta.contract_type == "price_between"
+        assert meta.extra["direction"] == "between"
+        assert meta.extra["strike_type"] == "between"
+        assert meta.extra["floor"] == 2070.0
+        assert meta.extra["cap"] == 2089.99
+        assert meta.extra["asset"] == "ETH"
+        # expiry still recovered from the ticker string
+        assert meta.extra["expiry_year"] == 2026
+        assert meta.extra["expiry_month"] == 6
+        assert meta.extra["expiry_day"] == 2
+
+    def test_string_parse_alone_mislabels_between_as_below(self, parser):
+        # Demonstrates WHY parse_from_market exists: string-only parse() cannot
+        # know the bounds and (wrongly) calls a B-bracket 'price_below'.
+        string_only = parser.parse("KXETH-26JUN0213-B2080")
+        assert string_only.contract_type == "price_below"  # the mis-spec
+        market = {
+            "ticker": "KXETH-26JUN0213-B2080",
+            "strike_type": "between",
+            "floor_strike": 2070.0,
+            "cap_strike": 2089.99,
+        }
+        authoritative = parser.parse_from_market(market)
+        assert authoritative.contract_type == "price_between"  # corrected
+
+    def test_greater_tail_is_price_above(self, parser):
+        market = {
+            "ticker": "KXBTC-26JUN0213-T81799.99",
+            "strike_type": "greater",
+            "floor_strike": 81799.99,
+            "cap_strike": None,
+        }
+        meta = parser.parse_from_market(market)
+        assert meta.contract_type == "price_above"
+        assert meta.extra["direction"] == "above"
+        assert meta.extra["strike"] == 81799.99
+        assert meta.extra["floor"] == 81799.99
+        assert meta.extra["cap"] is None
+
+    def test_less_tail_is_price_below_not_above(self, parser):
+        # T{low} tickers are 'less' (bottom tail) — string parse() maps T->above
+        # (wrong); the market object corrects it to price_below.
+        market = {
+            "ticker": "KXETH-26JUN0213-T1230",
+            "strike_type": "less",
+            "floor_strike": None,
+            "cap_strike": 1230,
+        }
+        meta = parser.parse_from_market(market)
+        assert meta.contract_type == "price_below"
+        assert meta.extra["direction"] == "below"
+        assert meta.extra["strike"] == 1230
+        assert meta.extra["cap"] == 1230
+
+    def test_missing_strike_type_falls_back_to_string(self, parser):
+        market = {"ticker": "KXBTC-260215-T95000"}  # no strike_type
+        meta = parser.parse_from_market(market)
+        # identical to the string heuristic
+        assert meta.contract_type == "price_above"
+        assert meta.extra["strike"] == 95000
+
+    def test_unparseable_ticker_returns_none(self, parser):
+        assert parser.parse_from_market({"ticker": "NOTACRYPTO"}) is None

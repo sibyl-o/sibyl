@@ -1,0 +1,105 @@
+"""Tests for the live Kalshi crypto bracket scanner."""
+
+from __future__ import annotations
+
+import pytest
+
+from sibyl.domains.crypto.bracket_scan import (
+    scan_crypto_bracket_markets,
+    select_event_ladder,
+)
+
+
+def _mkt(ticker, event, stype, floor=None, cap=None, expiry="2026-06-02T21:00:00Z"):
+    return {
+        "ticker": ticker,
+        "event_ticker": event,
+        "strike_type": stype,
+        "floor_strike": floor,
+        "cap_strike": cap,
+        "expiry": expiry,
+    }
+
+
+def _ladder(event="KXBTC-26JUN0213", expiry="2026-06-02T21:00:00Z"):
+    # one event: less tail, 5 between brackets [floor..], greater tail
+    ms = [_mkt(f"{event}-T63200", event, "less", None, 63200, expiry)]
+    for lo in range(63200, 63700, 100):
+        ms.append(_mkt(f"{event}-B{lo + 50}", event, "between", lo, lo + 99.99, expiry))
+    ms.append(_mkt(f"{event}-T63699.99", event, "greater", 63699.99, None, expiry))
+    return ms
+
+
+class TestSelectEventLadder:
+    def test_keeps_tails_and_caps_between_nearest_spot(self):
+        ladder = _ladder()
+        spot = 63450.0  # near the middle bracket
+        sel = select_event_ladder(ladder, spot, cap_between=2)
+        types = [m["strike_type"] for m in sel]
+        assert types.count("greater") == 1
+        assert types.count("less") == 1
+        assert types.count("between") == 2  # capped
+        # the two between kept are nearest spot (63450) → mids 63449.995, 63549.995
+        betw = [m for m in sel if m["strike_type"] == "between"]
+        mids = sorted((m["floor_strike"] + m["cap_strike"]) / 2 for m in betw)
+        assert abs(mids[0] - 63450) < 60
+
+    def test_picks_soonest_expiring_event(self):
+        near = _ladder("KXBTC-26JUN0213", "2026-06-02T21:00:00Z")
+        far = _ladder("KXBTC-26JUN0913", "2026-06-09T21:00:00Z")
+        sel = select_event_ladder(near + far, 63450.0, cap_between=3)
+        assert {m["event_ticker"] for m in sel} == {"KXBTC-26JUN0213"}
+
+    def test_no_spot_deterministic_floor_order(self):
+        sel = select_event_ladder(_ladder(), None, cap_between=2)
+        betw = [m for m in sel if m["strike_type"] == "between"]
+        floors = [m["floor_strike"] for m in betw]
+        assert floors == sorted(floors)
+
+    def test_empty_when_no_bracket_markets(self):
+        binary = [{"ticker": "KXNHLGAME-X", "event_ticker": "E", "strike_type": None}]
+        assert select_event_ladder(binary, 100.0) == []
+
+
+class _FakeClient:
+    def __init__(self, by_series, fail=()):
+        self._by_series = by_series
+        self._fail = set(fail)
+
+    async def get_markets(self, *, series_ticker, status="open"):
+        if series_ticker in self._fail:
+            raise RuntimeError("kalshi down")
+        return self._by_series.get(series_ticker, [])
+
+
+class TestScan:
+    @pytest.mark.asyncio
+    async def test_scans_each_asset_series(self):
+        client = _FakeClient(
+            {
+                "KXBTC": _ladder("KXBTC-26JUN0213"),
+                "KXETH": _ladder("KXETH-26JUN0213"),
+            }
+        )
+        out = await scan_crypto_bracket_markets(
+            client, ("BTC", "ETH"), {"BTC": 63450.0, "ETH": 2000.0}, cap_between=2
+        )
+        events = {m["event_ticker"] for m in out}
+        assert events == {"KXBTC-26JUN0213", "KXETH-26JUN0213"}
+        # 2 tails + 2 between per asset = 8 total
+        assert len(out) == 8
+
+    @pytest.mark.asyncio
+    async def test_one_series_down_does_not_blank_scan(self):
+        client = _FakeClient({"KXETH": _ladder("KXETH-26JUN0213")}, fail=("KXBTC",))
+        out = await scan_crypto_bracket_markets(
+            client, ("BTC", "ETH"), {"ETH": 2000.0}, cap_between=2
+        )
+        # BTC failed but ETH still returned
+        assert {m["event_ticker"] for m in out} == {"KXETH-26JUN0213"}
+
+    @pytest.mark.asyncio
+    async def test_all_down_returns_empty(self):
+        client = _FakeClient({}, fail=("KXBTC", "KXETH"))
+        out = await scan_crypto_bracket_markets(client, ("BTC", "ETH"), {})
+        assert out == []

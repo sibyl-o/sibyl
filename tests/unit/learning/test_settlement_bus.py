@@ -138,6 +138,36 @@ class TestPersistence:
         # File is cleared after successful read
         assert not persist_file.exists()
 
+    def test_replay_preserves_optional_fields(self, tmp_path):
+        """A crash-restart must not strip trace_id/side_known OR bracket geometry
+        from a persisted event (asdict serializes all of them)."""
+        persist_file = tmp_path / "retry.jsonl"
+        bus1 = SettlementBus(persistence_path=persist_file)
+        bus1.subscribe(_ExplodingSubscriber())
+        event = SettlementEvent(
+            contract_id="KXETH-26JUN0213-B2080",
+            predicted_prob=0.11,
+            outcome=False,
+            realized_pnl_cents=0,
+            side="yes",
+            domain="crypto",
+            settled_at=datetime.now(UTC),
+            trace_id="abc123def456",
+            side_known=False,
+            strike_type="between",
+            floor_strike=2070.0,
+            cap_strike=2089.99,
+        )
+        bus1.publish(event)
+        recovered = SettlementBus(persistence_path=persist_file).replay_events()
+        assert len(recovered) == 1
+        r = recovered[0]
+        assert r.trace_id == "abc123def456"
+        assert r.side_known is False
+        assert r.strike_type == "between"
+        assert r.floor_strike == 2070.0
+        assert r.cap_strike == 2089.99
+
     def test_stats_includes_all_metrics(self, tmp_path):
         bus = SettlementBus(persistence_path=tmp_path / "retry.jsonl")
         bus.subscribe(_ExplodingSubscriber())

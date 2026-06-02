@@ -101,6 +101,13 @@ def kalshi_to_canonical(metadata: ContractMetadata) -> CanonicalContract | None:
     month = extra.get("expiry_month")
     day = extra.get("expiry_day")
 
+    # Scalar-bracket 'between' contracts are NOT 2-sided (above/below) and have
+    # no single canonical strike — the 2-state ContractMatcher cannot represent
+    # them. Drop them here so a bracket never produces a misleading single-strike
+    # canonical (cross-exchange arb for brackets is deferred to Phase B).
+    if extra.get("strike_type") == "between" or direction == "between":
+        return None
+
     if not asset or strike is None or not direction or not year or not month or not day:
         return None
 

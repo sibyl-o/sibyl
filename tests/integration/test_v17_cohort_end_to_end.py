@@ -207,24 +207,25 @@ class TestV17CohortEndToEnd:
             parser=parser,
             predictors=predictors,
         )
-        # Pin the contract list so cycle is deterministic.
+        # Pin the contract list so cycle is deterministic. The daemon now
+        # discovers MARKET DICTS (live-scan shape); wrap the synthetic IDs as
+        # geometry-less markets (parse_from_market falls back to the string
+        # heuristic when strike_type is absent).
         contracts = _synthetic_contracts()
-        daemon._list_contracts = lambda spot: list(contracts)  # type: ignore[method-assign]
+        daemon._list_markets = lambda spot: [{"ticker": c} for c in contracts]  # type: ignore[method-assign]
 
-        # ── 5. Run daemon for enough cycles to clear warmup ─────────
-        # Lookback is 5 → after 5 cycles the buffer is full and every
-        # predictor scores. Run 8 cycles so post-warmup activity is
-        # clearly observable in the ledger.
-        n_cycles = 8
+        # ── 5. Run daemon — sequences are built per-contract from OHLCV
+        # history, so there is NO cold warmup: every predictor scores every
+        # contract from the first cycle. Run a few cycles for stable ledger
+        # volume.
+        n_cycles = 3
         for _ in range(n_cycles):
             result = daemon.cycle()
-        # Last cycle should have recorded for all 5 predictors against
-        # every contract (no warmup lag remaining).
         assert result.n_rows_recorded == len(contracts) * len(predictors), (
             f"expected {len(contracts) * len(predictors)} rows in final cycle, "
             f"got {result.n_rows_recorded}; errors={result.errors_by_contract}"
         )
-        assert result.buffer_size >= TEST_TRAIN_KWARGS["lookback"]
+        assert result.n_contracts_extracted == len(contracts)
 
         # ── 6. Verify decision rows tagged with the right model_ids ──
         decisions = _read_jsonl(decisions_path)
@@ -375,14 +376,14 @@ class TestV17CohortEndToEnd:
             parser=CryptoContractParser(),
             predictors=[predictor],
         )
-        daemon._list_contracts = lambda spot: ["KXBTC-260215-T95000"]  # type: ignore[method-assign]
+        daemon._list_markets = lambda spot: [{"ticker": "KXBTC-260215-T95000"}]  # type: ignore[method-assign]
 
         for _ in range(3):
             daemon.cycle()
 
         rows = _read_jsonl(decisions_path)
-        # 3 cycles × 1 contract × 1 predictor, with lookback=2 the
-        # second + third cycles record (post-warmup).
+        # 3 cycles × 1 contract × 1 predictor; sequences built from history so
+        # every cycle records (no warmup).
         assert len(rows) >= 1
         sig = rows[0]["signal"]
         assert sig["model_id"] == "crypto_tft_v17"

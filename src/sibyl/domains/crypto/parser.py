@@ -149,6 +149,74 @@ class CryptoContractParser(ContractParser):
 
         return None
 
+    def parse_from_market(self, market: dict) -> ContractMetadata | None:
+        """Authoritative bracket-aware parse using a live Kalshi market object.
+
+        Kalshi crypto markets are scalar-bracket: each event is split into one
+        ``less`` bottom tail, many ``between`` brackets ``[floor, cap]``, and one
+        ``greater`` top tail. The ticker string alone CANNOT encode a bracket's
+        bounds — band width varies across events — so the string-only ``parse()``
+        mislabels every ``between`` bracket as ``price_below`` (the root of the
+        crypto bracket mis-spec). This path overlays the AUTHORITATIVE
+        ``strike_type``/``floor_strike``/``cap_strike`` from a scanned market
+        object onto the string-parsed asset/expiry, yielding the correct type:
+
+            greater -> price_above   (settles YES iff S >= floor_strike)  [tail]
+            less    -> price_below   (settles YES iff S <= cap_strike)    [tail]
+            between -> price_between (settles YES iff floor <= S <= cap)   [band]
+
+        Direction vocabulary stays ``above``/``below`` for tails (so the existing
+        2-state matcher/settler keep working byte-identically); ``between`` is a
+        distinct value that only bracket-aware code reads. Falls back to the
+        string ``parse()`` heuristic when ``strike_type`` is absent (offline/CI).
+        """
+        ticker = market.get("ticker") or market.get("contract_id") or ""
+        base = self.parse(ticker)
+        if base is None:
+            return None
+        strike_type = market.get("strike_type")
+        if not strike_type:
+            return base  # no authoritative geometry — string heuristic stands
+
+        floor = market.get("floor_strike")
+        cap = market.get("cap_strike")
+        extra = dict(base.extra)
+        extra["strike_type"] = strike_type
+        extra["floor"] = floor
+        extra["cap"] = cap
+
+        if strike_type == "greater":
+            contract_type = "price_above"
+            extra["direction"] = "above"
+            if floor is not None:
+                extra["strike"] = int(floor) if float(floor).is_integer() else float(floor)
+        elif strike_type == "less":
+            contract_type = "price_below"
+            extra["direction"] = "below"
+            if cap is not None:
+                extra["strike"] = int(cap) if float(cap).is_integer() else float(cap)
+        elif strike_type == "between":
+            contract_type = "price_between"
+            extra["direction"] = "between"
+            # extra['strike'] left as the ticker-label (~band midpoint) for legacy
+            # single-strike readers; PR5's model path uses floor/cap directly.
+        else:
+            # 'custom' or unknown — keep the string-parsed type, but record the
+            # authoritative strike_type so callers can route/skip it knowingly.
+            return ContractMetadata(
+                domain=base.domain,
+                contract_type=base.contract_type,
+                raw_id=ticker,
+                extra=extra,
+            )
+
+        return ContractMetadata(
+            domain="crypto",
+            contract_type=contract_type,
+            raw_id=ticker,
+            extra=extra,
+        )
+
     @staticmethod
     def _make_metadata(
         contract_id: str,

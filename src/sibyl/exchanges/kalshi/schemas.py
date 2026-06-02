@@ -366,6 +366,22 @@ def _infer_domain(ticker: str) -> str:
     return ""  # Unknown domain
 
 
+def _opt_float(data: dict, key: str) -> float | None:
+    """Coerce an optional numeric field (Kalshi strike bounds) to float or None.
+
+    Kalshi returns ``floor_strike``/``cap_strike`` as plain numbers (e.g.
+    2060, 2099.99). Open-ended tails carry one bound and ``None`` for the other
+    (``greater`` has floor only, ``less`` has cap only).
+    """
+    v = data.get(key)
+    if v is None:
+        return None
+    try:
+        return float(v)
+    except (ValueError, TypeError):
+        return None
+
+
 def parse_contract(data: dict) -> Contract:
     """Convert Kalshi market/contract JSON to our Contract dataclass."""
     ticker = data.get("ticker", "")
@@ -387,6 +403,12 @@ def parse_contract(data: dict) -> Contract:
         volume=_fp_to_int(data, "volume"),
         open_interest=_fp_to_int(data, "open_interest"),
         is_active=status in ("active", "initialized", "open"),
+        # Scalar-bracket geometry (previously discarded — root of the crypto
+        # bracket mis-spec). strike_type is "greater"/"less"/"between"/"custom".
+        strike_type=data.get("strike_type") or None,
+        floor_strike=_opt_float(data, "floor_strike"),
+        cap_strike=_opt_float(data, "cap_strike"),
+        result=data.get("result") or None,
     )
 
 
@@ -469,6 +491,13 @@ def parse_market_listing(data: dict) -> dict:
         "open_interest": oi,
         "expiry": data.get("expected_expiration_time"),
         "domain": _infer_domain(ticker),
+        # Scalar-bracket geometry for bracket-aware discovery (Kalshi crypto =
+        # scalar markets: greater/less tails + between brackets). Previously
+        # dropped, forcing downstream to (wrongly) re-derive from the ticker.
+        "strike_type": data.get("strike_type") or None,
+        "floor_strike": _opt_float(data, "floor_strike"),
+        "cap_strike": _opt_float(data, "cap_strike"),
+        "result": data.get("result") or None,
     }
 
 

@@ -318,6 +318,15 @@ class Contract:
     volume: int = 0
     open_interest: int = 0
     is_active: bool = True
+    # Scalar-bracket geometry (Kalshi crypto/economics scalar markets). For a
+    # "between" bracket the contract resolves YES iff floor_strike <= settle <=
+    # cap_strike; "greater" is an open-top tail (>= floor_strike, cap None) and
+    # "less" an open-bottom tail (<= cap_strike, floor None). Optional + None so
+    # threshold/binary contracts and legacy callers are unaffected.
+    strike_type: str | None = None  # "greater" | "less" | "between" | "custom"
+    floor_strike: float | None = None
+    cap_strike: float | None = None
+    result: str | None = None  # settled outcome on a finalized market: "yes"|"no"|""
 
 
 @dataclass

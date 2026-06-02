@@ -36,6 +36,15 @@ models_root = "models"
 # cohort sees the same contract states.
 cycle_seconds = 60
 
+# Bracket-aware contract discovery (crypto bracket mis-spec remediation,
+# 2026-06-02). When true, the daemon scans LIVE Kalshi crypto series and sees
+# real scalar-bracket markets (strike_type/floor/cap) instead of synthesising
+# single-threshold tickers. cap_between bounds the per-asset universe to the N
+# between-brackets nearest spot (+ both tails) of the soonest-expiring event —
+# keeps per-cycle volume sane and the sequence-build cost bounded.
+use_live_scan = true
+cap_between = 8
+
 # Synthetic-signal defaults — Phase 3b's driver passes these per
 # contract to CohortShadowRunner.record_contract.base_signal. Cohort
 # rows never reach an executor, so these don't gate any orders; they
