@@ -241,11 +241,14 @@ def sdk_position_to_sibyl(pos: PortfolioPosition) -> Position | None:
 
     side = Side.SELL if qty_dec < 0 else Side.BUY
 
-    # Current per-share mark from the portfolio's last_price (dashboard audit C1
-    # follow-up): lets PublicReconciler mark-to-market the live:public book
-    # instead of showing cost-only. None-safe — a missing price leaves the
-    # ledger row unmarked rather than fabricating a value.
-    current_price_cents = _dollars_to_cents(pos.last_price) if pos.last_price is not None else None
+    # Current per-share mark for PublicReconciler MTM (dashboard audit C1
+    # follow-up). pos.last_price is a SDK ``Price`` wrapper, NOT a Decimal — the
+    # actual per-share value is the nested ``.last_price``. (#611 used the wrapper
+    # directly → _dollars_to_cents failed → a false 0 mark; the test skips without
+    # the SDK so it wasn't caught.) None-safe — a missing price leaves the ledger
+    # row unmarked rather than fabricating a value.
+    _last = getattr(pos.last_price, "last_price", None) if pos.last_price is not None else None
+    current_price_cents = _dollars_to_cents(_last) if _last is not None else None
 
     return Position(
         contract_id=pos.instrument.symbol,
