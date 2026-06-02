@@ -36,6 +36,7 @@ def _build_reconcilers(only: set[str] | None) -> list[Any]:
         IbkrReconciler,
         KalshiReconciler,
         PaperStateReconciler,
+        PublicReconciler,
     )
 
     all_recs: list[tuple[str, Any]] = [
@@ -43,6 +44,7 @@ def _build_reconcilers(only: set[str] | None) -> list[Any]:
         ("alpaca", AlpacaReconciler()),
         ("kalshi", KalshiReconciler()),
         ("ibkr", IbkrReconciler()),
+        ("public", PublicReconciler()),
     ]
     if only:
         return [rec for name, rec in all_recs if name in only]

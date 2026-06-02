@@ -438,7 +438,8 @@ class TestClose:
 
 class TestEnums:
     def test_valid_brokers_match_migration_check_constraint(self) -> None:
-        # Migration 014 + 016 declare CHECK (broker IN (...)) — keep in sync.
+        # Migration 014 + 016 (ibkr) + 030 (public) declare CHECK (broker IN (...))
+        # — keep in sync.
         assert VALID_BROKERS == {
             "alpaca",
             "kalshi",
@@ -447,6 +448,7 @@ class TestEnums:
             "bybit",
             "paper",
             "ibkr",
+            "public",
         }
 
     def test_valid_sides_match_migration_check_constraint(self) -> None:
