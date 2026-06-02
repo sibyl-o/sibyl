@@ -4,9 +4,7 @@
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/1/19/DelphicSibylByMichelangelo.jpg" width="300" alt="Delphic Sibyl by Michelangelo">
 
-**Prediction Market Trading System**
-
-[![Crypto](https://img.shields.io/badge/Crypto-F7931A?style=for-the-badge&logo=bitcoin&logoColor=white)](src/sibyl/domains/crypto/)
+[![Crypto](https://img.shields.io/badge/Crypto-F7931A?style=for-the-badge)](src/sibyl/domains/crypto/)
 [![Economics](https://img.shields.io/badge/Economics-2E8B57?style=for-the-badge)](src/sibyl/domains/economics/)
 [![Equities](https://img.shields.io/badge/Equities-1565C0?style=for-the-badge)](src/sibyl/domains/equities/)
 [![NFL](https://img.shields.io/badge/NFL-013369?style=for-the-badge)](src/sibyl/domains/nfl/)
