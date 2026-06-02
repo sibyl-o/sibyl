@@ -21,15 +21,15 @@ verify that fails.
 | #601 | migration `031` widens `model_registry.status` CHECK | ✅ merged |
 | #602 | `scan_models_dir`/`_auto_register_model` honor `SIBYL_REGISTRY_BACKEND` | ✅ merged |
 | #603 | USB borg backup targets the USB (env-precedence fix) | ✅ merged |
-| **TAGS-PR** | **NOT YET AUTHORED.** Add `tags` to `ModelEntry` + a `model_registry.tags` column (new migration) + carry tags in `_pg_upsert`/`_pg_get`/`migrate_models` + `count_dl_experts` reads via the registry. **BLOCKER** — see §why below. | ⬜ TODO |
-| **FLYWHEEL-PR** | **NOT YET AUTHORED.** Flywheel scripts (`retrain_crypto_on_freshness.sh`, `retrain_equities_taskflow.sh`, `retrain_equities_weekly.sh`) + `sibyl-cleanup-models.service` stop `git add/commit`-ing `registry.json`; `.gitignore models/registry.json` + `git rm --cached`; a PG→json export regenerates the convenience file. | ⬜ TODO |
+| #608 | tags → PG: `model_registry.tags` column (migration `032`) + `_pg_upsert`/`migrate_models` carry tags + `count_dl_experts` reads via the registry + the **`sibyl model tag <id> <tag> [--remove]`** CLI (the going-forward mechanism). | ✅ merged |
+| #609 | flywheel scripts + `sibyl-cleanup-models.service` stop committing `registry.json`; `.gitignore` + `git rm --cached`; new **`sibyl model export-json`** regenerates the gitignored file from the backend; against-the-file tests guarded/tolerant of its absence. | ✅ merged |
 
-**Why TAGS-PR is a hard blocker:** `dl_expert` tags are an operator-managed `registry.json`
-field that is **not** on `ModelEntry`/PG, and nothing in code writes them. The ADR-005
-`dl_expert` gate is **at its 5/5 threshold today**. If we flip to PG without persisting
-tags, `count_dl_experts()` drops to 0 and the deep-hedger gate silently re-freezes. Decide
-the going-forward mechanism (a `sibyl model tag <id> <tag>` CLI vs operator SQL) as part of
-TAGS-PR.
+**Why #608 was a hard blocker (now resolved):** `dl_expert` tags were an operator-managed
+`registry.json` field **not** on `ModelEntry`/PG, and nothing in code wrote them, while the
+ADR-005 `dl_expert` gate sits **at its 5/5 threshold**. Flipping to PG without persisting
+tags would drop `count_dl_experts()` to 0 and silently re-freeze the deep hedger. #608 added
+the `tags` column + migrate path (carries the existing 5) and the `sibyl model tag` CLI as
+the going-forward mechanism, so the gate stays at 5 across the flip.
 
 ---
 
