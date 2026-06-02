@@ -6,11 +6,11 @@
 
 [![Crypto](https://img.shields.io/badge/Crypto-E0902A?style=for-the-badge)](src/sibyl/domains/crypto/)
 [![Equities](https://img.shields.io/badge/Equities-C75B1C?style=for-the-badge)](src/sibyl/domains/equities/)
-[![MLB](https://img.shields.io/badge/MLB-9C3D2E?style=for-the-badge)](src/sibyl/domains/mlb/)
-[![Economics](https://img.shields.io/badge/Economics-5F6B3C?style=for-the-badge)](src/sibyl/domains/economics/)
-[![Weather](https://img.shields.io/badge/Weather-4F7A6B?style=for-the-badge)](src/sibyl/domains/weather/)
-[![NFL](https://img.shields.io/badge/NFL-3E5468?style=for-the-badge)](src/sibyl/domains/nfl/)
-[![NHL](https://img.shields.io/badge/NHL-5B5668?style=for-the-badge)](src/sibyl/domains/nhl/)
+[![Economics](https://img.shields.io/badge/Economics-9C3D2E?style=for-the-badge)](src/sibyl/domains/economics/)
+[![NFL](https://img.shields.io/badge/NFL-5F6B3C?style=for-the-badge)](src/sibyl/domains/nfl/)
+[![NHL](https://img.shields.io/badge/NHL-4F7A6B?style=for-the-badge)](src/sibyl/domains/nhl/)
+[![MLB](https://img.shields.io/badge/MLB-3E5468?style=for-the-badge)](src/sibyl/domains/mlb/)
+[![Weather](https://img.shields.io/badge/Weather-5B5668?style=for-the-badge)](src/sibyl/domains/weather/)
 
 </div>
 
