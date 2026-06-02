@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from sibyl.learning.sequence_expert import SequenceExpert
+from sibyl.learning.sequence_expert import SequenceExpert, SequenceNormalizer
 
 logger = logging.getLogger(__name__)
 
@@ -289,6 +289,10 @@ class MambaCryptoModel(SequenceExpert):
             dropout=dropout,
         )
         self._fitted = False
+        # Per-feature z-score stats; fit by the trainer, applied in
+        # predict_proba, persisted in save/load. None = identity (legacy
+        # models trained before normalization landed still load + run).
+        self._normalizer: SequenceNormalizer | None = None
 
     @property
     def lookback(self) -> int:
@@ -317,9 +321,15 @@ class MambaCryptoModel(SequenceExpert):
         if single:
             X_seq = X_seq[np.newaxis, ...]  # (1, L, F)
 
+        # Standardize BEFORE nan_to_num so missing values map to the feature
+        # mean (0 after centering), not a raw 0 that may be far from typical.
+        X_in = X_seq.astype(np.float32)
+        if self._normalizer is not None:
+            X_in = self._normalizer.transform(X_in)
+
         self._net.eval()
         with torch.no_grad():
-            x = torch.from_numpy(X_seq.astype(np.float32))
+            x = torch.from_numpy(X_in)
             x = torch.nan_to_num(x, nan=0.0)
             probs = self._net(x).squeeze(-1).cpu().numpy()
 
@@ -353,6 +363,7 @@ class MambaCryptoModel(SequenceExpert):
             "conv_kernel": self.conv_kernel,
             "dropout": self.dropout,
             "fitted": self._fitted,
+            "normalizer": self._normalizer.to_dict() if self._normalizer is not None else None,
         }
         (save_dir / "config.json").write_text(json.dumps(meta, indent=2))
 
@@ -377,4 +388,5 @@ class MambaCryptoModel(SequenceExpert):
             torch.load(load_dir / "mamba_model.pt", weights_only=True, map_location="cpu"),
         )
         model._fitted = meta.get("fitted", True)
+        model._normalizer = SequenceNormalizer.from_dict(meta.get("normalizer"))
         return model
