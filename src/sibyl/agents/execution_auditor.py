@@ -29,6 +29,7 @@ class AuditorConfig:
     """Configuration for execution auditing."""
 
     balance_tolerance_cents: int = 100
+    balance_tolerance_rel_pct: float = 0.0001  # 1bp relative leg; see Reconciler (D16)
     alert_on_any_discrepancy: bool = True
     auto_fix: bool = False
 
@@ -120,6 +121,7 @@ class ExecutionAuditor:
             local_balance_cents=local_balance_cents,
             local_fills=local_fills,
             balance_tolerance_cents=self.config.balance_tolerance_cents,
+            balance_tolerance_rel_pct=self.config.balance_tolerance_rel_pct,
         )
 
         report = await reconciler.run(auto_fix=self.config.auto_fix)

@@ -291,6 +291,85 @@ class TestBalanceDiscrepancies:
 
 
 # ============================================================
+# Portfolio-relative balance tolerance (D16)
+# ============================================================
+
+
+class TestRelativeBalanceTolerance:
+    """D16: effective tolerance = max(abs_floor, rel_pct * |exchange_balance|)."""
+
+    async def test_small_book_uses_absolute_floor(self):
+        """Tiny book: rel leg ~0, the 100¢ floor governs. diff=99 → clean."""
+        client = _mock_client(balance_cents=500)
+        recon = Reconciler(
+            client,
+            local_positions=[],
+            local_balance_cents=401,  # diff = 99¢ < 100¢ floor
+            balance_tolerance_cents=100,
+            balance_tolerance_rel_pct=0.0001,
+        )
+        report = await recon.run()
+        assert report.clean
+
+    async def test_large_book_relative_leg_widens_tolerance(self):
+        """$1M book: 1bp = 10_000¢ tolerance; diff=150¢ → clean (would false-trip pre-D16)."""
+        client = _mock_client(balance_cents=100_000_000)
+        recon = Reconciler(
+            client,
+            local_positions=[],
+            local_balance_cents=99_999_850,  # diff = 150¢
+            balance_tolerance_cents=100,
+            balance_tolerance_rel_pct=0.0001,
+        )
+        report = await recon.run()
+        assert report.clean
+
+    async def test_large_book_still_trips_on_real_drift(self):
+        """Wide tolerance still fires on a diff far above it (50_000¢ > 10_000¢)."""
+        client = _mock_client(balance_cents=100_000_000)
+        recon = Reconciler(
+            client,
+            local_positions=[],
+            local_balance_cents=99_950_000,  # diff = 50_000¢
+            balance_tolerance_cents=100,
+            balance_tolerance_rel_pct=0.0001,
+        )
+        report = await recon.run()
+        assert not report.clean
+        assert report.discrepancies[0].category == "balance"
+
+    async def test_severity_scales_with_effective_tolerance(self):
+        """Critical only above 10x the effective tolerance, not a flat $10.
+
+        $1M book → effective tol 10_000¢. diff=50_000¢ is >tol but <10x → warning
+        (pre-D16 this was 'critical' because diff>1000¢ flat)."""
+        client = _mock_client(balance_cents=100_000_000)
+        recon = Reconciler(
+            client,
+            local_positions=[],
+            local_balance_cents=99_950_000,  # diff = 50_000¢ (5x tol)
+            balance_tolerance_cents=100,
+            balance_tolerance_rel_pct=0.0001,
+        )
+        report = await recon.run()
+        assert report.warning_count == 1
+        assert report.critical_count == 0
+
+    async def test_rel_pct_zero_preserves_flat_floor(self):
+        """rel_pct=0 → pure absolute floor (legacy behavior preserved)."""
+        client = _mock_client(balance_cents=100_000_000)
+        recon = Reconciler(
+            client,
+            local_positions=[],
+            local_balance_cents=99_999_850,  # diff = 150¢ > 100¢ floor
+            balance_tolerance_cents=100,
+            balance_tolerance_rel_pct=0.0,
+        )
+        report = await recon.run()
+        assert not report.clean  # with rel=0, 150¢ trips the flat 100¢ floor
+
+
+# ============================================================
 # Fill discrepancies
 # ============================================================
 

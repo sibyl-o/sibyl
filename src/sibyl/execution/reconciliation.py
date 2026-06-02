@@ -127,11 +127,22 @@ class Reconciler:
         local_positions: list[Position] | None = None,
         local_balance_cents: int | None = None,
         local_fills: list[Fill] | None = None,
-        balance_tolerance_cents: int = 100,  # Allow 100¢ ($1) tolerance
+        balance_tolerance_cents: int = 100,  # absolute floor: 100¢ ($1)
+        balance_tolerance_rel_pct: float = 0.0001,  # 1bp relative leg (D16)
         alert_manager: Any | None = None,
         position_adopter: Any | None = None,
     ):
         """Initialize the reconciler.
+
+        ``balance_tolerance_cents`` is the **absolute floor** on balance drift
+        before a discrepancy is raised. ``balance_tolerance_rel_pct`` adds a
+        portfolio-relative leg so large crypto/futures books (where $1 is noise)
+        don't false-trip (D16): the effective tolerance per check is
+        ``max(balance_tolerance_cents, round(balance_tolerance_rel_pct *
+        abs(exchange_balance)))``. With the defaults the floor dominates until
+        the exchange balance exceeds $10,000 (1,000,000¢); above that the
+        relative leg scales linearly. Callers that set only the absolute floor
+        are unaffected for books below that crossover.
 
         ``position_adopter`` (audit 2026-05-21 AU-FOLLOWUP-2) is an optional
         callback accepting one ``Position`` argument. When the reconciler is
@@ -147,8 +158,16 @@ class Reconciler:
         self._local_balance = local_balance_cents
         self._local_fills = local_fills or []
         self._balance_tolerance = balance_tolerance_cents
+        self._balance_tolerance_rel_pct = balance_tolerance_rel_pct
         self._alert_manager = alert_manager
         self._position_adopter = position_adopter
+
+    def _effective_balance_tolerance(self, exchange_balance_cents: int) -> int:
+        """Per-check tolerance: absolute floor OR a relative leg, whichever is
+        larger (D16). Keeps small books at the 100¢ floor while letting large
+        crypto/futures books scale so rounding noise doesn't false-trip."""
+        rel = round(self._balance_tolerance_rel_pct * abs(exchange_balance_cents))
+        return max(self._balance_tolerance, rel)
 
     def update_local_state(
         self,
@@ -472,8 +491,11 @@ class Reconciler:
 
         diff = abs(local - exchange_balance)
 
-        if diff > self._balance_tolerance:
-            severity = "critical" if diff > 1000 else "warning"  # >$10 is critical
+        tolerance = self._effective_balance_tolerance(exchange_balance)
+        if diff > tolerance:
+            # Critical at 10x the effective tolerance (was a flat >1000¢, which
+            # mislabeled every large-book drift as critical — D16).
+            severity = "critical" if diff > 10 * tolerance else "warning"
             report.discrepancies.append(
                 Discrepancy(
                     category="balance",
