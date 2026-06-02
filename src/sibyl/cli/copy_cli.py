@@ -60,6 +60,23 @@ def _shadow_ledger_copy_realized(token_id: str, realized_pnl_cents: int) -> None
         logging.getLogger("copy_trader").debug("copy shadow-ledger append failed", exc_info=True)
 
 
+def _restore_copy_realized_cents(state_path: Path) -> int:
+    """Read the persisted cumulative realized P&L from the copy-trader state.
+
+    Returns the persisted ``realized_pnl_cents`` (cumulative across restarts) so
+    the run loop resumes its running total instead of resetting to 0 each
+    session. Fail-soft to 0 on a missing / unreadable / malformed state file
+    (fresh start). This keeps the tracker consistent with the append-only
+    ``paper_ledger_events`` log the shadow soak folds against.
+    """
+    try:
+        if state_path.is_file():
+            return int(json.loads(state_path.read_text()).get("realized_pnl_cents") or 0)
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        pass
+    return 0
+
+
 def copy_profile_impl(top_n: int, max_trades: int, output: str) -> None:
     import asyncio as _asyncio
 
@@ -381,7 +398,14 @@ def copy_run_impl(
 
         log = structlog.get_logger("copy_trader")
         shutdown = _asyncio.Event()
-        paper_realized_cents: list[int] = [0]
+        # Restore cumulative realized from the persisted state so it survives
+        # restarts and stays consistent with the append-only paper_ledger_events
+        # log (ADR-009 fold). Previously this started at 0 every session and the
+        # per-cycle persist overwrote the prior total — so realized silently reset
+        # to $0 on each restart and the shadow soak flagged a fold-vs-tracker
+        # drift forever (the events accumulate, the tracker didn't).
+        _copy_state_path = Path("/opt/sibyl/shared/state") / "paper_copy_trader_state.json"
+        paper_realized_cents: list[int] = [_restore_copy_realized_cents(_copy_state_path)]
         paper_trades: list[int] = [0]
         paper_wins: list[int] = [0]
 
@@ -563,9 +587,7 @@ def copy_run_impl(
                             "start_time": datetime.now(UTC).isoformat(),
                             "kill_switch_active": st["kill_switch_active"],
                         }
-                        state_path = (
-                            Path("/opt/sibyl/shared/state") / "paper_copy_trader_state.json"
-                        )
+                        state_path = _copy_state_path  # same path we restored from
                         try:
                             state_path.parent.mkdir(parents=True, exist_ok=True)
                             state_path.write_text(json.dumps(state, indent=2))
