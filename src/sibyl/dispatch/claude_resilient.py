@@ -170,9 +170,21 @@ def classify_outcome(returncode: int, stdout: str, stderr: str) -> tuple[str, st
     api_status = (
         raw_status if isinstance(raw_status, int) and not isinstance(raw_status, bool) else None
     )
+
+    # A clean exit with a non-error envelope IS success. Crucially, do NOT
+    # scan the agent's own result prose for rate/overload keywords in this
+    # case: a successful turn legitimately *describes* things like "timeout"
+    # or "connection" handling (e.g. documenting a retry loop), which would
+    # otherwise false-trip the classifier into a needless backoff/retry.
+    # Only treat the text patterns as signal when there's a real error.
+    errored = returncode != 0 or is_error or api_status is not None
+    if not errored:
+        if not result_text.strip():
+            return "no_output", "claude exited 0 with empty result"
+        return "ok", ""
+
     haystack = " ".join((result_text, subtype, stdout, stderr)).lower()
     detail = _detail(result_text or stderr or stdout)
-
     # 1. Auth / billing / config — surface, don't retry.
     if api_status in (401, 403) or _matches(haystack, _AUTH_PATTERNS):
         return "hard_error", detail or "auth/credit/config error"
@@ -183,12 +195,7 @@ def classify_outcome(returncode: int, stdout: str, stderr: str) -> tuple[str, st
     # 3. Transient / overloaded (incl. any 5xx).
     if (api_status is not None and api_status >= 500) or _matches(haystack, _OVERLOAD_PATTERNS):
         return "overloaded", detail
-    # 4. Clean success.
-    if returncode == 0 and not is_error:
-        if not result_text.strip():
-            return "no_output", "claude exited 0 with empty result"
-        return "ok", ""
-    # 5. Anything else non-zero / is_error → unclassified hard error.
+    # 4. Errored but unclassified → hard error.
     return "hard_error", detail or f"exit {returncode}"
 
 

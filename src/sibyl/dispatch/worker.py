@@ -411,8 +411,13 @@ def _current_branch(cwd: Path) -> str:
 
 
 def _changed_paths(cwd: Path, branch: str) -> list[str]:
+    # THREE-dot (merge-base) diff — the files the branch ACTUALLY changed,
+    # exactly what the PR shows. A two-dot `origin/main <branch>` diff also
+    # counts files that advanced on origin/main *after* the fork point
+    # (origin/main moves when other sessions merge mid-run), which inflates
+    # the count and falsely trips the auto-merge classifier to needs_human.
     try:
-        diff = _git(cwd, "diff", "--name-only", "origin/main", branch)
+        diff = _git(cwd, "diff", "--name-only", f"origin/main...{branch}")
     except subprocess.CalledProcessError:
         return []
     return [line.strip() for line in diff.splitlines() if line.strip()]

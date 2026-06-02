@@ -37,11 +37,23 @@ def test_classify_rate_limit_nonzero_stderr() -> None:
     assert "usage limit" in detail.lower()
 
 
-def test_classify_rate_limit_inband_on_clean_exit() -> None:
-    """A clean exit whose final result *is* the limit message still counts."""
-    env = '{"type":"result","subtype":"success","is_error":false,"result":"Approaching your usage limit; limit will reset at 11pm"}'
+def test_classify_rate_limit_error_envelope() -> None:
+    """A genuine usage limit comes back as an ERROR envelope (is_error/429)."""
+    env = '{"type":"result","subtype":"error","is_error":true,"api_error_status":429,"result":"Approaching your usage limit; limit will reset at 11pm"}'
     kind, _ = cr.classify_outcome(0, env, "")
     assert kind == "rate_limit"
+
+
+def test_classify_success_prose_with_error_keyword_is_ok() -> None:
+    """REGRESSION: a SUCCESSFUL turn whose result prose mentions an error
+    keyword (e.g. documenting 'timeout'/'connection' handling) must stay
+    'ok' — we must not scan success prose for rate/overload keywords."""
+    env = (
+        '{"type":"result","subtype":"success","is_error":false,"api_error_status":null,'
+        '"result":"AD-5 complete. Documented the autopilot loop, including its '
+        'connection timeout and retry-on-overloaded behavior."}'
+    )
+    assert cr.classify_outcome(0, env, "")[0] == "ok"
 
 
 def test_classify_overloaded() -> None:

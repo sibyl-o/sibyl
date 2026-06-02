@@ -187,6 +187,25 @@ class TestRunOnce:
         assert mock_queue.fail.call_args.kwargs.get("retry") is False
 
 
+class TestChangedPaths:
+    def test_uses_merge_base_three_dot(self) -> None:
+        """_changed_paths must diff against the merge-base (three-dot), not
+        the moving origin/main tip (two-dot) — else files merged by other
+        sessions mid-run inflate the count and falsely trip needs_human."""
+        from sibyl.dispatch import worker
+
+        calls: list[tuple] = []
+
+        def fake_git(cwd, *args):
+            calls.append(args)
+            return "docs/x.md\n"
+
+        with patch("sibyl.dispatch.worker._git", side_effect=fake_git):
+            paths = worker._changed_paths("/wt", "claude/dispatch-9-2026-06-02")
+        assert paths == ["docs/x.md"]
+        assert calls == [("diff", "--name-only", "origin/main...claude/dispatch-9-2026-06-02")]
+
+
 class TestWorkerResult:
     def test_dataclass_fields(self) -> None:
         r = WorkerResult(dispatch_id=7, status="completed", pr_url="https://x", error=None)
