@@ -255,3 +255,63 @@ jobs:
       && github.event.pull_request.head.repo.full_name == github.repository
       && !contains(github.event.pull_request.title, '[skip-int]')
     uses: ./.github/workflows/integration.yml
+
+  # Deep-learning test shard (2026-06-02). CLOSES A REAL BLIND SPOT: the
+  # `test` shards install `--extra dev --extra dashboard` (no torch), so all
+  # ~20 `importorskip("torch")` DL test files SILENTLY SKIP in CI — the most
+  # numerically-sensitive code (crypto + equities DL experts, deep hedger)
+  # had ZERO automated coverage. That is how the 2026-06-02 Mamba feature-
+  # saturation bug shipped trained-but-broken (the saturation-proof test
+  # existed but only ran locally with torch installed). This job installs
+  # `--extra deep` and runs ONLY the DL paths so torch tests actually execute.
+  #
+  # Cost is bounded: the deep extra (torch + pytorch-triton-rocm) is already
+  # warm in each runner's per-runner UV wheel cache (prod uses [deep]), so
+  # `uv sync` hardlinks rather than re-downloads.
+  test-deep:
+    runs-on: self-hosted
+    # SEC-1: fork PRs must not run on the prod-host pool.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    timeout-minutes: 30
+    env:
+      SIBYL_TEST_MODE: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false   # SEC-4
+      - uses: ./.github/actions/clean-runner-tmp
+      - uses: ./.github/actions/setup-sibyl-venv
+        with:
+          extras: --extra dev --extra deep
+      - name: Cache pytest (deep)
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: .pytest_cache
+          key: pytest-${{ runner.os }}-${{ runner.name }}--deep-${{ github.sha }}
+          restore-keys: |
+            pytest-${{ runner.os }}-${{ runner.name }}--deep-
+      - name: pytest (deep — torch-gated DL experts)
+        # Scoped to the dirs/files containing the ~20 importorskip("torch")
+        # files (11 crypto + 6 equities + 2 learning + 1 scripts; counts as of
+        # 2026-06-02). crypto + equities/dl_experts are DL-dense so we run the
+        # whole dir (auto-covers new DL test files); learning + scripts have
+        # only a few torch files so we name them to avoid re-running those
+        # large dirs (the `test` shard already covers their non-torch tests).
+        # -p no:randomly for gating reproducibility (matches the `test` shards).
+        run: |
+          uv run pytest \
+            tests/unit/domains/crypto \
+            tests/unit/domains/equities/dl_experts \
+            tests/unit/domains/equities/test_conditional_autoencoder.py \
+            tests/unit/domains/equities/test_dl_factor_alpha.py \
+            tests/unit/domains/equities/test_temporal_fusion.py \
+            tests/unit/learning/test_discrete_tokenizer.py \
+            tests/unit/learning/test_temporal_contrastive.py \
+            tests/unit/learning/test_sequence_normalizer.py \
+            tests/unit/scripts/test_train_deep_hedger.py \
+            -q -n 2 -p no:randomly -m 'not integration and not serial'
+          uv run pytest \
+            tests/unit/domains/crypto \
+            tests/unit/domains/equities/dl_experts \
+            -q -n 0 -p no:randomly -m 'not integration and serial' || \
+              test "$?" = 5
