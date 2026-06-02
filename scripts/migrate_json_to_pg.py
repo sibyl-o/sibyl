@@ -514,6 +514,16 @@ def migrate_paper_state(data_dir: Path, *, dry_run: bool) -> int:
                     (state_id,),
                 )
                 for contract_id, pos in positions.items():
+                    if not isinstance(pos, dict):
+                        # Defensive: some legacy/malformed paper states (observed in
+                        # copy_trader) store a bare scalar where a position dict is
+                        # expected. Skip it rather than abort the whole migration —
+                        # the model + research registries have already committed by now.
+                        console.print(
+                            f"  [yellow]SKIP[/yellow] {state_id}/{contract_id}: "
+                            f"non-dict position ({type(pos).__name__})"
+                        )
+                        continue
                     # Compute avg_price from fills_fifo if not explicit
                     avg_price = _int_or_none(pos.get("avg_price"))
                     if avg_price is None:
