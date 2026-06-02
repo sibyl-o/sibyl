@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
@@ -76,14 +76,14 @@ POLYMARKET_GAMMA_API = "https://gamma-api.polymarket.com"
 def _json_dumps(obj: Any) -> bytes:
     """Fast JSON serialization — orjson if available, else stdlib json."""
     if _HAS_ORJSON:
-        return orjson.dumps(obj)
+        return cast(bytes, orjson.dumps(obj))
     return json.dumps(obj).encode()
 
 
 def _json_dumps_pretty(obj: Any) -> bytes:
     """Pretty JSON for IPC files (human-readable)."""
     if _HAS_ORJSON:
-        return orjson.dumps(obj, option=orjson.OPT_INDENT_2)
+        return cast(bytes, orjson.dumps(obj, option=orjson.OPT_INDENT_2))
     return json.dumps(obj, indent=2).encode()
 
 

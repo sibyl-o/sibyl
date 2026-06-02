@@ -335,7 +335,7 @@ def make_edgar_fetch_fn(
         last_fetch[0] = time.monotonic()
         resp = client.get(url)
         resp.raise_for_status()
-        text = BeautifulSoup(resp.text, "html.parser").get_text(" ", strip=True)[:char_cap]
+        text = str(BeautifulSoup(resp.text, "html.parser").get_text(" ", strip=True))[:char_cap]
         if cache_path is not None:
             cache_path.write_text(text)
         return text

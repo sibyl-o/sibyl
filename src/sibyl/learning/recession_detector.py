@@ -153,19 +153,22 @@ class RecessionProbDetector:
             return self.predict()
 
         def _latest(series_id: str) -> float | None:
-            df = fred_macro.get(series_id)
-            if df is None or not isinstance(df, pd.DataFrame) or df.empty:
+            raw = fred_macro.get(series_id)
+            if raw is None or not isinstance(raw, pd.DataFrame) or raw.empty:
                 return None
+            # mypy 2.x: keep the narrowed DataFrame in a distinct, typed local so the
+            # ``frame = frame.loc[...]`` reassignment below can't widen it back to object.
+            frame: pd.DataFrame = raw
             if as_of is not None:
                 dt = pd.Timestamp(as_of)
-                if dt.tz is None and df.index.tz is not None:
-                    dt = dt.tz_localize(df.index.tz)
-                elif dt.tz is not None and df.index.tz is None:
+                if dt.tz is None and frame.index.tz is not None:
+                    dt = dt.tz_localize(frame.index.tz)
+                elif dt.tz is not None and frame.index.tz is None:
                     dt = dt.tz_localize(None)
-                df = df.loc[:dt]
-            if df.empty:
+                frame = frame.loc[:dt]
+            if frame.empty:
                 return None
-            val = df.iloc[-1]
+            val = frame.iloc[-1]
             if hasattr(val, "iloc"):
                 val = val.iloc[0]
             return float(val) if pd.notna(val) else None
@@ -181,8 +184,9 @@ class RecessionProbDetector:
         # HY OAS stats for z-score
         hy_mean = None
         hy_std = None
-        hy_df = fred_macro.get("BAMLH0A0HYM2")
-        if hy_df is not None and isinstance(hy_df, pd.DataFrame) and len(hy_df) > 60:
+        hy_raw = fred_macro.get("BAMLH0A0HYM2")
+        if isinstance(hy_raw, pd.DataFrame) and len(hy_raw) > 60:
+            hy_df: pd.DataFrame = hy_raw
             if as_of is not None:
                 dt = pd.Timestamp(as_of)
                 if dt.tz is None and hy_df.index.tz is not None:
