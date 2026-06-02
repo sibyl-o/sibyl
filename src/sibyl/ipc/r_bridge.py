@@ -32,6 +32,7 @@ __all__ = [
     "RBridge",
     "RWorkerError",
     "RWorkerUnavailable",
+    "get_rbridge",
     "rscript_path",
 ]
 
@@ -178,6 +179,39 @@ class RBridge:
         )
         return result
 
+    def fit_garch(self, returns: list[float]) -> dict[str, Any]:
+        """Fit GARCH(1,1) via rugarch (roadmap Thread C).
+
+        ``returns`` are (zero-mean) period returns. Returns the fitted
+        ``omega``/``alpha``/``beta`` + ``log_likelihood``/``converged``.
+        rugarch's quasi-ML solver is more robust than the hand-rolled
+        ``scipy.optimize`` loop in ``trading.garch_vol``; callers keep that
+        loop as the fallback when the worker (or rugarch) is absent.
+        """
+        result: dict[str, Any] = self.request("fit_garch", {"returns": returns})
+        return result
+
+    def fit_copula(self, returns_matrix: list[list[float]]) -> dict[str, Any]:
+        """Fit a multivariate Student-t copula via the R ``copula`` package
+        (roadmap Thread C). ``returns_matrix`` is rows of per-asset returns
+        (n_obs × n_assets). Returns the fitted degrees of freedom ``nu`` — the
+        tail-heaviness knob ``risk.stress_scenarios`` uses to draw multivariate-t
+        scenarios (heavier joint tails than the Gaussian copula). Callers keep
+        the Gaussian path as the fallback when the worker (or copula) is absent.
+        """
+        result: dict[str, Any] = self.request("fit_copula", {"returns_matrix": returns_matrix})
+        return result
+
+    def fit_cointegration(self, series1: list[float], series2: list[float]) -> dict[str, Any]:
+        """Engle-Granger cointegration test via ``urca`` (roadmap Thread C):
+        OLS hedge ratio + an ADF unit-root test on the residuals. Returns
+        ``hedge_ratio`` / ``adf_stat`` / ``adf_crit_5pct`` / ``cointegrated``.
+        """
+        result: dict[str, Any] = self.request(
+            "fit_cointegration", {"series1": series1, "series2": series2}
+        )
+        return result
+
     def close(self) -> None:
         with self._lock:
             self._kill_proc()
@@ -187,3 +221,31 @@ class RBridge:
 
     def __exit__(self, *_exc: object) -> None:
         self.close()
+
+
+_default_rbridge: RBridge | None = None
+_default_rbridge_lock = threading.Lock()
+_rbridge_unavailable = False
+
+
+def get_rbridge() -> RBridge | None:
+    """Process-wide :class:`RBridge` singleton, or ``None`` when R is unavailable.
+
+    The fail-soft counterpart to :func:`sibyl.ocaml.kernel.get_kernel` for callers
+    that want the warm R worker but must degrade to their NumPy/scipy fallback
+    when R/the worker is absent: every R-stats caller (CVaR EVT, GARCH vol, stat-arb
+    cointegration) passes ``rbridge=get_rbridge()`` and treats ``None`` as "use the
+    fallback". Lazy + thread-safe; remembers an unavailable worker so we don't pay
+    the spawn/resolve cost on every call.
+    """
+    global _default_rbridge, _rbridge_unavailable
+    with _default_rbridge_lock:
+        if _rbridge_unavailable:
+            return None
+        if _default_rbridge is None:
+            try:
+                _default_rbridge = RBridge()
+            except RWorkerUnavailable:
+                _rbridge_unavailable = True
+                return None
+        return _default_rbridge

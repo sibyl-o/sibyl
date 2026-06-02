@@ -273,7 +273,12 @@ class VolatilityTracker:
             if self._garch_predictor is None:
                 self._garch_predictor = GARCHVolPredictor(min_observations=50)
 
-            self._garch_predictor.fit(np.array(self._return_history))  # type: ignore[attr-defined]
+            # roadmap: prefer rugarch's quasi-ML fit via the warm R worker when
+            # available; get_rbridge() is None when R is absent → the scipy MLE
+            # loop in GARCHVolPredictor.fit runs unchanged (fail-soft).
+            from sibyl.ipc.r_bridge import get_rbridge
+
+            self._garch_predictor.fit(np.array(self._return_history), rbridge=get_rbridge())  # type: ignore[attr-defined]
             self._garch_fitted = self._garch_predictor.is_fitted  # type: ignore[attr-defined]
             self._garch_updates_since_fit = 0
         except Exception:

@@ -36,6 +36,7 @@ def _build_reconcilers(only: set[str] | None) -> list[Any]:
         IbkrReconciler,
         KalshiReconciler,
         PaperStateReconciler,
+        PublicReconciler,
     )
 
     all_recs: list[tuple[str, Any]] = [
@@ -43,6 +44,7 @@ def _build_reconcilers(only: set[str] | None) -> list[Any]:
         ("alpaca", AlpacaReconciler()),
         ("kalshi", KalshiReconciler()),
         ("ibkr", IbkrReconciler()),
+        ("public", PublicReconciler()),
     ]
     if only:
         return [rec for name, rec in all_recs if name in only]
@@ -105,6 +107,36 @@ def _write_outcome_lesson(summary: dict[str, Any], drift: dict[str, Any]) -> int
         return None
 
 
+def _escalate(summary: dict[str, Any], drift: dict[str, Any]) -> bool:
+    """Fire a CRITICAL alert when reconcile finds drift breaches or errors.
+
+    Audit H8: only the daily reconciler (equities_alpaca) was watchdog'd; live
+    Kalshi/IBKR/Public reconciled via an un-monitored cron whose worst case was a
+    confidence-0.6 lesson — no halt, no failed-unit, no alert. Now a breach/error
+    fires a webhook (best-effort) so it surfaces on the dashboard alerts pane +
+    the host's notification channel, alongside the outcome lesson. Returns True
+    iff anything was escalated (the caller exits non-zero so the monitored
+    systemd unit reflects it).
+    """
+    n_breaches = int(drift.get("n_breaches", 0) or 0)
+    n_errors = int(summary.get("total_errors", 0) or 0)
+    if n_breaches == 0 and n_errors == 0:
+        return False
+    try:
+        from sibyl.monitoring.webhooks import WebhookNotifier
+
+        WebhookNotifier.from_env().notify_sync(
+            "positions_reconcile_drift",
+            f"positions-reconcile: {n_breaches} drift breach(es), {n_errors} error(s) "
+            "across broker reconcilers (live ledger may be diverging from broker truth)",
+            {"summary": summary, "drift": drift},
+            severity="critical",
+        )
+    except Exception as exc:  # noqa: BLE001 — best-effort alerting, never block
+        logger.warning("positions-reconcile escalation dispatch failed: %s", exc)
+    return True
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
@@ -150,7 +182,10 @@ def main() -> int:
 
     lesson_id = _write_outcome_lesson(summary, drift)
     print(json.dumps({"lesson_id": lesson_id, **summary, "drift": drift}))
-    return 0
+    # Escalate breaches/errors loudly (audit H8). Exit 1 so the monitored systemd
+    # unit (SuccessExitStatus=0 1) records the finding; the webhook + lesson are
+    # the primary signals.
+    return 1 if _escalate(summary, drift) else 0
 
 
 if __name__ == "__main__":

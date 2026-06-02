@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import statistics
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -31,6 +32,17 @@ from typing import Any
 from sibyl.trading.festina._stats import rank_correlation
 
 logger = logging.getLogger(__name__)
+
+
+def _tournament_adr005_bypass() -> bool:
+    """True if SIBYL_TOURNAMENT_BYPASS_ADR005_GATE is truthy (env escape hatch,
+    mirrors hedger_gate.py / rl_deploy_gate.py)."""
+    return os.environ.get("SIBYL_TOURNAMENT_BYPASS_ADR005_GATE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
 
 # Default leaderboard location — under data/research/ which is gitignored
 # for runtime state files (matches existing patterns like data/festina/).
@@ -61,6 +73,12 @@ class ChallengerSpec:
     source_ticket_id: int | None = None  # HYPOTHESIS ticket that spawned this
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     notes: str = ""
+    # Free-form tags. ``dl_expert`` is load-bearing (D2): auto_promote_eligible
+    # gates challengers tagged "dl_expert" behind the ADR-005 §5 preconditions
+    # (≥5 DL experts in registry + sufficient settlement signal) before flipping
+    # them to shadow_production. Plain LightGBM/XGBoost challengers carry an empty
+    # list and are unaffected.
+    tags: list[str] = field(default_factory=list)
     # Per-challenger inference path (plan item #2). When set, the binary
     # scorer only consumes validator_outcome rows whose ``model_id``
     # matches this string — so each challenger scores its *own*
@@ -521,6 +539,45 @@ class Tournament:
             spec = self.state.challengers.get(entry.challenger_name) or {}
             # Challengers carry parent_model_id; that's the registry key.
             model_id = spec.get("parent_model_id") or entry.challenger_name
+            # ADR-005 §5 gate (D2) — applies ONLY to DL/NN challengers tagged
+            # "dl_expert". Plain LightGBM/XGBoost challengers (empty tags) skip
+            # this block. Fail-closed: gate import/eval failure → held.
+            if "dl_expert" in (spec.get("tags") or []) and not _tournament_adr005_bypass():
+                try:
+                    from sibyl.learning.adr005_gate import evaluate_adr005_preconditions
+
+                    pre = evaluate_adr005_preconditions()
+                    if not pre.passed:
+                        logger.info(
+                            "adr005 gate held auto-promote of %s (%s): %s",
+                            entry.challenger_name,
+                            model_id,
+                            pre.reason,
+                        )
+                        decisions.append(
+                            AutoPromoteDecision(
+                                challenger_name=entry.challenger_name,
+                                model_id=model_id,
+                                promoted=False,
+                                reason=f"adr005_gate:{pre.reason}",
+                            )
+                        )
+                        continue
+                except Exception as gate_exc:  # noqa: BLE001 — fail-closed
+                    logger.warning(
+                        "adr005 gate import/eval failed for %s — holding promotion: %s",
+                        entry.challenger_name,
+                        gate_exc,
+                    )
+                    decisions.append(
+                        AutoPromoteDecision(
+                            challenger_name=entry.challenger_name,
+                            model_id=model_id,
+                            promoted=False,
+                            reason=f"adr005_gate:eval_error:{gate_exc}",
+                        )
+                    )
+                    continue
             try:
                 registry.promote(model_id, to_status="shadow_production")
                 decisions.append(
@@ -836,6 +893,7 @@ def score_round_for_challenger(
     horizon_days: int = 252,
     data_dir: str = "data/equities",
     cohort_label: str = "",
+    target_metric: str = "adjusted",
 ) -> RoundResult:
     """Compute one walk-forward round IC for a challenger.
 
@@ -844,7 +902,18 @@ def score_round_for_challenger(
          the as_of date using its trained model.
       2. Load realized return = (price[as_of + horizon_days] / price[as_of]) - 1
          per ticker.
-      3. Spearman rank correlation of scores vs realized returns = round IC.
+      3. Spearman rank correlation of scores vs the realized target = round IC.
+
+    ``target_metric`` controls what the scores are correlated against (E1-OP-5b):
+
+      * ``"adjusted"`` (default) — correlate vs the **same** cross-sectional
+        target the model was trained on: sector-median-neutralized,
+        trailing-vol-adjusted, per-date percentile-rank (via
+        :func:`build_regression_target`). This makes the round IC directly
+        comparable to the trained ``rank_ic`` (e.g. v7's 0.139). Without it,
+        the round reports a raw-return Spearman (~0.02 for v7) that looks
+        alarmingly low only because it is a different, unadjusted metric.
+      * ``"raw"`` — legacy behaviour: correlate vs the raw forward return.
 
     Returns a populated :class:`RoundResult`. ``ic`` is None if fewer
     than 2 tickers had both a valid score and a horizon-end price.
@@ -856,6 +925,7 @@ def score_round_for_challenger(
     import pandas as pd
 
     from sibyl.domains.equities.backtest import ValueScorer
+    from sibyl.domains.equities.cross_sectional import build_regression_target
     from sibyl.domains.equities.data.store import EquityDataStore
     from sibyl.domains.equities.data.universe import EquityUniverse
 
@@ -866,12 +936,13 @@ def score_round_for_challenger(
     universe = EquityUniverse()
     tickers = universe.get_tickers()
 
-    scores: list[float] = []
-    realized: list[float] = []
+    rows: list[dict[str, float | str]] = []  # one per scored ticker
     n_skipped = 0
 
     for ticker in tickers:
-        prices = store.load_prices(ticker, as_of_ts - pd.Timedelta(days=400), horizon_ts)
+        # Lookback widened 400->550d (E1-OP-5 sweep: 550d marginally best, but the
+        # choice is IC-neutral — the win is the target metric below, not history).
+        prices = store.load_prices(ticker, as_of_ts - pd.Timedelta(days=550), horizon_ts)
         if prices.empty:
             n_skipped += 1
             continue
@@ -898,18 +969,49 @@ def score_round_for_challenger(
         if s is None:
             n_skipped += 1
             continue
-        scores.append(s)
-        realized.append(return_pct)
 
-    n = len(scores)
-    ic = rank_correlation(scores, realized) if n >= 2 else None
+        # Trailing 60d realized vol for vol-adjustment (matches the trainer's
+        # ticker_daily_vol; NaN -> 1.0 floor inside build_regression_target).
+        trailing_vol = float("nan")
+        closes = prices_pit["close"]
+        if len(closes) >= 11:
+            daily_ret = closes.pct_change().dropna()
+            if len(daily_ret) >= 10:
+                trailing_vol = float(daily_ret.tail(60).std())
+
+        rows.append({"ticker": ticker, "score": s, "fwd_return": return_pct, "vol": trailing_vol})
+
+    n = len(rows)
+    if n < 2:
+        ic = None
+    elif target_metric == "raw":
+        ic = rank_correlation(
+            [float(r["score"]) for r in rows], [float(r["fwd_return"]) for r in rows]
+        )
+    else:
+        # E1-OP-5b: build the model's training target cross-section for THIS
+        # date (single-date cross-section), then correlate scores vs it. Spearman
+        # is rank-invariant, so the [0,1] percentile-rank vs the adjusted return
+        # give the same IC — we use the adjusted return directly via the builder.
+        rdf = pd.DataFrame(rows)
+        rdf["date"] = as_of  # single cross-section
+        vol_series = rdf["vol"]
+        vol_series.index = rdf.index
+        target = build_regression_target(
+            rdf[["date", "ticker", "fwd_return"]].copy(),
+            sector_map=universe.sector_map,
+            vol_series=vol_series if vol_series.notna().any() else None,
+        )
+        ic = rank_correlation(list(rdf["score"]), [float(v) for v in target.to_numpy()])
+
     logger.info(
-        "tournament round: challenger=%s as_of=%s horizon=%d n_obs=%d skipped=%d ic=%s",
+        "tournament round: challenger=%s as_of=%s horizon=%d n_obs=%d skipped=%d metric=%s ic=%s",
         challenger_name,
         as_of,
         horizon_days,
         n,
         n_skipped,
+        target_metric,
         f"{ic:.4f}" if ic is not None else "None",
     )
     return RoundResult(
@@ -919,7 +1021,7 @@ def score_round_for_challenger(
         n_observations=n,
         n_tickers=len(tickers),
         cohort_label=cohort_label,
-        notes=f"horizon={horizon_days}d skipped={n_skipped}",
+        notes=f"horizon={horizon_days}d skipped={n_skipped} metric={target_metric}",
     )
 
 

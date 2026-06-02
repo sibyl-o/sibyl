@@ -78,6 +78,7 @@ def _build_samples(
     assets: list[str],
     strike_pcts: list[float],
     expiry_days: list[int],
+    min_availability_pct: float = 50.0,
 ) -> tuple[Any, list[str]]:
     """Build the labeled samples DataFrame + feature column list.
 
@@ -122,7 +123,60 @@ def _build_samples(
             "feature extractor declared no overlap with samples columns — "
             "samples schema may have drifted, abort before training."
         )
+
+    available = _apply_availability_filter(samples, available, min_availability_pct)
     return samples, available
+
+
+def _apply_availability_filter(
+    samples: Any,
+    feature_cols: list[str],
+    min_availability_pct: float,
+) -> list[str]:
+    """Drop features below ``min_availability_pct`` non-null in the panel.
+
+    The NaN-floor fix. The crypto panel has ~90 of 209 features at <=1%
+    availability (llm/kol/kalshi/econ/hmm/vol-surface dicts never hydrated at
+    train time, + paid feeds) and ~18 more sparse. The DL nets call
+    ``torch.nan_to_num(nan=0.0)``, so those dead columns become CONSTANT-ZERO
+    inputs that dilute the ~101 genuinely-populated features ~2:1 with noise —
+    the trained experts then emit near-0.5 probabilities (Brier IC mechanically
+    ~0.75, indistinguishable from coin-flips). Dropping the dead/sparse columns
+    lets the cohort train on real signal only. The distribution is bimodal
+    (full >=99% vs dead <=1%, nothing in 50-99% on the 2026-05-31 panel), so a
+    50% cut is a clean separation. ``min_availability_pct=0`` disables it
+    (train on all declared features, old behaviour).
+    """
+    if min_availability_pct <= 0:
+        return feature_cols
+
+    from sibyl.domains.crypto.training.sample_generation import (
+        feature_availability_report,
+    )
+
+    report = feature_availability_report(samples, feature_cols)
+    kept = [
+        c
+        for c in feature_cols
+        if report.get(c, {}).get("available_pct", 0.0) >= min_availability_pct
+    ]
+    dropped = [c for c in feature_cols if c not in kept]
+    if dropped:
+        logger.info(
+            "availability filter: dropped %d/%d features below %.0f%% non-null "
+            "(kept %d); dropped sample: %s",
+            len(dropped),
+            len(feature_cols),
+            min_availability_pct,
+            len(kept),
+            sorted(dropped)[:8],
+        )
+    if not kept:
+        raise RuntimeError(
+            f"availability filter at {min_availability_pct}% dropped ALL features — "
+            "panel may be empty/corrupt; lower --min-availability-pct or check data."
+        )
+    return kept
 
 
 def _build_train_kwargs(args: argparse.Namespace) -> dict[str, Any]:
@@ -239,6 +293,19 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Path to the JSON model registry (default: models/registry.json).",
     )
     p.add_argument("--interval", default=DEFAULT_INTERVAL, help="Bar interval (default: 1h).")
+    p.add_argument(
+        "--min-availability-pct",
+        type=float,
+        default=50.0,
+        help=(
+            "Drop features below this %% non-null in the sample panel before "
+            "training (default: 50). The crypto panel has ~90/209 features at "
+            "<=1%% availability (unhydrated dicts + paid feeds); the DL nets "
+            "nan_to_num those to constant 0.0, diluting the ~101 real features "
+            "with noise so experts emit near-0.5 (coin-flip Brier IC ~0.75). "
+            "Pass 0 to disable (train on all declared features, old behaviour)."
+        ),
+    )
     p.add_argument(
         "--asset",
         action="append",
@@ -376,6 +443,11 @@ def main(argv: list[str] | None = None) -> int:
                     "probably trained against a different extractor version. "
                     "Delete the cache and re-run to regenerate."
                 )
+            # Same availability filter as the fresh-build path, so a cached
+            # re-run doesn't silently bypass the NaN-floor fix.
+            feature_cols = _apply_availability_filter(
+                sample_df, feature_cols, args.min_availability_pct
+            )
         else:
             logger.info(
                 "loading samples: data_dir=%s interval=%s assets=%s strike_pcts=%s expiry_days=%s",
@@ -391,6 +463,7 @@ def main(argv: list[str] | None = None) -> int:
                 assets=assets,
                 strike_pcts=strike_pcts,
                 expiry_days=expiry_days,
+                min_availability_pct=args.min_availability_pct,
             )
             if cache_path is not None:
                 cache_path.parent.mkdir(parents=True, exist_ok=True)

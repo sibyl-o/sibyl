@@ -33,12 +33,40 @@ let test_norm_cdf_extreme_neg () =
 let test_norm_cdf_extreme_pos () =
   check_float "Φ(10)" ~tol:1e-10 1.0 (norm_cdf 10.0)
 
-(* ── 5. Known values to 5 decimal accuracy ───── *)
+(* ── 5. Known values to full double precision ──
+   norm_cdf is now a CPython-erf port (erf-accurate), so it matches the true
+   Φ to ~1e-15 — not the old ~7.5e-8 Abramowitz-Stegun approximation. *)
 
 let test_norm_cdf_known_values () =
-  check_float "Φ(1)" ~tol:1e-5 0.84134 (norm_cdf 1.0);
-  check_float "Φ(2)" ~tol:1e-5 0.97725 (norm_cdf 2.0);
-  check_float "Φ(-1)" ~tol:1e-5 0.15866 (norm_cdf (-1.0))
+  check_float "Φ(1)" ~tol:1e-12 0.8413447460685429 (norm_cdf 1.0);
+  check_float "Φ(2)" ~tol:1e-12 0.9772498680518208 (norm_cdf 2.0);
+  check_float "Φ(-1)" ~tol:1e-12 0.15865525393145707 (norm_cdf (-1.0))
+
+(* ── 5b. erf / erfc match Python's math.erf / math.erfc ──
+   Reference values are Python math.erf/erfc (the CPython algorithm this is a
+   port of). Points straddle the |x|<1.5 series / continued-fraction cutoff. *)
+
+let test_erf_known_values () =
+  check_float "erf(0)" ~tol:1e-15 0.0 (erf 0.0);
+  check_float "erf(0.5)" ~tol:1e-15 0.5204998778130465 (erf 0.5);
+  check_float "erf(1.0)" ~tol:1e-15 0.8427007929497148 (erf 1.0);
+  check_float "erf(1.5)" ~tol:1e-15 0.9661051464753108 (erf 1.5);
+  check_float "erf(2.0)" ~tol:1e-15 0.9953222650189527 (erf 2.0);
+  check_float "erf(-1.0)" ~tol:1e-15 (-0.8427007929497148) (erf (-1.0))
+
+let test_erfc_known_values () =
+  check_float "erfc(0)" ~tol:1e-15 1.0 (erfc 0.0);
+  check_float "erfc(0.5)" ~tol:1e-15 0.4795001221869535 (erfc 0.5);
+  check_float "erfc(1.0)" ~tol:1e-15 0.15729920705028516 (erfc 1.0);
+  check_float "erfc(1.5)" ~tol:1e-15 0.033894853524689274 (erfc 1.5);
+  check_float "erfc(2.0)" ~tol:1e-15 0.0046777349810472645 (erfc 2.0);
+  check_float "erfc(-1.0)" ~tol:1e-15 1.8427007929497148 (erfc (-1.0))
+
+let test_erf_odd_symmetry () =
+  (* erf is odd; erf(x) + erfc(x) = 1. *)
+  let x = 0.83 in
+  check_float "erf odd" ~tol:1e-15 (-.(erf x)) (erf (-.x));
+  check_float "erf+erfc=1" ~tol:1e-15 1.0 (erf x +. erfc x)
 
 (* ── 6. φ(0) = 1/√(2π) ──────────────────────── *)
 
@@ -75,6 +103,11 @@ let () =
         ; Alcotest.test_case "extreme_neg" `Quick test_norm_cdf_extreme_neg
         ; Alcotest.test_case "extreme_pos" `Quick test_norm_cdf_extreme_pos
         ; Alcotest.test_case "known_values" `Quick test_norm_cdf_known_values
+        ] )
+    ; ( "erf"
+      , [ Alcotest.test_case "erf_known_values" `Quick test_erf_known_values
+        ; Alcotest.test_case "erfc_known_values" `Quick test_erfc_known_values
+        ; Alcotest.test_case "erf_odd_symmetry" `Quick test_erf_odd_symmetry
         ] )
     ; ( "norm_pdf"
       , [ Alcotest.test_case "peak" `Quick test_norm_pdf_peak

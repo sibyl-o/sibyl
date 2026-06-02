@@ -1658,6 +1658,34 @@ def queue_cancel(
     queue_cancel_impl(ticket_id)
 
 
+@queue_app.command("reclaim")
+def queue_reclaim(
+    claimed_timeout_s: int | None = typer.Option(
+        None,
+        "--claimed-timeout-s",
+        help="Age (s) after which a stuck 'claimed' ticket is reclaimed",
+    ),
+    in_progress_timeout_s: int | None = typer.Option(
+        None,
+        "--in-progress-timeout-s",
+        help="Age (s) after which a stuck 'in_progress' ticket is reclaimed",
+    ),
+    max_retries: int | None = typer.Option(
+        None,
+        "--max-retries",
+        help="Reclaim/fail budget; at the cap the ticket is dead-lettered",
+    ),
+    limit: int | None = typer.Option(
+        None, "--limit", help="Max rows touched per statement per run"
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Machine-readable JSON"),
+) -> None:
+    """Reclaim tickets orphaned by a crashed/killed worker (stuck claimed/in_progress)."""
+    from sibyl.cli.research_cli import queue_reclaim_impl
+
+    queue_reclaim_impl(claimed_timeout_s, in_progress_timeout_s, max_retries, limit, json_out)
+
+
 # ---------------------------------------------------------------------------
 # Dispatch sub-app — multi-agent task fan-out queue (migration 019)
 # ---------------------------------------------------------------------------
@@ -1941,6 +1969,20 @@ def model_promote(
     model_promote_impl(model_id, to_status)
 
 
+@model_app.command("tag")
+def model_tag(
+    model_id: str = typer.Argument(help="Model ID to tag"),
+    tags: list[str] = typer.Argument(help="Tag(s) to add, e.g. dl_expert"),
+    remove: bool = typer.Option(
+        False, "--remove", help="Remove the given tag(s) instead of adding"
+    ),
+) -> None:
+    """Add or remove free-form tags on a model (e.g. dl_expert for the ADR-005 gate)."""
+    from sibyl.cli.models_cli import model_tag_impl
+
+    model_tag_impl(model_id, tags, remove=remove)
+
+
 @model_app.command("scan")
 def model_scan(
     models_dir: str = typer.Option("models", help="Models directory to scan"),
@@ -1949,6 +1991,18 @@ def model_scan(
     from sibyl.cli.models_cli import model_scan_impl
 
     model_scan_impl(models_dir)
+
+
+@model_app.command("export-json")
+def model_export_json(
+    output: str | None = typer.Option(
+        None, "--output", help="Output path (default: models/registry.json)"
+    ),
+) -> None:
+    """Regenerate models/registry.json from the registry backend (ADR-011 Phase 1)."""
+    from sibyl.cli.models_cli import model_export_json_impl
+
+    model_export_json_impl(output)
 
 
 @model_app.command("feature-count")

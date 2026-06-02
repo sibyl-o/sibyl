@@ -1,6 +1,6 @@
 # Research Registry Summary
 
-High-level overview of Sibyl's ML research registry: 407 tracked items across 22 categories (341 implemented, 65 proposed, 1 superseded), backed by academic papers and mapped to specific code targets.
+High-level overview of Sibyl's ML research registry: 408 tracked items across 22 categories (342 implemented, 65 proposed, 1 superseded), backed by academic papers and mapped to specific code targets.
 
 ## File Architecture
 
@@ -35,11 +35,11 @@ research/
 ## Status at a Glance
 
 ```
-  192 Implemented ████████████████████████████████████████  99%
-    0 Proposed    ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   0%
-    1 Superseded  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%
+  342 Implemented ████████████████████████████████████████  84%
+   65 Proposed    ██████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  16%
+    1 Superseded  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   0%
   ─────────────────────────────────────────────────────────
-  193 Total Items   across 17 categories, 5 priority phases
+  408 Total Items   across 22 categories, 5 priority phases
 ```
 
 ## How It All Fits Together
@@ -1367,7 +1367,7 @@ Large language model integration for sentiment analysis, event extraction, and a
 
 ## Registry Status
 
-Of 193 total items: 168 implemented (87%), 24 proposed (12%), 1 superseded (stacking-ensemble, replaced by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker).
+Of 408 total items: 342 implemented (84%), 65 proposed (16%), 1 superseded (stacking-ensemble, replaced by CatBoostMetaStacker + RegimeMOEStacker + DirichletStacker).
 
 Per-section counts verified against `research/categories/*.json` as of Q1 session sync, 2026-02-27.
 

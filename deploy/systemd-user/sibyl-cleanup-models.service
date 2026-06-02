@@ -11,15 +11,10 @@ EnvironmentFile=/etc/sibyl/env
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
 # --json so the journal carries a machine-parseable summary line.
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/cleanup_models.py --json
-# After the cleanup mutates models/registry.json + may rm/mv dirs,
-# stage + commit + push the registry update so origin/main reflects
-# the canonical state. Failure to push is non-fatal — the cleanup
-# itself already happened locally; next run will retry.
+# ADR-011 Phase 1: registry.json is gitignored + PostgreSQL is the registry
+# source of truth — no more committing registry churn to gmk's own main.
+# cleanup_models.py already mutated the registry via the backend; regenerate
+# the gitignored convenience file from it (no-op under json; materialized from
+# PG under pg). Non-fatal.
 ExecStartPost=/bin/sh -c 'cd /home/sibyl/sibyl && \
-  if ! git diff --quiet models/registry.json 2>/dev/null; then \
-    git add models/registry.json && \
-    GIT_AUTHOR_NAME="sibyl-bot" GIT_AUTHOR_EMAIL="sibyl-bot@gmk.local" \
-    GIT_COMMITTER_NAME="sibyl-bot" GIT_COMMITTER_EMAIL="sibyl-bot@gmk.local" \
-    git -c commit.gpgsign=false commit -m "cleanup_models: enforce CLEANUP_POLICY.md retention\n\nCo-Authored-By: sibyl-bot <sibyl-bot@gmk.local>" && \
-    git push origin HEAD || true; \
-  fi'
+  ./.venv/bin/sibyl model export-json || true'

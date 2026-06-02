@@ -6,7 +6,7 @@ At the start of every session, activate Serena for code intelligence:
 ```
 call mcp__plugin_serena_serena__activate_project with project="sibyl"
 ```
-Use Serena's symbolic tools (`find_symbol`, `get_symbols_overview`, `find_referencing_symbols`) for navigating the 941-file codebase instead of grepping entire files.
+Use Serena's symbolic tools (`find_symbol`, `get_symbols_overview`, `find_referencing_symbols`) for navigating the 1037-file codebase instead of grepping entire files.
 
 ## Overview
 
@@ -86,7 +86,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, Glicko-2 ratings, CPCV splitter, TailGAN/VAE augmentors, MacroDataProvider, GNN/LSTM/PageRank/Hawkes ranking models, JaccardDedup. |
 | `src/sibyl/models/` | Model registry (JSON or PG via `SIBYL_REGISTRY_BACKEND`). Retention policy: `models/CLEANUP_POLICY.md`. |
 | `src/sibyl/cli/` | Typer CLI split into 15 sub-modules. Top-level: `sibyl run/train/model/research/scan/calibrate/logs/monitor/dashboard/allocate/copy/kol/rank/report-equities/freshness/backtest/walk-forward/reconcile`. |
-| `src/sibyl/research/` | Research registry (407 items, 22 categories), ResearchScout (35 sources), digest pipeline, ResearchQueue (PG, 6 ticket kinds), EquityTournament with walk-forward IC scoring. |
+| `src/sibyl/research/` | Research registry (408 items, 22 categories), ResearchScout (35 sources), digest pipeline, ResearchQueue (PG, 8 ticket kinds), EquityTournament with walk-forward IC scoring. |
 | `src/sibyl/serving/` | gRPC model serving (server/client/manifest/loader + .proto). |
 | `src/sibyl/config/` | TOML config loader + schemas (TraderConfig, MonitorConfig, PPOTunerConfig, AllocationConfig). |
 | `src/sibyl/supervisor/` | Autonomous paper-trading oversight: Watcher / Retrainer / Analyst / InterventionTracker. |
@@ -96,7 +96,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/autopilot/` | Scheduled training → candidate eval → auto-promote loop. Closes the model lifecycle without operator action per ADR-005. |
 | `src/sibyl/optim/` | GEPA-style reflective prompt optimizer + reusable evolve→constraint-gate→draft-PR harness. `StringConstantsArtifact` (AST-locate prompt constants → git patch), `ReflectiveMutator`, `optimize()` Pareto loop, `gates` (diff-size/semantic/fitness/tests, fail-closed + `SIBYL_OPTIM_BYPASS_*`), `pr_writer.draft_pr_from_diff` (shared with kill_switch_investigator), `runner.run_optimization`. `rewards/` wires 4 artifacts: equities-analyst (Rank IC), fed-statement (directional Spearman), explain (LLM-judge), sec-scout (event-study). CLI: `sibyl optimize list/build-panel/prompt`. |
 | `src/sibyl/ingestion/` | Generic order-book + trade ingest → per-day parquet for LOBReplayEngine + QueuePositionModel. |
-| `src/sibyl/ipc/` | File-based bridge to OCaml DX (`/tmp/sibyl-dx/*.json`). DXBridge writer/reader, Heartbeat/HaltState/Order messages. |
+| `src/sibyl/ipc/` | File-based bridge to OCaml DX (`/tmp/sibyl-dx/*.json`). DXBridge writer/reader, Heartbeat/HaltState/Order messages. Plus `r_bridge.py` (warm Rscript JSON-RPC worker, ADR-008). The synchronous-CALL complement is `src/sibyl/ocaml/kernel.py::DxKernel` (ADR-007): JSON-RPC to a warm `sibyl-dx serve` engine over a private stdio subprocess or, via `$SIBYL_DX_KERNEL_SOCK`, a fleet-shared `sibyl-dx-kernel.service` Unix-domain socket. |
 | `src/sibyl/llm/` | Pluggable LLM clients (Anthropic / OpenAI / Ollama) with shared `messages.create()` shape; `factory.get_llm_client()` selects via env. |
 | `src/sibyl/mcp/` | MCP server exposing ops-portal API to OpenClaw / Claude sessions (sibyl_lessons, halt, clear-killswitch tools). |
 | `src/sibyl/positions/` | Unified positions ledger + reconcilers (Alpaca / IBKR / Kalshi / paper) + drift policy + DriftEvaluator. PR #19 + Phase-1 lineage. |
@@ -111,7 +111,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/db.py` | PG connection pool (SibylDatabase). |
 | `src/sibyl/cache.py` | TTLCache (monotonic). |
 | `src/sibyl/log_config.py` | structlog config + log_timing() context manager. |
-| `deploy/` | 371 systemd units (226 system + 145 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
+| `deploy/` | 400 systemd units (233 system + 167 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
 
 ## Key ABCs & Hierarchies
 
@@ -234,7 +234,7 @@ NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injur
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 - **System tables** (migration 003): `model_registry`, `research_registry`, `paper_trading_state` (+ positions/pnl_history/tracked_orders), `allocation_state`, `sibyl_events` — shared pool via `src/sibyl/db.py` (max 5 connections)
-- Backend selection: `SIBYL_REGISTRY_BACKEND=pg` enables PG for model/research registries (default: `json`)
+- Backend selection: `SIBYL_REGISTRY_BACKEND=pg` enables PG for model/research registries (default: `json`). **gmk production runs `pg`** as of the ADR-011 Phase-1 cutover (2026-06-02): the registry source of truth is PostgreSQL, `models/registry.json` is gitignored + regenerated on demand via `sibyl model export-json`, and the flywheel no longer commits it to gmk's `main` (closes the prod-`main` divergence). Models still live on disk and the live-order path is `model_dir`-pinned (registry-independent). Backfill via `scripts/migrate_json_to_pg.py` carries `dl_expert` tags (the ADR-005 gate stays at its real count) and coerces research `priority` to the 1-5 range (migration `033`). Runbook: `docs/runbooks/adr011-registry-pg-cutover.md`.
 - `sibyl_events` has AFTER INSERT trigger for auto `pg_notify()` — powers PgEventBus cross-process delivery
 - Migration: `uv run alembic upgrade head` then `uv run python scripts/migrate_json_to_pg.py`
 
@@ -242,11 +242,11 @@ NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injur
 
 > Counts drift fast — treat as a snapshot. Audit history, production-hardening enumeration, and infra growth detail live in `docs/SESSION_LOG.md`; load-bearing hardening internals in `docs/KEY_CLASSES.md`.
 
-- ~967 Python src + 39 R + 7 SQL + 6 Stan + 202 OCaml + 371 deploy units (226 system / 145 user), ~302K LOC src, 22 alembic migrations
-- ~19,902 unit + 613 integration tests, CI green
+- ~1037 Python src + 43 R + 7 SQL + 6 Stan + 214 OCaml + 401 deploy units (233 system / 168 user), ~332K LOC src, 28 alembic migrations
+- ~22K unit (collected) + 613 integration tests, CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
-- **Production models** (6): Crypto v16b (53 ft, 84.49% acc), NFL v3 (418 ft, 61.8% acc), Equities v7 (97 ft, IC=0.139, IR=1.056, LightGBM LambdaRank 252d), Economics Bayesian v3, MLB v1, NHL v1 (+ NHLFuturesModel), Weather v2. **Shadow** (1): Equities v8c (102 ft, IC=0.112, soak vs v7 since 2026-04-23). Retention: `models/CLEANUP_POLICY.md`.
+- **Production models** (6): Crypto v16b (53 ft, 84.49% acc), NFL v3 (418 ft, 61.8% acc), Equities v7 (97 ft, IC=0.139, IR=1.056, LightGBM LambdaRank 252d), Economics Bayesian v3, MLB v2, NHL v1 (+ NHLFuturesModel), Weather v2. **Shadow** (1): Equities v8c (102 ft, IC=0.112, soak vs v7 since 2026-04-23). Retention: `models/CLEANUP_POLICY.md`.
 - Research registry: ~408 items / 22 categories; ResearchScout: 35 sources in `configs/research_sources.toml`, IDF-weighted dedup
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
@@ -302,10 +302,11 @@ Ops Dashboard runs as systemd user service `sibyl-dashboard.service` on port 827
 
 Multiple concurrent Claude Code sessions on this machine share ONE git checkout by default — branch switches, staging, and `git commit` are all global. The 2026-05-14 fallout: a commit from session A landed on session B's branch with session B's files but session A's message (see `docs/parallel-sessions.md` for the postmortem). Recovery required `git commit --amend` + branch swaps.
 
-**Use one git worktree per concurrent session.** Helpers:
+**One git worktree per concurrent session — never work in the shared main checkout.** The `sibyl` shell alias is worktree-first, and the PreToolUse guard makes the main checkout git-read-only (see below). Helpers:
 
 | Command | Purpose |
 |---|---|
+| `sibyl <tag>` (shell alias, `~/.zshrc`) | **Default entry point.** Runs `new-claude-session.sh <tag>`, then `cd`s into the worktree and launches `claude` — one isolated session in one command. `sibyl` alone → throwaway native `claude --worktree`; `sibyl -m`/`--main` → read-only main checkout. |
 | `scripts/new-claude-session.sh <tag> [base]` | Create `../sibyl-<tag>/` worktree on `claude/<tag>-YYYY-MM-DD` branch (off `main` by default). Installs the per-worktree pre-commit guard. **Sets `commit.gpgsign=false` per-worktree** so AFK Claude commits don't hang on Yubikey touch. Registers in `~/.claude/plans/active-sessions.json`. |
 | `scripts/end-claude-session.sh <tag> [--pr] [--keep-branch]` | Push unpushed commits, remove the worktree, **delete the local branch** (work stays on origin), deregister. `--pr` opens a draft PR via `gh pr create`. `--keep-branch` skips the local-branch delete. Remote branch is auto-deleted by GitHub when its PR merges (`delete_branch_on_merge` enabled). |
 | `scripts/install-session-hook.sh [path]` | Re-install the pre-commit guard into an existing worktree (run after guard logic changes). |
@@ -313,6 +314,12 @@ Multiple concurrent Claude Code sessions on this machine share ONE git checkout 
 | `just session-gc [-- --apply]` | Sweep `~/.claude/plans/active-sessions.json` of dead worktree entries (terminal crash, manual `rm`). Dry-run by default; pass `-- --apply` to mutate, `-- --apply --prune-stale-branches` to also drop matching local branches. |
 
 The pre-commit guard (`scripts/_session-guard.sh`) reads `.claude-session.json` at the worktree root and refuses commits if (a) branch ≠ session's owner branch, (b) cwd ≠ session's worktree path, (c) another session in the registry claims the same branch. Bypass with `git commit --no-verify` or `SIBYL_SESSION_GUARD_DISABLE=1`. Missing `jq` is a hard failure (was silent noop until 2026-05-17). Worktrees without `.claude-session.json` (legacy main, subagent worktrees) are unaffected.
+
+**Main checkout is fully git-read-only for sessions (PreToolUse, 2026-05-29/30).** `scripts/_claude_git_pretool.sh` is the **single enforcement layer** — the only hook that can actually block a tool call. From the **primary** worktree it denies branch switches and **all** index/history mutation (`add`/`reset`/`commit`/`merge`/`rebase`/`stash`/`cherry-pick`), *including commits to `main`* — so `sibyl -m` is genuinely read-only and every real edit happens in a worktree. The predicate is **branch-name-agnostic** — "is this the primary worktree?" (`git rev-parse --git-dir == --git-common-dir`), not a `claude/*` glob (closing the 2026-05-29 hole where a `claude/…` branch renamed to a bare name slipped past the prefix check). `git worktree add`, `fetch`, `pull`, `status`, `log`, `diff` stay allowed, so the worktree workflow + inspection work normally.
+
+- **Two escape vars only**: `SIBYL_SESSION_GUARD_DISABLE=1` (master kill-switch — turns off *every* guard) and `SIBYL_ALLOW_MAIN_GIT=1 <git cmd>` (targeted, for deliberate main maintenance). ⚠️ `SIBYL_SESSION_GUARD_DISABLE` is a per-command escape, **not** something to export globally — if it leaks from your launching shell it silently disables all protection; `session_start_assert.sh` now warns loudly when it's set process-wide.
+- **Legacy guards retired** (`sibyl-branch-guard.sh`, `sibyl-session-enter-guard.sh`) — subsumed by the read-only-main pretool + the worktree-default `sibyl` alias. Run `scripts/retire_legacy_guards.sh` once after this merges (removes their global registrations, idempotent + reversible).
+- **Regression test**: `scripts/test-session-guards.sh` (26 cases, hermetic) — wired into `just pre-push` + the CI `workflow-lint` job so the guards can't silently rot.
 
 **Signing**: `commit.gpgsign=true` on the main checkout (your own commits sign normally), `commit.gpgsign=false` inside `claude/*` worktrees. Re-sign at merge time — GitHub's squash button signs with its verified key, or `git rebase --signoff origin/main` locally before fast-forward.
 

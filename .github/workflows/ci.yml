@@ -81,6 +81,11 @@ jobs:
         # real files. A renamed/moved test silently bricked the (dormant)
         # post-receive deploy for 2+ months. This lint reds the PR instead.
         run: bash scripts/check_smoke_paths.sh
+      - name: check-session-guards
+        # 2026-05-30: regression test for the session-collision guards
+        # (_claude_git_pretool.sh main-read-only enforcement). Pure bash +
+        # a throwaway /tmp repo — keeps the guards from silently rotting.
+        run: bash scripts/test-session-guards.sh
 
   # Secret scanning — defense-in-depth replacement for GHAS-gated
   # secret scanning push protection (not available on private repos
@@ -240,51 +245,36 @@ jobs:
           uv run pytest ${{ matrix.paths }} -q -n 0 -p no:randomly -m 'not integration and serial' || \
               test "$?" = 5
 
-  # Integration tests (~615 tests as of 2026-05-16).
-  #
-  # SEC-1 (audit 2026-05-29): fork-gated, PR-only (its original trigger).
-  #
-  # COR-9 / GAP-6 NOTE: the audit recommended ALSO running integration on
-  # push:main so the squash-merge sha (≠ the PR-head sha that ran it) gets
-  # integration-tested. That clause was reverted before merge for two
-  # reasons: (1) the runner's `setup-r` step currently can't install R
-  # (4.6.0 → `sudo exit 100`), so integration is red on every run until the
-  # runner R/apt source is repaired — running it on push:main would turn
-  # main red on every commit + page via notify-red-main; (2) the verifier
-  # flagged the load cost of a postgres+R job on every main/bot commit.
-  # The deployed-sha coverage gap is better closed by a NIGHTLY integration
-  # job once R is fixed (see docs/OPERATOR_ACTIONS.md). Kept PR-only here.
-  #
-  # Postgres service container: timescaledb image to match prod. Self-
-  # hosted runners run on the bare host, so the service binds to a
-  # runner-assigned port; reference via job.services.postgres.ports.
+  # Integration tests — extracted to a reusable workflow (COR-9, audit
+  # 2026-05-29) so ci.yml (PR) and nightly.yml (schedule, tests main's tip)
+  # share ONE copy of the postgres + alembic + R-seed block. Fork-gated +
+  # PR-only here, [skip-int] opt-out. See .github/workflows/integration.yml.
   integration:
-    runs-on: self-hosted
     if: |
       github.event_name == 'pull_request'
       && github.event.pull_request.head.repo.full_name == github.repository
       && !contains(github.event.pull_request.title, '[skip-int]')
+    uses: ./.github/workflows/integration.yml
+
+  # Deep-learning test shard (2026-06-02). CLOSES A REAL BLIND SPOT: the
+  # `test` shards install `--extra dev --extra dashboard` (no torch), so all
+  # ~20 `importorskip("torch")` DL test files SILENTLY SKIP in CI — the most
+  # numerically-sensitive code (crypto + equities DL experts, deep hedger)
+  # had ZERO automated coverage. That is how the 2026-06-02 Mamba feature-
+  # saturation bug shipped trained-but-broken (the saturation-proof test
+  # existed but only ran locally with torch installed). This job installs
+  # `--extra deep` and runs ONLY the DL paths so torch tests actually execute.
+  #
+  # Cost is bounded: the deep extra (torch + pytorch-triton-rocm) is already
+  # warm in each runner's per-runner UV wheel cache (prod uses [deep]), so
+  # `uv sync` hardlinks rather than re-downloads.
+  test-deep:
+    runs-on: self-hosted
+    # SEC-1: fork PRs must not run on the prod-host pool.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 30
-    services:
-      postgres:
-        image: timescale/timescaledb:latest-pg16
-        env:
-          POSTGRES_USER: sibyl
-          POSTGRES_PASSWORD: sibyl
-          POSTGRES_DB: sibyl
-        ports:
-          - 5432/tcp
-        options: >-
-          --health-cmd "pg_isready -U sibyl"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     env:
       SIBYL_TEST_MODE: '1'
-      DB_HOST: localhost
-      DB_NAME: sibyl
-      DB_USER: sibyl
-      DB_PASSWORD: sibyl
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -292,164 +282,36 @@ jobs:
       - uses: ./.github/actions/clean-runner-tmp
       - uses: ./.github/actions/setup-sibyl-venv
         with:
-          # `--crypto-ml` (lightgbm) needed by the equities v5b pipeline
-          # test; `--db` for the postgres fixture. Distinct cache flavor.
-          extras: --extra dev --extra dashboard --extra db --extra crypto-ml
-          cache-suffix: dev-dashboard-db-ml
-      - name: Export DB_PORT from service mapping
-        run: echo "DB_PORT=${{ job.services.postgres.ports['5432'] }}" >> "$GITHUB_ENV"
-      - name: Wait for postgres
-        run: |
-          for i in $(seq 1 30); do
-            if pg_isready -h localhost -p "$DB_PORT" -U sibyl >/dev/null 2>&1; then
-              echo "postgres ready after ${i}s"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "postgres failed to become ready" >&2
-          exit 1
-      - name: Apply schema (alembic upgrade heads)
-        # alembic.ini lives at migrations/alembic.ini with
-        # `script_location = .`, resolved against cwd — so cd into
-        # migrations/ first. `heads` (plural) applies all branch tips.
-        working-directory: migrations
-        run: uv run --project .. alembic upgrade heads
-
-      - name: Apply NFL schema (games/rosters_weekly/plays/... — F8)
-        # NFL ingestion DDL lives in schema.sql (not alembic), applied via
-        # `sibyl db nfl-init`. Idempotent (CREATE TABLE IF NOT EXISTS).
-        run: uv run sibyl db nfl-init
-
-      # setup-r intermittently fails on the gmk pool with "Failed to install
-      # R: sudo exit 100" — transient apt contention when several integration
-      # jobs hit apt concurrently (~33% of recent runs). One-shot retry: the
-      # first attempt is non-fatal; a second attempt clears the transient
-      # lock. Unblocks the COR-9 nightly-integration follow-up (audit
-      # 2026-05-29). Real durable fix is operator-side (runner CRAN apt).
-      - name: Setup R (for NFL minimal seed — F8)
-        id: setup-r-1
-        uses: r-lib/actions/setup-r@a51a8012b0aab7c32ef9d19bf54da93f3254335e # v2.11.4
-        continue-on-error: true
+          extras: --extra dev --extra deep
+      - name: Cache pytest (deep)
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
-          r-version: 'release'
-          use-public-rspm: true
-      - name: Setup R (retry after transient apt failure)
-        if: steps.setup-r-1.outcome == 'failure'
-        uses: r-lib/actions/setup-r@a51a8012b0aab7c32ef9d19bf54da93f3254335e # v2.11.4
-        with:
-          r-version: 'release'
-          use-public-rspm: true
-
-      - name: Install R packages (nflreadr + DB drivers)
+          path: .pytest_cache
+          key: pytest-${{ runner.os }}-${{ runner.name }}--deep-${{ github.sha }}
+          restore-keys: |
+            pytest-${{ runner.os }}-${{ runner.name }}--deep-
+      - name: pytest (deep — torch-gated DL experts)
+        # Scoped to the dirs/files containing the ~20 importorskip("torch")
+        # files (11 crypto + 6 equities + 2 learning + 1 scripts; counts as of
+        # 2026-06-02). crypto + equities/dl_experts are DL-dense so we run the
+        # whole dir (auto-covers new DL test files); learning + scripts have
+        # only a few torch files so we name them to avoid re-running those
+        # large dirs (the `test` shard already covers their non-torch tests).
+        # -p no:randomly for gating reproducibility (matches the `test` shards).
         run: |
-          Rscript -e 'install.packages(c("nflreadr","dplyr","DBI","RPostgres"), repos="https://packagemanager.posit.co/cran/__linux__/jammy/latest")'
-
-      - name: Seed NFL minimal data (F8 — A1 progress toward C11)
-        # One season (2024) of games + rosters_weekly. Idempotent. ~30s.
-        run: Rscript scripts/ci_seed_nfl_minimal.R --season 2024
-      - name: pytest -m integration
-        # `-o addopts=…` replaces the default `--disable-socket` so the
-        # postgres TCP fixture isn't blocked.
-        #
-        # Initial CI landing deselects three buckets of tests that fail
-        # against a fresh empty postgres:
-        #   1. NFL data tests — need `games` / `rosters_weekly` populated
-        #      by R-side nflfastR ingest. F8 wires
-        #      `scripts/ci_seed_nfl_minimal.R` as a pre-pytest step so
-        #      `test_futures.py`, `test_nfl_features.py`, and
-        #      `test_training.py` get a populated DB. The two
-        #      remaining NFL-ish ignores (`test_temporal_safety.py`,
-        #      `test_nfl_pipeline.py`) are still excluded — they depend
-        #      on PBP data the minimal seed doesn't load. Follow-up to
-        #      extend the seed if they're worth the +~30s of CI time.
-        #   2. Equities pipeline test — needs lightgbm (extras: crypto-ml,
-        #      not in current install set). File: test_equities_v5b_pipeline.py.
-        #      Follow-up: add `--extra crypto-ml` if equities integration
-        #      tests are worth the +2GB venv.
-        #   3. Pre-existing assertion drift surfaced for the first time
-        #      by this job (the code moved past the test expectations).
-        #      Remaining files: test_schema.py, test_nfl_pipeline.py.
-        #      Follow-up: each is its own bug — file separate issues.
-        #
-        #   4. pytest-asyncio event-loop interaction under `-n 2`:
-        #      execution/test_copy_trade_e2e.py — "There is no current
-        #      event loop in thread 'MainThread'". Likely fixture-scope
-        #      issue with pytest-asyncio + xdist. Follow-up to either
-        #      run serially or fix the fixture scope.
-        #
-        # Job-split (A11 H2): the xdist-safe pass excludes `-m serial`
-        # tests; a follow-up serial-only step runs them with -n 0. Tests
-        # are tagged `@pytest.mark.serial` when they read process-level
-        # state (env vars, singletons) that xdist neighbors can mutate.
-        # See docs/plans/test-ordering-flakiness.md.
-        #
-        # A1 progress toward C11:
-        #   * `test_equities_v5b_pipeline.py` re-enabled — `--extra crypto-ml`
-        #     above now installs lightgbm (A1b).
-        #   * `test_deployment_configs.py` re-enabled — assertion drift
-        #     fixed: v6→v7 production model per ADR-002 (A1c).
-        #   * `test_final11_integrity.py` re-enabled — mps device token
-        #     added; crypto trainer/model tests switched from class
-        #     source to module source after the DL-trainer extraction
-        #     refactor (F7).
-        #   * `test_risk_cascade.py` re-enabled — flash_crash composite
-        #     gating regression xfailed in-file (F7 follow-up).
-        #   * `risk/test_kill_switch_recovery.py` re-enabled — checklist
-        #     assertion updated to expect 'audit trail' guidance (PR #71
-        #     wired sibyl_events authoritatively); reconciliation_escalation
-        #     reason added to the trip-mechanism-skip branch (F7).
-        #   * `test_futures.py` + `test_nfl_features.py` + `test_training.py`
-        #     re-enabled — NFL minimal seed step above populates games +
-        #     rosters_weekly for season 2024 via nflreadr (F8).
-        #   * `test_nfl_pipeline.py` re-enabled — passes outright on the
-        #     F8 minimal seed (no extra data needed) (F10).
-        #   * `test_schema.py` + `test_temporal_safety.py` re-enabled —
-        #     specific tests that need NGS / PBP xfailed in-file with
-        #     clear data-extension reasons (F10).
-        #   * `execution/test_copy_trade_e2e.py` re-enabled — original
-        #     pytest-asyncio scope fear was wrong; 9 of 15 pass outright,
-        #     6 xfailed in-file on a separate execute_signal-returns-None
-        #     class of failure that needs copy-trade domain context
-        #     (F10 follow-up tracked in xfail reasons).
-        #
-        # **F13 regression (2026-05-21)**: under broader CI surface,
-        # 7 ADDITIONAL test_copy_trade_e2e tests hit "RuntimeError:
-        # There is no current event loop in thread 'MainThread'" —
-        # F10's "13 of 15 pass" measurement was from isolated runs;
-        # full CI exposes a deeper pytest-asyncio + xdist scope
-        # problem. Re-add to --ignore until the fixture scope is
-        # properly fixed (try with -n 0 in serial pass first). Tracked
-        # as F13 in TODOS.md.
-        # 2026-05-21 Tier-2: --ignore= list now lives in
-        # .github/deselect-ttls.yaml with per-entry TTLs. workflow-lint
-        # enforces TTLs aren't past; this step renders the live entries
-        # into --ignore= args via scripts/render_deselect_ignores.sh.
-        # Adding/removing an ignore = single YAML edit.
-        # `-p no:randomly`: disable pytest-randomly's per-CI-run shuffle
-        # for integration tests. Integration tests carry latent ordering
-        # coupling (PG fixture state, shared parquet writes, IPC files);
-        # randomly's reshuffle made failures non-reproducible — a passing
-        # PR could fail the next push on identical code. We accept the
-        # loss of independence-checking in exchange for deterministic
-        # CI. The unit suite continues to shuffle (it catches the same
-        # bugs there at much lower flake cost). ADR-006 §C11.
-        run: |
-          mapfile -t IGNORES < <(bash scripts/render_deselect_ignores.sh)
-          echo "Deferred ignores: ${IGNORES[*]:-<none>}"
-          uv run pytest tests/integration -m "integration and not serial" \
-            -o "addopts=-n 2 --maxfail=10 -p no:randomly" --tb=short \
-            "${IGNORES[@]}"
-
-      - name: pytest -m 'integration and serial' (single worker, A11 H2)
-        # Tests tagged @pytest.mark.serial run here with -n 0 to avoid
-        # process-state contamination from xdist neighbors. No-op until
-        # tests are tagged (today, zero integration tests carry the
-        # marker; unit-level NHL/MLB DB tests do). Adds <5s to CI even
-        # when populated. `-p no:randomly` mirrors the parallel pass —
-        # serial tests need deterministic order even more than xdist
-        # ones (no isolation buffer against ordering coupling).
-        run: |
-          uv run pytest tests/integration -m "integration and serial" \
-            -o "addopts=-n 0 --maxfail=10 -p no:randomly" --tb=short || \
-            test "$?" = 5  # exit-code 5 = no tests collected; benign
+          uv run pytest \
+            tests/unit/domains/crypto \
+            tests/unit/domains/equities/dl_experts \
+            tests/unit/domains/equities/test_conditional_autoencoder.py \
+            tests/unit/domains/equities/test_dl_factor_alpha.py \
+            tests/unit/domains/equities/test_temporal_fusion.py \
+            tests/unit/learning/test_discrete_tokenizer.py \
+            tests/unit/learning/test_temporal_contrastive.py \
+            tests/unit/learning/test_sequence_normalizer.py \
+            tests/unit/scripts/test_train_deep_hedger.py \
+            -q -n 2 -p no:randomly -m 'not integration and not serial'
+          uv run pytest \
+            tests/unit/domains/crypto \
+            tests/unit/domains/equities/dl_experts \
+            -q -n 0 -p no:randomly -m 'not integration and serial' || \
+              test "$?" = 5

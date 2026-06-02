@@ -102,6 +102,7 @@ pre-push: check
     # --- workflow + deploy gates (ci.yml workflow-lint job) ---
     bash scripts/check-cache-keys.sh .github/workflows
     bash scripts/check-action-pins.sh .github/workflows
+    bash scripts/test-session-guards.sh   # session-guard regression (26 cases)
     bash scripts/check_smoke_paths.sh
     # --- OCaml build+test (GAP-4): only when dune is installed locally ---
     @if command -v dune >/dev/null 2>&1; then \

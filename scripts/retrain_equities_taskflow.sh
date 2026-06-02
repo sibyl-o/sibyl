@@ -327,7 +327,9 @@ fi
 if ! stage_done commit; then
     log "[stage commit] git commit"
     cd "$REPO"
-    git add "models/equities_v9_$DATE_TAG" models/registry.json 2>&1 | tee -a "$LOG"
+    # ADR-011 Phase 1: registry.json is gitignored + PG is the registry source
+    # of truth — do not commit it. (The model dir is gitignored too.)
+    git add "models/equities_v9_$DATE_TAG" 2>&1 | tee -a "$LOG"
     if git diff --cached --quiet; then
         log "[stage commit] nothing to commit (already committed?)"
     else

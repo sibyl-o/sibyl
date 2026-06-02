@@ -1,0 +1,146 @@
+{
+  "_comment": "BAW American-call golden, pinned from the Python BAWPricer (reference of record; v16b features come from it). OCaml American.price_call matches to ~1e-9 (both use the erf-accurate norm_cdf). critical_price tolerance is looser: the early-exercise boundary equation is flat near its root, so S* is ill-conditioned. See ADR-009/010.",
+  "tolerances": {
+    "european_price": 1e-09,
+    "american_price": 1e-09,
+    "early_exercise_premium": 1e-09,
+    "critical_price": 0.0001
+  },
+  "vectors": [
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 100,
+        "tte_days": 30.0,
+        "vol": 0.3,
+        "rate": 0.05
+      },
+      "expected": {
+        "european_price": 3.6320671844517847,
+        "american_price": 3.6320671844517847,
+        "early_exercise_premium": 0.0,
+        "critical_price": 1000
+      }
+    },
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 110,
+        "tte_days": 90.0,
+        "vol": 0.3,
+        "rate": 0.05
+      },
+      "expected": {
+        "european_price": 2.802826969240673,
+        "american_price": 2.802826969240673,
+        "early_exercise_premium": 0.0,
+        "critical_price": 387.99091550335083
+      }
+    },
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 90,
+        "tte_days": 90.0,
+        "vol": 0.3,
+        "rate": 0.05
+      },
+      "expected": {
+        "european_price": 12.81824630895892,
+        "american_price": 12.81824630895892,
+        "early_exercise_premium": 0.0,
+        "critical_price": 317.44711253133516
+      }
+    },
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 100,
+        "tte_days": 7.0,
+        "vol": 0.65,
+        "rate": 0.05
+      },
+      "expected": {
+        "european_price": 3.63628098587224,
+        "american_price": 3.63628098587224,
+        "early_exercise_premium": 0.0,
+        "critical_price": 1000
+      }
+    },
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 100,
+        "tte_days": 365.0,
+        "vol": 1.0,
+        "rate": 0.05
+      },
+      "expected": {
+        "european_price": 39.84016248343717,
+        "american_price": 39.852604433277484,
+        "early_exercise_premium": 0.012441949840315658,
+        "critical_price": 1000
+      }
+    },
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 130,
+        "tte_days": 30.0,
+        "vol": 1.5,
+        "rate": 0.05
+      },
+      "expected": {
+        "european_price": 8.144178187770052,
+        "american_price": 8.144178188009201,
+        "early_exercise_premium": 2.391491449316163e-10,
+        "critical_price": 1300
+      }
+    },
+    {
+      "inputs": {
+        "spot": 60000,
+        "strike": 65000,
+        "tte_days": 30.0,
+        "vol": 0.65,
+        "rate": 0.05
+      },
+      "expected": {
+        "european_price": 2640.897680620481,
+        "american_price": 2640.897680620481,
+        "early_exercise_premium": 0.0,
+        "critical_price": 650000
+      }
+    },
+    {
+      "inputs": {
+        "spot": 60000,
+        "strike": 55000,
+        "tte_days": 90.0,
+        "vol": 0.8,
+        "rate": 0.03
+      },
+      "expected": {
+        "european_price": 11973.822273637252,
+        "american_price": 11973.822273652939,
+        "early_exercise_premium": 1.5686964616179466e-08,
+        "critical_price": 550000
+      }
+    },
+    {
+      "inputs": {
+        "spot": 100,
+        "strike": 80,
+        "tte_days": 1.0,
+        "vol": 0.3,
+        "rate": 0.05
+      },
+      "expected": {
+        "european_price": 20.01095815353399,
+        "american_price": 20.01095815353399,
+        "early_exercise_premium": 0.0,
+        "critical_price": 120.0
+      }
+    }
+  ]
+}

@@ -254,6 +254,30 @@ class TailRiskEstimator:
         )
         return True
 
+    def _shape_ci_via_rbridge(
+        self, losses: list[float], rbridge: Any
+    ) -> tuple[float, float] | None:
+        """The evd shape-xi confidence interval for the EWMA-weighted fit.
+
+        Used by :meth:`fit_weighted` to attach an uncertainty signal without
+        disturbing the weighted params. Fail-soft: returns ``None`` on any error
+        (R absent, worker crash, malformed/absent CI) — the weighted fit stands.
+        """
+        try:
+            res = rbridge.fit_evt(
+                losses,
+                quantile=self.config.cvar_confidence,
+                threshold_quantile=self.config.threshold_quantile,
+            )
+            lo, hi = res.get("shape_ci_lo"), res.get("shape_ci_hi")
+            if lo is not None and hi is not None:
+                return (float(lo), float(hi))
+        except Exception:
+            logger.debug(
+                "R EVT shape-CI fetch failed; weighted fit keeps scipy params", exc_info=True
+            )
+        return None
+
     @staticmethod
     def _compute_weights(
         n: int,
@@ -289,6 +313,8 @@ class TailRiskEstimator:
         self,
         daily_returns: list[float],
         timestamps: list[float] | None = None,
+        *,
+        rbridge: Any | None = None,
     ) -> None:
         """GPD fit with EWMA sample weights.
 
@@ -360,6 +386,14 @@ class TailRiskEstimator:
         self._n_exceed = len(exceedances)
         self._n_total = len(losses)
         self._fitted = True
+        # Keep the EWMA-weighted params (above) as the gate's tail estimate — that
+        # behaviour is unchanged. When the R worker is available, additionally
+        # capture the evd shape-xi confidence interval (which scipy can't give) as
+        # an uncertainty signal. It is fit on the unweighted POT, so it indicates
+        # tail-shape uncertainty rather than a CI on the weighted params exactly.
+        self._shape_ci = (
+            self._shape_ci_via_rbridge(losses, rbridge) if rbridge is not None else None
+        )
 
         if self._c >= 1.0:
             logger.warning(
@@ -500,9 +534,13 @@ class CVaRGate:
         window_selector: AdaptiveWindowSelector | None = None,
         event_bus: Any | None = None,
         domain: str | None = None,
+        rbridge: Any | None = None,
     ) -> None:
         self.config = config or TailRiskConfig()
         self._estimator = TailRiskEstimator(self.config)
+        # roadmap: warm R worker (evd) for the GPD tail-shape CI. None = scipy-only
+        # (fail-soft). Wired from cli/factory via get_rbridge().
+        self._rbridge = rbridge
         self._refit_interval = self.config.refit_interval_trades
         self._ewma_halflife = self.config.ewma_halflife_days
         self._min_refit_obs = self.config.min_refit_observations
@@ -516,11 +554,34 @@ class CVaRGate:
         # keep working unchanged.
         self._event_bus = event_bus
         self._domain = domain
+        # Live equity for cents-threshold conversion (updated by update_equity()).
+        # Seeded from config so callers that never call update_equity() are
+        # unaffected — fixes D8 (static equity_cents frozen at construction).
+        self._equity_cents: int = self.config.equity_cents
 
     @property
     def estimator(self) -> TailRiskEstimator:
         """Direct access to the underlying estimator."""
         return self._estimator
+
+    def update_equity(self, equity_cents: int) -> None:
+        """Update the portfolio equity used for CVaR cents-threshold conversion.
+
+        Call this whenever the kill switch reports a new equity value so the
+        elevated/extreme thresholds stay proportional to actual portfolio size.
+        The config default is preserved when this is never called (D8).
+
+        Args:
+            equity_cents: Current portfolio value in cents (must be > 0;
+                non-positive values are ignored with a warning).
+        """
+        if equity_cents <= 0:
+            logger.warning(
+                "CVaRGate.update_equity: ignoring non-positive value %d",
+                equity_cents,
+            )
+            return
+        self._equity_cents = equity_cents
 
     def update(
         self,
@@ -568,9 +629,9 @@ class CVaRGate:
 
         if self._ewma_halflife > 0:
             ts_window = self._timestamps[-effective_window:] if self._timestamps else None
-            self._estimator.fit_weighted(window, ts_window)
+            self._estimator.fit_weighted(window, ts_window, rbridge=self._rbridge)
         else:
-            self._estimator.fit(window)
+            self._estimator.fit(window, rbridge=self._rbridge)
 
     def check(self, signal: Signal) -> CVaRCheckResult:
         """Check if signal should be scaled/blocked due to tail risk.
@@ -587,7 +648,7 @@ class CVaRGate:
         try:
             cvar_cents = self._estimator.cvar_cents(
                 self.config.cvar_confidence,
-                self.config.equity_cents,
+                self._equity_cents,  # D8: live equity, not the static config seed
             )
         except ValueError:
             # shape >= 1.0 → infinite mean → extreme tail risk, block

@@ -468,6 +468,51 @@ def queue_cancel_impl(ticket_id: int) -> None:
     console.print(f"[yellow]cancelled ticket {ticket_id}[/]")
 
 
+def queue_reclaim_impl(
+    claimed_timeout_s: int | None,
+    in_progress_timeout_s: int | None,
+    max_retries: int | None,
+    limit: int | None,
+    json_out: bool,
+) -> None:
+    """sibyl research queue reclaim — recover tickets orphaned by crashed workers.
+
+    Requeues tickets stuck in claimed/in_progress past their age fence
+    (presumed-crashed worker), or dead-letters them to status='failed'
+    once retry_count hits max_retries. Driven on a cadence by
+    sibyl-research-reclaim.timer; also runs opportunistically inside
+    claim_next. Omitted options fall back to the SIBYL_RESEARCH_* env
+    defaults baked into ResearchQueue.reclaim_stale.
+    """
+    import json
+
+    from sibyl.research.queue import ResearchQueue
+
+    kwargs: dict = {}
+    if claimed_timeout_s is not None:
+        kwargs["claimed_timeout_s"] = claimed_timeout_s
+    if in_progress_timeout_s is not None:
+        kwargs["in_progress_timeout_s"] = in_progress_timeout_s
+    if max_retries is not None:
+        kwargs["max_retries"] = max_retries
+    if limit is not None:
+        kwargs["limit"] = limit
+
+    result = ResearchQueue().reclaim_stale(**kwargs)
+    if json_out:
+        print(json.dumps(result))
+        return
+    requeued = result["requeued"]
+    dead = result["dead_lettered"]
+    if not requeued and not dead:
+        console.print("[green]no stale claims to reclaim[/]")
+        return
+    console.print(
+        f"[yellow]reclaimed {len(requeued)} stale ticket(s)[/] -> requeued "
+        f"{requeued}; [red]dead-lettered {len(dead)}[/] {dead}"
+    )
+
+
 # ---- research promote (4-gate check before status transition) ---------
 
 

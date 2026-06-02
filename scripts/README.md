@@ -128,6 +128,17 @@ Scripts for experimental analysis and model development:
 | `check-deploy-extras.sh` | Drift detector: enforces deploy.conf only references `--extra prod` and prod covers every imported extra | run pre-commit / in CI; manual after pyproject.toml prod edits |
 | `research_digest.py` | Render last-24h research-loop activity as Markdown/JSON; thin CLI over `sibyl.research.digest_renderer` | `deploy/claude-routines/11-research-digest.sh` (daily Telegram) |
 
+### CI / infra guards (May 2026 audit)
+
+| Script | Purpose | Used by |
+|--------|---------|---------|
+| `gh_cache_gc.sh` | Keep GitHub Actions cache under the 10GB per-repo limit by deleting redundant entries per (runner, flavor) group; dry-run by default, `--apply` to delete | CI cache GC / manual |
+| `ci_green_check.sh` | Shared CI-green gate: checks EACH gating workflow (`CI` + `Test`) for a commit and requires ALL green; exit 0/1/2 for green/red/unverifiable | deploy gate / manual `ci_green_check.sh <sha> [repo]` |
+| `check_smoke_paths.sh` | Lint: verify every pytest smoke-test path referenced by deploy scripts resolves to a real file/dir (reds the PR before a deploy bricks) | CI workflow-lint / pre-commit |
+| `format_candidate_comment.py` | Render the candidate-backtest PR comment body from a verdicts JSON file (extracted from a workflow heredoc) | `.github/workflows/candidate-backtest.yml` |
+| `retire_legacy_guards.sh` | One-shot: retire the two legacy global session guards, leaving `_claude_git_pretool.sh` as the single enforcement layer | operator, post session-isolation merge |
+| `test-session-guards.sh` | Regression test for the sibyl session guards against a throwaway `/tmp` repo; run after editing any guard | manual / pre-commit |
+
 ### Safety
 
 The wallet scripts (`return_funds_to_ledger.py`, `swap_usdc_to_usdce.py`) default to **dry-run mode** and require explicit `--execute` to perform transactions.

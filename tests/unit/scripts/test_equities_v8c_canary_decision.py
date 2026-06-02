@@ -1,336 +1,182 @@
-"""Tests for scripts/equities_v8c_canary_decision.py.
-
-Three canonical scenarios:
-  1. PROMOTE — v8c beats v7 on 2+ metrics, no >10% regression
-  2. REJECT  — v8c regresses >10% on at least one metric
-  3. INSUFFICIENT_DATA — soak parquet missing or empty
-
-Also verifies:
-  - The date guard refuses early runs without --force
-  - The autopilot canary subprocess is invoked (via mock) on promote
-  - A markdown decision doc is always written
-  - An audit-trail JSONL entry is always appended
-"""
+"""Tests for ``scripts/equities_v8c_canary_decision.py`` (IC-ratio gate)."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
 import sys
-from datetime import UTC, date, datetime
+from datetime import date
 from pathlib import Path
-from unittest.mock import MagicMock
 
-import pandas as pd
 import pytest
 
-_SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+MODULE_PATH = REPO_ROOT / "scripts" / "equities_v8c_canary_decision.py"
+
+
+def _load_module():
+    spec = importlib.util.spec_from_file_location("equities_v8c_canary_decision", MODULE_PATH)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 @pytest.fixture
 def canary_module():
-    path = _SCRIPTS_DIR / "equities_v8c_canary_decision.py"
-    spec = importlib.util.spec_from_file_location("equities_v8c_canary_decision", path)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["equities_v8c_canary_decision"] = mod
-    spec.loader.exec_module(mod)
-    try:
-        yield mod
-    finally:
-        sys.modules.pop("equities_v8c_canary_decision", None)
+    return _load_module()
 
 
-# ---------------------------------------------------- parquet synth helpers
+def _soak_df(canary_module, *, ic_v7: float, ic_v8c: float, n_dates: int = 3):
+    """Build a soak DataFrame in the new IC schema (one row per variant×date)."""
+    import pandas as pd
 
-
-def _synth_soak_parquet(
-    path: Path,
-    *,
-    v7_metrics: dict[str, float],
-    v8c_metrics: dict[str, float],
-    n_days: int = 7,
-) -> None:
-    """Build a minimal soak parquet with identical rows per day."""
     rows = []
-    base = date(2026, 5, 14)
-    for i in range(n_days):
-        day = base.toordinal() + i
-        as_of = date.fromordinal(day).isoformat()
+    base = pd.Timestamp("2026-03-31")
+    for d in range(n_dates):
+        as_of = (base + pd.Timedelta(days=30 * d)).date().isoformat()
+        ratio = ic_v8c / ic_v7 if ic_v7 else 0.0
         rows.append(
             {
                 "as_of": as_of,
-                "variant": "equities_baseline",
-                "window_days": 14,
-                "n_fills": 30,
-                "rank_ic": v7_metrics["rank_ic"],
-                "sharpe": v7_metrics["sharpe"],
-                "hit_rate": v7_metrics["hit_rate"],
+                "variant": canary_module.V7_VARIANT,
+                "n_names": 400,
+                "rank_ic": ic_v7,
+                "ic_v7": ic_v7,
+                "ic_delta": 0.0,
+                "rank_ic_ratio": 1.0,
             }
         )
         rows.append(
             {
                 "as_of": as_of,
-                "variant": "equities_v8c_shadow",
-                "window_days": 14,
-                "n_fills": 30,
-                "rank_ic": v8c_metrics["rank_ic"],
-                "sharpe": v8c_metrics["sharpe"],
-                "hit_rate": v8c_metrics["hit_rate"],
+                "variant": canary_module.V8C_VARIANT,
+                "n_names": 400,
+                "rank_ic": ic_v8c,
+                "ic_v7": ic_v7,
+                "ic_delta": ic_v8c - ic_v7,
+                "rank_ic_ratio": ratio,
             }
         )
-    pd.DataFrame(rows).to_parquet(path, index=False)
+    return pd.DataFrame(rows)
 
 
-# ---------------------------------------------------------- date guard
+def test_evaluate_soak_promotes_when_ratio_above_threshold(canary_module):
+    # ic_ratio = 0.15 / 0.13 ≈ 1.15 >= 1.05 → promote
+    df = _soak_df(canary_module, ic_v7=0.13, ic_v8c=0.15)
+    result = canary_module.evaluate_soak(df)
+    assert result["decision"] == "promote"
+    assert result["ic_ratio"] == pytest.approx(0.15 / 0.13, abs=1e-6)
 
 
-def test_date_guard_refuses_early_without_force(tmp_path, canary_module):
+def test_evaluate_soak_rejects_real_world_v8c_underperforms(canary_module):
+    # The real situation: v8c 0.112 < v7 0.139 → ratio 0.81 → reject.
+    df = _soak_df(canary_module, ic_v7=0.139, ic_v8c=0.112)
+    result = canary_module.evaluate_soak(df)
+    assert result["decision"] == "reject"
+    assert result["ic_ratio"] == pytest.approx(0.112 / 0.139, abs=1e-6)
+
+
+def test_evaluate_soak_rejects_just_below_threshold(canary_module):
+    # ratio exactly 1.04 < 1.05 → reject (boundary).
+    df = _soak_df(canary_module, ic_v7=0.10, ic_v8c=0.104)
+    result = canary_module.evaluate_soak(df)
+    assert result["decision"] == "reject"
+
+
+def test_evaluate_soak_insufficient_data(canary_module):
+    import pandas as pd
+
+    df = pd.DataFrame(columns=["as_of", "variant", "rank_ic", "ic_v7", "ic_delta", "rank_ic_ratio"])
+    result = canary_module.evaluate_soak(df)
+    assert result["decision"] == "insufficient_data"
+
+
+def test_evaluate_soak_both_negative_does_not_misfire_promote(canary_module):
+    """Regression: two negative ICs give a spuriously positive ratio. v8c is
+    WORSE (more negative) than v7, so the gate must REJECT — not promote on the
+    >1 ratio. This is the real gmk case (v7≈-0.002, v8c≈-0.005)."""
+    df = _soak_df(canary_module, ic_v7=-0.002, ic_v8c=-0.0046)
+    result = canary_module.evaluate_soak(df)
+    assert result["decision"] == "reject"
+    # ratio is reported but must NOT drive the decision.
+    assert result["ic_ratio"] > 1.0  # the spurious-positive ratio
+    assert "non-positive" in result["reason"]
+
+
+def test_evaluate_soak_negative_baseline_is_untrustworthy_window(canary_module):
+    """v7 is the proven production model; a non-positive v7 IC means the soak
+    window is anomalous, so even a skilled v8c must NOT promote off it."""
+    df = _soak_df(canary_module, ic_v7=-0.01, ic_v8c=0.05)
+    result = canary_module.evaluate_soak(df)
+    assert result["decision"] == "reject"
+    assert "non-positive" in result["reason"]
+
+
+def test_evaluate_soak_skill_floor(canary_module):
+    """v8c beats a weak positive v7 by ratio but has no real skill (below the
+    floor) → reject."""
+    df = _soak_df(canary_module, ic_v7=0.005, ic_v8c=0.015)  # ratio 3.0 but <0.02
+    result = canary_module.evaluate_soak(df)
+    assert result["decision"] == "reject"
+    assert "skill floor" in result["reason"]
+
+
+def test_run_force_writes_doc_and_jsonl(tmp_path, canary_module):
+    df = _soak_df(canary_module, ic_v7=0.13, ic_v8c=0.15)
     parquet = tmp_path / "soak.parquet"
+    df.to_parquet(parquet)
     decisions = tmp_path / "decisions.jsonl"
     doc_dir = tmp_path / "docs"
 
-    with pytest.raises(RuntimeError, match="before soak end"):
-        canary_module.run(
-            today=date(2026, 5, 10),
-            parquet_path=parquet,
-            decisions_path=decisions,
-            doc_dir=doc_dir,
-            force=False,
-        )
-
-
-def test_date_guard_allows_force(tmp_path, canary_module):
-    parquet = tmp_path / "soak.parquet"
-    decisions = tmp_path / "decisions.jsonl"
-    doc_dir = tmp_path / "docs"
-
-    # No parquet → insufficient_data, but the call must NOT raise
     summary = canary_module.run(
-        today=date(2026, 5, 10),
+        today=date(2026, 5, 21),
         parquet_path=parquet,
         decisions_path=decisions,
         doc_dir=doc_dir,
         force=True,
+        dry_run=True,
     )
-    assert summary["decision"] == "insufficient_data"
-
-
-# ------------------------------------------------------ evaluate_soak logic
-
-
-def test_evaluate_soak_promote(canary_module, tmp_path):
-    parquet = tmp_path / "soak.parquet"
-    _synth_soak_parquet(
-        parquet,
-        v7_metrics={"rank_ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55},
-        v8c_metrics={"rank_ic": 0.13, "sharpe": 1.2, "hit_rate": 0.58},
-    )
-    df = pd.read_parquet(parquet)
-    result = canary_module.evaluate_soak(df)
-    assert result["decision"] == "promote"
-    # All three metrics should count as wins
-    assert set(result["wins"]) == {"rank_ic", "sharpe", "hit_rate"}
-    assert result["losses"] == []
-
-
-def test_evaluate_soak_reject_on_regression(canary_module, tmp_path):
-    parquet = tmp_path / "soak.parquet"
-    # v8c beats on rank_ic but regresses >10% on sharpe
-    _synth_soak_parquet(
-        parquet,
-        v7_metrics={"rank_ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55},
-        v8c_metrics={"rank_ic": 0.11, "sharpe": 0.80, "hit_rate": 0.56},
-    )
-    df = pd.read_parquet(parquet)
-    result = canary_module.evaluate_soak(df)
-    assert result["decision"] == "reject"
-    assert "sharpe" in result["losses"]
-
-
-def test_evaluate_soak_reject_insufficient_wins(canary_module, tmp_path):
-    parquet = tmp_path / "soak.parquet"
-    _synth_soak_parquet(
-        parquet,
-        v7_metrics={"rank_ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55},
-        v8c_metrics={"rank_ic": 0.11, "sharpe": 0.95, "hit_rate": 0.54},
-    )
-    df = pd.read_parquet(parquet)
-    result = canary_module.evaluate_soak(df)
-    assert result["decision"] == "reject"
-    # Only rank_ic is a win (1/3), below threshold of 2
-    assert result["wins"] == ["rank_ic"]
-
-
-def test_evaluate_soak_insufficient_data(canary_module, tmp_path):
-    parquet = tmp_path / "empty.parquet"
-    # Missing variant rows
-    pd.DataFrame(
-        [
-            {
-                "as_of": "2026-05-14",
-                "variant": "equities_baseline",
-                "window_days": 14,
-                "n_fills": 30,
-                "rank_ic": 0.1,
-                "sharpe": 1.0,
-                "hit_rate": 0.55,
-            }
-        ]
-    ).to_parquet(parquet, index=False)
-    df = pd.read_parquet(parquet)
-    result = canary_module.evaluate_soak(df)
-    assert result["decision"] == "insufficient_data"
-    assert "equities_v8c_shadow" in result["reason"]
-
-
-# ------------------------------------------------------ end-to-end scenarios
-
-
-def test_run_promote_invokes_autopilot_canary(tmp_path, canary_module):
-    parquet = tmp_path / "soak.parquet"
-    decisions = tmp_path / "decisions.jsonl"
-    doc_dir = tmp_path / "docs"
-    _synth_soak_parquet(
-        parquet,
-        v7_metrics={"rank_ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55},
-        v8c_metrics={"rank_ic": 0.13, "sharpe": 1.2, "hit_rate": 0.58},
-    )
-
-    calls: list[list[str]] = []
-
-    def fake_runner(cmd, **kwargs):
-        calls.append(cmd)
-        return MagicMock(returncode=0, stdout="promoted", stderr="")
-
-    summary = canary_module.run(
-        today=date(2026, 5, 21),
-        parquet_path=parquet,
-        decisions_path=decisions,
-        doc_dir=doc_dir,
-        force=False,
-        dry_run=False,
-        subprocess_runner=fake_runner,
-    )
-
     assert summary["decision"] == "promote"
-    # Markdown doc exists
-    doc_path = Path(summary["doc_path"])
-    assert doc_path.exists()
-    assert "PROMOTE" in doc_path.read_text().upper()
-    # JSONL audit entry appended
-    assert decisions.exists()
-    rec = json.loads(decisions.read_text().strip().splitlines()[-1])
-    assert rec["decision"] == "PROMOTE"
-    # autopilot canary was invoked
-    assert any("autopilot" in c and "canary" in c and "equities" in " ".join(c) for c in calls), (
-        f"expected autopilot canary invocation, got: {calls}"
-    )
-
-
-def test_run_reject_does_not_invoke_autopilot(tmp_path, canary_module, monkeypatch):
-    parquet = tmp_path / "soak.parquet"
-    decisions = tmp_path / "decisions.jsonl"
-    doc_dir = tmp_path / "docs"
-    _synth_soak_parquet(
-        parquet,
-        v7_metrics={"rank_ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55},
-        v8c_metrics={"rank_ic": 0.11, "sharpe": 0.80, "hit_rate": 0.56},
-    )
-
-    # Stub shadow-id resolution so the deprecate path is exercised
-    monkeypatch.setattr(canary_module, "_resolve_shadow_id", lambda: "equities_v8c")
-
-    calls: list[list[str]] = []
-
-    def fake_runner(cmd, **kwargs):
-        calls.append(cmd)
-        return MagicMock(returncode=0, stdout="deprecated", stderr="")
-
-    summary = canary_module.run(
-        today=date(2026, 5, 21),
-        parquet_path=parquet,
-        decisions_path=decisions,
-        doc_dir=doc_dir,
-        force=False,
-        dry_run=False,
-        subprocess_runner=fake_runner,
-    )
-
-    assert summary["decision"] == "reject"
-    # Ensure we did NOT invoke autopilot canary
-    assert not any("autopilot" in c for c in calls)
-    # Did invoke model deprecate
-    assert any("model" in c and "deprecate" in c and "equities_v8c" in c for c in calls), (
-        f"expected deprecate invocation, got: {calls}"
-    )
-
-
-def test_run_insufficient_data(tmp_path, canary_module):
-    parquet = tmp_path / "soak.parquet"
-    decisions = tmp_path / "decisions.jsonl"
-    doc_dir = tmp_path / "docs"
-
-    # No parquet file at all
-    summary = canary_module.run(
-        today=date(2026, 5, 21),
-        parquet_path=parquet,
-        decisions_path=decisions,
-        doc_dir=doc_dir,
-        force=False,
-        dry_run=False,
-    )
-    assert summary["decision"] == "insufficient_data"
-    # Still writes doc + audit
     assert Path(summary["doc_path"]).exists()
     assert decisions.exists()
+    # JSONL carries the IC scalars, not the old metric dicts.
+    rec = json.loads(decisions.read_text().splitlines()[-1])
+    assert "ic_ratio" in rec
+    assert "v7_metrics" not in rec
 
 
-def test_run_honours_early_demoted_flag(tmp_path, canary_module):
-    parquet = tmp_path / "soak.parquet"
+def test_run_refuses_before_soak_end_without_force(tmp_path, canary_module):
+    with pytest.raises(RuntimeError, match="before"):
+        canary_module.run(
+            today=date(2026, 5, 1),
+            parquet_path=tmp_path / "missing.parquet",
+            decisions_path=tmp_path / "decisions.jsonl",
+            doc_dir=tmp_path / "docs",
+            force=False,
+        )
+
+
+def test_early_demote_short_circuits(tmp_path, canary_module):
     decisions = tmp_path / "decisions.jsonl"
-    doc_dir = tmp_path / "docs"
-
-    # Seed parquet with *promote-worthy* numbers — but also seed the
-    # decisions JSONL with an early-stop trip.  The canary must honour
-    # the earlier recommendation and NOT promote.
-    _synth_soak_parquet(
-        parquet,
-        v7_metrics={"rank_ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55},
-        v8c_metrics={"rank_ic": 0.15, "sharpe": 1.4, "hit_rate": 0.60},
-    )
-    decisions.parent.mkdir(parents=True, exist_ok=True)
     decisions.write_text(
         json.dumps(
-            {
-                "as_of": "2026-05-10",
-                "ts": datetime.now(UTC).isoformat(),
-                "variant": "equities_v8c_shadow",
-                "decision": "RECOMMENDED_DEMOTE",
-                "reason": "rolling IC below 0.08",
-                "source": "equities_v8c_soak_monitor",
-            },
-            sort_keys=True,
+            {"as_of": "2026-05-18", "decision": "RECOMMENDED_DEMOTE", "reason": "IC floor breach"}
         )
         + "\n"
     )
-
-    calls: list[list[str]] = []
-
-    def fake_runner(cmd, **kwargs):
-        calls.append(cmd)
-        return MagicMock(returncode=0, stdout="", stderr="")
-
+    parquet = tmp_path / "soak.parquet"
+    # Even with a promote-looking parquet, the early-demote line wins.
+    df = _soak_df(canary_module, ic_v7=0.10, ic_v8c=0.30)
+    df.to_parquet(parquet)
     summary = canary_module.run(
         today=date(2026, 5, 21),
         parquet_path=parquet,
         decisions_path=decisions,
-        doc_dir=doc_dir,
-        force=False,
-        dry_run=True,  # prevent real deprecate
-        subprocess_runner=fake_runner,
+        doc_dir=tmp_path / "docs",
+        force=True,
+        dry_run=True,
     )
     assert summary["decision"] == "reject"
-    assert "early" in summary["reason"].lower()
-    # autopilot canary NOT invoked because we rejected
-    assert not any("autopilot" in c and "canary" in c for c in calls)
+    assert summary.get("early_demoted") is True

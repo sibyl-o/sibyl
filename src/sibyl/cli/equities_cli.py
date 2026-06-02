@@ -499,6 +499,23 @@ def score_equities_v7_impl(
     store = EquityDataStore(data_dir=data_dir)
     extractor = EquitiesFeatureExtractor()
 
+    # Single scoring timestamp — used for both the gkx as_of and the
+    # artifact's `as_of` so they cannot drift within one run.
+    _score_as_of = datetime.now(UTC)
+
+    # SPY series for gkx_* risk features (beta/coskewness/downside_beta).
+    # Loaded once; compute_gkx_features filters to <= as_of per ticker.
+    # This batch scorer builds feature vectors directly (not via
+    # model._extract_features), so it needs its own gkx wiring — without it
+    # the production Festina artifact serves all gkx_* (28% of v7 importance)
+    # as NaN. See compute_gkx_features / the gkx-parity work.
+    try:
+        spy_prices = store.load_prices("SPY")
+        if spy_prices.empty:
+            spy_prices = None
+    except Exception:
+        spy_prices = None
+
     console.print(
         f"[bold green]sibyl score-equities-v7[/] -- scoring {len(tickers)} tickers with {model_dir}"
     )
@@ -546,6 +563,24 @@ def score_equities_v7_impl(
                 feature_errors.append(ticker)
                 continue
 
+            # gkx_* firm characteristics — the production Festina path. Scored
+            # live (as_of=now, full-history prices → PIT-consistent). Restores
+            # ~28% of v7 importance that this batch scorer served as NaN.
+            try:
+                from sibyl.domains.equities.firm_characteristics import compute_gkx_features
+
+                features.update(
+                    compute_gkx_features(
+                        prices,
+                        fund_dict,
+                        ticker,
+                        str(_score_as_of.date()),
+                        spy_prices=spy_prices,
+                    )
+                )
+            except Exception:
+                logger.debug("gkx computation failed for %s", ticker, exc_info=True)
+
             batch_rows.append({fn: features.get(fn, float("nan")) for fn in feature_names})
             batch_tickers.append(ticker)
 
@@ -576,7 +611,7 @@ def score_equities_v7_impl(
         console.print("[red]No tickers scored successfully.[/]")
         raise typer.Exit(code=1)
 
-    as_of = datetime.now(UTC)
+    as_of = _score_as_of
     artifact = {
         "as_of": as_of.isoformat(),
         "source": "equities_v7",

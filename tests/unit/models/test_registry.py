@@ -76,6 +76,29 @@ class TestRegistryOperations:
         reg = ModelRegistry(path=tmp_path / "registry.json")
         assert reg.get("nonexistent") is None
 
+    def test_tags_round_trip_through_json(self, tmp_path):
+        """ADR-005 §5: the `tags` field must survive register → save → reload,
+        else dl_expert-tagged cohort models are invisible to count_dl_experts
+        (the gate for DirichletStacker / deep-hedger NN / PPO RL)."""
+        path = tmp_path / "registry.json"
+        reg = ModelRegistry(path=path)
+        reg.register(_make_entry("crypto_tft_v17", tags=["dl_expert"]))
+        # Reload from disk via a fresh registry instance.
+        reloaded = ModelRegistry(path=path).get("crypto_tft_v17")
+        assert reloaded is not None
+        assert reloaded.tags == ["dl_expert"]
+
+    def test_dl_expert_tag_counted_end_to_end(self, tmp_path):
+        """Register a dl_expert-tagged entry → count_dl_experts sees it
+        through the real ModelEntry serialization (not a hand-written dict)."""
+        from sibyl.learning.adr005_gate import count_dl_experts
+
+        path = tmp_path / "registry.json"
+        reg = ModelRegistry(path=path)
+        reg.register(_make_entry("crypto_tft_v17", tags=["dl_expert"]))
+        reg.register(_make_entry("crypto_v5"))  # untagged
+        assert count_dl_experts(path) == 1
+
     def test_register_invalid_status(self, tmp_path):
         reg = ModelRegistry(path=tmp_path / "registry.json")
         entry = _make_entry(status="invalid")
@@ -321,6 +344,26 @@ class TestScanModelsDir:
         assert entry.version == 1
         assert entry.n_features == 28
         assert entry.metrics["accuracy"] == 0.784
+
+    def test_scan_pg_backend_upserts_db_and_writes_no_file(self, tmp_path, monkeypatch):
+        """ADR-011 Phase 1: under the pg backend, scan_models_dir upserts each
+        entry to PostgreSQL and does NOT author registry.json."""
+        from unittest.mock import Mock
+
+        models_dir = tmp_path / "models"
+        models_dir.mkdir()
+        self._create_crypto_model(models_dir, "crypto_v1", {"accuracy": 0.7})
+        reg_path = models_dir / "registry.json"
+
+        mock_db = Mock()
+        mock_db.fetch_one_dict.return_value = None  # get() -> no existing entry
+        monkeypatch.setattr("sibyl.db.get_db", lambda: mock_db)
+        monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "pg")
+
+        ModelRegistry.scan_models_dir(models_dir, registry_path=reg_path)
+
+        assert not reg_path.exists(), "registry.json must not be written under pg"
+        assert mock_db.execute.called, "scanned entry should be upserted to PG"
 
     def test_scan_nfl_model(self, tmp_path):
         models_dir = tmp_path / "models"

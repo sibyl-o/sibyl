@@ -145,6 +145,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read   # actions/checkout (job-level perms REPLACE the workflow default, so re-declare it)
       actions: write   # gh cache delete
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -203,11 +204,20 @@ jobs:
           name: todos-stale
           path: todos-stale.txt
 
+  # COR-9 (audit 2026-05-29): run the full integration suite against main's
+  # tip off-hours via the same reusable workflow ci.yml uses on PRs. Closes
+  # the squash-merge coverage gap — the merged main sha differs from the
+  # PR-head sha that ran integration. Non-paging (notify-red fires on
+  # CI/Test only, not Nightly), so an intermittent R-install flake here is
+  # tolerable rather than blocking.
+  integration:
+    uses: ./.github/workflows/integration.yml
+
   # Sticky-issue report — one `nightly-report` issue per repo, updated in
   # place. Depends on the metric-producing jobs so the report reflects this
   # run, not a stale one.
   report:
-    needs: [full-suite, coverage, pip-audit, runner-roll-call, todos-stale-check]
+    needs: [full-suite, coverage, integration, pip-audit, runner-roll-call, todos-stale-check]
     if: always()
     runs-on: self-hosted
     timeout-minutes: 5
@@ -226,6 +236,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FULL_SUITE_RESULT: ${{ needs.full-suite.result }}
           COVERAGE_RESULT: ${{ needs.coverage.result }}
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
           PIP_AUDIT_RESULT: ${{ needs.pip-audit.result }}
           ROLL_CALL_RESULT: ${{ needs.runner-roll-call.result }}
         run: bash scripts/post_nightly_report.sh

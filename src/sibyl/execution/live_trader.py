@@ -244,8 +244,22 @@ class LiveTrader:
                     self._approval_gate.threshold_usd,
                     session_id,
                 )
-        except Exception as exc:  # noqa: BLE001 — gate must never block startup
-            logger.warning("trade-approval gate disabled (init failed: %s)", exc)
+        except Exception as exc:  # noqa: BLE001
+            if self._config.mode == "live":
+                # Fail-closed: a live trader without its approval gate is a
+                # safety hole (D3). Raise so __init__ never completes and the
+                # event loop never starts. For paper/observe/off modes the gate
+                # is best-effort — a substrate outage must not kill a paper run.
+                raise RuntimeError(
+                    "trade-approval gate failed to initialise in live mode — "
+                    f"refusing to start without safety gate: {exc}"
+                ) from exc
+            logger.warning(
+                "trade-approval gate disabled (init failed: %s); "
+                "proceeding because mode=%s is not live",
+                exc,
+                self._config.mode,
+            )
             self._approval_gate = None
         self._price_feed = price_feed
         self._price_history = price_history
@@ -353,6 +367,14 @@ class LiveTrader:
             except ImportError:
                 pass
 
+        # Watchdog cycle-progress timestamps (monotonic). The dedicated
+        # _watchdog_heartbeat_loop reads these to decide whether to feed the
+        # systemd watchdog: it pings while idle/healthy but withholds the ping
+        # once a single poll cycle has been running longer than
+        # _WATCHDOG_MAX_CYCLE_SECONDS, so a wedged cycle is still restarted.
+        self._cycle_start_monotonic: float | None = None
+        self._cycle_end_monotonic: float = 0.0
+
         # Fill dedup: prevent double-counting if callback fires twice for same order
         self._processed_fill_ids: set[str] = set()
         self._max_fill_id_cache = 10_000  # Prevent unbounded growth
@@ -421,6 +443,103 @@ class LiveTrader:
         return frozenset(self._clients.keys())
 
     # ------------------------------------------------------------------
+    # Shadow paper-ledger producer (ADR-009 phase 2)
+    # ------------------------------------------------------------------
+
+    def _ledger_account(self) -> str:
+        """Ledger ``account`` tag for this trader — 'live' or 'paper'.
+
+        The shadow ledger keys on ``UNIQUE(domain, account, idempotency_key)``.
+        Without distinguishing live from paper, a live and a paper book for the
+        same domain would collide on identical (domain, idempotency_key) — so
+        the account tag (ADR-009 A1) keeps the two books' events separate. The
+        live producers are not paper-gated; the account tag is what makes them
+        safe to run in both modes.
+        """
+        return "live" if getattr(self._config, "mode", "") == "live" else "paper"
+
+    def _shadow_ledger_fill(self, order: Any, fill_price: int) -> None:
+        """Append a fill to the shadow paper-ledger event log.
+
+        ADR-009 phase 2: gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1`` and
+        fully fail-soft — the append-only log runs ALONGSIDE the authoritative
+        PnLTracker so a fold can be validated against it before any cutover.
+        Never affects the trading path: any error is swallowed, and the flag
+        is off by default. Fires for BOTH paper and live traders; the account
+        tag (``_ledger_account``) keeps the two books' events distinct.
+        """
+        import os
+
+        if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+            return
+        try:
+            from sibyl.learning.paper_ledger import (
+                LedgerEvent,
+                append_event,
+                idempotency_key,
+            )
+
+            domain = getattr(self._config, "domain", "") or "unknown"
+            side = getattr(order.side, "value", str(order.side))
+            occurred = datetime.now(UTC)
+            append_event(
+                LedgerEvent(
+                    domain=domain,
+                    account=self._ledger_account(),
+                    event_type="fill",
+                    contract_id=order.contract_id,
+                    side=side,
+                    quantity=order.filled_quantity,
+                    price_cents=fill_price,
+                    occurred_at=occurred,
+                    idempotency_key=idempotency_key(
+                        "fill", order.contract_id, occurred, order.order_id
+                    ),
+                )
+            )
+        except Exception:  # pragma: no cover — shadow path must never break trading
+            logger.debug("shadow paper-ledger append failed", exc_info=True)
+
+    def _shadow_ledger_settlement(
+        self, contract_id: str, domain: str, market_outcome_yes: bool, pnl_cents: int
+    ) -> None:
+        """Append a settlement to the shadow paper-ledger event log.
+
+        ADR-009 phase 2, gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1``,
+        fail-soft. ``price_cents`` encodes the market outcome (100 = YES, 0 =
+        NO) so the fold's ``settle_contract`` reproduces the live realized P&L;
+        ``realized_pnl_cents`` carries the realized delta for cross-check.
+        """
+        import os
+
+        if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+            return
+        try:
+            from sibyl.learning.paper_ledger import (
+                LedgerEvent,
+                append_event,
+                idempotency_key,
+            )
+
+            occurred = datetime.now(UTC)
+            append_event(
+                LedgerEvent(
+                    domain=domain or "unknown",
+                    account=self._ledger_account(),
+                    event_type="settlement",
+                    contract_id=contract_id,
+                    side="",  # settle_contract derives favorability from the held lot
+                    quantity=0,
+                    price_cents=100 if market_outcome_yes else 0,
+                    realized_pnl_cents=pnl_cents,
+                    occurred_at=occurred,
+                    idempotency_key=idempotency_key("settlement", contract_id, occurred),
+                )
+            )
+        except Exception:  # pragma: no cover — shadow path must never break trading
+            logger.debug("shadow paper-ledger settlement append failed", exc_info=True)
+
+    # ------------------------------------------------------------------
     # Checkpoint helper
     # ------------------------------------------------------------------
 
@@ -435,6 +554,27 @@ class LiveTrader:
         """
         if not self._config.checkpoint_path:
             return
+        # Accounting self-consistency (audit 2026-05-30 'loud-failure
+        # backstop'): the tracker's books must balance — cash + open cost
+        # basis - realized == initial. A non-zero residual is the signature
+        # of a store mutated without its counterpart. SOFT only: log a
+        # warning (never raise — a ≤1¢/settlement H6 rounding artifact is
+        # expected) so silent divergence becomes visible in the journal.
+        try:
+            ok, residual = self._pnl_tracker.check_accounting_consistency(tolerance_cents=5)
+            if not ok:
+                logger.warning(
+                    "pnl_tracker accounting residual=%d¢ (cash=%d open_basis=%d "
+                    "realized=%d initial=%d) — books don't balance; possible "
+                    "store-divergence bug",
+                    residual,
+                    self._pnl_tracker._cash_cents,
+                    self._pnl_tracker.open_cost_basis_cents(),
+                    self._pnl_tracker.realized_pnl_cents,
+                    self._pnl_tracker._initial_equity_cents,
+                )
+        except Exception:  # pragma: no cover — diagnostic must never break save
+            logger.debug("accounting consistency check failed", exc_info=True)
         try:
             ks_state = self._risk_manager.kill_switch.snapshot_state()
             dd_state = self._drawdown_monitor.snapshot_state() if self._drawdown_monitor else None
@@ -611,25 +751,36 @@ class LiveTrader:
         if getattr(self._config, "ipc_heartbeat_interval_seconds", 0) > 0:
             self._tasks.append(asyncio.create_task(self._ipc_heartbeat_loop()))
 
+        # Kick the heartbeat loop (feeds the systemd watchdog on its own
+        # clock, decoupled from poll_interval_seconds). Without this a
+        # daily-cadence trader (equities, poll_interval=86400) can never feed a
+        # 30-min WatchdogSec from inside the poll loop, so systemd SIGABRTs it
+        # ~48×/day. See _watchdog_heartbeat_loop.
+        if self._sd_notify and self._watchdog_usec() > 0:
+            self._tasks.append(asyncio.create_task(self._watchdog_heartbeat_loop()))
+
         while self._running:
             try:
                 from sibyl.log_config import log_timing
 
+                self._cycle_start_monotonic = time.monotonic()
                 with log_timing(logger, "poll_cycle", cycle=self._cycles + 1):
                     await self._poll_cycle()
+                self._cycle_end_monotonic = time.monotonic()
+                self._cycle_start_monotonic = None
 
                 # Hot-reload when supervisor sends SIGUSR1
                 if self._reload_requested:
                     self._apply_config_reload()
                     self._apply_override_reload()
                     self._reload_requested = False
-
-                # Tell systemd watchdog we're alive
-                if self._sd_notify:
-                    self._sd_notify("WATCHDOG=1")
             except asyncio.CancelledError:
                 break
             except Exception as exc:
+                # Cycle raised — clear the in-flight marker so the watchdog
+                # heartbeat doesn't misread a failed cycle as a wedged one.
+                # The error itself is handled by the kill-switch path below.
+                self._cycle_start_monotonic = None
                 self._api_errors += 1
                 logger.exception("Error in poll cycle")
                 if getattr(exc, "transient", False):
@@ -1631,6 +1782,11 @@ class LiveTrader:
             fill_price,
             order.filled_quantity,
         )
+        # Shadow paper-ledger producer (ADR-009 phase 2, off by default).
+        # Appends the same fill to the append-only event log so a fold can be
+        # validated against the live tracker before any cutover. Fail-soft +
+        # flag-gated — never affects the trading path.
+        self._shadow_ledger_fill(order, fill_price)
         # Broker positions just changed — flag so the next _poll_cycle
         # iteration re-fetches positions before evaluating the next
         # contract.
@@ -1789,6 +1945,89 @@ class LiveTrader:
     # Background tasks
     # ------------------------------------------------------------------
 
+    # Hard ceiling on how long a single poll cycle may run before the
+    # watchdog heartbeat withholds its ping (letting systemd SIGABRT a
+    # genuinely wedged cycle). Generous vs the slowest observed equities
+    # cycle (~41s with Alpaca rate-limit backoff) so normal operation never
+    # trips it, but far below any sane WatchdogSec so a real hang is caught.
+    _WATCHDOG_MAX_CYCLE_SECONDS: float = 600.0
+
+    @staticmethod
+    def _watchdog_usec() -> int:
+        """systemd's WatchdogSec for this unit, in microseconds (0 if unset).
+
+        systemd exports ``WATCHDOG_USEC`` (and ``WATCHDOG_PID`` on newer
+        versions) into the service environment when ``WatchdogSec=`` is
+        configured. Returns 0 when not running under a watchdog-enabled unit
+        (manual runs, tests, units without WatchdogSec) so the heartbeat loop
+        is simply never started.
+        """
+        import os
+
+        raw = os.environ.get("WATCHDOG_USEC", "").strip()
+        if not raw:
+            return 0
+        try:
+            usec = int(raw)
+        except ValueError:
+            return 0
+        # WATCHDOG_PID, when present, scopes the watchdog to a specific PID —
+        # honor it so a heartbeat from a forked child doesn't count.
+        wd_pid = os.environ.get("WATCHDOG_PID", "").strip()
+        if wd_pid and wd_pid != str(os.getpid()):
+            return 0
+        return max(0, usec)
+
+    async def _watchdog_heartbeat_loop(self) -> None:
+        """Feed the systemd watchdog on its own clock, not the poll cadence.
+
+        Pings ``WATCHDOG=1`` every ``WATCHDOG_USEC / 2`` (the conventional
+        half-interval safety margin), independent of
+        ``poll_interval_seconds``. This is what lets a daily-cadence trader
+        (equities, ``poll_interval=86400``) coexist with a 30-min
+        ``WatchdogSec`` — the old per-cycle ping inside ``run()`` could only
+        fire once a day, so systemd SIGABRT'd the process ~48×/day.
+
+        Liveness is *gated on cycle progress*, so the watchdog keeps its real
+        meaning: if a single poll cycle has been in-flight longer than
+        ``_WATCHDOG_MAX_CYCLE_SECONDS``, the ping is withheld and systemd
+        restarts the wedged process. An idle trader between daily polls
+        (no cycle in flight) is healthy and keeps pinging.
+        """
+        usec = self._watchdog_usec()
+        if usec <= 0 or not self._sd_notify:
+            return
+        # Half-interval, floored at 1s so tiny test/edge configs still tick.
+        interval_s = max(1.0, (usec / 1_000_000.0) / 2.0)
+        logger.info(
+            "watchdog heartbeat loop started (WatchdogSec=%.0fs, ping every %.0fs)",
+            usec / 1_000_000.0,
+            interval_s,
+        )
+        while self._running:
+            try:
+                await asyncio.sleep(interval_s)
+                if not self._running:
+                    break
+                in_flight = self._cycle_start_monotonic
+                if in_flight is not None:
+                    elapsed = time.monotonic() - in_flight
+                    if elapsed > self._WATCHDOG_MAX_CYCLE_SECONDS:
+                        # Wedged cycle — withhold the ping so systemd restarts
+                        # us. Log loudly; this is a real fault, not idle time.
+                        logger.error(
+                            "watchdog: poll cycle in-flight %.0fs > %.0fs ceiling — "
+                            "withholding WATCHDOG=1 to force systemd restart",
+                            elapsed,
+                            self._WATCHDOG_MAX_CYCLE_SECONDS,
+                        )
+                        continue
+                self._sd_notify("WATCHDOG=1")
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                logger.debug("watchdog heartbeat tick failed", exc_info=True)
+
     async def _equity_snapshot_loop(self) -> None:
         """Periodic equity recording for monitoring."""
         while self._running:
@@ -1855,6 +2094,45 @@ class LiveTrader:
                                 "Reconciler local-state refresh failed",
                                 exc_info=True,
                             )
+                    # D10: read OCaml DX positions and feed both the risk manager
+                    # (consolidated exposure) and the reconciler (surface DX drift
+                    # as a discrepancy). No-op when DXBridge isn't configured
+                    # (_dx_bridge is None — the default).
+                    if self._dx_bridge is not None:
+                        try:
+                            dx_ledger = self._dx_bridge.read_positions()
+                            if dx_ledger is not None:
+                                from sibyl.markets.base import Position as _Pos
+                                from sibyl.markets.base import Side as _Side
+
+                                dx_mkt_positions: list[_Pos] = []
+                                for entry in dx_ledger.positions:
+                                    try:
+                                        dx_mkt_positions.append(
+                                            _Pos(
+                                                contract_id=entry.instrument,
+                                                side=_Side.BUY,  # OCaml long positions
+                                                quantity=abs(int(entry.quantity)),
+                                                avg_entry_cents=int(entry.avg_price_cents),
+                                                domain="dx",
+                                                asset_class=entry.asset_class or "",
+                                            )
+                                        )
+                                    except Exception:
+                                        logger.debug(
+                                            "DX position entry conversion failed: %r",
+                                            entry,
+                                        )
+                                self._risk_manager.update_external_positions(dx_mkt_positions)
+                            else:
+                                # No file yet — clear stale external positions so the
+                                # risk manager doesn't hold OCaml state across a DX
+                                # restart that hasn't written.
+                                self._risk_manager.update_external_positions([])
+                            if hasattr(self._reconciler, "update_dx_positions"):
+                                self._reconciler.update_dx_positions(dx_ledger)
+                        except Exception:
+                            logger.debug("DX position read/refresh failed", exc_info=True)
                     report = await self._reconciler.run(
                         auto_fix=auto_fix,
                     )
@@ -1959,13 +2237,31 @@ class LiveTrader:
                     else:
                         self._consecutive_recon_critical = 0
                 else:
-                    # Fallback: basic position/balance check
-                    positions = await self._client.get_positions()
-                    balance = await self._client.get_balance_cents()
+                    # Fallback: basic position/balance check across ALL venues.
+                    # Single-venue traders have one entry so behaviour is
+                    # identical to the pre-fix direct call. Multi-venue traders
+                    # (ADR-003 Phase 1: ibkr+kraken) previously polled only the
+                    # primary venue, so secondary-venue drift was invisible on
+                    # this path — now all venues are covered (D11), mirroring the
+                    # per-venue iteration used elsewhere in the loop.
+                    total_positions = 0
+                    total_balance = 0
+                    for venue, cli in self._clients.items():
+                        try:
+                            venue_positions = await cli.get_positions()
+                            venue_balance = await cli.get_balance_cents()
+                            total_positions += len(venue_positions)
+                            total_balance += venue_balance
+                        except Exception:
+                            logger.debug(
+                                "Reconciliation fallback: venue %s query failed",
+                                venue,
+                                exc_info=True,
+                            )
                     logger.info(
                         "Reconciliation: %d positions, balance=%d¢",
-                        len(positions),
-                        balance,
+                        total_positions,
+                        total_balance,
                     )
             except asyncio.CancelledError:
                 break
@@ -2322,41 +2618,55 @@ class LiveTrader:
                     except Exception:  # pragma: no cover — defensive
                         pass
 
-                    # Audit 2026-05-24 §1.3: when sig_data lost the `side`
-                    # field (typically from positions checkpointed before
-                    # side-tracking was added), publishing with side=""
-                    # caused EXPLAIN consumers to flag every such settlement
-                    # as anomalous — engine of the MLB cascade producing
-                    # 22 tickets/hour. Fallback: try the static
-                    # ticker→domain resolver to infer YES for Kalshi binary
-                    # contracts (the dominant pattern: a position is opened
-                    # by buying the YES side of one contract). If even that
-                    # can't resolve, skip publish + log a warning rather
-                    # than publishing a corrupt event.
+                    # Audit 2026-05-24 §1.3 → MEDIUM-3 (2026-05-30): when
+                    # sig_data lost the `side` field (positions checkpointed
+                    # before side-tracking), publishing with side="" used to
+                    # make EXPLAIN consumers flag every such settlement as
+                    # anomalous — the MLB cascade of 22 tickets/hour. The old
+                    # fix DROPPED the event, which also starved the counting
+                    # subscribers (PerModelTracker, ValidatorOutcomeRecorder)
+                    # and undercounted realized P&L vs the money side. Now we
+                    # always publish — money mutation and bus publish are
+                    # all-or-nothing — but mark side_known=False so EXPLAIN
+                    # consumers opt out (they can't explain a side-less loss)
+                    # while counting subscribers still receive it. We still
+                    # try to infer a side for Kalshi binary contracts (the
+                    # dominant YES-open pattern) before falling back.
                     side = sig_data.get("side", "") or ""
+                    side_known = bool(side)
                     if not side:
-                        side = self._infer_side_from_contract(contract_id, domain) or ""
-                    if not side:
+                        inferred = self._infer_side_from_contract(contract_id, domain) or ""
+                        if inferred:
+                            side = inferred
+                            side_known = True
+                    if not side_known:
                         logger.warning(
-                            "settlement.publish_skipped contract=%s domain=%s "
-                            "reason=empty_side (audit trail still recorded; "
-                            "bus event suppressed to avoid EXPLAIN cascade)",
+                            "settlement.side_unknown contract=%s domain=%s "
+                            "(published with side_known=False — counted by "
+                            "money/learning subscribers, EXPLAIN opted out)",
                             contract_id,
                             domain,
                         )
-                    else:
-                        self._settlement_bus.publish(
-                            SettlementEvent(
-                                contract_id=contract_id,
-                                predicted_prob=sig_data.get("model_prob", 0.5),
-                                outcome=favorable,
-                                realized_pnl_cents=pnl,
-                                side=side,
-                                domain=domain,
-                                settled_at=datetime.now(UTC),
-                                trace_id=settlement_trace_id,
-                            )
+                    self._settlement_bus.publish(
+                        SettlementEvent(
+                            contract_id=contract_id,
+                            predicted_prob=sig_data.get("model_prob", 0.5),
+                            outcome=favorable,
+                            realized_pnl_cents=pnl,
+                            side=side,
+                            domain=domain,
+                            settled_at=datetime.now(UTC),
+                            trace_id=settlement_trace_id,
+                            side_known=side_known,
                         )
+                    )
+
+                # Shadow paper-ledger producer (ADR-009 phase 2, off by
+                # default). `favorable` here is the market_outcome_yes value
+                # passed to settle_contract, so the fold replays the identical
+                # settlement. Outside the bus block so it fires even when the
+                # bus is absent.
+                self._shadow_ledger_settlement(contract_id, domain, favorable, pnl)
 
                 # Remove from active contract list
                 if contract_id in self._config.contract_ids:

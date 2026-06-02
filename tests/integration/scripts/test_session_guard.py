@@ -29,6 +29,21 @@ SESSION_START = SCRIPTS_DIR / "session_start_assert.sh"
 INSTALL_HOOK = SCRIPTS_DIR / "install-session-hook.sh"
 
 
+@pytest.fixture(autouse=True)
+def _clear_guard_escape_vars(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Hermetic: a leaked SIBYL_SESSION_GUARD_DISABLE (etc.) in the runner env
+    # would disable the very guards these tests assert on → silent false-green
+    # (the 2026-05-30 footgun where it was set process-wide for a whole
+    # session). Clear them so the guard subprocesses always run for real.
+    for var in (
+        "SIBYL_SESSION_GUARD_DISABLE",
+        "SIBYL_ALLOW_MAIN_GIT",
+        "SIBYL_BRANCH_GUARD_DISABLE",
+        "SIBYL_SESSION_ENTER_GUARD_DISABLE",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+
 def _run(
     cmd: list[str],
     cwd: Path,
@@ -93,7 +108,9 @@ def test_guard_blocks_claude_branch_commit_from_main(repo: Path) -> None:
     _run(["git", "add", "f.txt"], cwd=repo, check=True)
     r = _run(["git", "commit", "-m", "should-fail"], cwd=repo)
     assert r.returncode != 0, r.stdout + r.stderr
-    assert "claude/* commits forbidden from main checkout" in r.stderr
+    # Guard is branch-agnostic now (2026-05-29/30): any non-main branch in the
+    # main checkout is blocked, message no longer says "claude/*".
+    assert "forbidden from the main checkout" in r.stderr
 
 
 def test_guard_allows_main_branch_commit_from_main(repo: Path) -> None:
@@ -208,7 +225,7 @@ def test_session_start_aborts_main_checkout_on_claude_branch(repo: Path) -> None
     _run(["git", "checkout", "-qb", "claude/main-precursor"], cwd=repo, check=True)
     r = _run([str(SESSION_START)], cwd=repo)
     assert r.returncode == 2, r.stdout + r.stderr
-    assert "main checkout sitting on claude/* branch" in r.stderr
+    assert "MAIN CHECKOUT on" in r.stderr  # branch-agnostic banner (2026-05-30)
 
 
 def test_session_start_clean_main(repo: Path) -> None:
@@ -358,4 +375,4 @@ def test_install_hook_on_main_checkout(repo: Path) -> None:
     _run(["git", "add", "f.txt"], cwd=repo, check=True)
     commit = _run(["git", "commit", "-m", "should-fail"], cwd=repo)
     assert commit.returncode != 0, commit.stdout + commit.stderr
-    assert "claude/* commits forbidden" in commit.stderr
+    assert "forbidden from the main checkout" in commit.stderr  # branch-agnostic

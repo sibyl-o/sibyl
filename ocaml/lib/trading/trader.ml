@@ -51,6 +51,21 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; mutable pending_slices : pending_slice list
     ; mutable last_regime : Regime.regime_state option
     ; mutable local_positions : position list  (** Locally tracked positions for reconciliation *)
+    ; mutable consecutive_ipc_stale : int
+      (** Cross-cycle count of consecutive stale/missing IPC cycles (roadmap D2
+          staleness circuit-breaker). Reset to 0 on the first fresh cycle. *)
+    ; mutable pnl_accumulator : Pnl_attribution.accumulator
+      (** Running cumulative Greek-P&L attribution (roadmap D4 daily publish). *)
+    ; mutable last_attr_date : string
+      (** UTC YYYY-MM-DD of the last P&L-attribution publish; "" = never. *)
+    ; mutable prev_attr_spot : float option
+      (** Underlying spot (dollars) at the previous daily boundary, for dS. *)
+    ; mutable prev_attr_vol : float option
+      (** ATM implied vol at the previous daily boundary, for dVol (roadmap D4
+          vega attribution). [None] = no prior/uncalibrated → vega stays in the
+          residual that cycle. *)
+    ; mutable day_open_equity_cents : int
+      (** Equity (cents) at the previous daily boundary, for the day's total P&L. *)
     }
 
   (** Create initial state from a connection. *)
@@ -62,6 +77,12 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; pending_slices = []
     ; last_regime = None
     ; local_positions = []
+    ; consecutive_ipc_stale = 0
+    ; pnl_accumulator = Pnl_attribution.create_accumulator ()
+    ; last_attr_date = ""
+    ; prev_attr_spot = None
+    ; prev_attr_vol = None
+    ; day_open_equity_cents = 0
     }
 
   (** Execute a single signal by placing an order. *)
@@ -161,6 +182,108 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     state.pending_slices <- updated;
     !found
 
+  (** Greek-decomposed daily P&L attribution publish (roadmap D4).
+
+      Pure observability — runs at the END of a cycle, reads net portfolio
+      Greeks + the underlying spot + equity, and writes [pnl_attribution.json]
+      once per UTC day. NEVER affects trading decisions; fail-soft (the IPC
+      write returns a Result we ignore, [compute_daily] is total).
+
+      Net [portfolio_greeks ()] already folds in qty x contract-multiplier
+      (see portfolio.ml), so it is passed as ONE synthetic position (qty=1) and
+      [compute_daily]'s multiplier does only the residual dollars->cents (=100).
+      dVol is the day-over-day change in the underlying's 30d ATM implied vol,
+      from a real SVI calibration ([today_atm_iv]); when that is unavailable
+      (no chain, underlying absent, fit fails, or no prior reference) it is 0.0
+      and vega lands in [residual_cents] — never fabricated. *)
+
+  (** Today's 30d ATM implied vol for [underlying], or [None] if it can't be
+      sourced cleanly. Reads the options chain already in IPC and runs the SAME
+      SVI calibration + ATM sampling the festina writer uses ([effective_iv]
+      BS-inverts free-Alpaca zero-IV chains). Runs once per UTC day from the
+      attribution publish, so the calibration cost is negligible. Fail-soft:
+      any gap returns [None] and the caller leaves vega in the residual. *)
+  let today_atm_iv bridge ~underlying ~spot : float option =
+    match Sibyl_ipc.Bridge.read_options_chain bridge with
+    | Ok (Some chain) ->
+      (match
+         List.find chain.tickers
+           ~f:(fun (td : Sibyl_ipc.Message.options_chain_ticker) ->
+             String.equal td.underlying underlying)
+       with
+       | None -> None
+       | Some td ->
+         let surface =
+           Live_surface.calibrate_underlying ~underlying ~spot ~contracts:td.contracts
+         in
+         Festina_writer.atm_iv_at_days surface ~tte_days:30.0)
+    | _ -> None
+
+  let maybe_publish_pnl_attribution state ~bridge ~strategy ~pnl_tracker
+        ~primary_underlying ~logger =
+    match bridge, pnl_tracker, primary_underlying with
+    | Some b, Some (pt : Pnl_tracker.t), Some underlying ->
+      let today = Date.today ~zone:Time_float.Zone.utc |> Date.to_string in
+      if String.equal today state.last_attr_date
+      then () (* already published for this UTC day *)
+      else (
+        let spot_opt =
+          List.Assoc.find (Sibyl_ipc.Bridge.read_spot_prices b) underlying
+            ~equal:String.equal
+        in
+        let equity = pt.last_equity_cents in
+        match spot_opt, state.prev_attr_spot with
+        | Some spot, Some prev_spot ->
+          let ds = spot -. prev_spot in
+          let today_vol = today_atm_iv b ~underlying ~spot in
+          let dvol =
+            match today_vol, state.prev_attr_vol with
+            | Some t, Some p -> t -. p
+            | _ -> 0.0 (* no clean current/prior ATM IV → vega stays in residual *)
+          in
+          let greeks = strategy.Strategy_intf.portfolio_greeks () in
+          let total_pnl_cents = equity - state.day_open_equity_cents in
+          let daily =
+            Pnl_attribution.compute_daily
+              ~positions:[ (greeks, ds, dvol, 1, false) ]
+              ~total_pnl_cents
+              ~date:today
+              ()
+          in
+          Pnl_attribution.accumulate state.pnl_accumulator daily;
+          let msg =
+            Pnl_attribution.to_message_ipc state.pnl_accumulator daily
+              ~updated_at:(Sibyl_ipc.Bridge.now_iso ())
+          in
+          ignore
+            (Sibyl_ipc.Bridge.write_pnl_attribution b msg : (unit, string) Result.t);
+          Option.iter logger ~f:(fun l ->
+            Dx_log.log_event l ~level:Info ~event:"pnl_attribution_published"
+              ~fields:[ "date", `String today
+                      ; "total_cents", `Int total_pnl_cents
+                      ; "theta_cents", `Int daily.theta_pnl_cents
+                      ; "delta_cents", `Int daily.delta_pnl_cents
+                      ; "vega_cents", `Int daily.vega_pnl_cents ]);
+          state.prev_attr_spot <- Some spot;
+          state.prev_attr_vol <- today_vol;
+          state.day_open_equity_cents <- equity;
+          state.last_attr_date <- today
+        | Some spot, None ->
+          (* First roll: record the reference snapshot (spot + ATM vol), skip
+             the publish (no prior spot/equity -> no honest dS/dVol or day P&L
+             yet). *)
+          state.prev_attr_spot <- Some spot;
+          state.prev_attr_vol <- today_atm_iv b ~underlying ~spot;
+          state.day_open_equity_cents <- equity;
+          state.last_attr_date <- today
+        | None, _ ->
+          (* Underlying spot absent from spot_prices.json: do NOT fabricate dS.
+             Consume the day (record equity + date) so we don't publish a wrong
+             value later in it; prev_attr_spot is left for the next real spot. *)
+          state.day_open_equity_cents <- equity;
+          state.last_attr_date <- today)
+    | _ -> ()
+
   (** Run one strategy cycle with full risk pipeline.
 
       Flow: kill_switch -> VPIN -> collect OBs -> on_tick -> risk checks ->
@@ -196,6 +319,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(pnl_tracker : Pnl_tracker.t option)
     ?(logger : Dx_log.t option)
     ?(ipc_heartbeat_timeout_s : float option)
+    ?(ipc_staleness_max_consecutive : int option)
+    ?(primary_underlying : string option)
     ?(metrics : Sibyl_monitoring.Metrics.t option)
     ()
     =
@@ -238,24 +363,73 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             ~reason:(sprintf "IPC halt from %s: %s" halt.source halt.reason)
         | _ -> ())
      | None -> ());
-    (* IPC: heartbeat staleness check *)
-    (match bridge, logger with
-     | Some b, Some l ->
+    (* IPC: heartbeat + file-presence staleness (roadmap D2). The per-cycle
+       freshness verdict is produced by the [Sibyl_ipc.Staleness] effect handler
+       — one [classify] = the single source of freshness policy, read sites just
+       perform [read_ipc] and react to Some/None. Performed in this SYNCHRONOUS
+       section (no Async bind) as the effect requires. The consecutive-stale
+       count lives in [state] because the staleness concern spans cycles, not a
+       single call. Default (ipc_staleness_max_consecutive = None) is unchanged:
+       warn-only, no escalation. *)
+    let stale_this_cycle = ref false in
+    (match bridge with
+     | Some b ->
+       let module S = Sibyl_ipc.Staleness in
        let max_age = Option.value ipc_heartbeat_timeout_s ~default:60.0 in
-       if not (Sibyl_ipc.Bridge.check_sibyl_alive b ~max_age_s:max_age) then
-         Dx_log.log_event l ~level:Warn ~event:"ipc_heartbeat_stale"
-           ~fields:[ "max_age_s", `Float max_age ]
-     | _ -> ());
-    (* IPC: file presence check (every 10 cycles) *)
-    (match bridge, logger with
-     | Some b, Some l when state.cycle_count > 0 && state.cycle_count % 10 = 0 ->
-       let status = Sibyl_ipc.Bridge.check_files b in
-       if not status.signals_present || not status.regime_present then
-         Dx_log.log_event l ~level:Warn ~event:"ipc_files_missing"
-           ~fields:[ "signals", `Bool status.signals_present
-                   ; "regime", `Bool status.regime_present
-                   ; "halt", `Bool status.halt_present
-                   ; "heartbeat", `Bool status.heartbeat_present ]
+       let check_files_now = state.cycle_count > 0 && state.cycle_count % 10 = 0 in
+       let files_status = lazy (Sibyl_ipc.Bridge.check_files b) in
+       let classify (key : string) : S.freshness =
+         match key with
+         | "heartbeat" ->
+           if Sibyl_ipc.Bridge.check_sibyl_alive b ~max_age_s:max_age
+           then S.Fresh `Null
+           else S.Stale
+         | "files" ->
+           let s = Lazy.force files_status in
+           if s.signals_present && s.regime_present then S.Fresh `Null else S.Missing
+         | _ -> S.Missing
+       in
+       (* max_consecutive is intentionally huge: each read is classified
+          independently within the cycle (never short-circuited); the
+          cross-cycle count is carried in [state] below. *)
+       S.with_circuit_breaker ~max_consecutive:Int.max_value ~classify
+         ~on_trip:(fun () -> ())
+         (fun () ->
+            (match S.read_ipc "heartbeat" with
+             | Some _ -> ()
+             | None ->
+               stale_this_cycle := true;
+               Option.iter logger ~f:(fun l ->
+                 Dx_log.log_event l ~level:Warn ~event:"ipc_heartbeat_stale"
+                   ~fields:[ "max_age_s", `Float max_age ]));
+            if check_files_now then
+              (match S.read_ipc "files" with
+               | Some _ -> ()
+               | None ->
+                 stale_this_cycle := true;
+                 let s = Lazy.force files_status in
+                 Option.iter logger ~f:(fun l ->
+                   Dx_log.log_event l ~level:Warn ~event:"ipc_files_missing"
+                     ~fields:[ "signals", `Bool s.signals_present
+                             ; "regime", `Bool s.regime_present
+                             ; "halt", `Bool s.halt_present
+                             ; "heartbeat", `Bool s.heartbeat_present ])))
+     | None -> ());
+    (* roadmap D2: cross-cycle staleness circuit-breaker, gated default-off.
+       After [n] consecutive stale/missing cycles, trip the kill switch (caught
+       immediately below) instead of logging indefinitely. *)
+    (if !stale_this_cycle
+     then state.consecutive_ipc_stale <- state.consecutive_ipc_stale + 1
+     else state.consecutive_ipc_stale <- 0);
+    (match ipc_staleness_max_consecutive with
+     | Some n when n > 0 && state.consecutive_ipc_stale >= n ->
+       Sibyl_risk.Kill_switch.trip kill_switch
+         ~reason:(sprintf "IPC stale %d consecutive cycles (>= %d)"
+                    state.consecutive_ipc_stale n);
+       Option.iter logger ~f:(fun l ->
+         Dx_log.log_event l ~level:Error_ ~event:"ipc_staleness_breaker_tripped"
+           ~fields:[ "consecutive", `Int state.consecutive_ipc_stale
+                   ; "threshold", `Int n ])
      | _ -> ());
     (* Layer 1: kill switch — checked BEFORE margin gate (cheapest, highest severity) *)
     match Sibyl_risk.Kill_switch.check kill_switch with
@@ -791,6 +965,9 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
            ~session_realized_cents:pt.session_realized_cents
            ~equity_cents:pt.last_equity_cents
        | _ -> ());
+      (* IPC: daily Greek-P&L attribution (roadmap D4) — pure observability *)
+      maybe_publish_pnl_attribution state ~bridge ~strategy ~pnl_tracker
+        ~primary_underlying ~logger;
       return
         { orderbook_ok = ob_ok
         ; signals_generated = signals_total
@@ -906,6 +1083,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ?(pnl_tracker : Pnl_tracker.t option)
     ?(cycle_timeout_s : float option)
     ?(ipc_heartbeat_timeout_s : float option)
+    ?(ipc_staleness_max_consecutive : int option)
+    ?(primary_underlying : string option)
     ()
     =
     (* Preflight: run connectivity checks before trading loop *)
@@ -939,7 +1118,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             ?order_tracker ?margin_cache ?liquidity_config ?data_quality_gate
             ?cvar_gate ?flash_crash ?vol_regime ?bridge_for_regime
             ?regime_max_stale_s ?signal_consumer ?reconciliation_config
-            ?margin_gate_config ?pnl_tracker ?logger ?ipc_heartbeat_timeout_s ()
+            ?margin_gate_config ?pnl_tracker ?logger ?ipc_heartbeat_timeout_s
+            ?ipc_staleness_max_consecutive ?primary_underlying ()
         in
         let%bind result =
           match cycle_timeout_s with

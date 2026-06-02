@@ -215,9 +215,10 @@ class TestBuildState:
         # 4 filled orders in _fake_orders()
         assert state["trade_count"] == 4
 
-    def test_winning_trades_defaults_zero(self):
-        """winning_trades is 0 — can't determine from order data alone.
-        (filled_avg_price > 0 is always true; real tracking uses trade log)."""
+    def test_winning_trades_zero_with_no_trade_log(self, tmp_path, monkeypatch):
+        """With no trade log, winning_trades is 0 (nothing closed yet)."""
+        monkeypatch.setattr(pe, "TRADE_LOG", tmp_path / "no_such_trades.jsonl")
+        monkeypatch.setattr(pe, "STATE_FILE", tmp_path / "state.json")
         state = pe.build_state(
             _fake_account(),
             _fake_positions(),
@@ -226,6 +227,82 @@ class TestBuildState:
             "2026-04-01T00:00:00+00:00",
         )
         assert state["winning_trades"] == 0
+        assert state["closing_trades"] == 0
+
+    def test_realized_and_wins_reconstructed_from_trade_log(self, tmp_path, monkeypatch):
+        """CRITICAL-2 fix: realized P&L + win-count come from closing trades
+        in the trade log, not the residual plug / hardcoded 0."""
+        log_file = tmp_path / "trades.jsonl"
+        monkeypatch.setattr(pe, "TRADE_LOG", log_file)
+        monkeypatch.setattr(pe, "STATE_FILE", tmp_path / "state.json")
+        # 3 closes: +$50, -$20, +$10 → realized = +$40 = 4000c; 2 winners.
+        # Buys carry no realized P&L and don't count as closing trades.
+        for rec in [
+            {"action": "buy", "symbol": "AAPL", "notional": 1000.0},
+            {"action": "close", "symbol": "MSFT", "realized_pnl_cents": 5000},
+            {"action": "close", "symbol": "NVDA", "realized_pnl_cents": -2000},
+            {"action": "rebalance_sell", "symbol": "GOOG", "realized_pnl_cents": 1000},
+        ]:
+            pe.log_trade(rec)
+        state = pe.build_state(
+            _fake_account(),
+            _fake_positions(),
+            _fake_orders(),
+            INITIAL_EQUITY,
+            "2026-04-01T00:00:00+00:00",
+        )
+        assert state["realized_pnl_cents"] == 4000
+        assert state["winning_trades"] == 2
+        assert state["closing_trades"] == 3
+
+    def test_realized_from_trade_log_helper(self, tmp_path, monkeypatch):
+        log_file = tmp_path / "trades.jsonl"
+        monkeypatch.setattr(pe, "TRADE_LOG", log_file)
+        pe.log_trade({"action": "close", "symbol": "A", "realized_pnl_cents": 300})
+        pe.log_trade({"action": "buy", "symbol": "B", "notional": 100.0})
+        realized, winning, closing = pe.realized_from_trade_log()
+        assert (realized, winning, closing) == (300, 1, 1)
+
+    def test_shadow_ledger_producer_noop_without_flag(self, monkeypatch):
+        """ADR-009 phase 3: equities shadow producer is OFF by default."""
+        monkeypatch.delenv("SIBYL_PAPER_LEDGER_SHADOW", raising=False)
+        called = []
+        # If the flag is off, append_event must never be reached.
+        import sibyl.learning.paper_ledger as pl
+
+        monkeypatch.setattr(pl, "append_event", lambda *a, **k: called.append(1))
+        pe._shadow_ledger_realized("AAPL", 5000, "order-1")
+        assert called == []
+
+    def test_shadow_ledger_producer_appends_with_flag(self, monkeypatch):
+        """With the flag on, it appends an 'adjustment' event carrying realized."""
+        monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
+        captured = {}
+        import sibyl.learning.paper_ledger as pl
+
+        def _fake_append(event, **k):
+            captured["event"] = event
+            return True
+
+        monkeypatch.setattr(pl, "append_event", _fake_append)
+        pe._shadow_ledger_realized("AAPL", 5000, "order-1")
+        ev = captured["event"]
+        assert ev.domain == "equities"
+        assert ev.event_type == "adjustment"
+        assert ev.contract_id == "AAPL"
+        assert ev.realized_pnl_cents == 5000
+
+    def test_shadow_ledger_producer_failsoft(self, monkeypatch):
+        """A DB error in the producer must never propagate to the trading path."""
+        monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
+        import sibyl.learning.paper_ledger as pl
+
+        def _boom(*a, **k):
+            raise RuntimeError("pg down")
+
+        monkeypatch.setattr(pl, "append_event", _boom)
+        # Must not raise.
+        pe._shadow_ledger_realized("AAPL", 5000, "order-1")
 
     def test_pnl_history_is_list_of_dicts(self):
         state = pe.build_state(

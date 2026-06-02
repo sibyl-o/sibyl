@@ -268,6 +268,265 @@ let test_signal_sets_running_false () =
     Alcotest.(check int) "no cycles run" 0 state.cycle_count;
     return ())
 
+(* ── IPC staleness circuit-breaker (roadmap D2) ────── *)
+
+(* A bridge pointing at an empty dir: the heartbeat file never exists, so
+   [check_sibyl_alive] returns false every cycle (deterministically stale).
+   We call run_strategy_cycle directly — the run_with_strategy loop writes a
+   heartbeat after each cycle, which would mask the staleness. *)
+let stale_bridge () =
+  let dir = Core_unix.mkdtemp "/tmp/d2_breaker_test_" in
+  Sibyl_ipc.Bridge.create ~base_dir:dir ()
+
+let d2_setup () =
+  let%bind result = Sibyl_exchange.Paper.connect () in
+  let conn = Result.ok_exn result in
+  Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+  let state = PaperTrader.create_state conn in
+  let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+  let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+  let strategy = make_strategy () in
+  return (state, kill_switch, risk_limits, strategy)
+
+let test_ipc_staleness_breaker_trips () =
+  run_async (fun () ->
+    let bridge = stale_bridge () in
+    let%bind (state, kill_switch, risk_limits, strategy) = d2_setup () in
+    let cycle () =
+      PaperTrader.run_strategy_cycle state ~instruments:[ btc_perp ]
+        ~strategy ~kill_switch ~risk_limits ~bridge
+        ~ipc_staleness_max_consecutive:2 ()
+    in
+    let%bind _ = cycle () in
+    Alcotest.(check int) "1 consecutive stale" 1 state.consecutive_ipc_stale;
+    Alcotest.(check bool) "not tripped at 1" true
+      (Result.is_ok (Sibyl_risk.Kill_switch.check kill_switch));
+    let%bind _ = cycle () in
+    Alcotest.(check int) "2 consecutive stale" 2 state.consecutive_ipc_stale;
+    Alcotest.(check bool) "tripped at threshold 2" true
+      (Result.is_error (Sibyl_risk.Kill_switch.check kill_switch));
+    return ())
+
+let test_ipc_staleness_no_param_never_trips () =
+  run_async (fun () ->
+    let bridge = stale_bridge () in
+    let%bind (state, kill_switch, risk_limits, strategy) = d2_setup () in
+    let cycle () =
+      (* No ~ipc_staleness_max_consecutive → default behavior: warn-only. *)
+      PaperTrader.run_strategy_cycle state ~instruments:[ btc_perp ]
+        ~strategy ~kill_switch ~risk_limits ~bridge ()
+    in
+    let%bind _ = cycle () in
+    let%bind _ = cycle () in
+    let%bind _ = cycle () in
+    Alcotest.(check bool) "counter still advances" true (state.consecutive_ipc_stale >= 1);
+    Alcotest.(check bool) "never tripped without the gate" true
+      (Result.is_ok (Sibyl_risk.Kill_switch.check kill_switch));
+    return ())
+
+(* ── Daily P&L-attribution publish (roadmap D4) ────── *)
+
+let make_strategy_with_greeks (g : Sibyl_contract.Greeks.t) =
+  Sibyl_trading.Strategy_intf.
+    { name = "test"
+    ; on_tick = (fun _obs _regime -> [])
+    ; on_fill = (fun _ -> ())
+    ; portfolio_greeks = (fun () -> g)
+    ; get_vol_arb_status = None
+    }
+
+let write_spot_fixture dir ~ticker ~price =
+  let json =
+    sprintf {|{"as_of":"t","source":"test","prices":{"%s":%f}}|} ticker price
+  in
+  Out_channel.write_all (dir ^/ "spot_prices.json") ~data:json
+
+let utc_today () = Date.today ~zone:Time_float.Zone.utc |> Date.to_string
+let utc_yesterday () =
+  Date.add_days (Date.today ~zone:Time_float.Zone.utc) (-1) |> Date.to_string
+
+(* Run one strategy cycle directly (the publish fires in its tail), with the
+   day-open snapshot pre-seeded so a fresh UTC day crosses the boundary. *)
+let test_daily_pnl_attribution_publish () =
+  run_async (fun () ->
+    let dir = Core_unix.mkdtemp "/tmp/d4_pnl_test_" in
+    let bridge = Sibyl_ipc.Bridge.create ~base_dir:dir () in
+    write_spot_fixture dir ~ticker:"BTC" ~price:95000.0;
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    (* prior daily boundary: spot $94000, equity 900000c, yesterday *)
+    state.prev_attr_spot <- Some 94000.0;
+    state.day_open_equity_cents <- 900_000;
+    state.last_attr_date <- utc_yesterday ();
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let greeks : Sibyl_contract.Greeks.t =
+      { delta = 0.5; gamma = 0.0; theta = 0.0; vega = 0.0; rho = 0.0 }
+    in
+    let strategy = make_strategy_with_greeks greeks in
+    let pnl_tracker = Sibyl_trading.Pnl_tracker.create ~initial_equity_cents:0 () in
+    Sibyl_trading.Pnl_tracker.update_mark pnl_tracker
+      ~unrealized_cents:0 ~equity_cents:1_000_000;
+    let%bind _ =
+      PaperTrader.run_strategy_cycle state ~instruments:[ btc_perp ]
+        ~strategy ~kill_switch ~risk_limits ~bridge ~pnl_tracker
+        ~primary_underlying:"BTC" ()
+    in
+    let path = dir ^/ "pnl_attribution.json" in
+    Alcotest.(check bool) "attribution file written" true (Sys_unix.file_exists_exn path);
+    let parsed =
+      Sibyl_ipc.Message.pnl_attribution_ipc_of_yojson
+        (Yojson.Safe.from_string (In_channel.read_all path))
+    in
+    Alcotest.(check string) "date is today (UTC)" (utc_today ()) parsed.date;
+    Alcotest.(check int) "n_days" 1 parsed.n_days;
+    (* total = equity delta = 1_000_000 - 900_000 = 100_000 *)
+    Alcotest.(check int) "total" 100_000 parsed.total_pnl_cents;
+    (* delta P&L = 0.5 * dS(1000) * qty(1) * multiplier(100) = 50_000 *)
+    Alcotest.(check int) "delta_pnl" 50_000 parsed.delta_pnl_cents;
+    Alcotest.(check int) "vega in residual (dVol=0)" 0 parsed.vega_pnl_cents;
+    (* residual = total - delta - gamma - theta - vega = 100_000 - 50_000 = 50_000 *)
+    Alcotest.(check int) "residual" 50_000 parsed.residual_cents;
+    (* day-open snapshot rolled forward *)
+    Alcotest.(check (option (float 0.001))) "prev_spot rolled" (Some 95000.0)
+      state.prev_attr_spot;
+    Alcotest.(check string) "last_attr_date rolled" (utc_today ()) state.last_attr_date;
+    return ())
+
+let test_no_republish_same_day () =
+  run_async (fun () ->
+    let dir = Core_unix.mkdtemp "/tmp/d4_pnl_test_" in
+    let bridge = Sibyl_ipc.Bridge.create ~base_dir:dir () in
+    write_spot_fixture dir ~ticker:"BTC" ~price:95000.0;
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    state.prev_attr_spot <- Some 94000.0;
+    state.day_open_equity_cents <- 900_000;
+    state.last_attr_date <- utc_today ();  (* already published today *)
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let strategy = make_strategy () in
+    let pnl_tracker = Sibyl_trading.Pnl_tracker.create ~initial_equity_cents:0 () in
+    let%bind _ =
+      PaperTrader.run_strategy_cycle state ~instruments:[ btc_perp ]
+        ~strategy ~kill_switch ~risk_limits ~bridge ~pnl_tracker
+        ~primary_underlying:"BTC" ()
+    in
+    Alcotest.(check bool) "no republish on the same UTC day" false
+      (Sys_unix.file_exists_exn (dir ^/ "pnl_attribution.json"));
+    return ())
+
+(* A 9-strike BS-priced call chain (IV=0.25, 30d) the SVI calibrator recovers —
+   mirrors test_live_surface's proven fixture. Published iv=0 so effective_iv
+   inverts from mid (free-Alpaca shape). Writes options_chain.json so the D4
+   publish can source today's ATM IV and attribute vega (dVol). *)
+let write_chain_fixture dir ~underlying ~spot =
+  (* Build the chain JSON directly (the Message `to_yojson` is not exposed in
+     the .mli — IPC only reads chains). Keys match options_chain_queue_of_yojson,
+     incl. the [@key "type"] on contract_type. *)
+  let tte_days = 30.0 in
+  let tte = tte_days /. 365.0 in
+  let rate = 0.05 in
+  let target_iv = 0.25 in
+  let expiry =
+    Date.to_string
+      (Date.add_days (Date.today ~zone:Time_float.Zone.utc) (Int.of_float tte_days))
+  in
+  let strikes = [ 220.0; 230.0; 240.0; 245.0; 250.0; 255.0; 260.0; 270.0; 280.0 ] in
+  let contract_json k : Yojson.Safe.t =
+    let bs_price =
+      match
+        Sibyl_pricing.Black_scholes.price
+          { spot; strike = k; tte; vol = target_iv; rate
+          ; option_type = Sibyl_contract.Instrument.Call }
+      with
+      | Ok p -> p
+      | Error _ -> Alcotest.fail "BS pricing setup failed"
+    in
+    `Assoc
+      [ "occ_symbol", `String (sprintf "%s%dC" underlying (Int.of_float k))
+      ; "underlying", `String underlying
+      ; "strike", `Float k
+      ; "expiry", `String expiry
+      ; "type", `String "call"
+      ; "bid", `Float (bs_price -. 0.05)
+      ; "ask", `Float (bs_price +. 0.05)
+      ; "last", `Float bs_price
+      ; "volume", `Int 100
+      ; "oi", `Int 50
+      ; "iv", `Float 0.0
+      ; "delta", `Float 0.0
+      ; "gamma", `Float 0.0
+      ; "theta", `Float 0.0
+      ; "vega", `Float 0.0
+      ]
+  in
+  let json : Yojson.Safe.t =
+    `Assoc
+      [ ( "tickers"
+        , `List
+            [ `Assoc
+                [ "underlying", `String underlying
+                ; "contracts", `List (List.map strikes ~f:contract_json)
+                ]
+            ] )
+      ; "total_contracts", `Int (List.length strikes)
+      ; "updated_at", `String "t"
+      ]
+  in
+  Out_channel.write_all (dir ^/ "options_chain.json") ~data:(Yojson.Safe.to_string json)
+
+(* With an options chain present, the publish calibrates an SVI surface, samples
+   today's 30d ATM IV (~0.25), diffs against the seeded prior (0.20), and
+   attributes vega — instead of dumping it in the residual (the dVol=0 case
+   covered by [test_daily_pnl_attribution_publish]). *)
+let test_daily_pnl_attribution_vega () =
+  run_async (fun () ->
+    let dir = Core_unix.mkdtemp "/tmp/d4_vega_test_" in
+    let bridge = Sibyl_ipc.Bridge.create ~base_dir:dir () in
+    write_spot_fixture dir ~ticker:"AAPL" ~price:250.0;
+    write_chain_fixture dir ~underlying:"AAPL" ~spot:250.0;
+    let%bind result = Sibyl_exchange.Paper.connect () in
+    let conn = Result.ok_exn result in
+    Sibyl_exchange.Paper.inject_orderbook conn (make_ob ());
+    let state = PaperTrader.create_state conn in
+    (* prior boundary: spot $248, ATM vol 0.20, equity 900000c, yesterday *)
+    state.prev_attr_spot <- Some 248.0;
+    state.prev_attr_vol <- Some 0.20;
+    state.day_open_equity_cents <- 900_000;
+    state.last_attr_date <- utc_yesterday ();
+    let kill_switch = Sibyl_risk.Kill_switch.create_simple () in
+    let risk_limits = Sibyl_risk.Greeks_risk.default_limits in
+    let greeks : Sibyl_contract.Greeks.t =
+      { delta = 0.0; gamma = 0.0; theta = 0.0; vega = 10.0; rho = 0.0 }
+    in
+    let strategy = make_strategy_with_greeks greeks in
+    let pnl_tracker = Sibyl_trading.Pnl_tracker.create ~initial_equity_cents:0 () in
+    Sibyl_trading.Pnl_tracker.update_mark pnl_tracker
+      ~unrealized_cents:0 ~equity_cents:1_000_000;
+    let%bind _ =
+      PaperTrader.run_strategy_cycle state ~instruments:[ btc_perp ]
+        ~strategy ~kill_switch ~risk_limits ~bridge ~pnl_tracker
+        ~primary_underlying:"AAPL" ()
+    in
+    let path = dir ^/ "pnl_attribution.json" in
+    Alcotest.(check bool) "attribution written" true (Sys_unix.file_exists_exn path);
+    let parsed =
+      Sibyl_ipc.Message.pnl_attribution_ipc_of_yojson
+        (Yojson.Safe.from_string (In_channel.read_all path))
+    in
+    (* vega>0 and dVol = today_atm(~0.25) - prior(0.20) > 0 → vega is ATTRIBUTED
+       (positive), no longer dumped in the residual. *)
+    Alcotest.(check bool) "vega attributed (dVol sourced from SVI ATM IV)" true
+      (parsed.vega_pnl_cents > 0);
+    Alcotest.(check bool) "prev_attr_vol rolled to today's ATM IV" true
+      (Option.is_some state.prev_attr_vol);
+    return ())
+
 (* ── Runner ─────────────────────────────────────────── *)
 
 let () =
@@ -286,4 +545,13 @@ let () =
       , [ Alcotest.test_case "default" `Quick test_config_timeout_default ] )
     ; ( "signal"
       , [ Alcotest.test_case "sets_running_false" `Quick test_signal_sets_running_false ] )
+    ; ( "ipc_staleness_breaker"
+      , [ Alcotest.test_case "trips_after_threshold" `Quick test_ipc_staleness_breaker_trips
+        ; Alcotest.test_case "no_param_never_trips" `Quick test_ipc_staleness_no_param_never_trips
+        ] )
+    ; ( "pnl_attribution"
+      , [ Alcotest.test_case "daily_publish" `Quick test_daily_pnl_attribution_publish
+        ; Alcotest.test_case "no_republish_same_day" `Quick test_no_republish_same_day
+        ; Alcotest.test_case "vega_attributed" `Quick test_daily_pnl_attribution_vega
+        ] )
     ]

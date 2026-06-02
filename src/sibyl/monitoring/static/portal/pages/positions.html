@@ -1,0 +1,276 @@
+<div class="page-title">
+  Positions · holdings across every book &amp; broker
+  <span class="muted" style="font-size: 11px">
+    paper + live · Kalshi / Alpaca / IBKR · 30s refresh · cost basis (value/MTM: pending mark_cents)
+  </span>
+</div>
+
+<!-- Top stat strip -->
+<div class="grid cols-12" id="pos-strip" style="margin-bottom: 8px; gap: 8px">
+  <div class="span-3" data-stat="pos-total"></div>
+  <div class="span-3" data-stat="pos-accounts"></div>
+  <div class="span-3" data-stat="pos-basis"></div>
+  <div class="span-3" data-stat="pos-drift"></div>
+</div>
+
+<!-- Filter bar -->
+<div class="grid cols-12" style="margin-bottom: 8px">
+  <div class="span-12">
+    <div class="widget">
+      <div class="widget-body" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap">
+        <span class="muted" style="font-size:11px">account</span>
+        <select id="pos-account-filter" class="input" style="max-width:240px"></select>
+        <label class="muted" style="font-size:11px; display:flex; gap:4px; align-items:center">
+          <input type="checkbox" id="pos-open-only" checked /> open only
+        </label>
+        <span id="pos-asof" class="muted" style="font-size:10px; margin-left:auto"></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Per-account holdings (one widget per account, built dynamically) -->
+<div class="grid cols-12">
+  <div class="span-12">
+    <div id="pos-accounts-mount"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets || {};
+  const state = { pollTimer: null, account: "", openOnly: true, accountsSeen: [] };
+
+  function fmtCents(c) {
+    if (c == null) return "—";
+    return App.fmtUSDDelta ? App.fmtUSDDelta(c / 100) : `$${(c / 100).toLocaleString()}`;
+  }
+  // live: accounts sort first, then paper:, then everything else; alpha within.
+  function accountRank(a) {
+    if (a.startsWith("live:")) return "0" + a;
+    if (a.startsWith("paper:")) return "1" + a;
+    return "2" + a;
+  }
+  function isLive(a) { return a.startsWith("live:"); }
+  function ageBadge(iso) {
+    if (!iso) return `<span class="muted">never</span>`;
+    const t = Date.parse(iso);
+    if (isNaN(t)) return `<span class="muted">—</span>`;
+    const mins = (Date.now() - t) / 60000;
+    const cls = mins > 60 ? "neg" : (mins > 20 ? "warn" : "pos");
+    const txt = mins < 60 ? `${Math.round(mins)}m` : `${(mins / 60).toFixed(1)}h`;
+    return `<span class="${cls}">${App.escapeHtml(txt)} ago</span>`;
+  }
+
+  // Sum market value + unrealized over positions that carry a mark. Returns
+  // {value, basis, unreal, marked, total} so callers can show "worth" + coverage.
+  function valueAgg(positions) {
+    let value = 0, basis = 0, unreal = 0, marked = 0;
+    for (const p of positions || []) {
+      basis += p.local_basis_cents || 0;
+      if (p.market_value_cents != null) {
+        value += p.market_value_cents;
+        unreal += (p.unrealized_pnl_cents || 0);
+        marked++;
+      }
+    }
+    return { value, basis, unreal, marked, total: (positions || []).length };
+  }
+
+  function renderStrip(summary, positions) {
+    const strip = document.getElementById("pos-strip");
+    if (!strip) return;
+    const byAccount = summary.by_account || {};
+    const nAccounts = Object.keys(byAccount).length;
+    const liveCount = Object.keys(byAccount).filter(isLive).reduce((s, a) => s + byAccount[a], 0);
+    const agg = valueAgg(positions);
+    W.StatCard.render(strip.querySelector("[data-stat=pos-total]"), {
+      title: "OPEN POSITIONS",
+      value: String(summary.n_positions ?? 0),
+      delta: `${liveCount} live · ${(summary.n_positions ?? 0) - liveCount} paper`,
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=pos-accounts]"), {
+      title: "ACCOUNTS",
+      value: String(nAccounts),
+      delta: Object.keys(byAccount).filter(isLive).join(" ") || "no live books",
+    });
+    // "Worth": sum of marked market value. delta carries cost basis + unrealized
+    // + how many positions are actually marked (the rest show cost only).
+    W.StatCard.render(strip.querySelector("[data-stat=pos-basis]"), {
+      title: agg.marked > 0 ? "MARKET VALUE" : "TOTAL COST BASIS",
+      value: agg.marked > 0 ? fmtCents(agg.value) : fmtCents(summary.total_basis_cents),
+      valueClass: agg.marked > 0 && agg.unreal !== 0 ? (agg.unreal > 0 ? "pos" : "neg") : undefined,
+      delta: agg.marked > 0
+        ? `cost ${fmtCents(agg.basis)} · unreal ${App.fmtUSDDelta(agg.unreal / 100)} · ${agg.marked}/${agg.total} marked`
+        : "what positions cost (marks pending)",
+    });
+    const breaches = summary.drift_breach_count ?? 0;
+    W.StatCard.render(strip.querySelector("[data-stat=pos-drift]"), {
+      title: "DRIFT BREACHES",
+      value: String(breaches),
+      delta: breaches > 0 ? "ledger ≠ broker" : "reconciled",
+    });
+  }
+
+  function renderAccountFilter(byAccount) {
+    const sel = document.getElementById("pos-account-filter");
+    if (!sel) return;
+    const accounts = Object.keys(byAccount).sort((a, b) => accountRank(a).localeCompare(accountRank(b)));
+    // Only rebuild options when the account set changes (preserve selection).
+    const sig = accounts.join("|");
+    if (sig === state.accountsSeen.join("|")) return;
+    state.accountsSeen = accounts;
+    sel.replaceChildren();
+    const all = document.createElement("option");
+    all.value = ""; all.textContent = `all accounts (${accounts.length})`;
+    sel.appendChild(all);
+    for (const a of accounts) {
+      const o = document.createElement("option");
+      o.value = a; o.textContent = `${a} (${byAccount[a]})`;
+      if (a === state.account) o.selected = true;
+      sel.appendChild(o);
+    }
+  }
+
+  function renderAccounts(positions) {
+    const root = document.getElementById("pos-accounts-mount");
+    if (!root) return;
+    if (!positions || positions.length === 0) {
+      root.innerHTML = `<div class="widget"><div class="widget-body">
+        <div class="muted" style="font-size:11px; padding:8px">
+          no positions in the ledger for this filter. Live broker positions
+          (Kalshi / Alpaca / IBKR) land here every 10 min via the
+          positions-reconcile job; paper books via their reconcilers.
+        </div></div></div>`;
+      return;
+    }
+    // group by account
+    const groups = {};
+    for (const p of positions) (groups[p.account] = groups[p.account] || []).push(p);
+    const accounts = Object.keys(groups).sort((a, b) => accountRank(a).localeCompare(accountRank(b)));
+
+    root.replaceChildren();
+    for (const acct of accounts) {
+      const rows = groups[acct];
+      const basis = rows.reduce((s, r) => s + (r.local_basis_cents || 0), 0);
+      const agg = valueAgg(rows);
+      // DOM construction (not innerHTML) so the LIVE/paper badge + account name
+      // are set via textContent — XSS-safe and clears the innerHTML-escape lint.
+      const widget = document.createElement("div");
+      widget.className = "widget";
+      widget.style.marginBottom = "8px";
+      const header = document.createElement("div");
+      header.className = "widget-header";
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "title";
+      const badge = document.createElement("span");
+      badge.className = isLive(acct) ? "badge pos" : "badge muted";
+      badge.textContent = isLive(acct) ? "LIVE" : "paper";
+      titleSpan.appendChild(badge);
+      titleSpan.appendChild(document.createTextNode(" " + acct));
+      const metaSpan = document.createElement("span");
+      metaSpan.className = "muted";
+      metaSpan.textContent = agg.marked > 0
+        ? `${rows.length} positions · value ${fmtCents(agg.value)} · unreal ${App.fmtUSDDelta(agg.unreal / 100)} · cost ${fmtCents(agg.basis)}`
+        : `${rows.length} positions · cost ${fmtCents(basis)}`;
+      header.appendChild(titleSpan);
+      header.appendChild(metaSpan);
+      const body = document.createElement("div");
+      body.className = "widget-body";
+      const mount = document.createElement("div");
+      body.appendChild(mount);
+      widget.appendChild(header);
+      widget.appendChild(body);
+      root.appendChild(widget);
+      W.DenseTable.render(mount, {
+        pageSize: 50,
+        search: rows.length > 12,
+        columns: [
+          { key: "contract_id", label: "Contract",
+            render: r => `<strong>${App.escapeHtml(String(r.contract_id))}</strong>` },
+          { key: "side", label: "Side",
+            render: r => `<span class="badge">${App.escapeHtml(String(r.side))}</span>` },
+          { key: "local_qty", label: "Qty", num: true },
+          { key: "local_basis_cents", label: "Cost basis",
+            render: r => App.escapeHtml(fmtCents(r.local_basis_cents)) },
+          { key: "market_value_cents", label: "Value (MTM)",
+            render: r => r.market_value_cents == null
+              ? `<span class="muted">—</span>`
+              : `<strong>${App.escapeHtml(fmtCents(r.market_value_cents))}</strong>` },
+          { key: "unrealized_pnl_cents", label: "Unreal",
+            render: r => r.unrealized_pnl_cents == null
+              ? "—"
+              : `<span class="${r.unrealized_pnl_cents >= 0 ? "pos" : "neg"}">${App.escapeHtml(App.fmtUSDDelta(r.unrealized_pnl_cents / 100))}</span>` },
+          { key: "broker_qty", label: "Broker qty",
+            render: r => r.broker_qty == null ? "—" : String(r.broker_qty) },
+          { key: "drift_qty", label: "Drift",
+            render: r => {
+              const d = r.drift_qty || 0;
+              return d === 0 ? "0" : `<span class="neg">${App.escapeHtml(String(d))}</span>`;
+            } },
+          { key: "broker", label: "Broker",
+            render: r => App.escapeHtml(String(r.broker || "—")) },
+          { key: "broker_reconciled_ts", label: "Reconciled",
+            render: r => ageBadge(r.broker_reconciled_ts) },
+        ],
+        rows,
+      });
+    }
+  }
+
+  async function loadPositions() {
+    const acctParam = state.account ? `&account=${encodeURIComponent(state.account)}` : "";
+    const url = `/api/portal/positions/ledger?open_only=${state.openOnly}${acctParam}`;
+    try {
+      const data = await App.fetchJSON(url);
+      const summary = data.summary || {};
+      renderStrip(summary, data.positions || []);
+      renderAccountFilter(summary.by_account || {});
+      renderAccounts(data.positions || []);
+      const asof = document.getElementById("pos-asof");
+      if (asof) {
+        // Reconcile freshness (audit H9): a stale age means the reconcile job
+        // (now a monitored systemd unit) may be down and these rows are frozen.
+        const age = summary.reconcile_age_s;
+        asof.classList.remove("warn", "neg");
+        if (age == null) {
+          asof.textContent = "ledger via positions-reconcile (10-min cadence)";
+        } else {
+          asof.textContent = `reconciled ${App.fmtAge(age)} ago · 10-min cadence`;
+          if (age > 1800) asof.classList.add(age > 7200 ? "neg" : "warn");
+        }
+      }
+    } catch (err) {
+      const root = document.getElementById("pos-accounts-mount");
+      if (root) root.innerHTML = `<div class="page-error">/api/portal/positions/ledger load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
+
+  function wireControls() {
+    const sel = document.getElementById("pos-account-filter");
+    if (sel) sel.addEventListener("change", () => { state.account = sel.value; loadPositions(); });
+    const ck = document.getElementById("pos-open-only");
+    if (ck) ck.addEventListener("change", () => { state.openOnly = ck.checked; loadPositions(); });
+  }
+
+  function startPolling() {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(() => {
+      if (!document.getElementById("pos-accounts-mount")) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+        return;
+      }
+      loadPositions();
+    }, 30000);
+  }
+
+  App.pages = App.pages || {};
+  App.pages["positions"] = function () {
+    wireControls();
+    loadPositions();
+    startPolling();
+  };
+})();
+</script>

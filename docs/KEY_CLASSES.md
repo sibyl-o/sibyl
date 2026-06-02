@@ -175,7 +175,7 @@
 - `/api/portal/validator_progress` (`monitoring/portal_routes.py`) — **Phase 5**: per-model_id Brier rollup from `data/validator_outcomes.jsonl` over 7d/30d windows. Ranks ascending (lower Brier = better). `_infer_architecture()` helper splits cohort (TFT/Mamba/iTransformer/KAN/WaveNet) from production (v16b)
 - `/api/festina/pnl` (`monitoring/portal_routes.py`) — **Phase 3**: composite cohort × horizon (mean excess %, total hypothetical P&L, wins/losses, Sharpe-ish) + composite-minus-baseline attribution + hit_rate_by_verdict + mature_n/pending_n counters
 - `paper_app` (`cli/paper_cli.py`) — **Phase 5b**: terminal-friendly CLI mirror. `sibyl paper status [--domain X] [--json]` reads the same paper-state JSON files as the dashboard, renders a rich table with NAV / day-wk-mo PnL / Sharpe / max-DD / status badge
-- `ResearchRegistry` — Per-category JSON-backed ML research tracker (193 items across 17 categories, dirty-tracking saves, dependency graph, benchmarks)
+- `ResearchRegistry` — Per-category JSON-backed ML research tracker (408 items across 22 categories, dirty-tracking saves, dependency graph, benchmarks)
 - `ResearchEntry` — dataclass: item_id, status lifecycle, code_targets, papers, benchmark results
 - `CalibrationAuditor` — unified calibration diagnostics: Brier decomposition (Murphy 1973: reliability + resolution + uncertainty), per-bucket regime classification, ECE, rich console report, JSON export for regime gate
 - `CalibrationAuditResult` — dataclass: per-bucket BucketStats, BrierDecomposition, regime_map, ECE, Brier score
@@ -185,6 +185,7 @@
 - `MonitorConfig` — schema for monitor settings: thresholds (min_trades, win_rate, edge), adjustment step sizes, TOML-loadable
 - `FeaturePSIMonitor` — per-feature Population Stability Index drift monitoring: percentile-based binning (10 bins), streaming (rolling deque) and batch check modes, save/load .npz reference distributions, informational only (no signal blocking)
 - `FeaturePSI` / `PSIDriftResult` — per-feature PSI result (psi, status, bin_details) and aggregate result (is_drifting, feature_results, top_drifting())
+- `drift_scale.{drift_scale_from_psi, drift_scale_for}` + `psi_monitor.{save_psi_reference, load_psi_monitor}` — roadmap B2 Kelly-de-lever helpers: map a PSI drift result → a `>=1.0` factor that `directional._compute_quantity` divides `n_eff` by (more drift → smaller bet). `drift_scale_for(monitor, features)` is the shared `predict_full` emit one-liner (crypto + NFL/NHL/MLB/equities); `save/load_psi_monitor` are the trainer-write / model-load pair. All fail-soft → 1.0 / None (inert until a trainer writes `psi_reference.npz`). Economics/weather excluded (no trainer / no named-feature dict).
 - `AdverseSelectionAnalyzer` — post-fill mid-price movement analysis at 5m/15m/60m horizons: DuckDB-backed multi-horizon adverse selection with from_dataframes() classmethod, AdverseSelectionResult (n_fills, mean_adverse per horizon, worst_horizon, is_severe)
 - `AlphaDecayAnalyzer` — signal edge half-life tracking: DuckDB-backed, measures how quickly edge decays after signal generation
 - `SettlementRuleEngine` — timezone-aware settlement zone detection for Kalshi crypto contracts (DST-correct via zoneinfo), `settlement_edge_boost()` linear interpolation for high-confidence near-settlement trades

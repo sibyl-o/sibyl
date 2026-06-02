@@ -415,6 +415,9 @@ type trading_context =
   ; signal_consumer : Sibyl_trading.Signal_consumer.t option
   ; reconciliation_config : Sibyl_config.Schema.reconciliation_config option
   ; pnl_tracker : Sibyl_trading.Pnl_tracker.t
+  ; primary_underlying : string option
+    (** Underlying for the daily P&L-attribution publish (roadmap D4); the first
+        Option/Future's underlying, or None for a Binary-only / empty book. *)
   }
 
 (** Build a trading context from config, positions, and initial equity.
@@ -1013,13 +1016,21 @@ let build_trading_context
     Sibyl_trading.Pnl_tracker.create
       ~initial_equity_cents:initial_equity_cents ()
   in
+  let primary_underlying =
+    (* roadmap D4: the book's underlying for the daily P&L-attribution publish.
+       Single-underlying books only; Binary (prediction-market) instruments have
+       no single spot, so they yield None and the publish stays dormant. *)
+    List.find_map instruments ~f:(function
+      | Option { underlying; _ } | Future { underlying; _ } -> Some underlying
+      | Binary _ -> None)
+  in
   { config; instruments; strategy; interval; kill_switch; risk_limits
   ; bridge; position_limits; logger; order_tracker; slippage; margin_cache
   ; checkpoint_path; preflight; vpin; execution_config; kyle_lambda
   ; propagator; feed_metrics; exec_algorithm; liquidity_config
   ; data_quality_gate; cvar_gate; flash_crash; vol_regime; regime_max_stale_s
   ; margin_gate_config; signal_consumer; reconciliation_config
-  ; pnl_tracker
+  ; pnl_tracker; primary_underlying
   }
 
 (* ── Paper subcommand (async — delta hedge with live data) ── *)
@@ -1255,6 +1266,7 @@ let paper_command =
            let%bind () =
              PaperTrader.run_with_strategy trader_state
                ~instruments:ctx.instruments ~strategy:ctx.strategy
+               ?primary_underlying:ctx.primary_underlying
                ~kill_switch:ctx.kill_switch ~risk_limits:ctx.risk_limits
                ~interval:ctx.interval ~on_cycle ~on_checkpoint ~bridge:ctx.bridge
                ~position_limits:ctx.position_limits
@@ -1480,6 +1492,7 @@ let live_command =
            let%bind () =
              DeribitTrader.run_with_strategy trader_state
                ~instruments:ctx.instruments ~strategy:ctx.strategy
+               ?primary_underlying:ctx.primary_underlying
                ~kill_switch:ctx.kill_switch ~risk_limits:ctx.risk_limits
                ~interval:ctx.interval ~on_cycle ~on_checkpoint ~bridge:ctx.bridge
                ~position_limits:ctx.position_limits
@@ -1691,6 +1704,7 @@ let paper_alpaca_command =
            let%bind () =
              AlpacaTrader.run_with_strategy trader_state
                ~instruments:ctx.instruments ~strategy:ctx.strategy
+               ?primary_underlying:ctx.primary_underlying
                ~kill_switch:ctx.kill_switch ~risk_limits:ctx.risk_limits
                ~interval:ctx.interval ~on_cycle ~on_checkpoint ~bridge:ctx.bridge
                ~position_limits:ctx.position_limits
@@ -1876,6 +1890,7 @@ let paper_kalshi_command =
            let%bind () =
              KalshiTrader.run_with_strategy trader_state
                ~instruments:ctx.instruments ~strategy:ctx.strategy
+               ?primary_underlying:ctx.primary_underlying
                ~kill_switch:ctx.kill_switch ~risk_limits:ctx.risk_limits
                ~interval:ctx.interval ~on_cycle ~on_checkpoint ~bridge:ctx.bridge
                ~position_limits:ctx.position_limits
@@ -1989,6 +2004,7 @@ let paper_ibkr_command =
            let%bind () =
              IbkrTrader.run_with_strategy trader_state
                ~instruments:ctx.instruments ~strategy:ctx.strategy
+               ?primary_underlying:ctx.primary_underlying
                ~kill_switch:ctx.kill_switch ~risk_limits:ctx.risk_limits
                ~interval:ctx.interval ~on_cycle ~on_checkpoint ~bridge:ctx.bridge
                ~position_limits:ctx.position_limits
@@ -2206,64 +2222,199 @@ let nn_forward_command =
 
 (* ── serve subcommand (ADR-007 A2) ────────────── *)
 
-(** Persistent JSON-RPC kernel: read one newline-delimited request per line on
-    stdin, write one response per line on stdout, loop until EOF. Pays the
-    OCaml/Core startup cost ONCE, so the Python {!DxKernel} client gets sub-ms
-    calls instead of ~30-80 ms spawn-per-call, fast enough for per-tick hosts.
+(** Transport-agnostic JSON-RPC line handler shared by the stdio and
+    Unix-domain-socket serve loops. Parses one newline-delimited request and
+    returns the response object; a malformed or failing request yields an error
+    response, and a handler that raises is caught — so a single bad request can
+    NEVER kill the serve loop.
 
     Request : \{ "id": <any>, "method": "<name>", "params": \{...\} \}
-    Response: \{ "id": <same>, "result": \{...\} \}  | \{ "id": <same>, "error": "<msg>" \}
+    Response: \{ "id": <same>, "result": \{...\} \}  | \{ "id": <same>, "error": "<msg>" \} *)
+let kernel_handle_line line : Yojson.Safe.t =
+  match Or_error.try_with (fun () -> Yojson.Safe.from_string line) with
+  | Error e ->
+    `Assoc
+      [ "id", `Null
+      ; "error", `String (sprintf "invalid JSON: %s" (Error.to_string_hum e))
+      ]
+  | Ok req ->
+    let id = Yojson.Safe.Util.member "id" req in
+    let params =
+      match Yojson.Safe.Util.member "params" req with
+      | `Null -> `Assoc []
+      | p -> p
+    in
+    (match Yojson.Safe.Util.member "method" req with
+     | `String meth ->
+       (* Defense in depth: even if a handler raises, never kill the loop. *)
+       let result =
+         try Sibyl_kernel.Handlers.dispatch meth params with
+         | exn -> Error (sprintf "handler raised: %s" (Exn.to_string exn))
+       in
+       (match result with
+        | Ok r -> `Assoc [ "id", id; "result", r ]
+        | Error msg -> `Assoc [ "id", id; "error", `String msg ])
+     | _ -> `Assoc [ "id", id; "error", `String "missing or non-string 'method'" ])
 
-    Blocking [In_channel]/[Out_channel] with explicit flush — deliberately NOT
-    Async (per the top-of-file note, Async shadows printf with a buffered
-    writer that won't flush in Command.basic). A malformed or failing request
-    yields an error response; it must NEVER kill the loop. *)
+(** Serve the JSON-RPC kernel over a Unix-domain socket at [socket_path], one
+    OS thread per connection. A persistent per-process stdio daemon serializes
+    the fleet behind whichever client connected first; a socket with
+    thread-per-connection lets the whole sibyl-dx systemd fleet share ONE warm
+    kernel concurrently (the ADR-007 "future work" that unblocks per-tick hosts).
+
+    Blocking [Core_unix] sockets + [Thread] — deliberately NOT Async, same
+    rationale as the stdio loop (Async shadows printf and runs its own
+    scheduler; the serve path is a plain blocking loop). The kernel handlers are
+    pure, so concurrent connections share no mutable state. SIGPIPE is ignored
+    so a client that hangs up mid-write raises EPIPE on that one connection
+    instead of killing the daemon. *)
+let _serve_max_connections = 256
+let _serve_accept_error_exit_threshold = 100
+
+let serve_on_socket socket_path =
+  if String.is_empty socket_path then (
+    (* Guards `serve -socket ${SIBYL_DX_KERNEL_SOCK}` expanding empty (a botched
+       /etc/sibyl/env edit): binding ADDR_UNIX "" raises, and Restart=always
+       would crash-loop. Exit with a clear message instead. *)
+    Out_channel.output_string Out_channel.stderr
+      "sibyl-dx serve: -socket path is empty (check SIBYL_DX_KERNEL_SOCK)\n";
+    Out_channel.flush Out_channel.stderr;
+    Stdlib.exit 1);
+  Stdlib.Sys.set_signal Stdlib.Sys.sigpipe Stdlib.Sys.Signal_ignore;
+  (* Remove a stale socket file from a previous run before binding. *)
+  (try Core_unix.unlink socket_path with _ -> ());
+  let listen_fd =
+    Core_unix.socket ~domain:Core_unix.PF_UNIX ~kind:Core_unix.SOCK_STREAM ~protocol:0 ()
+  in
+  (* Owner-only, fail-closed: tighten umask so bind CREATES the socket at 0600
+     (no world-connectable window), then restore. The chmod is belt-and-braces;
+     the socket carries arbitrary pricing RPC — a local trust boundary. *)
+  let old_umask = Core_unix.umask 0o177 in
+  Core_unix.bind listen_fd ~addr:(Core_unix.ADDR_UNIX socket_path);
+  ignore (Core_unix.umask old_umask : int);
+  (try Core_unix.chmod socket_path ~perm:0o600 with _ -> ());
+  Core_unix.listen listen_fd ~backlog:64;
+  Out_channel.output_string Out_channel.stderr
+    (sprintf "sibyl-dx serve: listening on unix:%s\n" socket_path);
+  Out_channel.flush Out_channel.stderr;
+  (* Bound concurrent connection threads so a buggy/abusive same-user client
+     that opens connections without closing can't grow threads unbounded. *)
+  let conn_mutex = Caml_threads.Mutex.create () in
+  let conn_count = ref 0 in
+  let with_lock f =
+    Caml_threads.Mutex.lock conn_mutex;
+    Exn.protect ~f ~finally:(fun () -> Caml_threads.Mutex.unlock conn_mutex)
+  in
+  let serve_conn conn_fd =
+    let release_slot () = with_lock (fun () -> decr conn_count) in
+    (* [dup] so the in/out channels own distinct fds: closing one must not leave
+       the other's GC finalizer to double-close a since-recycled descriptor. *)
+    match Or_error.try_with (fun () -> Core_unix.dup conn_fd) with
+    | Error _ ->
+      (* dup failed (e.g. EMFILE near the fd limit): the channels never took
+         ownership of conn_fd, so close it ourselves — otherwise it leaks and
+         compounds toward fd exhaustion. *)
+      (try Core_unix.close conn_fd with _ -> ());
+      release_slot ()
+    | Ok out_fd ->
+      let in_chan = Core_unix.in_channel_of_descr conn_fd in
+      let out_chan = Core_unix.out_channel_of_descr out_fd in
+      let respond json =
+        Out_channel.output_string out_chan (Yojson.Safe.to_string json);
+        Out_channel.newline out_chan;
+        Out_channel.flush out_chan
+      in
+      let rec loop () =
+        match In_channel.input_line in_chan with
+        | None -> () (* client closed: clean per-connection shutdown *)
+        | Some line ->
+          let line = String.strip line in
+          if not (String.is_empty line) then respond (kernel_handle_line line);
+          loop ()
+      in
+      (try loop () with _ -> ());
+      (try In_channel.close in_chan with _ -> ()); (* closes conn_fd *)
+      (try Out_channel.close out_chan with _ -> ()); (* closes out_fd *)
+      release_slot ()
+  in
+  let spawn conn_fd =
+    let admit = with_lock (fun () ->
+      if !conn_count >= _serve_max_connections then false
+      else (incr conn_count; true))
+    in
+    if not admit then
+      (* At capacity: refuse rather than spawn an unbounded thread. *)
+      (try Core_unix.close conn_fd with _ -> ())
+    else (
+      match Or_error.try_with (fun () -> Caml_threads.Thread.create serve_conn conn_fd) with
+      | Ok (_ : Caml_threads.Thread.t) -> ()
+      | Error _ ->
+        (* Thread creation failed (e.g. resource ceiling): reclaim the fd and
+           the slot we just reserved so we don't leak either. *)
+        (try Core_unix.close conn_fd with _ -> ());
+        with_lock (fun () -> decr conn_count))
+  in
+  let rec accept_loop consecutive_errors =
+    let consecutive_errors =
+      match Or_error.try_with (fun () -> Core_unix.accept listen_fd) with
+      | Ok (conn_fd, _addr) ->
+        spawn conn_fd;
+        0
+      | Error _ ->
+        (* A persistent accept error (EMFILE on fd exhaustion, EBADF on a dead
+           listen fd) would otherwise pin a CPU in a zero-delay retry spin —
+           and a spinning process never exits, so systemd Restart=always never
+           fires. Back off, and after a sustained run of failures exit non-zero
+           so systemd restarts us with a fresh socket. Transient errors (EINTR,
+           ECONNABORTED) reset the counter on the next success. *)
+        Caml_threads.Thread.delay 0.05;
+        let n = consecutive_errors + 1 in
+        if n > _serve_accept_error_exit_threshold then (
+          Out_channel.output_string Out_channel.stderr
+            "sibyl-dx serve: too many consecutive accept errors; exiting for restart\n";
+          Out_channel.flush Out_channel.stderr;
+          Stdlib.exit 1);
+        n
+    in
+    accept_loop consecutive_errors
+  in
+  accept_loop 0
+
+(** Persistent JSON-RPC kernel. Default: one request/response per line on
+    stdin/stdout, looping until EOF (one client, what the {!DxKernel} spawn
+    fallback uses). With [-socket PATH]: a shared Unix-domain-socket daemon
+    (see {!serve_on_socket}). Either way the OCaml/Core startup cost is paid
+    ONCE, so the Python client gets sub-ms calls instead of ~30-80 ms
+    spawn-per-call. *)
 let serve_command =
   Command.basic
     ~summary:
-      "Run a persistent JSON-RPC quant-kernel daemon (one request/response per \
-       line on stdin/stdout; ADR-007 A2)"
-    (Command.Param.return (fun () ->
-       let respond json =
-         Out_channel.output_string Out_channel.stdout (Yojson.Safe.to_string json);
-         Out_channel.newline Out_channel.stdout;
-         Out_channel.flush Out_channel.stdout
-       in
-       let handle_line line =
-         match Or_error.try_with (fun () -> Yojson.Safe.from_string line) with
-         | Error e ->
-           `Assoc
-             [ "id", `Null
-             ; "error", `String (sprintf "invalid JSON: %s" (Error.to_string_hum e))
-             ]
-         | Ok req ->
-           let id = Yojson.Safe.Util.member "id" req in
-           let params =
-             match Yojson.Safe.Util.member "params" req with
-             | `Null -> `Assoc []
-             | p -> p
-           in
-           (match Yojson.Safe.Util.member "method" req with
-            | `String meth ->
-              (* Defense in depth: even if a handler raises, never kill the loop. *)
-              let result =
-                try Sibyl_kernel.Handlers.dispatch meth params with
-                | exn -> Error (sprintf "handler raised: %s" (Exn.to_string exn))
-              in
-              (match result with
-               | Ok r -> `Assoc [ "id", id; "result", r ]
-               | Error msg -> `Assoc [ "id", id; "error", `String msg ])
-            | _ -> `Assoc [ "id", id; "error", `String "missing or non-string 'method'" ])
-       in
-       let rec loop () =
-         match In_channel.input_line In_channel.stdin with
-         | None -> () (* EOF: clean shutdown *)
-         | Some line ->
-           let line = String.strip line in
-           if not (String.is_empty line) then respond (handle_line line);
-           loop ()
-       in
-       loop ()))
+      "Run a persistent JSON-RPC quant-kernel daemon (stdin/stdout by default, \
+       or -socket PATH for a shared Unix-domain-socket daemon; ADR-007 A2)"
+    (let%map_open.Command socket_path =
+       flag "-socket" (optional string)
+         ~doc:
+           "PATH Serve on a Unix-domain socket instead of stdio (one thread per \
+            connection, so the sibyl-dx fleet can share one warm kernel)"
+     in
+     fun () ->
+       match socket_path with
+       | Some path -> serve_on_socket path
+       | None ->
+         let respond json =
+           Out_channel.output_string Out_channel.stdout (Yojson.Safe.to_string json);
+           Out_channel.newline Out_channel.stdout;
+           Out_channel.flush Out_channel.stdout
+         in
+         let rec loop () =
+           match In_channel.input_line In_channel.stdin with
+           | None -> () (* EOF: clean shutdown *)
+           | Some line ->
+             let line = String.strip line in
+             if not (String.is_empty line) then respond (kernel_handle_line line);
+             loop ()
+         in
+         loop ())
 
 (* ── Main ────────────────────────────────────── *)
 

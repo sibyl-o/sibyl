@@ -150,38 +150,40 @@ class TestTemporalSplit:
 class TestTrainPipeline:
     """Test the full train() method with synthetic data."""
 
+    @pytest.fixture(autouse=True)
+    def _seed_global_rng(self):
+        # Every method here trains a model whose split (ES carve-out) reads
+        # GLOBAL np.random — which under `-n 2` xdist is left in an arbitrary
+        # state by whatever test previously ran on the worker, occasionally
+        # producing a single-class core fold → flaky "y_train has 1 unique
+        # classes". Seeding before each method makes the whole class
+        # deterministic regardless of neighbor order. (2026-05-30: replaces
+        # the per-method seed added in #482, which left sibling methods like
+        # test_train_returns_metrics still flaky.)
+        np.random.seed(0)
+
     def test_train_produces_5_artifacts(self, mock_db, tmp_path):
         """Train with synthetic data, verify 5 files saved."""
-        # Seed GLOBAL np.random (audit 2026-05-29): the synthetic data below
-        # uses isolated RandomState instances, but the trainer's downstream
-        # path (XGBoost subsample / any ambient np.random) reads the global
-        # state — which under `-n 2` xdist is left in an arbitrary state by
-        # whatever test previously ran on the worker. That made the ES
-        # carve-out's core fold occasionally land single-class → flaky
-        # "y_train has 1 unique classes". Seeding global np.random makes the
-        # whole pipeline deterministic regardless of xdist neighbor order.
-        np.random.seed(0)
-        # Create synthetic games. The XGBoost flake comes from the
-        # trainer's internal early-stopping split: train=15 games
-        # carves into core=5 + es=10. The val set has 5 games.
-        # ALL THREE splits (core / es / val) must have >=2 home_win
-        # classes — otherwise XGBClassifier rejects with
-        #   "Invalid classes inferred from unique values of y"
-        # Force balance in each split deterministically. PR 3 audit
-        # 2026-05-16: the prior fixture only forced val balance.
+        # Create synthetic games. The XGBoost flake (recurs 2026-05-16,
+        # 2026-06-02) comes from the trainer's internal early-stopping split:
+        # train=15 games carves into core + es, val=5. XGBClassifier rejects a
+        # single-class fold with "y_train has 1 unique classes". The PRIOR
+        # fixture forced balance at HARD-CODED indices (0,1 / 5,6 / -1,-2),
+        # which only works if the carve boundaries are EXACTLY core=0-4,
+        # es=5-14 — any change to the trainer's split arithmetic (or its
+        # internal shuffle) reshuffles which forced index lands in which
+        # sub-split, re-exposing the single-class fold. Robust fix: make
+        # home_win STRICTLY ALTERNATE by game index, so EVERY contiguous
+        # sub-split of size >=2 contains both classes regardless of where the
+        # boundaries fall. Deterministic, boundary-agnostic — kills the flake.
         n_games = 20
         rng_scores = np.random.RandomState(7)
         home_scores = rng_scores.randint(14, 35, n_games)
-        away_scores = rng_scores.randint(14, 35, n_games)
-        # core split (indices 0-4): force at least 1 home_win + 1 away_win
-        away_scores[0] = home_scores[0] - 3  # home wins
-        away_scores[1] = home_scores[1] + 3  # away wins
-        # es split (indices 5-14): same
-        away_scores[5] = home_scores[5] - 3
-        away_scores[6] = home_scores[6] + 3
-        # val split (indices 15-19): same (last 5 = 2024 season)
-        away_scores[-1] = home_scores[-1] + 3  # at least one away win in val
-        away_scores[-2] = home_scores[-2] - 3  # at least one home win in val
+        away_scores = home_scores.copy()
+        # Even index → home wins (home_score > away_score); odd → away wins.
+        # 3-point margin both ways so totals/spread targets stay varied.
+        for i in range(n_games):
+            away_scores[i] = home_scores[i] - 3 if i % 2 == 0 else home_scores[i] + 3
         games_df = pd.DataFrame(
             {
                 "game_id": [f"g{i}" for i in range(n_games)],

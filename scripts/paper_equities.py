@@ -22,8 +22,7 @@ import json
 import logging
 import os
 import sys
-import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -140,7 +139,7 @@ def is_market_hours() -> bool:
     return market_open <= now <= market_close
 
 
-async def is_market_open_alpaca(client: "httpx.AsyncClient") -> bool:
+async def is_market_open_alpaca(client: httpx.AsyncClient) -> bool:
     """Authoritative market-open check via Alpaca's /v2/clock.
 
     Accounts for holidays and half-days which the local-clock heuristic misses.
@@ -219,6 +218,19 @@ def score_universe(
     extractor = EquitiesFeatureExtractor()
     tickers = universe.get_tickers()
 
+    # SPY series for gkx_* risk features (beta/coskewness/downside_beta).
+    # This is the PRODUCTION Festina scorer (festina_bootstrap_v7_artifact
+    # → score_universe); it builds feature vectors directly and bypasses
+    # model._extract_features, so it needs its own gkx wiring — without it
+    # the live equities_v7.json artifact serves all gkx_* (28% of v7
+    # importance) as NaN. See compute_gkx_features / the gkx-parity work.
+    try:
+        _spy_prices = store.load_prices("SPY")
+        if _spy_prices.empty:
+            _spy_prices = None
+    except Exception:
+        _spy_prices = None
+
     logger.info(
         "Scoring %d tickers with %s model (%d features)...",
         len(tickers),
@@ -228,6 +240,9 @@ def score_universe(
 
     scores: dict[str, float] = {}
     quality_data: dict[str, dict] = {}
+    # Pass-1 staging: (ticker, features, quality) collected before prediction
+    # so sr_* sector medians can be computed over the full scored cohort.
+    staged: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
 
     def _latest_dict(df: pd.DataFrame) -> dict | None:
         if df.empty:
@@ -290,14 +305,23 @@ def score_universe(
             logger.debug("Feature extraction failed for %s: %s", ticker, e)
             continue
 
-        # Score
+        # gkx_* firm characteristics — production Festina path. Scored live
+        # (as_of=now, full-history prices → PIT-consistent). Restores ~28% of
+        # v7 importance this scorer served as NaN.
         try:
-            fv = pd.DataFrame([{fn: features.get(fn, float("nan")) for fn in feat_names}])
-            score = float(mdl.predict(fv)[0])
-            scores[ticker] = score
+            from sibyl.domains.equities.firm_characteristics import compute_gkx_features
+
+            features.update(
+                compute_gkx_features(
+                    prices,
+                    fund_dict,
+                    ticker,
+                    str(as_of_utc.date()),
+                    spy_prices=_spy_prices,
+                )
+            )
         except Exception as e:
-            logger.debug("Prediction failed for %s: %s", ticker, e)
-            continue
+            logger.debug("gkx computation failed for %s: %s", ticker, e)
 
         # Collect quality data for ValuePortfolioBuilder
         qd: dict[str, Any] = {}
@@ -316,6 +340,37 @@ def score_universe(
             if az is not None:
                 qd["altman_z"] = az
 
+        # Stage for the second pass — sr_* features need the whole cohort's
+        # base values to compute per-sector medians, so prediction happens
+        # after the loop (not here).
+        staged.append((ticker, features, qd))
+
+    # ── Pass 2: sector-relative features + batch-style prediction ──────────
+    # sr_* (sector-relative, ~11% of v7 importance) = base - median(sector)
+    # over the SCORED cohort, group>=5 (mirrors the trainer's per-(date,
+    # sector) recipe). Without this the sr_* features served NaN. The cohort
+    # is the universe we just scored, so the median basis matches training.
+    from sibyl.domains.equities.firm_characteristics import (
+        apply_sector_relative,
+        compute_sector_medians,
+    )
+
+    sector_map = universe.sector_map
+    cohort_feats = {tk: feats for tk, feats, _qd in staged}
+    sector_medians = compute_sector_medians(cohort_feats, sector_map)
+
+    for ticker, features, qd in staged:
+        try:
+            features.update(apply_sector_relative(features, ticker, sector_map, sector_medians))
+        except Exception as e:
+            logger.debug("sr_* computation failed for %s: %s", ticker, e)
+        try:
+            fv = pd.DataFrame([{fn: features.get(fn, float("nan")) for fn in feat_names}])
+            score = float(mdl.predict(fv)[0])
+            scores[ticker] = score
+        except Exception as e:
+            logger.debug("Prediction failed for %s: %s", ticker, e)
+            continue
         quality_data[ticker] = qd
 
     logger.info("Scored %d / %d tickers", len(scores), len(tickers))
@@ -373,6 +428,99 @@ def log_trade(trade: dict[str, Any]) -> None:
         f.write(json.dumps(trade, default=str) + "\n")
 
 
+def _shadow_ledger_realized(symbol: str, realized_pnl_cents: int, order_id: str | None) -> None:
+    """Append an equities realized-P&L 'adjustment' to the shadow ledger.
+
+    ADR-009 phase 3: the equities Alpaca book is a non-LiveTrader loop the
+    phase-2 fill/settlement producers never see (audit GAP 7). It uses NOTIONAL
+    (dollar-amount) orders, so the trade log carries no fill price×qty and there
+    is no FIFO to reconstruct — only a per-close ``realized_pnl_cents`` (captured
+    from Alpaca's unrealized_pl at the close). So we emit an ``adjustment`` event
+    carrying that realized delta directly, rather than a ``fill`` the fold would
+    try (and fail) to FIFO-match. The soak compares Σ adjustments against
+    ``paper_equities_state.json:realized_pnl_cents`` — realized-to-realized.
+
+    Gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1``, fail-soft — never affects the
+    trading path.
+    """
+    if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+        return
+    try:
+        from sibyl.learning.paper_ledger import LedgerEvent, append_event, idempotency_key
+
+        occurred = datetime.now(UTC)
+        append_event(
+            LedgerEvent(
+                domain="equities",
+                event_type="adjustment",
+                contract_id=symbol,
+                side="",
+                quantity=0,
+                price_cents=0,
+                realized_pnl_cents=int(realized_pnl_cents),
+                occurred_at=occurred,
+                idempotency_key=idempotency_key("adjustment", symbol, occurred, order_id or ""),
+            )
+        )
+    except Exception:  # noqa: BLE001 — shadow path must never break trading
+        logger.debug("equities shadow-ledger append failed", exc_info=True)
+
+
+def realized_from_trade_log(trade_log: Path | None = None) -> tuple[int, int, int]:
+    """Reconstruct realized P&L + win/loss counts from the trade log.
+
+    Each closing trade (``action`` of ``close`` / ``rebalance_sell``) carries
+    a ``realized_pnl_cents`` field — the P&L locked in when that slice of the
+    position was sold (captured at the call site from Alpaca's
+    ``unrealized_pl``). Buys carry no realized P&L. Returns
+    ``(realized_pnl_cents, winning_trades, closing_trades)`` where a winning
+    trade is a closing trade with realized P&L > 0.
+
+    This is the authoritative realized figure; ``build_state`` cross-checks it
+    against the equity residual and warns on drift (which is expected and equals
+    dividends + fees + any pre-fix history without per-trade realized).
+
+    ``trade_log`` defaults to the module-level ``TRADE_LOG`` read at call time
+    (not def time) so tests can monkeypatch it.
+    """
+    if trade_log is None:
+        trade_log = TRADE_LOG
+    if not trade_log.exists():
+        return 0, 0, 0
+    total_realized = 0
+    winning = 0
+    closing = 0
+    try:
+        for line in trade_log.read_text().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            if rec.get("action") not in ("close", "rebalance_sell"):
+                continue
+            if "realized_pnl_cents" not in rec:
+                # Pre-fix close with no captured realized P&L — count it as a
+                # closing trade but contribute 0 so the residual CHECK absorbs it.
+                closing += 1
+                continue
+            try:
+                pnl = int(rec["realized_pnl_cents"])
+            except (TypeError, ValueError):
+                continue
+            total_realized += pnl
+            closing += 1
+            if pnl > 0:
+                winning += 1
+    except OSError:
+        return 0, 0, 0
+    return total_realized, winning, closing
+
+
 def build_state(
     account: dict,
     positions: list[dict],
@@ -414,14 +562,27 @@ def build_state(
 
     # Count trades from filled orders
     filled = [o for o in orders if o.get("status") == "filled"]
-    # Note: we can't determine winning trades from order data alone
-    # (filled_avg_price is always > 0 — it's the price, not the profit).
-    # Leave at 0; the trade log has avg_entry_price for accurate analysis.
-    winning_trades = 0
 
-    # Realized PnL: equity = initial + realized + unrealized
-    # → realized = equity - initial - unrealized
-    realized_pnl_cents = equity_cents - initial_equity_cents - unrealized_pnl_cents
+    # Realized P&L + win-count come from the trade log, which records the
+    # P&L locked in on each closing trade (CRITICAL-2 fix). winning_trades
+    # was previously hardcoded 0 → permanent 0% win-rate; realized was a
+    # residual plug (equity − initial − unrealized) that silently absorbed
+    # dividends, fees, and any funding-baseline error.
+    realized_pnl_cents, winning_trades, closing_trades = realized_from_trade_log()
+
+    # CHECK (not definition): the equity residual should equal realized P&L
+    # up to frictions (dividends + fees + pre-fix history). Large drift means
+    # the trade log is incomplete or the account was funded off-baseline.
+    residual_realized = equity_cents - initial_equity_cents - unrealized_pnl_cents
+    drift = residual_realized - realized_pnl_cents
+    if abs(drift) > 1_000:  # > $10 unexplained
+        logger.warning(
+            "realized P&L drift: trade-log=%dc residual=%dc drift=%dc "
+            "(dividends/fees/pre-fix history, or off-baseline funding)",
+            realized_pnl_cents,
+            residual_realized,
+            drift,
+        )
 
     # PnL history entry
     pnl_entry = {
@@ -446,6 +607,7 @@ def build_state(
         "realized_pnl_cents": realized_pnl_cents,
         "unrealized_pnl_cents": unrealized_pnl_cents,
         "trade_count": len(filled),
+        "closing_trades": closing_trades,
         "winning_trades": winning_trades,
         "positions": pos_dict,
         "pnl_history": pnl_history,
@@ -635,14 +797,25 @@ async def rebalance(
                 logger.info("[DRY RUN] Would rebalance: %s", sorted(to_rebalance.keys()))
             return
 
-        # Build entry price lookup for trade logging
+        # Build entry-price + unrealized-P&L lookups for trade logging.
+        # On a full close the position's entire unrealized P&L is *realized*;
+        # we capture it per-trade so win-rate and realized P&L can be
+        # reconstructed from the trade log (CRITICAL-2 fix — previously
+        # winning_trades was hardcoded 0 and realized was a residual plug).
         entry_prices = {p["symbol"]: p.get("avg_entry_price", "0") for p in positions}
+        unrealized_by_symbol: dict[str, float] = {}
+        for p in positions:
+            try:
+                unrealized_by_symbol[p["symbol"]] = float(p.get("unrealized_pl", 0) or 0)
+            except (TypeError, ValueError):
+                unrealized_by_symbol[p["symbol"]] = 0.0
 
         # Execute closes first (free up cash) using DELETE endpoint
         for ticker in sorted(to_close):
             try:
                 result = await close_position(client, ticker)
                 logger.info("CLOSE %s: order %s", ticker, result.get("id", "?"))
+                realized_pnl_cents = int(round(unrealized_by_symbol.get(ticker, 0.0) * 100))
                 log_trade(
                     {
                         "timestamp": datetime.now(UTC).isoformat(),
@@ -651,8 +824,10 @@ async def rebalance(
                         "order_id": result.get("id"),
                         "market_value": current_values.get(ticker, 0),
                         "avg_entry_price": entry_prices.get(ticker, "0"),
+                        "realized_pnl_cents": realized_pnl_cents,
                     }
                 )
+                _shadow_ledger_realized(ticker, realized_pnl_cents, result.get("id"))
             except Exception as e:
                 logger.error("CLOSE %s failed: %s", ticker, e)
             await asyncio.sleep(0.3)
@@ -710,6 +885,13 @@ async def rebalance(
                     logger.info(
                         "REBALANCE SELL %s: -$%.2f order %s", ticker, amount, order.get("id", "?")
                     )
+                    # A partial sell realizes the unrealized P&L on the
+                    # *fraction* of the position being sold (amount / value).
+                    pos_value = current_value or amount
+                    frac = min(1.0, amount / pos_value) if pos_value > 0 else 0.0
+                    realized_pnl_cents = int(
+                        round(unrealized_by_symbol.get(ticker, 0.0) * frac * 100)
+                    )
                     log_trade(
                         {
                             "timestamp": datetime.now(UTC).isoformat(),
@@ -717,8 +899,10 @@ async def rebalance(
                             "symbol": ticker,
                             "notional": amount,
                             "order_id": order.get("id"),
+                            "realized_pnl_cents": realized_pnl_cents,
                         }
                     )
+                    _shadow_ledger_realized(ticker, realized_pnl_cents, order.get("id"))
                 else:
                     order = await submit_order(client, ticker, amount, side="buy")
                     logger.info(

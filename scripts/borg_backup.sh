@@ -51,6 +51,15 @@ abort() {
 # ---------------------------------------------------------------------------
 # Env loading.
 # ---------------------------------------------------------------------------
+# Capture any BORG_REPO already resolved in the environment (systemd merges
+# EnvironmentFile=borg.env + Environment=BORG_REPO=... before exec, so the
+# external/USB unit's Environment=BORG_REPO=/mnt/sibyl-external/... is live
+# here) BEFORE we re-source borg.env — which also sets BORG_REPO and would
+# otherwise clobber the per-unit override back to the primary (TrueNAS) repo.
+# That bug silently routed the "external USB" backup to TrueNAS, leaving the
+# second-copy repo stale.
+_BORG_REPO_PRESET="${BORG_REPO:-}"
+
 ENV_FILE="${SIBYL_BORG_ENV:-/etc/sibyl/borg.env}"
 if [ -f "$ENV_FILE" ]; then
     # Tracing OFF while sourcing to avoid leaking the passphrase.
@@ -59,6 +68,11 @@ if [ -f "$ENV_FILE" ]; then
     . "$ENV_FILE"
 fi
 
+# A BORG_REPO provided by the environment (per-unit override or a manual
+# `BORG_REPO=... borg_backup.sh`) wins over borg.env's value.
+if [ -n "$_BORG_REPO_PRESET" ]; then
+    BORG_REPO="$_BORG_REPO_PRESET"
+fi
 BORG_REPO="${BORG_REPO:-/home/sibyl/backups/borg-repo}"
 BACKUP_SIZE_WARN_GB="${BACKUP_SIZE_WARN_GB:-45}"
 export BORG_REPO

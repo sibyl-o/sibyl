@@ -741,13 +741,20 @@ class RiskManager:
 
         Call this on every fill, settlement, or periodic equity snapshot.
         Returns a KillSwitchEvent if the kill switch was triggered.
+
+        Also propagates the equity to the CVaR gate (if wired) so cents-threshold
+        comparisons stay proportional to actual portfolio size — fixes D8 (CVaR
+        equity_cents was frozen at construction).
         """
         with self._lock:
-            return self._kill_switch.update_equity(
+            event = self._kill_switch.update_equity(
                 current_equity_cents=current_equity_cents,
                 positions_open=positions_open,
                 orders_open=orders_open,
             )
+            if self._cvar_gate is not None:
+                self._cvar_gate.update_equity(current_equity_cents)
+            return event
 
     def update_bankroll(self, bankroll_cents: int) -> None:
         """Update bankroll for position limit calculations.

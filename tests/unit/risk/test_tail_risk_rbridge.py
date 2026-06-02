@@ -78,3 +78,31 @@ def test_null_ci_still_valid_fit() -> None:
     assert est.fitted
     assert est.shape_ci is None  # null CI -> None, but the R fit was still used
     assert abs(est._c - 0.25) < 1e-9
+
+
+# ── fit_weighted (the default EWMA path): keep weighted params, add R shape CI ──
+
+
+def test_fit_weighted_captures_shape_ci_from_rbridge() -> None:
+    # The default CVaRGate path. Weighted scipy params stand; the evd shape CI is
+    # captured as an uncertainty signal when R is up.
+    est = TailRiskEstimator(TailRiskConfig(min_observations=30, ewma_halflife_days=30.0))
+    est.fit_weighted(_heavy_tailed_returns(), rbridge=_FakeBridge(_GOOD))
+    assert est.fitted
+    assert est.shape_ci == (0.05, 0.45)  # R CI attached
+    # Params are the weighted scipy fit, NOT overridden to R's threshold 0.03.
+    assert abs(est._u - 0.03) > 1e-9
+
+
+def test_fit_weighted_rbridge_none_no_ci() -> None:
+    est = TailRiskEstimator(TailRiskConfig(min_observations=30, ewma_halflife_days=30.0))
+    est.fit_weighted(_heavy_tailed_returns(), rbridge=None)
+    assert est.fitted
+    assert est.shape_ci is None
+
+
+def test_fit_weighted_raising_bridge_keeps_weighted_fit() -> None:
+    est = TailRiskEstimator(TailRiskConfig(min_observations=30, ewma_halflife_days=30.0))
+    est.fit_weighted(_heavy_tailed_returns(), rbridge=_RaisingBridge())
+    assert est.fitted  # weighted scipy fit stands
+    assert est.shape_ci is None

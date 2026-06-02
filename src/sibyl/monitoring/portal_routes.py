@@ -113,6 +113,8 @@ PAGES = {
     # positions, TSMOM signals, beta-hedge target, CME roll
     # calendar, and the allocation snapshot.
     "futures": "futures.html",
+    "risk-lens": "risk-lens.html",
+    "positions": "positions.html",
     "settings": "settings.html",
 }
 
@@ -800,28 +802,14 @@ def _compute_drawdown(equities: list[float]) -> float:
 def _compute_sortino(returns: list[float], periods_per_year: float = 252.0) -> float | None:
     """Annualised Sortino over a list of period returns.
 
-    Standard form: downside deviation = sqrt(sum(min(0,r)^2) / N_total)
-    — denominator is total observations, NOT the count of negatives.
-    Requires ≥30 observations to avoid the small-N blow-up that made
-    a 16-point series report Sortino=2008.
-
-    Returns ``None`` when undefined (no losses, no variance, or
-    too-short window). H6 fix says we never return inf.
+    Thin wrapper over the shared ``return_stats.sortino_ratio`` (MEDIUM-2
+    consolidation): standard target-downside-deviation form, annualized, with
+    a 30-observation floor to avoid the small-N blow-up that made a 16-point
+    series report Sortino=2008. Returns ``None`` (never inf) when undefined.
     """
-    if len(returns) < 30:
-        return None
-    mean = sum(returns) / len(returns)
-    # Square only negative returns; sum-of-squares is divided by N
-    # (total observations) per the standard formulation.
-    downside_sq_sum = sum(r * r for r in returns if r < 0)
-    if downside_sq_sum <= 0:
-        return None
-    import math as _math
+    from sibyl.monitoring.return_stats import sortino_ratio
 
-    dd = (downside_sq_sum / len(returns)) ** 0.5
-    if dd <= 0:
-        return None
-    return float(mean / dd * _math.sqrt(periods_per_year))
+    return sortino_ratio(returns, periods_per_year=periods_per_year, min_obs=30)
 
 
 def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any]:
@@ -839,8 +827,13 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
     from datetime import timedelta
 
     cutoff = datetime.now(UTC) - timedelta(days=days)
+    now_epoch = datetime.now(UTC).timestamp()
     data_dir = project_root / "data"
     strategies_out: list[dict[str, Any]] = []
+    # Track each contributing state file's mtime so `as_of` reflects the data's
+    # actual freshness (the OLDEST file) rather than wall-clock now — H7: the
+    # risk page previously stamped `now` regardless of how stale the inputs were.
+    mtimes: list[float] = []
 
     for state_path in sorted(data_dir.glob("paper_*_state.json")):
         try:
@@ -886,6 +879,13 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
         sortino = _compute_sortino(returns)
         dd = _compute_drawdown(equities)
 
+        try:
+            mtime = state_path.stat().st_mtime
+        except OSError:
+            mtime = None
+        if mtime is not None:
+            mtimes.append(mtime)
+
         strategy_name = state_path.stem.removeprefix("paper_").removesuffix("_state")
         strategies_out.append(
             {
@@ -896,6 +896,9 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
                 "dd_pct": round(dd * 100.0, 2),
                 "sortino_30d": round(sortino, 3) if sortino is not None else None,
                 "n_points": len(windowed),
+                # Age of this strategy's state file (s); lets the page grey out
+                # individual stale books rather than trusting a global as_of.
+                "state_age_s": (round(now_epoch - mtime, 1) if mtime is not None else None),
                 "points": _downsample(windowed, max_n=200),
             }
         )
@@ -908,9 +911,14 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
     best_sortino_vals = [s["sortino_30d"] for s in strategies_out if s["sortino_30d"] is not None]
     best_sortino = max(best_sortino_vals) if best_sortino_vals else None
 
+    # as_of = the OLDEST contributing file's mtime (the page is only as fresh as
+    # its stalest input); data_age_s lets the front-end render an "as of <age>"
+    # staleness badge. Falls back to now when no files contributed.
+    oldest_mtime = min(mtimes) if mtimes else now_epoch
     payload = {
         "window_days": days,
-        "as_of": datetime.now(UTC).isoformat(timespec="seconds"),
+        "as_of": datetime.fromtimestamp(oldest_mtime, UTC).isoformat(timespec="seconds"),
+        "data_age_s": round(now_epoch - oldest_mtime, 1),
         "strategies": strategies_out,
         "summary": {
             "n_strategies": len(strategies_out),
@@ -2261,6 +2269,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
     from sibyl.monitoring.auth import Role, require_role
     from sibyl.monitoring.ops_dashboard import DashboardDataReader
+    from sibyl.monitoring.portal_routes_memory import register_memory_routes
 
     router = APIRouter()
     # Reader for /api/portal/festina/details + /api/portal/worklist —
@@ -2712,10 +2721,25 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         by_account: dict[str, int] = {}
         by_domain: dict[str, int] = {}
         total_basis = 0
+        oldest_reconciled: datetime | None = None
         for r in rows:
             by_account[r.account] = by_account.get(r.account, 0) + 1
             by_domain[r.domain] = by_domain.get(r.domain, 0) + 1
             total_basis += r.local_basis_cents
+            # Track the OLDEST broker reconcile across rows, so the dashboard can
+            # tell whether the reconcile job is alive (audit H9: the runner had no
+            # systemd unit, so a silent cron death froze the ledger while the
+            # endpoint served stale rows as current — with no age field to notice).
+            if r.broker_reconciled_ts is not None and (
+                oldest_reconciled is None or r.broker_reconciled_ts < oldest_reconciled
+            ):
+                oldest_reconciled = r.broker_reconciled_ts
+        reconcile_age_s: float | None = None
+        if oldest_reconciled is not None:
+            ts = oldest_reconciled
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=UTC)
+            reconcile_age_s = round((datetime.now(UTC) - ts).total_seconds(), 1)
 
         # Drift summary — separate evaluator so the policy stays the
         # source of truth (the ledger has the raw drift columns but
@@ -2730,6 +2754,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "total_basis_cents": total_basis,
                 "drift_breach_count": len(drift_report.breaches),
                 "drift_breaches": [b.to_dict() for b in drift_report.breaches],
+                # Freshness of the broker-reconcile (oldest row); the front-end
+                # greys/flags the page when this exceeds the ~10-min cadence.
+                "oldest_broker_reconciled_ts": (
+                    oldest_reconciled.isoformat() if oldest_reconciled else None
+                ),
+                "reconcile_age_s": reconcile_age_s,
             },
         }
 
@@ -2788,30 +2818,18 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             # Day / week PnL derived from pnl_history. The first entry
             # older than `cutoff` is the reference equity; current minus
             # reference = window PnL. Falls back to 0 on insufficient
-            # history (a freshly-started book).
+            # history (a freshly-started book). ts is an ISO-8601 string,
+            # parsed via the shared pnl_history helper (CRITICAL-1 fix —
+            # the old inline float(ts) silently dropped every row and
+            # collapsed all windows to the all-time figure).
             import time as _t
+
+            from sibyl.monitoring.pnl_history import pnl_window_cents
 
             now_s = _t.time()
 
             def _pnl_window(seconds: int, history: list[Any] = pnl_history) -> int:
-                if not history:
-                    return 0
-                cutoff = now_s - seconds
-                ref_equity: int | None = None
-                for h in history:
-                    try:
-                        ts = float(h.get("ts") or 0)
-                    except (TypeError, ValueError):
-                        continue
-                    if ts <= cutoff:
-                        ref_equity = int(h.get("equity_cents") or 0)
-                if ref_equity is None:
-                    # All history is inside the window — use the oldest.
-                    first = history[0]
-                    ref_equity = (
-                        int(first.get("equity_cents") or 0) if isinstance(first, dict) else 0
-                    )
-                return equity - ref_equity
+                return pnl_window_cents(history, equity, seconds, now_s)
 
             day_pnl = _pnl_window(24 * 3600)
             wk_pnl = _pnl_window(7 * 24 * 3600)
@@ -4123,11 +4141,15 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             return {"traders": [], "count": 0, "error": _safe_error(exc)}
         traders: list[dict[str, Any]] = []
         for s in states:
-            equity = (
-                int(s.get("initial_equity_cents") or 0)
-                + int(s.get("realized_pnl_cents") or 0)
-                + int(s.get("unrealized_pnl_cents") or 0)
-            )
+            # Use the reader's persisted-preferred equity_cents (broker
+            # portfolio_value for the equities book — captures dividends/fees),
+            # matching /api/portal/paper_trading. Audit H5: this endpoint and
+            # equities-horizons recomputed initial+realized+unrealized and silently
+            # dropped dividends/fees, so the same book showed two different NAVs on
+            # the same paper-trading page. read_paper_states always sets
+            # equity_cents (= persisted, else the same recompute), so this is the
+            # single source.
+            equity = int(s.get("equity_cents") or 0)
             traders.append(
                 {
                     "label": s.get("label") or s.get("version"),
@@ -4139,7 +4161,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     "unrealized_pnl_cents": int(s.get("unrealized_pnl_cents") or 0),
                     "open_positions": int(s.get("open_positions") or 0),
                     "kill_switch_active": bool(s.get("kill_switch_active")),
-                    "last_activity_at": s.get("last_activity_at"),
+                    # audit L2: last_activity_at was always null (no writer sets
+                    # it). Surface state_age_s (writer freshness, populated by the
+                    # reader) instead — a meaningful liveness signal.
+                    "state_age_s": s.get("state_age_s"),
                 }
             )
         # Stable sort by label for deterministic UI ordering.
@@ -4968,6 +4993,27 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         reader = FuturesPanelReader(project_root)
         return reader.assemble().to_dict()
 
+    @router.get("/api/portal/risk-lens")
+    async def api_portal_risk_lens(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Risk-lens panel — three risk-substrate sources with no prior surface.
+
+        * D4 Greeks-decomposed P&L attribution (theta-carry vs directional vs
+          vega), read from the OCaml trader's IPC.
+        * B2 feature-drift de-lever armed-status per production model (which
+          models ship a PSI reference that arms the Kelly shrink).
+        * Copula tail stress — t-copula vs Gaussian-copula portfolio worst-case +
+          5% CVaR on a liquid-ETF basket (observability; does not gate trading).
+
+        Each section soft-fails to a status result. See
+        ``monitoring/risk_lens_panel.py`` for the assembly logic.
+        """
+        from sibyl.monitoring.risk_lens_panel import RiskLensPanelReader
+
+        reader = RiskLensPanelReader(project_root)
+        return reader.assemble().to_dict()
+
     @router.get("/api/portal/equities-horizons")
     async def api_portal_equities_horizons(
         _role: Role = require_role(Role.ANALYST),
@@ -5009,8 +5055,15 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             history = blob.get("pnl_history") or []
             # Compact: keep at most last 252 points (1 trading year)
             history_compact = history[-252:] if len(history) > 252 else history
+            # Prefer the persisted equity_cents (broker portfolio_value —
+            # dividends/fees included) over the recompute, so the horizons strip
+            # agrees with the paper_trading strip on the same page (audit H5).
+            # This endpoint reads the raw blob (not read_paper_states), so older
+            # books without the field fall back to the recompute.
             equity = (
-                int(blob.get("initial_equity_cents") or 0)
+                int(blob["equity_cents"])
+                if blob.get("equity_cents") is not None
+                else int(blob.get("initial_equity_cents") or 0)
                 + int(blob.get("realized_pnl_cents") or 0)
                 + int(blob.get("unrealized_pnl_cents") or 0)
             )
@@ -5078,10 +5131,16 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     ) -> dict[str, Any]:
         """Festina synthetic NAV series — answers _is Festina profitable?_
 
-        Reads `festina_shadow_equity` (migration 022) populated by
-        `sibyl festina backfill-shadow-pnl`. Returns one point per
-        (run, horizon, benchmark) ordered by snapshot_at, plus the
-        cumulative excess P&L total for the green/red header badge.
+        Builds a cumulative P&L series from ``festina_shadow_pnl`` (migration
+        022) — one matured composite-cohort trade per point, ordered by
+        ``entry_date``, with a running cumulative for the green/red header
+        badge. HIGH-4 fix (audit 2026-05-30): this previously queried
+        ``festina_shadow_equity``, a table **no migration ever creates** — the
+        UndefinedTable error was swallowed and the endpoint returned
+        ``cumulative_excess_cents:0 / profitable:None`` on every call,
+        permanently mislabelling Festina as flat. ``benchmark`` is accepted for
+        backward compatibility but no longer filters (the per-trade table has no
+        benchmark column; excess is already benchmark-relative).
         """
         try:
             from sibyl.db import SibylDatabase
@@ -5090,14 +5149,17 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             with db.get_connection() as conn, conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT run_id, snapshot_at, nav_cents, long_pnl_cents,
-                           excess_pnl_cents, n_positions
-                    FROM festina_shadow_equity
-                    WHERE horizon_days = %s AND benchmark = %s
-                    ORDER BY snapshot_at DESC
+                    SELECT run_id, ticker, entry_date,
+                           hypothetical_pnl_cents, excess_return_pct
+                    FROM festina_shadow_pnl
+                    WHERE horizon_days = %s
+                      AND matured = TRUE
+                      AND cohort = 'festina_composite'
+                      AND hypothetical_pnl_cents IS NOT NULL
+                    ORDER BY entry_date DESC
                     LIMIT %s
                     """,
-                    (horizon, benchmark, limit),
+                    (horizon, limit),
                 )
                 rows = cur.fetchall()
         except Exception as exc:  # noqa: BLE001
@@ -5111,20 +5173,24 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "error": _safe_error(exc),
             }
 
-        # Re-sort ASC for chart consumption.
+        # Re-sort ASC (oldest→newest) and accumulate for chart consumption.
         rows = list(reversed(rows))
-        series = [
-            {
-                "run_id": int(r[0]),
-                "snapshot_at": (r[1].isoformat() if hasattr(r[1], "isoformat") else str(r[1])),
-                "nav_cents": int(r[2]),
-                "long_pnl_cents": int(r[3]),
-                "excess_pnl_cents": int(r[4]),
-                "n_positions": int(r[5]),
-            }
-            for r in rows
-        ]
-        cumulative = sum(int(s["excess_pnl_cents"]) for s in series)
+        series = []
+        running = 0
+        for r in rows:
+            pnl = int(r[3] or 0)
+            running += pnl
+            series.append(
+                {
+                    "run_id": int(r[0]),
+                    "ticker": str(r[1]),
+                    "entry_date": (r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2])),
+                    "pnl_cents": pnl,
+                    "cumulative_pnl_cents": running,
+                    "excess_return_pct": (float(r[4]) if r[4] is not None else None),
+                }
+            )
+        cumulative = running
         return {
             "horizon_days": horizon,
             "benchmark": benchmark,
@@ -6238,219 +6304,17 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             "n_high": sum(1 for x in items if x.get("severity") == "high"),
         }
 
-    @router.get("/api/portal/lessons")
-    async def api_portal_lessons(
-        days: int = Query(default=7, ge=1, le=180),
-        kind: str | None = Query(default=None, max_length=64),
-        source: str | None = Query(default=None, max_length=128),
-        domain: str | None = Query(default=None, max_length=64),
-        limit: int = Query(default=200, ge=1, le=1000),
-        include_superseded: bool = Query(default=False),
-        _role: Role = require_role(Role.ANALYST),
-    ) -> dict[str, Any]:
-        """Surface the cross-side lessons store.
-
-        Lets Mac-side Claude Code see what gmk's claude-routines have
-        learned (and vice versa via the symmetric write path) without
-        SSH or PG access.
-
-        Filters compose with AND. ``source`` accepts a SQL LIKE pattern
-        (use ``gmk:%`` for "everything from gmk-side", ``mac:%`` for
-        Mac-side, ``auto:%`` for auto-actor events). ``kind`` and
-        ``domain`` are exact match.
-
-        Auth: ANALYST role.
-        """
-        try:
-            from sibyl.learning.lessons import VALID_KINDS, LessonsStore
-
-            if kind is not None and kind not in VALID_KINDS:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"invalid kind: {kind!r} (valid: {sorted(VALID_KINDS)})",
-                )
-
-            store = LessonsStore()
-            kinds = [kind] if kind else None
-            sources = [source] if source else None
-            lessons = store.list_recent(
-                kinds=kinds,
-                sources=sources,
-                domain=domain,
-                days=days,
-                limit=limit,
-                include_superseded=include_superseded,
-            )
-            return {
-                "lessons": [lesson.to_dict() for lesson in lessons],
-                "count": len(lessons),
-                "filters": {
-                    "days": days,
-                    "kind": kind,
-                    "source": source,
-                    "domain": domain,
-                    "include_superseded": include_superseded,
-                },
-            }
-        except HTTPException:
-            raise
-        except Exception as exc:  # noqa: BLE001 — never error-page the dashboard
-            logger.exception("lessons read failed")
-            return {"lessons": [], "count": 0, "error": _safe_error(exc)}
-
-    @router.get("/api/portal/playbooks")
-    async def api_portal_playbooks(
-        trigger_kind: str | None = Query(default=None, max_length=32),
-        domain: str | None = Query(default=None, max_length=64),
-        limit: int = Query(default=200, ge=1, le=1000),
-        _role: Role = require_role(Role.ANALYST),
-    ) -> dict[str, Any]:
-        """Surface the procedural playbook store (distilled diagnose→fix→verify).
-
-        Filters compose with AND. ``trigger_kind`` ∈ kill_switch|anomaly|
-        drift|retrain|trade. Ordered by success_score. Auth: ANALYST.
-        """
-        try:
-            from sibyl.learning.playbook_store import VALID_TRIGGER_KINDS, PlaybookStore
-
-            if trigger_kind is not None and trigger_kind not in VALID_TRIGGER_KINDS:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"invalid trigger_kind: {trigger_kind!r} "
-                    f"(valid: {sorted(VALID_TRIGGER_KINDS)})",
-                )
-            playbooks = PlaybookStore().list_active(
-                trigger_kind=trigger_kind, domain=domain, limit=limit
-            )
-            return {
-                "playbooks": [p.to_dict() for p in playbooks],
-                "count": len(playbooks),
-                "filters": {"trigger_kind": trigger_kind, "domain": domain},
-            }
-        except HTTPException:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("playbooks read failed")
-            return {"playbooks": [], "count": 0, "error": _safe_error(exc)}
-
-    @router.get("/api/portal/playbooks/status")
-    async def api_portal_playbooks_status(
-        _role: Role = require_role(Role.ANALYST),
-    ) -> dict[str, Any]:
-        """Playbook store health: counts by trigger_kind + score summary."""
-        try:
-            from sibyl.learning.playbook_store import PlaybookStore
-
-            playbooks = PlaybookStore().list_active(limit=1000)
-            by_kind: dict[str, int] = {}
-            scores: list[float] = []
-            for p in playbooks:
-                by_kind[p.trigger_kind] = by_kind.get(p.trigger_kind, 0) + 1
-                scores.append(p.success_score)
-            avg = (sum(scores) / len(scores)) if scores else 0.0
-            return {
-                "active_count": len(playbooks),
-                "by_trigger_kind": by_kind,
-                "avg_success_score": round(avg, 3),
-                "transferable_count": sum(1 for p in playbooks if p.transferable),
-            }
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("playbooks status failed")
-            return {"active_count": 0, "error": _safe_error(exc)}
-
-    @router.get("/api/portal/operator-model")
-    async def api_portal_operator_model(
-        _role: Role = require_role(Role.ANALYST),
-    ) -> dict[str, Any]:
-        """Operator-approval profile summary (Honcho analog, advisory)."""
-        try:
-            from sibyl.learning.operator_model import OperatorModel
-
-            return OperatorModel().summary()
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("operator-model read failed")
-            return {"n_decisions": 0, "error": _safe_error(exc)}
-
-    @router.get("/api/portal/trajectories/search")
-    async def api_portal_trajectories_search(
-        q: str = Query(..., min_length=1, max_length=512),
-        kind: str | None = Query(default=None, max_length=32),
-        limit: int = Query(default=10, ge=1, le=50),
-        _role: Role = require_role(Role.ANALYST),
-    ) -> dict[str, Any]:
-        """Semantic search over indexed trajectories (KSI artifacts, etc.)."""
-        try:
-            from sibyl.learning import trajectory_index
-
-            hits = trajectory_index.search(q, kind=kind, limit=limit)
-            return {"hits": hits, "count": len(hits), "query": q}
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("trajectory search failed")
-            return {"hits": [], "count": 0, "error": _safe_error(exc)}
-
-    @router.post("/api/portal/lessons")
-    async def api_portal_lessons_write(
-        body: dict[str, Any] = Body(default_factory=dict),
-        _role: Role = require_role(Role.ANALYST),
-    ) -> dict[str, Any]:
-        """Write one row to the lessons store.
-
-        Used by the Mac session-debrief hook (Phase 2) and any other
-        client that doesn't have direct PG access. ANALYST role —
-        lessons are observability/audit, not a control surface, so
-        ADMIN isn't required (matches the existing chatops actions
-        read pattern).
-
-        Body: ``{source, kind, summary, detail, domain?, links?,
-        confidence?}``. Same validation as ``LessonsStore.write``.
-        """
-        from sibyl.learning.lessons import VALID_KINDS, LessonsStore
-
-        source = (body.get("source") or "").strip()
-        kind = (body.get("kind") or "").strip()
-        summary = (body.get("summary") or "").strip()
-        detail = body.get("detail") or {}
-        domain = body.get("domain")
-        links = body.get("links")
-        confidence = body.get("confidence")
-
-        if not source:
-            raise HTTPException(status_code=400, detail="source is required")
-        if kind not in VALID_KINDS:
-            raise HTTPException(
-                status_code=400,
-                detail=f"invalid kind: {kind!r} (valid: {sorted(VALID_KINDS)})",
-            )
-        if not summary:
-            raise HTTPException(status_code=400, detail="summary is required")
-        if not isinstance(detail, dict):
-            raise HTTPException(status_code=400, detail="detail must be a JSON object")
-        if links is not None and not isinstance(links, dict):
-            raise HTTPException(status_code=400, detail="links must be a JSON object")
-        if confidence is not None:
-            try:
-                confidence = float(confidence)
-            except (TypeError, ValueError) as exc:
-                raise HTTPException(
-                    status_code=400, detail=f"confidence must be numeric: {exc}"
-                ) from exc
-
-        try:
-            lesson_id = LessonsStore().write(
-                source=source,
-                kind=kind,
-                summary=summary,
-                detail=detail,
-                domain=domain,
-                links=links,
-                confidence=confidence,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("lessons write failed")
-            return {"ok": False, "error": _safe_error(exc)}
-        return {"ok": True, "lesson_id": lesson_id}
+    # -- Memory-layer routes (lessons / playbooks / operator-model / trajectories) --
+    # Extracted to portal_routes_memory.py to prove the sub-router-registration
+    # pattern and shrink this 7k-line closure (D12, first slice).
+    register_memory_routes(
+        router,
+        Role=Role,
+        require_role=require_role,
+        HTTPException=HTTPException,
+        Query=Query,
+        Body=Body,
+    )
 
     # -- Cross-domain opportunities (Sports tab + future weather/econ tabs) --
 

@@ -7,9 +7,11 @@
 # Session B's message. Recovery required `git commit --amend` + branch switching.
 #
 # This hook makes that bug class loud:
-#   0. UNCONDITIONAL: refuse commits to claude/* branches from the main
-#      checkout (main vs. worktree detected via --git-common-dir == --git-dir).
-#      Runs even when .claude-session.json is absent — the original blind spot.
+#   0. UNCONDITIONAL: the main checkout commits to 'main' ONLY (any other
+#      branch here = feature work in the shared tree). main vs. worktree
+#      detected via --git-common-dir == --git-dir. Runs even when
+#      .claude-session.json is absent — the original blind spot. Override:
+#      SIBYL_ALLOW_MAIN_GIT=1.
 #   1. Read .claude-session.json at worktree root (per-worktree owner metadata)
 #   2. Verify current branch matches session.branch
 #   3. Verify $PWD matches session.worktree
@@ -70,23 +72,25 @@ fi
 
 current_branch=$(git branch --show-current)
 
-# Unconditional rule: NEVER allow a commit to a claude/* branch from the main
-# checkout. This is the 2026-05-14 bug-class precursor — staged files from one
-# session colliding with another session's branch state. Worktrees own claude/*
-# branches; main owns 'main' and one-off review checkouts.
-if [[ $is_main_checkout -eq 1 ]] && [[ "$current_branch" == claude/* ]]; then
-    fail "claude/* commits forbidden from main checkout" \
+# Unconditional rule: the main checkout commits to 'main' ONLY. Any other branch
+# checked out here means feature work is happening in the shared tree — the
+# 2026-05-14 / 2026-05-29 bug class. Branch-name-agnostic on purpose: the
+# 2026-05-29 incident renamed a claude/* branch to a bare name to evade the old
+# `claude/*`-keyed check. Override for deliberate main maintenance with
+# SIBYL_ALLOW_MAIN_GIT=1 (or --no-verify).
+if [[ $is_main_checkout -eq 1 ]] && [[ "$current_branch" != "main" ]] \
+   && [[ -z "${SIBYL_ALLOW_MAIN_GIT:-}" ]]; then
+    fail "commit to '$current_branch' forbidden from the main checkout" \
         "Current checkout: $repo_root  (main, common-dir == git-dir)" \
-        "Current branch:   $current_branch" \
+        "Current branch:   $current_branch  (not 'main')" \
         "" \
-        "Main checkout is for 'main' and one-off review checkouts only." \
-        "Spin up an isolated worktree for the work:" \
+        "The main checkout commits to 'main' only. Spin up an isolated worktree:" \
         "" \
-        "    scripts/new-claude-session.sh <tag>" \
+        "    sibyl <tag>          # or: scripts/new-claude-session.sh <tag>" \
         "    cd ../sibyl-<tag> && claude" \
         "" \
-        "If you genuinely need to commit here (rebase recovery, etc.) bypass" \
-        "with --no-verify; the guard exists to catch the bug class, not lock you out."
+        "If you genuinely need to commit here (rebase recovery, etc.):" \
+        "    SIBYL_ALLOW_MAIN_GIT=1 git commit ...   # or  git commit --no-verify"
 fi
 
 # Legacy/main checkout — no session metadata, no further enforcement.

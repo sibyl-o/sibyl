@@ -1,44 +1,54 @@
-"""Daily monitor for the Equities v8c shadow soak (2026-04-23 → 2026-05-21).
+"""Shadow-soak monitor for Equities v8c — offline walk-forward Rank IC.
 
-Runs once per day via ``deploy/systemd/sibyl-equities-v8c-soak.timer``.
+Runs periodically via ``deploy/systemd-user/sibyl-equities-v8c-soak.timer``.
 
 Purpose
 -------
-The round-2 tournament system writes per-variant paper-trading state to:
+Compare the v8c shadow candidate against the v7 production model on the
+metric equities is *actually* evaluated by: **walk-forward Rank IC**.
 
-    data/tournament/equities_baseline/     (v7 — current production)
-    data/tournament/equities_v8c_shadow/   (v8c — shadow candidate)
+Equities alpha is a weekly cross-sectional LambdaRank (relative ranks,
+v7 IC≈0.139), consumed by the Festina discipline — NOT a per-poll
+directional edge. The previous version of this monitor tried to read
+"filled" recommendations tagged ``equities_baseline`` / ``equities_v8c_shadow``
+out of the ``RecommendationQueue``; equities never produces such recs
+(the live queue is ``{festina, put_write}`` × ``{approved, rejected,
+expired}``), so n_fills was structurally 0 for every row and the soak
+produced no signal. A continuous directional paper-daemon over tickers
+likewise only ever emits ``no_edge`` (the v8c daemon logged trade_count=0
+for its whole life) — see E1-OP-2.
 
-Each variant also tags its fills in the ``RecommendationQueue`` via
-``strategy=<variant-name>``.  This script turns those fills into a daily
-rolling attribution row for v7 and v8c side-by-side:
+This rewrite computes IC the same way :class:`EquityTournament` scores
+every equity challenger: :func:`sibyl.research.tournament.score_round_for_challenger`
+replays a model dir over a historical ``as_of`` date against realized
+forward returns and returns the Spearman rank IC. We score both the v7
+and v8c model dirs (resolved from ``models/registry.json``) over a set of
+trailing month-end as_of dates and write one row per (as_of, variant) to:
 
-    rank_ic_7d, rank_ic_14d, sharpe_7d, sharpe_14d, hit_rate_7d, hit_rate_14d
+    data/validation/equities_v8c_soak.parquet
 
-and appends one row per day (per variant) to
-``data/validation/equities_v8c_soak.parquet``.
-
-Rank IC is approximated from the filled-rec stream as the Spearman
-correlation between the rec ``confidence`` (v7/v8c model score proxy)
-and the subsequent realized cents PnL per fill.  We use Spearman via a
-pure-Python rank + Pearson implementation so the script has no hard
-SciPy dependency.
+Schema: ``as_of, variant, n_dates, n_names, rank_ic`` plus, on the v8c
+rows, ``ic_v7`` / ``ic_delta`` / ``rank_ic_ratio`` so the canary
+decision can gate on the IC ratio directly.
 
 Early-stop gate
 ---------------
-If v8c's rolling 14d Rank IC drops below 0.08 for two consecutive
-weeks, we append a ``RECOMMENDED_DEMOTE`` decision line to
+If v8c's Rank IC drops below the floor for two consecutive scored dates,
+append a ``RECOMMENDED_DEMOTE`` line to
 ``data/validation/equities_v8c_decisions.jsonl`` and fire a webhook.
 
-The decision file is a JSONL audit trail.  Downstream tooling
-(``equities_v8c_canary_decision.py``) honours it if present.
+Scope
+-----
+This pipeline (monitor → soak parquet → ``equities_v8c_canary_decision.py``)
+feeds the v8c canary PROMOTE/DEMOTE call only (GA criterion C12). It is
+**independent of the autonomous flywheel**, whose validator outcomes come
+from the settlement-driven ``ValidatorOutcomeRecorder`` /
+``validator_outcome_ledger.py`` and never read this parquet.
 
 Idempotency
 -----------
-Re-running on the same UTC day overwrites that day's row for each
-variant so cron retries are safe.  The decision-recommendation file is
-append-only and the guard collapses duplicate recommendations within
-the same two-week window.
+Re-running overwrites any existing (as_of, variant) row, so timer retries
+are safe. The decision file is append-only with same-day dedup.
 """
 
 from __future__ import annotations
@@ -46,8 +56,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -58,7 +69,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("equities_v8c_soak_monitor")
 
-app = typer.Typer(help="Daily v8c shadow-soak attribution monitor.")
+app = typer.Typer(help="Equities v8c shadow-soak walk-forward IC monitor.")
 
 
 # --------------------------------------------------------------------- paths
@@ -66,194 +77,138 @@ app = typer.Typer(help="Daily v8c shadow-soak attribution monitor.")
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT_PARQUET = REPO_ROOT / "data" / "validation" / "equities_v8c_soak.parquet"
 DEFAULT_DECISIONS_JSONL = REPO_ROOT / "data" / "validation" / "equities_v8c_decisions.jsonl"
-DEFAULT_TOURNAMENT_DIR = REPO_ROOT / "data" / "tournament"
+DEFAULT_REGISTRY = REPO_ROOT / "models" / "registry.json"
+DEFAULT_DATA_DIR = REPO_ROOT / "data" / "equities"
 
 V7_VARIANT = "equities_baseline"
 V8C_VARIANT = "equities_v8c_shadow"
 
+# Walk-forward horizon for the IC replay (matches the equities production
+# horizon / tournament default).
+DEFAULT_HORIZON_DAYS = 252
+# How many trailing month-end as_of dates to score per run.
+DEFAULT_N_DATES = 3
+
 # Early-stop gate
 EARLY_STOP_IC_FLOOR = 0.08
-EARLY_STOP_CONSECUTIVE_WEEKS = 2
+EARLY_STOP_CONSECUTIVE = 2
 
 
-# --------------------------------------------------------------------- stats
+# A scorer takes (challenger_name, model_dir, as_of, horizon_days, data_dir)
+# and returns an object with ``.ic`` (float | None) and ``.n_observations``.
+ScoreFn = Callable[..., Any]
 
 
-def _rank(values: list[float]) -> list[float]:
-    """Average-rank (1-indexed, ties = average) without SciPy."""
-    order = sorted(range(len(values)), key=lambda i: values[i])
-    ranks = [0.0] * len(values)
-    i = 0
-    while i < len(order):
-        j = i
-        # Walk ties
-        while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
-            j += 1
-        avg = (i + j) / 2.0 + 1.0  # 1-indexed
-        for k in range(i, j + 1):
-            ranks[order[k]] = avg
-        i = j + 1
-    return ranks
+# --------------------------------------------------------------- date helpers
 
 
-def _pearson(xs: list[float], ys: list[float]) -> float:
-    """Pearson correlation — 0.0 if degenerate."""
-    n = len(xs)
-    if n < 2 or n != len(ys):
-        return 0.0
-    mx = sum(xs) / n
-    my = sum(ys) / n
-    num = 0.0
-    sx2 = 0.0
-    sy2 = 0.0
-    for x, y in zip(xs, ys):
-        dx = x - mx
-        dy = y - my
-        num += dx * dy
-        sx2 += dx * dx
-        sy2 += dy * dy
-    denom = (sx2 * sy2) ** 0.5
-    if denom == 0.0:
-        return 0.0
-    return num / denom
+def trailing_month_end_dates(*, now: datetime, n: int) -> list[date]:
+    """Return the last ``n`` month-end dates strictly before ``now``.
 
-
-def spearman_ic(xs: list[float], ys: list[float]) -> float:
-    """Spearman rank IC — xs=model score proxy, ys=realized PnL."""
-    if len(xs) < 2:
-        return 0.0
-    return _pearson(_rank(xs), _rank(ys))
-
-
-def sharpe_annualized(pnls_cents: list[int], periods_per_year: float = 252.0) -> float:
-    """Annualized Sharpe on a per-fill PnL series (cents, any scale OK).
-
-    Returns 0.0 when the series has fewer than two obs or zero variance.
+    Uses the last calendar day of each prior month, newest first reversed
+    to oldest-first so the parquet appends in chronological order. The
+    horizon-end forward price must already exist, so we only emit dates
+    whose 252d horizon has elapsed — i.e. month-ends at least
+    ``DEFAULT_HORIZON_DAYS`` in the past. This keeps the IC honest (no
+    look-ahead, no truncated forward window).
     """
-    n = len(pnls_cents)
-    if n < 2:
-        return 0.0
-    mean = sum(pnls_cents) / n
-    var = sum((p - mean) ** 2 for p in pnls_cents) / (n - 1)
-    if var <= 0:
-        return 0.0
-    return (mean / (var**0.5)) * (periods_per_year**0.5)
+    import pandas as pd
+
+    cutoff = pd.Timestamp(now).normalize() - pd.Timedelta(days=DEFAULT_HORIZON_DAYS)
+    # Month-end offsets walking backwards from the cutoff.
+    ends = pd.date_range(end=cutoff, periods=n, freq="ME")
+    return [d.date() for d in ends]
 
 
-def hit_rate(pnls_cents: list[int]) -> float:
-    """Fraction of fills with positive realized PnL."""
-    if not pnls_cents:
-        return 0.0
-    wins = sum(1 for p in pnls_cents if p > 0)
-    return wins / len(pnls_cents)
-
-
-# ---------------------------------------------------------------- attribution
+# --------------------------------------------------------------- IC scoring
 
 
 @dataclass
-class VariantMetrics:
-    """Rolling metrics for one variant at a snapshot time."""
+class VariantIC:
+    """One walk-forward IC reading for a variant at an as_of date."""
 
     variant: str
-    window_days: int
-    n_fills: int
+    as_of: date
     rank_ic: float
-    sharpe: float
-    hit_rate: float
+    n_names: int
 
-    def to_row(self, *, as_of: date) -> dict[str, Any]:
+    def to_row(self) -> dict[str, Any]:
         return {
-            "as_of": as_of.isoformat(),
+            "as_of": self.as_of.isoformat(),
             "variant": self.variant,
-            "window_days": self.window_days,
-            "n_fills": self.n_fills,
+            "n_names": self.n_names,
             "rank_ic": self.rank_ic,
-            "sharpe": self.sharpe,
-            "hit_rate": self.hit_rate,
         }
 
 
-def _parse_ts(s: str) -> datetime | None:
-    """Parse ISO-like timestamp (matches rec-queue format)."""
-    for fmt in ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ"):
-        try:
-            return datetime.strptime(s, fmt).replace(tzinfo=UTC)
-        except (ValueError, TypeError):
-            continue
-    try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
-    except (ValueError, TypeError):
-        return None
+def _default_score_fn() -> ScoreFn:
+    """Resolve the canonical equities walk-forward IC scorer lazily.
 
-
-def collect_fills_for_variant(
-    queue: Any,
-    variant: str,
-    *,
-    now: datetime,
-    max_window_days: int = 14,
-) -> list[tuple[datetime, float, int]]:
-    """Walk the rec queue and return ``[(ts, confidence, realized_pnl_cents)]``.
-
-    Only ``status=="filled"`` recs tagged with ``strategy==variant`` and
-    occurring within the last ``max_window_days`` are returned.
+    Imported lazily so unit tests can inject a stub without pulling the
+    full equities backtest stack (pandas/lightgbm/data dirs).
     """
-    cutoff = now - timedelta(days=max_window_days)
-    out: list[tuple[datetime, float, int]] = []
-    for rec in queue.current_state().values():
-        if rec.strategy != variant or rec.status != "filled":
-            continue
-        ts = _parse_ts(rec.updated_at)
-        if ts is None or ts < cutoff:
-            continue
-        # confidence ∈ [0,1] serves as the model's ranking score proxy.
-        out.append((ts, float(rec.confidence), int(rec.realized_pnl_cents)))
-    return out
+    from sibyl.research.tournament import score_round_for_challenger
+
+    fn: ScoreFn = score_round_for_challenger
+    return fn
 
 
-def compute_metrics(
-    fills: list[tuple[datetime, float, int]],
+def _resolve_model_dir(registry_path: Path, model_id: str) -> str:
+    """Look up a model_id's artifact path in the registry."""
+    registry = json.loads(registry_path.read_text())
+    entry = registry.get(model_id)
+    if not isinstance(entry, dict) or not entry.get("path"):
+        raise KeyError(f"model {model_id!r} not found (or missing 'path') in {registry_path}")
+    return str(entry["path"])
+
+
+def score_variant(
     *,
     variant: str,
-    now: datetime,
-    window_days: int,
-) -> VariantMetrics:
-    """Filter fills to a window and compute the rolling triple."""
-    cutoff = now - timedelta(days=window_days)
-    windowed = [(t, c, p) for (t, c, p) in fills if t >= cutoff]
-    confs = [c for (_, c, _) in windowed]
-    pnls = [p for (_, _, p) in windowed]
-    return VariantMetrics(
+    model_dir: str,
+    as_of: date,
+    score_fn: ScoreFn,
+    horizon_days: int = DEFAULT_HORIZON_DAYS,
+    data_dir: str = str(DEFAULT_DATA_DIR),
+) -> VariantIC:
+    """Compute one walk-forward Rank IC for ``model_dir`` at ``as_of``.
+
+    Delegates to ``score_round_for_challenger`` (the same scorer
+    EquityTournament uses). A None IC (too few names with PIT data) maps
+    to 0.0 so the parquet/early-stop math stays numeric.
+    """
+    result = score_fn(
+        challenger_name=variant,
+        model_dir=model_dir,
+        as_of=as_of.isoformat(),
+        horizon_days=horizon_days,
+        data_dir=data_dir,
+    )
+    ic = getattr(result, "ic", None)
+    n_names = int(getattr(result, "n_observations", 0) or 0)
+    return VariantIC(
         variant=variant,
-        window_days=window_days,
-        n_fills=len(windowed),
-        rank_ic=spearman_ic(confs, [float(p) for p in pnls]),
-        sharpe=sharpe_annualized(pnls),
-        hit_rate=hit_rate(pnls),
+        as_of=as_of,
+        rank_ic=float(ic) if ic is not None else 0.0,
+        n_names=n_names,
     )
 
 
 # ------------------------------------------------------------- parquet write
 
+_COLUMNS = ["as_of", "variant", "n_names", "rank_ic", "ic_v7", "ic_delta", "rank_ic_ratio"]
+
 
 def _read_existing_rows(parquet_path: Path) -> pd.DataFrame:
-    """Load the prior soak parquet (or empty DataFrame if missing)."""
     import pandas as pd
 
     if not parquet_path.exists():
-        return pd.DataFrame(
-            columns=["as_of", "variant", "window_days", "n_fills", "rank_ic", "sharpe", "hit_rate"]
-        )
+        return pd.DataFrame(columns=_COLUMNS)
     return pd.read_parquet(parquet_path)
 
 
-def append_rows_idempotent(
-    parquet_path: Path,
-    rows: list[dict[str, Any]],
-) -> None:
-    """Append the day's rows — overwriting any existing (as_of, variant,
-    window_days) tuple so cron retries don't duplicate."""
+def append_rows_idempotent(parquet_path: Path, rows: list[dict[str, Any]]) -> None:
+    """Append rows, overwriting any existing (as_of, variant) tuple."""
     import pandas as pd
 
     parquet_path.parent.mkdir(parents=True, exist_ok=True)
@@ -262,15 +217,9 @@ def append_rows_idempotent(
     if existing.empty:
         combined = new_df
     else:
-        keys = set(
-            (r["as_of"], r["variant"], r["window_days"])
-            for r in new_df.to_dict(orient="records")
-        )
-        mask = existing.apply(
-            lambda r: (r["as_of"], r["variant"], r["window_days"]) in keys, axis=1
-        )
+        keys = {(r["as_of"], r["variant"]) for r in rows}
+        mask = existing.apply(lambda r: (r["as_of"], r["variant"]) in keys, axis=1)
         combined = pd.concat([existing[~mask], new_df], ignore_index=True)
-    # Atomic write: tmp file + replace
     tmp = parquet_path.with_suffix(parquet_path.suffix + ".tmp")
     combined.to_parquet(tmp, index=False)
     os.replace(tmp, parquet_path)
@@ -279,62 +228,36 @@ def append_rows_idempotent(
 # ----------------------------------------------------------- early-stop gate
 
 
-def _rank_ic_14d_timeseries(parquet_path: Path, variant: str) -> list[tuple[str, float]]:
-    """Return ``[(as_of, rank_ic)]`` for a variant, ordered by date."""
+def _v8c_ic_series(parquet_path: Path) -> list[tuple[str, float]]:
+    """Return ``[(as_of, rank_ic)]`` for v8c rows, ordered by date."""
     import pandas as pd
 
     if not parquet_path.exists():
         return []
     df = pd.read_parquet(parquet_path)
-    df = df[(df["variant"] == variant) & (df["window_days"] == 14)]
+    df = df[df["variant"] == V8C_VARIANT]
     if df.empty:
         return []
     df = df.sort_values("as_of")
-    return list(zip(df["as_of"].tolist(), df["rank_ic"].tolist()))
+    return list(zip(df["as_of"].tolist(), df["rank_ic"].tolist(), strict=False))
 
 
 def check_early_stop(
     parquet_path: Path,
     *,
-    variant: str = V8C_VARIANT,
     ic_floor: float = EARLY_STOP_IC_FLOOR,
-    consecutive_weeks: int = EARLY_STOP_CONSECUTIVE_WEEKS,
+    consecutive: int = EARLY_STOP_CONSECUTIVE,
 ) -> tuple[bool, str]:
-    """Trip the early-stop gate if 14d Rank IC has been below floor for
-    ``consecutive_weeks`` sequential weeks.
-
-    We operate on weekly samples (the latest row per week by ``as_of``)
-    to avoid stuttering on a single bad daily reading.
-    """
-    ts = _rank_ic_14d_timeseries(parquet_path, variant)
-    if len(ts) < consecutive_weeks * 7:
+    """Trip if v8c Rank IC has been below ``ic_floor`` for the last
+    ``consecutive`` scored as_of dates."""
+    ts = _v8c_ic_series(parquet_path)
+    if len(ts) < consecutive:
         return False, "insufficient history"
-
-    # Reduce to weekly last-of-week samples
-    by_week: dict[str, tuple[str, float]] = {}
-    for as_of, ic in ts:
-        try:
-            d = date.fromisoformat(as_of)
-        except ValueError:
-            continue
-        # ISO week key (year, week)
-        y, w, _ = d.isocalendar()
-        key = f"{y}-W{w:02d}"
-        existing = by_week.get(key)
-        if existing is None or as_of > existing[0]:
-            by_week[key] = (as_of, ic)
-
-    # Sort weeks ascending and inspect the last `consecutive_weeks`
-    weekly = sorted(by_week.items())[-consecutive_weeks:]
-    if len(weekly) < consecutive_weeks:
-        return False, "need at least two weeks of history"
-
-    offenders = [(k, v[1]) for k, v in weekly if v[1] < ic_floor]
-    if len(offenders) >= consecutive_weeks:
-        reason = (
-            f"v8c rolling 14d Rank IC below {ic_floor} for "
-            f"{consecutive_weeks} consecutive weeks: "
-            + ", ".join(f"{k}={ic:.4f}" for k, ic in offenders)
+    tail = ts[-consecutive:]
+    offenders = [(d, ic) for d, ic in tail if ic < ic_floor]
+    if len(offenders) >= consecutive:
+        reason = f"v8c Rank IC below {ic_floor} for {consecutive} consecutive dates: " + ", ".join(
+            f"{d}={ic:.4f}" for d, ic in offenders
         )
         return True, reason
     return False, "v8c still within IC floor"
@@ -350,21 +273,16 @@ def _already_recommended_today(decisions_path: Path, today: date) -> bool:
                     rec = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if rec.get("as_of", "").startswith(today.isoformat()) and rec.get(
-                    "decision"
-                ) == "RECOMMENDED_DEMOTE":
+                if rec.get("as_of", "").startswith(today.isoformat()) and (
+                    rec.get("decision") == "RECOMMENDED_DEMOTE"
+                ):
                     return True
     except OSError:
         return False
     return False
 
 
-def _write_demote_decision(
-    decisions_path: Path,
-    *,
-    today: date,
-    reason: str,
-) -> None:
+def _write_demote_decision(decisions_path: Path, *, today: date, reason: str) -> None:
     decisions_path.parent.mkdir(parents=True, exist_ok=True)
     record = {
         "as_of": today.isoformat(),
@@ -374,20 +292,17 @@ def _write_demote_decision(
         "reason": reason,
         "source": "equities_v8c_soak_monitor",
     }
-    line = json.dumps(record, sort_keys=True) + "\n"
     with decisions_path.open("a", encoding="utf-8") as fh:
-        fh.write(line)
+        fh.write(json.dumps(record, sort_keys=True) + "\n")
         fh.flush()
         os.fsync(fh.fileno())
 
 
 def _fire_webhook(reason: str) -> None:
-    """Fire a model-degradation webhook; swallow any failure."""
     try:
         from sibyl.monitoring.webhooks import WebhookNotifier
 
-        notifier = WebhookNotifier.from_env()
-        notifier.notify_sync(
+        WebhookNotifier.from_env().notify_sync(
             "model_degradation",
             f"Equities v8c soak: RECOMMENDED_DEMOTE — {reason}",
             {"variant": V8C_VARIANT, "floor": EARLY_STOP_IC_FLOOR},
@@ -404,43 +319,65 @@ def run(
     now: datetime | None = None,
     parquet_path: Path = DEFAULT_OUT_PARQUET,
     decisions_path: Path = DEFAULT_DECISIONS_JSONL,
-    queue: Any | None = None,
+    registry_path: Path = DEFAULT_REGISTRY,
+    data_dir: str = str(DEFAULT_DATA_DIR),
+    n_dates: int = DEFAULT_N_DATES,
+    horizon_days: int = DEFAULT_HORIZON_DAYS,
+    score_fn: ScoreFn | None = None,
+    v7_model_id: str = "equities_v7",
+    v8c_model_id: str = "equities_v8c",
     fire_webhook: bool = True,
 ) -> dict[str, Any]:
-    """Execute one daily tick.
-
-    Returns a summary dict for CLI rendering / test assertions.
-    """
+    """Score v7 + v8c walk-forward IC over trailing month-end dates."""
     now = now or datetime.now(UTC)
     today = now.date()
+    score_fn = score_fn or _default_score_fn()
 
-    if queue is None:
-        from sibyl.monitoring.recommendations import RecommendationQueue
-
-        queue = RecommendationQueue()
+    v7_dir = _resolve_model_dir(registry_path, v7_model_id)
+    v8c_dir = _resolve_model_dir(registry_path, v8c_model_id)
+    as_of_dates = trailing_month_end_dates(now=now, n=n_dates)
 
     out_rows: list[dict[str, Any]] = []
-    per_variant_summary: dict[str, dict[str, Any]] = {}
+    per_date: list[dict[str, Any]] = []
+    for as_of in as_of_dates:
+        v7 = score_variant(
+            variant=V7_VARIANT,
+            model_dir=v7_dir,
+            as_of=as_of,
+            score_fn=score_fn,
+            horizon_days=horizon_days,
+            data_dir=data_dir,
+        )
+        v8c = score_variant(
+            variant=V8C_VARIANT,
+            model_dir=v8c_dir,
+            as_of=as_of,
+            score_fn=score_fn,
+            horizon_days=horizon_days,
+            data_dir=data_dir,
+        )
+        ic_delta = v8c.rank_ic - v7.rank_ic
+        ratio = (v8c.rank_ic / v7.rank_ic) if v7.rank_ic not in (0.0, -0.0) else 0.0
 
-    for variant in (V7_VARIANT, V8C_VARIANT):
-        fills = collect_fills_for_variant(queue, variant, now=now, max_window_days=14)
-        metrics_7 = compute_metrics(fills, variant=variant, now=now, window_days=7)
-        metrics_14 = compute_metrics(fills, variant=variant, now=now, window_days=14)
-        out_rows.append(metrics_7.to_row(as_of=today))
-        out_rows.append(metrics_14.to_row(as_of=today))
-        per_variant_summary[variant] = {
-            "rank_ic_7d": metrics_7.rank_ic,
-            "rank_ic_14d": metrics_14.rank_ic,
-            "sharpe_7d": metrics_7.sharpe,
-            "sharpe_14d": metrics_14.sharpe,
-            "hit_rate_7d": metrics_7.hit_rate,
-            "hit_rate_14d": metrics_14.hit_rate,
-            "n_fills_14d": metrics_14.n_fills,
-        }
+        v7_row = v7.to_row()
+        v7_row.update({"ic_v7": v7.rank_ic, "ic_delta": 0.0, "rank_ic_ratio": 1.0})
+        v8c_row = v8c.to_row()
+        v8c_row.update({"ic_v7": v7.rank_ic, "ic_delta": ic_delta, "rank_ic_ratio": ratio})
+        out_rows.extend([v7_row, v8c_row])
+        per_date.append(
+            {
+                "as_of": as_of.isoformat(),
+                "ic_v7": v7.rank_ic,
+                "ic_v8c": v8c.rank_ic,
+                "ic_delta": ic_delta,
+                "rank_ic_ratio": ratio,
+                "n_names_v7": v7.n_names,
+                "n_names_v8c": v8c.n_names,
+            }
+        )
 
     append_rows_idempotent(parquet_path, out_rows)
 
-    # Early-stop gate (only meaningful once we have ~2 weeks of history)
     tripped, reason = check_early_stop(parquet_path)
     demote_written = False
     if tripped and not _already_recommended_today(decisions_path, today):
@@ -452,7 +389,8 @@ def run(
     return {
         "as_of": today.isoformat(),
         "rows_written": len(out_rows),
-        "variants": per_variant_summary,
+        "n_dates": len(as_of_dates),
+        "per_date": per_date,
         "early_stop_tripped": tripped,
         "early_stop_reason": reason,
         "demote_recommended": demote_written,
@@ -464,23 +402,21 @@ def run(
 
 @app.command("run")
 def cli_run(
-    parquet: Path = typer.Option(
-        DEFAULT_OUT_PARQUET, "--parquet", help="Output parquet path for soak metrics."
-    ),
-    decisions: Path = typer.Option(
-        DEFAULT_DECISIONS_JSONL,
-        "--decisions",
-        help="JSONL path for RECOMMENDED_DEMOTE decisions.",
-    ),
-    no_webhook: bool = typer.Option(
-        False, "--no-webhook", help="Skip webhook dispatch even on early-stop trip."
-    ),
+    parquet: Path = typer.Option(DEFAULT_OUT_PARQUET, "--parquet"),
+    decisions: Path = typer.Option(DEFAULT_DECISIONS_JSONL, "--decisions"),
+    registry: Path = typer.Option(DEFAULT_REGISTRY, "--registry"),
+    data_dir: str = typer.Option(str(DEFAULT_DATA_DIR), "--data-dir"),
+    n_dates: int = typer.Option(DEFAULT_N_DATES, "--n-dates", help="Trailing month-ends to score."),
+    no_webhook: bool = typer.Option(False, "--no-webhook"),
 ) -> None:
-    """Run one daily soak-monitor tick."""
+    """Run one walk-forward IC soak tick."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     summary = run(
         parquet_path=parquet,
         decisions_path=decisions,
+        registry_path=registry,
+        data_dir=data_dir,
+        n_dates=n_dates,
         fire_webhook=not no_webhook,
     )
     typer.echo(json.dumps(summary, indent=2, sort_keys=True))
@@ -490,7 +426,7 @@ def cli_run(
 def cli_status(
     parquet: Path = typer.Option(DEFAULT_OUT_PARQUET, "--parquet"),
 ) -> None:
-    """Print the latest soak rows (one per variant × window)."""
+    """Print the latest soak rows (one per variant)."""
     import pandas as pd
 
     if not parquet.exists():
@@ -500,7 +436,7 @@ def cli_status(
     if df.empty:
         typer.echo("Soak parquet is empty")
         raise typer.Exit(0)
-    latest = df.sort_values("as_of").groupby(["variant", "window_days"]).tail(1)
+    latest = df.sort_values("as_of").groupby("variant").tail(1)
     typer.echo(latest.to_string(index=False))
 
 

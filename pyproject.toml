@@ -20,10 +20,10 @@ dependencies = [
     "tomli>=2.0; python_version < '3.11'",
     "pyarrow>=23.0.0",
     "river>=0.21",
-    "structlog>=24.1.0",
-    "pydantic>=2.0",
+    "structlog>=25.5.0",
+    "pydantic>=2.13.4",
     "typing-extensions>=4.15.0",
-    "yfinance>=1.4.0",
+    "yfinance>=1.4.1",
     "curl-cffi>=0.15.0",
     "urllib3>=2.7.0",
     "orjson>=3.11.9",
@@ -45,13 +45,13 @@ nfl = [
     "psycopg2-binary>=2.9.12",
     "numpy>=2.4.6",
     "scipy>=1.11",
-    "pandas>=2.0",
+    "pandas>=2.3.3",
     # NFL news ingestion (sibyl-ingest-news.service →
     # src/sibyl/domains/nfl/ingestion/ingest_news.py) pulls RSS via
     # feedparser. Without this the daily ingest service errors with
     # ModuleNotFoundError. Audit 2026-05-25 (15 failed units).
     "feedparser>=6.0.12",
-    "textblob>=0.17",
+    "textblob>=0.20.0",
 ]
 prefect = ["prefect>=3.7.2", "pydocket>=0.20.2"]
 # T3.2 scaffolding — pinned to the 2.x API surface. Prefect 2.20+ is the
@@ -60,7 +60,7 @@ prefect = ["prefect>=3.7.2", "pydocket>=0.20.2"]
 orchestration = ["prefect>=3.7.2", "pydocket>=0.20.2"]
 duckdb = ["duckdb>=1.5.3"]
 mlb = ["pybaseball>=2.2"]
-crypto-ml = ["hmmlearn>=0.3.3", "lightgbm>=4.0", "catboost>=1.2", "shap>=0.51.0"]
+crypto-ml = ["hmmlearn>=0.3.3", "lightgbm>=4.0", "catboost>=1.2.10", "shap>=0.51.0"]
 deep = [
     # CVE-2026-24747 (CVSS 9.8 torch.load() pickle bypass) is patched in
     # torch >=2.10. ROCm 6.4 only has up to 2.9.1+rocm6.4 as of 2026-04;
@@ -76,18 +76,18 @@ deep = [
 # deserialization → RCE on from_pretrained) plus CVE-2025-14926/14927.
 fomc-nlp = ["transformers>=5.5.4"]
 rl = [
-    "stable-baselines3>=2.0",
+    "stable-baselines3>=2.8.0",
     "gymnasium>=0.28",
 ]
-dashboard = ["fastapi>=0.136.1", "uvicorn[standard]>=0.34", "prometheus-client>=0.25.0"]
-visual-audit = ["playwright>=1.48"]
+dashboard = ["fastapi>=0.136.3", "uvicorn[standard]>=0.34", "prometheus-client>=0.25.0"]
+visual-audit = ["playwright>=1.60.0"]
 openclaw = [
-    "mcp>=1.27.1",
+    "mcp>=1.27.2",
     "python-multipart>=0.0.29",
     "lancedb>=0.30.2",
     "pyarrow>=15",
 ]
-ibkr = ["ib_async>=1.0"]
+ibkr = ["ib_async>=2.1.0"]
 # ~=0.1.10 allows 0.1.x patch updates (bugfix) but blocks 0.2.0 (pre-1.0
 # SDK, no semver contract — minor bumps can break our LiveTrader wiring).
 public = ["publicdotcom-py~=0.1.15"]
@@ -103,7 +103,7 @@ ops = [
     "prometheus-api-client>=0.7.2",
 ]
 serving = ["grpcio>=1.80.0", "grpcio-tools>=1.60", "protobuf>=4.25"]
-rag = ["faiss-cpu>=1.13.2", "sentence-transformers>=5.5.1"]
+rag = ["faiss-cpu>=1.14.2", "sentence-transformers>=5.5.1"]
 prod = [
     # Single source of truth for production extras on NucBox.
     # /etc/sibyl/deploy.conf references only `--extra prod` so this list
@@ -113,26 +113,26 @@ prod = [
     "sibyl[claude,nfl,mlb,fomc-nlp,dashboard,crypto-ml,deep,ibkr,public,db,duckdb,rl,serving,rag,prefect,ops,openclaw]",
 ]
 dev = [
-    "pytest>=8.0",
-    "pytest-asyncio>=0.24",
+    "pytest>=9.0.3",
+    "pytest-asyncio>=1.4.0",
     "pytest-timeout>=2.3",
     "pytest-xdist>=3.5",
     "pytest-randomly>=4.1.0",
     # GAP-5 (audit 2026-05-29) — coverage measurement for the nightly
     # advisory coverage job. No hard threshold (single-operator system);
     # surfaces coverage drift before it becomes a blind spot.
-    "pytest-cov>=5.0",
+    "pytest-cov>=7.1.0",
     # GAP-7 (audit 2026-05-29) — bandit SAST, the free-tier substitute for
     # the (tier-gated) GitHub CodeQL. medium+ severity/confidence; 7
     # false-positive rule classes skipped in [tool.bandit] (see that block).
-    "bandit>=1.8",
+    "bandit>=1.9.4",
     # Phase L.27 — pytest-testmon tracks per-test source coverage and
     # only re-runs tests whose covered source has changed since the last
     # run. OPT-IN only: pass ``--testmon`` locally. NOTE (audit 2026-05-29):
     # no CI workflow currently enables it — the earlier "CI toggles it"
     # claim was aspirational. Kept as an available local accelerator; wire
     # SIBYL_USE_TESTMON into a shard or drop this dep if it stays unused.
-    "pytest-testmon>=2.1",
+    "pytest-testmon>=2.2.0",
     # Audit B3 / PR 3 (2026-05-16) — block network calls in unit tests.
     # Unit tests that hit the network are de-facto integration tests
     # and turn into flake sources (claude CLI hang, anthropic SDK
@@ -141,7 +141,7 @@ dev = [
     # test that opens a TCP socket fails fast with a clear error.
     # Integration tests (-m integration) bypass via the addopts split
     # already in place.
-    "pytest-socket>=0.7",
+    "pytest-socket>=0.8.0",
     "hypothesis>=6.100",
     "ruff>=0.15.14",  # 2026-05-25: bumped to bust stale gmk-nucbox CI venv cache
     "mypy>=1.13",

@@ -14,7 +14,7 @@ Crypto · Economics · Equities · NFL · MLB · NHL · Weather
 
 Sibyl is a domain-agnostic prediction market and equity trading system supporting seven domains via a plugin architecture and six exchanges (Kalshi, Public.com, IBKR, Alpaca, Kraken, Polymarket) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing, Greeks, and vol-arb strategies via file-based IPC.
 
-As of v1.0 GA (PR #188, 2026-05-18) the canonical primary production strategy is **Equities v7** — a LightGBM LambdaRank cross-sectional ranker (252d horizon, Rank IC=0.139, IR=1.056) operated under the **Festina** discipline (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate). Six non-equity domains run autonomous paper-trading flywheels and may promote to live routing via the per-domain ADR-004 gate. See [`docs/adr/`](docs/adr/) for the strategic ADRs (002 Festina · 003 futures overlay · 004 multi-domain fan-out · 005 autonomous learning loop).
+The canonical primary production strategy is **Equities v7** — a LightGBM LambdaRank cross-sectional ranker (252d horizon, Rank IC=0.139, IR=1.056) operated under the **Festina** discipline (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate). Six non-equity domains run autonomous paper-trading flywheels and may promote to live routing via the per-domain ADR-004 gate. Current release is **v0.4.0** (2026-05-16); **v1.0 GA is in progress**, gated on the twelve mechanical criteria in [`docs/adr/006-v1.0-ga-readiness.md`](docs/adr/006-v1.0-ga-readiness.md) (mostly soak-gated — 30 days incident-free). See [`docs/adr/`](docs/adr/) for the strategic ADRs (002 Festina · 003 futures overlay · 004 multi-domain fan-out · 005 autonomous learning loop · 006 GA readiness · 007–010 OCaml kernel + cross-language parity).
 
 ### System Overview
 
@@ -535,7 +535,7 @@ configs/
 
 ### Deployment
 
-318 systemd units (218 system-scope + 100 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
+400 systemd units (233 system-scope + 167 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
 
 ```
 deploy/systemd/        (system-scope)
@@ -563,20 +563,20 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | 967 files, ~302K LOC |
-| R scripts | 39 files |
+| Python source | 1037 files, ~332K LOC |
+| R scripts | 43 files |
 | SQL/Stan | 7 SQL + 6 Stan |
-| OCaml source | 202 files lib+test (~16K + ~18.5K LOC) |
+| OCaml source | 214 files lib+test (~16K + ~18.5K LOC) |
 | Unit tests | 19,902 Python + ~1153 OCaml |
 | Integration tests | 613 |
-| Alembic migrations | 19 |
+| Alembic migrations | 28 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
-| Research items | 407 (across 22 categories) |
-| Trained models | 99 registered (6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v1 + NHL v1 + Weather v2; 1 shadow: Equities v8c soaking against v7 since 2026-04-23). Retention policy: `models/CLEANUP_POLICY.md` |
+| Research items | 408 (across 22 categories) |
+| Trained models | 134 registered (6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v1 + NHL v1 + Weather v2; 1 shadow: Equities v8c soaking against v7 since 2026-04-23). Retention policy: `models/CLEANUP_POLICY.md` |
 | Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist) |
-| Systemd units | 318 (218 system-scope + 100 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
+| Systemd units | 400 (233 system-scope + 167 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
 | Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
-| Latest release | v0.4.0 (2026-05-16) — v1.0 GA shipped via PR #188 (2026-05-18), tag pending |
+| Latest release | v0.4.0 (2026-05-16); v1.0 GA in progress per ADR-006 (12 mechanical criteria, soak-gated) |
 
 See [CLAUDE.md](CLAUDE.md) for the complete module map, key classes, and implementation details.
 

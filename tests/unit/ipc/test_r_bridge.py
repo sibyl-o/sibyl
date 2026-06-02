@@ -58,6 +58,39 @@ def test_fit_evt(rb) -> None:
         assert res["shape_ci_lo"] < res["shape"] < res["shape_ci_hi"]
 
 
+def test_ping_advertises_threadc_methods(rb) -> None:
+    p = rb.ping()
+    for m in ("fit_copula", "fit_cointegration"):
+        assert m in p["methods"]
+    # Availability flags are present (False until renv::install on the host).
+    assert "copula_available" in p
+    assert "urca_available" in p
+
+
+def test_fit_copula(rb) -> None:
+    if not rb.ping().get("copula_available"):
+        pytest.skip("R 'copula' not installed (gmk-only after renv::install)")
+    rng = np.random.default_rng(3)
+    base = rng.standard_normal((300, 1))
+    m = np.hstack(
+        [base + rng.standard_normal((300, 1)) * 0.3, base + rng.standard_normal((300, 1)) * 0.3]
+    )
+    res = rb.fit_copula(m.tolist())
+    assert 2.0 < res["nu"] < 500.0  # finite df; correlated data → not pathological
+    assert res["d"] == 2
+
+
+def test_fit_cointegration(rb) -> None:
+    if not rb.ping().get("urca_available"):
+        pytest.skip("R 'urca' not installed (gmk-only after renv::install)")
+    rng = np.random.default_rng(5)
+    s2 = np.cumsum(rng.standard_normal(200))  # random walk (I(1))
+    s1 = 1.5 * s2 + rng.standard_normal(200) * 0.5  # cointegrated, hedge ratio ~1.5
+    res = rb.fit_cointegration(s1.tolist(), s2.tolist())
+    assert abs(res["hedge_ratio"] - 1.5) < 0.3
+    assert res["cointegrated"] is True  # stationary residuals → reject unit root
+
+
 def test_handler_error_does_not_kill_worker(rb) -> None:
     with pytest.raises(r_bridge.RWorkerError):
         rb.request("bogus_method")
@@ -71,3 +104,15 @@ def test_restart_on_crash(rb) -> None:
     rb._proc.kill()
     rb._proc.wait()
     assert rb.ping()["pong"] is True  # transparently restarted
+
+
+def test_get_rbridge_none_when_rscript_absent(monkeypatch) -> None:
+    """get_rbridge() fail-soft: returns None (not raising) when R is unavailable,
+    so every R-stats caller degrades to its NumPy/scipy fallback. No real R needed."""
+    # Reset the process-wide singleton so this is deterministic regardless of order
+    # (monkeypatch restores both at teardown).
+    monkeypatch.setattr(r_bridge, "_default_rbridge", None, raising=False)
+    monkeypatch.setattr(r_bridge, "_rbridge_unavailable", False, raising=False)
+    monkeypatch.setenv("SIBYL_RSCRIPT_BIN", "/nonexistent/path/to/Rscript")
+    assert r_bridge.get_rbridge() is None
+    assert r_bridge.get_rbridge() is None  # cached unavailable, still None

@@ -262,6 +262,24 @@ class TestSdkPositionToSibyl:
         pos = sdk_position_to_sibyl(_make_portfolio_position(quantity="-0.5"))
         assert pos is None
 
+    def test_current_price_marked_from_last_price(self):
+        # Dashboard audit C1 follow-up: current_price_cents flows from the SDK
+        # Price wrapper's NESTED last_price (not the wrapper itself), so
+        # PublicReconciler can mark-to-market.
+        pos = sdk_position_to_sibyl(
+            _make_portfolio_position(
+                lastPrice={"lastPrice": "210.50", "timestamp": "2026-06-02T18:00:00Z"}
+            )
+        )
+        assert pos is not None
+        assert pos.current_price_cents == 21050
+
+    def test_no_last_price_leaves_unmarked(self):
+        # No last_price → None (fail-soft, not a fabricated mark).
+        pos = sdk_position_to_sibyl(_make_portfolio_position())
+        assert pos is not None
+        assert pos.current_price_cents is None
+
 
 # ============================================================
 # Quote -> OrderBook / MarketData

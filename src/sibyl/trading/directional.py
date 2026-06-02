@@ -2125,6 +2125,19 @@ class DirectionalStrategy(TradingStrategy):
         # Baker-McHale shrinkage
         edge = abs(p - c)
         n_eff = self._get_n_effective(full_output)
+        # roadmap B2: feature drift inflates estimation uncertainty. A model
+        # output may carry a drift_scale (>= 1.0) from its PSI monitor; treat
+        # drift as a reduction in the effective sample size (n_eff /= scale^2),
+        # so drift de-levers Kelly via the existing shrinkage. At drift_scale=1.0
+        # (no drift / signal absent) this is an exact no-op — Kelly-only channel.
+        drift_scale = 1.0
+        if full_output is not None:
+            try:
+                drift_scale = max(1.0, float(full_output.get("drift_scale", 1.0)))
+            except (TypeError, ValueError):
+                drift_scale = 1.0
+        if drift_scale > 1.0:
+            n_eff = n_eff / (drift_scale * drift_scale)
         kelly_raw = self._apply_shrinkage(kelly_raw, edge, n_eff)
 
         if kelly_raw <= 0:

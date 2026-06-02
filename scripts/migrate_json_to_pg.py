@@ -75,6 +75,22 @@ def _int_or_none(val: Any) -> int | None:
         return None
 
 
+def _priority(val: Any) -> int:
+    """Coerce a research-item priority to the 1-5 range the DB CHECK allows.
+
+    Handles the two shapes seen in the JSON registry: plain ints (1-5, where 5
+    is the lowest 'backlog' tier) and ``"P1"``-``"P4"`` strings. Unparseable
+    values default to 3 (mid). Clamped to 1-5 defensively.
+    """
+    if isinstance(val, str):
+        val = val.strip().lstrip("Pp")
+    try:
+        p = int(val)
+    except (ValueError, TypeError):
+        return 3
+    return max(1, min(5, p))
+
+
 def _state_id_from_filename(filename: str) -> str:
     """Derive state_id from filename: paper_economics_state.json -> economics."""
     m = re.match(r"paper_(.+)_state\.json$", filename)
@@ -130,13 +146,13 @@ def migrate_models(models_dir: Path, *, dry_run: bool) -> int:
                         trained_at, registered_at, n_features, features,
                         n_features_original, assets, val_year, n_train, n_val,
                         metrics, platt, feature_importance, hyperparams,
-                        model_size_bytes, description, parent_version
+                        model_size_bytes, description, parent_version, tags
                     ) VALUES (
                         %s, %s, %s, %s, %s,
                         %s, %s, %s, %s,
                         %s, %s, %s, %s, %s,
                         %s, %s, %s, %s,
-                        %s, %s, %s
+                        %s, %s, %s, %s
                     )
                     ON CONFLICT (model_id) DO UPDATE SET
                         domain              = EXCLUDED.domain,
@@ -158,7 +174,8 @@ def migrate_models(models_dir: Path, *, dry_run: bool) -> int:
                         hyperparams         = EXCLUDED.hyperparams,
                         model_size_bytes    = EXCLUDED.model_size_bytes,
                         description         = EXCLUDED.description,
-                        parent_version      = EXCLUDED.parent_version
+                        parent_version      = EXCLUDED.parent_version,
+                        tags                = EXCLUDED.tags
                     """,
                     (
                         model_id,
@@ -182,6 +199,7 @@ def migrate_models(models_dir: Path, *, dry_run: bool) -> int:
                         _int_or_none(m.get("model_size_bytes")) or 0,
                         m.get("description", ""),
                         m.get("parent_version"),
+                        _jb(m.get("tags") or []),
                     ),
                 )
     console.print(f"  [green]OK[/green] Upserted {count} models")
@@ -221,6 +239,7 @@ def export_models(models_dir: Path) -> int:
             "model_size_bytes": r["model_size_bytes"],
             "description": r["description"],
             "parent_version": r["parent_version"],
+            "tags": r.get("tags") or [],
         }
     _write_json(models_dir / "registry.json", out)
     console.print(f"  [green]OK[/green] Exported {len(out)} models")
@@ -310,7 +329,7 @@ def migrate_research(research_dir: Path, *, dry_run: bool) -> int:
                         item.get("title", ""),
                         item.get("category", ""),
                         item.get("status", "proposed"),
-                        _int_or_none(item.get("priority")) or 3,
+                        _priority(item.get("priority")),
                         item.get("effort", "medium"),
                         item.get("ev_impact", "moderate"),
                         _jb(item.get("papers") or []),
@@ -319,7 +338,7 @@ def migrate_research(research_dir: Path, *, dry_run: bool) -> int:
                         _jb(item.get("blocks") or []),
                         _jb(item.get("new_deps") or []),
                         _jb(item.get("domains") or []),
-                        item.get("notes_file", ""),
+                        item.get("notes_file") or "",  # coerce null -> '' (NOT NULL col)
                         _ts(item.get("proposed_at")),
                         _ts(item.get("evaluated_at")),
                         _ts(item.get("implemented_at")),
@@ -495,6 +514,16 @@ def migrate_paper_state(data_dir: Path, *, dry_run: bool) -> int:
                     (state_id,),
                 )
                 for contract_id, pos in positions.items():
+                    if not isinstance(pos, dict):
+                        # Defensive: some legacy/malformed paper states (observed in
+                        # copy_trader) store a bare scalar where a position dict is
+                        # expected. Skip it rather than abort the whole migration —
+                        # the model + research registries have already committed by now.
+                        console.print(
+                            f"  [yellow]SKIP[/yellow] {state_id}/{contract_id}: "
+                            f"non-dict position ({type(pos).__name__})"
+                        )
+                        continue
                     # Compute avg_price from fills_fifo if not explicit
                     avg_price = _int_or_none(pos.get("avg_price"))
                     if avg_price is None:

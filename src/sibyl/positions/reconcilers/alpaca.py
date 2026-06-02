@@ -98,7 +98,11 @@ class AlpacaReconciler(Reconciler):
                     pos.side.value.upper() if hasattr(pos.side, "value") else str(pos.side).upper()
                 )
                 qty = int(pos.quantity)
-                basis_cents = int(pos.avg_entry_cents) * qty
+                # Apply the contract multiplier (options ×100) so an option's
+                # basis isn't understated 100× vs IBKR for the same economic
+                # position (audit H10). Equities/crypto are ×1.
+                multiplier = int(getattr(pos, "multiplier", 1) or 1)
+                basis_cents = int(pos.avg_entry_cents) * qty * multiplier
 
                 # Domain comes from AlpacaClient.get_positions(), which maps
                 # Alpaca's ``asset_class`` ("us_equity"/"us_option"/"crypto")
@@ -140,6 +144,18 @@ class AlpacaReconciler(Reconciler):
                     broker_basis_cents=basis_cents,
                     ts=broker_ts,
                 )
+                # Mark-to-market (audit C1): Alpaca's positions API returns the
+                # live per-unit mid (current_price_cents); store it × multiplier
+                # so market_value = mark × qty matches the multiplier-scaled basis.
+                # Fail-soft — no price → leave the row unmarked (NULL).
+                if pos.current_price_cents is not None:
+                    self._ledger.apply_mark(
+                        account=self.account,
+                        contract_id=pos.contract_id,
+                        side=side_str,
+                        mark_cents=int(pos.current_price_cents) * multiplier,
+                        ts=broker_ts,
+                    )
                 if updated:
                     result.rows_updated += 1
                 else:

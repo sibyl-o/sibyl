@@ -75,7 +75,6 @@ class EquitiesPredictionModel(PredictionModel):
         self._metadata: dict[str, Any] = {}
         self.calibration_tracker: BayesianCalibrationTracker | None = None
         self._horizon_ensemble: Any = None  # HorizonEnsemble if loaded
-        self._isotonic_cal: Any = None  # IsotonicRegression for regressor calibration
         self._ensemble_weight: float = (
             ensemble_weight if ensemble_weight is not None else self.DEFAULT_ENSEMBLE_WEIGHT
         )
@@ -95,6 +94,9 @@ class EquitiesPredictionModel(PredictionModel):
         # ``load()`` via ``read_feature_schema(model_dir)`` — None for legacy
         # model directories that pre-date the per-trainer schema wiring.
         self._feature_schema: Any | None = None
+        # roadmap B2: feature-drift monitor (PSI). None until load() finds a
+        # psi_reference.npz from the trainer; fail-soft (drift_scale → 1.0).
+        self._psi_monitor: Any = None
         # Don't re-warn on identical drift on every predict call — surface
         # the schema mismatch once per (model_dir, frozenset(diff)) instance.
         self._schema_warn_seen: set[str] = set()
@@ -261,6 +263,11 @@ class EquitiesPredictionModel(PredictionModel):
             except Exception:  # noqa: BLE001
                 logger.debug("read_feature_schema failed for %s", model_path, exc_info=True)
                 self._feature_schema = None
+
+            # roadmap B2: load the drift reference if the trainer wrote one.
+            from sibyl.monitoring.psi_monitor import load_psi_monitor
+
+            self._psi_monitor = load_psi_monitor(model_path)
 
             self._loaded = True
             logger.info(
@@ -564,20 +571,12 @@ class EquitiesPredictionModel(PredictionModel):
                 raw_prob = float(np.clip(raw_score, 0.01, 0.99))
 
         # Apply calibration.
-        # H12 FIX: For regressors, BetaCalibrator (designed for probabilities)
-        # is skipped since regressor scores are rank-based, not probabilistic.
-        # Instead, apply isotonic regression calibrator if available, which
-        # handles monotonic transformations suitable for rank scores.
+        # For regressors (LambdaRank), BetaCalibrator is skipped — scores are
+        # rank-based, not probabilistic — so the raw score passes through
+        # unchanged. (D7: a dead isotonic-calibration branch that was never
+        # fit/loaded was removed here; this is its byte-identical behavior.)
         prob = raw_prob
-        if is_regressor:
-            # Isotonic calibration for regressor rank scores (if fitted)
-            if hasattr(self, "_isotonic_cal") and self._isotonic_cal is not None:
-                try:
-                    prob = float(self._isotonic_cal.transform([raw_prob])[0])
-                    prob = float(np.clip(prob, 0.01, 0.99))
-                except Exception:
-                    logger.debug("Isotonic calibration failed, using raw score")
-        else:
+        if not is_regressor:
             if self._beta_cal is not None:
                 prob = self._beta_cal.transform(prob)
 
@@ -707,9 +706,14 @@ class EquitiesPredictionModel(PredictionModel):
         feature_frac = features_present / features_total if features_total > 0 else 0.0
         confidence = max(0.1, min(1.0, feature_frac))
 
+        # roadmap B2: drift_scale (>= 1.0) de-levers Kelly under feature drift
+        # via directional.py; 1.0 (no monitor / no drift) = exact no-op.
+        from sibyl.monitoring.drift_scale import drift_scale_for
+
         return {
             "probability": prob,
             "confidence": confidence,
+            "drift_scale": drift_scale_for(self._psi_monitor, features),
             "raw_probability": raw_prob,
             "expert_probs": expert_probs,
             "features_present": features_present,
@@ -784,6 +788,36 @@ class EquitiesPredictionModel(PredictionModel):
             fmp_extended_signals=context.get("fmp_extended_signals"),
         )
         result: dict[str, float | None] = {k: v for k, v in raw.items()}
+
+        # gkx_* firm characteristics — shared builder, identical to training.
+        # These carry ~28% of v7 importance and were NaN on every live
+        # prediction before this wiring (present-at-train / NaN-at-serve skew).
+        # PIT-safety: filter prices to <= as_of before the builder so a
+        # historical-as_of scan can't compute gkx on future-inclusive prices
+        # (plugin.get_prediction_context loads UNFILTERED history).
+        prices_ctx = context.get("prices")
+        if prices_ctx is not None and len(prices_ctx):
+            from sibyl.domains.equities.firm_characteristics import compute_gkx_features
+
+            as_of = context.get("as_of")
+            prices_pit = prices_ctx
+            if as_of is not None and "date" in getattr(prices_ctx, "columns", []):
+                try:
+                    prices_pit = prices_ctx[prices_ctx["date"] <= as_of]
+                except Exception:
+                    prices_pit = prices_ctx
+            try:
+                result.update(
+                    compute_gkx_features(
+                        prices_pit,
+                        context.get("fundamentals"),
+                        ticker,
+                        str(as_of) if as_of is not None else "",
+                        spy_prices=context.get("spy_prices"),
+                    )
+                )
+            except Exception:
+                logger.debug("gkx feature computation failed for %s", ticker, exc_info=True)
 
         # Sector-relative features: computed from sector medians if provided.
         # At inference time, the scanner/pipeline passes sector_medians dict

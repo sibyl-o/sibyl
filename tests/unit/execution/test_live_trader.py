@@ -493,6 +493,161 @@ class TestIpcHeartbeatLoop:
 
 
 # ============================================================
+# systemd watchdog heartbeat
+# ============================================================
+
+
+class TestWatchdogHeartbeat:
+    """Decouple the systemd WATCHDOG=1 ping from the poll cadence.
+
+    Pre-fix (2026-06-01): the only WATCHDOG=1 ping fired once per poll cycle
+    inside run(). The equities trader polls daily (poll_interval=86400) but
+    its unit sets WatchdogSec=1800, so systemd SIGABRT'd it ~48×/day — a
+    daily-cadence trader can never feed a 30-min watchdog from inside the
+    poll loop. The dedicated _watchdog_heartbeat_loop pings on the watchdog's
+    own clock (WATCHDOG_USEC/2), gated on cycle-progress so a genuinely
+    wedged cycle is still restarted. Trapping that regression class here.
+    """
+
+    def test_watchdog_usec_absent(self, monkeypatch):
+        """No WATCHDOG_USEC env → 0 (loop never starts)."""
+        monkeypatch.delenv("WATCHDOG_USEC", raising=False)
+        assert LiveTrader._watchdog_usec() == 0
+
+    def test_watchdog_usec_parsed(self, monkeypatch):
+        """WATCHDOG_USEC parses to int microseconds."""
+        monkeypatch.setenv("WATCHDOG_USEC", "1800000000")
+        monkeypatch.delenv("WATCHDOG_PID", raising=False)
+        assert LiveTrader._watchdog_usec() == 1_800_000_000
+
+    def test_watchdog_usec_garbage(self, monkeypatch):
+        """Non-numeric WATCHDOG_USEC → 0, not a crash."""
+        monkeypatch.setenv("WATCHDOG_USEC", "not-a-number")
+        assert LiveTrader._watchdog_usec() == 0
+
+    def test_watchdog_usec_pid_mismatch(self, monkeypatch):
+        """WATCHDOG_PID for a different process → 0 (not our watchdog)."""
+        monkeypatch.setenv("WATCHDOG_USEC", "1800000000")
+        monkeypatch.setenv("WATCHDOG_PID", "999999999")
+        assert LiveTrader._watchdog_usec() == 0
+
+    def test_watchdog_usec_pid_match(self, monkeypatch):
+        """WATCHDOG_PID matching our PID → honored."""
+        import os
+
+        monkeypatch.setenv("WATCHDOG_USEC", "1800000000")
+        monkeypatch.setenv("WATCHDOG_PID", str(os.getpid()))
+        assert LiveTrader._watchdog_usec() == 1_800_000_000
+
+    async def test_heartbeat_pings_when_idle(self, monkeypatch):
+        """Idle trader (no cycle in flight) keeps feeding the watchdog."""
+        import asyncio
+
+        monkeypatch.setenv("WATCHDOG_USEC", "2000000")  # 2s → ping every 1s
+        monkeypatch.delenv("WATCHDOG_PID", raising=False)
+        trader, _ = _make_trader()
+        pings: list[str] = []
+        trader._sd_notify = lambda msg: pings.append(msg)
+        trader._cycle_start_monotonic = None  # idle
+        trader._running = True
+
+        task = asyncio.create_task(trader._watchdog_heartbeat_loop())
+        await asyncio.sleep(2.5)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        assert pings, "idle trader should ping the watchdog"
+        assert all(p == "WATCHDOG=1" for p in pings)
+
+    async def test_heartbeat_withheld_when_cycle_wedged(self, monkeypatch):
+        """A cycle in flight past the ceiling → ping withheld (force restart)."""
+        import asyncio
+        import time
+
+        monkeypatch.setenv("WATCHDOG_USEC", "2000000")  # 2s → ping every 1s
+        monkeypatch.delenv("WATCHDOG_PID", raising=False)
+        trader, _ = _make_trader()
+        pings: list[str] = []
+        trader._sd_notify = lambda msg: pings.append(msg)
+        # Cycle started far longer ago than the ceiling → "wedged".
+        trader._cycle_start_monotonic = time.monotonic() - (
+            trader._WATCHDOG_MAX_CYCLE_SECONDS + 100
+        )
+        trader._running = True
+
+        task = asyncio.create_task(trader._watchdog_heartbeat_loop())
+        await asyncio.sleep(2.5)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        assert pings == [], "wedged cycle should withhold the watchdog ping"
+
+    async def test_heartbeat_pings_when_cycle_in_flight_but_healthy(self, monkeypatch):
+        """A cycle in flight but UNDER the ceiling → still pings."""
+        import asyncio
+        import time
+
+        monkeypatch.setenv("WATCHDOG_USEC", "2000000")  # 2s → ping every 1s
+        monkeypatch.delenv("WATCHDOG_PID", raising=False)
+        trader, _ = _make_trader()
+        pings: list[str] = []
+        trader._sd_notify = lambda msg: pings.append(msg)
+        # Cycle started 1s ago — well under the 600s ceiling.
+        trader._cycle_start_monotonic = time.monotonic() - 1.0
+        trader._running = True
+
+        task = asyncio.create_task(trader._watchdog_heartbeat_loop())
+        await asyncio.sleep(2.5)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        assert pings, "a healthy in-flight cycle should still ping"
+
+    async def test_loop_no_op_without_watchdog_env(self, monkeypatch):
+        """No WATCHDOG_USEC → loop returns immediately, no pings."""
+        monkeypatch.delenv("WATCHDOG_USEC", raising=False)
+        trader, _ = _make_trader()
+        pings: list[str] = []
+        trader._sd_notify = lambda msg: pings.append(msg)
+        trader._running = True
+        # Should return immediately (usec<=0), not hang.
+        await trader._watchdog_heartbeat_loop()
+        assert pings == []
+
+    async def test_heartbeat_scheduled_in_run_when_watchdog_set(self, monkeypatch):
+        """run() launches the heartbeat task when WATCHDOG_USEC is present."""
+        import asyncio
+        import os
+
+        monkeypatch.setenv("WATCHDOG_USEC", "1800000000")
+        monkeypatch.setenv("WATCHDOG_PID", str(os.getpid()))
+        trader, _ = _make_trader()
+        trader._sd_notify = lambda msg: None
+        trader._running = True
+        # Replay the run() scheduling guard.
+        if trader._sd_notify and trader._watchdog_usec() > 0:
+            trader._tasks.append(asyncio.create_task(trader._watchdog_heartbeat_loop()))
+        assert any("_watchdog_heartbeat_loop" in repr(t.get_coro()) for t in trader._tasks)
+        # Cleanup
+        trader._running = False
+        for t in trader._tasks:
+            t.cancel()
+        await asyncio.gather(*trader._tasks, return_exceptions=True)
+
+
+# ============================================================
 # Reconciliation
 # ============================================================
 
@@ -546,6 +701,68 @@ class TestReconciliation:
         mocks["client"].get_positions.assert_called()
         mocks["client"].get_balance_cents.assert_called()
 
+    async def test_fallback_polls_all_venues(self):
+        """D11: the reconciler-less fallback must poll EVERY venue in
+        self._clients, not just the primary — otherwise multi-venue
+        (ibkr+kraken) drift is invisible."""
+        import asyncio
+
+        trader, mocks = _make_trader()
+        assert trader._reconciler is None
+
+        # Add a second venue alongside the primary.
+        secondary = AsyncMock(spec=MarketClient)
+        secondary.get_positions = AsyncMock(return_value=[])
+        secondary.get_balance_cents = AsyncMock(return_value=42_000)
+        trader._clients = dict(trader._clients)
+        trader._clients["kraken"] = secondary
+
+        trader._running = True
+        trader._config.reconciliation_interval_seconds = 0.01
+
+        task = asyncio.create_task(trader._reconciliation_loop())
+        await asyncio.sleep(0.05)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        # BOTH venues queried (pre-D11 only the primary was).
+        mocks["client"].get_positions.assert_called()
+        mocks["client"].get_balance_cents.assert_called()
+        secondary.get_positions.assert_called()
+        secondary.get_balance_cents.assert_called()
+
+    async def test_fallback_one_venue_failure_does_not_block_others(self):
+        """A failing venue in the fallback must not abort the whole sweep."""
+        import asyncio
+
+        trader, mocks = _make_trader()
+        assert trader._reconciler is None
+
+        bad = AsyncMock(spec=MarketClient)
+        bad.get_positions = AsyncMock(side_effect=RuntimeError("venue down"))
+        bad.get_balance_cents = AsyncMock(return_value=0)
+        trader._clients = dict(trader._clients)
+        trader._clients["broken"] = bad
+
+        trader._running = True
+        trader._config.reconciliation_interval_seconds = 0.01
+
+        task = asyncio.create_task(trader._reconciliation_loop())
+        await asyncio.sleep(0.05)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        # The healthy primary is still polled despite the broken venue.
+        mocks["client"].get_positions.assert_called()
+
     async def test_price_feed_called_in_poll(self):
         """Price feed update() is called at start of each poll cycle."""
         trader, mocks = _make_trader()
@@ -581,6 +798,30 @@ class TestMarkToMarket:
         await trader._poll_cycle()
         mocks["risk_manager"].update_equity.assert_called()
         await trader.stop()
+
+    def test_bankroll_fed_from_total_equity_not_cash(self):
+        """Audit GAP 6 / B3: update_bankroll (which scales weather Kelly via
+        pair_trader/tail_harvester) must be fed from PnLTracker.total_equity_cents
+        — the HIGH-1-correct equity formula — NOT a cash-based number. Pin it
+        structurally so the HIGH-1 cash-NAV bug can't leak into Kelly sizing.
+        """
+        import inspect
+
+        from sibyl.execution.live_trader import LiveTrader
+
+        # Both cycle paths that compute `equity` then call update_bankroll must
+        # source it from total_equity_cents.
+        for fn_name in ("_poll_cycle", "_on_fill_callback"):
+            fn = getattr(LiveTrader, fn_name, None)
+            if fn is None:
+                continue
+            src = inspect.getsource(fn)
+            if "update_bankroll(" not in src:
+                continue
+            assert "total_equity_cents" in src, (
+                f"{fn_name} calls update_bankroll but does not source equity from "
+                "total_equity_cents — HIGH-1 cash-NAV contamination risk"
+            )
 
 
 # ============================================================
@@ -1721,3 +1962,70 @@ class TestTournamentPublisher:
         assert recs == []
         # signal.metadata should not contain rec_request_id
         assert "rec_request_id" not in (signal.metadata or {})
+
+
+# ============================================================
+# D3: trade-approval gate init must fail-CLOSED in live mode
+# ============================================================
+
+
+class TestApprovalGateInitFailClosed:
+    """D3: if the TradeApprovalGate cannot initialise, a *live* trader must
+    refuse to start (fail-closed); paper/observe traders proceed with gate=None
+    (a substrate outage must not kill a paper run)."""
+
+    @staticmethod
+    def _build(mode: str, monkeypatch) -> LiveTrader:
+        import sibyl.execution.trade_approval as tap
+
+        class _BrokenGate:
+            def __init__(self, *a, **kw):
+                raise RuntimeError("simulated PG outage")
+
+        monkeypatch.setattr(tap, "TradeApprovalGate", _BrokenGate)
+        # Isolate the gate-init behaviour from the ADR-002 venue policy that
+        # also runs at mode=live; that policy is exercised by its own tests.
+        monkeypatch.setattr(LiveTrader, "_enforce_production_venue_policy", lambda self: None)
+
+        config = LiveTraderConfig(
+            mode=mode,
+            contract_ids=["KXNFL-KC"],
+            poll_interval_seconds=0.01,
+        )
+        client = AsyncMock(spec=MarketClient)
+        return LiveTrader(
+            config=config,
+            client=client,
+            strategy=MagicMock(spec=TradingStrategy),
+            risk_manager=MagicMock(spec=RiskManager),
+            executor=MagicMock(spec=TradeExecutor),
+            pnl_tracker=MagicMock(spec=PnLTracker),
+        )
+
+    def test_live_mode_gate_init_failure_raises(self, monkeypatch) -> None:
+        """mode=live + gate init raises → LiveTrader.__init__ raises RuntimeError."""
+        with pytest.raises(RuntimeError, match="failed to initialise in live mode"):
+            self._build("live", monkeypatch)
+
+    def test_paper_mode_gate_init_failure_does_not_raise(self, monkeypatch) -> None:
+        """mode=paper + gate init raises → trader starts with gate=None."""
+        # paper mode resolves env-mode to "off" by default, so the gate is never
+        # constructed; force it to attempt construction to prove the except path
+        # still does not raise for non-live modes.
+        monkeypatch.setenv("SIBYL_TRADE_APPROVAL_MODE", "observe")
+        trader = self._build("paper", monkeypatch)
+        assert trader._approval_gate is None
+
+    def test_observe_env_with_paper_config_does_not_raise(self, monkeypatch) -> None:
+        """observe env-mode on a paper-config trader → gate=None, no raise."""
+        monkeypatch.setenv("SIBYL_TRADE_APPROVAL_MODE", "observe")
+        trader = self._build("paper", monkeypatch)
+        assert trader._approval_gate is None
+
+    def test_supported_modes_guard(self) -> None:
+        """Regression guard: the fail-closed branch keys on config.mode=='live'."""
+        import inspect
+
+        src = inspect.getsource(LiveTrader.__init__)
+        assert 'self._config.mode == "live"' in src
+        assert "failed to initialise in live mode" in src

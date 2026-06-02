@@ -144,6 +144,82 @@ class TestBatchPredict:
         artifact = json.loads(out.read_text())
         assert set(artifact["scores"]) == {"AAPL", "MSFT"}
 
+    def test_gkx_features_populated_in_batch(self, tmp_path):
+        """Regression: the production scorer must compute gkx_* itself.
+
+        score_equities_v7_impl builds feature vectors directly (not via
+        model._extract_features), so it needs its own compute_gkx_features
+        call. Before that wiring, every gkx_* column in the batch was NaN —
+        ~28% of v7 importance served blank to Festina. Pin that the batch
+        DataFrame now carries non-NaN gkx_* values when they're in
+        feature_names.
+        """
+        from sibyl.cli.equities_cli import score_equities_v7_impl
+
+        tickers = ["AAPL"]
+        # Mix a gkx_ feature in with ordinary ones.
+        feature_names = ["pe", "gkx_skewness", "gkx_beta"]
+        store, extractor, model = _make_store_and_model(tickers, feature_names)
+        # Real-ish price history so FirmCharacteristicsCalculator computes
+        # (needs >5 close + high/low; >price floor). 300 rising bdays.
+        import numpy as np
+
+        rng = np.random.default_rng(7)
+        dates = pd.bdate_range("2023-01-02", periods=300)
+        # Noisy returns so volatility/skewness are well-defined (a constant
+        # drift gives zero variance → skewness NaN).
+        close = 100.0 * np.cumprod(1 + rng.normal(0.0004, 0.016, 300))
+        full_prices = pd.DataFrame(
+            {
+                "date": dates,
+                "close": close,
+                "high": close * (1 + rng.uniform(0, 0.02, 300)),
+                "low": close * (1 - rng.uniform(0, 0.02, 300)),
+                "volume": rng.integers(1_000_000, 20_000_000, 300).astype(float),
+            }
+        )
+
+        def fake_load(ticker):
+            # SPY and the ticker both return the same liquid history.
+            return full_prices
+
+        store.load_prices.side_effect = fake_load
+        # extractor returns only the non-gkx feature; gkx must come from the
+        # scorer's own compute_gkx_features call.
+        extractor.extract.return_value = {"pe": 0.5}
+        model.predict.return_value = np.array([0.7])
+
+        out = tmp_path / "preds.json"
+        with (
+            patch("sibyl.domains.equities.data.store.EquityDataStore", return_value=store),
+            patch(
+                "sibyl.domains.equities.extractor.EquitiesFeatureExtractor",
+                return_value=extractor,
+            ),
+            patch(
+                "sibyl.domains.equities.model.EquitiesPredictionModel",
+                return_value=model,
+            ),
+        ):
+            score_equities_v7_impl(
+                universe_file=str(_universe_file(tmp_path, tickers)),
+                out=str(out),
+                model_dir="models/equities_v7",
+                data_dir=str(tmp_path),
+                min_price_history=30,
+            )
+
+        batch_df = model.predict.call_args[0][0]
+        # gkx_skewness needs no SPY; must be present + non-NaN.
+        assert "gkx_skewness" in batch_df.columns
+        assert not np.isnan(batch_df["gkx_skewness"].iloc[0]), (
+            "gkx_skewness must be computed by the scorer, not served as NaN"
+        )
+        # gkx_beta needs SPY (provided via fake_load) → also non-NaN.
+        assert not np.isnan(batch_df["gkx_beta"].iloc[0]), (
+            "gkx_beta should compute when SPY history is provided"
+        )
+
     def test_thin_history_tickers_excluded_from_batch(self, tmp_path):
         from sibyl.cli.equities_cli import score_equities_v7_impl
 

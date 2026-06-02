@@ -97,6 +97,123 @@ let test_heston () =
   | Error e -> Alcotest.failf "price.heston failed: %s" e
   | Ok r -> Alcotest.(check bool) "heston price positive" true Float.(num (member "price" r) > 0.0)
 
+let test_iv_heston () =
+  let p =
+    `Assoc
+      [ "spot", `Float 100.0; "strike", `Float 100.0; "v0", `Float 0.04
+      ; "kappa", `Float 1.5; "theta", `Float 0.04; "sigma", `Float 0.3
+      ; "rho", `Float (-0.6); "tte_days", `Float 90.0 ]
+  in
+  match dispatch "iv.heston" p with
+  | Error e -> Alcotest.failf "iv.heston failed: %s" e
+  | Ok r ->
+    (* ATM-ish Heston IV ≈ √v0 = 0.20 *)
+    Alcotest.(check (float 0.03)) "iv near sqrt(v0)" 0.20 (num (member "iv" r))
+
+let test_sabr_iv () =
+  let p =
+    `Assoc
+      [ "alpha", `Float 0.20; "rho", `Float (-0.3); "nu", `Float 0.40
+      ; "forward", `Float 100.0; "strike", `Float 110.0; "tte_days", `Float 90.0 ]
+  in
+  match dispatch "iv.sabr" p with
+  | Error e -> Alcotest.failf "iv.sabr failed: %s" e
+  | Ok r ->
+    (* Post-fix: 10%-OTM IV is a SANE perturbation of alpha (~0.196), not ~5×. *)
+    Alcotest.(check bool) "iv.sabr OTM sane" true Float.(num (member "iv" r) > 0.15 && num (member "iv" r) < 0.25)
+
+let test_sabr_price () =
+  let p =
+    `Assoc
+      [ "alpha", `Float 0.25; "rho", `Float (-0.2); "nu", `Float 0.30
+      ; "spot", `Float 100.0; "strike", `Float 100.0; "tte_days", `Float 90.0; "rate", `Float 0.05 ]
+  in
+  match dispatch "price.sabr" p with
+  | Error e -> Alcotest.failf "price.sabr failed: %s" e
+  | Ok r -> Alcotest.(check bool) "sabr price positive" true Float.(num (member "price" r) > 0.0)
+
+let svi_params =
+  `Assoc
+    [ "a", `Float 0.04
+    ; "b", `Float 0.10
+    ; "rho", `Float (-0.20)
+    ; "m", `Float 0.0
+    ; "sigma", `Float 0.30
+    ; "log_moneyness", `Float 0.0
+    ]
+
+let test_svi_total_variance () =
+  match dispatch "svi.total_variance" svi_params with
+  | Error e -> Alcotest.failf "svi.total_variance failed: %s" e
+  | Ok r ->
+    (* ATM (k=m=0): w = a + b*sigma = 0.04 + 0.10*0.30 = 0.07 (exact). *)
+    Alcotest.(check (float 1e-12)) "ATM total variance" 0.07 (num (member "total_variance" r))
+
+let test_svi_iv () =
+  let p =
+    `Assoc
+      [ "a", `Float 0.04
+      ; "b", `Float 0.10
+      ; "rho", `Float (-0.20)
+      ; "m", `Float 0.0
+      ; "sigma", `Float 0.30
+      ; "log_moneyness", `Float 0.0
+      ; "tte_years", `Float 0.25
+      ]
+  in
+  match dispatch "svi.iv" p with
+  | Error e -> Alcotest.failf "svi.iv failed: %s" e
+  | Ok r ->
+    (* iv = sqrt(0.07 / 0.25) = sqrt(0.28). *)
+    Alcotest.(check (float 1e-12)) "ATM iv" (Float.sqrt 0.28) (num (member "iv" r))
+
+let test_svi_iv_rejects_nonpositive_tte () =
+  let p =
+    `Assoc
+      [ "a", `Float 0.04; "b", `Float 0.10; "rho", `Float (-0.20); "m", `Float 0.0
+      ; "sigma", `Float 0.30; "log_moneyness", `Float 0.0; "tte_years", `Float 0.0 ]
+  in
+  match dispatch "svi.iv" p with
+  | Ok _ -> Alcotest.fail "tte=0 should error"
+  | Error _ -> ()
+
+let test_american () =
+  let p =
+    `Assoc
+      [ "spot", `Float 100.0; "strike", `Float 100.0; "vol", `Float 0.3
+      ; "tte_days", `Float 90.0; "rate", `Float 0.05 ]
+  in
+  match dispatch "price.american" p with
+  | Error e -> Alcotest.failf "price.american failed: %s" e
+  | Ok r ->
+    let am = num (member "american_price" r) in
+    let eu = num (member "european_price" r) in
+    Alcotest.(check bool) "american >= european > 0" true Float.(am >= eu && eu > 0.0)
+
+let test_bates () =
+  let p =
+    `Assoc
+      [ "spot", `Float 100.0; "strike", `Float 100.0; "v0", `Float 0.04
+      ; "kappa", `Float 1.5; "theta", `Float 0.04; "sigma", `Float 0.3
+      ; "rho", `Float (-0.6); "intensity", `Float 0.5; "jump_mean", `Float (-0.10)
+      ; "jump_vol", `Float 0.15; "tte_days", `Float 90.0; "rate", `Float 0.05 ]
+  in
+  match dispatch "price.bates" p with
+  | Error e -> Alcotest.failf "price.bates failed: %s" e
+  | Ok r -> Alcotest.(check bool) "bates price positive" true Float.(num (member "price" r) > 0.0)
+
+let test_rough_heston () =
+  let p =
+    `Assoc
+      [ "spot", `Float 100.0; "strike", `Float 100.0; "v0", `Float 0.04
+      ; "kappa", `Float 1.5; "theta", `Float 0.04; "sigma", `Float 0.3
+      ; "rho", `Float (-0.6); "h", `Float 0.10; "tte_days", `Float 90.0; "rate", `Float 0.05 ]
+  in
+  match dispatch "price.rough_heston" p with
+  | Error e -> Alcotest.failf "price.rough_heston failed: %s" e
+  | Ok r ->
+    Alcotest.(check bool) "rough_heston price positive" true Float.(num (member "price" r) > 0.0)
+
 let test_unknown_method () =
   match dispatch "bogus.method" (`Assoc []) with
   | Ok _ -> Alcotest.fail "unknown method should error"
@@ -117,6 +234,15 @@ let () =
         ; Alcotest.test_case "price_bs" `Quick test_price_bs
         ; Alcotest.test_case "iv_roundtrip" `Quick test_iv_roundtrip
         ; Alcotest.test_case "heston" `Quick test_heston
+        ; Alcotest.test_case "iv_heston" `Quick test_iv_heston
+        ; Alcotest.test_case "sabr_iv" `Quick test_sabr_iv
+        ; Alcotest.test_case "sabr_price" `Quick test_sabr_price
+        ; Alcotest.test_case "svi_total_variance" `Quick test_svi_total_variance
+        ; Alcotest.test_case "svi_iv" `Quick test_svi_iv
+        ; Alcotest.test_case "svi_iv_rejects_nonpositive_tte" `Quick test_svi_iv_rejects_nonpositive_tte
+        ; Alcotest.test_case "american" `Quick test_american
+        ; Alcotest.test_case "bates" `Quick test_bates
+        ; Alcotest.test_case "rough_heston" `Quick test_rough_heston
         ; Alcotest.test_case "unknown_method" `Quick test_unknown_method
         ; Alcotest.test_case "missing_field" `Quick test_missing_field
         ] )

@@ -120,13 +120,24 @@ class MambaTrainer:
 
         device = get_device()
 
+        # Fit per-feature z-score stats on the TRAIN split only, then apply to
+        # both splits. Unnormalized inputs saturate the Mamba SSM scan → output
+        # pins at 0 (the 2026-06-02 bug). Stats persist with the model so
+        # inference standardizes identically (no train/serve skew). Normalize
+        # BEFORE nan_to_num so missing values become the feature mean (0 after
+        # centering), not a raw 0 far from the typical value.
+        from sibyl.learning.sequence_expert import SequenceNormalizer
+
+        X_train_raw = X_seq[:n_train].astype(np.float32)
+        normalizer = SequenceNormalizer.fit(X_train_raw)
+
         X_train = torch.nan_to_num(
-            torch.from_numpy(X_seq[:n_train].astype(np.float32)),
+            torch.from_numpy(normalizer.transform(X_train_raw)),
             nan=0.0,
         )
         y_train = torch.from_numpy(y_seq[:n_train].astype(np.float32))
         X_val = torch.nan_to_num(
-            torch.from_numpy(X_seq[n_train:].astype(np.float32)),
+            torch.from_numpy(normalizer.transform(X_seq[n_train:].astype(np.float32))),
             nan=0.0,
         )
         y_val = torch.from_numpy(y_seq[n_train:].astype(np.float32))
@@ -142,6 +153,7 @@ class MambaTrainer:
             conv_kernel=conv_kernel,
             dropout=dropout,
         )
+        model._normalizer = normalizer
 
         if device.type in ("cuda", "mps"):
             try:

@@ -77,31 +77,85 @@ def status(
     _render_table(rows)
 
 
+@paper_app.command()
+def reconcile(
+    tolerance_cents: int = typer.Option(
+        5, "--tolerance", help="Max |residual| in cents before a book is flagged."
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON."),
+) -> None:
+    """Audit every paper book's accounting self-consistency.
+
+    Checks the conserved identity ``cash + open_cost_basis - realized ==
+    initial`` per book straight from ``data/paper_*_state.json``. A non-zero
+    residual is the signature of a money store mutated without its
+    counterpart (the 2026-05-30 audit's whole bug class). Exits non-zero if
+    any book is out of balance — usable as a cron/CI guard.
+    """
+    import glob
+    import json as _json
+    from pathlib import Path
+
+    from sibyl.monitoring.pnl_tracker import paper_state_residual_cents
+
+    rows: list[dict[str, Any]] = []
+    for path in sorted(glob.glob("data/paper_*_state.json")):
+        try:
+            state = _json.loads(Path(path).read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(state, dict):
+            continue
+        residual = paper_state_residual_cents(state)
+        rows.append(
+            {
+                "book": Path(path).name,
+                "residual_cents": residual,
+                "checkable": residual is not None,
+                "balanced": (residual is not None and abs(residual) <= tolerance_cents),
+            }
+        )
+
+    n_unbalanced = sum(1 for r in rows if r["checkable"] and not r["balanced"])
+
+    if as_json:
+        console.print(_json.dumps({"rows": rows, "n_unbalanced": n_unbalanced}, indent=2))
+    else:
+        table = Table(title="Paper Trading — accounting consistency")
+        table.add_column("Book", style="cyan", no_wrap=True)
+        table.add_column("Residual", justify="right")
+        table.add_column("Status")
+        for r in rows:
+            if not r["checkable"]:
+                status, resid = "[dim]n/a (no fills_fifo)[/]", "—"
+            elif r["balanced"]:
+                status = "[green]balanced[/]"
+                resid = f"${r['residual_cents'] / 100:,.2f}"
+            else:
+                status = "[red]OUT OF BALANCE[/]"
+                resid = f"[red]${r['residual_cents'] / 100:,.2f}[/]"
+            table.add_row(r["book"], resid, status)
+        console.print(table)
+        if n_unbalanced:
+            console.print(f"\n[red]✗ {n_unbalanced} book(s) out of balance[/]")
+        else:
+            console.print("\n[green]✓ all checkable books balanced[/]")
+
+    if n_unbalanced:
+        raise typer.Exit(code=1)
+
+
 def _state_to_row(state: dict[str, Any]) -> dict[str, Any]:
     """Same shape as the /api/portal/paper_trading row, derived locally."""
+    from sibyl.monitoring.pnl_history import pnl_window_cents
+
     equity = int(state.get("equity_cents") or 0)
     initial = int(state.get("initial_equity_cents") or 0)
     pnl_history = state.get("pnl_history") or []
     now_s = time.time()
 
     def _pnl_window(seconds: int) -> int:
-        if not pnl_history:
-            return 0
-        cutoff = now_s - seconds
-        ref_equity: int | None = None
-        for h in pnl_history:
-            if not isinstance(h, dict):
-                continue
-            try:
-                ts = float(h.get("ts") or 0)
-            except (TypeError, ValueError):
-                continue
-            if ts <= cutoff:
-                ref_equity = int(h.get("equity_cents") or 0)
-        if ref_equity is None:
-            first = pnl_history[0]
-            ref_equity = int(first.get("equity_cents") or 0) if isinstance(first, dict) else 0
-        return equity - ref_equity
+        return pnl_window_cents(pnl_history, equity, seconds, now_s)
 
     return {
         "book": state.get("label") or state.get("version") or state.get("file"),

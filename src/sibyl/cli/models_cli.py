@@ -203,6 +203,33 @@ def model_promote_impl(model_id: str, to_status: str) -> None:
         console.print(f"[dim]{old_prod.model_id} -> deprecated[/]")
 
 
+def model_tag_impl(model_id: str, tags: list[str], *, remove: bool = False) -> None:
+    """Add or remove free-form tags on a model entry.
+
+    ``dl_expert`` is load-bearing (ADR-005 §5 gate). Re-registers via the
+    backend, so it persists to PostgreSQL or JSON per SIBYL_REGISTRY_BACKEND
+    (ADR-011 Phase 1). Idempotent — adding an existing tag is a no-op.
+    """
+    from sibyl.models.registry import ModelRegistry
+
+    registry = ModelRegistry()
+    entry = registry.get(model_id)
+    if entry is None:
+        console.print(f"[red]Model '{model_id}' not found.[/]")
+        raise typer.Exit(1)
+
+    current = set(entry.tags or [])
+    updated = (current - set(tags)) if remove else (current | set(tags))
+    entry.tags = sorted(updated)
+    registry.register(entry)
+
+    action = "removed" if remove else "added"
+    console.print(
+        f"[green]{model_id}[/] tags {action} {tags} -> now {entry.tags} "
+        f"(via {registry._backend} backend)",
+    )
+
+
 def model_scan_impl(models_dir: str) -> None:
     from sibyl.models.registry import ModelRegistry
 
@@ -214,6 +241,30 @@ def model_scan_impl(models_dir: str) -> None:
     for e in entries:
         console.print(f"    {e.model_id} ({e.domain}) -- {e.status}")
     console.print(f"\n[green]Registry saved to {registry._path}[/]")
+
+
+def model_export_json_impl(output: str | None = None) -> None:
+    """Regenerate models/registry.json from the registry backend (ADR-011).
+
+    Backend-aware via ``list_all()``: under ``pg`` it materializes the
+    gitignored convenience file from PostgreSQL (the source of truth) for the
+    direct-file readers (audit/digest/dashboard); under ``json`` it rewrites
+    the same file idempotently. Never commits.
+    """
+    import json
+    from dataclasses import asdict
+    from pathlib import Path
+
+    from sibyl.models.registry import ModelRegistry
+
+    registry = ModelRegistry()  # honors SIBYL_REGISTRY_BACKEND
+    out = {
+        e.model_id: {k: v for k, v in asdict(e).items() if k != "model_id"}
+        for e in registry.list_all()
+    }
+    path = Path(output) if output else Path("models/registry.json")
+    path.write_text(json.dumps(out, indent=2, sort_keys=True))
+    console.print(f"[green]Exported[/] {len(out)} models -> {path} (via {registry._backend})")
 
 
 def model_feature_count_impl(

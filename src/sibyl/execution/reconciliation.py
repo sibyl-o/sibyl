@@ -22,9 +22,12 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sibyl.markets.base import Fill, MarketClient, Position
+
+if TYPE_CHECKING:
+    from sibyl.ipc.message import PositionLedger
 
 logger = logging.getLogger(__name__)
 
@@ -127,11 +130,22 @@ class Reconciler:
         local_positions: list[Position] | None = None,
         local_balance_cents: int | None = None,
         local_fills: list[Fill] | None = None,
-        balance_tolerance_cents: int = 100,  # Allow 100¢ ($1) tolerance
+        balance_tolerance_cents: int = 100,  # absolute floor: 100¢ ($1)
+        balance_tolerance_rel_pct: float = 0.0001,  # 1bp relative leg (D16)
         alert_manager: Any | None = None,
         position_adopter: Any | None = None,
     ):
         """Initialize the reconciler.
+
+        ``balance_tolerance_cents`` is the **absolute floor** on balance drift
+        before a discrepancy is raised. ``balance_tolerance_rel_pct`` adds a
+        portfolio-relative leg so large crypto/futures books (where $1 is noise)
+        don't false-trip (D16): the effective tolerance per check is
+        ``max(balance_tolerance_cents, round(balance_tolerance_rel_pct *
+        abs(exchange_balance)))``. With the defaults the floor dominates until
+        the exchange balance exceeds $10,000 (1,000,000¢); above that the
+        relative leg scales linearly. Callers that set only the absolute floor
+        are unaffected for books below that crossover.
 
         ``position_adopter`` (audit 2026-05-21 AU-FOLLOWUP-2) is an optional
         callback accepting one ``Position`` argument. When the reconciler is
@@ -147,8 +161,27 @@ class Reconciler:
         self._local_balance = local_balance_cents
         self._local_fills = local_fills or []
         self._balance_tolerance = balance_tolerance_cents
+        self._balance_tolerance_rel_pct = balance_tolerance_rel_pct
         self._alert_manager = alert_manager
         self._position_adopter = position_adopter
+        # D10: most-recent OCaml DX position ledger, cached by the trading loop
+        # before each run() so _check_dx_positions can surface DX broker drift.
+        self._dx_ledger: PositionLedger | None = None
+
+    def update_dx_positions(self, ledger: PositionLedger | None) -> None:
+        """Cache the latest OCaml DX position ledger for the next run() (D10).
+
+        Called by LiveTrader._reconciliation_loop before each cycle. Read by
+        _check_dx_positions inside run() to emit dx_position discrepancies.
+        """
+        self._dx_ledger = ledger
+
+    def _effective_balance_tolerance(self, exchange_balance_cents: int) -> int:
+        """Per-check tolerance: absolute floor OR a relative leg, whichever is
+        larger (D16). Keeps small books at the 100¢ floor while letting large
+        crypto/futures books scale so rounding noise doesn't false-trip."""
+        rel = round(self._balance_tolerance_rel_pct * abs(exchange_balance_cents))
+        return max(self._balance_tolerance, rel)
 
     def update_local_state(
         self,
@@ -205,6 +238,10 @@ class Reconciler:
             async with asyncio.timeout(timeout_seconds):
                 # 1. Reconcile positions
                 await self._check_positions(report)
+
+                # 1.2. Reconcile OCaml DX derivative positions (D10) — no-op
+                # when no DX ledger has been cached (bridge not wired).
+                self._check_dx_positions(report)
 
                 # 1.5. Auto-fix missing positions (AU-FOLLOWUP-2)
                 if auto_fix:
@@ -472,8 +509,11 @@ class Reconciler:
 
         diff = abs(local - exchange_balance)
 
-        if diff > self._balance_tolerance:
-            severity = "critical" if diff > 1000 else "warning"  # >$10 is critical
+        tolerance = self._effective_balance_tolerance(exchange_balance)
+        if diff > tolerance:
+            # Critical at 10x the effective tolerance (was a flat >1000¢, which
+            # mislabeled every large-book drift as critical — D16).
+            severity = "critical" if diff > 10 * tolerance else "warning"
             report.discrepancies.append(
                 Discrepancy(
                     category="balance",
@@ -511,6 +551,83 @@ class Reconciler:
                     local_value=str(len(self._local_fills)),
                     exchange_value=str(len(exchange_fills)),
                     severity="warning" if missing <= 3 else "critical",
+                    auto_fixable=False,
+                )
+            )
+
+    # -------------------------------------------------------------------
+    # DX position drift check (D10 — OCaml DX broker reconciliation)
+    # -------------------------------------------------------------------
+
+    def _check_dx_positions(
+        self,
+        report: ReconciliationReport,
+        stale_threshold_s: float = 300.0,
+    ) -> None:
+        """Surface OCaml DX position drift vs the local book as discrepancies.
+
+        Synchronous — reads the cached ``_dx_ledger`` (set by the trading loop
+        via :meth:`update_dx_positions`); no I/O. Emits ``category="dx_position"``
+        discrepancies. Does NOT write to the positions_ledger PG table: DX is not
+        in ``VALID_BROKERS`` and full ledger persistence is a separate L-sized
+        follow-on — this closes the *observability* blind spot (logged + alerted)
+        without DB side effects (D10).
+
+        Staleness: if the ledger's ``updated_at`` is older than
+        ``stale_threshold_s``, emit one warning and skip per-position checks
+        (stale OCaml state can't be trusted).
+        """
+        ledger = self._dx_ledger
+        if ledger is None:
+            return  # DXBridge not wired / no file yet — not a fault.
+
+        try:
+            updated = datetime.fromisoformat(ledger.updated_at.replace("Z", "+00:00"))
+            age_s = (datetime.now(UTC) - updated).total_seconds()
+        except (ValueError, TypeError, AttributeError):
+            age_s = float("inf")
+
+        if age_s > stale_threshold_s:
+            report.discrepancies.append(
+                Discrepancy(
+                    category="dx_position",
+                    contract_id="",
+                    description=(
+                        f"OCaml DX position ledger is stale "
+                        f"({age_s:.0f}s > {stale_threshold_s:.0f}s) — "
+                        f"DX exposure cannot be trusted this cycle"
+                    ),
+                    local_value=f"{len(self._local_positions)} local positions",
+                    exchange_value=f"updated_at={ledger.updated_at}",
+                    severity="warning",
+                    auto_fixable=False,
+                )
+            )
+            return
+
+        # Per-contract net quantity from the local book (mirrors _check_positions'
+        # contract-keyed map). DX entries are long-only (OCaml hedger).
+        local_qty: dict[str, int] = {}
+        for p in self._local_positions:
+            local_qty[p.contract_id] = local_qty.get(p.contract_id, 0) + int(p.quantity)
+
+        for entry in ledger.positions:
+            contract = entry.instrument
+            dx_q = abs(int(entry.quantity))
+            loc_q = local_qty.get(contract, 0)
+            diff = abs(dx_q - loc_q)
+            if diff == 0:
+                continue
+            report.discrepancies.append(
+                Discrepancy(
+                    category="dx_position",
+                    contract_id=contract,
+                    description=(
+                        f"DX position diverges from local book for {contract} (off by {diff})"
+                    ),
+                    local_value=f"{loc_q} contracts (local)",
+                    exchange_value=f"{dx_q} contracts (OCaml DX)",
+                    severity="warning" if diff <= 5 else "critical",
                     auto_fixable=False,
                 )
             )

@@ -10,21 +10,37 @@ Documentation and planning artifacts for Sibyl.
 | `SESSION_LOG.md` | Implementation history and per-session changelog |
 | `READING_LIST.md` | Curated reading list (papers, books, references) |
 | `dx_strategy_ipc_contract.md` | IPC contract between Python and OCaml DX engine |
+| `CI_GATES.md` | CI gate reference (lint/type/test/config/OpenAPI gates) |
+| `OPERATOR_ACTIONS.md` | Operator-only action catalog (manual sign-offs, promotions) |
+| `DEV_SETUP.md` | First-time Mac dev environment setup |
+| `RELEASE.md` | Release process + versioning |
+| `SECRETS.md` | Secrets / credential management reference |
+| `parallel-sessions.md` | Parallel Claude-session worktree workflow + postmortem |
+| `CI_GATES.md` | CI gate reference (lint/type/test/config/OpenAPI gates) |
+| `OPERATOR_ACTIONS.md` | Operator-only action catalog (manual sign-offs, promotions) |
+| `DEV_SETUP.md` | First-time Mac dev environment setup |
+| `RELEASE.md` | Release process + versioning |
+| `SECRETS.md` | Secrets / credential management reference |
+| `parallel-sessions.md` | Parallel Claude-session worktree workflow + postmortem |
 
 ## Subdirectories
 
 | Path | Purpose |
 |------|---------|
-| `adr/` | Architecture Decision Records (ADRs 001-003) |
+| `adr/` | Architecture Decision Records (ADRs 001-010) |
 | `api/` | Generated API specs (e.g. `portal_openapi.yaml`) |
+| `audit/` | Audit-framework outputs / findings |
 | `audits/` | Code audits, expert panel reports, dashboard audits (date-prefixed) |
 | `decisions/` | Dated investigation notes and validation decisions |
 | `festina/` | Festina operating-mode design notes |
 | `openclaw/` | OpenClaw integration notes |
+| `patches/` | Standalone patch artifacts / handoff diffs |
 | `plans/` | Session design + implementation plans (date-prefixed) |
+| `postmortems/` | Incident postmortems (date-prefixed) |
 | `references/` | Long-form reference text (e.g. strategy text dumps) |
 | `research/` | Design docs for in-flight research initiatives |
 | `runbooks/` | Operational runbooks (Polymarket, Deribit, JupyterHub, R, GPU, Cloudflare, Slack) |
+| `scoping/` | Scoping notes for prospective work |
 
 ## Documentation Map
 

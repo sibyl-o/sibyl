@@ -137,6 +137,68 @@ class TestBayesianExpertCredibleInterval:
             expert.credible_interval({"x": 1.0}, ["x"])
 
 
+class TestBayesianExpertLivePosterior:
+    """roadmap B2 — drift-aware live posterior interval."""
+
+    def test_drift_scale_one_matches_credible_interval(self):
+        # Parity guarantee: drift_scale == 1.0 must equal the static interval.
+        expert = _make_expert()
+        features = _make_features()
+        names = ["feat_0", "feat_1", "feat_2"]
+        lo_static, hi_static = expert.credible_interval(features, names, alpha=0.05)
+        lo_live, hi_live = expert.credible_interval_live(
+            features, names, alpha=0.05, drift_scale=1.0
+        )
+        assert lo_live == pytest.approx(lo_static, abs=1e-12)
+        assert hi_live == pytest.approx(hi_static, abs=1e-12)
+
+    def test_drift_widens_interval(self):
+        expert = _make_expert()
+        features = _make_features()
+        names = ["feat_0", "feat_1", "feat_2"]
+        lo1, hi1 = expert.credible_interval_live(features, names, drift_scale=1.0)
+        lo2, hi2 = expert.credible_interval_live(features, names, drift_scale=2.0)
+        # Wider (or equal at the [0,1] clip boundary), never narrower.
+        assert (hi2 - lo2) >= (hi1 - lo1)
+
+    def test_interval_stays_in_unit_range(self):
+        expert = _make_expert()
+        features = _make_features()
+        names = ["feat_0", "feat_1", "feat_2"]
+        lo, hi = expert.credible_interval_live(features, names, drift_scale=10.0)
+        assert 0.0 <= lo <= hi <= 1.0
+
+    def test_predict_live_point_is_drift_invariant(self):
+        # Widening inflates dispersion, not the posterior mean.
+        expert = _make_expert()
+        features = _make_features()
+        names = ["feat_0", "feat_1", "feat_2"]
+        point_single = expert.predict_single(features, names)
+        point1, _, _ = expert.predict_live(features, names, drift_scale=1.0)
+        point2, _, _ = expert.predict_live(features, names, drift_scale=3.0)
+        assert point1 == pytest.approx(point_single, abs=1e-12)
+        assert point2 == pytest.approx(point_single, abs=1e-12)
+
+    def test_predict_live_interval_brackets_point(self):
+        expert = _make_expert()
+        features = _make_features()
+        names = ["feat_0", "feat_1", "feat_2"]
+        point, lo, hi = expert.predict_live(features, names, drift_scale=1.5)
+        assert lo <= point <= hi
+
+    def test_drift_scale_below_one_raises(self):
+        expert = _make_expert()
+        with pytest.raises(ValueError, match="drift_scale must be"):
+            expert.credible_interval_live(
+                _make_features(), ["feat_0", "feat_1", "feat_2"], drift_scale=0.5
+            )
+
+    def test_live_unfitted_raises(self):
+        expert = BayesianExpert()
+        with pytest.raises(ValueError, match="has not been loaded"):
+            expert.credible_interval_live({"x": 1.0}, ["x"])
+
+
 class TestBayesianExpertOnObservation:
     def test_on_observation_is_noop(self):
         expert = _make_expert()

@@ -31,6 +31,7 @@ NOW = datetime(2026, 4, 30, 12, 0, tzinfo=UTC)
 class _FakeTicket:
     kind: str
     created_at: datetime
+    payload: dict | None = None  # D6: domain lives in payload["domain"]
 
 
 class _FakeQueue:
@@ -53,6 +54,7 @@ class _FakeQueue:
 @dataclass
 class _FakeLesson:
     kind: str
+    domain: str | None = None  # D6: per-domain breakdown
 
 
 class _FakeLessons:
@@ -330,3 +332,99 @@ class TestDataclasses:
             ],
         )
         assert report.total_promotions == 5
+
+
+# ---------------------------------------------------------------------------
+# D6: per-domain breakdown
+# ---------------------------------------------------------------------------
+
+
+class TestPerDomainBreakdown:
+    def test_breakdown_key_present(self) -> None:
+        report = _make().report()
+        assert isinstance(report.breakdown, dict)
+        # Domain-carrying stages have an entry; scout_findings does not.
+        assert "tournament_runs" in report.breakdown
+        assert "hypothesis_tickets" in report.breakdown
+        assert "scout_findings" not in report.breakdown
+
+    def test_tournament_runs_bucketed_by_domain(self) -> None:
+        funnel = _make(
+            tickets=[
+                _FakeTicket("TOURNAMENT_RUN", NOW - timedelta(days=1), {"domain": "equities"}),
+                _FakeTicket("TOURNAMENT_RUN", NOW - timedelta(days=1), {"domain": "equities"}),
+                _FakeTicket("TOURNAMENT_RUN", NOW - timedelta(days=2), {"domain": "crypto"}),
+                # outside the 7d window — excluded
+                _FakeTicket("TOURNAMENT_RUN", NOW - timedelta(days=10), {"domain": "equities"}),
+            ],
+            window_days=7,
+        )
+        bd = funnel.report().breakdown["tournament_runs"]
+        assert bd == {"equities": 2, "crypto": 1}
+
+    def test_hypothesis_untagged_bucketed_empty_string(self) -> None:
+        funnel = _make(
+            tickets=[
+                _FakeTicket("HYPOTHESIS", NOW - timedelta(days=1), {"domain": "nfl"}),
+                _FakeTicket("HYPOTHESIS", NOW - timedelta(days=1), {}),  # no domain
+                _FakeTicket("HYPOTHESIS", NOW - timedelta(days=1), None),  # no payload
+            ],
+            window_days=7,
+        )
+        bd = funnel.report().breakdown["hypothesis_tickets"]
+        assert bd == {"nfl": 1, "": 2}
+
+    def test_lessons_bucketed_by_domain(self) -> None:
+        funnel = _make(
+            lessons=[
+                _FakeLesson("auto_promotion", domain="equities"),
+                _FakeLesson("auto_promotion", domain="crypto"),
+                _FakeLesson("auto_deprecation", domain="equities"),
+                _FakeLesson("auto_deprecation", domain=None),
+            ],
+        )
+        report = funnel.report()
+        assert report.breakdown["auto_promotions"] == {"equities": 1, "crypto": 1}
+        assert report.breakdown["auto_deprecations"] == {"equities": 1, "": 1}
+
+    def test_breakdown_sums_match_stage_counts(self) -> None:
+        """The per-domain breakdown for a stage must sum to that stage's count."""
+        funnel = _make(
+            tickets=[
+                _FakeTicket("TOURNAMENT_RUN", NOW - timedelta(days=1), {"domain": "equities"}),
+                _FakeTicket("TOURNAMENT_RUN", NOW - timedelta(days=2), {"domain": "crypto"}),
+            ],
+            window_days=7,
+        )
+        report = funnel.report()
+        stage_count = next(s.count for s in report.stages if s.name == "tournament_runs")
+        assert sum(report.breakdown["tournament_runs"].values()) == stage_count
+
+    def test_to_dict_includes_breakdown(self) -> None:
+        funnel = _make(
+            tickets=[
+                _FakeTicket("TOURNAMENT_RUN", NOW - timedelta(days=1), {"domain": "equities"})
+            ],
+        )
+        d = funnel.to_dict(funnel.report())
+        assert "breakdown" in d
+        assert d["breakdown"]["tournament_runs"] == {"equities": 1}
+
+    def test_aggregate_counts_unchanged_by_breakdown(self) -> None:
+        """Adding the breakdown must not change the existing aggregate stage counts."""
+        funnel = _make(
+            tickets=[
+                _FakeTicket("TOURNAMENT_RUN", NOW - timedelta(days=1), {"domain": "equities"}),
+                _FakeTicket("TOURNAMENT_RUN", NOW - timedelta(days=2), {"domain": "crypto"}),
+            ],
+            window_days=7,
+        )
+        report = funnel.report()
+        assert next(s.count for s in report.stages if s.name == "tournament_runs") == 2
+
+    def test_queue_outage_yields_empty_breakdown(self) -> None:
+        """A queue failure must not crash the breakdown — returns {}."""
+        funnel = _make(tickets=[])
+        funnel._get_queue().fail = True  # type: ignore[attr-defined]
+        report = funnel.report()
+        assert report.breakdown["tournament_runs"] == {}

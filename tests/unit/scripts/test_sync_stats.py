@@ -49,16 +49,20 @@ class TestComputeAgainstLiveRepo:
     def test_model_registry_has_expected_keys(self) -> None:
         shape = sync_stats.model_registry_shape()
         assert "total" in shape
-        for status in (
-            "production",
-            "shadow_production",
-            "candidate",
-            "experimental",
-            "deprecated",
-        ):
-            assert status in shape, f"missing status key {status}"
-        # totals should sum to at-least all known statuses
-        assert shape["total"] >= sum(shape[k] for k in ("production", "deprecated"))
+        # ADR-011 Phase 1: models/registry.json is gitignored + PostgreSQL-backed,
+        # so a fresh checkout (e.g. CI) has no file → {"total": 0}. The status
+        # keys are populated only when the file is present (on gmk, or after a
+        # `sibyl model export-json`).
+        if shape["total"] > 0:
+            for status in (
+                "production",
+                "shadow_production",
+                "candidate",
+                "experimental",
+                "deprecated",
+            ):
+                assert status in shape, f"missing status key {status}"
+            assert shape["total"] >= sum(shape[k] for k in ("production", "deprecated"))
 
     def test_research_items_at_least_100(self) -> None:
         assert sync_stats.research_registry_count() >= 100
@@ -182,7 +186,9 @@ def test_json_mode_emits_parseable_dict() -> None:
     payload = json.loads(proc.stdout)
     assert "python_src_files" in payload
     assert "model_registry" in payload
-    assert payload["model_registry"]["total"] >= 1
+    # ADR-011 Phase 1: registry.json is gitignored + PG-backed, so total is 0 in
+    # a fresh checkout (CI) and >0 only where the file is present (gmk / export).
+    assert payload["model_registry"]["total"] >= 0
 
 
 def test_help_works() -> None:

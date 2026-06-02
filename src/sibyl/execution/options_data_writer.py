@@ -429,8 +429,15 @@ class OptionsDataWriter:
 
                 state = _json.loads(state_path.read_text())
                 pos = state.get("positions", {}).get(ticker.upper(), {})
-                qty_str = pos.get("qty", "0")
-                shares_held = int(float(qty_str))
+                # Canonical position-share key is `quantity` (int), written by
+                # both PnLTracker.save_checkpoint and scripts/paper_equities.py.
+                # MEDIUM-1 fix (audit 2026-05-30): this read `qty`, a key NO
+                # writer emits, so shares_held was ALWAYS 0 → OCaml covered-call
+                # / collar / CSP strategies saw zero shares of every name and
+                # mis-classified covered calls as naked. `qty` kept as a
+                # defensive fallback for any legacy state file.
+                raw_qty = pos.get("quantity", pos.get("qty", 0))
+                shares_held = int(float(raw_qty)) if raw_qty not in (None, "") else 0
         except Exception as _exc:
             # Production options pipeline — silent fallbacks here used to
             # mask UW outages, leading the OCaml CSP strategy to think IV

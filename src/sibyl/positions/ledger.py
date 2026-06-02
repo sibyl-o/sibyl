@@ -15,8 +15,12 @@ Conventions:
   ``drift_qty`` / ``drift_cents`` are 0 by definition (the generated
   columns COALESCE broker_qty back to local_qty when NULL).
 * ``version`` exists for optimistic concurrency control. It increments
-  on every UPSERT; callers that need CAS-style writes can read it via
-  :meth:`PositionsLedger.get` and check it after their own UPSERT.
+  on every UPSERT. Callers that need CAS-style writes pass
+  ``expected_version=<int>`` to :meth:`PositionsLedger.upsert`; the UPDATE
+  is gated on ``version = expected_version`` so a write racing another
+  writer is a no-op. The return becomes ``(cas_ok, version)`` when
+  ``expected_version`` is given; the plain-``int`` return is unchanged for
+  all existing callers.
 
 Usage::
 
@@ -46,7 +50,9 @@ from sibyl.db import get_db
 logger = logging.getLogger(__name__)
 
 
-VALID_BROKERS = frozenset({"alpaca", "kalshi", "polymarket", "kraken", "bybit", "paper", "ibkr"})
+VALID_BROKERS = frozenset(
+    {"alpaca", "kalshi", "polymarket", "kraken", "bybit", "paper", "ibkr", "public"}
+)
 VALID_SIDES = frozenset({"YES", "NO", "BUY", "SELL", "LONG", "SHORT"})
 
 
@@ -72,6 +78,10 @@ class Position:
     version: int
     extras: dict[str, Any] = field(default_factory=dict)
     created_at: datetime | None = None
+    # Current per-unit mark (mid) in cents + when it was fetched. NULL = unmarked
+    # (dashboard audit C1). market_value/unrealized are derived from it in to_dict.
+    mark_cents: int | None = None
+    mark_ts: datetime | None = None
 
     @classmethod
     def from_row(cls, row: tuple[Any, ...]) -> Position:
@@ -95,6 +105,8 @@ class Position:
             version=row[15],
             extras=row[16] if isinstance(row[16], dict) else json.loads(row[16] or "{}"),
             created_at=row[17],
+            mark_cents=row[18] if len(row) > 18 else None,
+            mark_ts=row[19] if len(row) > 19 else None,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -121,6 +133,19 @@ class Position:
             "drift_cents": self.drift_cents,
             "version": self.version,
             "extras": self.extras,
+            # Current mark + derived market value / unrealized P&L (audit C1).
+            # market_value = mark × local_qty; None when the row is unmarked, so
+            # the dashboard renders "—" rather than a fabricated value.
+            "mark_cents": self.mark_cents,
+            "mark_ts": self.mark_ts.isoformat() if self.mark_ts else None,
+            "market_value_cents": (
+                self.mark_cents * self.local_qty if self.mark_cents is not None else None
+            ),
+            "unrealized_pnl_cents": (
+                self.mark_cents * self.local_qty - self.local_basis_cents
+                if self.mark_cents is not None
+                else None
+            ),
         }
 
 
@@ -128,7 +153,8 @@ _COLUMNS = (
     "id, domain, account, broker, contract_id, side, "
     "local_qty, local_basis_cents, local_updated_ts, local_source, "
     "broker_qty, broker_basis_cents, broker_reconciled_ts, "
-    "drift_qty, drift_cents, version, extras, created_at"
+    "drift_qty, drift_cents, version, extras, created_at, "
+    "mark_cents, mark_ts"
 )
 
 
@@ -152,13 +178,26 @@ class PositionsLedger:
         local_basis_cents: int,
         source: str,
         extras: dict[str, Any] | None = None,
-    ) -> int:
-        """UPSERT a position from a local writer. Returns the new ``version``.
+        expected_version: int | None = None,
+    ) -> int | tuple[bool, int]:
+        """UPSERT a position from a local writer.
 
         On conflict (same account+contract+side already exists) the local
         columns are overwritten and ``version`` is incremented. ``extras``
         is *merged* into the existing JSONB rather than replaced — callers
         can carry broker-specific overflow without clobbering each other.
+
+        Returns the new ``version`` (an ``int``) when ``expected_version`` is
+        ``None`` (the default — all existing callers, unchanged).
+
+        When ``expected_version`` is supplied, this is an optimistic-concurrency
+        (compare-and-set) write: the UPDATE only fires if the row's current
+        ``version`` equals ``expected_version``, so a write racing another
+        writer becomes a no-op instead of silently clobbering it (D13). Returns
+        ``(cas_ok, version)``: ``(True, new_version)`` on success, or
+        ``(False, current_version)`` if the version had moved on (``-1`` if the
+        row vanished entirely). Note: a CAS write to a *non-existent* row still
+        inserts (there is nothing to lose) and reports success.
         """
         if broker not in VALID_BROKERS:
             raise ValueError(f"unknown broker {broker!r}; expected one of {sorted(VALID_BROKERS)}")
@@ -169,9 +208,28 @@ class PositionsLedger:
         if not source:
             raise ValueError("source must be non-empty (use a stable identifier for the writer)")
 
+        params: list[Any] = [
+            domain,
+            account,
+            broker,
+            contract_id,
+            side,
+            local_qty,
+            local_basis_cents,
+            source,
+            json.dumps(extras or {}),
+        ]
+        # CAS path gates the UPDATE on the caller's expected version so a stale
+        # writer's UPDATE matches no rows (the INSERT path is unaffected — a
+        # brand-new row has nothing to clobber).
+        cas_predicate = ""
+        if expected_version is not None:
+            cas_predicate = "WHERE positions_ledger.version = %s"
+            params.append(expected_version)
+
         with self._db.transaction() as conn, conn.cursor() as cur:
             cur.execute(
-                """
+                f"""
                 INSERT INTO positions_ledger (
                     domain, account, broker, contract_id, side,
                     local_qty, local_basis_cents, local_source, extras
@@ -183,22 +241,27 @@ class PositionsLedger:
                     local_source = EXCLUDED.local_source,
                     extras = positions_ledger.extras || EXCLUDED.extras,
                     version = positions_ledger.version + 1
+                {cas_predicate}
                 RETURNING version
                 """,
-                (
-                    domain,
-                    account,
-                    broker,
-                    contract_id,
-                    side,
-                    local_qty,
-                    local_basis_cents,
-                    source,
-                    json.dumps(extras or {}),
-                ),
+                tuple(params),
             )
             row = cur.fetchone()
-            return int(row[0])
+            if expected_version is None:
+                return int(row[0])
+            # CAS: no RETURNING row means the version-gated UPDATE matched
+            # nothing (someone else wrote first). Report the current version.
+            if row is not None:
+                return (True, int(row[0]))
+            cur.execute(
+                """
+                SELECT version FROM positions_ledger
+                WHERE account = %s AND contract_id = %s AND side = %s
+                """,
+                (account, contract_id, side),
+            )
+            cur_row = cur.fetchone()
+            return (False, int(cur_row[0]) if cur_row is not None else -1)
 
     def apply_broker_truth(
         self,
@@ -235,6 +298,40 @@ class PositionsLedger:
             )
             return bool(cur.rowcount > 0)
 
+    def apply_mark(
+        self,
+        *,
+        account: str,
+        contract_id: str,
+        side: str,
+        mark_cents: int,
+        ts: datetime | None = None,
+    ) -> bool:
+        """Update the current per-unit mark (mid) for a position. Returns True iff
+        a row exists (dashboard audit C1).
+
+        Marks refresh independently of qty/basis — a reconcile may re-price an
+        unchanged position — so this is a separate UPDATE rather than folded into
+        :meth:`upsert`/:meth:`apply_broker_truth`. ``mark_cents`` is per-unit; the
+        read path derives ``market_value = mark_cents × local_qty``. Fail-soft at
+        the caller: a reconciler that can't fetch a price simply doesn't call this,
+        leaving the row unmarked (NULL) rather than fabricating a value.
+        """
+        if side not in VALID_SIDES:
+            raise ValueError(f"unknown side {side!r}; expected one of {sorted(VALID_SIDES)}")
+        ts = ts or datetime.now(UTC)
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE positions_ledger SET
+                    mark_cents = %s,
+                    mark_ts = %s
+                WHERE account = %s AND contract_id = %s AND side = %s
+                """,
+                (int(mark_cents), ts, account, contract_id, side),
+            )
+            return bool(cur.rowcount > 0)
+
     def close(
         self,
         *,
@@ -250,7 +347,9 @@ class PositionsLedger:
         Keeps the row in the table (history) — drift detection still works
         if the broker hasn't yet acknowledged the close.
         """
-        return self.upsert(
+        # No expected_version → upsert returns a plain int (the CAS tuple is
+        # only returned when expected_version is supplied).
+        version = self.upsert(
             domain=domain,
             account=account,
             broker=broker,
@@ -260,6 +359,8 @@ class PositionsLedger:
             local_basis_cents=0,
             source=source,
         )
+        assert isinstance(version, int)  # default path; narrows the union for mypy
+        return version
 
     # ── reads ──────────────────────────────────────────────────────────
 

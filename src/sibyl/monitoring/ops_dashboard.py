@@ -14,7 +14,6 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import math
 import os
 import secrets
 import statistics
@@ -374,6 +373,26 @@ class DashboardDataReader:
                 results.append(parsed)
             seen_files.add(filename)
 
+        # 2b. Equities horizon-soak variants: paper_equities_<horizon>_state.json
+        # (e.g. _250d, _120d). CRITICAL-3 (audit 2026-05-30): these start with
+        # `paper_equities_`, NOT `paper_state_`, and aren't in the registry, so
+        # the globs above never matched them and the horizon-soak books were
+        # invisible on every surface. `seen_files` already holds the bare
+        # `paper_equities_state.json`, so it is not double-counted here.
+        for f in sorted(data_dir.glob("paper_equities_*_state.json")):
+            if f.name in seen_files:
+                continue
+            parsed = self._cached_read(f, self._parse_paper_state, cache_key=f"paper:{f.name}")
+            if parsed is not None:
+                # stem "paper_equities_250d_state" → horizon token "250d"
+                horizon = f.stem.replace("paper_equities_", "").replace("_state", "")
+                parsed["domain"] = "equities"
+                parsed["label"] = f"Equities {horizon}"
+                parsed["file"] = f.name
+                self._inject_state_extras(parsed, f)
+                results.append(parsed)
+            seen_files.add(f.name)
+
         # 3. OCaml DX-Edge checkpoint
         dx_path = self.project_root / "ocaml" / "data" / "dx_edge_harvest_checkpoint.json"
         if dx_path.is_file():
@@ -430,7 +449,11 @@ class DashboardDataReader:
         total_pnl_cents = realized + unrealized
         # equity_cents: use explicit field if present, else derive
         equity_cents = raw.get("equity_cents", initial + total_pnl_cents)
-        win_rate = (winning / trade_count * 100) if trade_count > 0 else 0.0
+        # Win-rate denominator is *closing* trades (a buy isn't a win/loss
+        # until closed). closing_trades is present for books that track it
+        # (equities); fall back to trade_count for books that don't.
+        win_denom = raw.get("closing_trades", trade_count)
+        win_rate = (winning / win_denom * 100) if win_denom > 0 else 0.0
 
         # Compute risk metrics from equity history
         equity_series = [h.get("equity_cents", 0) for h in pnl_history]
@@ -1582,20 +1605,16 @@ def _compute_metrics(
     # Sharpe (annualized assuming ~252 periods if daily, but we don't assume)
     sharpe = (mean_r / std_r) if std_r > 0 else None
 
-    # Sortino — downside deviation only
-    downside = [r for r in returns if r < 0]
-    if downside:
-        downside_std = math.sqrt(statistics.mean([r * r for r in downside]))
-        sortino = (mean_r / downside_std) if downside_std > 0 else None
-    else:
-        # No downside → Sortino is mathematically +inf (or undefined if
-        # mean is 0/negative). float('inf') serializes via stdlib json
-        # as the literal `Infinity`, which is invalid per RFC 8259 and
-        # breaks browsers' JSON.parse. Return None so the dashboard
-        # renders an em-dash (already its convention for "no signal").
-        # Audit 2026-05-02 W3 H6 — any paper book with no losing trades
-        # was emitting invalid JSON.
-        sortino = None
+    # Sortino — shared canonical form (MEDIUM-2): target downside deviation
+    # with the full-N denominator, NOT the old negatives-only mean which
+    # overstated the ratio and disagreed with the risk page. Un-annualized
+    # here (periods_per_year=1.0) to match this card's un-annualized Sharpe
+    # above; the risk page annualizes the SAME helper by √252. Returns None
+    # (never Infinity) when there's no downside — RFC-8259-valid JSON, renders
+    # as an em-dash (audit 2026-05-02 W3 H6).
+    from sibyl.monitoring.return_stats import sortino_ratio
+
+    sortino = sortino_ratio(returns, periods_per_year=1.0, min_obs=2)
 
     # Max drawdown
     peak = equity_series[0] if equity_series[0] > 0 else initial_equity
@@ -2624,9 +2643,16 @@ def create_app(project_root: Path | None = None) -> Any:
                     qty = pos.get("quantity", 0)
                     fills = pos.get("fills_fifo", [])
                     avg_price = fills[0][0] if fills and fills[0] else 50
+                    # Apply the contract multiplier so options (×100) and futures
+                    # (×50/×10) notional isn't understated in VaR/ES/concentration
+                    # (audit M1). Defaults to 1 (current behaviour) for books whose
+                    # paper-state record doesn't carry a multiplier yet — the
+                    # write-side (PnLTracker position serialization) threading the
+                    # field through is the follow-up that makes this bite.
+                    multiplier = int(pos.get("multiplier", 1) or 1)
                     positions.append(
                         {
-                            "value_cents": abs(qty) * avg_price,
+                            "value_cents": abs(qty) * avg_price * multiplier,
                             "domain": domain,
                         }
                     )

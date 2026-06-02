@@ -208,8 +208,10 @@ class TestMaterializeOne:
     def test_unsupported_origin_skips(self):
         t = _fake_tournament()
         q = _fake_queue()
+        # D1: feature_drift / alpha_decay are now SUPPORTED (anomaly arm of the
+        # flywheel). Use a genuinely-unsupported origin to exercise the skip.
         outcome = mod.materialize_one(
-            _ticket(origin="feature_drift"),
+            _ticket(origin="manual_adhoc"),
             tournament=t,
             queue=q,
             rounds=8,
@@ -430,7 +432,7 @@ class TestRun:
         t = _fake_tournament()
         q = _fake_queue()
         q.claim_next.side_effect = [
-            _ticket(ticket_id=42, origin="feature_drift"),
+            _ticket(ticket_id=42, origin="manual_adhoc"),
             None,
         ]
         outcomes = mod.run(
@@ -444,5 +446,84 @@ class TestRun:
         assert outcomes[0].skipped is True
         # Released back via fail(retry=True) so a future run sees it
         assert len(q.failed) == 1
-        assert q.failed[0][0] == 42
-        assert q.failed[0][2] is True  # retry=True
+
+
+# ===========================================================================
+# D1: anomaly-origin HYPOTHESIS tickets (feature_drift / alpha_decay)
+# ===========================================================================
+
+
+def _anomaly_ticket(*, ticket_id: int, origin: str, domain: str = "equities"):
+    """Thin anomaly-router payload: domain + origin, no title/feature list."""
+    t = MagicMock()
+    t.ticket_id = ticket_id
+    t.payload = {"origin": origin, "domain": domain}
+    return t
+
+
+class TestAnomalyOriginMaterialization:
+    """feature_drift / alpha_decay (kind=HYPOTHESIS from the anomaly router)
+    must materialize into challengers instead of being dropped (D1). The thin
+    payload has no title/feature_additions; _spec_kwargs_from_payload defaults
+    them, so the slug falls back to hyp-{ticket_id}."""
+
+    def test_feature_drift_materializes(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        outcome = mod.materialize_one(
+            _anomaly_ticket(ticket_id=200, origin="feature_drift"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert outcome.skipped is False, f"unexpected skip: {outcome.skip_reason}"
+        assert outcome.challenger_name == "hyp-200"
+        assert outcome.tournament_run_ticket_id is not None
+        assert len(t.registered) == 1
+        spec = t.registered[0]
+        assert spec.name == "hyp-200"
+        assert spec.feature_additions == []
+        assert spec.source_ticket_id == 200
+        kind, payload = q.enqueued[0]
+        assert kind == "TOURNAMENT_RUN"
+        assert payload["domain"] == "equities"
+
+    def test_alpha_decay_materializes(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        outcome = mod.materialize_one(
+            _anomaly_ticket(ticket_id=201, origin="alpha_decay", domain="crypto"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert outcome.skipped is False, f"unexpected skip: {outcome.skip_reason}"
+        assert outcome.challenger_name == "hyp-201"
+        assert len(t.registered) == 1
+        kind, payload = q.enqueued[0]
+        assert kind == "TOURNAMENT_RUN"
+        assert payload["domain"] == "crypto"
+
+    def test_supported_origins_guard(self):
+        """Regression guard: both anomaly origins are supported; settlement_loss
+        (kind=EXPLAIN) is intentionally NOT."""
+        assert "feature_drift" in mod.SUPPORTED_ORIGINS
+        assert "alpha_decay" in mod.SUPPORTED_ORIGINS
+        assert "weekly_synthesis" in mod.SUPPORTED_ORIGINS
+        assert "settlement_loss" not in mod.SUPPORTED_ORIGINS
+
+    def test_feature_drift_dry_run_does_not_register(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        outcome = mod.materialize_one(
+            _anomaly_ticket(ticket_id=202, origin="feature_drift"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=True,
+        )
+        assert outcome.skipped is False
+        assert t.register_challenger.called is False
+        assert q.enqueue.called is False

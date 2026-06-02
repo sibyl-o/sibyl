@@ -204,3 +204,88 @@ class TestConditionalVariance:
         cv = GARCHVolPredictor._compute_cond_var(r, 1e-6, 0.1, 0.85)
         # Variance should spike after the shock
         assert cv[26] > cv[24]
+
+
+# ---- rugarch via R worker (roadmap Thread C) ----
+
+
+class _FakeBridge:
+    """Stand-in for RBridge.fit_garch — no R/rugarch needed to test the
+    Python integration (success mapping + fallback)."""
+
+    def __init__(self, result=None, exc: Exception | None = None) -> None:
+        self._result = result
+        self._exc = exc
+        self.calls = 0
+
+    def fit_garch(self, returns):
+        self.calls += 1
+        if self._exc is not None:
+            raise self._exc
+        return self._result
+
+
+class TestGARCHRBridge:
+    def test_uses_rugarch_result_when_present(self) -> None:
+        bridge = _FakeBridge(
+            result={
+                "omega": 1.2e-5,
+                "alpha": 0.08,
+                "beta": 0.90,
+                "log_likelihood": 123.4,
+                "converged": True,
+            }
+        )
+        pred = GARCHVolPredictor()
+        params = pred.fit(_garch_returns(300), rbridge=bridge)
+        assert bridge.calls == 1
+        # Coefficients come straight from the (fake) rugarch fit.
+        assert params.omega == 1.2e-5
+        assert params.alpha == 0.08
+        assert params.beta == 0.90
+        assert params.log_likelihood == 123.4
+        assert params.converged is True
+        # Downstream machinery still works off the R-supplied coefficients.
+        assert pred.is_fitted
+        assert pred.forecast_vol() >= 0.0
+
+    def test_falls_back_to_scipy_when_worker_raises(self) -> None:
+        bridge = _FakeBridge(exc=RuntimeError("R worker died / rugarch missing"))
+        pred = GARCHVolPredictor()
+        params = pred.fit(_garch_returns(300), rbridge=bridge)
+        assert bridge.calls == 1
+        # Did NOT crash — fell through to the scipy fit and produced params.
+        assert isinstance(params, GARCHParams)
+        assert pred.params is params
+
+    def test_falls_back_when_result_malformed(self) -> None:
+        bridge = _FakeBridge(result={"omega": "not-a-number"})
+        pred = GARCHVolPredictor()
+        params = pred.fit(_garch_returns(300), rbridge=bridge)
+        assert isinstance(params, GARCHParams)
+
+    def test_falls_back_when_not_converged(self) -> None:
+        bridge = _FakeBridge(
+            result={
+                "omega": 1e-5,
+                "alpha": 0.1,
+                "beta": 0.85,
+                "log_likelihood": 1.0,
+                "converged": False,
+            }
+        )
+        pred = GARCHVolPredictor()
+        # Non-converged R fit is rejected → scipy path runs and converges.
+        params = pred.fit(_garch_returns(300), rbridge=bridge)
+        assert isinstance(params, GARCHParams)
+
+    def test_none_bridge_uses_scipy_unchanged(self) -> None:
+        # Default rbridge=None must reproduce the pre-Thread-C behavior.
+        pred_a = GARCHVolPredictor()
+        pred_b = GARCHVolPredictor()
+        data = _garch_returns(300)
+        pa = pred_a.fit(data)
+        pb = pred_b.fit(data, rbridge=None)
+        assert pa.omega == pb.omega
+        assert pa.alpha == pb.alpha
+        assert pa.beta == pb.beta

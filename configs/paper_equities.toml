@@ -12,7 +12,12 @@ max_daily_loss_pct = 0.05
 max_drawdown_pct = 0.20
 max_consecutive_errors = 10
 max_total_exposure_pct = 0.95  # Nearly fully invested
-enforce_feature_health = false
+# Re-enabled 2026-05-31 (C2): dry-run (scripts/feature_health_dryrun.py) over
+# the live 439-ticker cross-section shows 0/439 would block. Blocking checks
+# are structural (technical>=15, fundamental>=10, total>=200, zero_ratio<=0.5);
+# PCA/AE/PSI drift detectors are soft/informational. Drop SIBYL_RISK_OVERRIDE
+# from /etc/sibyl/env when deploying.
+enforce_feature_health = true
 enforce_kill_switch = true
 enforce_position_limits = true
 

@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily kick for the Sibyl paper-ledger shadow soak (ADR-009 phase 2)
+
+[Timer]
+# 06:30 ET ≈ 11:30 UTC — after overnight settlements have folded into the
+# checkpoints but before the cash-open rebalance, so the fold compares a
+# quiet book. Persistent=true fires on user-manager boot if missed.
+OnCalendar=*-*-* 11:30:00
+Persistent=true
+Unit=sibyl-paper-ledger-soak.service
+
+[Install]
+WantedBy=timers.target

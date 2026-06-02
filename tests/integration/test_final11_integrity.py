@@ -861,6 +861,22 @@ def test_ocaml_exotic_combinator_build_and_test() -> None:
         assert last is not None
         return last
 
+    # Ensure OCaml deps are present in this job's SHARED opam switch before
+    # building. domainslib (added with D3's parallel calibration) is a new lib
+    # dependency; unlike the dedicated `ocaml` workflow (which installs deps via
+    # `opam install . --deps-only` on a per-runner OPAMROOT), this shared-root
+    # job never installed deps, so a newly-added lib must be installed here too.
+    # Idempotent — opam skips already-installed packages, so steady-state cost
+    # is ~0.
+    deps = subprocess.run(
+        ["opam", "install", ".", "--deps-only", "--yes"],
+        cwd=str(ocaml_dir),
+        capture_output=True,
+        text=True,
+        timeout=900,
+    )
+    assert deps.returncode == 0, f"opam install --deps-only failed:\n{deps.stderr}"
+
     # Build
     result = _opam_run(["dune", "build"])
     assert result.returncode == 0, f"dune build failed:\n{result.stderr}"

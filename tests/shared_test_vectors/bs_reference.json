@@ -1,73 +1,213 @@
 {
-  "description": "Shared BS reference vectors validated by both Python (src/sibyl/pricing/bs.py) and OCaml (ocaml/lib/pricing/black_scholes.ml). Both sides must produce outputs within the declared tolerances of these values. When the BS formula is updated, regenerate via tests/shared_test_vectors/generate.py and update both implementations.",
+  "description": "Shared BS reference vectors validated by both Python (src/sibyl/pricing/bs.py) and OCaml (ocaml/lib/pricing/black_scholes.ml). Expected values are full-precision bs.py outputs; OCaml matches them to ~1e-13 since both normal CDFs are the CPython erf algorithm (ADR-009). When the BS formula changes, recompute expected from bs.py and update both implementations. Never loosen a tolerance to hide drift.",
   "tolerances": {
-    "price": 0.0001,
-    "delta": 0.00001,
-    "gamma": 0.00001,
-    "theta": 0.001,
-    "vega": 0.00001,
-    "rho": 0.001
+    "price": 1e-09,
+    "delta": 1e-09,
+    "gamma": 1e-09,
+    "theta": 1e-09,
+    "vega": 1e-09,
+    "rho": 1e-09
   },
   "vectors": [
     {
       "id": "atm_call_30d",
       "comment": "ATM call, 30 days to expiry, 30% vol, 5% rate",
-      "inputs": {"spot": 100.0, "strike": 100.0, "tte": 0.0821355236139631, "vol": 0.30, "rate": 0.05, "option_type": "call"},
-      "expected": {"price": 3.630757, "delta": 0.536156, "gamma": 0.046210, "theta": -0.063775, "vega": 0.113864, "rho": 0.041055}
+      "inputs": {
+        "spot": 100.0,
+        "strike": 100.0,
+        "tte": 0.0821355236139631,
+        "vol": 0.3,
+        "rate": 0.05,
+        "option_type": "call"
+      },
+      "expected": {
+        "price": 3.6307569486877043,
+        "delta": 0.5361561425956718,
+        "gamma": 0.04620987476298985,
+        "theta": -0.06377463794357127,
+        "vega": 0.11386416779381489,
+        "rho": 0.04105532427998318
+      }
     },
     {
       "id": "atm_put_30d",
       "comment": "ATM put, 30 days",
-      "inputs": {"spot": 100.0, "strike": 100.0, "tte": 0.0821355236139631, "vol": 0.30, "rate": 0.05, "option_type": "put"},
-      "expected": {"price": 3.220921, "delta": -0.463844, "gamma": 0.046210, "theta": -0.050141, "vega": 0.113864, "rho": -0.040744}
+      "inputs": {
+        "spot": 100.0,
+        "strike": 100.0,
+        "tte": 0.0821355236139631,
+        "vol": 0.3,
+        "rate": 0.05,
+        "option_type": "put"
+      },
+      "expected": {
+        "price": 3.220921457943895,
+        "delta": -0.4638438574043282,
+        "gamma": 0.04620987476298985,
+        "theta": -0.05014148742895714,
+        "vega": 0.11386416779381489,
+        "rho": -0.04074357880770165
+      }
     },
     {
       "id": "otm_call_90d",
       "comment": "10% OTM call, 90 days",
-      "inputs": {"spot": 100.0, "strike": 110.0, "tte": 0.2464065708418892, "vol": 0.30, "rate": 0.05, "option_type": "call"},
-      "expected": {"price": 2.800775, "delta": 0.314610, "gamma": 0.023842, "theta": -0.033297, "vega": 0.176244, "rho": 0.070621}
+      "inputs": {
+        "spot": 100.0,
+        "strike": 110.0,
+        "tte": 0.2464065708418892,
+        "vol": 0.3,
+        "rate": 0.05,
+        "option_type": "call"
+      },
+      "expected": {
+        "price": 2.8007745494057374,
+        "delta": 0.31460954911370453,
+        "gamma": 0.023841909894148073,
+        "theta": -0.03329738116485932,
+        "vega": 0.17624409778015004,
+        "rho": 0.0706205676270178
+      }
     },
     {
       "id": "itm_put_60d",
       "comment": "10% ITM put, 60 days",
-      "inputs": {"spot": 90.0, "strike": 100.0, "tte": 0.1642710472279262, "vol": 0.40, "rate": 0.05, "option_type": "put"},
-      "expected": {"price": 11.764290, "delta": -0.697828, "gamma": 0.023907, "theta": -0.032206, "vega": 0.127242, "rho": -0.122495}
+      "inputs": {
+        "spot": 90.0,
+        "strike": 100.0,
+        "tte": 0.1642710472279262,
+        "vol": 0.4,
+        "rate": 0.05,
+        "option_type": "put"
+      },
+      "expected": {
+        "price": 11.76428968641087,
+        "delta": -0.6978275924132313,
+        "gamma": 0.02390697609065848,
+        "theta": -0.032206110490257664,
+        "vega": 0.12724205755028095,
+        "rho": -0.12249490431803162
+      }
     },
     {
       "id": "deep_itm_call",
-      "comment": "Deep ITM call — delta near 1",
-      "inputs": {"spot": 150.0, "strike": 100.0, "tte": 0.25, "vol": 0.25, "rate": 0.05, "option_type": "call"},
-      "expected": {"price": 51.243856, "delta": 0.999671, "gamma": 0.000064, "theta": -0.013636, "vega": 0.000905, "rho": 0.246767}
+      "comment": "Deep ITM call \u2014 delta near 1",
+      "inputs": {
+        "spot": 150.0,
+        "strike": 100.0,
+        "tte": 0.25,
+        "vol": 0.25,
+        "rate": 0.05,
+        "option_type": "call"
+      },
+      "expected": {
+        "price": 51.243855714317164,
+        "delta": 0.9996706556571835,
+        "gamma": 6.434170248532885e-05,
+        "theta": -0.013636077731069172,
+        "vega": 0.0009048051911999369,
+        "rho": 0.24676685658565092
+      }
     },
     {
       "id": "deep_otm_put",
-      "comment": "Deep OTM put — delta near 0",
-      "inputs": {"spot": 150.0, "strike": 100.0, "tte": 0.25, "vol": 0.25, "rate": 0.05, "option_type": "put"},
-      "expected": {"price": 0.001636, "delta": -0.000329, "gamma": 0.000064, "theta": -0.000117, "vega": 0.000905, "rho": -0.000128}
+      "comment": "Deep OTM put \u2014 delta near 0",
+      "inputs": {
+        "spot": 150.0,
+        "strike": 100.0,
+        "tte": 0.25,
+        "vol": 0.25,
+        "rate": 0.05,
+        "option_type": "put"
+      },
+      "expected": {
+        "price": 0.0016357637053032725,
+        "delta": -0.0003293443428165066,
+        "gamma": 6.434170248532885e-05,
+        "theta": -0.00011687443888735898,
+        "vega": 0.0009048051911999369,
+        "rho": -0.00012759353781944898
+      }
     },
     {
       "id": "short_tenor_atm",
-      "comment": "1 week ATM — gamma near peak",
-      "inputs": {"spot": 100.0, "strike": 100.0, "tte": 0.01916495550992471, "vol": 0.50, "rate": 0.05, "option_type": "call"},
-      "expected": {"price": 2.807710, "delta": 0.519322, "gamma": 0.057567, "theta": -0.203738, "vega": 0.055164, "rho": 0.009415}
+      "comment": "1 week ATM \u2014 gamma near peak",
+      "inputs": {
+        "spot": 100.0,
+        "strike": 100.0,
+        "tte": 0.01916495550992471,
+        "vol": 0.5,
+        "rate": 0.05,
+        "option_type": "call"
+      },
+      "expected": {
+        "price": 2.8077100293636335,
+        "delta": 0.5193224464230459,
+        "gamma": 0.05756736559515276,
+        "theta": -0.20373835379763997,
+        "vega": 0.05516380002273365,
+        "rho": 0.0094146952030277
+      }
     },
     {
       "id": "long_tenor_atm",
-      "comment": "1 year ATM — textbook",
-      "inputs": {"spot": 100.0, "strike": 100.0, "tte": 1.0, "vol": 0.20, "rate": 0.05, "option_type": "call"},
-      "expected": {"price": 10.450584, "delta": 0.636831, "gamma": 0.018762, "theta": -0.017561, "vega": 0.375240, "rho": 0.532325}
+      "comment": "1 year ATM \u2014 textbook",
+      "inputs": {
+        "spot": 100.0,
+        "strike": 100.0,
+        "tte": 1.0,
+        "vol": 0.2,
+        "rate": 0.05,
+        "option_type": "call"
+      },
+      "expected": {
+        "price": 10.450583572185565,
+        "delta": 0.6368306511756191,
+        "gamma": 0.018762017345846895,
+        "theta": -0.017560650366702797,
+        "vega": 0.3752403469169379,
+        "rho": 0.5323248154537634
+      }
     },
     {
       "id": "zero_rate",
-      "comment": "0% rate — simplified",
-      "inputs": {"spot": 100.0, "strike": 100.0, "tte": 0.25, "vol": 0.30, "rate": 0.0, "option_type": "call"},
-      "expected": {"price": 5.978529, "delta": 0.529893, "gamma": 0.026521, "theta": -0.032675, "vega": 0.198911, "rho": 0.117527}
+      "comment": "0% rate \u2014 simplified",
+      "inputs": {
+        "spot": 100.0,
+        "strike": 100.0,
+        "tte": 0.25,
+        "vol": 0.3,
+        "rate": 0.0,
+        "option_type": "call"
+      },
+      "expected": {
+        "price": 5.978528810578958,
+        "delta": 0.5298926440528948,
+        "gamma": 0.026521455440499813,
+        "theta": -0.03267530444414761,
+        "vega": 0.1989109158037486,
+        "rho": 0.11752683898677631
+      }
     },
     {
       "id": "high_vol",
-      "comment": "100% vol — extreme case",
-      "inputs": {"spot": 100.0, "strike": 100.0, "tte": 0.0821355236139631, "vol": 1.00, "rate": 0.05, "option_type": "call"},
-      "expected": {"price": 11.577124, "delta": 0.562624, "gamma": 0.013748, "theta": -0.194321, "vega": 0.112922, "rho": 0.036703}
+      "comment": "100% vol \u2014 extreme case",
+      "inputs": {
+        "spot": 100.0,
+        "strike": 100.0,
+        "tte": 0.0821355236139631,
+        "vol": 1.0,
+        "rate": 0.05,
+        "option_type": "call"
+      },
+      "expected": {
+        "price": 11.577124426996896,
+        "delta": 0.5626242926890723,
+        "gamma": 0.013748309846834995,
+        "theta": -0.19432118953119917,
+        "vega": 0.11292246280767972,
+        "rho": 0.036702509110398664
+      }
     }
   ]
 }

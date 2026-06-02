@@ -44,3 +44,19 @@ updates:
       # Patch + minor protobuf bumps still flow through.
       - dependency-name: "protobuf"
         update-types: ["version-update:semver-major"]
+      # Block pandas 3.x bumps until river releases a compatible version.
+      # Every released river (through 0.24.2) requires pandas<3.0, and river
+      # is a core dependency (online-learning loop), so uv cannot resolve the
+      # graph with pandas>=3.0 — the bump fails at `uv sync`, before any test.
+      # See PR #474 for the resolution-conflict evidence.
+      # Patch + minor pandas bumps still flow through.
+      - dependency-name: "pandas"
+        update-types: ["version-update:semver-major"]
+      # Block gymnasium 1.x bumps until stable-baselines3 supports it. SB3
+      # 2.8.0 (latest stable) requires gymnasium>=0.29.1,<1.3.0, so uv cannot
+      # resolve the graph with gymnasium>=1.3.0 — the bump fails at `uv sync`,
+      # before any test (a stable SB3 2.9.x supporting gymnasium 1.x is not
+      # yet released; only pre-releases exist). See PR #526.
+      # Patch + minor gymnasium bumps still flow through.
+      - dependency-name: "gymnasium"
+        update-types: ["version-update:semver-major"]
