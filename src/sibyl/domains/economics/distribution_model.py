@@ -225,6 +225,8 @@ class DistributionModel:
             p = _poisson_cdf(int(upper), dist.mu) - _poisson_cdf(int(lower), dist.mu)
         else:
             p = _normal_cdf(upper, dist.mu, dist.sigma) - _normal_cdf(lower, dist.mu, dist.sigma)
+        if math.isnan(p):
+            p = 0.5
         return max(0.01, min(0.99, p))
 
     def get_confidence(self, indicator: str) -> float:

@@ -90,15 +90,26 @@ class PitchingFeatureExtractor:
             if row.empty:
                 return {k: nan for k in ("era", "whip", "k9", "bb9", "fip", "ip_per_start")}
             r = row.iloc[0]
-            gs = float(r.get("gs", 0) or 0)
-            ip = float(r.get("ip", nan) if r.get("ip") is not None else nan)
+
+            def _safe_float(value: object) -> float:
+                try:
+                    if value is None or pd.isna(value):  # type: ignore[arg-type]
+                        return nan
+                    return float(value)  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    return nan
+
+            gs = _safe_float(r.get("gs", 0))
+            if pd.isna(gs):
+                gs = 0.0
+            ip = _safe_float(r.get("ip"))
             ip_per_start = (ip / gs) if gs > 0 and not pd.isna(ip) else nan
             return {
-                "era": float(r["era"]) if not pd.isna(r.get("era", nan)) else nan,
-                "whip": float(r["whip"]) if not pd.isna(r.get("whip", nan)) else nan,
-                "k9": float(r["k9"]) if not pd.isna(r.get("k9", nan)) else nan,
-                "bb9": float(r["bb9"]) if not pd.isna(r.get("bb9", nan)) else nan,
-                "fip": float(r["fip"]) if not pd.isna(r.get("fip", nan)) else nan,
+                "era": _safe_float(r.get("era")),
+                "whip": _safe_float(r.get("whip")),
+                "k9": _safe_float(r.get("k9")),
+                "bb9": _safe_float(r.get("bb9")),
+                "fip": _safe_float(r.get("fip")),
                 "ip_per_start": ip_per_start,
             }
 

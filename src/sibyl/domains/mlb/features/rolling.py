@@ -32,7 +32,8 @@ def _parse_game_date(game: dict) -> date | None:
         return raw
     try:
         return pd.Timestamp(raw).date()  # type: ignore[no-any-return]
-    except Exception:
+    except (ValueError, TypeError) as exc:
+        logger.debug("rolling._parse_game_date failed for %r: %s", raw, exc)
         return None
 
 
