@@ -117,13 +117,20 @@ class WaveNetTrainer:
 
         device = get_device()
 
+        # Per-feature z-score: fit on train, persist with model, apply at
+        # inference (no skew). See SequenceNormalizer / the 2026-06-02 fix.
+        from sibyl.learning.sequence_expert import SequenceNormalizer
+
+        X_train_raw = X_seq[:n_train].astype(np.float32)
+        normalizer = SequenceNormalizer.fit(X_train_raw)
+
         X_train = torch.nan_to_num(
-            torch.from_numpy(X_seq[:n_train].astype(np.float32)),
+            torch.from_numpy(normalizer.transform(X_train_raw)),
             nan=0.0,
         )
         y_train = torch.from_numpy(y_seq[:n_train].astype(np.float32))
         X_val = torch.nan_to_num(
-            torch.from_numpy(X_seq[n_train:].astype(np.float32)),
+            torch.from_numpy(normalizer.transform(X_seq[n_train:].astype(np.float32))),
             nan=0.0,
         )
         y_val = torch.from_numpy(y_seq[n_train:].astype(np.float32))
@@ -138,6 +145,7 @@ class WaveNetTrainer:
             dropout=dropout,
         )
         model = WaveNetCryptoModel(input_dim=input_dim, config=config)
+        model._normalizer = normalizer
 
         if device.type in ("cuda", "mps"):
             try:
