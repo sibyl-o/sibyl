@@ -98,6 +98,12 @@ models/*/catboost_stacker.meta.json
 models/*/dirichlet_stacker.json
 models/*/feature_availability.json
 
+# ADR-011 Phase 1: the model registry's source of truth is PostgreSQL
+# (SIBYL_REGISTRY_BACKEND=pg). registry.json is a regenerated convenience
+# file (`sibyl model export-json`), NOT committed — this is what stops the
+# prod box committing registry churn to its own main.
+models/registry.json
+
 # Autopilot retrain intermediates (Phase B5 of plan
 # 2026-05-18_v17-stack-comprehensive-fix-plan.md).
 # Crypto + equities autopilots produce timestamped dirs every retrain

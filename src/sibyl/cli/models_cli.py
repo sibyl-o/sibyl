@@ -216,6 +216,32 @@ def model_scan_impl(models_dir: str) -> None:
     console.print(f"\n[green]Registry saved to {registry._path}[/]")
 
 
+def model_export_json_impl(output: str | None = None) -> None:
+    """Regenerate models/registry.json from the registry backend (ADR-011).
+
+    Backend-aware via ``list_all()``: under ``pg`` it materializes the
+    gitignored convenience file from PostgreSQL (the source of truth) for the
+    direct-file readers (audit/digest/dashboard); under ``json`` it rewrites
+    the same file idempotently. Never commits.
+    """
+    import json
+    from dataclasses import asdict
+    from pathlib import Path
+
+    from sibyl.models.registry import ModelRegistry
+
+    registry = ModelRegistry()  # honors SIBYL_REGISTRY_BACKEND
+    out = {
+        e.model_id: {k: v for k, v in asdict(e).items() if k != "model_id"}
+        for e in registry.list_all()
+    }
+    path = Path(output) if output else Path("models/registry.json")
+    path.write_text(json.dumps(out, indent=2, sort_keys=True))
+    console.print(
+        f"[green]Exported[/] {len(out)} models -> {path} (via {registry._backend})"
+    )
+
+
 def model_feature_count_impl(
     model_id: str,
     *,

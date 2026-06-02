@@ -81,50 +81,14 @@ fi
 [ "$OUTCOME" = dry_run ] && exit 0
 
 # ─── Commit-back stage ────────────────────────────────────────────────
-# Phase B3 of plan 2026-05-18_v17-stack-comprehensive-fix-plan.md.
-# Mirrors retrain_equities_taskflow.sh Stages 5+6: stage registry.json
-# only (the model dir matches .gitignore line 109's
-# `models/crypto_2026[0-9]*_[0-9]*/` policy — binary artifacts stay
-# on disk; registry.json is the source of truth git tracks).
-COMMIT_DIR_REL="${NEW_MODEL_DIR#$REPO/}"
+# ADR-011 Phase 1: registry.json is gitignored and PostgreSQL is the registry
+# source of truth (SIBYL_REGISTRY_BACKEND=pg) — the prod box no longer commits
+# registry churn to its own main. The trainer already registered the model via
+# the backend; here we just regenerate the gitignored convenience file (no-op
+# under json; materialized from PG under pg) for the direct-file readers.
 cd "$REPO"
-COMMIT_OK=0
-git add models/registry.json 2>&1 | tee -a "$LOG"
-if git diff --cached --quiet -- models/registry.json; then
-    log "[commit-back] no changes to commit (training output was empty?)"
-else
-    if GIT_AUTHOR_NAME="sibyl-bot" GIT_AUTHOR_EMAIL="sibyl-bot@gmk.local" \
-       GIT_COMMITTER_NAME="sibyl-bot" GIT_COMMITTER_EMAIL="sibyl-bot@gmk.local" \
-       git -c commit.gpgsign=false commit -m "Auto-retrained $(basename "$NEW_MODEL_DIR"); status=experimental
-
-Co-Authored-By: sibyl-bot <sibyl-bot@gmk.local>" 2>&1 | tee -a "$LOG"; then
-        log "[commit-back] committed"
-        DELAYS=(30 60 120)
-        for attempt in 1 2 3; do
-            log "[commit-back] push attempt $attempt/3"
-            if git push origin HEAD 2>&1 | tee -a "$LOG"; then
-                log "[commit-back] push success"
-                COMMIT_OK=1
-                break
-            fi
-            if [ "$attempt" -lt 3 ]; then
-                # Try a pull-rebase before the next push (origin/main
-                # may have advanced from a parallel commit-back).
-                DELAY=${DELAYS[$((attempt - 1))]}
-                log "[commit-back] push rejected; pull --rebase then retry in ${DELAY}s"
-                git pull --rebase --autostash origin main 2>&1 | tee -a "$LOG" || true
-                sleep "$DELAY"
-            fi
-        done
-        if [ "$COMMIT_OK" -ne 1 ]; then
-            log "[commit-back] all 3 push attempts failed — commit stays local"
-            notify "sibyl crypto commit-back: push failed 3×" \
-                "Local commit exists; push rejected. Operator action: ssh gmk + investigate."
-        fi
-    else
-        log "[commit-back] commit failed (hook? signing?); skipping push"
-    fi
-fi
+"$SIBYL_BIN" model export-json 2>&1 | tee -a "$LOG" \
+    || log "[registry] export-json failed (non-fatal; PG remains source of truth)"
 
 notify "sibyl crypto retrained" "Triggered $TRIGGERED_AT; output $NEW_MODEL_DIR.\n\`\`\`\n$SUMMARY\n\`\`\`"
 exit 0

@@ -1979,6 +1979,18 @@ def model_scan(
     model_scan_impl(models_dir)
 
 
+@model_app.command("export-json")
+def model_export_json(
+    output: str | None = typer.Option(
+        None, "--output", help="Output path (default: models/registry.json)"
+    ),
+) -> None:
+    """Regenerate models/registry.json from the registry backend (ADR-011 Phase 1)."""
+    from sibyl.cli.models_cli import model_export_json_impl
+
+    model_export_json_impl(output)
+
+
 @model_app.command("feature-count")
 def model_feature_count(
     model_id: str = typer.Argument(help="Model ID (e.g. equities_v7)"),
