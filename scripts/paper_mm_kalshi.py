@@ -21,6 +21,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import signal
 import time
 from datetime import UTC, datetime
@@ -398,6 +399,13 @@ class PaperMMTrader:
                     self._state["realized_pnl_cents"] += round(pnl)
                     if pnl > 0:
                         self._state["winning_trades"] += 1
+                    self._shadow_ledger_realized(
+                        contract_id,
+                        fill["side"],
+                        int(min(fill["qty"], old_qty)),
+                        int(fill["price"]),
+                        round(pnl),
+                    )
 
                 pos["net_yes"] = new_qty
                 if new_qty <= 0:
@@ -406,6 +414,39 @@ class PaperMMTrader:
 
             self._state["total_fills"] = self._state.get("total_fills", 0) + 1
             self._state["trade_count"] += 1
+
+    def _shadow_ledger_realized(
+        self, contract_id: str, side: str, quantity: int, price_cents: int, realized_pnl_cents: int
+    ) -> None:
+        """Append a realized-P&L ``adjustment`` to the shadow paper-ledger (ADR-009).
+
+        The MM book is a residual book (persists only ``realized_pnl_cents``), so
+        each position-reducing fill books an ``adjustment`` with the per-close
+        realized delta. The ledger domain is ``mm_<domain>`` (e.g. ``mm_economics``)
+        to match the soak's filename-derived domain for ``paper_mm_<domain>_state
+        .json``. Gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1``, fail-soft.
+        """
+        if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+            return
+        try:
+            from sibyl.learning.paper_ledger import LedgerEvent, append_event, idempotency_key
+
+            occurred = datetime.now(UTC)
+            append_event(
+                LedgerEvent(
+                    domain=f"mm_{self._domain}",
+                    event_type="adjustment",
+                    contract_id=contract_id,
+                    side=side,
+                    quantity=int(quantity),
+                    price_cents=int(price_cents),
+                    realized_pnl_cents=int(realized_pnl_cents),
+                    occurred_at=occurred,
+                    idempotency_key=idempotency_key("adjustment", contract_id, occurred),
+                )
+            )
+        except Exception:  # noqa: BLE001 — shadow path must never break the MM loop
+            logger.debug("mm shadow-ledger append failed", exc_info=True)
 
             # Log fill
             fill_log = self._state.setdefault("fill_log", [])

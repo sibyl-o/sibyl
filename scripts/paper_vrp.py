@@ -570,6 +570,7 @@ class VRPPaperTrader:
             self._state["winning_trades"] = self._state.get("winning_trades", 0) + 1
 
         self._state["realized_pnl_cents"] += net_pnl
+        self._shadow_ledger_realized(ticker, side, qty, exit_price, net_pnl)
 
         # Archive
         settled = self._state.setdefault("settled_positions", [])
@@ -594,6 +595,44 @@ class VRPPaperTrader:
             net_pnl,
             net_pnl / 100,
         )
+
+    def _shadow_ledger_realized(
+        self,
+        contract_id: str,
+        side: str,
+        quantity: int,
+        exit_price_cents: int,
+        realized_pnl_cents: int,
+    ) -> None:
+        """Append a realized-P&L ``adjustment`` to the shadow paper-ledger (ADR-009).
+
+        The VRP book is a residual book \u2014 it persists only ``realized_pnl_cents``,
+        no FIFO tracker \u2014 so each close books an ``adjustment`` carrying the
+        per-exit realized delta (``fold_realized_matches`` compares \u03a3 adjustments
+        vs the book's persisted realized). Gated behind ``SIBYL_PAPER_LEDGER_SHADOW
+        =1``, fail-soft \u2014 never affects the trading loop.
+        """
+        if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+            return
+        try:
+            from sibyl.learning.paper_ledger import LedgerEvent, append_event, idempotency_key
+
+            occurred = datetime.now(UTC)
+            append_event(
+                LedgerEvent(
+                    domain="vrp",
+                    event_type="adjustment",
+                    contract_id=contract_id,
+                    side=side,
+                    quantity=int(quantity),
+                    price_cents=int(exit_price_cents),
+                    realized_pnl_cents=int(realized_pnl_cents),
+                    occurred_at=occurred,
+                    idempotency_key=idempotency_key("adjustment", contract_id, occurred),
+                )
+            )
+        except Exception:  # noqa: BLE001 \u2014 shadow path must never break the VRP loop
+            logger.debug("vrp shadow-ledger append failed", exc_info=True)
 
     # -------------------------------------------------------------------
     # Drawdown

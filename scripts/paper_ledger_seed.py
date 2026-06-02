@@ -41,6 +41,7 @@ from typing import Any
 # --require-all cutover gate checks (both scripts live in scripts/, so this is
 # a sibling import resolved via sys.path[0]).
 from paper_ledger_soak import (
+    _DEFAULT_EXCLUDED,
     _copy_state_path,
     _data_dir,
     _domain_from_state_filename,
@@ -146,6 +147,20 @@ def run_seed(
 
     def _maybe(state_path: Path, domain: str, account: str = "paper") -> None:
         if only_domain and domain != only_domain:
+            return
+        # Bulk sweep skips books excluded from the cutover gate (no money to
+        # reconcile); an explicit --domain on one of them overrides (operator opt-in).
+        if not only_domain and domain in _DEFAULT_EXCLUDED:
+            results.append(
+                {
+                    "book": state_path.name,
+                    "domain": domain,
+                    "account": account,
+                    "action": "skipped",
+                    "reason": f"excluded ({_DEFAULT_EXCLUDED[domain]})",
+                    "n_events": 0,
+                }
+            )
             return
         results.append(
             seed_one_book(
