@@ -2968,6 +2968,40 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         return {"rows": rows, "n_models": len(rows)}
 
+    @router.get("/api/portal/crypto-flywheel")
+    async def api_portal_crypto_flywheel(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Crypto bracket flywheel funnel: is the closed loop flowing?
+
+        Per-challenger decisions-in → settled-outcomes → band-prediction IC,
+        plus pending-settlement (decided contracts with no outcome yet — the
+        early warning that the PR4 settlement poller is missing Kalshi's ~2-3d
+        result window). Read-only over the two JSONL ledgers + the tournament
+        scorer. Companion to ``/api/portal/validator_progress`` (which ranks by
+        Brier); this one shows the funnel + lag for the v17 cohort.
+        """
+        try:
+            from datetime import UTC, datetime
+
+            from sibyl.domains.crypto.flywheel_status import compute_flywheel_status
+
+            model_ids = [
+                "crypto_tft_v17",
+                "crypto_mamba_v17",
+                "crypto_itransformer_v17",
+                "crypto_kan_v17",
+                "crypto_wavenet_v17",
+            ]
+            status = compute_flywheel_status(
+                model_ids=model_ids,
+                as_of=datetime.now(tz=UTC).isoformat(),
+            )
+            return status.to_dict()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("crypto_flywheel: compute failed: %s", exc)
+            return {"domain": "crypto", "challengers": [], "error": _safe_error(exc)}
+
     @router.get("/api/portal/cicd")
     async def api_portal_cicd(
         _role: Role = require_role(Role.ANALYST),

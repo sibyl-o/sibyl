@@ -169,6 +169,8 @@ class CycleResult:
     n_rows_recorded: int = 0
     n_rows_skipped: int = 0
     buffer_size: int = 0  # retained field name for log/back-compat (0 = N/A)
+    events_processed: int = 0  # scalar-bracket events run through the event-ladder
+    coherence_violations: int = 0  # Σ isotonic violations across event×challenger ladders
     spot_prices: dict[str, float] = field(default_factory=dict)
     errors_by_contract: dict[str, str] = field(default_factory=dict)
 
@@ -426,6 +428,7 @@ class CohortShadowDaemon:
             )
 
         result.n_contracts_extracted += len(markets)
+        result.events_processed += 1
         base_signal = self._base_signal_for(ref_meta.raw_id, ref_meta, spot)
 
         for predictor in self._predictors:
@@ -440,6 +443,10 @@ class CohortShadowDaemon:
                     return 0.5
 
             ladder = band_probabilities(markets, _p_above)
+            # Coherence telemetry: how often this challenger's raw P(S>boundary)
+            # broke monotonicity (a model-incoherence signal the isotonic step
+            # corrected). Surfaced per cycle for the PR6 dashboard metric.
+            result.coherence_violations += ladder.n_violations
             for m in markets:
                 ticker = m.get("ticker") or m.get("contract_id")
                 if ticker is None:
@@ -542,12 +549,15 @@ class CohortShadowDaemon:
             try:
                 result = self.cycle()
                 logger.info(
-                    "cohort cycle %d: contracts=%d extracted=%d recorded=%d skipped=%d",
+                    "cohort cycle %d: contracts=%d extracted=%d recorded=%d skipped=%d "
+                    "events=%d coherence_violations=%d",
                     n + 1,
                     result.n_contracts_seen,
                     result.n_contracts_extracted,
                     result.n_rows_recorded,
                     result.n_rows_skipped,
+                    result.events_processed,
+                    result.coherence_violations,
                 )
             except KeyboardInterrupt:
                 logger.info("cohort daemon received SIGINT; stopping")

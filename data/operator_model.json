@@ -1,0 +1,12 @@
+{
+  "fitted_at": "2026-06-02T19:22:54.671655+00:00",
+  "n_decisions": 0,
+  "by_domain": {
+    "global": {
+      "approval_rate": 0.5,
+      "n_confirmed": 0,
+      "n_denied": 0,
+      "features": {}
+    }
+  }
+}

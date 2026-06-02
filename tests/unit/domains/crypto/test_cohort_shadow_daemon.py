@@ -667,3 +667,36 @@ class TestEventLadderCohort:
         # plain ETH contract recorded via per-contract path
         eth = [r for r in rows if r["contract_id"] == "KXETH-260215-T3000"]
         assert {r["signal"]["strategy"] for r in eth} == {"v17_cohort_shadow"}
+
+    def test_events_processed_counted(self, tmp_path, decisions_path):
+        daemon = _build_daemon(tmp_path, decisions_path)
+        daemon._list_markets = MagicMock(return_value=_event())  # type: ignore[method-assign]
+        result = daemon.cycle()
+        assert result.events_processed == 1
+        # constant predictor → monotone-flat ladder → no coherence violations
+        assert result.coherence_violations == 0
+
+    def test_coherence_violations_tracked(self, tmp_path, decisions_path):
+        # A challenger whose raw P(S>boundary) is NON-monotone (0.2, 0.8, 0.5 over
+        # the 3 boundaries) must register an isotonic violation.
+        pred = MagicMock()
+        pred.model_id = "crypto_tft_v17"
+        pred.architecture = "tft"
+        pred.lookback = 3
+        pred._cohort_version = "v17"
+        seq = iter([0.2, 0.8, 0.5])
+
+        def _predict(_seq):
+            return SingleExpertPrediction(
+                probability=next(seq),
+                model_id="crypto_tft_v17",
+                architecture="tft",
+                lookback=3,
+                metadata={"model_id": "crypto_tft_v17"},
+            )
+
+        pred.predict = MagicMock(side_effect=_predict)
+        daemon = _build_daemon(tmp_path, decisions_path, predictors=[pred])
+        daemon._list_markets = MagicMock(return_value=_event())  # type: ignore[method-assign]
+        result = daemon.cycle()
+        assert result.coherence_violations >= 1

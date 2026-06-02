@@ -29,7 +29,9 @@ But these probabilities describe the same underlying event (Utah winning). The e
 
 3. **Multi-outcome markets** (economics Fed rates, election winners) can have multiple independent strikes. Here deduplication is more nuanced — each strike IS a separate event.
 
-4. **Crypto/weather strike contracts** ARE independent (different thresholds) — dedup NOT needed.
+4. **Crypto scalar-bracket markets** are a **mutually-exclusive partition**, NOT independent thresholds (corrected 2026-06-02 — the bracket mis-spec fix). Each crypto event (e.g. "BTC price at 1pm") is one `less` bottom tail + many `between` brackets `[floor,cap]` + one `greater` top tail; EXACTLY ONE settles YES. So the per-bracket probabilities sum to ~1 (the event-ladder enforces this). Implications:
+   - This is NOT the 2-sided doubling trap — different brackets are different outcomes, not the same bet. But they are **negatively correlated** (a partition), so do NOT Kelly-size each bracket independently as if i.i.d., and treat all brackets of one event as **one exposure unit** for position limits. Adjacent brackets share a boundary and are especially correlated.
+   - `weather` strike contracts: verify per series — if scalar-bracket, same treatment.
 
 ## Detection Pattern
 
