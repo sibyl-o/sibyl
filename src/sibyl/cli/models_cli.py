@@ -237,9 +237,7 @@ def model_export_json_impl(output: str | None = None) -> None:
     }
     path = Path(output) if output else Path("models/registry.json")
     path.write_text(json.dumps(out, indent=2, sort_keys=True))
-    console.print(
-        f"[green]Exported[/] {len(out)} models -> {path} (via {registry._backend})"
-    )
+    console.print(f"[green]Exported[/] {len(out)} models -> {path} (via {registry._backend})")
 
 
 def model_feature_count_impl(
