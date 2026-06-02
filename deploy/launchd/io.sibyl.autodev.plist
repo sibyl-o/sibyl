@@ -48,6 +48,8 @@
         <string>1-5</string>
         <key>SIBYL_AUTODEV_AUTOMERGE</key>
         <string>1</string>
+        <key>UV_FROZEN</key>
+        <string>1</string>
     </dict>
 
     <key>RunAtLoad</key>

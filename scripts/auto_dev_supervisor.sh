@@ -33,6 +33,9 @@ LOG="${HOME}/.claude/plans/auto-dev.log"
 # Auto-merge is the operator's opt-in for this loop (the worker library
 # defaults it off so the gmk oneshot worker never merges unattended).
 export SIBYL_AUTODEV_AUTOMERGE="${SIBYL_AUTODEV_AUTOMERGE:-1}"
+# Keep `uv run` from rewriting uv.lock (within-range upgrades) during the
+# agent's turn — otherwise lock churn leaks into every PR.
+export UV_FROZEN="${UV_FROZEN:-1}"
 
 mkdir -p "$(dirname "$LOG")"
 

@@ -156,7 +156,13 @@ def _execute(
         gate_rc, gate_tail = _run_gate(worktree)
     green = gate_rc == 0
 
-    # 4. Commit stragglers, push, open PR.
+    # 4. Commit stragglers, push, open PR. First discard uncommitted
+    #    lockfile churn: `uv run` during the gate auto-upgrades deps within
+    #    ranges and rewrites uv.lock; without this, every PR carries lock
+    #    noise (which also flips the auto-merge classifier to needs_human).
+    #    A task that *deliberately* bumps a dep commits the lock in its own
+    #    turn (that survives, since this only touches the working tree).
+    _discard_lockfile_churn(worktree)
     if _has_dirty_tree(worktree):
         _git(worktree, "add", "-A")
         _git(worktree, "commit", "-m", f"dispatch {task.dispatch_id}: agent staging commit")
@@ -170,15 +176,21 @@ def _execute(
         gate_tail="" if green else gate_tail,
     )
 
-    # 5. Conditional auto-merge (only when green + opt-in + safe diff).
+    # 5. Conditional auto-merge. Only engage when the operator opted in
+    #    (SIBYL_AUTODEV_AUTOMERGE=1) AND the gate is green — otherwise we
+    #    must NOT call maybe_automerge, because its `gh pr checks --watch`
+    #    would block this worker on CI (~25 min) for a PR we won't merge.
     changed = _changed_paths(worktree, branch)
-    merge_action = "skipped"
-    if green:
+    if not green:
+        merge_action = "skipped_red"
+    elif not AUTOMERGE_ENABLED:
+        merge_action = "left_for_human"
+    else:
         decision = automerge.maybe_automerge(
             branch,
             changed,
             gh_runner=_gh_runner(worktree),
-            do_merge=AUTOMERGE_ENABLED,
+            do_merge=True,
         )
         merge_action = decision.action
 
@@ -250,8 +262,20 @@ def _make_worktree(repo_root: Path, tag: str) -> Path:
     helper = repo_root / "scripts" / "new-claude-session.sh"
     if not helper.is_file():
         raise RuntimeError(f"missing helper: {helper}")
+    # Fork off a FRESH origin/main, not the local `main` (which can be many
+    # commits stale on a long-lived checkout). A stale base balloons the
+    # diff, makes pytest_changed/the PR include unrelated churn, and forces
+    # the agent to fix inherited gate failures that aren't its task.
+    subprocess.run(
+        ["git", "fetch", "origin", "main"],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
     result = subprocess.run(
-        ["bash", str(helper), tag],
+        ["bash", str(helper), tag, "origin/main"],
         cwd=repo_root,
         check=True,
         capture_output=True,
@@ -294,10 +318,14 @@ def _run_gate(cwd: Path) -> tuple[int, str]:
     if shutil.which("just") is None:
         logger.warning("`just` not installed — skipping local gate (server CI still gates)")
         return 0, ""
+    # UV_FROZEN stops `uv run` (invoked all over the gate) from rewriting
+    # uv.lock with within-range upgrades — keeps the PR diff to the task.
+    gate_env = {**os.environ, "UV_FROZEN": "1"}
     try:
         proc = subprocess.run(
             ["just", "pre-push"],
             cwd=cwd,
+            env=gate_env,
             capture_output=True,
             text=True,
             timeout=DEFAULT_TIMEOUT_S,
@@ -324,6 +352,26 @@ def _gh_runner(cwd: Path):
         return proc.returncode, proc.stdout or "", proc.stderr or ""
 
     return run
+
+
+_LOCKFILES = ("uv.lock",)
+
+
+def _discard_lockfile_churn(cwd: Path) -> None:
+    """Restore working-tree lockfiles to HEAD, dropping uncommitted churn
+    from `uv run` auto-resolution. Best-effort; never fails the task."""
+    for lockfile in _LOCKFILES:
+        try:
+            subprocess.run(
+                ["git", "checkout", "--", lockfile],
+                cwd=cwd,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            logger.debug("could not restore %s", lockfile, exc_info=True)
 
 
 def _git(cwd: Path, *args: str) -> str:

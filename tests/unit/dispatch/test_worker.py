@@ -53,6 +53,7 @@ def _common_patches(tmp_path, *, claude_result, gate=(0, ""), changed=None):
         patch("sibyl.dispatch.worker._has_branch_changes", return_value=bool(changed)),
         patch("sibyl.dispatch.worker._run_gate", return_value=gate),
         patch("sibyl.dispatch.worker._has_dirty_tree", return_value=False),
+        patch("sibyl.dispatch.worker._discard_lockfile_churn"),
         patch("sibyl.dispatch.worker._current_branch", return_value="claude/x"),
         patch("sibyl.dispatch.worker._git", return_value="abc123\n"),
         patch("sibyl.dispatch.worker._open_pr", return_value="https://example.com/pr/1"),
@@ -86,6 +87,43 @@ class TestRunOnce:
         outcome = mock_queue.complete.call_args.kwargs["outcome"]
         assert outcome["gate_green"] is True
         assert outcome["files_touched"] == 1
+
+    def test_automerge_off_leaves_for_human_no_gh(self, mock_queue, tmp_path) -> None:
+        """Default (automerge off): green PR is left for a human and
+        maybe_automerge is NOT called (so no `gh pr checks --watch` hang)."""
+        mock_queue.claim_next.return_value = _task()
+        from contextlib import ExitStack
+
+        with ExitStack() as es:
+            for p in _common_patches(tmp_path, claude_result=_claude("ok"), gate=(0, "")):
+                es.enter_context(p)
+            mm = es.enter_context(patch("sibyl.dispatch.worker.automerge.maybe_automerge"))
+            es.enter_context(patch("sibyl.dispatch.worker.AUTOMERGE_ENABLED", False))
+            result = run_once(repo_root=tmp_path)
+        assert result.status == "completed"
+        mm.assert_not_called()
+        assert mock_queue.complete.call_args.kwargs["outcome"]["merge_action"] == "left_for_human"
+
+    def test_automerge_on_invokes_maybe_automerge(self, mock_queue, tmp_path) -> None:
+        mock_queue.claim_next.return_value = _task()
+        from contextlib import ExitStack
+
+        from sibyl.dispatch.automerge import MergeDecision
+
+        with ExitStack() as es:
+            for p in _common_patches(tmp_path, claude_result=_claude("ok"), gate=(0, "")):
+                es.enter_context(p)
+            es.enter_context(patch("sibyl.dispatch.worker.AUTOMERGE_ENABLED", True))
+            mm = es.enter_context(
+                patch(
+                    "sibyl.dispatch.worker.automerge.maybe_automerge",
+                    return_value=MergeDecision("merged", "safe", "ok"),
+                )
+            )
+            result = run_once(repo_root=tmp_path)
+        assert result.status == "completed"
+        mm.assert_called_once()
+        assert mock_queue.complete.call_args.kwargs["outcome"]["merge_action"] == "merged"
 
     def test_no_changes_fails_without_retry(self, mock_queue, tmp_path) -> None:
         mock_queue.claim_next.return_value = _task()
