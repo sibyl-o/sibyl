@@ -75,6 +75,22 @@ def _int_or_none(val: Any) -> int | None:
         return None
 
 
+def _priority(val: Any) -> int:
+    """Coerce a research-item priority to the 1-5 range the DB CHECK allows.
+
+    Handles the two shapes seen in the JSON registry: plain ints (1-5, where 5
+    is the lowest 'backlog' tier) and ``"P1"``-``"P4"`` strings. Unparseable
+    values default to 3 (mid). Clamped to 1-5 defensively.
+    """
+    if isinstance(val, str):
+        val = val.strip().lstrip("Pp")
+    try:
+        p = int(val)
+    except (ValueError, TypeError):
+        return 3
+    return max(1, min(5, p))
+
+
 def _state_id_from_filename(filename: str) -> str:
     """Derive state_id from filename: paper_economics_state.json -> economics."""
     m = re.match(r"paper_(.+)_state\.json$", filename)
@@ -313,7 +329,7 @@ def migrate_research(research_dir: Path, *, dry_run: bool) -> int:
                         item.get("title", ""),
                         item.get("category", ""),
                         item.get("status", "proposed"),
-                        _int_or_none(item.get("priority")) or 3,
+                        _priority(item.get("priority")),
                         item.get("effort", "medium"),
                         item.get("ev_impact", "moderate"),
                         _jb(item.get("papers") or []),
@@ -322,7 +338,7 @@ def migrate_research(research_dir: Path, *, dry_run: bool) -> int:
                         _jb(item.get("blocks") or []),
                         _jb(item.get("new_deps") or []),
                         _jb(item.get("domains") or []),
-                        item.get("notes_file", ""),
+                        item.get("notes_file") or "",  # coerce null -> '' (NOT NULL col)
                         _ts(item.get("proposed_at")),
                         _ts(item.get("evaluated_at")),
                         _ts(item.get("implemented_at")),
