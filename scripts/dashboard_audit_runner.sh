@@ -63,6 +63,16 @@ if SINCE=$(systemctl --user show sibyl-dashboard.service -p ActiveEnterTimestamp
     fi
 fi
 
+# Ensure the Playwright browser matches the uv-resolved playwright version. A
+# playwright bump leaves the OLD browser build on disk, so launch fails with
+# "Executable doesn't exist at .../chrome-headless-shell-<newbuild>" and the
+# unit red-bars hourly until someone runs `playwright install` by hand (happened
+# 2026-06-02: build 1217 on disk, playwright wanted 1223). This is a fast no-op
+# when the build is already present, and downloads the new one after a bump.
+# Fail-soft (|| true): if the install itself fails, the audit below surfaces the
+# real launch error rather than masking it here.
+uv run --extra visual-audit playwright install chromium >/dev/null 2>&1 || true
+
 # First run? No baseline → write one and skip alerting.
 if [ ! -d "$BASELINE_DIR" ] && [ ! -L "$BASELINE_DIR" ]; then
     echo "[$(date -u +%FT%TZ)] first run, writing baseline"
