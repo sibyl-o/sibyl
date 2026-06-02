@@ -458,6 +458,42 @@ class LiveTrader:
         """
         return "live" if getattr(self._config, "mode", "") == "live" else "paper"
 
+    def _resolve_ledger_domain(self, contract_id: str) -> str:
+        """Resolve the ledger ``domain`` for a contract.
+
+        ``TraderConfig`` has no ``domain`` field, so the fill producer's old
+        ``getattr(self._config, "domain", "")`` was always empty and EVERY
+        book's fills were mis-tagged ``"unknown"`` — a single conflated bucket
+        the soak (which folds per-domain) never reconciles (ADR-009 cutover
+        bug). Resolve per-contract via the same registry → static-prefix chain
+        ``_settle_expired`` uses, so single- and multi-domain traders both tag
+        fills with the book's real domain. Fail-soft to ``"unknown"``.
+        """
+        domain = ""
+        if self._domain_registry is not None:
+            try:
+                plugin = self._domain_registry.get_plugin(contract_id)
+                if plugin is not None:
+                    domain = plugin.name
+            except Exception:
+                logger.warning(
+                    "ledger domain registry lookup raised for %s; trying static resolver",
+                    contract_id,
+                    exc_info=True,
+                )
+        if not domain:
+            try:
+                from sibyl.learning.ticker_domain_resolver import resolve_domain_from_ticker
+
+                resolved = resolve_domain_from_ticker(contract_id)
+                if resolved is not None:
+                    domain = resolved
+            except Exception:
+                logger.debug(
+                    "static ticker domain resolver raised for %s", contract_id, exc_info=True
+                )
+        return domain or "unknown"
+
     def _shadow_ledger_fill(self, order: Any, fill_price: int) -> None:
         """Append a fill to the shadow paper-ledger event log.
 
@@ -479,7 +515,7 @@ class LiveTrader:
                 idempotency_key,
             )
 
-            domain = getattr(self._config, "domain", "") or "unknown"
+            domain = self._resolve_ledger_domain(order.contract_id)
             side = getattr(order.side, "value", str(order.side))
             occurred = datetime.now(UTC)
             append_event(
