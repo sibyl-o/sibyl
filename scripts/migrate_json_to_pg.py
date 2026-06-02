@@ -322,7 +322,7 @@ def migrate_research(research_dir: Path, *, dry_run: bool) -> int:
                         _jb(item.get("blocks") or []),
                         _jb(item.get("new_deps") or []),
                         _jb(item.get("domains") or []),
-                        item.get("notes_file", ""),
+                        item.get("notes_file") or "",  # coerce null -> '' (NOT NULL col)
                         _ts(item.get("proposed_at")),
                         _ts(item.get("evaluated_at")),
                         _ts(item.get("implemented_at")),
