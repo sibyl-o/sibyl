@@ -1,5 +1,12 @@
 # Runbook: ADR-011 Phase 1 — Registry → PostgreSQL cutover (gmk)
 
+> **✅ EXECUTED on gmk 2026-06-02** (supervised). Outcome: backend flipped to `pg`
+> (`/etc/sibyl/env` line 67), PG backfilled 148 models + 405 research, `dl_expert` gate
+> verified still **5** under pg, the 7 production/shadow models unchanged, paper-crypto
+> reloaded `crypto_v16b` + ran a clean cycle, divergence **0/0**, `registry.json` untracked.
+> §2 (branch restore) + §5 (`git reset`) were no-ops — gmk was already on `main` 0/0 via #609.
+> Soak (§6) watched over the following flywheel cycle. Kept below as the reusable procedure.
+
 **Owner:** operator (run at the gmk console / supervised SSH — touches the live money box)
 **Risk:** medium. The live-**order** path is registry-independent (model selection is
 config-`model_dir`-pinned, proven by the cutover-mapping workflow), so this cannot route a

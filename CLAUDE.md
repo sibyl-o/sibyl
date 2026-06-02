@@ -234,7 +234,7 @@ NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injur
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 - **System tables** (migration 003): `model_registry`, `research_registry`, `paper_trading_state` (+ positions/pnl_history/tracked_orders), `allocation_state`, `sibyl_events` — shared pool via `src/sibyl/db.py` (max 5 connections)
-- Backend selection: `SIBYL_REGISTRY_BACKEND=pg` enables PG for model/research registries (default: `json`)
+- Backend selection: `SIBYL_REGISTRY_BACKEND=pg` enables PG for model/research registries (default: `json`). **gmk production runs `pg`** as of the ADR-011 Phase-1 cutover (2026-06-02): the registry source of truth is PostgreSQL, `models/registry.json` is gitignored + regenerated on demand via `sibyl model export-json`, and the flywheel no longer commits it to gmk's `main` (closes the prod-`main` divergence). Models still live on disk and the live-order path is `model_dir`-pinned (registry-independent). Backfill via `scripts/migrate_json_to_pg.py` carries `dl_expert` tags (the ADR-005 gate stays at its real count) and coerces research `priority` to the 1-5 range (migration `033`). Runbook: `docs/runbooks/adr011-registry-pg-cutover.md`.
 - `sibyl_events` has AFTER INSERT trigger for auto `pg_notify()` — powers PgEventBus cross-process delivery
 - Migration: `uv run alembic upgrade head` then `uv run python scripts/migrate_json_to_pg.py`
 
