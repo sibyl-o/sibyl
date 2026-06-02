@@ -20,6 +20,7 @@ from sibyl.learning.paper_ledger import (
     load_events,
     reconcile_on_boot,
     seed_events_from_tracker,
+    seed_realized_baseline,
 )
 from sibyl.markets.base import Side
 from sibyl.monitoring.pnl_tracker import PnLTracker
@@ -374,6 +375,76 @@ def test_seed_is_idempotent():
     for ev in seed:
         assert append_event(ev, db=db) is False
     assert len(load_events("crypto", db=db)) == len(seed)
+
+
+def test_seed_with_realized_baseline_matches():
+    """KEYSTONE (ADR-009 cutover): a book with BOTH open positions and nonzero
+    accumulated realized seeds to a fold that reproduces the tracker's cash AND
+    realized EXACTLY — both deltas 0. Without the realized baseline the fold
+    would report -realized on both and fail the --require-all cutover gate."""
+    db = _FakeDB()
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("CLOSED", Side.YES, 60, 10)
+    live.record_fill("CLOSED", Side.NO, 30, 10)  # close → +100 realized
+    live.record_fill("OPEN", Side.YES, 40, 10)  # still-open book
+    assert live.realized_pnl_cents == 100
+
+    for ev in seed_events_from_tracker("crypto", live, TS):
+        append_event(ev, db=db)
+    ok, detail = fold_matches_tracker("crypto", live, db=db)
+    assert ok, detail
+    assert detail["cash_delta_cents"] == 0
+    assert detail["realized_delta_cents"] == 0
+    assert detail["fold_realized_cents"] == 100
+
+
+def test_seed_includes_one_realized_baseline_adjustment():
+    """The enhanced seed appends exactly one 'adjustment' baseline carrying the
+    tracker's realized, keyed stably per (domain) so re-seeding is a no-op."""
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("CLOSED", Side.YES, 60, 10)
+    live.record_fill("CLOSED", Side.NO, 30, 10)  # realized +100
+    live.record_fill("OPEN", Side.YES, 40, 10)
+    seed = seed_events_from_tracker("crypto", live, TS)
+    adjustments = [e for e in seed if e.event_type == "adjustment"]
+    assert len(adjustments) == 1
+    assert adjustments[0].realized_pnl_cents == 100
+    assert adjustments[0].idempotency_key == "seed-realized|crypto"
+
+
+def test_seed_no_realized_baseline_when_zero():
+    """A flat-realized book seeds open positions only — no baseline event
+    (keeps the existing realized=0 seed behaviour byte-identical)."""
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("OPEN", Side.YES, 40, 10)  # realized 0
+    seed = seed_events_from_tracker("crypto", live, TS)
+    assert all(e.event_type == "fill" for e in seed)
+    assert seed_realized_baseline("crypto", 0, TS) == []
+
+
+def test_seed_with_realized_is_idempotent():
+    db = _FakeDB()
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("CLOSED", Side.YES, 60, 10)
+    live.record_fill("CLOSED", Side.NO, 30, 10)
+    live.record_fill("OPEN", Side.YES, 40, 10)
+    seed = seed_events_from_tracker("crypto", live, TS)
+    for ev in seed:
+        append_event(ev, db=db)
+    for ev in seed:  # baseline adjustment included — all no-ops
+        assert append_event(ev, db=db) is False
+    assert len(load_events("crypto", db=db)) == len(seed)
+
+
+def test_seed_realized_baseline_residual_book_matches():
+    """Residual books (equities Alpaca, copy) have no PnLTracker — the standalone
+    baseline makes fold_realized_matches pass against the persisted realized."""
+    db = _FakeDB()
+    for ev in seed_realized_baseline("equities", 6000, TS):
+        append_event(ev, db=db)
+    ok, detail = fold_realized_matches("equities", 6000, db=db)
+    assert ok, detail
+    assert detail["fold_realized_cents"] == 6000
 
 
 def test_append_fail_soft_on_db_error():
