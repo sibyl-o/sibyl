@@ -60,7 +60,7 @@ prefect = ["prefect>=3.7.2", "pydocket>=0.20.2"]
 orchestration = ["prefect>=3.7.2", "pydocket>=0.20.2"]
 duckdb = ["duckdb>=1.5.3"]
 mlb = ["pybaseball>=2.2"]
-crypto-ml = ["hmmlearn>=0.3.3", "lightgbm>=4.0", "catboost>=1.2.10", "shap>=0.51.0"]
+crypto-ml = ["hmmlearn>=0.3.3", "lightgbm>=4.0", "catboost>=1.2.10", "shap>=0.52.0"]
 deep = [
     # CVE-2026-24747 (CVSS 9.8 torch.load() pickle bypass) is patched in
     # torch >=2.10. ROCm 6.4 only has up to 2.9.1+rocm6.4 as of 2026-04;
