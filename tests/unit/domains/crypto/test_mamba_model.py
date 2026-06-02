@@ -5,6 +5,12 @@ import json
 import numpy as np
 import pytest
 
+# torch import + Mamba's sequential scan/backward pass legitimately exceed the
+# global 30s pytest-timeout when the 8-runner CI pool is saturated (test_gradient_flows
+# was a recurring load-induced timeout flake). Give the DL tests headroom; a real hang
+# still trips at 120s.
+pytestmark = pytest.mark.timeout(120)
+
 
 class TestMambaBlock:
     """Test the SSM block."""

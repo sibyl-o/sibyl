@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from sibyl.trading.garch_vol import GARCHParams, GARCHVolPredictor
+
+# GARCH fitting routes through the R worker when Rscript is present; R startup +
+# rugarch load legitimately exceeds the global 30s pytest-timeout under a saturated
+# 8-runner CI pool (recurring load-induced timeout flake). A real hang still trips at 120s.
+pytestmark = pytest.mark.timeout(120)
 
 # ---- Helpers ----
 
