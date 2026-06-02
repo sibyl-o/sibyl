@@ -57,8 +57,31 @@ def _entry_to_row(entry: ModelEntry) -> dict:
         "model_size_bytes": entry.model_size_bytes,
         "description": entry.description,
         "parent_version": entry.parent_version,
+        "tags": entry.tags,  # psycopg2 auto-parses JSONB
         "updated_at": "2026-02-19T15:00:00+00:00",
     }
+
+
+class TestPgTags:
+    """ADR-011 Phase 1: tags must persist through the pg backend (not dropped)."""
+
+    def test_register_writes_tags(self, tmp_path):
+        mock_db = MagicMock()
+        reg = ModelRegistry(path=tmp_path / "x.json", backend="pg", db=mock_db)
+        reg.register(_make_entry(model_id="crypto_tft_v17", tags=["dl_expert", "shadow"]))
+        sql, params = mock_db.execute.call_args[0]
+        assert "tags" in sql, "UPSERT must include the tags column"
+        assert '"dl_expert"' in "".join(str(p) for p in params), (
+            "tags value must be in the upsert params"
+        )
+
+    def test_get_reads_tags(self, tmp_path):
+        mock_db = MagicMock()
+        mock_db.fetch_one_dict.return_value = _entry_to_row(_make_entry(tags=["dl_expert"]))
+        reg = ModelRegistry(path=tmp_path / "x.json", backend="pg", db=mock_db)
+        entry = reg.get("crypto_v5")
+        assert entry is not None
+        assert "dl_expert" in entry.tags
 
 
 class TestRowToEntry:
