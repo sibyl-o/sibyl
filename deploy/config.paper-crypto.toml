@@ -65,3 +65,9 @@ auto_generate_contracts = true
 contract_refresh_interval_seconds = 3600.0
 checkpoint_path = "/opt/sibyl/shared/state/paper_state.json"
 empty_cycle_warn_threshold = 10
+
+[tournament]
+# Attribute settled outcomes to the v16b baseline so the flywheel scores it
+# against the v17 cohort (else the settlement bridge is a no-op — see #621
+# remnants).
+model_id = "crypto_v16b"

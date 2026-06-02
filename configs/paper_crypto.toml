@@ -86,3 +86,10 @@ min_edge_ceiling = 15
 kelly_cap_floor = 0.02
 kelly_cap_ceiling = 0.25
 cooldown_cycles = 2                # Min 2 cycles between adjustments
+
+[tournament]
+# Attribute this production paper trader's settled outcomes to the v16b baseline
+# so the flywheel scores it against the v17 cohort challengers. Without this the
+# settlement bridge (_write_validator_outcome_row) is a permanent no-op and the
+# baseline never gets an IC (the comparative promote gate has nothing to beat).
+model_id = "crypto_v16b"

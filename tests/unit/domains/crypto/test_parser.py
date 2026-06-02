@@ -7,6 +7,16 @@ import pytest
 from sibyl.domains.crypto.parser import CryptoContractParser
 
 
+@pytest.fixture(autouse=True)
+def _clear_scanned_cache():
+    """The scanned-market cache is process-global; isolate every test."""
+    from sibyl.domains.crypto.bracket_scan import clear_scanned_markets
+
+    clear_scanned_markets()
+    yield
+    clear_scanned_markets()
+
+
 @pytest.fixture
 def parser() -> CryptoContractParser:
     return CryptoContractParser()
@@ -218,3 +228,48 @@ class TestParseFromMarket:
 
     def test_unparseable_ticker_returns_none(self, parser):
         assert parser.parse_from_market({"ticker": "NOTACRYPTO"}) is None
+
+
+class TestParseConsultsScannedCache:
+    """parse() (the generic LiveTrader path) becomes bracket-aware when a live
+    scan has registered the contract's geometry."""
+
+    def test_string_parse_when_cache_empty(self, parser):
+        # No scan registered → string heuristic (B → price_below), unchanged.
+        meta = parser.parse("KXETH-26JUN0213-B2080")
+        assert meta.contract_type == "price_below"
+
+    def test_cache_makes_parse_bracket_aware(self, parser):
+        from sibyl.domains.crypto.bracket_scan import register_scanned_markets
+
+        register_scanned_markets(
+            [
+                {
+                    "ticker": "KXETH-26JUN0213-B2080",
+                    "strike_type": "between",
+                    "floor_strike": 2070.0,
+                    "cap_strike": 2089.99,
+                }
+            ]
+        )
+        meta = parser.parse("KXETH-26JUN0213-B2080")
+        assert meta.contract_type == "price_between"
+        assert meta.extra["floor"] == 2070.0
+        assert meta.extra["cap"] == 2089.99
+
+    def test_unregistered_contract_still_string(self, parser):
+        from sibyl.domains.crypto.bracket_scan import register_scanned_markets
+
+        register_scanned_markets(
+            [
+                {
+                    "ticker": "KXBTC-26JUN0213-B67950",
+                    "strike_type": "between",
+                    "floor_strike": 67900,
+                    "cap_strike": 67999.99,
+                }
+            ]
+        )
+        # a DIFFERENT contract not in the cache → string heuristic
+        meta = parser.parse("KXETH-26JUN0213-B2080")
+        assert meta.contract_type == "price_below"

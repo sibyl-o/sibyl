@@ -82,6 +82,7 @@ class CryptoSettlementPoller:
         cache_path: str | Path = DEFAULT_CACHE_PATH,
         now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
         settle_grace_seconds: int = 0,
+        max_settle_age_days: float = 5.0,
     ) -> None:
         self._client = client
         self._decisions_path = Path(decisions_path)
@@ -89,6 +90,11 @@ class CryptoSettlementPoller:
         self._cache_path = Path(cache_path)
         self._now_fn = now_fn
         self._settle_grace_seconds = settle_grace_seconds
+        # Contracts settled longer ago than this have aged out of Kalshi's
+        # /markets/{id} window (~2-3d, 5d margin) — querying them only yields
+        # 404s. Skipping them without a Kalshi call bounds the poll to the fresh
+        # window regardless of how many stale decisions accumulate in the ledger.
+        self._max_settle_age_seconds = max_settle_age_days * 86400.0
 
     # ── ledger reads ─────────────────────────────────────────────────
 
@@ -235,8 +241,11 @@ class CryptoSettlementPoller:
             settle_utc = (
                 settle_dt.astimezone(UTC) if settle_dt.tzinfo else settle_dt.replace(tzinfo=UTC)
             )
-            if (now - settle_utc).total_seconds() < self._settle_grace_seconds:
+            age = (now - settle_utc).total_seconds()
+            if age < self._settle_grace_seconds:
                 continue  # not yet settled (+ grace)
+            if age > self._max_settle_age_seconds:
+                continue  # aged out of Kalshi's window — would only 404
             result.n_candidates += 1
 
             # Result: cache first, then live fetch.
