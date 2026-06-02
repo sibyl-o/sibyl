@@ -1,0 +1,131 @@
+"""Live Kalshi scan for crypto scalar-bracket markets.
+
+Replaces the synthetic ``generate_paper_contracts`` (which fabricated
+single-threshold ``T{spot*(1+off)}`` / ``B{spot*(1-off)}`` tickers that don't
+match Kalshi's real bracket structure) with a live scan that returns real
+market objects carrying ``strike_type``/``floor_strike``/``cap_strike``.
+
+Selection: per asset, the **soonest-expiring event** is kept (fastest settlement
+feedback for the flywheel, and a single coherent bracket ladder for the
+event-ladder band-prob model), reduced to both open-ended tails plus the
+``cap_between`` between-brackets nearest spot. Capping the universe is the fix
+for the cohort's per-cycle volume blow-up (a full series is ~hundreds of
+markets); a focused ladder around spot carries the tradeable information.
+
+Sync wrapper mirrors ``generate_{nhl,mlb,nfl}_contracts_sync`` so the factory
+and the cohort daemon can call it from synchronous code.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from sibyl.exchanges.kalshi.client import KalshiClient
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_CAP_BETWEEN_PER_ASSET = 8
+
+
+def _mid(market: dict) -> float | None:
+    floor = market.get("floor_strike")
+    cap = market.get("cap_strike")
+    if floor is not None and cap is not None:
+        return (float(floor) + float(cap)) / 2.0
+    if floor is not None:
+        return float(floor)
+    if cap is not None:
+        return float(cap)
+    return None
+
+
+def select_event_ladder(
+    markets: list[dict],
+    spot: float | None,
+    *,
+    cap_between: int = DEFAULT_CAP_BETWEEN_PER_ASSET,
+) -> list[dict]:
+    """Reduce a series' open markets to one event's tradeable bracket ladder.
+
+    Keeps the soonest-expiring event's two tails (greater/less) plus the
+    ``cap_between`` between-brackets nearest ``spot``. When ``spot`` is unknown
+    the between-brackets are taken in ascending floor order (deterministic).
+    """
+    bracket = [m for m in markets if m.get("strike_type") in ("greater", "less", "between")]
+    if not bracket:
+        return []
+
+    # Group by event; choose the soonest-expiring (by expiry, then event_ticker).
+    by_event: dict[str, list[dict]] = {}
+    for m in bracket:
+        by_event.setdefault(m.get("event_ticker") or "", []).append(m)
+
+    def _event_key(item: tuple[str, list[dict]]) -> tuple[str, str]:
+        ev, ms = item
+        expiries = [str(m.get("expiry") or "") for m in ms if m.get("expiry")]
+        return (min(expiries) if expiries else "~", ev)
+
+    _, chosen = min(by_event.items(), key=_event_key)
+
+    tails = [m for m in chosen if m.get("strike_type") in ("greater", "less")]
+    between = [m for m in chosen if m.get("strike_type") == "between"]
+    if spot is not None:
+        between.sort(key=lambda m: abs((_mid(m) or 0.0) - spot))
+    else:
+        between.sort(key=lambda m: _mid(m) or 0.0)
+    return tails + between[:cap_between]
+
+
+async def scan_crypto_bracket_markets(
+    client: KalshiClient,
+    assets: tuple[str, ...] | list[str],
+    spot: dict[str, float],
+    *,
+    cap_between: int = DEFAULT_CAP_BETWEEN_PER_ASSET,
+    status: str = "open",
+) -> list[dict]:
+    """Scan live Kalshi crypto series → capped list of bracket-aware market dicts.
+
+    Per-asset failures are logged and skipped (one bad series never blanks the
+    whole scan). Returns ``parse_market_listing`` dicts (carry strike_type/
+    floor/cap). Empty list when nothing is reachable — caller falls back.
+    """
+    out: list[dict] = []
+    for asset in assets:
+        series = f"KX{asset.upper()}"
+        try:
+            markets = await client.get_markets(series_ticker=series, status=status)
+        except Exception:  # noqa: BLE001 — one series down never blanks the scan
+            logger.warning("crypto bracket scan failed for %s", series, exc_info=True)
+            continue
+        ladder = select_event_ladder(markets, spot.get(asset.upper()), cap_between=cap_between)
+        out.extend(ladder)
+    return out
+
+
+def scan_crypto_bracket_markets_sync(
+    client: KalshiClient,
+    assets: tuple[str, ...] | list[str],
+    spot: dict[str, float],
+    *,
+    cap_between: int = DEFAULT_CAP_BETWEEN_PER_ASSET,
+    status: str = "open",
+) -> list[dict]:
+    """Synchronous wrapper for callers without an event loop (factory/daemon)."""
+    import asyncio
+
+    return asyncio.run(
+        scan_crypto_bracket_markets(client, assets, spot, cap_between=cap_between, status=status)
+    )
+
+
+def markets_to_synthetic(contract_ids: list[str]) -> list[dict[str, Any]]:
+    """Wrap synthetic contract-id strings as minimal market dicts (no geometry).
+
+    Lets the offline/CI fallback path (``generate_paper_contracts``) flow through
+    the same market-dict pipeline; ``strike_type`` absent → ``parse_from_market``
+    falls back to the string heuristic.
+    """
+    return [{"ticker": cid} for cid in contract_ids]
