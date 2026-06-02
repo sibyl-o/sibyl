@@ -117,10 +117,12 @@ json.dump(r, open("models/registry.json", "w"), indent=2)
 print(f"Registered {entry['path']} as candidate")
 PYEOF
 
-    # Phase 4: Auto-commit + push via the safety-railed helper.
+    # Phase 4: ADR-011 Phase 1 — registry.json is gitignored + PG is the
+    # registry source of truth, so do not commit it. (The model dir is
+    # gitignored too.) Auto-commit the rest via the safety-railed helper.
     "$REPO/deploy/claude-routines/auto_commit.sh" \
         "Auto-retrained equities_v9_$DATE (candidate); IC ratio vs v7 in log $LOG" \
-        "models/equities_v9_$DATE" "models/registry.json" 2>&1 | tee -a "$LOG"
+        "models/equities_v9_$DATE" 2>&1 | tee -a "$LOG"
   else
     echo "[retrain] not promoting; new model kept at $NEW_MODEL_DIR for inspection"
   fi
