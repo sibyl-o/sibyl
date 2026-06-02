@@ -21,13 +21,13 @@ import os
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 try:
     import orjson
 
     def _dumps(obj: dict) -> bytes:
-        return orjson.dumps(obj, default=str)
+        return cast(bytes, orjson.dumps(obj, default=str))
 
 except ImportError:
     import json as _json

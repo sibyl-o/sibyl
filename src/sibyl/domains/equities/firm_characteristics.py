@@ -258,7 +258,7 @@ class FirmCharacteristicsCalculator:
         # Cumulative returns
         def _ret(days: int) -> float:
             if n <= days:
-                return np.nan
+                return float("nan")
             return float(prices.iloc[-1] / prices.iloc[-1 - days] - 1.0)
 
         feats["ret_1m"] = _ret(_TRADING_DAYS_PER_MONTH)
@@ -923,25 +923,25 @@ def _is_positive(x: float) -> bool:
 def _safe_div(numerator: float, denominator: float) -> float:
     """Safe division returning NaN on missing/zero denominator."""
     if _is_nan(numerator) or _is_nan(denominator):
-        return np.nan
+        return float("nan")
     if abs(denominator) < _EPSILON:
-        return np.nan
+        return float("nan")
     return float(numerator / denominator)
 
 
 def _safe_sub(a: float, b: float) -> float:
     """Safe subtraction returning NaN if either operand is NaN."""
     if _is_nan(a) or _is_nan(b):
-        return np.nan
+        return float("nan")
     return float(a - b)
 
 
 def _safe_growth(current: float, previous: float) -> float:
     """YoY growth rate: (current - previous) / |previous|."""
     if _is_nan(current) or _is_nan(previous):
-        return np.nan
+        return float("nan")
     if abs(previous) < _EPSILON:
-        return np.nan
+        return float("nan")
     return float((current - previous) / abs(previous))
 
 
