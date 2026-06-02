@@ -75,7 +75,6 @@ class EquitiesPredictionModel(PredictionModel):
         self._metadata: dict[str, Any] = {}
         self.calibration_tracker: BayesianCalibrationTracker | None = None
         self._horizon_ensemble: Any = None  # HorizonEnsemble if loaded
-        self._isotonic_cal: Any = None  # IsotonicRegression for regressor calibration
         self._ensemble_weight: float = (
             ensemble_weight if ensemble_weight is not None else self.DEFAULT_ENSEMBLE_WEIGHT
         )
@@ -572,20 +571,12 @@ class EquitiesPredictionModel(PredictionModel):
                 raw_prob = float(np.clip(raw_score, 0.01, 0.99))
 
         # Apply calibration.
-        # H12 FIX: For regressors, BetaCalibrator (designed for probabilities)
-        # is skipped since regressor scores are rank-based, not probabilistic.
-        # Instead, apply isotonic regression calibrator if available, which
-        # handles monotonic transformations suitable for rank scores.
+        # For regressors (LambdaRank), BetaCalibrator is skipped — scores are
+        # rank-based, not probabilistic — so the raw score passes through
+        # unchanged. (D7: a dead isotonic-calibration branch that was never
+        # fit/loaded was removed here; this is its byte-identical behavior.)
         prob = raw_prob
-        if is_regressor:
-            # Isotonic calibration for regressor rank scores (if fitted)
-            if hasattr(self, "_isotonic_cal") and self._isotonic_cal is not None:
-                try:
-                    prob = float(self._isotonic_cal.transform([raw_prob])[0])
-                    prob = float(np.clip(prob, 0.01, 0.99))
-                except Exception:
-                    logger.debug("Isotonic calibration failed, using raw score")
-        else:
+        if not is_regressor:
             if self._beta_cal is not None:
                 prob = self._beta_cal.transform(prob)
 

@@ -324,3 +324,51 @@ class TestBayesianBlending:
         result = model.predict_full("AAPL", meta)
         assert abs(result["probability"] - 0.7) < 1e-6
         mock_bayesian.predict_single.assert_not_called()
+
+
+class TestIsotonicDeadCodeRemoved:
+    """D7: the never-fit/never-loaded _isotonic_cal calibration branch was
+    removed. Regressor (LambdaRank) scores must pass through unchanged."""
+
+    def test_no_isotonic_cal_attribute(self) -> None:
+        """_isotonic_cal must not exist — it was dead code, now removed."""
+        model = EquitiesPredictionModel()
+        assert not hasattr(model, "_isotonic_cal")
+
+    def _make_loaded_regressor_model(self) -> EquitiesPredictionModel:
+        """Loaded model whose classifier is regressor-shaped (no predict_proba).
+
+        ``is_regressor = not hasattr(self._classifier, "predict_proba")`` —
+        a MagicMock(spec=["predict"]) has no predict_proba, so it's a regressor.
+        """
+        model = EquitiesPredictionModel()
+        model._loaded = True
+        model._feature_names = ["feat_a", "feat_b", "feat_c", "feat_d", "feat_e"]
+
+        mock_classifier = MagicMock(spec=["predict"])  # no predict_proba -> regressor
+        mock_classifier.predict.return_value = np.array([0.42])  # raw rank score in [0,1]
+        model._classifier = mock_classifier
+
+        mock_extractor = MagicMock()
+        mock_extractor.extract.return_value = {
+            "feat_a": 1.0,
+            "feat_b": 2.0,
+            "feat_c": 3.0,
+            "feat_d": 4.0,
+            "feat_e": 5.0,
+        }
+        model._feature_extractor = mock_extractor
+        return model
+
+    def test_regressor_raw_score_passes_through(self) -> None:
+        """LambdaRank raw scores pass through with no isotonic/beta transform."""
+        model = self._make_loaded_regressor_model()
+        meta = ContractMetadata(
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
+        )
+        result = model.predict_full("AAPL", meta)
+        # raw 0.42 is within the [0.01, 0.99] clip and gets no calibration.
+        assert abs(result["probability"] - 0.42) < 1e-6
