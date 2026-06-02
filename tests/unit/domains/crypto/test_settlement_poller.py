@@ -151,6 +151,21 @@ async def test_settle_time_gate_skips_future(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_aged_out_contract_skipped_without_kalshi_call(tmp_path):
+    # A contract settled >max_settle_age ago has aged out of Kalshi's window;
+    # the poller must skip it WITHOUT a get_contract call (no 404 churn).
+    d, o, _ = _paths(tmp_path)
+    ancient = "KXBTC-26MAY2017-B73500"  # settles 2026-05-20 17:00 ET (~10d before NOW)
+    _write_decisions(d, [_decision(ancient, "crypto_tft_v17", 0.6)])
+    client = _FakeClient({ancient: "yes"})  # would settle if queried
+    poller = _poller(tmp_path, client, max_settle_age_days=5.0)
+    res = await poller.poll_once()
+    assert res.n_candidates == 0  # aged out → not even a candidate
+    assert client.calls == []  # no Kalshi call
+    assert _read(o) == []
+
+
+@pytest.mark.asyncio
 async def test_404_is_terminal(tmp_path):
     d, o, c = _paths(tmp_path)
     _write_decisions(d, [_decision(SETTLED_BTC, "crypto_tft_v17", 0.6)])

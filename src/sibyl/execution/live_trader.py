@@ -2351,7 +2351,11 @@ class LiveTrader:
                         )
                         await self._price_feed.refresh_assets()
 
-                    new_ids = self._contract_refresher()
+                    # Run the refresher in a worker thread: it does blocking
+                    # network I/O (the crypto refresher live-scans Kalshi via
+                    # asyncio.run, which would raise inside this running event
+                    # loop), and blocking the loop here would stall the trader.
+                    new_ids = await asyncio.to_thread(self._contract_refresher)
                     if new_ids:
                         # Successful acquisition — reset the fast-retry
                         # budget so the next bootstrap event (e.g. a

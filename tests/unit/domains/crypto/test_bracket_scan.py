@@ -5,9 +5,58 @@ from __future__ import annotations
 import pytest
 
 from sibyl.domains.crypto.bracket_scan import (
+    clear_scanned_markets,
+    get_scanned_market,
+    register_scanned_markets,
     scan_crypto_bracket_markets,
     select_event_ladder,
 )
+
+
+class TestScannedMarketCache:
+    def test_register_get_clear(self):
+        clear_scanned_markets()
+        try:
+            register_scanned_markets(
+                [
+                    {
+                        "ticker": "KXBTC-X-B100",
+                        "strike_type": "between",
+                        "floor_strike": 90,
+                        "cap_strike": 110,
+                    },
+                    {"ticker": "KXBTC-X-T200", "strike_type": "greater", "floor_strike": 200},
+                ]
+            )
+            assert get_scanned_market("KXBTC-X-B100")["strike_type"] == "between"
+            assert get_scanned_market("KXBTC-X-T200")["floor_strike"] == 200
+            assert get_scanned_market("KXBTC-UNKNOWN") is None
+            clear_scanned_markets()
+            assert get_scanned_market("KXBTC-X-B100") is None
+        finally:
+            clear_scanned_markets()
+
+    def test_register_replaces_by_default(self):
+        clear_scanned_markets()
+        try:
+            register_scanned_markets(
+                [{"ticker": "A", "strike_type": "between", "floor_strike": 1, "cap_strike": 2}]
+            )
+            register_scanned_markets(
+                [{"ticker": "B", "strike_type": "between", "floor_strike": 1, "cap_strike": 2}]
+            )
+            assert get_scanned_market("A") is None  # replaced
+            assert get_scanned_market("B") is not None
+        finally:
+            clear_scanned_markets()
+
+    def test_register_skips_geometryless(self):
+        clear_scanned_markets()
+        try:
+            register_scanned_markets([{"ticker": "synthetic", "strike_type": None}])
+            assert get_scanned_market("synthetic") is None  # no geometry → not cached
+        finally:
+            clear_scanned_markets()
 
 
 def _mkt(ticker, event, stype, floor=None, cap=None, expiry="2026-06-02T21:00:00Z"):

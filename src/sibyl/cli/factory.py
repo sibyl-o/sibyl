@@ -1297,11 +1297,26 @@ def _auto_generate_contracts(
     tc = config.trader
     contract_refresher = None
 
-    # Auto-generate crypto contracts if enabled
+    # Auto-generate crypto contracts if enabled.
+    # Bracket remediation: live-scan REAL Kalshi scalar-bracket markets (and
+    # register their floor/cap geometry in the scanned-market cache so the
+    # production model's predict path is bracket-aware via parse_from_market).
+    # Falls back to the synthetic single-threshold generator offline/on scan
+    # failure so CI + cold-start still produce contracts.
     if paper and "crypto" in domain_names and crypto_price_service is not None:
         auto_gen = tc.auto_generate_contracts
         if auto_gen or not contract_ids:
+            from sibyl.domains.crypto.bracket_scan import scan_and_register_sync
             from sibyl.domains.crypto.contract_generator import generate_paper_contracts
+
+            def _crypto_contracts(spots: dict[str, float]) -> list[str]:
+                if not spots:
+                    return []
+                ids = scan_and_register_sync(tuple(spots.keys()), spots)
+                if ids:
+                    return ids
+                logger.warning("crypto live bracket scan empty/failed; using synthetic tickers")
+                return list(generate_paper_contracts(spots))
 
             spot_prices = {}
             for asset in ("BTC", "ETH"):
@@ -1309,9 +1324,9 @@ def _auto_generate_contracts(
                 if not prices.empty:
                     spot_prices[asset] = float(prices["close"].iloc[-1])
             if spot_prices:
-                contract_ids = generate_paper_contracts(spot_prices)
+                contract_ids = _crypto_contracts(spot_prices)
                 logger.info(
-                    "Auto-generated %d paper contracts from spot prices: %s",
+                    "Auto-generated %d crypto paper contracts (live-scan, bracket-aware): %s",
                     len(contract_ids),
                     {k: f"${v:,.0f}" for k, v in spot_prices.items()},
                 )
@@ -1324,7 +1339,8 @@ def _auto_generate_contracts(
                 )
 
             # Always create refresher so the contract refresh loop can
-            # recover from a failed bootstrap (empty price cache at startup)
+            # recover from a failed bootstrap (empty price cache at startup);
+            # it re-scans (and re-registers the cache) each refresh.
             def _make_refresher(svc):
                 def _refresh():
                     spots = {}
@@ -1332,7 +1348,7 @@ def _auto_generate_contracts(
                         p = svc.get_prices(a, lookback_bars=1)
                         if not p.empty:
                             spots[a] = float(p["close"].iloc[-1])
-                    return generate_paper_contracts(spots) if spots else []
+                    return _crypto_contracts(spots)
 
                 return _refresh
 
@@ -2827,11 +2843,59 @@ def _wire_economics_macro(
         )
 
 
+def _kalshi_results_sync(contract_ids: list[str]) -> dict[str, str | None]:
+    """Batch-fetch Kalshi's authoritative ``result`` for settled contracts.
+
+    One client, one event loop (the async client cannot cross asyncio.run
+    boundaries). Returns {contract_id: "yes"|"no"|None}; None = not finalized /
+    aged-out (404) / unreachable. Caller decides the fallback.
+    """
+    import asyncio
+
+    if not contract_ids:
+        return {}
+
+    async def _run() -> dict[str, str | None]:
+        from sibyl.exchanges.kalshi.auth import KalshiAuth
+        from sibyl.exchanges.kalshi.client import ContractNotFoundError, KalshiClient
+
+        client = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
+        out: dict[str, str | None] = {}
+        try:
+            for cid in contract_ids:
+                try:
+                    contract = await client.get_contract(cid)
+                    r = (getattr(contract, "result", None) or "").lower()
+                    out[cid] = r if r in ("yes", "no") else None
+                except ContractNotFoundError:
+                    out[cid] = None
+                except Exception:  # noqa: BLE001 — one bad contract never blanks the batch
+                    out[cid] = None
+        finally:
+            close = getattr(client, "close", None)
+            if close is not None:
+                try:
+                    await close()
+                except Exception:  # noqa: BLE001
+                    pass
+        return out
+
+    try:
+        return asyncio.run(_run())
+    except Exception:  # noqa: BLE001
+        return dict.fromkeys(contract_ids, None)
+
+
 def _make_crypto_settler(price_service):
     """Create a settler callback that identifies expired crypto contracts.
 
     Returns a function: (position_ids: set[str]) -> list[tuple[str, bool]]
-    where each tuple is (contract_id, favorable_outcome).
+    where each tuple is (contract_id, favorable_outcome=did the contract settle
+    YES). Settlement uses Kalshi's AUTHORITATIVE ``result`` — required for
+    scalar-bracket (between) contracts, which a single spot-vs-strike test cannot
+    resolve. Genuine tails (greater/less) fall back to spot-vs-bound only when
+    Kalshi is unreachable; between contracts are skipped if Kalshi can't be read
+    (never self-settled wrongly).
     """
     from datetime import UTC, datetime
 
@@ -2841,46 +2905,45 @@ def _make_crypto_settler(price_service):
 
     def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
         now = datetime.now(UTC)
-        settlements: list[tuple[str, bool]] = []
-
+        # First pass: expired contracts + their (cache-aware) parsed geometry.
+        expired: list[tuple[str, dict]] = []
         for cid in position_ids:
             meta = parser.parse(cid)
             if meta is None:
                 continue
             extra = meta.extra
-
-            # Only settle contracts with parsed expiry dates
             year = extra.get("expiry_year")
             month = extra.get("expiry_month")
             day = extra.get("expiry_day")
             if year is None or month is None or day is None:
                 continue
+            # Kalshi settles 5PM ET = 22:00 UTC (EST) / 21:00 UTC (EDT); 22:00 conservative.
+            if now < datetime(year, month, day, 22, 0, tzinfo=UTC):
+                continue  # not yet expired
+            expired.append((cid, extra))
 
-            # Kalshi settles at 5PM ET = 22:00 UTC (EST) or 21:00 UTC (EDT)
-            # Use 22:00 UTC as conservative cutoff
-            expiry_dt = datetime(year, month, day, 22, 0, tzinfo=UTC)
-            if now < expiry_dt:
-                continue  # Not yet expired
+        if not expired:
+            return []
 
-            # Get current spot price for outcome determination
+        results = _kalshi_results_sync([cid for cid, _ in expired])
+        settlements: list[tuple[str, bool]] = []
+        for cid, extra in expired:
+            res = results.get(cid)
+            if res is not None:
+                settlements.append((cid, res == "yes"))  # authoritative
+                continue
+            # Kalshi unreadable. A between bracket cannot be settled by a single
+            # spot-vs-strike test — skip rather than record a wrong outcome.
+            if extra.get("strike_type") == "between":
+                continue
             asset = extra.get("asset", "")
             strike = extra.get("strike", 0)
             direction = extra.get("direction", "")
-
-            spot = None
             prices = price_service.get_prices(asset, lookback_bars=1)
-            if not prices.empty:
-                spot = float(prices["close"].iloc[-1])
-
-            if spot is None:
-                continue  # Can't determine outcome without spot price
-
-            # Market outcome: did the contract resolve YES?
-            if direction == "above":
-                market_yes = spot > strike
-            else:  # "below"
-                market_yes = spot < strike
-
+            if prices.empty:
+                continue
+            spot = float(prices["close"].iloc[-1])
+            market_yes = spot > strike if direction == "above" else spot < strike
             settlements.append((cid, market_yes))
 
         return settlements

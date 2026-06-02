@@ -129,3 +129,79 @@ def markets_to_synthetic(contract_ids: list[str]) -> list[dict[str, Any]]:
     falls back to the string heuristic.
     """
     return [{"ticker": cid} for cid in contract_ids]
+
+
+# ── scanned-market cache ─────────────────────────────────────────────
+# Process-global cache of the latest scanned bracket markets, keyed by ticker.
+# The cohort daemon threads market dicts to parse_from_market directly, but the
+# production LiveTrader path reaches the model through the generic
+# ``DomainRegistry.parse_contract → CryptoContractParser.parse(contract_id)``
+# (string only — no market dict in scope). This cache lets ``parse`` look up the
+# authoritative geometry for a known scanned contract so the production trader
+# becomes bracket-aware WITHOUT rewiring the generic registry. Empty by default
+# → ``parse`` behaves string-only (CI/tests + any non-scanned contract).
+
+_SCANNED_MARKETS: dict[str, dict[str, Any]] = {}
+
+
+def register_scanned_markets(markets: list[dict[str, Any]], *, replace: bool = True) -> None:
+    """Publish the latest scan into the global cache (keyed by ticker).
+
+    ``replace=True`` (default) swaps the cache wholesale so stale contracts age
+    out each refresh; the production refresher re-scans the full ladder hourly.
+    """
+    global _SCANNED_MARKETS
+    new = {m["ticker"]: m for m in markets if m.get("ticker") and m.get("strike_type")}
+    if replace:
+        _SCANNED_MARKETS = new
+    else:
+        _SCANNED_MARKETS.update(new)
+
+
+def get_scanned_market(contract_id: str) -> dict[str, Any] | None:
+    """Authoritative market dict for a scanned contract, or None if unknown."""
+    return _SCANNED_MARKETS.get(contract_id)
+
+
+def clear_scanned_markets() -> None:
+    """Drop the cache (test isolation + explicit reset)."""
+    global _SCANNED_MARKETS
+    _SCANNED_MARKETS = {}
+
+
+def scan_and_register_sync(
+    assets: tuple[str, ...] | list[str],
+    spot: dict[str, float],
+    *,
+    cap_between: int = DEFAULT_CAP_BETWEEN_PER_ASSET,
+) -> list[str]:
+    """Create a Kalshi client, scan the bracket ladders, register the cache, and
+    return the contract_ids — closing the client. For the production LiveTrader
+    contract source: the returned ids are real bracket tickers and their geometry
+    is in the scanned-market cache, so ``CryptoContractParser.parse`` resolves
+    them bracket-aware. Returns ``[]`` on failure (caller falls back to synthetic).
+    """
+    import asyncio
+
+    from sibyl.exchanges.kalshi.auth import KalshiAuth
+    from sibyl.exchanges.kalshi.client import KalshiClient
+
+    async def _run() -> list[dict[str, Any]]:
+        client = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
+        try:
+            return await scan_crypto_bracket_markets(client, assets, spot, cap_between=cap_between)
+        finally:
+            close = getattr(client, "close", None)
+            if close is not None:
+                try:
+                    await close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    try:
+        markets = asyncio.run(_run())
+    except Exception:  # noqa: BLE001
+        logger.warning("crypto scan_and_register failed", exc_info=True)
+        return []
+    register_scanned_markets(markets)
+    return [m["ticker"] for m in markets if m.get("ticker")]

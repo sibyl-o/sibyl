@@ -84,6 +84,28 @@ class CryptoContractParser(ContractParser):
         return asset
 
     def parse(self, contract_id: str) -> ContractMetadata | None:
+        # Authoritative bracket geometry, if this contract was seen by a live
+        # scan (production LiveTrader path — the registry reaches us via the
+        # string-only parse(), with no market dict in scope). Empty cache (CI/
+        # tests, non-scanned contracts) → fall through to the string heuristic,
+        # so existing behavior is byte-identical when no scan has run.
+        from sibyl.domains.crypto.bracket_scan import get_scanned_market
+
+        scanned = get_scanned_market(contract_id)
+        if scanned is not None:
+            meta = self.parse_from_market(scanned)
+            if meta is not None:
+                return meta
+
+        return self._parse_string(contract_id)
+
+    def _parse_string(self, contract_id: str) -> ContractMetadata | None:
+        """String-only parse (does NOT consult the scanned-market cache).
+
+        The original ticker-regex heuristic. ``parse_from_market`` uses THIS for
+        the base asset/expiry rather than ``parse`` — otherwise a cached contract
+        would recurse parse → parse_from_market → parse forever.
+        """
         # Try numeric format: KXBTC-YYMMDD-T95000
         m = _NUMERIC_PATTERN.match(contract_id)
         if m:
@@ -171,7 +193,7 @@ class CryptoContractParser(ContractParser):
         string ``parse()`` heuristic when ``strike_type`` is absent (offline/CI).
         """
         ticker = market.get("ticker") or market.get("contract_id") or ""
-        base = self.parse(ticker)
+        base = self._parse_string(ticker)  # string-only — avoids cache recursion
         if base is None:
             return None
         strike_type = market.get("strike_type")
