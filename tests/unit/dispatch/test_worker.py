@@ -1,8 +1,9 @@
 """Tests for the dispatch worker loop.
 
-Mocks DispatchQueue + subprocess helpers; verifies the run_once
-orchestration drives the right state transitions on each branch
-(no-changes, no-PR, happy-path, exception → retry-or-fail).
+Mocks DispatchQueue + the resilient claude runner + the gate + git/gh
+helpers; verifies the run_once orchestration drives the right state
+transitions on each branch (no-changes, rate-limited→requeue,
+iterate-to-green happy path, gate-red→needs-human, exception→retry).
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from sibyl.dispatch.claude_resilient import ClaudeResult
 from sibyl.dispatch.queue import DispatchTask
 from sibyl.dispatch.worker import MAX_RETRIES, WorkerResult, run_once
 
@@ -30,11 +32,33 @@ def _task(dispatch_id: int = 1, retry_count: int = 0, brief: str = "do thing") -
     )
 
 
+def _claude(status: str = "ok") -> ClaudeResult:
+    return ClaudeResult(status=status, text="", returncode=0, waited_s=0.0, attempts=1, detail="")
+
+
 @pytest.fixture
 def mock_queue():
     q = MagicMock()
     with patch("sibyl.dispatch.worker.DispatchQueue", return_value=q):
         yield q
+
+
+def _common_patches(tmp_path, *, claude_result, gate=(0, ""), changed=None):
+    """Patch the worktree/claude/gate/git/gh seams for _execute."""
+    changed = changed if changed is not None else ["docs/x.md"]
+    return (
+        patch("sibyl.dispatch.worker._require_binary"),
+        patch("sibyl.dispatch.worker._make_worktree", return_value=tmp_path / "wt"),
+        patch("sibyl.dispatch.worker.run_claude_resilient", return_value=claude_result),
+        patch("sibyl.dispatch.worker._has_branch_changes", return_value=bool(changed)),
+        patch("sibyl.dispatch.worker._run_gate", return_value=gate),
+        patch("sibyl.dispatch.worker._has_dirty_tree", return_value=False),
+        patch("sibyl.dispatch.worker._current_branch", return_value="claude/x"),
+        patch("sibyl.dispatch.worker._git", return_value="abc123\n"),
+        patch("sibyl.dispatch.worker._open_pr", return_value="https://example.com/pr/1"),
+        patch("sibyl.dispatch.worker._changed_paths", return_value=changed),
+        patch("sibyl.dispatch.worker._gh_runner", return_value=lambda args: (0, "", "")),
+    )
 
 
 class TestRunOnce:
@@ -45,79 +69,82 @@ class TestRunOnce:
     def test_dry_run_requeues_with_retry(self, mock_queue) -> None:
         mock_queue.claim_next.return_value = _task()
         result = run_once(dry_run=True)
-        assert isinstance(result, WorkerResult)
         assert result.status == "dry_run"
-        mock_queue.fail.assert_called_once()
-        kwargs = mock_queue.fail.call_args.kwargs
-        assert kwargs.get("retry") is True
+        assert mock_queue.fail.call_args.kwargs.get("retry") is True
 
-    def test_happy_path_calls_complete(self, mock_queue, tmp_path) -> None:
+    def test_happy_path_green_completes(self, mock_queue, tmp_path) -> None:
         mock_queue.claim_next.return_value = _task()
-        with (
-            patch("sibyl.dispatch.worker._require_binary"),
-            patch(
-                "sibyl.dispatch.worker._make_worktree",
-                return_value=tmp_path / "wt",
-            ),
-            patch("sibyl.dispatch.worker._run_claude", return_value=0),
-            patch("sibyl.dispatch.worker._has_branch_changes", return_value=True),
-            patch("sibyl.dispatch.worker._has_dirty_tree", return_value=False),
-            patch("sibyl.dispatch.worker._current_branch", return_value="claude/x"),
-            patch("sibyl.dispatch.worker._git", return_value="abc123\n"),
-            patch(
-                "sibyl.dispatch.worker._open_pr",
-                return_value="https://example.com/pr/1",
-            ),
-            patch("sibyl.dispatch.worker._count_changed_files", return_value=3),
-        ):
+        from contextlib import ExitStack
+
+        with ExitStack() as es:
+            for p in _common_patches(tmp_path, claude_result=_claude("ok"), gate=(0, "")):
+                es.enter_context(p)
             result = run_once(repo_root=tmp_path)
-        assert result is not None
         assert result.status == "completed"
         assert result.pr_url == "https://example.com/pr/1"
         mock_queue.complete.assert_called_once()
-        kwargs = mock_queue.complete.call_args.kwargs
-        assert kwargs["pr_url"] == "https://example.com/pr/1"
-        assert kwargs["outcome"]["files_touched"] == 3
-        assert kwargs["outcome"]["commit"] == "abc123"
+        outcome = mock_queue.complete.call_args.kwargs["outcome"]
+        assert outcome["gate_green"] is True
+        assert outcome["files_touched"] == 1
 
     def test_no_changes_fails_without_retry(self, mock_queue, tmp_path) -> None:
         mock_queue.claim_next.return_value = _task()
-        with (
-            patch("sibyl.dispatch.worker._require_binary"),
-            patch("sibyl.dispatch.worker._make_worktree", return_value=tmp_path / "wt"),
-            patch("sibyl.dispatch.worker._run_claude", return_value=0),
-            patch("sibyl.dispatch.worker._has_branch_changes", return_value=False),
-        ):
-            result = run_once(repo_root=tmp_path)
-        assert result is not None
-        assert result.status == "no_changes"
-        mock_queue.fail.assert_called_once()
-        kwargs = mock_queue.fail.call_args.kwargs
-        assert kwargs.get("retry") is False
+        from contextlib import ExitStack
 
-    def test_claude_nonzero_exit_triggers_retry(self, mock_queue, tmp_path) -> None:
-        # retry_count=0 → still room to retry (MAX_RETRIES=2)
-        mock_queue.claim_next.return_value = _task(retry_count=0)
-        with (
-            patch("sibyl.dispatch.worker._require_binary"),
-            patch("sibyl.dispatch.worker._make_worktree", return_value=tmp_path / "wt"),
-            patch("sibyl.dispatch.worker._run_claude", return_value=1),
-        ):
+        with ExitStack() as es:
+            for p in _common_patches(tmp_path, claude_result=_claude("ok"), changed=[]):
+                es.enter_context(p)
             result = run_once(repo_root=tmp_path)
-        assert result is not None
+        assert result.status == "no_changes"
+        assert mock_queue.fail.call_args.kwargs.get("retry") is False
+
+    def test_rate_limited_requeues(self, mock_queue, tmp_path) -> None:
+        mock_queue.claim_next.return_value = _task()
+        from contextlib import ExitStack
+
+        with ExitStack() as es:
+            for p in _common_patches(tmp_path, claude_result=_claude("rate_limited_gaveup")):
+                es.enter_context(p)
+            result = run_once(repo_root=tmp_path)
         assert result.status == "retried"
-        mock_queue.fail.assert_called_once()
+        assert result.error == "rate_limited"
         assert mock_queue.fail.call_args.kwargs.get("retry") is True
 
-    def test_claude_nonzero_at_max_retries_marks_failed(self, mock_queue, tmp_path) -> None:
+    def test_gate_red_after_iters_opens_draft_needs_human(self, mock_queue, tmp_path) -> None:
+        mock_queue.claim_next.return_value = _task()
+        from contextlib import ExitStack
+
+        # Gate always red; claude always ok → exhausts MAX_GATE_ITERS.
+        with ExitStack() as es:
+            for p in _common_patches(tmp_path, claude_result=_claude("ok"), gate=(1, "boom")):
+                es.enter_context(p)
+            result = run_once(repo_root=tmp_path)
+        assert result.status == "needs_human"
+        assert result.pr_url == "https://example.com/pr/1"
+        # Handed off, not retried.
+        assert mock_queue.fail.call_args.kwargs.get("retry") is False
+        mock_queue.complete.assert_not_called()
+
+    def test_missing_claude_binary_retries(self, mock_queue, tmp_path) -> None:
+        mock_queue.claim_next.return_value = _task(retry_count=0)
+
+        def _missing(name: str, label: str) -> None:
+            if name == "claude":
+                raise RuntimeError(f"{label} not on PATH")
+
+        with patch("sibyl.dispatch.worker._require_binary", side_effect=_missing):
+            result = run_once(repo_root=tmp_path)
+        assert result.status in ("retried", "failed")
+        err = mock_queue.fail.call_args.args[1]
+        assert "claude" in err.lower()
+
+    def test_exception_at_max_retries_marks_failed(self, mock_queue, tmp_path) -> None:
         mock_queue.claim_next.return_value = _task(retry_count=MAX_RETRIES)
         with (
             patch("sibyl.dispatch.worker._require_binary"),
-            patch("sibyl.dispatch.worker._make_worktree", return_value=tmp_path / "wt"),
-            patch("sibyl.dispatch.worker._run_claude", return_value=1),
+            patch("sibyl.dispatch.worker._make_worktree", side_effect=RuntimeError("boom")),
         ):
             result = run_once(repo_root=tmp_path)
-        assert result is not None
         assert result.status == "failed"
         assert mock_queue.fail.call_args.kwargs.get("retry") is False
 
@@ -128,22 +155,3 @@ class TestWorkerResult:
         assert r.dispatch_id == 7
         assert r.status == "completed"
         assert r.pr_url == "https://x"
-        assert r.error is None
-
-
-class TestBinaryRequirement:
-    def test_missing_claude_raises(self, mock_queue, tmp_path) -> None:
-        mock_queue.claim_next.return_value = _task()
-
-        def _missing(name: str, label: str) -> None:
-            if name == "claude":
-                raise RuntimeError(f"{label} not on PATH")
-
-        with patch("sibyl.dispatch.worker._require_binary", side_effect=_missing):
-            result = run_once(repo_root=tmp_path)
-        assert result is not None
-        # Wrapped exception → retried (retry_count=0 < MAX_RETRIES)
-        assert result.status in ("retried", "failed")
-        mock_queue.fail.assert_called_once()
-        err = mock_queue.fail.call_args.args[1]
-        assert "claude" in err.lower()

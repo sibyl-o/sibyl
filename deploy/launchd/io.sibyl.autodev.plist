@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Autonomous dev-loop supervisor LaunchAgent (Mac).
+
+  Install:
+    cp deploy/launchd/io.sibyl.autodev.plist ~/Library/LaunchAgents/
+    # edit the paths below if your repo / homebrew prefix differ, then:
+    launchctl load -w ~/Library/LaunchAgents/io.sibyl.autodev.plist
+
+  Manage:
+    launchctl kickstart -k gui/$(id -u)/io.sibyl.autodev   # restart
+    launchctl bootout    gui/$(id -u)/io.sibyl.autodev      # stop+unload
+    touch ~/.claude/AUTODEV_DISABLE                          # park (no unload)
+
+  Notes:
+    - caffeinate -i keeps the loop alive through display sleep; closing the
+      lid / logging out still stops it (the Mac-host tradeoff).
+    - KeepAlive restarts the supervisor if it ever exits.
+    - The supervisor self-limits to its active window (SIBYL_AUTODEV_HOURS,
+      default weekdays 08-18) so it doesn't fight your evening sessions.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.sibyl.autodev</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/caffeinate</string>
+        <string>-i</string>
+        <string>/bin/bash</string>
+        <string>/Users/dro/rice/sibyl/scripts/auto_dev_supervisor.sh</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- launchd hands processes a minimal PATH; uv/just/gh live in homebrew. -->
+        <key>PATH</key>
+        <string>/Users/dro/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>SIBYL_AUTODEV_REPO</key>
+        <string>/Users/dro/rice/sibyl</string>
+        <key>SIBYL_AUTODEV_CONCURRENCY</key>
+        <string>3</string>
+        <key>SIBYL_AUTODEV_HOURS</key>
+        <string>08-18</string>
+        <key>SIBYL_AUTODEV_DAYS</key>
+        <string>1-5</string>
+        <key>SIBYL_AUTODEV_AUTOMERGE</key>
+        <string>1</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>/Users/dro/.claude/plans/auto-dev.launchd.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/dro/.claude/plans/auto-dev.launchd.log</string>
+</dict>
+</plist>
