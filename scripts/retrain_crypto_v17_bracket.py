@@ -108,8 +108,14 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         score_cohort,
     )
 
+    # The incumbent MUST be scored too, or decide_promotion falls through to the
+    # no-incumbent branch and auto-promotes every candidate — bypassing the
+    # comparative gate that is the whole point.
+    score_ids = list(args.model_ids)
+    if args.incumbent and args.incumbent not in score_ids:
+        score_ids.append(args.incumbent)
     scores = score_cohort(
-        model_ids=list(args.model_ids),
+        model_ids=score_ids,
         as_of=args.as_of,
         outcomes_path=args.outcomes,
         window_days=args.window_days,

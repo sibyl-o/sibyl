@@ -97,7 +97,7 @@ class TestBuildTrainingSequences:
         )
         for row, label in zip(meta, y, strict=True):
             a = row["anchor_idx"]
-            expected = 1.0 if closes[a + 5] > row["strike"] else 0.0
+            expected = 1.0 if closes[a + 5] >= row["strike"] else 0.0
             assert label == expected
 
     def test_strike_is_pct_of_anchor_close(self):

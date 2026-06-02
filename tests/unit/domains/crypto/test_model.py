@@ -197,6 +197,15 @@ class TestSpotPriceUpdate:
         result = model.predict_full("KXBTC-test", meta)
         assert result["vol"] == 1.5
 
+    def test_set_volatility_rejects_nonpositive(self, model):
+        # vol<=0 would ZeroDivisionError the BS d2 denominator / silently flatten
+        # the band prob; reject like set_spot_price does for price<=0.
+        import math
+
+        for bad in (0.0, -0.5, math.nan):
+            with pytest.raises(ValueError, match="vol must be > 0"):
+                model.set_volatility("BTC", bad)
+
 
 class TestSpotPriceFromContext:
     """Phase 1: Spot price synced from prediction context."""

@@ -191,6 +191,8 @@ async def test_cache_avoids_refetch(tmp_path):
     res = await poller.poll_once()
     assert client.calls == []  # used cache, no live fetch
     assert res.n_outcomes_written == 2
+    # rows sourced from the durable cache are tagged from_cache=True (freshness metric)
+    assert all(row["from_cache"] is True for row in _read(o))
 
 
 @pytest.mark.asyncio

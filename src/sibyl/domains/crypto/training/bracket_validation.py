@@ -112,6 +112,20 @@ def decide_promotion(
             candidate.n_observations,
         )
 
+    # An incumbent that EXISTS but lacks a score (too few settled outcomes) must
+    # NOT fall through to the no-incumbent auto-promote branch — that would
+    # silently drop the comparative gate. Defer instead.
+    if incumbent is not None and inc_ic is None:
+        return PromoteDecision(
+            candidate.model_id,
+            False,
+            f"incumbent {incumbent.model_id} present but unscored "
+            f"(n_obs={incumbent.n_observations}); deferring — cannot compare",
+            candidate.ic,
+            inc_ic,
+            candidate.n_observations,
+        )
+
     if incumbent is not None and inc_ic is not None:
         if candidate.ic <= inc_ic + min_ic_improvement:
             return PromoteDecision(

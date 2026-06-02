@@ -83,6 +83,50 @@ class TestSerialization:
         restored = _deserialize_settlement(payload)
         assert restored.trace_id == "34393f90511d"
 
+    def test_bracket_geometry_roundtrip(self):
+        """Scalar-bracket geometry must survive the cross-process PG loop — else
+        the bracket remediation is silently undone on gmk (PgEventBus is live)."""
+        event = SettlementEvent(
+            contract_id="KXETH-26JUN0213-B2080",
+            predicted_prob=0.11,
+            outcome=False,
+            realized_pnl_cents=0,
+            side="yes",
+            domain="crypto",
+            settled_at=datetime(2026, 6, 2, 21, 0, tzinfo=UTC),
+            strike_type="between",
+            floor_strike=2070.0,
+            cap_strike=2089.99,
+        )
+        payload = _serialize_settlement(event)
+        assert payload["strike_type"] == "between"
+        assert payload["floor_strike"] == 2070.0
+        assert payload["cap_strike"] == 2089.99
+        restored = _deserialize_settlement(payload)
+        assert restored.strike_type == "between"
+        assert restored.floor_strike == 2070.0
+        assert restored.cap_strike == 2089.99
+
+    def test_bracket_geometry_omitted_when_none(self):
+        """Threshold events stay compact — no bracket keys."""
+        event = SettlementEvent(
+            contract_id="C001",
+            predicted_prob=0.5,
+            outcome=True,
+            realized_pnl_cents=0,
+            side="yes",
+            domain="test",
+            settled_at=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        payload = _serialize_settlement(event)
+        assert "strike_type" not in payload
+        assert "floor_strike" not in payload
+        assert "cap_strike" not in payload
+        # absent keys → None on the restored event
+        restored = _deserialize_settlement(payload)
+        assert restored.strike_type is None
+        assert restored.floor_strike is None
+
     def test_trace_id_omitted_when_none(self):
         """Don't bloat the payload with explicit nulls — drop the key."""
         event = SettlementEvent(

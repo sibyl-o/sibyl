@@ -93,10 +93,14 @@ def compute_flywheel_status(
         cid = row.get("contract_id")
         if not cid or not _is_crypto(cid):
             continue
-        decided_contracts.add(cid)
         mid = (row.get("signal") or {}).get("model_id")
+        # Scope to the requested challengers only — a shared ledger may carry
+        # rows from out-of-scope models (legacy/v16b) whose contracts the poller
+        # for THIS cohort can't clear, which would inflate distinct_decided +
+        # pending_settlement with an unclearable backlog.
         if mid in dec_counts:
             dec_counts[mid] += 1
+            decided_contracts.add(cid)
 
     out_counts: dict[str, int] = {m: 0 for m in model_ids}
     last_settled: dict[str, str | None] = {m: None for m in model_ids}

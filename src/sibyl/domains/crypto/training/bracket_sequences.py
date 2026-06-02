@@ -163,7 +163,11 @@ def build_training_sequences(
         )
         if seq is None:
             continue
-        label = 1.0 if float(closes[label_idx]) > strike else 0.0
+        # P(S >= K): non-strict to match Kalshi's settlement (a "greater" tail
+        # settles YES iff S >= floor) and the event_ladder docstring. Strict >
+        # would under-label the measure-zero at-strike case (real for discrete
+        # settlement prices).
+        label = 1.0 if float(closes[label_idx]) >= strike else 0.0
         rows.append(seq)
         labels.append(label)
         meta.append({"anchor_idx": anchor_idx, "strike": strike, "pct": pct, "label": label})

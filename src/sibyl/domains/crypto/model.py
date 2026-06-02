@@ -780,7 +780,16 @@ class CryptoPredictionModel(PredictionModel):
         self._spot_prices[asset.upper()] = price
 
     def set_volatility(self, asset: str, vol: float) -> None:
-        """Update the volatility for an asset."""
+        """Update the volatility for an asset.
+
+        Raises:
+            ValueError: If vol is NaN, negative, or zero. (Mirrors
+            ``set_spot_price``; vol<=0 would otherwise ZeroDivisionError in the
+            BS baseline's ``d2`` denominator and silently return a constant band
+            prob in ``_predict_between``.)
+        """
+        if not isinstance(vol, (int, float)) or math.isnan(vol) or vol <= 0:
+            raise ValueError(f"set_volatility: vol must be > 0, got {vol} for {asset}")
         self._vols[asset.upper()] = vol
 
     def _build_feature_sequence(
@@ -1541,7 +1550,10 @@ class CryptoPredictionModel(PredictionModel):
             )
         tte = self._time_to_expiry(metadata)
 
-        if floor is None or cap is None or spot <= 0:
+        if floor is None or cap is None or spot <= 0 or vol <= 0:
+            # vol<=0 would make lognormal_p_above degenerate to a flat 0.5 → a
+            # silent constant band prob; refuse instead (defensive — the setter
+            # also guards, but implied_vol from context could be 0).
             return {
                 "probability": 0.5,
                 "confidence": 0.0,

@@ -427,6 +427,15 @@ class CohortShadowDaemon:
                 context=context,
             )
 
+        # Cold-start guard: if NO boundary has a sequence (insufficient price
+        # history), every _p_above returns the uninformative 0.5 fallback and we
+        # would write all-0.5 band rows that later poison the tournament IC.
+        # Skip the event instead (matches _process_plain's no_sequence behavior).
+        if not any(v is not None for v in seq_by_boundary.values()):
+            for m in markets:
+                result.errors_by_contract[m.get("ticker", "?")] = "no_sequence"
+            return
+
         result.n_contracts_extracted += len(markets)
         result.events_processed += 1
         base_signal = self._base_signal_for(ref_meta.raw_id, ref_meta, spot)

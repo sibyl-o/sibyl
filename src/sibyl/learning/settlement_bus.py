@@ -422,6 +422,15 @@ class SettlementBus:
                             side=ev["side"],
                             domain=ev["domain"],
                             settled_at=datetime.fromisoformat(ev["settled_at"]),
+                            # Optional fields: _persist_queue uses asdict() which
+                            # serializes ALL of these, so replay must read them back
+                            # or a crash-restart silently strips trace_id/side_known
+                            # AND the bracket geometry (the remediation's payload).
+                            trace_id=ev.get("trace_id"),
+                            side_known=ev.get("side_known", True),
+                            strike_type=ev.get("strike_type"),
+                            floor_strike=ev.get("floor_strike"),
+                            cap_strike=ev.get("cap_strike"),
                         )
                     )
             # Clear the file after successful read

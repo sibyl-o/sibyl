@@ -183,6 +183,7 @@ class CryptoSettlementPoller:
         model_id: str,
         result: str,
         settled_at: datetime,
+        from_cache: bool = False,
     ) -> dict[str, Any]:
         """Outcome row matching ValidatorOutcomeRecorder._build_outcome_row schema."""
         signal = decision.get("signal") or {}
@@ -206,7 +207,7 @@ class CryptoSettlementPoller:
             "actual_outcome_yes": outcome_yes,
             "outcome_correct": outcome_correct,
             "realized_pnl_cents": 0,  # shadow cohort holds no position
-            "from_cache": False,
+            "from_cache": from_cache,
         }
 
     # ── main poll ────────────────────────────────────────────────────
@@ -240,6 +241,7 @@ class CryptoSettlementPoller:
 
             # Result: cache first, then live fetch.
             res = cache.get(cid)
+            was_cached = res is not None
             if res is None:
                 try:
                     res = await self._fetch_result(cid)
@@ -269,7 +271,9 @@ class CryptoSettlementPoller:
             result.n_settled += 1
             for model_id in pending_models:
                 rows_to_write.append(
-                    self._build_row(by_model[model_id], cid, model_id, res, settle_utc)
+                    self._build_row(
+                        by_model[model_id], cid, model_id, res, settle_utc, from_cache=was_cached
+                    )
                 )
 
         if rows_to_write:

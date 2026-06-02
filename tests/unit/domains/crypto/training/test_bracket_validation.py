@@ -95,3 +95,12 @@ class TestDecidePromotion:
         d = decide_promotion(cand, None, min_observations=100, min_ic_floor=0.5)
         assert d.promote is True
         assert "no incumbent" in d.reason
+
+    def test_incumbent_present_but_unscored_defers(self):
+        # A data-sparse incumbent (ic=None) must NOT fall through to the
+        # no-incumbent auto-promote branch — that silently drops the gate.
+        cand = ChallengerScore("c", ic=0.85, n_observations=150, n_tickers=150)
+        inc = ChallengerScore("i", ic=None, n_observations=40, n_tickers=40)
+        d = decide_promotion(cand, inc, min_observations=100)
+        assert d.promote is False
+        assert "unscored" in d.reason or "cannot compare" in d.reason
