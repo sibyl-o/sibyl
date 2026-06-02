@@ -54,6 +54,7 @@ __all__ = [
     "reconcile_on_boot",
     "seed_events_from_tracker",
     "seed_realized_baseline",
+    "seed_genesis_marker",
 ]
 
 
@@ -265,6 +266,44 @@ def seed_realized_baseline(
             realized_pnl_cents=int(realized_pnl_cents),
             occurred_at=occurred_at,
             idempotency_key=f"seed-realized|{domain}",
+        )
+    ]
+
+
+def seed_genesis_marker(
+    domain: str,
+    occurred_at: datetime,
+    *,
+    account: str = "paper",
+) -> list[LedgerEvent]:
+    """A single zero-value ``adjustment`` marking a book that is at zero-state.
+
+    A real book with no open positions and no realized P&L (e.g. a fresh horizon
+    cohort, or a residual book that hasn't closed anything yet) seeds NO events —
+    its log would stay empty, which the soak reports as ``skipped`` and the
+    ``--require-all`` cutover gate treats as a FAILURE (it can't tell "empty
+    because zero-state" from "empty because un-instrumented"). This emits one
+    explicit genesis event so the log is non-empty: folded via
+    ``record_adjustment(0)`` it moves neither cash nor realized, so the fold
+    reproduces the zero-state checkpoint EXACTLY (both deltas 0) and the gate
+    passes. Forward activity appends real events on top — the genesis stays a
+    harmless no-op. Idempotent per ``(domain, account)``.
+
+    Use only for NON-excluded books that would otherwise seed nothing; an
+    excluded book (no money to reconcile, e.g. signal-only) is left empty.
+    """
+    return [
+        LedgerEvent(
+            domain=domain,
+            account=account,
+            event_type="adjustment",
+            contract_id="__seed_genesis__",
+            side="",
+            quantity=0,
+            price_cents=0,
+            realized_pnl_cents=0,
+            occurred_at=occurred_at,
+            idempotency_key=f"seed-genesis|{domain}",
         )
     ]
 

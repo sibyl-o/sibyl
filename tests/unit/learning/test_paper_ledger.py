@@ -20,6 +20,7 @@ from sibyl.learning.paper_ledger import (
     load_events,
     reconcile_on_boot,
     seed_events_from_tracker,
+    seed_genesis_marker,
     seed_realized_baseline,
 )
 from sibyl.markets.base import Side
@@ -445,6 +446,58 @@ def test_seed_realized_baseline_residual_book_matches():
     ok, detail = fold_realized_matches("equities", 6000, db=db)
     assert ok, detail
     assert detail["fold_realized_cents"] == 6000
+
+
+def test_genesis_marker_folds_to_zero_state_tracker():
+    """A zero-state tracker book (no positions, 0 realized) seeds nothing, so it
+    gets a genesis marker — the fold of which reproduces the zero-state EXACTLY,
+    so the --require-all gate passes instead of treating an empty log as failure."""
+    db = _FakeDB()
+    live = PnLTracker(initial_equity_cents=100_000)  # fresh — no fills, 0 realized
+    for ev in seed_genesis_marker("mlb", TS):
+        append_event(ev, db=db)
+    ok, detail = fold_matches_tracker("mlb", live, db=db)
+    assert ok, detail
+    assert "skipped" not in detail  # log is non-empty → really validated, not vacuous
+    assert detail["cash_delta_cents"] == 0
+    assert detail["realized_delta_cents"] == 0
+
+
+def test_genesis_marker_folds_to_zero_realized_residual():
+    """A residual book with 0 realized (equities/mm before any close) — the
+    genesis marker makes fold_realized_matches pass (0 == 0) on a non-empty log."""
+    db = _FakeDB()
+    for ev in seed_genesis_marker("mm_economics", TS):
+        append_event(ev, db=db)
+    ok, detail = fold_realized_matches("mm_economics", 0, db=db)
+    assert ok, detail
+    assert "skipped" not in detail
+    assert detail["fold_realized_cents"] == 0
+
+
+def test_genesis_marker_is_idempotent():
+    db = _FakeDB()
+    marker = seed_genesis_marker("mlb", TS)
+    for ev in marker:
+        append_event(ev, db=db)
+    for ev in marker:
+        assert append_event(ev, db=db) is False
+    assert len(load_events("mlb", db=db)) == 1
+
+
+def test_genesis_marker_is_noop_under_forward_activity():
+    """Forward fills appended after the genesis marker still reconcile — the
+    genesis is a harmless zero no-op the fold absorbs."""
+    db = _FakeDB()
+    live = PnLTracker(initial_equity_cents=100_000)
+    for ev in seed_genesis_marker("mlb", TS):
+        append_event(ev, db=db)
+    # The book then opens a position; the live producer logs the fill.
+    live.record_fill("Y", Side.YES, 40, 10)
+    append_event(LedgerEvent("mlb", "fill", "Y", "yes", 10, 40, TS, "fwd|Y|1"), db=db)
+    ok, detail = fold_matches_tracker("mlb", live, db=db)
+    assert ok, detail
+    assert detail["cash_delta_cents"] == 0
 
 
 def test_append_fail_soft_on_db_error():
