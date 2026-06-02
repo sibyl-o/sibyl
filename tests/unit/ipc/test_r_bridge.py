@@ -14,6 +14,11 @@ import pytest
 
 from sibyl.ipc import r_bridge
 
+# Spawning the real warm Rscript worker (R startup + library load) legitimately
+# exceeds the global 30s pytest-timeout when the 8-runner CI pool is saturated
+# (these were recurring load-induced timeout flakes). A real hang still trips at 120s.
+pytestmark = pytest.mark.timeout(120)
+
 
 def _make_bridge() -> r_bridge.RBridge:
     try:
