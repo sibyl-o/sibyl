@@ -278,3 +278,103 @@ class TestMambaTrainer:
             n_layers=1,
         )
         assert model.is_fitted
+
+
+def _make_large_scale_df(n: int = 240, n_features: int = 8):
+    """Synthetic panel with wildly different feature scales — the bug trigger.
+
+    Mixes price-like (~5e4), volume-like (~1e9), and return-like (~1e-2)
+    features the way the real crypto panel does. Unnormalized, these saturate
+    the Mamba SSM scan.
+    """
+    rng = np.random.RandomState(7)
+    cols = [f"feat_{i}" for i in range(n_features)]
+    data: dict[str, np.ndarray] = {}
+    scales = [5e4, 1e9, 1e-2, 1e6, 1.0, 5e4, 1e-3, 1e8][:n_features]
+    # Label weakly depends on a normalized combination so there IS learnable
+    # signal once scales are removed (so a healthy model can spread its probs).
+    z = np.zeros(n)
+    for col, sc in zip(cols, scales):
+        x = rng.randn(n).astype(np.float64) * sc + sc
+        data[col] = x.astype(np.float32)
+        z += (x - x.mean()) / (x.std() + 1e-9)
+    prob = 1.0 / (1.0 + np.exp(-z / np.sqrt(n_features)))
+    data["label"] = (rng.rand(n) < prob).astype(np.float32)
+    data["as_of"] = pd.date_range("2024-01-01", periods=n, freq="h")
+    return pd.DataFrame(data), cols
+
+
+class TestMambaNormalization:
+    """Regression: unnormalized large-scale inputs saturated the SSM → output
+    pinned at ~0 (crypto_mamba_v17 emitted ~0.0 over 89k live decisions,
+    2026-06-02). The trainer now fits a SequenceNormalizer."""
+
+    def test_normalizer_fitted_and_attached(self) -> None:
+        df, cols = _make_large_scale_df()
+        model = MambaTrainer().train(
+            df=df, feature_cols=cols, lookback=8, n_epochs=4, patience=3,
+            d_model=8, d_inner=16, d_state=8, n_layers=1,
+        )
+        assert model._normalizer is not None
+        assert model._normalizer.mean.shape == (len(cols),)
+        # The large-scale feature's fitted mean must reflect the raw scale.
+        assert model._normalizer.std.max() > 1e3  # captured a big-scale feature
+
+    def test_predictions_not_pinned_on_large_scale_inputs(self) -> None:
+        """With normalization, varied large-scale inputs yield varied probs —
+        NOT a single saturated value."""
+        df, cols = _make_large_scale_df()
+        model = MambaTrainer().train(
+            df=df, feature_cols=cols, lookback=8, n_epochs=8, patience=4,
+            d_model=16, d_inner=32, d_state=8, n_layers=2,
+        )
+        # Score many DISTINCT large-scale sequences from the panel.
+        feats = df[cols].values.astype(np.float32)
+        probs = np.array(
+            [model.predict_single(feats[i - 8 : i]) for i in range(8, len(feats))]
+        )
+        assert np.isfinite(probs).all()
+        # All in (0,1) and NOT collapsed to a single value (the bug signature).
+        assert probs.min() >= 0.0 and probs.max() <= 1.0
+        assert len(np.unique(np.round(probs, 3))) >= 5, (
+            f"predictions collapsed to {len(np.unique(np.round(probs, 3)))} distinct "
+            f"values (std={probs.std():.4f}) — saturation not fixed"
+        )
+        assert probs.std() > 0.01, f"std={probs.std():.4f} too low — still pinned"
+
+    def test_normalizer_survives_save_load(self, tmp_path) -> None:
+        df, cols = _make_large_scale_df()
+        model = MambaTrainer().train(
+            df=df, feature_cols=cols, lookback=8, n_epochs=3, patience=2,
+            d_model=8, d_inner=16, d_state=8, n_layers=1,
+        )
+        save_dir = tmp_path / "mamba"
+        model.save(str(save_dir))
+        assert "normalizer" in json.loads((save_dir / "config.json").read_text())
+        reloaded = MambaCryptoModel.load(str(save_dir))
+        assert reloaded._normalizer is not None
+        np.testing.assert_allclose(
+            reloaded._normalizer.mean, model._normalizer.mean, rtol=1e-5
+        )
+        # Same input → same prediction across save/load (stats applied identically).
+        seq = df[cols].values[:8].astype(np.float32)
+        assert abs(model.predict_single(seq) - reloaded.predict_single(seq)) < 1e-5
+
+    def test_legacy_model_without_normalizer_still_loads(self, tmp_path) -> None:
+        """A model saved before normalization (no 'normalizer' key) loads with
+        _normalizer=None and runs as identity — backward compatible."""
+        df, cols = _make_large_scale_df(n=120)
+        model = MambaTrainer().train(
+            df=df, feature_cols=cols, lookback=8, n_epochs=2, patience=2,
+            d_model=8, d_inner=16, d_state=8, n_layers=1,
+        )
+        save_dir = tmp_path / "mamba_legacy"
+        model.save(str(save_dir))
+        # Strip the normalizer key to simulate a legacy artifact.
+        cfg = json.loads((save_dir / "config.json").read_text())
+        cfg.pop("normalizer", None)
+        (save_dir / "config.json").write_text(json.dumps(cfg))
+        reloaded = MambaCryptoModel.load(str(save_dir))
+        assert reloaded._normalizer is None
+        p = reloaded.predict_single(df[cols].values[:8].astype(np.float32))
+        assert 0.0 <= p <= 1.0
