@@ -74,6 +74,20 @@ def _live_books(data_dir: Path) -> list[tuple[Path, str]]:
     return [(data_dir / "live_state.json", "crypto")]
 
 
+# Books deliberately OUT of the --require-all cutover gate (ADR-009 PR-C audit).
+# These have no money to reconcile, so an empty log is EXPECTED, not a blocker:
+#   - harvester: stale — the EdgeHarvester standalone loop has no running service.
+#   - weather_fx: signal-only — the ForecastEx book generates signals but executes
+#     no trades (realized always 0, no positions), so there is nothing to fold.
+# Every other book either flows through LiveTrader (fill/settlement producers) or
+# has a residual 'adjustment' producer (equities, copy, vrp, mm_*). Extend at the
+# CLI with --exclude domain[,domain...].
+_DEFAULT_EXCLUDED: dict[str, str] = {
+    "harvester": "stale — EdgeHarvester standalone loop, no running service",
+    "weather_fx": "signal-only — ForecastEx book executes no trades (realized always 0)",
+}
+
+
 def _broker_leg(domain: str, data_dir: Path) -> dict[str, Any] | None:
     """Read the latest broker-reconciliation verdict for a domain (phase 4).
 
@@ -173,6 +187,7 @@ def run_soak(
     db: object | None = None,
     include_copy_book: bool = True,
     include_live_books: bool = True,
+    exclude: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Fold the shadow log per book and compare to the live tracker/snapshot.
 
@@ -226,6 +241,14 @@ def run_soak(
             r["broker_leg"] = leg
             if not leg["clean"]:
                 r["ok"] = False
+
+    # Tag books that are deliberately out of the cutover gate (PR-C audit): a
+    # skipped/empty log on these is EXPECTED, so --require-all won't fail on them.
+    excluded = _DEFAULT_EXCLUDED if exclude is None else exclude
+    for r in results:
+        reason = excluded.get(r.get("domain", ""))
+        if reason is not None:
+            r["excluded"] = reason
     return results
 
 
@@ -265,9 +288,24 @@ def main(argv: list[str] | None = None) -> int:
             "non-empty, matching log, so cutover can't proceed on partial data."
         ),
     )
+    p.add_argument(
+        "--exclude",
+        default="",
+        help=(
+            "Comma-separated domains to exclude from the --require-all gate (added "
+            f"to the defaults: {','.join(sorted(_DEFAULT_EXCLUDED))}). An excluded "
+            "book's empty log is expected, not a cutover blocker."
+        ),
+    )
     args = p.parse_args(argv)
 
-    results = run_soak(tolerance_cents=args.tolerance)
+    exclude = dict(_DEFAULT_EXCLUDED)
+    for dom in args.exclude.split(","):
+        dom = dom.strip()
+        if dom:
+            exclude.setdefault(dom, "operator --exclude")
+
+    results = run_soak(tolerance_cents=args.tolerance, exclude=exclude)
     drifted = [r for r in results if not r.get("ok")]
     # audit M2: a book with an empty log folds to (True, {skipped}) — a vacuous
     # pass. If EVERY book is skipped the soak validates nothing, yet returned a
@@ -287,7 +325,9 @@ def main(argv: list[str] | None = None) -> int:
         # A skipped book (empty log) is acceptable during the soak but NOT at
         # the cutover gate — cutover on a partial log is exactly the
         # clobber-risk reconcile_on_boot's completeness guard protects against.
-        skipped = [r for r in results if "skipped" in r]
+        # EXCEPT books deliberately excluded (no money to reconcile) — their
+        # empty log is expected (PR-C audit).
+        skipped = [r for r in results if "skipped" in r and "excluded" not in r]
         for r in skipped:
             if r not in drifted:
                 drifted.append(r)
@@ -299,6 +339,7 @@ def main(argv: list[str] | None = None) -> int:
                     "results": results,
                     "n_drifted": len(drifted),
                     "n_skipped": n_skipped,
+                    "n_excluded": sum(1 for r in results if "excluded" in r),
                     "all_skipped": all_skipped,
                     "health": health,
                 },
@@ -308,7 +349,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         for r in results:
-            if "skipped" in r:
+            if "excluded" in r:
+                logger.info("%s: excluded from gate (%s)", r["book"], r["excluded"])
+            elif "skipped" in r:
                 logger.info("%s: skipped (%s)", r["book"], r["skipped"])
             elif r["ok"]:
                 logger.info(

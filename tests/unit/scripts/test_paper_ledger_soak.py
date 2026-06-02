@@ -500,6 +500,80 @@ def test_require_all_passes_when_all_books_match(tmp_path: Path, monkeypatch: py
     assert soak.main(["--json", "--no-webhook", "--require-all"]) == 0
 
 
+def test_default_excluded_book_is_tagged(tmp_path: Path):
+    """PR-C: a default-excluded book (weather_fx) is tagged 'excluded' in results."""
+    import json as _json
+
+    data = tmp_path / "data"
+    data.mkdir(parents=True)
+    (data / "paper_weather_fx_state.json").write_text(
+        _json.dumps({"initial_equity_cents": 100_000, "realized_pnl_cents": 0, "positions": {}})
+    )
+    results = soak.run_soak(data, tolerance_cents=5, db=_FakeDB(), include_copy_book=False)
+    wfx = next(r for r in results if r["domain"] == "weather_fx")
+    assert "excluded" in wfx
+    assert "signal-only" in wfx["excluded"]
+
+
+def test_require_all_passes_with_excluded_empty_book(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """PR-C: --require-all does NOT fail on an excluded book's empty log."""
+    import json as _json
+
+    data = tmp_path / "data"
+    data.mkdir(parents=True)
+    # excluded book (weather_fx): empty log — would normally fail --require-all.
+    (data / "paper_weather_fx_state.json").write_text(
+        _json.dumps({"initial_equity_cents": 100_000, "realized_pnl_cents": 0, "positions": {}})
+    )
+    # a matched crypto book so the rest of the gate is clean.
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("X", Side.YES, 60, 10)
+    _write_checkpoint(data, "crypto", live)
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(data))
+    monkeypatch.setenv("SIBYL_COPY_STATE_PATH", str(tmp_path / "no_copy.json"))
+
+    db = _FakeDB()
+    for ev in seed_events_from_tracker("crypto", live, TS):
+        append_event(ev, db=db)
+    orig = soak.run_soak
+    monkeypatch.setattr(
+        soak,
+        "run_soak",
+        lambda *a, **k: orig(
+            data, tolerance_cents=5, db=db, include_copy_book=False, exclude=k.get("exclude")
+        ),
+    )
+    # crypto matches + weather_fx excluded → cutover gate passes.
+    assert soak.main(["--json", "--no-webhook", "--require-all"]) == 0
+
+
+def test_require_all_custom_exclude_unblocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """PR-C: --exclude <domain> drops a book from the gate (its empty log no
+    longer fails --require-all)."""
+    data = tmp_path / "data"
+    live = PnLTracker(initial_equity_cents=100_000)
+    live.record_fill("X", Side.YES, 60, 10)
+    _write_checkpoint(data, "crypto", live)
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(data))
+    monkeypatch.setenv("SIBYL_COPY_STATE_PATH", str(tmp_path / "no_copy.json"))
+
+    db = _FakeDB()  # NO events → crypto is "skipped"
+    orig = soak.run_soak
+    monkeypatch.setattr(
+        soak,
+        "run_soak",
+        lambda *a, **k: orig(
+            data, tolerance_cents=5, db=db, include_copy_book=False, exclude=k.get("exclude")
+        ),
+    )
+    # Without exclude: crypto skipped → cutover gate fails.
+    assert soak.main(["--json", "--no-webhook", "--require-all"]) == 1
+    # With --exclude crypto: its empty log is no longer a failure → passes.
+    assert soak.main(["--json", "--no-webhook", "--require-all", "--exclude", "crypto"]) == 0
+
+
 def test_soak_live_book_folds_against_live_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """ADR-009 A1: a live book (data/live_state.json) folds against account='live'."""
     data = tmp_path / "data"
