@@ -1,8 +1,12 @@
 """Widen model_registry.status CHECK to match VALID_STATUSES.
 
-Revision ID: 029
-Revises: 028
+Revision ID: 031
+Revises: 030
 Create Date: 2026-06-01
+
+(Renumbered 029 → 031 after a parallel-merge race put two revision-029
+migrations on main — 029_positions_ledger_mark landed alongside this one.
+Re-chained onto 030 to linearize the history.)
 
 The ``model_registry.status`` CHECK created in 003 listed only four statuses
 (production / staging / deprecated / experimental). Three more were later added
@@ -26,8 +30,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision: str = "029"
-down_revision: str | None = "028"
+revision: str = "031"
+down_revision: str | None = "030"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
