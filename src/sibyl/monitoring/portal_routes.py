@@ -4086,11 +4086,15 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             return {"traders": [], "count": 0, "error": _safe_error(exc)}
         traders: list[dict[str, Any]] = []
         for s in states:
-            equity = (
-                int(s.get("initial_equity_cents") or 0)
-                + int(s.get("realized_pnl_cents") or 0)
-                + int(s.get("unrealized_pnl_cents") or 0)
-            )
+            # Use the reader's persisted-preferred equity_cents (broker
+            # portfolio_value for the equities book — captures dividends/fees),
+            # matching /api/portal/paper_trading. Audit H5: this endpoint and
+            # equities-horizons recomputed initial+realized+unrealized and silently
+            # dropped dividends/fees, so the same book showed two different NAVs on
+            # the same paper-trading page. read_paper_states always sets
+            # equity_cents (= persisted, else the same recompute), so this is the
+            # single source.
+            equity = int(s.get("equity_cents") or 0)
             traders.append(
                 {
                     "label": s.get("label") or s.get("version"),
@@ -4996,8 +5000,15 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             history = blob.get("pnl_history") or []
             # Compact: keep at most last 252 points (1 trading year)
             history_compact = history[-252:] if len(history) > 252 else history
+            # Prefer the persisted equity_cents (broker portfolio_value —
+            # dividends/fees included) over the recompute, so the horizons strip
+            # agrees with the paper_trading strip on the same page (audit H5).
+            # This endpoint reads the raw blob (not read_paper_states), so older
+            # books without the field fall back to the recompute.
             equity = (
-                int(blob.get("initial_equity_cents") or 0)
+                int(blob["equity_cents"])
+                if blob.get("equity_cents") is not None
+                else int(blob.get("initial_equity_cents") or 0)
                 + int(blob.get("realized_pnl_cents") or 0)
                 + int(blob.get("unrealized_pnl_cents") or 0)
             )
