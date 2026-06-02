@@ -63,12 +63,28 @@
     return `<span class="${cls}">${App.escapeHtml(txt)} ago</span>`;
   }
 
-  function renderStrip(summary) {
+  // Sum market value + unrealized over positions that carry a mark. Returns
+  // {value, basis, unreal, marked, total} so callers can show "worth" + coverage.
+  function valueAgg(positions) {
+    let value = 0, basis = 0, unreal = 0, marked = 0;
+    for (const p of positions || []) {
+      basis += p.local_basis_cents || 0;
+      if (p.market_value_cents != null) {
+        value += p.market_value_cents;
+        unreal += (p.unrealized_pnl_cents || 0);
+        marked++;
+      }
+    }
+    return { value, basis, unreal, marked, total: (positions || []).length };
+  }
+
+  function renderStrip(summary, positions) {
     const strip = document.getElementById("pos-strip");
     if (!strip) return;
     const byAccount = summary.by_account || {};
     const nAccounts = Object.keys(byAccount).length;
     const liveCount = Object.keys(byAccount).filter(isLive).reduce((s, a) => s + byAccount[a], 0);
+    const agg = valueAgg(positions);
     W.StatCard.render(strip.querySelector("[data-stat=pos-total]"), {
       title: "OPEN POSITIONS",
       value: String(summary.n_positions ?? 0),
@@ -79,10 +95,15 @@
       value: String(nAccounts),
       delta: Object.keys(byAccount).filter(isLive).join(" ") || "no live books",
     });
+    // "Worth": sum of marked market value. delta carries cost basis + unrealized
+    // + how many positions are actually marked (the rest show cost only).
     W.StatCard.render(strip.querySelector("[data-stat=pos-basis]"), {
-      title: "TOTAL COST BASIS",
-      value: fmtCents(summary.total_basis_cents),
-      delta: "what positions cost (not worth)",
+      title: agg.marked > 0 ? "MARKET VALUE" : "TOTAL COST BASIS",
+      value: agg.marked > 0 ? fmtCents(agg.value) : fmtCents(summary.total_basis_cents),
+      valueClass: agg.marked > 0 && agg.unreal !== 0 ? (agg.unreal > 0 ? "pos" : "neg") : undefined,
+      delta: agg.marked > 0
+        ? `cost ${fmtCents(agg.basis)} · unreal ${App.fmtUSDDelta(agg.unreal / 100)} · ${agg.marked}/${agg.total} marked`
+        : "what positions cost (marks pending)",
     });
     const breaches = summary.drift_breach_count ?? 0;
     W.StatCard.render(strip.querySelector("[data-stat=pos-drift]"), {
@@ -133,6 +154,7 @@
     for (const acct of accounts) {
       const rows = groups[acct];
       const basis = rows.reduce((s, r) => s + (r.local_basis_cents || 0), 0);
+      const agg = valueAgg(rows);
       // DOM construction (not innerHTML) so the LIVE/paper badge + account name
       // are set via textContent — XSS-safe and clears the innerHTML-escape lint.
       const widget = document.createElement("div");
@@ -149,7 +171,9 @@
       titleSpan.appendChild(document.createTextNode(" " + acct));
       const metaSpan = document.createElement("span");
       metaSpan.className = "muted";
-      metaSpan.textContent = `${rows.length} positions · cost ${fmtCents(basis)}`;
+      metaSpan.textContent = agg.marked > 0
+        ? `${rows.length} positions · value ${fmtCents(agg.value)} · unreal ${App.fmtUSDDelta(agg.unreal / 100)} · cost ${fmtCents(agg.basis)}`
+        : `${rows.length} positions · cost ${fmtCents(basis)}`;
       header.appendChild(titleSpan);
       header.appendChild(metaSpan);
       const body = document.createElement("div");
@@ -170,6 +194,14 @@
           { key: "local_qty", label: "Qty", num: true },
           { key: "local_basis_cents", label: "Cost basis",
             render: r => App.escapeHtml(fmtCents(r.local_basis_cents)) },
+          { key: "market_value_cents", label: "Value (MTM)",
+            render: r => r.market_value_cents == null
+              ? `<span class="muted">—</span>`
+              : `<strong>${App.escapeHtml(fmtCents(r.market_value_cents))}</strong>` },
+          { key: "unrealized_pnl_cents", label: "Unreal",
+            render: r => r.unrealized_pnl_cents == null
+              ? "—"
+              : `<span class="${r.unrealized_pnl_cents >= 0 ? "pos" : "neg"}">${App.escapeHtml(App.fmtUSDDelta(r.unrealized_pnl_cents / 100))}</span>` },
           { key: "broker_qty", label: "Broker qty",
             render: r => r.broker_qty == null ? "—" : String(r.broker_qty) },
           { key: "drift_qty", label: "Drift",
@@ -193,7 +225,7 @@
     try {
       const data = await App.fetchJSON(url);
       const summary = data.summary || {};
-      renderStrip(summary);
+      renderStrip(summary, data.positions || []);
       renderAccountFilter(summary.by_account || {});
       renderAccounts(data.positions || []);
       const asof = document.getElementById("pos-asof");

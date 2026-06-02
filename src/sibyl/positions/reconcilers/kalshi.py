@@ -67,6 +67,28 @@ def _classify_kalshi_ticker(ticker: str) -> str:
     return inferred or "other"
 
 
+def _yes_no_mark_cents(md: Any, side_str: str) -> int | None:
+    """Current per-unit mark for a held Kalshi side, from its MarketData.
+
+    Kalshi quotes the YES leg 1-99¢; a held NO contract is worth ``100 - YES``.
+    Prefer the YES mid (bid/ask); fall back to last trade. Returns None when no
+    usable price exists (so the reconciler leaves the row unmarked rather than
+    fabricating a value — dashboard audit C1).
+    """
+    bid = getattr(md, "yes_bid_cents", 0) or 0
+    ask = getattr(md, "yes_ask_cents", 0) or 0
+    last = getattr(md, "last_price_cents", 0) or 0
+    if bid > 0 and ask > 0 and bid <= ask:
+        yes_mid = (bid + ask) / 2.0
+    elif last > 0:
+        yes_mid = float(last)
+    else:
+        return None
+    yes_mid = max(1.0, min(99.0, yes_mid))
+    mark = yes_mid if side_str == "YES" else 100.0 - yes_mid
+    return int(round(mark))
+
+
 class KalshiReconciler(Reconciler):
     name = "kalshi"
 
@@ -103,8 +125,24 @@ class KalshiReconciler(Reconciler):
             result.finished_at = datetime.now(UTC)
             return result
 
+        # Fetch positions AND their current marks in ONE event loop: KalshiClient
+        # holds a persistent httpx.AsyncClient bound to its loop, so a second
+        # asyncio.run() would hit a closed loop. Mark fetches are per-position and
+        # individually fail-soft (a price miss leaves that row unmarked, NULL).
+        async def _collect() -> tuple[list[Any], dict[tuple[str, str], int | None]]:
+            poss = await client.get_positions()
+            marks: dict[tuple[str, str], int | None] = {}
+            for p in poss:
+                s = p.side.value.upper() if hasattr(p.side, "value") else str(p.side).upper()
+                try:
+                    md = await client.get_market_data(p.contract_id)
+                    marks[(p.contract_id, s)] = _yes_no_mark_cents(md, s)
+                except Exception:  # noqa: BLE001 — a single mark miss never fails the reconcile
+                    marks[(p.contract_id, s)] = None
+            return poss, marks
+
         try:
-            positions = asyncio.run(client.get_positions())
+            positions, marks = asyncio.run(_collect())
         except Exception as exc:  # noqa: BLE001
             result.errors.append(f"kalshi get_positions failed: {exc}")
             result.finished_at = datetime.now(UTC)
@@ -139,6 +177,16 @@ class KalshiReconciler(Reconciler):
                     broker_basis_cents=basis_cents,
                     ts=broker_ts,
                 )
+                # Mark-to-market (audit C1): the live YES/NO mid fetched above.
+                mark = marks.get((pos.contract_id, side_str))
+                if mark is not None:
+                    self._ledger.apply_mark(
+                        account=self.account,
+                        contract_id=pos.contract_id,
+                        side=side_str,
+                        mark_cents=mark,
+                        ts=broker_ts,
+                    )
                 if updated:
                     result.rows_updated += 1
                 else:

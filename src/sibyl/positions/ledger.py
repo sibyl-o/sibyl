@@ -76,6 +76,10 @@ class Position:
     version: int
     extras: dict[str, Any] = field(default_factory=dict)
     created_at: datetime | None = None
+    # Current per-unit mark (mid) in cents + when it was fetched. NULL = unmarked
+    # (dashboard audit C1). market_value/unrealized are derived from it in to_dict.
+    mark_cents: int | None = None
+    mark_ts: datetime | None = None
 
     @classmethod
     def from_row(cls, row: tuple[Any, ...]) -> Position:
@@ -99,6 +103,8 @@ class Position:
             version=row[15],
             extras=row[16] if isinstance(row[16], dict) else json.loads(row[16] or "{}"),
             created_at=row[17],
+            mark_cents=row[18] if len(row) > 18 else None,
+            mark_ts=row[19] if len(row) > 19 else None,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -125,6 +131,19 @@ class Position:
             "drift_cents": self.drift_cents,
             "version": self.version,
             "extras": self.extras,
+            # Current mark + derived market value / unrealized P&L (audit C1).
+            # market_value = mark × local_qty; None when the row is unmarked, so
+            # the dashboard renders "—" rather than a fabricated value.
+            "mark_cents": self.mark_cents,
+            "mark_ts": self.mark_ts.isoformat() if self.mark_ts else None,
+            "market_value_cents": (
+                self.mark_cents * self.local_qty if self.mark_cents is not None else None
+            ),
+            "unrealized_pnl_cents": (
+                self.mark_cents * self.local_qty - self.local_basis_cents
+                if self.mark_cents is not None
+                else None
+            ),
         }
 
 
@@ -132,7 +151,8 @@ _COLUMNS = (
     "id, domain, account, broker, contract_id, side, "
     "local_qty, local_basis_cents, local_updated_ts, local_source, "
     "broker_qty, broker_basis_cents, broker_reconciled_ts, "
-    "drift_qty, drift_cents, version, extras, created_at"
+    "drift_qty, drift_cents, version, extras, created_at, "
+    "mark_cents, mark_ts"
 )
 
 
@@ -273,6 +293,40 @@ class PositionsLedger:
                 WHERE account = %s AND contract_id = %s AND side = %s
                 """,
                 (broker_qty, broker_basis_cents, ts, account, contract_id, side),
+            )
+            return bool(cur.rowcount > 0)
+
+    def apply_mark(
+        self,
+        *,
+        account: str,
+        contract_id: str,
+        side: str,
+        mark_cents: int,
+        ts: datetime | None = None,
+    ) -> bool:
+        """Update the current per-unit mark (mid) for a position. Returns True iff
+        a row exists (dashboard audit C1).
+
+        Marks refresh independently of qty/basis — a reconcile may re-price an
+        unchanged position — so this is a separate UPDATE rather than folded into
+        :meth:`upsert`/:meth:`apply_broker_truth`. ``mark_cents`` is per-unit; the
+        read path derives ``market_value = mark_cents × local_qty``. Fail-soft at
+        the caller: a reconciler that can't fetch a price simply doesn't call this,
+        leaving the row unmarked (NULL) rather than fabricating a value.
+        """
+        if side not in VALID_SIDES:
+            raise ValueError(f"unknown side {side!r}; expected one of {sorted(VALID_SIDES)}")
+        ts = ts or datetime.now(UTC)
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE positions_ledger SET
+                    mark_cents = %s,
+                    mark_ts = %s
+                WHERE account = %s AND contract_id = %s AND side = %s
+                """,
+                (int(mark_cents), ts, account, contract_id, side),
             )
             return bool(cur.rowcount > 0)
 

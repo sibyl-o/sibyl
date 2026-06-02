@@ -191,6 +191,11 @@ class Position:
     # IBKR → us_equity/us_option/crypto_futures via sec_type+exchange.
     asset_class: str = ""
     multiplier: int = 1  # Contract point-value multiplier (1 for spot/prediction; ES=50, ZN=10)
+    # Current per-unit mark (mid/last) in cents, when the broker's positions API
+    # returns it (e.g. Alpaca current_price). None when unavailable — the
+    # positions reconciler then leaves the ledger row unmarked rather than
+    # fabricating a value (dashboard audit C1).
+    current_price_cents: int | None = None
 
     @property
     def cost_basis_cents(self) -> int:
