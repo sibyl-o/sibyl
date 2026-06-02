@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl crypto shadow-settlement poller (closes the v17 cohort flywheel)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Zombie guard: never run from a stale checkout (see docs/zombie_check).
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/run_crypto_settlement_poller.py
+
+[Install]
+WantedBy=default.target
