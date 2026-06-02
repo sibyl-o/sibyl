@@ -701,6 +701,68 @@ class TestReconciliation:
         mocks["client"].get_positions.assert_called()
         mocks["client"].get_balance_cents.assert_called()
 
+    async def test_fallback_polls_all_venues(self):
+        """D11: the reconciler-less fallback must poll EVERY venue in
+        self._clients, not just the primary — otherwise multi-venue
+        (ibkr+kraken) drift is invisible."""
+        import asyncio
+
+        trader, mocks = _make_trader()
+        assert trader._reconciler is None
+
+        # Add a second venue alongside the primary.
+        secondary = AsyncMock(spec=MarketClient)
+        secondary.get_positions = AsyncMock(return_value=[])
+        secondary.get_balance_cents = AsyncMock(return_value=42_000)
+        trader._clients = dict(trader._clients)
+        trader._clients["kraken"] = secondary
+
+        trader._running = True
+        trader._config.reconciliation_interval_seconds = 0.01
+
+        task = asyncio.create_task(trader._reconciliation_loop())
+        await asyncio.sleep(0.05)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        # BOTH venues queried (pre-D11 only the primary was).
+        mocks["client"].get_positions.assert_called()
+        mocks["client"].get_balance_cents.assert_called()
+        secondary.get_positions.assert_called()
+        secondary.get_balance_cents.assert_called()
+
+    async def test_fallback_one_venue_failure_does_not_block_others(self):
+        """A failing venue in the fallback must not abort the whole sweep."""
+        import asyncio
+
+        trader, mocks = _make_trader()
+        assert trader._reconciler is None
+
+        bad = AsyncMock(spec=MarketClient)
+        bad.get_positions = AsyncMock(side_effect=RuntimeError("venue down"))
+        bad.get_balance_cents = AsyncMock(return_value=0)
+        trader._clients = dict(trader._clients)
+        trader._clients["broken"] = bad
+
+        trader._running = True
+        trader._config.reconciliation_interval_seconds = 0.01
+
+        task = asyncio.create_task(trader._reconciliation_loop())
+        await asyncio.sleep(0.05)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        # The healthy primary is still polled despite the broken venue.
+        mocks["client"].get_positions.assert_called()
+
     async def test_price_feed_called_in_poll(self):
         """Price feed update() is called at start of each poll cycle."""
         trader, mocks = _make_trader()
