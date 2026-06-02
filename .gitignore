@@ -174,3 +174,6 @@ data/env_perms.json
 data/post_boot_sanity.json
 data/disk_health.json
 data/unit_scope_audit.json
+
+# Runtime artifact (OperatorModel fitted profile) — regenerated on demand
+data/operator_model.json
