@@ -177,7 +177,12 @@ asyncio_mode = "auto"
 # in `addopts`) + the `enable_socket` marker if a specific unit test
 # legitimately needs network.
 addopts = "-m 'not integration' -n 4 --dist worksteal --disable-socket --allow-unix-socket"
-timeout = 30
+# 30s was too tight for the CPU-constrained gmk runner pool (competes with prod):
+# R-worker (Rscript startup) + torch/DL tests legitimately exceed 30s when the pool
+# is saturated, producing recurring `Timeout (>30.0s)` flakes across non-domains +
+# test-deep. 60s gives headroom while still catching genuine hangs; the slowest
+# modules (R-worker, Mamba) carry their own timeout(120) override.
+timeout = 60
 markers = [
     "integration: requires devdb01 PostgreSQL (deselect with '-m not integration')",
     "slow: trainer tests that fit XGBoost models (skip with '-m not slow')",
