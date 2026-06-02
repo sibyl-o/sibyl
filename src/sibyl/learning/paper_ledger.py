@@ -17,16 +17,19 @@ Design:
   audit's root cause.
 - **Fail-soft** — PG unavailable ⇒ ``append_*`` is a no-op and ``load_events``
   returns ``[]``. The shadow path must never break the trader.
-- **Fold** — replays ``fill`` and ``settlement`` events into a fresh
-  :class:`PnLTracker` using the SAME ``record_fill`` / ``record_settlement``
-  math the live path uses, so the fold and the live tracker can only diverge
-  if an event is missing or mis-recorded (exactly what the shadow assert
-  surfaces).
-
-``mtm`` and ``adjustment`` events are accepted by the schema for the futures
-book + migration seam (ADR-009), but the phase-2 fold only needs ``fill`` and
-``settlement`` to validate the prediction-market / equity books; ``mtm`` fold
-support lands with the futures producer in a later phase.
+- **Fold** — replays all four event types into a fresh :class:`PnLTracker`
+  using the SAME methods the live path uses — ``fill`` → ``record_fill``,
+  ``settlement`` → ``settle_contract``, ``adjustment`` → ``record_adjustment``
+  (equities notional book), ``mtm`` → ``record_mtm`` (futures daily variation)
+  — so the fold and the live tracker can only diverge if an event is missing
+  or mis-recorded (exactly what the shadow assert surfaces).
+- **Seed** — ``seed_events_from_tracker`` backfills an empty log to reproduce a
+  book's CURRENT state at soak start: the open FIFO lots as ``fill`` events
+  plus ONE ``adjustment`` carrying the tracker's accumulated realized. Because
+  the tracker invariant ``cash + open_cost - realized == initial`` is
+  fee-independent, that single realized baseline makes the fold reproduce the
+  tracker's cash AND realized exactly — without it a seeded fold reports
+  ``-realized`` on both deltas and fails the soak's cutover gate.
 """
 
 from __future__ import annotations
@@ -47,7 +50,10 @@ __all__ = [
     "load_events",
     "fold_to_tracker",
     "fold_matches_tracker",
+    "fold_realized_matches",
+    "reconcile_on_boot",
     "seed_events_from_tracker",
+    "seed_realized_baseline",
 ]
 
 
@@ -178,15 +184,15 @@ def load_events(
 
 
 def fold_to_tracker(events: list[LedgerEvent], initial_equity_cents: int) -> PnLTracker:
-    """Replay fill + settlement events into a fresh PnLTracker.
+    """Replay all four event types into a fresh PnLTracker.
 
-    Replays through the SAME tracker methods the live path uses — fills via
-    ``record_fill``, settlements via ``settle_contract`` — so the fold
-    reproduces live state byte-for-byte (including the ``round()`` avg-entry in
-    ``settle_contract``) unless an event is missing or mis-recorded, which is
-    exactly what the shadow assert surfaces. ``mtm`` / ``adjustment`` events
-    are skipped in phase 2 (futures fold support lands with the futures
-    producer).
+    Replays through the SAME tracker methods the live path uses — ``fill`` via
+    ``record_fill``, ``settlement`` via ``settle_contract``, ``adjustment`` via
+    ``record_adjustment`` (equities notional book), ``mtm`` via ``record_mtm``
+    (futures daily variation) — so the fold reproduces live state byte-for-byte
+    (including the ``round()`` avg-entry in ``settle_contract``) unless an event
+    is missing or mis-recorded, which is exactly what the shadow assert
+    surfaces.
 
     Settlement encoding (matches the producer in ``LiveTrader._settle_expired``):
     ``price_cents`` = 100 when the market question resolved YES, else 0. The
@@ -224,6 +230,45 @@ def fold_to_tracker(events: list[LedgerEvent], initial_equity_cents: int) -> PnL
     return tracker
 
 
+def seed_realized_baseline(
+    domain: str,
+    realized_pnl_cents: int,
+    occurred_at: datetime,
+    *,
+    account: str = "paper",
+) -> list[LedgerEvent]:
+    """The single ``adjustment`` event that baselines a book's realized P&L.
+
+    Returns ``[]`` when realized is 0 (a clean no-op — nothing to baseline).
+    Folded via ``record_adjustment`` it moves both cash AND realized by
+    ``realized_pnl_cents``, which is exactly the ``-realized`` residual an
+    open-positions-only seed leaves on both deltas (the tracker invariant
+    ``cash + open_cost - realized == initial`` is fee-independent). One stable
+    key per ``(domain, account)`` so re-seeding is a no-op and the baseline is
+    frozen at first seed — forward closes append their own settlement/fill
+    events, so the fold stays matched without ever re-baselining.
+
+    Used standalone for residual books (equities Alpaca, copy) that persist only
+    a realized total and have no PnLTracker / open FIFO lots to seed.
+    """
+    if realized_pnl_cents == 0:
+        return []
+    return [
+        LedgerEvent(
+            domain=domain,
+            account=account,
+            event_type="adjustment",
+            contract_id="__seed_realized__",
+            side="",
+            quantity=0,
+            price_cents=0,
+            realized_pnl_cents=int(realized_pnl_cents),
+            occurred_at=occurred_at,
+            idempotency_key=f"seed-realized|{domain}",
+        )
+    ]
+
+
 def seed_events_from_tracker(
     domain: str,
     tracker: PnLTracker,
@@ -231,16 +276,19 @@ def seed_events_from_tracker(
     *,
     account: str = "paper",
 ) -> list[LedgerEvent]:
-    """Build the opening ``fill`` events that reproduce a tracker's CURRENT
-    open positions, for backfilling the shadow log at soak start.
+    """Build the events that reproduce a tracker's CURRENT state at soak start.
 
-    The JSON checkpoint only retains *open* FIFO lots (closed lots are gone),
-    so this seeds the fold's starting state to match the live tracker's open
-    book — forward activity is then validated against that baseline. It does
-    NOT reconstruct realized history (unavailable), so a freshly-seeded fold's
-    realized is 0; the shadow assert is meaningful for cash deltas on the open
-    book and for all activity appended live after the seed. Idempotency keys
-    are seed-scoped so re-running the backfill is a no-op.
+    The JSON checkpoint retains only *open* FIFO lots (closed lots are gone), so
+    this emits those open lots as ``fill`` events PLUS one ``adjustment`` that
+    baselines the tracker's accumulated realized (:func:`seed_realized_baseline`).
+    Together they make ``fold_to_tracker`` reproduce the tracker's cash AND
+    realized exactly: the open fills reproduce the open cost basis, and the
+    realized baseline supplies the ``-realized`` residual that open-positions
+    alone would leave on both the cash and realized deltas — so a freshly-seeded
+    book passes the soak's ``--require-all`` cutover gate instead of failing by
+    ``-realized``. Idempotency keys are seed-scoped so re-running is a no-op;
+    forward activity (closes after the seed) is then validated against this
+    baseline by the live producers.
     """
     events: list[LedgerEvent] = []
     for cid, pos in tracker._positions.items():  # noqa: SLF001 — same-package seed
@@ -260,6 +308,9 @@ def seed_events_from_tracker(
                     idempotency_key=f"seed|{cid}|{i}",
                 )
             )
+    events.extend(
+        seed_realized_baseline(domain, tracker.realized_pnl_cents, occurred_at, account=account)
+    )
     return events
 
 
