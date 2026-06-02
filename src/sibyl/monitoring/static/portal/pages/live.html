@@ -683,18 +683,20 @@
       const halted = (risk.kill_switches || []).filter(k => k.active).length;
 
       W.StatCard.render(document.querySelector("[data-stat=nav]"), {
-        title: "NAV",
+        // Honest label: this NAV sums paper-book state files (/api/trading),
+        // not live-broker capital. Live holdings live on the Positions page (g w).
+        title: "Paper NAV",
         value: App.fmtUSD(nav / 100),
-        delta: "tracking",
+        delta: "paper books · live wallet → g w",
         sparkData,
       });
       W.StatCard.render(document.querySelector("[data-stat=day-pnl]"), {
-        title: "Day P&L",
+        title: "Paper Day P&L",
         value: App.fmtUSDDelta(dayPnl / 100),
         valueClass: dayPnl >= 0 ? "pos" : "neg",
       });
       W.StatCard.render(document.querySelector("[data-stat=positions]"), {
-        title: "Open positions",
+        title: "Paper positions",
         value: posCount,
       });
       W.StatCard.render(document.querySelector("[data-stat=halts]"), {

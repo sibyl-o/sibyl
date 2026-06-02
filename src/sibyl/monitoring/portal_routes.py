@@ -114,6 +114,7 @@ PAGES = {
     # calendar, and the allocation snapshot.
     "futures": "futures.html",
     "risk-lens": "risk-lens.html",
+    "positions": "positions.html",
     "settings": "settings.html",
 }
 
