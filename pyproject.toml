@@ -44,7 +44,7 @@ nfl = [
     "scikit-learn>=1.8.0",
     "psycopg2-binary>=2.9.12",
     "numpy>=2.4.6",
-    "scipy>=1.11",
+    "scipy>=1.17.1",
     "pandas>=2.3.3",
     # NFL news ingestion (sibyl-ingest-news.service →
     # src/sibyl/domains/nfl/ingestion/ingest_news.py) pulls RSS via
