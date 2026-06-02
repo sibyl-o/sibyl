@@ -4,13 +4,13 @@
 
 <img src="https://upload.wikimedia.org/wikipedia/commons/1/19/DelphicSibylByMichelangelo.jpg" width="300" alt="Delphic Sibyl by Michelangelo"><br>
 
-[![Crypto](https://img.shields.io/badge/Crypto-F7931A?style=for-the-badge)](src/sibyl/domains/crypto/)
-[![Economics](https://img.shields.io/badge/Economics-2E8B57?style=for-the-badge)](src/sibyl/domains/economics/)
-[![Equities](https://img.shields.io/badge/Equities-1565C0?style=for-the-badge)](src/sibyl/domains/equities/)
-[![NFL](https://img.shields.io/badge/NFL-013369?style=for-the-badge)](src/sibyl/domains/nfl/)
-[![MLB](https://img.shields.io/badge/MLB-BA0021?style=for-the-badge)](src/sibyl/domains/mlb/)
-[![NHL](https://img.shields.io/badge/NHL-455A64?style=for-the-badge)](src/sibyl/domains/nhl/)
-[![Weather](https://img.shields.io/badge/Weather-00A6D6?style=for-the-badge)](src/sibyl/domains/weather/)
+[![Crypto](https://img.shields.io/badge/Crypto-E0902A?style=for-the-badge&logo=bitcoin&logoColor=white)](src/sibyl/domains/crypto/)
+[![Economics](https://img.shields.io/badge/Economics-5F6B3C?style=for-the-badge)](src/sibyl/domains/economics/)
+[![Equities](https://img.shields.io/badge/Equities-C75B1C?style=for-the-badge)](src/sibyl/domains/equities/)
+[![NFL](https://img.shields.io/badge/NFL-3E5468?style=for-the-badge)](src/sibyl/domains/nfl/)
+[![MLB](https://img.shields.io/badge/MLB-9C3D2E?style=for-the-badge)](src/sibyl/domains/mlb/)
+[![NHL](https://img.shields.io/badge/NHL-5B5668?style=for-the-badge)](src/sibyl/domains/nhl/)
+[![Weather](https://img.shields.io/badge/Weather-4F7A6B?style=for-the-badge)](src/sibyl/domains/weather/)
 
 </div>
 
