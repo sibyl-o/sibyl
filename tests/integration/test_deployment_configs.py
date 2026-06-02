@@ -96,6 +96,15 @@ class TestModelRegistry:
     was updated 2026-05-18 (A1c) to reflect that.
     """
 
+    @pytest.fixture(autouse=True)
+    def _skip_if_pg_backed(self):
+        # ADR-011 Phase 1: registry.json is gitignored + PostgreSQL-backed, so a
+        # fresh checkout (CI) has no file. These against-the-file invariant
+        # checks run only where it's present (gmk, or after `sibyl model
+        # export-json`); the PG registry is the runtime source of truth.
+        if not Path("models/registry.json").exists():
+            pytest.skip("models/registry.json is PG-backed (ADR-011); not in a fresh checkout")
+
     def test_production_model_registered(self):
         """Some equities model must carry status="production" — version-agnostic."""
         path = Path("models/registry.json")
