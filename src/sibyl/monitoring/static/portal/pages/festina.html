@@ -23,6 +23,18 @@
   <div data-stat="staleness"></div>
 </div>
 
+<!-- Row 1.25 — Festina P&L (audit H6, 2026-06-01). /api/portal/festina/shadow-pnl
+     was live + correct but no page consumed it, so the single endpoint that
+     answers "is Festina (the canonical primary strategy) profitable?" was dark.
+     Cumulative benchmark-relative excess over matured composite-cohort trades. -->
+<div class="widget" data-widget-id="festina-shadow-pnl" style="margin-bottom: 8px">
+  <div class="widget-header">
+    <span class="title">Festina P&amp;L · is the strategy profitable?</span>
+    <span class="badge muted" id="festina-pnl-badge">…</span>
+  </div>
+  <div class="widget-body" id="festina-shadow-pnl-mount"></div>
+</div>
+
 <!-- Row 1.5 — OCaml DX outputs strip (audit 2026-05-24 §3b).
      festina_writer.ml writes data/festina/{vol_term,vrp,stress_headroom}.json
      every cycle; this surfaces the latest values so the operator can
@@ -169,6 +181,7 @@
       return;
     }
     bootStrip(data);
+    bootShadowPnl();
     bootDxOutputs();
     bootVerdicts(data);
     bootTrend(data);
@@ -197,6 +210,64 @@
       bootEsStressSoak({ error: String(err) });
     }
   };
+
+  // ────────────── Festina P&L (audit H6) ──────────────
+  // /api/portal/festina/shadow-pnl → cumulative benchmark-relative excess over
+  // matured composite-cohort trades + a green/red profitable badge. DOM-built
+  // (textContent) so the innerHTML-escape lint never sees a string template.
+  async function bootShadowPnl() {
+    const mount = document.getElementById("festina-shadow-pnl-mount");
+    const badge = document.getElementById("festina-pnl-badge");
+    if (!mount) return;
+    let data;
+    try {
+      data = await App.fetchJSON("/api/portal/festina/shadow-pnl?horizon=90&limit=180");
+    } catch (err) {
+      mount.replaceChildren();
+      const d = document.createElement("div");
+      d.className = "muted";
+      d.style.fontSize = "11px";
+      d.textContent = "shadow-pnl unavailable: " + (err.message || String(err));
+      mount.appendChild(d);
+      return;
+    }
+    const series = data.series || [];
+    const cum = data.cumulative_excess_cents || 0;
+    const prof = data.profitable;
+    if (badge) {
+      badge.className = "badge " + (prof === true ? "pos" : prof === false ? "neg" : "muted");
+      badge.textContent =
+        prof === true ? "PROFITABLE" : prof === false ? "UNDERWATER" : "no matured trades yet";
+    }
+    const spark = series.map((p) => (p.cumulative_pnl_cents || 0) / 100);
+    const last = series.length ? series[series.length - 1] : null;
+    mount.replaceChildren();
+    const strip = document.createElement("div");
+    strip.className = "stat-strip";
+    const c1 = document.createElement("div");
+    const c2 = document.createElement("div");
+    const c3 = document.createElement("div");
+    strip.appendChild(c1);
+    strip.appendChild(c2);
+    strip.appendChild(c3);
+    mount.appendChild(strip);
+    W.StatCard.render(c1, {
+      title: "CUMULATIVE EXCESS P&L",
+      value: App.fmtUSDDelta(cum / 100),
+      valueClass: cum >= 0 ? "pos" : "neg",
+      sparkData: spark,
+    });
+    W.StatCard.render(c2, {
+      title: "MATURED TRADES",
+      value: String(data.n_rows ?? series.length),
+      delta: `${data.horizon_days || 90}d horizon`,
+    });
+    W.StatCard.render(c3, {
+      title: "LATEST ENTRY",
+      value: last ? last.ticker : "—",
+      delta: last ? last.entry_date : "no trades",
+    });
+  }
 
   // ────────────── 3b: OCaml DX outputs strip ──────────────
   // Reads /api/portal/festina/ocaml-outputs (added this PR — see below).
