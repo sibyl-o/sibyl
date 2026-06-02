@@ -222,6 +222,72 @@ class TestUpsert:
             )
 
 
+# ── upsert CAS (expected_version) — D13 ─────────────────────────────────
+
+
+class TestUpsertCAS:
+    """Optimistic-concurrency path: upsert(expected_version=...) → (ok, version)."""
+
+    def _cas(self, ledger, *, expected_version=2):
+        return ledger.upsert(
+            domain="equities",
+            account="paper:equities",
+            broker="paper",
+            contract_id="AAPL",
+            side="BUY",
+            local_qty=10,
+            local_basis_cents=18500,
+            source="strategy.py",
+            expected_version=expected_version,
+        )
+
+    def test_default_path_unchanged_returns_int(self, ledger, fake_db) -> None:
+        """No expected_version → plain int return, single execute, no WHERE."""
+        _db, cur = fake_db
+        cur.fetchone.return_value = (3,)
+        v = ledger.upsert(
+            domain="equities",
+            account="paper:equities",
+            broker="paper",
+            contract_id="AAPL",
+            side="BUY",
+            local_qty=10,
+            local_basis_cents=18500,
+            source="strategy.py",
+        )
+        assert v == 3
+        assert cur.execute.call_count == 1
+        assert "positions_ledger.version = %s" not in cur.execute.call_args.args[0]
+
+    def test_cas_success_returns_true_and_new_version(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.fetchone.return_value = (3,)  # UPDATE matched, RETURNING bumped version
+        assert self._cas(ledger) == (True, 3)
+
+    def test_cas_failure_returns_false_and_current_version(self, ledger, fake_db) -> None:
+        """version moved on → UPDATE matches nothing → fallback SELECT reports it."""
+        _db, cur = fake_db
+        cur.fetchone.side_effect = [None, (5,)]  # RETURNING None, then SELECT version
+        assert self._cas(ledger) == (False, 5)
+        assert cur.execute.call_count == 2  # UPSERT + fallback SELECT
+
+    def test_cas_failure_row_vanished_returns_minus_one(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.fetchone.side_effect = [None, None]  # both gone
+        assert self._cas(ledger) == (False, -1)
+
+    def test_cas_sql_has_version_predicate_and_param_last(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.fetchone.return_value = (3,)
+        self._cas(ledger, expected_version=7)
+        sql = cur.execute.call_args_list[0].args[0]
+        params = cur.execute.call_args_list[0].args[1]
+        assert "WHERE positions_ledger.version = %s" in sql
+        assert "ON CONFLICT (account, contract_id, side) DO UPDATE" in sql
+        assert params[-1] == 7  # expected_version appended last
+        assert len(params) == 10  # 9 base params + expected_version
+
+
 # ── apply_broker_truth ─────────────────────────────────────────────────
 
 

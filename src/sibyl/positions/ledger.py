@@ -15,8 +15,12 @@ Conventions:
   ``drift_qty`` / ``drift_cents`` are 0 by definition (the generated
   columns COALESCE broker_qty back to local_qty when NULL).
 * ``version`` exists for optimistic concurrency control. It increments
-  on every UPSERT; callers that need CAS-style writes can read it via
-  :meth:`PositionsLedger.get` and check it after their own UPSERT.
+  on every UPSERT. Callers that need CAS-style writes pass
+  ``expected_version=<int>`` to :meth:`PositionsLedger.upsert`; the UPDATE
+  is gated on ``version = expected_version`` so a write racing another
+  writer is a no-op. The return becomes ``(cas_ok, version)`` when
+  ``expected_version`` is given; the plain-``int`` return is unchanged for
+  all existing callers.
 
 Usage::
 
@@ -152,13 +156,26 @@ class PositionsLedger:
         local_basis_cents: int,
         source: str,
         extras: dict[str, Any] | None = None,
-    ) -> int:
-        """UPSERT a position from a local writer. Returns the new ``version``.
+        expected_version: int | None = None,
+    ) -> int | tuple[bool, int]:
+        """UPSERT a position from a local writer.
 
         On conflict (same account+contract+side already exists) the local
         columns are overwritten and ``version`` is incremented. ``extras``
         is *merged* into the existing JSONB rather than replaced — callers
         can carry broker-specific overflow without clobbering each other.
+
+        Returns the new ``version`` (an ``int``) when ``expected_version`` is
+        ``None`` (the default — all existing callers, unchanged).
+
+        When ``expected_version`` is supplied, this is an optimistic-concurrency
+        (compare-and-set) write: the UPDATE only fires if the row's current
+        ``version`` equals ``expected_version``, so a write racing another
+        writer becomes a no-op instead of silently clobbering it (D13). Returns
+        ``(cas_ok, version)``: ``(True, new_version)`` on success, or
+        ``(False, current_version)`` if the version had moved on (``-1`` if the
+        row vanished entirely). Note: a CAS write to a *non-existent* row still
+        inserts (there is nothing to lose) and reports success.
         """
         if broker not in VALID_BROKERS:
             raise ValueError(f"unknown broker {broker!r}; expected one of {sorted(VALID_BROKERS)}")
@@ -169,9 +186,28 @@ class PositionsLedger:
         if not source:
             raise ValueError("source must be non-empty (use a stable identifier for the writer)")
 
+        params: list[Any] = [
+            domain,
+            account,
+            broker,
+            contract_id,
+            side,
+            local_qty,
+            local_basis_cents,
+            source,
+            json.dumps(extras or {}),
+        ]
+        # CAS path gates the UPDATE on the caller's expected version so a stale
+        # writer's UPDATE matches no rows (the INSERT path is unaffected — a
+        # brand-new row has nothing to clobber).
+        cas_predicate = ""
+        if expected_version is not None:
+            cas_predicate = "WHERE positions_ledger.version = %s"
+            params.append(expected_version)
+
         with self._db.transaction() as conn, conn.cursor() as cur:
             cur.execute(
-                """
+                f"""
                 INSERT INTO positions_ledger (
                     domain, account, broker, contract_id, side,
                     local_qty, local_basis_cents, local_source, extras
@@ -183,22 +219,27 @@ class PositionsLedger:
                     local_source = EXCLUDED.local_source,
                     extras = positions_ledger.extras || EXCLUDED.extras,
                     version = positions_ledger.version + 1
+                {cas_predicate}
                 RETURNING version
                 """,
-                (
-                    domain,
-                    account,
-                    broker,
-                    contract_id,
-                    side,
-                    local_qty,
-                    local_basis_cents,
-                    source,
-                    json.dumps(extras or {}),
-                ),
+                tuple(params),
             )
             row = cur.fetchone()
-            return int(row[0])
+            if expected_version is None:
+                return int(row[0])
+            # CAS: no RETURNING row means the version-gated UPDATE matched
+            # nothing (someone else wrote first). Report the current version.
+            if row is not None:
+                return (True, int(row[0]))
+            cur.execute(
+                """
+                SELECT version FROM positions_ledger
+                WHERE account = %s AND contract_id = %s AND side = %s
+                """,
+                (account, contract_id, side),
+            )
+            cur_row = cur.fetchone()
+            return (False, int(cur_row[0]) if cur_row is not None else -1)
 
     def apply_broker_truth(
         self,
@@ -250,7 +291,9 @@ class PositionsLedger:
         Keeps the row in the table (history) — drift detection still works
         if the broker hasn't yet acknowledged the close.
         """
-        return self.upsert(
+        # No expected_version → upsert returns a plain int (the CAS tuple is
+        # only returned when expected_version is supplied).
+        version = self.upsert(
             domain=domain,
             account=account,
             broker=broker,
@@ -260,6 +303,8 @@ class PositionsLedger:
             local_basis_cents=0,
             source=source,
         )
+        assert isinstance(version, int)  # default path; narrows the union for mypy
+        return version
 
     # ── reads ──────────────────────────────────────────────────────────
 
