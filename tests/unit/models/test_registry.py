@@ -345,6 +345,26 @@ class TestScanModelsDir:
         assert entry.n_features == 28
         assert entry.metrics["accuracy"] == 0.784
 
+    def test_scan_pg_backend_upserts_db_and_writes_no_file(self, tmp_path, monkeypatch):
+        """ADR-011 Phase 1: under the pg backend, scan_models_dir upserts each
+        entry to PostgreSQL and does NOT author registry.json."""
+        from unittest.mock import Mock
+
+        models_dir = tmp_path / "models"
+        models_dir.mkdir()
+        self._create_crypto_model(models_dir, "crypto_v1", {"accuracy": 0.7})
+        reg_path = models_dir / "registry.json"
+
+        mock_db = Mock()
+        mock_db.fetch_one_dict.return_value = None  # get() -> no existing entry
+        monkeypatch.setattr("sibyl.db.get_db", lambda: mock_db)
+        monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "pg")
+
+        ModelRegistry.scan_models_dir(models_dir, registry_path=reg_path)
+
+        assert not reg_path.exists(), "registry.json must not be written under pg"
+        assert mock_db.execute.called, "scanned entry should be upserted to PG"
+
     def test_scan_nfl_model(self, tmp_path):
         models_dir = tmp_path / "models"
         models_dir.mkdir()

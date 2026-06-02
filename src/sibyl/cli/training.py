@@ -16,24 +16,28 @@ console = Console()
 def _auto_register_model(output_dir: str, domain: str, metrics: dict) -> None:
     """Register a newly trained model in the registry as experimental."""
     try:
-        from sibyl.models.registry import ModelRegistry
+        from sibyl.models.registry import ModelRegistry, _scan_model_dir
 
         registry_path = Path(output_dir).parent / "registry.json"
-        registry = ModelRegistry(path=registry_path)
-        scanned = ModelRegistry.scan_models_dir(
-            models_dir=Path(output_dir).parent,
-            registry_path=registry_path,
-        )
-        model_id = Path(output_dir).name
-        entry = scanned.get(model_id)
+        registry = ModelRegistry(path=registry_path)  # honors SIBYL_REGISTRY_BACKEND
+        # Scan ONLY the freshly-trained model's dir, not the whole tree: under
+        # the pg backend a full scan_models_dir() would upsert this model first,
+        # making the "already registered?" check below see it and skip the
+        # experimental default (ADR-011 Phase 1). One dir → no such race.
+        entry = _scan_model_dir(Path(output_dir))
         if entry is not None:
-            # Preserve existing status if already registered, else experimental
-            existing = registry.get(model_id)
+            existing = registry.get(entry.model_id)
             if existing is None:
                 entry.status = "experimental"
+            else:
+                # Preserve operator/flywheel-set status on re-register.
+                entry.status = existing.status
+                entry.description = existing.description or entry.description
+                entry.parent_version = existing.parent_version or entry.parent_version
             registry.register(entry)
             console.print(
-                f"\n[dim]Registered [cyan]{model_id}[/] ({entry.status}) in {registry_path}[/]",
+                f"\n[dim]Registered [cyan]{entry.model_id}[/] ({entry.status}) "
+                f"via {registry._backend} backend[/]",
             )
     except Exception as e:
         # Registry failure should never block training
