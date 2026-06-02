@@ -2,7 +2,7 @@
 
 <img src="docs/sibyl-wordmark.svg" alt="SIBYL" width="456"><br>
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/1/19/DelphicSibylByMichelangelo.jpg" width="300" alt="Delphic Sibyl by Michelangelo">
+<img src="https://upload.wikimedia.org/wikipedia/commons/1/19/DelphicSibylByMichelangelo.jpg" width="300" alt="Delphic Sibyl by Michelangelo"><br>
 
 [![Crypto](https://img.shields.io/badge/Crypto-F7931A?style=for-the-badge)](src/sibyl/domains/crypto/)
 [![Economics](https://img.shields.io/badge/Economics-2E8B57?style=for-the-badge)](src/sibyl/domains/economics/)
