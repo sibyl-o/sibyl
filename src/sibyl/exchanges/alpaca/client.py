@@ -571,6 +571,16 @@ class AlpacaClient(MarketClient):
             side = Side.BUY if ap.side == "long" else Side.SELL
             avg_entry_cents = _dollars_to_cents(ap.avg_entry_price)
             domain, asset_class = _alpaca_asset_class_to_domain(ap.asset_class, ap.symbol)
+            # Options carry a ×100 contract multiplier (1 contract = 100 shares);
+            # equities/crypto are ×1. Mirrors the IBKR reconciler so the same
+            # economic position isn't 100× asymmetric across brokers (audit H10).
+            multiplier = 100 if asset_class == "us_option" else 1
+            # Current per-unit mark from Alpaca's positions API (current_price is
+            # the live mid); None-safe so a missing field leaves the row unmarked.
+            try:
+                current_price_cents: int | None = _dollars_to_cents(ap.current_price)
+            except (ValueError, TypeError):
+                current_price_cents = None
 
             positions.append(
                 Position(
@@ -580,6 +590,8 @@ class AlpacaClient(MarketClient):
                     avg_entry_cents=avg_entry_cents,
                     domain=domain,
                     asset_class=asset_class,
+                    multiplier=multiplier,
+                    current_price_cents=current_price_cents,
                 )
             )
 
