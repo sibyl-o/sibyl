@@ -245,9 +245,7 @@ def sdk_position_to_sibyl(pos: PortfolioPosition) -> Position | None:
     # follow-up): lets PublicReconciler mark-to-market the live:public book
     # instead of showing cost-only. None-safe — a missing price leaves the
     # ledger row unmarked rather than fabricating a value.
-    current_price_cents = (
-        _dollars_to_cents(pos.last_price) if pos.last_price is not None else None
-    )
+    current_price_cents = _dollars_to_cents(pos.last_price) if pos.last_price is not None else None
 
     return Position(
         contract_id=pos.instrument.symbol,
