@@ -6,7 +6,13 @@
 
 **Prediction Market Trading System**
 
-Crypto · Economics · Equities · NFL · MLB · NHL · Weather
+[![Crypto](https://img.shields.io/badge/Crypto-F7931A?style=for-the-badge&logo=bitcoin&logoColor=white)](src/sibyl/domains/crypto/)
+[![Economics](https://img.shields.io/badge/Economics-2E8B57?style=for-the-badge)](src/sibyl/domains/economics/)
+[![Equities](https://img.shields.io/badge/Equities-1565C0?style=for-the-badge)](src/sibyl/domains/equities/)
+[![NFL](https://img.shields.io/badge/NFL-013369?style=for-the-badge)](src/sibyl/domains/nfl/)
+[![MLB](https://img.shields.io/badge/MLB-BA0021?style=for-the-badge)](src/sibyl/domains/mlb/)
+[![NHL](https://img.shields.io/badge/NHL-455A64?style=for-the-badge)](src/sibyl/domains/nhl/)
+[![Weather](https://img.shields.io/badge/Weather-00A6D6?style=for-the-badge)](src/sibyl/domains/weather/)
 
 </div>
 
