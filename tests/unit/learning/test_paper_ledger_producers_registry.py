@@ -27,6 +27,7 @@ _ALLOWED_PRODUCERS = {
     "scripts/paper_equities.py",  # phase 3: equities residual 'adjustment' producer
     "src/sibyl/cli/copy_cli.py",  # phase 3 follow-up: copy-book 'adjustment' producer
     "scripts/paper_ledger_seed.py",  # cutover: one-shot backfill of empty books
+    "src/sibyl/learning/paper_ledger_mtm.py",  # A2: futures daily-MTM 'mtm' producer
     # The module that DEFINES append_event is not itself a producer, but the
     # grep matches its def/usage — allow it.
     "src/sibyl/learning/paper_ledger.py",
