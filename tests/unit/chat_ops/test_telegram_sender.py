@@ -328,3 +328,63 @@ class TestThemeIntegration:
                 assert body  # non-empty
                 kb = build_inline_keyboard(7, kind)
                 assert kb["inline_keyboard"]  # has buttons
+
+
+class TestTokenChatResolution:
+    """Token/chat-id resolution incl. the OpenClaw config fallback (the
+    source of truth on gmk — token is in ~/.openclaw/openclaw.json, not
+    /etc/sibyl/env)."""
+
+    def _openclaw(self, tmp_path, monkeypatch, body: dict) -> None:
+        import json as _json
+
+        cfg = tmp_path / "openclaw.json"
+        cfg.write_text(_json.dumps(body))
+        monkeypatch.setattr("sibyl.chat_ops.telegram_sender._OPENCLAW_CONFIG", str(cfg))
+
+    def test_token_env_wins_over_openclaw(self, tmp_path, monkeypatch) -> None:
+        from sibyl.chat_ops import telegram_sender as ts
+
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "env-tok")
+        self._openclaw(tmp_path, monkeypatch, {"channels": {"telegram": {"botToken": "oc-tok"}}})
+        assert ts._resolve_token(None) == "env-tok"
+
+    def test_token_falls_back_to_openclaw(self, tmp_path, monkeypatch) -> None:
+        from sibyl.chat_ops import telegram_sender as ts
+
+        monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+        self._openclaw(tmp_path, monkeypatch, {"channels": {"telegram": {"botToken": "oc-tok"}}})
+        assert ts._resolve_token(None) == "oc-tok"
+
+    def test_token_explicit_wins(self, tmp_path, monkeypatch) -> None:
+        from sibyl.chat_ops import telegram_sender as ts
+
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "env-tok")
+        assert ts._resolve_token("explicit") == "explicit"
+
+    def test_chat_id_falls_back_to_openclaw_allowfrom(self, tmp_path, monkeypatch) -> None:
+        from sibyl.chat_ops import telegram_sender as ts
+
+        monkeypatch.delenv("TELEGRAM_USER_ID", raising=False)
+        monkeypatch.delenv("SIBYL_TELEGRAM_USER_ID", raising=False)
+        self._openclaw(
+            tmp_path, monkeypatch, {"channels": {"telegram": {"allowFrom": ["5528870359"]}}}
+        )
+        assert ts._resolve_chat_id(None) == "5528870359"
+
+    def test_chat_id_env_wins(self, tmp_path, monkeypatch) -> None:
+        from sibyl.chat_ops import telegram_sender as ts
+
+        monkeypatch.setenv("TELEGRAM_USER_ID", "111")
+        self._openclaw(tmp_path, monkeypatch, {"channels": {"telegram": {"allowFrom": ["999"]}}})
+        assert ts._resolve_chat_id(None) == "111"
+
+    def test_missing_openclaw_config_is_failsoft(self, tmp_path, monkeypatch) -> None:
+        from sibyl.chat_ops import telegram_sender as ts
+
+        monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+        monkeypatch.setattr(
+            "sibyl.chat_ops.telegram_sender._OPENCLAW_CONFIG", str(tmp_path / "nope.json")
+        )
+        assert ts._resolve_token(None) is None
+        assert ts._openclaw_telegram() == {}
