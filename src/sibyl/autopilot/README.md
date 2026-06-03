@@ -1,0 +1,135 @@
+# Autopilot
+
+Scheduled jobs that close the model lifecycle — **train → candidate-eval →
+auto-promote** — without operator intervention. This is the mechanical
+expression of **ADR-005** (`docs/adr/005-autonomous-multi-domain-learning.md`):
+paper → shadow promotion is autonomous; shadow → production is time-gated; and
+allocation of **live capital** stays behind an explicit operator
+`/promote_from_shadow` sign-off (ADR-005 §4, ADR-004 §7).
+
+The flywheel that *feeds* the autopilot (settlement → anomaly → research_queue →
+tournament → leaderboard) lives in `learning/` and `research/`. This subpackage is
+the downstream half: it takes whatever the trainers produce, scores it
+head-to-head against current production, and flips registry status when the gates
+pass.
+
+## The loop
+
+```
+                        ┌──────────── weekly (Sun 02:00 UTC) ────────────┐
+                        │                                                │
+   sibyl autopilot retrain --all                                        │
+                        │                                                │
+                        ▼                                                │
+   ┌─────────────────────────────────────────────────────────────────┐ │
+   │ run_once(domain)                                                  │ │
+   │   1. train candidate          (_TRAIN_COMMANDS subprocess)       │ │
+   │   2. detect new model_id      (diff vs pre-known registry ids)   │ │
+   │   3. no production yet?  ──▶  register candidate as production    │ │
+   │   4. walk-forward backtest     prod vs candidate                 │ │
+   │   5. promotion_gate.decide()                                     │ │
+   │        ├─ canary gate:   beat prod by ≥ min_improvement_pct on   │ │
+   │        │                  ≥ 2 of {ic, sharpe, hit_rate}, and no  │ │
+   │        │                  regression > 2× threshold on any       │ │
+   │        └─ overfitting gate: DSR ≥ 0.5 (Deflated Sharpe)          │ │
+   │   6a. PROMOTE  ──▶  registry.promote(cand, "shadow_production")   │ │
+   │   6b. REJECT   ──▶  registry.deprecate(cand)                     │ │
+   └─────────────────────────────────────────────────────────────────┘ │
+                        │                                                │
+                        ▼                                                │
+            status = shadow_production  ◀── soak ≥ min_shadow_weeks ─────┘
+                        │
+                        │  daily (06:00 UTC)
+                        ▼
+   ┌─────────────────────────────────────────────────────────────────┐
+   │ canary_check(domain)                                              │
+   │   - shadow younger than min_shadow_weeks?  ──▶  HOLD             │
+   │   - shadow's canary_metric > production's?  ──▶  PROMOTE         │
+   │       registry.promote(shadow, "production")                     │
+   │   - else                                    ──▶  HOLD            │
+   └─────────────────────────────────────────────────────────────────┘
+                        │
+                        ▼
+            status = production   (registry status only)
+                        │
+                        ▼
+        live capital allocation  ──▶  STILL operator-gated
+                                       (/promote_from_shadow, ADR-005 §4)
+```
+
+Every decision (promote / reject / hold / train_failed) is appended to the
+append-only audit trail at `data/audit_trail.jsonl` and mirrored to MLflow when
+available (the MLflow hook is fire-and-forget — tracking failure never blocks a
+retrain).
+
+> **Registry status ≠ live routing.** `canary_check` flips a model's *registry
+> status* from `shadow_production` to `production`. For the canonical equities
+> strategy, `LiveTrader(mode='production')` reads only the frozen **v7** entry
+> (see CLAUDE.md "Equities model version policy"); a fresh `production`-status
+> challenger does not auto-route live capital. Promoting a challenger into the
+> live book is the separately-gated operator step.
+
+## Modules
+
+| File | Purpose |
+|------|---------|
+| `retrain_loop.py` | The two public entry points — `run_once()` (train + head-to-head + shadow promotion) and `canary_check()` (shadow → production graduation). Owns `AutopilotConfig`/`_DomainConfig` (TOML loader), the per-domain walk-forward dispatch, model-id detection, and the `data/audit_trail.jsonl` append. Reuses `_TRAIN_COMMANDS` from `supervisor.retrainer` (with a kept-in-sync fallback) so it dispatches the same trainers the supervisor does. |
+| `promotion_gate.py` | Pure `decide(prod_metrics, cand_metrics, config) -> PromotionDecision`. The relative-improvement "canary gate" — composes a human-readable reason for the audit log. No I/O. |
+| `overfitting_gate.py` | `check_overfitting()` — Deflated Sharpe Ratio (Bailey & López de Prado 2014) to reject lucky-of-N candidates from a hyperparameter sweep. Pure-numeric, dependency-free. Canonical PBO is informational only (single-candidate path can't compute it honestly). |
+| `feature_autopilot.py` | Daily LLM-driven *candidate feature* proposer. Pulls cached news → asks an LLM for DSL formulas → validates (variance / KS stability / look-ahead) → registers passers in the FeatureStore tagged `["candidate", "llm", domain]` so the next retrain can score them by SHAP delta. Best-effort: a bad LLM response or unreachable server can never crash the scheduler. |
+| `formula_parser.py` | Safe formula DSL for LLM-proposed features. Parses via `ast` (`mode='eval'`) and walks a strict whitelist of operators/functions — **never** `eval()`. Untrusted-input RCE guard. |
+| `hypothesis_materializer.py` | Bridges synthesizer-produced HYPOTHESIS tickets into the FeatureStore candidate pool — parses/validates a ticket's formula (or accepts a legacy bare name), making each ticket self-contained for the tournament. |
+| `rl_trainer.py` | PPO RL execution-agent training harness. **Deferred** per ADR-005 §5 until ≥5 diverse DL experts ship; `check_corpus_readiness()` gates `train()` against an under-filled LOB corpus. Scaffolding, off the production path. |
+
+## Env / flag gates
+
+| Gate | Where | Effect |
+|------|-------|--------|
+| `dry_run` (TOML) / `--dry-run` (CLI) | `AutopilotConfig.dry_run`; CLI override on `retrain`/`canary` | Run the full train + backtest + gate, but **skip all registry mutations**. Use while soak-testing the autopilot. |
+| `min_improvement_pct` | `configs/autopilot.toml` `[defaults]` / `[domains.<name>]` | Relative threshold a candidate must beat production by on ≥ 2 canary metrics; 2× this value is the per-metric regression ceiling. |
+| `min_shadow_weeks` | same | Minimum soak before `canary_check` will graduate a shadow → production. |
+| `canary_metric` | same | Which of `{ic, sharpe, hit_rate}` the canary graduation compares on. |
+| `backtest_window_days` | same | Walk-forward lookback per domain. |
+| `audit_path` | same | Append-only decision log (default `data/audit_trail.jsonl`). |
+| `SIBYL_OLLAMA_MODEL` | `feature_autopilot.py` / `sibyl-feature-autopilot.service` | LLM model for the daily feature autopilot (gmk pins `qwen2.5:7b`). |
+| `SIBYL_OLLAMA_READ_TIMEOUT` | `sibyl-feature-autopilot.service` | Read timeout (gmk CPU-only inference can take minutes). |
+| `SIBYL_LLM_BACKEND=ollama` | `sibyl-autopilot-retro.service` | Forces the weekly retrospective onto the local LLM. |
+| `--force` | `rl_trainer` CLI | Bypasses `check_corpus_readiness()` for smoke tests on tiny synthetic data. |
+
+**Fail-soft contract.** The retrain unit is non-blocking: a failed train, missing
+new model, or backtest error returns a `train_failed`/`rejected` outcome and
+leaves production in place — the operator (or the next weekly run) recovers.
+`feature_autopilot` and the retrospective likewise never crash the scheduler.
+
+## CLI
+
+```bash
+sibyl autopilot retrain --all --config configs/autopilot.toml   # train + shadow-promote
+sibyl autopilot retrain --domain equities --dry-run             # no registry writes
+sibyl autopilot canary  --all                                   # graduate aged shadows
+sibyl autopilot status                                          # production + shadow per domain
+sibyl autopilot compare --domain crypto --last 5                # recent MLflow runs
+```
+
+(`src/sibyl/cli/autopilot_cli.py`.)
+
+## Scheduling
+
+Systemd units under `deploy/systemd/` (system scope):
+
+| Unit | Cadence | Runs |
+|------|---------|------|
+| `sibyl-autopilot-retrain.{service,timer}` | Sun 02:00 UTC | `autopilot retrain --all` (6h budget, after weekend ingest cutoffs settle) |
+| `sibyl-autopilot-canary.{service,timer}` | daily 06:00 UTC | `autopilot canary --all` (fast read + compare + maybe-promote) |
+| `sibyl-autopilot-retro.{service,timer}` | Sun 04:00 UTC | `scripts/autopilot_retrospective.py` — local-70B summary of the week's audit trail + MLflow runs → `data/llm_reports/` |
+| `sibyl-feature-autopilot.{service,timer}` | daily 04:00 UTC | `python -m sibyl.autopilot.feature_autopilot --domain all` |
+
+All timers are `Persistent=true` so a missed run (host down) fires on next boot.
+
+## See also
+
+- `docs/adr/005-autonomous-multi-domain-learning.md` — the governing ADR (esp. §4 the promotion asymmetry, §5 the RL/deep-hedger deferral).
+- `docs/adr/002-festina-operating-discipline.md` — the original gate discipline.
+- `configs/autopilot.toml` — the per-domain config with inline comments.
+- `src/sibyl/learning/` + `src/sibyl/research/` — the flywheel that feeds candidates in.
+- `src/sibyl/models/registry.py` — the registry the autopilot mutates (`promote`/`deprecate`).
