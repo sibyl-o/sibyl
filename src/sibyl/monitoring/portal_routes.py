@@ -4636,29 +4636,43 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 if c.get("edge_cents") is None:
                     c["edge_cents"] = c.get("net_edge_cents", c.get("gross_edge_cents"))
 
-            # Drop phantom edges: illiquid brackets where the model prints ~99%
-            # against a market_mid of 0 yield a fake ~96¢ edge that never trades
-            # (the crypto NaN-floor / zero-volume-bracket artifact). An edge is
-            # only real if the market actually quotes — keep when we can't tell
-            # (fields absent), drop only on an explicit no-quote/no-volume read.
-            # 2026-06-03 fix.
-            def _has_quote(e: dict[str, Any]) -> bool:
+            # Drop phantom edges. The crypto bracket feed is dominated by a
+            # NaN-floor artifact: the model prob saturates near 99¢ on illiquid
+            # brackets (0 open-interest, 0 24h volume) that the market quotes ~1-2¢,
+            # producing a fake ~96¢ "edge" that never trades. Earlier mid==0 / volume
+            # filters missed it (the brackets quote 1-2¢, not 0, and the field was
+            # `yes_bid_cents` not `yes_bid`). An edge is credible only when the market
+            # quotes it in a real range AND the model prob isn't saturated AND there's
+            # a two-sided quote; keep when we can't judge (fields absent). 2026-06-03.
+            def _credible(e: dict[str, Any]) -> bool:
                 mid = e.get("market_mid_cents")
-                bid = e.get("yes_bid")
-                vol = e.get("volume_24h")
-                if mid is not None and bid is not None and (mid or 0) == 0 and (bid or 0) == 0:
+                mp = e.get("model_prob_cents")
+                bid = e.get("yes_bid_cents")
+                ask = e.get("yes_ask_cents")
+                if mid is None or mp is None:
+                    return True
+                if not (5 <= mid <= 95):  # market prices it near-impossible/certain
                     return False
-                if vol is not None and (vol or 0) == 0 and (mid or 0) == 0:
+                if not (5 <= mp <= 95):  # model prob saturated → NaN-floor artifact
+                    return False
+                if (bid or 0) == 0 or (ask or 0) == 0:  # no two-sided quote
                     return False
                 return True
 
             n_before = len(candidates)
-            candidates = [c for c in candidates if _has_quote(c)]
+            candidates = [c for c in candidates if _credible(c)]
             contract_edges["phantom_filtered"] = n_before - len(candidates)
             candidates.sort(key=lambda e: abs(float(e.get("edge_cents") or 0)), reverse=True)
             contract_edges["top"] = candidates[:5]
             contract_edges["total"] = len(candidates)
             contract_edges["age_s"] = edges_raw.get("age_s")
+            # All surviving edges still have 0 open-interest / 0 24h volume → these
+            # are shadow signals, not currently tradeable. Flag it so the widget can
+            # caption "shadow — 0 OI" rather than imply a live opportunity.
+            contract_edges["all_illiquid"] = bool(candidates) and all(
+                (c.get("open_interest") or 0) == 0 and (c.get("volume_24h") or 0) == 0
+                for c in candidates
+            )
         else:
             contract_edges["detail"] = edges_raw.get("detail", "")
             contract_edges["top"] = []
