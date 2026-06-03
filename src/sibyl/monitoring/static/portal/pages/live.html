@@ -657,46 +657,52 @@
       // only knows about strategies that have FILLED at least once, so it
       // misses every halted-before-first-fill case (audit 2026-04-29 — the
       // "Halted" stat showed 0 while 3 domains were actively halted).
-      const [trading, risk, recs] = await Promise.all([
+      const [trading, risk, recs, navData] = await Promise.all([
         App.fetchJSON("/api/trading"),
         App.fetchJSON("/api/risk"),
         App.fetchJSON("/api/portal/recommendations?status=pending"),
+        App.fetchJSON("/api/portal/portfolio/nav?window_h=168").catch(() => null),
       ]);
-      let nav = 0, posCount = 0;
-      const sparkData = [];
+      let posCount = 0;
       if (Array.isArray(trading)) {
-        for (const s of trading) {
-          nav += (s.equity_cents || 0);
-          posCount += (s.open_positions || 0);
-          // Get pnl history for sparkline (use first state with one)
-          if (sparkData.length === 0 && Array.isArray(s.pnl_history) && s.pnl_history.length) {
-            for (const h of s.pnl_history.slice(-30)) {
-              sparkData.push((h.equity_cents || 0) / 100);
-            }
-          }
-        }
+        for (const s of trading) posCount += (s.open_positions || 0);
       }
-      // Real day-P&L = equity-now minus equity-at-NY-midnight summed across
-      // strategies. Replaces the unrealized-aggregate proxy that conflated
-      // open-position MTM with real settled day movement.
-      const dayPnl = App.computeDayPnlCents(Array.isArray(trading) ? trading : []);
+      // NAV + equity curve now come from the unified endpoint (paper books +
+      // live-broker cash + marked live positions). The old path summed paper
+      // equity_cents and drew the FIRST book's pnl_history — which was a
+      // zero-fill book pinned flat at $1,000, hence the flat line.
+      let nav = 0, dayPnl = 0, sparkData = [], navDelta = "paper books · live → g w";
+      if (navData && navData.total_nav_cents != null) {
+        nav = navData.total_nav_cents;
+        dayPnl = navData.day_pnl_cents || 0;
+        posCount += (navData.n_live_positions || 0);
+        const curve = Array.isArray(navData.curve) ? navData.curve : [];
+        sparkData = curve.map(p => (p.nav_cents || 0) / 100);
+        const paperUSD = (navData.paper_equity_cents || 0) / 100;
+        const liveUSD = ((navData.live_cash_cents || 0) + (navData.live_value_cents || 0)) / 100;
+        navDelta = `paper ${App.fmtUSD(paperUSD)} · live ${App.fmtUSD(liveUSD)}`;
+      } else {
+        // Fallback: paper-only headline if the NAV endpoint is unavailable.
+        if (Array.isArray(trading)) {
+          for (const s of trading) nav += (s.equity_cents || 0);
+        }
+        dayPnl = App.computeDayPnlCents(Array.isArray(trading) ? trading : []);
+      }
       const halted = (risk.kill_switches || []).filter(k => k.active).length;
 
       W.StatCard.render(document.querySelector("[data-stat=nav]"), {
-        // Honest label: this NAV sums paper-book state files (/api/trading),
-        // not live-broker capital. Live holdings live on the Positions page (g w).
-        title: "Paper NAV",
+        title: "Total NAV",
         value: App.fmtUSD(nav / 100),
-        delta: "paper books · live wallet → g w",
+        delta: navDelta,
         sparkData,
       });
       W.StatCard.render(document.querySelector("[data-stat=day-pnl]"), {
-        title: "Paper Day P&L",
+        title: "Day P&L",
         value: App.fmtUSDDelta(dayPnl / 100),
         valueClass: dayPnl >= 0 ? "pos" : "neg",
       });
       W.StatCard.render(document.querySelector("[data-stat=positions]"), {
-        title: "Paper positions",
+        title: "Open positions",
         value: posCount,
       });
       W.StatCard.render(document.querySelector("[data-stat=halts]"), {

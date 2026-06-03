@@ -3968,6 +3968,34 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
 
+  /api/portal/portfolio/nav:
+    get:
+      tags: [portal]
+      summary: Unified portfolio NAV + equity curve (paper + live broker)
+      description: |
+        Total book value = paper-book equity + live-broker cash
+        (`broker_balances`, `live:*`) + marked live position value
+        (`positions_ledger`, `live:*`). `curve` returns the persisted
+        `portfolio_nav_history` series once it has ≥2 in-window points,
+        else a curve reconstructed from paper `pnl_history` with the live
+        cash+value as a flat pedestal. `day_pnl_source` is `total` (whole
+        book, once history spans a day boundary) or `paper` (proxy).
+      parameters:
+        - in: query
+          name: window_h
+          schema: { type: integer, default: 168, minimum: 1, maximum: 720 }
+          required: false
+        - in: query
+          name: curve
+          schema: { type: boolean, default: true }
+          required: false
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
   /api/portal/positions/ledger:
     get:
       tags: [portal]

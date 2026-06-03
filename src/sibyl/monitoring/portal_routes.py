@@ -133,7 +133,7 @@ def grafana_solo_url(
     *,
     dashboard_uid: str,
     panel_id: int,
-    from_: str = "now-6h",
+    from_: str = "now-7d",
     to: str = "now",
     theme: str = "dark",
     extra: dict[str, str] | None = None,
@@ -2678,6 +2678,63 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
     # -- CI/CD live data (Phase L.10 follow-up) ------------------------------
 
+    # -- Unified portfolio NAV (paper + live broker) -------------------------
+
+    @router.get("/api/portal/portfolio/nav")
+    async def api_portal_portfolio_nav(
+        window_h: int = Query(default=168, ge=1, le=720),
+        curve: bool = Query(default=True),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """The whole book's worth — one number the headline + Live chart can trust.
+
+        Folds three sources that previously never met on one surface:
+          * paper-book equity (``read_paper_states`` — books own their positions),
+          * live-broker cash (``broker_balances``, ``live:*`` accounts),
+          * marked live position value (``positions_ledger``, ``live:*`` accounts).
+
+        ``curve`` returns the equity time-series: the persisted
+        ``portfolio_nav_history`` once it has ≥2 points in-window (the true total),
+        otherwise a curve reconstructed from the existing paper ``pnl_history`` with
+        the live cash+value held as a flat pedestal — so the chart is real from the
+        first load instead of a flat line off one zero-fill book.
+
+        Day-P&L is the whole-book now-minus-day-open once history spans a day
+        boundary (``day_pnl_source: "total"``), else the paper-only proxy
+        (``"paper"``).
+        """
+        from sibyl.positions import nav as navmod
+
+        try:
+            states = reader.read_paper_states()
+        except Exception as exc:  # noqa: BLE001 — degrade to live-only NAV
+            logger.warning("portfolio/nav: read_paper_states failed: %s", exc)
+            states = []
+
+        snap = navmod.compute_snapshot(states)
+        out = snap.to_dict()
+
+        day_open = navmod.day_open_nav_cents()
+        if day_open is not None:
+            out["day_pnl_cents"] = snap.total_nav_cents - day_open
+            out["day_pnl_source"] = "total"
+        else:
+            out["day_pnl_cents"] = snap.paper_day_pnl_cents
+            out["day_pnl_source"] = "paper"
+
+        if curve:
+            persisted = navmod.history(window_h=window_h)
+            if len(persisted) >= 2:
+                out["curve"] = persisted
+                out["curve_source"] = "history"
+            else:
+                live_offset = snap.live_cash_cents + snap.live_value_cents
+                out["curve"] = navmod.reconstruct_curve(
+                    states, live_offset_cents=live_offset, window_h=window_h
+                )
+                out["curve_source"] = "reconstructed"
+        return out
+
     # -- Positions ledger (P1.7 — unified positions view) --------------------
 
     @router.get("/api/portal/positions/ledger")
@@ -3420,11 +3477,15 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
     @router.get("/api/portal/grafana-embeds")
     async def api_grafana_embeds(
-        from_: str = Query(default="now-6h", alias="from"),
+        from_: str = Query(default="now-7d", alias="from"),
         to: str = Query(default="now"),
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
         """Return all Grafana embed URLs the front-end might want.
+
+        Default window widened 6h → 7d (2026-06-02): over a 6h window the
+        per-strategy stacked-PnL panel was a flat line because paper books move on
+        a daily cadence and several have no fills at all. A week shows real shape.
 
         Centralised so the JS doesn't bake the panel taxonomy in.
         """
