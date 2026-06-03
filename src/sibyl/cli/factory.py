@@ -2966,13 +2966,22 @@ def _make_crypto_settler(price_service):
 _NHL_KALSHI_TO_DB = {"TB": "TBL", "LA": "LAK", "NJ": "NJD", "SJ": "SJS"}
 
 
+_NHL_FUTURES_TYPES = ("stanley_cup", "conference", "division")
+
+
 def _make_nhl_settler(db=None):
     """Create a settler callback for expired NHL paper contracts.
 
-    Resolves moneyline contracts against final scores in ``nhl_games``.
-    Puck-line and total contracts are skipped for now — the parser
-    handles them, but the database does not yet store enough detail to
-    settle them mechanically without re-deriving spread/total math.
+    Resolves moneyline contracts against final scores in ``nhl_games`` and
+    futures (Stanley Cup / conference / division) against Kalshi's authoritative
+    finalized ``result``. Puck-line and total contracts are skipped for now —
+    the parser handles them, but the database does not yet store enough detail
+    to settle them mechanically without re-deriving spread/total math.
+
+    Without the futures path, a won/lost Cup future settled on Kalshi sat on the
+    paper book indefinitely: the trader re-emitted an un-fillable exit every
+    cycle (LiquidityGate spread_too_wide on the 2¢/120%-spread dead market) and
+    carried a "books don't balance" residual, so the domain never soaked.
 
     Returns a function: (position_ids: set[str]) -> list[tuple[str, bool]]
     where each tuple is (contract_id, favorable_outcome).
@@ -2988,10 +2997,16 @@ def _make_nhl_settler(db=None):
 
     def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
         settlements: list[tuple[str, bool]] = []
+        futures_cids: list[str] = []
 
         for cid in position_ids:
             meta = parser.parse(cid)
-            if meta is None or meta.contract_type != "moneyline":
+            if meta is None:
+                continue
+            if meta.contract_type in _NHL_FUTURES_TYPES:
+                futures_cids.append(cid)
+                continue
+            if meta.contract_type != "moneyline":
                 continue
             extra = meta.extra
             home_db = _kalshi_to_db(extra["home_team"])
@@ -3021,6 +3036,16 @@ def _make_nhl_settler(db=None):
             home_won = home_score > away_score
             team_won = (team_db == home_db and home_won) or (team_db == away_db and not home_won)
             settlements.append((cid, team_won))
+
+        # Futures settle on Kalshi's authoritative finalized result (the
+        # nhl_games score path can't resolve a season-long Cup/conference/
+        # division market). None = not finalized / unreachable → leave on the
+        # book for the next pass rather than guess.
+        if futures_cids:
+            results = _kalshi_results_sync(futures_cids)
+            for cid, res in results.items():
+                if res is not None:
+                    settlements.append((cid, res == "yes"))
 
         return settlements
 
