@@ -155,18 +155,22 @@ class ValueScorer:
                 logger.debug("peer context unavailable for scorer", exc_info=True)
         return self._efa_ctx
 
-    def score(
+    def build_features(
         self,
         ticker: str,
         as_of: pd.Timestamp,
         prices_pit: pd.DataFrame,
-    ) -> float | None:
-        """Score a single ticker at a point in time.
+    ) -> dict[str, Any] | None:
+        """Assemble the FULL ~38-source PIT feature dict for one ticker.
 
-        Assembles the FULL ~38-source point-in-time feature vector via the shared
-        ``equity_feature_assembly`` (the same code the trainer uses), then runs
-        the model. Prior to E1-OP-4 this passed only prices+fundamentals to the
-        extractor, leaving ~60% of features NaN-imputed and collapsing Rank IC.
+        Shared with the trainer via ``equity_feature_assembly`` (computes gkx_*
+        and the other source groups). The cross-sectional ``sr_*`` (sector-relative)
+        features are left absent here — they need the whole cohort's sector medians,
+        which a single ticker can't form. A batch caller collects every ticker's
+        base row, computes ``compute_sector_medians``, and injects ``sr_*`` via
+        ``apply_sector_relative`` before :meth:`predict_features` (see
+        ``score_round_for_challenger``). The single-ticker :meth:`score` path keeps
+        them NaN, matching the live scanner's unchanged behaviour.
         """
         from sibyl.domains.equities import equity_feature_assembly as efa
 
@@ -176,7 +180,7 @@ class ValueScorer:
             if frames is None:
                 frames = efa.load_ticker_frames(self._store, ticker)
                 self._frames_cache[ticker] = frames
-            features = efa.build_feature_row(
+            return efa.build_feature_row(
                 self._store,
                 ctx,
                 frames,
@@ -185,14 +189,34 @@ class ValueScorer:
                 extractor=self._extractor,
                 prices=prices_pit,
             )
-            if features is None:
-                return None
+        except Exception:
+            return None
+
+    def predict_features(self, features: dict[str, Any]) -> float | None:
+        """Run the model on an already-assembled feature dict."""
+        try:
             feature_vec = pd.DataFrame(
                 [{fn: features.get(fn, float("nan")) for fn in self._feature_names}]
             )
             return float(self._model.predict(feature_vec)[0])
         except Exception:
             return None
+
+    def score(
+        self,
+        ticker: str,
+        as_of: pd.Timestamp,
+        prices_pit: pd.DataFrame,
+    ) -> float | None:
+        """Score one ticker (single-ticker path; ``sr_*`` left NaN — no cohort).
+
+        For cross-sectional fidelity (sr_* populated) score the whole cohort via
+        the two-pass in ``score_round_for_challenger``.
+        """
+        features = self.build_features(ticker, as_of, prices_pit)
+        if features is None:
+            return None
+        return self.predict_features(features)
 
 
 class EquityBacktester:

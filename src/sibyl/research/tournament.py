@@ -978,7 +978,20 @@ def score_round_for_challenger(
     universe = EquityUniverse()
     tickers = universe.get_tickers()
 
-    rows: list[dict[str, float | str]] = []  # one per scored ticker
+    # Two-pass cohort scoring (E1-OP-6). Pass 1 assembles the base PIT feature row
+    # for every ticker; we then compute the cohort's per-sector medians and inject
+    # the cross-sectional sr_* (sector-relative) features before predicting. Scoring
+    # ticker-by-ticker (scorer.score) leaves sr_* NaN — one ticker has no cohort to
+    # form a sector median — which left them 100% NaN at replay and collapsed the
+    # model's ranking, dropping the round IC toward ~0 (the v7 trained rank_ic is
+    # 0.139). compute_sector_medians/apply_sector_relative reproduce the trainer's
+    # single-date sr_* recipe over the scored cohort.
+    from sibyl.domains.equities.firm_characteristics import (
+        apply_sector_relative,
+        compute_sector_medians,
+    )
+
+    staged: list[dict[str, Any]] = []  # {ticker, features, fwd_return, vol}
     n_skipped = 0
 
     for ticker in tickers:
@@ -1007,8 +1020,8 @@ def score_round_for_challenger(
             continue
         return_pct = (fwd_price / as_of_price) - 1.0
 
-        s = scorer.score(ticker, as_of_ts, prices_pit)
-        if s is None:
+        features = scorer.build_features(ticker, as_of_ts, prices_pit)
+        if features is None:
             n_skipped += 1
             continue
 
@@ -1021,7 +1034,37 @@ def score_round_for_challenger(
             if len(daily_ret) >= 10:
                 trailing_vol = float(daily_ret.tail(60).std())
 
-        rows.append({"ticker": ticker, "score": s, "fwd_return": return_pct, "vol": trailing_vol})
+        staged.append(
+            {
+                "ticker": ticker,
+                "features": features,
+                "fwd_return": return_pct,
+                "vol": trailing_vol,
+            }
+        )
+
+    # Cohort per-sector medians, then inject sr_* and predict (pass 2).
+    base_rows = {str(s["ticker"]): s["features"] for s in staged}
+    sector_medians = compute_sector_medians(base_rows, universe.sector_map)
+
+    rows: list[dict[str, float | str]] = []  # one per scored ticker
+    for s in staged:
+        feats = s["features"]
+        feats.update(
+            apply_sector_relative(feats, str(s["ticker"]), universe.sector_map, sector_medians)
+        )
+        score = scorer.predict_features(feats)
+        if score is None:
+            n_skipped += 1
+            continue
+        rows.append(
+            {
+                "ticker": s["ticker"],
+                "score": score,
+                "fwd_return": s["fwd_return"],
+                "vol": s["vol"],
+            }
+        )
 
     n = len(rows)
     if n < 2:
