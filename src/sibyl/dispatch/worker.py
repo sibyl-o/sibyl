@@ -1,4 +1,4 @@
-"""Worker loop for dispatch_tasks — claim → claude → push → open PR.
+"""Worker loop for dispatch_tasks — claim → claude → iterate-to-green → PR.
 
 One claim per invocation by default (oneshot, systemd-driven). The
 worker is opt-in via ``SIBYL_DISPATCH_WORKER=1`` so a stray
@@ -10,21 +10,25 @@ Steps per claimed task:
 2. Create isolated worktree via ``scripts/new-claude-session.sh
    dispatch-<id>`` (existing helper — already installs the per-session
    pre-commit guard).
-3. Run ``claude -p "$brief"`` headless with tool use inside the
-   worktree. Default 1800s timeout, overridable via
-   ``SIBYL_DISPATCH_TIMEOUT_S``.
-4. If ``git status --porcelain`` is empty, ``fail(retry=False)`` —
-   the agent produced no changes, retrying won't help.
-5. Otherwise ``git push -u origin HEAD`` + ``gh pr create`` capturing
-   the PR URL.
-6. ``complete(dispatch_id, pr_url=..., outcome={...})``.
+3. **Implement turn**: run claude headless via
+   :func:`sibyl.dispatch.claude_resilient.run_claude_resilient`, which
+   waits out Max-plan rate-limits / transient overloads instead of
+   failing the task on them.
+4. If no changes were produced, ``fail(retry=False)`` — retrying won't help.
+5. **Iterate-to-green**: run ``just pre-push`` (the local CI mirror)
+   ourselves; while it's red and we're under ``SIBYL_AUTODEV_MAX_ITERS``,
+   resume claude with the failing tail and re-run the gate.
+6. Push branch + open PR. If green AND the diff is auto-merge eligible
+   (see :mod:`sibyl.dispatch.automerge`) AND ``SIBYL_AUTODEV_AUTOMERGE=1``,
+   auto-merge on green CI; otherwise leave it for human review. If still
+   red after N iters, open a ``[needs-human]`` draft PR and
+   ``fail(retry=False)``.
 
 Any exception → ``fail(error_message=repr(exc), retry=retry_count < 2)``.
 
-The worker deliberately invokes ``claude`` directly rather than via
-``scripts/claude_invoke.py`` — Ollama fallback can't make file edits,
-so a claude-failure is a task-failure (same reasoning as the
-``--no-fallback`` paths inside claude_invoke.py).
+The worker invokes ``claude`` directly (not via
+``scripts/claude_invoke.py``) — Ollama fallback can't make file edits, so
+on a rate-limit we *wait* rather than degrade.
 """
 
 from __future__ import annotations
@@ -37,6 +41,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from sibyl.dispatch import automerge
+from sibyl.dispatch.claude_resilient import run_claude_resilient
 from sibyl.dispatch.queue import DispatchQueue, DispatchTask
 
 logger = logging.getLogger(__name__)
@@ -46,11 +52,21 @@ DEFAULT_CLAUDE_BIN = os.environ.get("SIBYL_DISPATCH_CLAUDE_BIN", "claude")
 DEFAULT_GH_BIN = os.environ.get("SIBYL_DISPATCH_GH_BIN", "gh")
 MAX_RETRIES = 2
 
+# Iterate-to-green: how many fix-up turns after the first implement turn
+# before we give up and hand off a [needs-human] draft PR.
+MAX_GATE_ITERS = int(os.environ.get("SIBYL_AUTODEV_MAX_ITERS", "4"))
+# Auto-merge is opt-in via env so the gmk oneshot worker never merges
+# unattended; the Mac supervisor exports SIBYL_AUTODEV_AUTOMERGE=1.
+AUTOMERGE_ENABLED = os.environ.get("SIBYL_AUTODEV_AUTOMERGE", "0") == "1"
+# Tail of the gate output fed back to claude / embedded in the draft PR.
+_GATE_TAIL_CHARS = 4000
+
 
 @dataclass
 class WorkerResult:
     dispatch_id: int
-    status: str  # 'completed' | 'failed' | 'retried' | 'no_changes' | 'dry_run'
+    # completed | failed | retried | no_changes | needs_human | dry_run
+    status: str
     pr_url: str | None = None
     error: str | None = None
 
@@ -113,53 +129,123 @@ def _execute(
     worktree = _make_worktree(repo_root, tag)
     logger.info("worktree created at %s", worktree)
 
-    # 1. Run claude headless inside the worktree.
-    rc = _run_claude(task.subtask_brief, cwd=worktree)
-    if rc != 0:
-        raise RuntimeError(f"claude exited with status {rc}")
+    # 1. Implement turn (rate-limit-aware). A rate-limit gave-up is not the
+    #    task's fault — requeue so a later window retries it.
+    res = run_claude_resilient(_implement_brief(task.subtask_brief), cwd=worktree)
+    transient = _handle_transient(q, task, res, phase="implement")
+    if transient is not None:
+        return transient
 
-    # 2. Detect changes (committed or uncommitted) on the dispatch branch.
+    # 2. No changes at all → nothing to gate or PR.
     if not _has_branch_changes(worktree):
-        q.fail(
-            task.dispatch_id,
-            "agent produced no changes",
-            retry=False,
-        )
+        q.fail(task.dispatch_id, "agent produced no changes", retry=False)
         return WorkerResult(task.dispatch_id, "no_changes")
 
-    # 3. Stage + commit any straggler changes the agent left uncommitted.
+    # 3. Iterate to green against the local CI mirror (just pre-push).
+    gate_rc, gate_tail = _run_gate(worktree)
+    iters = 0
+    while gate_rc != 0 and iters < MAX_GATE_ITERS:
+        iters += 1
+        logger.info("dispatch %d gate red (iter %d/%d)", task.dispatch_id, iters, MAX_GATE_ITERS)
+        res = run_claude_resilient(_gate_fix_brief(gate_tail), cwd=worktree, resume=True)
+        transient = _handle_transient(q, task, res, phase="iterate")
+        if transient is not None:
+            return transient
+        if res.status == "hard_error":
+            break  # claude can't proceed; hand off whatever we have
+        gate_rc, gate_tail = _run_gate(worktree)
+    green = gate_rc == 0
+
+    # 4. Commit stragglers, push, open PR. First discard uncommitted
+    #    lockfile churn: `uv run` during the gate auto-upgrades deps within
+    #    ranges and rewrites uv.lock; without this, every PR carries lock
+    #    noise (which also flips the auto-merge classifier to needs_human).
+    #    A task that *deliberately* bumps a dep commits the lock in its own
+    #    turn (that survives, since this only touches the working tree).
+    _discard_lockfile_churn(worktree)
     if _has_dirty_tree(worktree):
         _git(worktree, "add", "-A")
-        _git(
-            worktree,
-            "commit",
-            "-m",
-            f"dispatch {task.dispatch_id}: agent staging commit",
-        )
-
-    # 4. Push branch + open PR.
+        _git(worktree, "commit", "-m", f"dispatch {task.dispatch_id}: agent staging commit")
     branch = _current_branch(worktree)
     _git(worktree, "push", "-u", "origin", branch)
-    pr_url = _open_pr(worktree, task=task, branch=branch)
+    pr_url = _open_pr(
+        worktree,
+        task=task,
+        branch=branch,
+        green=green,
+        gate_tail="" if green else gate_tail,
+    )
 
-    # 5. Record outcome.
+    # 5. Conditional auto-merge. Only engage when the operator opted in
+    #    (SIBYL_AUTODEV_AUTOMERGE=1) AND the gate is green — otherwise we
+    #    must NOT call maybe_automerge, because its `gh pr checks --watch`
+    #    would block this worker on CI (~25 min) for a PR we won't merge.
+    changed = _changed_paths(worktree, branch)
+    if not green:
+        merge_action = "skipped_red"
+    elif not AUTOMERGE_ENABLED:
+        merge_action = "left_for_human"
+    else:
+        decision = automerge.maybe_automerge(
+            branch,
+            changed,
+            gh_runner=_gh_runner(worktree),
+            do_merge=True,
+        )
+        merge_action = decision.action
+
+    # 6. Record outcome.
     sha = _git(worktree, "rev-parse", "HEAD").strip()
-    n_files = _count_changed_files(worktree, branch)
     outcome: dict[str, Any] = {
         "summary": _truncate(task.subtask_brief, 200),
         "commit": sha,
         "branch": branch,
-        "files_touched": n_files,
+        "files_touched": len(changed),
+        "gate_green": green,
+        "gate_iters": iters,
+        "merge_action": merge_action,
         "worktree": str(worktree),
     }
-    q.complete(
+    if green:
+        q.complete(
+            task.dispatch_id,
+            outcome=outcome,
+            pr_url=pr_url,
+            evidence_uri=f"git:{branch}@{sha}",
+        )
+        logger.info(
+            "dispatch %d completed: %s (%d files, merge=%s)",
+            task.dispatch_id,
+            pr_url,
+            len(changed),
+            merge_action,
+        )
+        return WorkerResult(task.dispatch_id, "completed", pr_url=pr_url)
+
+    # Gate still red after N iters — handed off as a [needs-human] draft PR.
+    q.fail(
         task.dispatch_id,
-        outcome=outcome,
-        pr_url=pr_url,
-        evidence_uri=f"git:{branch}@{sha}",
+        f"gate red after {iters} iters; opened draft PR {pr_url}",
+        retry=False,
     )
-    logger.info("dispatch %d completed: %s (%d files)", task.dispatch_id, pr_url, n_files)
-    return WorkerResult(task.dispatch_id, "completed", pr_url=pr_url)
+    logger.warning("dispatch %d needs human: %s", task.dispatch_id, pr_url)
+    return WorkerResult(task.dispatch_id, "needs_human", pr_url=pr_url, error="gate_red")
+
+
+def _handle_transient(
+    q: DispatchQueue, task: DispatchTask, res, *, phase: str
+) -> WorkerResult | None:
+    """Map a rate-limited gave-up to a requeue. Returns a terminal
+    ``WorkerResult`` when the caller should stop, else ``None`` to proceed.
+    """
+    if res.status == "rate_limited_gaveup":
+        q.fail(
+            task.dispatch_id,
+            f"rate-limited during {phase} (waited {res.waited_s:.0f}s)",
+            retry=True,
+        )
+        return WorkerResult(task.dispatch_id, "retried", error="rate_limited")
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -176,8 +262,20 @@ def _make_worktree(repo_root: Path, tag: str) -> Path:
     helper = repo_root / "scripts" / "new-claude-session.sh"
     if not helper.is_file():
         raise RuntimeError(f"missing helper: {helper}")
+    # Fork off a FRESH origin/main, not the local `main` (which can be many
+    # commits stale on a long-lived checkout). A stale base balloons the
+    # diff, makes pytest_changed/the PR include unrelated churn, and forces
+    # the agent to fix inherited gate failures that aren't its task.
+    subprocess.run(
+        ["git", "fetch", "origin", "main"],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
     result = subprocess.run(
-        ["bash", str(helper), tag],
+        ["bash", str(helper), tag, "origin/main"],
         cwd=repo_root,
         check=True,
         capture_output=True,
@@ -192,21 +290,88 @@ def _make_worktree(repo_root: Path, tag: str) -> Path:
     return worktree
 
 
-def _run_claude(brief: str, *, cwd: Path) -> int:
-    """Run ``claude -p`` headless inside ``cwd``. Returns the exit code."""
-    env = os.environ.copy()
-    # Strip ANTHROPIC_API_KEY so the Max-plan subscription is used (same
-    # rationale as scripts/claude_invoke.py).
-    env.pop("ANTHROPIC_API_KEY", None)
-    logger.info("invoking claude (timeout=%ds)", DEFAULT_TIMEOUT_S)
-    proc = subprocess.run(
-        [DEFAULT_CLAUDE_BIN, "-p", brief],
-        cwd=cwd,
-        env=env,
-        timeout=DEFAULT_TIMEOUT_S,
-        check=False,
+def _implement_brief(subtask_brief: str) -> str:
+    """The first-turn prompt: implement + self-verify against the gate."""
+    return (
+        f"{subtask_brief}\n\n"
+        "Work only in this worktree. When you believe the change is complete, run "
+        "`just pre-push` and fix anything it reports until it passes. Keep the change "
+        "scoped; do not touch unrelated files. Commit your work with a clear message "
+        "(NO Co-Authored-By / AI attribution, per the repo's commit style)."
     )
-    return proc.returncode
+
+
+def _gate_fix_brief(gate_tail: str) -> str:
+    """Resume prompt fed back when ``just pre-push`` is still failing."""
+    return (
+        "`just pre-push` is still failing. Here is the tail of its output:\n\n"
+        f"```\n{gate_tail}\n```\n\n"
+        "Fix the cause and re-run `just pre-push` until it passes. Commit the fix."
+    )
+
+
+def _run_gate(cwd: Path) -> tuple[int, str]:
+    """Run the local CI mirror (``just pre-push``) and return
+    ``(returncode, tail)``. If ``just`` isn't installed, skip the gate
+    (returncode 0) — CI still gates on the server side.
+    """
+    if shutil.which("just") is None:
+        logger.warning("`just` not installed — skipping local gate (server CI still gates)")
+        return 0, ""
+    # UV_FROZEN stops `uv run` (invoked all over the gate) from rewriting
+    # uv.lock with within-range upgrades — keeps the PR diff to the task.
+    gate_env = {**os.environ, "UV_FROZEN": "1"}
+    try:
+        proc = subprocess.run(
+            ["just", "pre-push"],
+            cwd=cwd,
+            env=gate_env,
+            capture_output=True,
+            text=True,
+            timeout=DEFAULT_TIMEOUT_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return 1, "just pre-push timed out"
+    combined = (proc.stdout or "") + (proc.stderr or "")
+    return proc.returncode, combined[-_GATE_TAIL_CHARS:]
+
+
+def _gh_runner(cwd: Path):
+    """Build a gh-runner closure for :func:`automerge.maybe_automerge`."""
+
+    def run(args: list[str]) -> tuple[int, str, str]:
+        proc = subprocess.run(
+            [DEFAULT_GH_BIN, *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=1800,  # `gh pr checks --watch` blocks until CI finishes
+            check=False,
+        )
+        return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+    return run
+
+
+_LOCKFILES = ("uv.lock",)
+
+
+def _discard_lockfile_churn(cwd: Path) -> None:
+    """Restore working-tree lockfiles to HEAD, dropping uncommitted churn
+    from `uv run` auto-resolution. Best-effort; never fails the task."""
+    for lockfile in _LOCKFILES:
+        try:
+            subprocess.run(
+                ["git", "checkout", "--", lockfile],
+                cwd=cwd,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            logger.debug("could not restore %s", lockfile, exc_info=True)
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -245,25 +410,48 @@ def _current_branch(cwd: Path) -> str:
     return _git(cwd, "rev-parse", "--abbrev-ref", "HEAD").strip()
 
 
-def _count_changed_files(cwd: Path, branch: str) -> int:
+def _changed_paths(cwd: Path, branch: str) -> list[str]:
+    # THREE-dot (merge-base) diff — the files the branch ACTUALLY changed,
+    # exactly what the PR shows. A two-dot `origin/main <branch>` diff also
+    # counts files that advanced on origin/main *after* the fork point
+    # (origin/main moves when other sessions merge mid-run), which inflates
+    # the count and falsely trips the auto-merge classifier to needs_human.
     try:
-        diff = _git(cwd, "diff", "--name-only", "origin/main", branch)
+        diff = _git(cwd, "diff", "--name-only", f"origin/main...{branch}")
     except subprocess.CalledProcessError:
-        return 0
-    return sum(1 for line in diff.splitlines() if line.strip())
+        return []
+    return [line.strip() for line in diff.splitlines() if line.strip()]
 
 
-def _open_pr(cwd: Path, *, task: DispatchTask, branch: str) -> str:
-    title = f"dispatch {task.dispatch_id}: {_truncate(task.subtask_brief, 60)}"
+def _open_pr(
+    cwd: Path,
+    *,
+    task: DispatchTask,
+    branch: str,
+    green: bool = True,
+    gate_tail: str = "",
+) -> str:
+    """Open a PR. Red gates get a ``[needs-human]`` draft with the failing
+    tail in the body; green ones are normal (auto-merge handled upstream)."""
+    prefix = "" if green else "[needs-human] "
+    title = f"{prefix}dispatch {task.dispatch_id}: {_truncate(task.subtask_brief, 60)}"
     body = (
         f"Auto-generated PR for dispatch task {task.dispatch_id}.\n\n"
         f"**Brief**\n\n{task.subtask_brief}\n\n"
         f"**Parent session:** `{task.parent_session}`\n"
         f"**Worker:** `{task.worker_session or '?'}`\n"
         f"**Branch:** `{branch}`\n"
+        f"**Local gate (`just pre-push`):** {'✅ green' if green else '❌ red — needs a human'}\n"
     )
+    cmd = [DEFAULT_GH_BIN, "pr", "create", "--title", title, "--head", branch]
+    if not green:
+        body += (
+            f"\n<details><summary>gate output tail</summary>\n\n```\n{gate_tail}\n```\n</details>\n"
+        )
+        cmd.append("--draft")
+    cmd += ["--body", body]
     result = subprocess.run(
-        [DEFAULT_GH_BIN, "pr", "create", "--title", title, "--body", body, "--head", branch],
+        cmd,
         cwd=cwd,
         check=True,
         capture_output=True,

@@ -4,6 +4,43 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Auto-dev eval batch (2026-06-02)
+
+Twenty safe-path items seeded for the autonomous dev loop (PR #626) as a graded strength
+eval. Drawn from coverage/doc gaps in the last two weeks of merged PRs (#511–#631). All are
+auto-merge-eligible paths (docs/tests/`scripts/check_*.py`); 19 create NEW files, AD-20 is an
+append-only README edit. Tagged `(auto-dev)` so `scripts/todos_to_dispatch.py` enqueues them.
+
+**Docs / READMEs (new files):**
+- [ ] **AD-1 (P5) — Document the dispatch autonomous-dev-loop subpackage.** (Depends on #626 being merged — `claude_resilient.py`/`automerge.py` aren't on `origin/main` yet, so this runs LAST.) Create `src/sibyl/dispatch/README.md` covering the queue → worker iterate-to-green → `claude_resilient` rate-limit handling → `automerge` safe-path classifier, with env knobs (`SIBYL_AUTODEV_*`). (auto-dev)
+- [ ] **AD-2 (P2) — Document the positions ledger + reconcilers.** Create `src/sibyl/positions/README.md` covering `ledger.py` (CAS `upsert(expected_version=…)`, `apply_mark` mark-to-market), the 5 reconcilers (Alpaca/IBKR/Kalshi/Public/paper), and DriftEvaluator. (auto-dev)
+- [ ] **AD-3 (P2) — Document the OCaml DxKernel Python bridge.** Create `src/sibyl/ocaml/README.md` covering `DxKernel` (ADR-007): synchronous JSON-RPC, subprocess vs `$SIBYL_DX_KERNEL_SOCK` socket mode, error handling. (auto-dev)
+- [ ] **AD-4 (P5) — Operator runbook for the autonomous dev loop.** (Depends on #626 being merged — runs LAST.) Create `docs/runbooks/dispatch-autonomous-dev-loop.md`: tag TODOS items, install the launchd supervisor, `~/.claude/AUTODEV_DISABLE` sentinel, logs, and failure modes. (auto-dev)
+- [ ] **AD-5 (P2) — Document the autopilot loop.** Create `src/sibyl/autopilot/README.md` describing the scheduled train → candidate-eval → auto-promote loop (ADR-005) and its env/flag gates. (auto-dev)
+- [ ] **AD-6 (P2) — Document the CLI subpackage.** Create `src/sibyl/cli/README.md` listing the 15 CLI sub-modules and the top-level `sibyl …` commands (run/train/model/research/scan/…). (auto-dev)
+- [ ] **AD-7 (P2) — Document the IPC bridges.** Create `src/sibyl/ipc/README.md` covering the file-based DXBridge (`/tmp/sibyl-dx/*.json`) and the warm `r_bridge` Rscript JSON-RPC worker (ADR-008). (auto-dev)
+- [ ] **AD-8 (P2) — Operator runbook for the mark-to-market ledger.** Create `docs/runbooks/adr009-mark-to-market-ledger.md` (ADR-009): seed-with-realized-baseline, MTM producers, 3-way assertion, soak exclusions. (auto-dev)
+
+**New unit-test files (pure / mockable logic):**
+- [ ] **AD-9 (P3) — Test reconciliation balance tolerance.** Create `tests/unit/execution/test_reconciliation_tolerance.py` unit-testing `_effective_balance_tolerance()` (#584): 100¢ floor, scales with `|balance|`, zero-equity guard. (auto-dev)
+- [ ] **AD-10 (P3) — Test ledger mark-to-market.** Create `tests/unit/positions/test_ledger_mark.py` for `apply_mark()` (#592): sets `mark_cents`/`mark_ts`, persists through `snapshot()`, overwrite cascade. Mock the DB like `tests/unit/positions/test_ledger.py`. (auto-dev)
+- [ ] **AD-11 (P3) — Test the ADR-005 precondition gate.** Create `tests/unit/learning/test_adr005_gate_preconditions.py` for `evaluate_adr005_preconditions()` (#574): ≥5 dl_experts pass, <5 fail, bypass env honored. (auto-dev)
+- [ ] **AD-12 (P3) — Test PublicReconciler edge cases.** Create `tests/unit/positions/test_reconcilers/test_public_edge_cases.py` (#594): option multiplier `None→1`, partial-failure isolation (one bad position doesn't block others), `domain` default `equities`. (auto-dev)
+- [ ] **AD-13 (P3) — Test alpha-funnel per-domain breakdown.** Create `tests/unit/monitoring/test_alpha_funnel_breakdown.py` (#578): tournament runs + lessons bucketed by domain; untagged → `""` bucket; breakdown sums to aggregate. (auto-dev)
+- [ ] **AD-14 (P3) — Test multi-venue reconciliation fallback.** Create `tests/unit/execution/test_reconciliation_fallback_venues.py` (#585): the reconciler-less fallback iterates `self._clients` with per-venue `try/except` and aggregates positions+balance. (auto-dev)
+- [ ] **AD-15 (P3) — Test tournament model_id_filter isolation.** Create `tests/unit/research/test_tournament_model_id_filter_isolation.py` (#570): filter → only matching outcomes; `None` → all; two challengers with different filters stay isolated. (auto-dev)
+- [ ] **AD-16 (P3) — Test CVaR gate live-equity tracking.** Create `tests/unit/risk/test_tail_risk_live_equity.py` (#577): repeated `CVaRGate.update_equity()` rescales the cents thresholds; rejects ≤0. (auto-dev)
+
+**New lint guards (`scripts/check_*.py` + test; follow the `check_innerhtml_escapes.py` template, baseline existing hits so the guard's own `test_real_repo_exits_clean` passes; do NOT wire into pre-push/CI):**
+- [ ] **AD-17 (P4) — Guard: hardcoded absolute paths.** Create `scripts/check_hardcoded_paths.py` + `tests/unit/scripts/test_check_hardcoded_paths.py` flagging `/home/sibyl` / `/Users/` literals in `src/sibyl/**`, with a baseline for existing hits. (auto-dev)
+- [ ] **AD-18 (P4) — Guard: subprocess API-key leak.** Create `scripts/check_subprocess_api_leaks.py` + test flagging `subprocess` calls that invoke `claude` without stripping `ANTHROPIC_API_KEY` (allowlist `claude_subprocess_env()`). (auto-dev)
+- [ ] **AD-19 (P4) — Guard: systemd cross-scope reference.** Create `scripts/check_systemd_scope_crossing.py` + test flagging a system-scope unit referencing a user-scope unit (or vice-versa) under `deploy/`. (auto-dev)
+
+**README sync (edit existing, append-only):**
+- [ ] **AD-20 (P3) — Sync monitoring README.** Append rows to `src/sibyl/monitoring/README.md` for `alpha_funnel.py` per-domain breakdown (#578) and the risk-lens panel (#572). Append-only; don't mutate existing rows. (auto-dev)
+
+---
+
 ## Open — Session 2026-06-01 (codebase-wide TODO discovery sweep)
 
 Provenance: a 5-agent read-only `Explore` sweep (flywheel / equities / risk-exec / infra-ci / xlang) + synthesis, run after the E1-OP-4/5 thread closed. 16 deduped candidates with file:line evidence; `verified` = grep/read-confirmed, `hypothesis` = needs one verification step before scoping. Ranked by impact × tractability. **Not yet triaged by operator — review before starting.**
