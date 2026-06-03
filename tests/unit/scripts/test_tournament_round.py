@@ -623,6 +623,54 @@ class TestScoreActiveChallengers:
         assert "window_days" not in seen
 
 
+class TestMainOutputFormatting:
+    """Lock the per-outcome log line format — no duplicated challenger= label."""
+
+    def test_all_active_ok_line_has_single_challenger_label(self, capsys, monkeypatch, tmp_path):
+        import json as _json
+
+        from sibyl.research.tournament import ChallengerSpec, CryptoTournament
+        from sibyl.research.tournament_registry import reset_registry, set_scorer, set_tournament
+
+        t = CryptoTournament(state_path=tmp_path / "state.json")
+        t.register_challenger(
+            ChallengerSpec(name="crypto_tft_v17", model_id_filter="crypto_tft_v17")
+        )
+        reset_registry()
+        set_tournament("crypto", t)
+
+        def _scorer(payload, as_of):
+            from sibyl.research.tournament import RoundResult
+
+            return RoundResult(
+                challenger_name=payload["challenger_name"],
+                round_at=as_of,
+                ic=0.61,
+                n_observations=40,
+                n_tickers=8,
+                pred_std=0.2,
+            )
+
+        set_scorer("crypto", _scorer)
+        monkeypatch.setattr(
+            sys, "argv", ["tournament_round.py", "--domain", "crypto", "--all-active"]
+        )
+        try:
+            rc = mod.main()
+        finally:
+            reset_registry()
+        assert rc == 0
+        out = capsys.readouterr().out
+        ok_lines = [ln for ln in out.splitlines() if ln.startswith("[tour-round] OK")]
+        assert ok_lines, out
+        # The fix: exactly ONE 'challenger=' per OK line (no duplication).
+        for ln in ok_lines:
+            assert ln.count("challenger=") == 1, ln
+            assert "ticket=" not in ln  # all-active carries no ticket
+        json_lines = [ln for ln in out.splitlines() if ln.startswith("{")]
+        assert json_lines and _json.loads(json_lines[-1])["mode"] == "all-active"
+
+
 class TestAllActiveIntegration:
     """End-to-end with REAL objects (no mocks): a real CryptoTournament +
     the real binary scorer adapter + a real validator_outcomes.jsonl, to

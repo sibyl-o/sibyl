@@ -552,25 +552,22 @@ def main() -> int:
             skip_reasons[key] = skip_reasons.get(key, 0) + 1
 
     for o in outcomes:
-        # All-active rounds carry no ticket; label by challenger instead.
-        loc = (
-            f"ticket={o.ticket_id}"
-            if o.ticket_id is not None
-            else f"challenger={o.challenger_name}"
-        )
+        # Always label by challenger; prefix the ticket id only in ticket mode
+        # (all-active rounds carry none). Avoids the "challenger=X challenger=X"
+        # duplication when the locator and the suffix would both be the name.
+        loc = f"challenger={o.challenger_name}"
+        if o.ticket_id is not None:
+            loc = f"ticket={o.ticket_id} {loc}"
         if o.skipped:
             print(f"[tour-round] SKIP {loc} reason={o.skip_reason}")
         elif o.ic is None:
             print(
-                f"[tour-round] (dry-run) {loc} challenger={o.challenger_name}"
+                f"[tour-round] (dry-run) {loc}"
                 if args.dry_run
-                else f"[tour-round] DEGEN {loc} challenger={o.challenger_name} (no IC)"
+                else f"[tour-round] DEGEN {loc} (no IC)"
             )
         else:
-            print(
-                f"[tour-round] OK {loc} challenger={o.challenger_name} "
-                f"ic={o.ic:+.4f} n={o.n_observations}"
-            )
+            print(f"[tour-round] OK {loc} ic={o.ic:+.4f} n={o.n_observations}")
 
     promote_summary: dict[str, Any] = {"n_entries": 0, "n_promoted": 0}
     if not args.skip_promote:
