@@ -1,0 +1,28 @@
+[Unit]
+Description=Sibyl chat-ops Telegram poller (delivers approval buttons + processes taps)
+# Long-poll daemon: SENDS pending chat_actions to Telegram with inline
+# keyboards and PROCESSES button-tap callbacks (confirm/deny). Required
+# for any Telegram tap-to-approve flow — HALT/GATE/TRADE/PROMOTE/DEPRECATE
+# and the autodev-loop PR kind. The minute-cron `sibyl chatops consume`
+# is the back half (executes confirmed actions); this is the front half.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+Environment=PYTHONPATH=/home/sibyl/sibyl/src
+Environment=PATH=/home/sibyl/sibyl/.venv/bin:/home/sibyl/.local/bin:/usr/local/bin:/usr/bin:/bin
+# --forever = run_forever() long-poll loop. TELEGRAM_BOT_TOKEN /
+# TELEGRAM_USER_ID come from /etc/sibyl/env.
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl chatops poll --forever
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=30
+# Single getUpdates consumer per bot token — never run a second poller
+# against the same token (offset races). This is the one.
+
+[Install]
+WantedBy=default.target
