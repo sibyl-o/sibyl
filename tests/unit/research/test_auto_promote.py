@@ -23,6 +23,7 @@ def _entry(
     mean_ic: float | None = 0.18,
     deflated_sharpe: float | None = 0.7,
     consecutive: int = 4,
+    pred_std: float | None = None,
 ) -> LeaderboardEntry:
     return LeaderboardEntry(
         challenger_name=name,
@@ -35,6 +36,7 @@ def _entry(
         consecutive_lead_rounds=consecutive,
         eligible_for_shadow_soak=True,
         last_updated="2026-04-26T12:00:00+00:00",
+        pred_std=pred_std,
     )
 
 
@@ -98,6 +100,53 @@ class TestIsAutoPromotable:
             ic_delta_required=0.01,
         )
         assert eligible is True
+
+    # ── D2 degeneracy-guard ──────────────────────────────────────────
+
+    def test_degenerate_pred_std_rejected(self, tournament):
+        # IC/DSR/streak all pass, but predictions are pinned (hollow).
+        entry = _entry(mean_ic=0.18, deflated_sharpe=0.7, consecutive=4, pred_std=0.012)
+        eligible, reason = tournament.is_auto_promotable(entry)
+        assert eligible is False
+        assert "degenerate" in reason
+        assert "pred_std" in reason
+
+    def test_healthy_pred_std_passes(self, tournament):
+        # A real expert spans std ~0.18-0.34; well above the 0.05 floor.
+        entry = _entry(mean_ic=0.18, deflated_sharpe=0.7, consecutive=4, pred_std=0.23)
+        eligible, reason = tournament.is_auto_promotable(entry)
+        assert eligible is True
+        assert reason == "auto:strict_gates"
+
+    def test_none_pred_std_fails_open(self, tournament):
+        # Unmeasured std (legacy / baseline challenger) must NOT block — the
+        # IC/DSR gates already guard those; only a *measured* low std blocks.
+        entry = _entry(mean_ic=0.18, deflated_sharpe=0.7, consecutive=4, pred_std=None)
+        eligible, reason = tournament.is_auto_promotable(entry)
+        assert eligible is True
+        assert reason == "auto:strict_gates"
+
+    def test_hollow_expert_with_deceptive_brier_ic_still_rejected(self, tournament):
+        """The exact danger this guard exists for.
+
+        A hollow expert pinned at p≈0.5 scores Brier IC = 1 - 0.25 = 0.75,
+        which clears baseline+delta (0.139+0.02) AND can out-rank a real
+        expert that is occasionally confidently wrong. Without the guard it
+        would auto-promote. With it, the near-zero std rejects it.
+        """
+        entry = _entry(mean_ic=0.75, deflated_sharpe=0.95, consecutive=8, pred_std=0.013)
+        eligible, reason = tournament.is_auto_promotable(entry)
+        assert eligible is False
+        assert "degenerate" in reason
+
+    def test_custom_min_pred_std_override(self, tournament):
+        entry = _entry(mean_ic=0.18, deflated_sharpe=0.7, consecutive=4, pred_std=0.08)
+        # Passes at default floor 0.05...
+        assert tournament.is_auto_promotable(entry)[0] is True
+        # ...but a stricter caller-supplied floor rejects it.
+        eligible, reason = tournament.is_auto_promotable(entry, min_pred_std=0.1)
+        assert eligible is False
+        assert "degenerate" in reason
 
     def test_strict_gates_stricter_than_soft(self, tournament):
         """An entry passing soft (_is_promotion_eligible) gates may fail

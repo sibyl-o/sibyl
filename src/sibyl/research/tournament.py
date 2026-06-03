@@ -106,6 +106,14 @@ class RoundResult:
     n_tickers: int
     cohort_label: str = ""  # e.g., "2026-Q1", "earnings-week"
     notes: str = ""
+    # Degeneracy signal (D2-guard): population std of the challenger's
+    # predicted probabilities over the round window. A hollow/saturated
+    # expert pins every prediction near a constant (typically ~0.5) and
+    # scores a *deceptively good* Brier IC of ~0.75 — so IC alone cannot
+    # detect it. None for rounds where the metric wasn't computed
+    # (insufficient data, legacy rows). See ``is_auto_promotable``.
+    pred_std: float | None = None
+    pred_distinct_frac: float | None = None  # |distinct preds| / n_observations
 
 
 @dataclass
@@ -126,6 +134,11 @@ class LeaderboardEntry:
     # so operators can trace a winning entry back to its synthesis
     # lesson. None for legacy / hand-registered challengers.
     source_ticket_id: int | None = None
+    # D2-guard: mean per-round prediction std (degeneracy signal). A
+    # positively-measured value below ``AUTO_PROMOTE_MIN_PRED_STD`` blocks
+    # auto-promotion of a hollow expert whose Brier IC looks fine. None =
+    # not measured (legacy/insufficient data) → does not block.
+    pred_std: float | None = None
 
 
 @dataclass
@@ -372,6 +385,10 @@ class Tournament:
                 consecutive=consecutive,
                 deflated_sharpe=dsr,
             )
+            # D2-guard: mean of the per-round prediction std (degeneracy
+            # signal), over rounds that measured it. None when no round did.
+            measured_stds = [r.pred_std for r in rounds if r.pred_std is not None]
+            pred_std = sum(measured_stds) / len(measured_stds) if measured_stds else None
             entries.append(
                 LeaderboardEntry(
                     challenger_name=spec.name,
@@ -385,6 +402,7 @@ class Tournament:
                     eligible_for_shadow_soak=eligible,
                     last_updated=datetime.now(UTC).isoformat(),
                     source_ticket_id=spec.source_ticket_id,
+                    pred_std=pred_std,
                 )
             )
         entries.sort(
@@ -457,6 +475,12 @@ class Tournament:
     AUTO_PROMOTE_DSR_FLOOR = 0.6
     AUTO_PROMOTE_STREAK_REQUIRED = 4
     AUTO_PROMOTE_IC_DELTA_REQUIRED = 0.02
+    # D2-guard floor: minimum prediction std for auto-promotion. A hollow
+    # expert (validation showed std ~0.012-0.015 when saturated) scores a
+    # deceptively-good Brier IC of ~0.75; a healthy expert spans std
+    # ~0.18-0.34. 0.05 sits 3-4x above the hollow band and well below the
+    # healthy band, so it rejects degeneracy without clipping real signal.
+    AUTO_PROMOTE_MIN_PRED_STD = 0.05
 
     def is_auto_promotable(
         self,
@@ -465,6 +489,7 @@ class Tournament:
         dsr_floor: float | None = None,
         streak_required: int | None = None,
         ic_delta_required: float | None = None,
+        min_pred_std: float | None = None,
     ) -> tuple[bool, str]:
         """Strict gate decision for one leaderboard entry.
 
@@ -472,6 +497,15 @@ class Tournament:
         rejected the entry (or 'auto:strict_gates' on pass) — useful for
         the audit trail and CLI output so the operator can see why a
         leader didn't auto-graduate.
+
+        The D2 degeneracy-guard rejects a leader whose *measured*
+        prediction std is below ``min_pred_std`` even when IC/DSR/streak
+        pass — a hollow expert pinned near a constant scores a deceptive
+        Brier IC of ~0.75 and would otherwise win the IC gate. The guard
+        fails *open* on an unmeasured (None) ``pred_std``: legacy and
+        insufficient-data entries are already blocked by the IC/DSR gates,
+        and any DL expert that has actually been scored carries a measured
+        std, so None never masks a live degenerate.
         """
         dsr_floor = dsr_floor if dsr_floor is not None else self.AUTO_PROMOTE_DSR_FLOOR
         streak_required = (
@@ -482,6 +516,7 @@ class Tournament:
             if ic_delta_required is not None
             else self.AUTO_PROMOTE_IC_DELTA_REQUIRED
         )
+        min_pred_std = min_pred_std if min_pred_std is not None else self.AUTO_PROMOTE_MIN_PRED_STD
 
         if entry.mean_ic is None:
             return False, "no_mean_ic"
@@ -499,6 +534,13 @@ class Tournament:
         if entry.deflated_sharpe is None or entry.deflated_sharpe < dsr_floor:
             dsr_str = "None" if entry.deflated_sharpe is None else f"{entry.deflated_sharpe:.3f}"
             return False, f"DSR {dsr_str} below floor {dsr_floor:.3f}"
+        # D2 degeneracy-guard — fail-open on None (see docstring).
+        if entry.pred_std is not None and entry.pred_std < min_pred_std:
+            return (
+                False,
+                f"degenerate: pred_std {entry.pred_std:.4f} below floor "
+                f"{min_pred_std:.4f} (hollow expert — pinned predictions)",
+            )
         return True, "auto:strict_gates"
 
     def auto_promote_eligible(
@@ -1101,6 +1143,7 @@ def score_round_for_binary_challenger(
     sse = 0.0  # sum of squared errors
     n = 0
     contract_ids: set[str] = set()
+    probs: list[float] = []  # D2-guard: retain preds to measure spread
     with p.open() as fh:
         for line in fh:
             line = line.strip()
@@ -1130,9 +1173,24 @@ def score_round_for_binary_challenger(
             err = float(prob) - (1.0 if bool(outcome) else 0.0)
             sse += err * err
             n += 1
+            probs.append(float(prob))
             cid = row.get("contract_id") or ""
             if cid:
                 contract_ids.add(cid)
+
+    # D2-guard: a hollow/saturated expert pins its predictions near a
+    # constant, which Brier IC *rewards* (~0.75 at p=0.5). Measure the
+    # spread so ``is_auto_promotable`` can reject a degenerate leader that
+    # the IC gate would otherwise wave through. Population std (not sample)
+    # so a single repeated value yields exactly 0.0, not a divide-by-(n-1).
+    pred_std: float | None = None
+    pred_distinct_frac: float | None = None
+    if n >= 2:
+        mean_p = sum(probs) / n
+        pred_std = math.sqrt(sum((q - mean_p) ** 2 for q in probs) / n)
+        # Round to 1e-3 before counting distinct so float noise on truly
+        # constant predictions doesn't inflate the distinct fraction.
+        pred_distinct_frac = len({round(q, 3) for q in probs}) / n
 
     if n < 2:
         ic: float | None = None
@@ -1141,7 +1199,10 @@ def score_round_for_binary_challenger(
         brier = sse / n
         ic = 1.0 - brier
         filter_note = f" model_id={model_id_filter}" if model_id_filter else ""
-        notes = f"domain={domain} window={window_days}d brier={brier:.4f}{filter_note}"
+        notes = (
+            f"domain={domain} window={window_days}d brier={brier:.4f}"
+            f" pred_std={pred_std:.4f}{filter_note}"
+        )
     logger.info(
         "%s tournament round: challenger=%s as_of=%s n_obs=%d ic=%s",
         domain,
@@ -1158,6 +1219,8 @@ def score_round_for_binary_challenger(
         n_tickers=len(contract_ids),
         cohort_label=cohort_label,
         notes=notes,
+        pred_std=pred_std,
+        pred_distinct_frac=pred_distinct_frac,
     )
 
 
