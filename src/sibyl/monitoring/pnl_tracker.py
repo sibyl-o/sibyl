@@ -358,11 +358,23 @@ class PnLTracker:
         outcome_yes: bool,
         quantity: int,
         avg_entry_cents: int,
+        *,
+        cost_basis_cents: int | None = None,
     ) -> None:
         """Record contract settlement.
 
-        YES outcome on YES position: pnl = (100 - entry) × qty
-        NO outcome on YES position: pnl = -entry × qty
+        A settled binary contract pays ``100 × qty`` to the winner and ``0`` to
+        the loser, so realized = payout − cost_basis. ``cost_basis_cents`` is the
+        EXACT total cost (Σ price×qty over the FIFO lots); when provided
+        (``settle_contract`` always passes it) realized is booked exactly.
+
+        When omitted (legacy direct callers), it falls back to
+        ``avg_entry_cents × quantity`` — but ``avg_entry_cents`` is a *rounded*
+        per-unit entry, so on multi-lot positions ``round(C/qty)×qty ≠ C`` and
+        realized is mis-booked by up to ``qty/2`` cents per settlement. That
+        residual is exactly the accounting drift ``check_accounting_consistency``
+        flags (economics had accumulated +$5004 from it). Cash was always exact
+        — payout is rounding-free — so only realized drifted.
 
         Prediction-market only — equities don't settle this way, they close via SELL.
         """
@@ -376,13 +388,12 @@ class PnLTracker:
             )
             return
 
-        if outcome_yes:
-            pnl = (100 - avg_entry_cents) * quantity
-        else:
-            pnl = -avg_entry_cents * quantity
+        cost = cost_basis_cents if cost_basis_cents is not None else avg_entry_cents * quantity
+        payout = 100 * quantity if outcome_yes else 0
+        pnl = payout - cost
 
         self._realized_pnl_cents += pnl
-        self._cash_cents += avg_entry_cents * quantity + pnl  # Return basis + pnl
+        self._cash_cents += payout  # winner collects 100×qty, loser collects 0
 
         self._trade_count += 1
         if pnl > 0:
@@ -472,13 +483,15 @@ class PnLTracker:
         settlement that credited cash but not realized, or vice-versa).
 
         ``residual = (cash + open_cost_basis - realized) - initial``. ``ok``
-        is ``True`` when ``abs(residual) <= tolerance_cents``. A small
-        non-zero tolerance accommodates the ≤1¢-per-settlement realized-
-        attribution rounding on multi-fill positions (audit H6); the default
-        of 0 is exact for fee-free, single-lot books. This is a pure read —
-        it never mutates state and must never be made a hard assert on the
-        trader hot path (it would false-trip on H6 rounding); callers log a
-        warning or raise a soft alert.
+        is ``True`` when ``abs(residual) <= tolerance_cents``. The default of 0
+        is now exact for fee-free books: ``settle_contract`` books realized from
+        the EXACT cost basis (it passes ``cost_basis_cents`` to
+        ``record_settlement``), so the former ≤qty/2¢-per-multi-lot-settlement
+        rounding drift is gone (it had silently accumulated to +$5004 on the
+        economics book). A small tolerance is only needed for legacy direct
+        ``record_settlement(avg_entry_cents=...)`` callers that omit the cost
+        basis. This is a pure read — never mutates state, never a hard assert on
+        the trader hot path; callers log a warning or raise a soft alert.
         """
         residual = (
             self._cash_cents + self.open_cost_basis_cents() - self._realized_pnl_cents
@@ -598,7 +611,12 @@ class PnLTracker:
         favorable = market_outcome_yes if pos.side == Side.YES else not market_outcome_yes
 
         realized_before = self._realized_pnl_cents
-        self.record_settlement(contract_id, favorable, total_qty, avg_entry)
+        # Pass the EXACT cost basis so realized is booked without the rounding
+        # that avg_entry (a rounded per-unit price) would introduce on multi-lot
+        # positions — see record_settlement / check_accounting_consistency.
+        self.record_settlement(
+            contract_id, favorable, total_qty, avg_entry, cost_basis_cents=total_cost
+        )
         return self._realized_pnl_cents - realized_before
 
     # ------------------------------------------------------------------
