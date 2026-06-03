@@ -680,6 +680,72 @@ class TestReconciliation:
 
         reconciler.run.assert_called_with(auto_fix=False)
 
+    async def test_autoclear_reconciliation_latch_after_clean_rounds(self):
+        """A self-healed reconciliation_escalation latch auto-clears after N
+        consecutive CLEAN reconciliation rounds (re-arms the in-memory switch)."""
+        import asyncio
+
+        trader, mocks = _make_trader()
+        ks = mocks["kill_switch"]
+        ks.is_triggered = True
+        ks.last_trigger_reason = "reconciliation_escalation"
+
+        def _reset():
+            ks.is_triggered = False  # so it only fires once
+
+        ks.reset.side_effect = _reset
+
+        reconciler = AsyncMock()
+        report = MagicMock()
+        report.clean = True
+        report.discrepancies = []
+        report.critical_count = 0
+        reconciler.run.return_value = report
+        trader._reconciler = reconciler
+
+        trader._running = True
+        trader._config.reconciliation_interval_seconds = 0.01
+        task = asyncio.create_task(trader._reconciliation_loop())
+        await asyncio.sleep(0.1)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        ks.reset.assert_called()
+
+    async def test_no_autoclear_for_real_risk_trip(self):
+        """A real risk trip (drawdown) is NEVER auto-cleared by clean recon."""
+        import asyncio
+
+        trader, mocks = _make_trader()
+        ks = mocks["kill_switch"]
+        ks.is_triggered = True
+        ks.last_trigger_reason = "drawdown"
+
+        reconciler = AsyncMock()
+        report = MagicMock()
+        report.clean = True
+        report.discrepancies = []
+        report.critical_count = 0
+        reconciler.run.return_value = report
+        trader._reconciler = reconciler
+
+        trader._running = True
+        trader._config.reconciliation_interval_seconds = 0.01
+        task = asyncio.create_task(trader._reconciliation_loop())
+        await asyncio.sleep(0.1)
+        trader._running = False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        ks.reset.assert_not_called()
+
     async def test_fallback_without_reconciler(self):
         """Without reconciler, falls back to basic position/balance check."""
         trader, mocks = _make_trader()

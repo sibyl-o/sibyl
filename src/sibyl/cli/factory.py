@@ -2350,6 +2350,11 @@ def create_live_trader(
         # `[risk] reconciliation_auto_fix = true` in the trader's TOML to
         # enable per-cycle adoption.
         position_adopter=pnl_tracker.adopt_position,
+        # Paper traders reconcile an in-process paper ledger against a PnLTracker
+        # cash ledger that drift apart — a meaningless comparison that tripped a
+        # false reconciliation_escalation kill switch. Skip the balance category
+        # in paper mode; positions/fills + the real-loss kill-switch layers stay.
+        reconcile_balance=not paper,
     )
 
     # Paper price feeds — crypto uses BS from spot, others use real Kalshi prices.
@@ -2409,6 +2414,11 @@ def create_live_trader(
         contract_refresh_interval_seconds=tc.contract_refresh_interval_seconds,
         checkpoint_path=tc.checkpoint_path,
         empty_cycle_warn_threshold=tc.empty_cycle_warn_threshold,
+        # Plumb the operator's reconciliation_escalation_threshold from the
+        # [trader] TOML into LiveTraderConfig. Previously LiveTraderConfig had
+        # no such field, so live_trader's getattr(..., 3) always fell back to 3
+        # and the deployed knob (e.g. =99) was silently inert (dead config).
+        reconciliation_escalation_threshold=getattr(tc, "reconciliation_escalation_threshold", 3),
         ipc_heartbeat_interval_seconds=getattr(tc, "ipc_heartbeat_interval_seconds", 30.0),
         heartbeat_path=getattr(tc, "heartbeat_path", ""),
         heartbeat_alert_path=getattr(tc, "heartbeat_alert_path", "data/alerts.jsonl"),

@@ -134,6 +134,7 @@ class Reconciler:
         balance_tolerance_rel_pct: float = 0.0001,  # 1bp relative leg (D16)
         alert_manager: Any | None = None,
         position_adopter: Any | None = None,
+        reconcile_balance: bool = True,
     ):
         """Initialize the reconciler.
 
@@ -155,6 +156,19 @@ class Reconciler:
         truth. Typically wired to ``PnLTracker.adopt_position`` by the
         factory. Without an adopter set, ``auto_fix=True`` logs a warning
         and is a no-op for position-class discrepancies.
+
+        ``reconcile_balance`` (default True for real exchanges) gates the cash
+        balance check. In **paper mode** it MUST be False: a paper trader's
+        "exchange" balance is the in-process ``PaperMarketClient._balance_cents``
+        (debited on order reserve), which drifts from the ``PnLTracker`` cash
+        ledger that supplies ``local_balance_cents`` — two representations of
+        the same paper money that are never kept in lockstep. Reconciling them
+        produces a permanent multi-thousand-dollar "critical balance mismatch"
+        every cycle, which escalates to a *false* ``reconciliation_escalation``
+        kill-switch trip (the dominant halt cause on gmk). There is no real
+        broker drift to detect in paper mode; real-loss protection comes from
+        the independent drawdown / daily-loss / CVaR kill-switch layers, which
+        still fire. Position + fill reconciliation are unaffected.
         """
         self._client = client
         self._local_positions = local_positions or []
@@ -164,6 +178,7 @@ class Reconciler:
         self._balance_tolerance_rel_pct = balance_tolerance_rel_pct
         self._alert_manager = alert_manager
         self._position_adopter = position_adopter
+        self._reconcile_balance = reconcile_balance
         # D10: most-recent OCaml DX position ledger, cached by the trading loop
         # before each run() so _check_dx_positions can surface DX broker drift.
         self._dx_ledger: PositionLedger | None = None
@@ -504,6 +519,12 @@ class Reconciler:
     async def _check_balance(self, report: ReconciliationReport) -> None:
         """Compare local balance against exchange."""
         report.balance_checked = True
+        if not self._reconcile_balance:
+            # Paper mode: the "exchange" balance is an in-process paper ledger
+            # that drifts from the PnLTracker cash ledger — reconciling them is
+            # meaningless and tripped a false reconciliation_escalation halt.
+            # See __init__ ``reconcile_balance``. Positions/fills still reconcile.
+            return
         exchange_balance = await self._client.get_balance_cents()
         local = self._local_balance if self._local_balance is not None else 0
 

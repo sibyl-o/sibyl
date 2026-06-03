@@ -230,6 +230,16 @@ class KillSwitch:
         return self._trigger_event
 
     @property
+    def last_trigger_reason(self) -> str | None:
+        """Reason string of the active trip, or None if not triggered.
+
+        Null-safe convenience for callers that branch on the trip cause (e.g.
+        the reconciliation auto-clear, which only re-arms a
+        ``reconciliation_escalation`` latch).
+        """
+        return self._trigger_event.reason if self._trigger_event else None
+
+    @property
     def events(self) -> list[KillSwitchEvent]:
         """History of all kill switch events."""
         return list(self._events)
