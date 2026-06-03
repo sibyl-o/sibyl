@@ -1,0 +1,123 @@
+(** Tests for {!Sibyl_trading.Gated} — the phantom-typed per-signal risk
+    pipeline.
+
+    The stage-ordering guarantee (a gate cannot be skipped or reordered, and an
+    executable order cannot be built from a raw signal) is enforced at COMPILE
+    time: [Gated.to_order]/[final_quantity] accept only the fully-staged type,
+    and each gate's input names the previous gate's output marker. These runtime
+    tests therefore cover what types can't — the numeric size-folding and the
+    per-gate blocking behaviour that must match the legacy ladder. *)
+
+open! Core
+open Sibyl_contract.Instrument
+module G = Sibyl_trading.Gated
+
+let btc_perp =
+  Future
+    { underlying = "BTC"; expiry = Perpetual
+    ; multiplier = 1; tick_size_cents = 1; exchange = Deribit }
+
+let mk_signal ?(instrument = btc_perp) ?(side = Buy) ?(price_cents = 5000)
+    ?(quantity = 100) ?(reason = "test") () : Sibyl_trading.Strategy_intf.signal =
+  { instrument; side; price_cents; quantity; reason }
+
+let limits = Sibyl_risk.Greeks_risk.default_limits
+let no_greeks = Sibyl_contract.Greeks.zero
+
+let pl_approved allowed : Sibyl_risk.Position_limits.check_result =
+  { approved = true; reason = "ok"; layer = "test"
+  ; original_quantity = 0; allowed_quantity = allowed }
+
+let pl_blocked : Sibyl_risk.Position_limits.check_result =
+  { approved = false; reason = "too big"; layer = "per_position"
+  ; original_quantity = 0; allowed_quantity = 0 }
+
+(* Thread a signal through the full typed ladder with no data-quality / CVaR
+   gates configured (both pass through at scale 1.0). Exercises every phantom
+   stage end to end. *)
+let run_chain ?(base_scale = 1.0) ?(vpin_scale = 1.0) ~pl ~greeks signal =
+  let g1 = G.of_signal signal ~base_scale in
+  Result.bind (G.greeks g1 greeks limits) ~f:(fun g2 ->
+    Result.bind (G.position_limits g2 pl) ~f:(fun g3 ->
+      let g4 = G.scale_vpin g3 ~scale:vpin_scale in
+      Result.bind (G.data_quality g4 None ~orderbook:None) ~f:(fun g5 ->
+        G.cvar g5 None)))
+
+(* qty 100 -> poslimit replaces with 80 -> VPIN 0.5 re-rounds to 40 -> base
+   scale 0.9 (liquidity x margin) -> round(40 x 0.9) = 36. Mirrors the legacy
+   [final_qty = round(exec_qty x liq x dq x cvar x margin)]. *)
+let test_happy_numeric () =
+  match run_chain ~base_scale:0.9 ~vpin_scale:0.5 ~pl:(Some (pl_approved 80))
+          ~greeks:no_greeks (mk_signal ()) with
+  | Error e -> Alcotest.failf "expected Ok, got Error %s" e
+  | Ok g -> Alcotest.(check int) "final qty" 36 (G.final_quantity g)
+
+let test_poslimit_none_passthrough () =
+  match run_chain ~pl:None ~greeks:no_greeks (mk_signal ~quantity:42 ()) with
+  | Error e -> Alcotest.failf "expected Ok, got Error %s" e
+  | Ok g -> Alcotest.(check int) "qty unchanged when no limit configured" 42 (G.final_quantity g)
+
+let test_poslimit_replaces_qty () =
+  match run_chain ~pl:(Some (pl_approved 30)) ~greeks:no_greeks (mk_signal ~quantity:100 ()) with
+  | Error e -> Alcotest.failf "expected Ok, got Error %s" e
+  | Ok g -> Alcotest.(check int) "qty = allowed_quantity" 30 (G.final_quantity g)
+
+let test_vpin_scales_down () =
+  (* allowed 40, VPIN 0.5 -> 20; base scale 1.0 *)
+  match run_chain ~vpin_scale:0.5 ~pl:(Some (pl_approved 40)) ~greeks:no_greeks (mk_signal ()) with
+  | Error e -> Alcotest.failf "expected Ok, got Error %s" e
+  | Ok g -> Alcotest.(check int) "vpin-scaled qty" 20 (G.final_quantity g)
+
+let test_vpin_no_scale_when_ge_one () =
+  match run_chain ~vpin_scale:1.0 ~pl:(Some (pl_approved 50)) ~greeks:no_greeks (mk_signal ()) with
+  | Error e -> Alcotest.failf "expected Ok, got Error %s" e
+  | Ok g -> Alcotest.(check int) "qty untouched at vpin 1.0" 50 (G.final_quantity g)
+
+let test_greeks_block () =
+  let big_delta = { Sibyl_contract.Greeks.zero with delta = 1_000.0 } in
+  match run_chain ~pl:None ~greeks:big_delta (mk_signal ()) with
+  | Ok _ -> Alcotest.fail "expected greeks block (delta 1000 > limit 100)"
+  | Error e ->
+    Alcotest.(check bool) "error mentions risk violation"
+      true (String.is_substring e ~substring:"risk violation")
+
+let test_poslimit_block () =
+  match run_chain ~pl:(Some pl_blocked) ~greeks:no_greeks (mk_signal ()) with
+  | Ok _ -> Alcotest.fail "expected position-limit block"
+  | Error e ->
+    Alcotest.(check bool) "error mentions position limit"
+      true (String.is_substring e ~substring:"position limit")
+
+let test_to_order_carries_signal () =
+  match run_chain ~pl:(Some (pl_approved 7)) ~greeks:no_greeks
+          (mk_signal ~side:Sell ~price_cents:4200 ()) with
+  | Error e -> Alcotest.failf "expected Ok, got Error %s" e
+  | Ok g ->
+    let o = G.to_order g in
+    Alcotest.(check int) "order qty = final_quantity" 7 o.quantity;
+    Alcotest.(check int) "order price preserved" 4200 o.price_cents;
+    Alcotest.(check bool) "order side preserved"
+      true (match o.side with Sell -> true | Buy -> false);
+    Alcotest.(check bool) "order starts Pending"
+      true (match o.status with Pending -> true | _ -> false)
+
+let test_final_quantity_floored_at_one () =
+  (* tiny scale must never zero out an approved order *)
+  match run_chain ~base_scale:0.001 ~pl:(Some (pl_approved 1)) ~greeks:no_greeks (mk_signal ()) with
+  | Error e -> Alcotest.failf "expected Ok, got Error %s" e
+  | Ok g -> Alcotest.(check int) "floored at 1" 1 (G.final_quantity g)
+
+let () =
+  Alcotest.run "gated"
+    [ ( "pipeline"
+      , [ Alcotest.test_case "happy numeric folding" `Quick test_happy_numeric
+        ; Alcotest.test_case "poslimit none = passthrough" `Quick test_poslimit_none_passthrough
+        ; Alcotest.test_case "poslimit replaces qty" `Quick test_poslimit_replaces_qty
+        ; Alcotest.test_case "vpin scales down" `Quick test_vpin_scales_down
+        ; Alcotest.test_case "vpin no scale at >=1" `Quick test_vpin_no_scale_when_ge_one
+        ; Alcotest.test_case "greeks blocks" `Quick test_greeks_block
+        ; Alcotest.test_case "poslimit blocks" `Quick test_poslimit_block
+        ; Alcotest.test_case "to_order carries signal" `Quick test_to_order_carries_signal
+        ; Alcotest.test_case "final qty floored at 1" `Quick test_final_quantity_floored_at_one
+        ] )
+    ]

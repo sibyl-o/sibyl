@@ -85,7 +85,13 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; day_open_equity_cents = 0
     }
 
-  (** Execute a single signal by placing an order. *)
+  (** Place a signal as an order, BYPASSING the per-signal risk gate ladder.
+
+      This is the {e unchecked} primitive — reserved for paths that deliberately
+      skip the gates (shutdown flatten, post-reconciliation fixes). The normal
+      per-signal trading path must use {!execute_checked}, whose argument type
+      can only be produced by threading the signal through every gate (see
+      {!Gated}). Do not call this from new trading logic. *)
   let execute_signal state (sig_ : Strategy_intf.signal) =
     let order =
       { id = ""
@@ -98,6 +104,22 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       ; created_at = Time_ns.now ()
       }
     in
+    let%bind result = E.place_order state.conn order in
+    match result with
+    | Ok filled ->
+      state.total_orders <- state.total_orders + 1;
+      return (Ok filled)
+    | Error e ->
+      return (Error e)
+
+  (** Execute a fully-gated order. The argument's type ([_ Gated.cvar_checked])
+      can only be obtained by passing a signal through every risk gate in order
+      (see {!Gated}), so this is the type-enforced execution path used by the
+      per-signal risk pipeline — skipping a gate is a compile error. The final
+      quantity ([Gated.final_quantity], folding every gate's size effect) is
+      baked into the order by {!Gated.to_order}. *)
+  let execute_checked state (checked : _ Gated.cvar_checked Gated.t) =
+    let order = Gated.to_order checked in
     let%bind result = E.place_order state.conn order in
     match result with
     | Ok filled ->
@@ -671,127 +693,80 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
       (* Execute all signals through risk pipeline *)
       let%bind () =
         Deferred.List.iter ~how:`Sequential all_signals ~f:(fun (sig_ : Strategy_intf.signal) ->
-          (* Risk check: would this signal's execution violate Greeks limits? *)
-          let greeks = strategy.portfolio_greeks () in
-          let violations =
-            Sibyl_risk.Greeks_risk.check_greeks greeks risk_limits
-          in
-          if not (List.is_empty violations)
-          then (
-            let msg =
-              sprintf "risk violation for %s: %s"
-                sig_.reason
-                (String.concat ~sep:", "
-                   (List.map violations ~f:(fun v ->
-                      Sexp.to_string_hum (Sibyl_risk.Greeks_risk.sexp_of_violation v))))
-            in
-            errors := msg :: !errors;
-            return ())
-          else
-            (* Position limits check (if configured) *)
-            let%bind pos_limit_result =
-              match position_limits with
-              | None -> return (Some sig_.quantity)
-              | Some plc ->
-                let%bind pos_res = E.get_positions state.conn in
-                let positions = match pos_res with Ok p -> p | Error _ -> [] in
-                let%bind equity, avail_margin =
-                  match margin_cache with
-                  | Some mc ->
-                    let bal = Margin_cache.get mc in
-                    let avail = match get_margin with
-                      | Some f -> f ()
-                      | None -> bal.available_cents
-                    in
-                    return (bal.total_equity_cents, avail)
-                  | None ->
-                    let%bind bal_res = E.get_balance state.conn in
-                    let equity = match bal_res with
-                      | Ok b -> b.total_equity_cents | Error _ -> 0 in
-                    let avail = match get_margin with
-                      | Some f -> f ()
-                      | None ->
-                        (match bal_res with
-                         | Ok b -> b.available_cents | Error _ -> 0)
-                    in
-                    return (equity, avail)
-                in
-                let order : order =
-                  { id = ""; instrument = sig_.instrument; side = sig_.side
-                  ; price_cents = sig_.price_cents; quantity = sig_.quantity
-                  ; filled_quantity = 0; status = Pending
-                  ; created_at = Time_ns.now () }
-                in
-                let result =
-                  Sibyl_risk.Position_limits.check plc
-                    ~positions ~total_equity_cents:equity
-                    ~available_margin_cents:avail_margin ~order
-                in
-                if result.approved then return (Some result.allowed_quantity)
-                else (
-                  errors := (sprintf "position limit (%s): %s"
-                               result.layer result.reason) :: !errors;
-                  return None)
-            in
-            (match pos_limit_result with
-             | None -> return ()  (* blocked by position limits *)
-             | Some pos_qty ->
-              (* Apply VPIN scale to quantity *)
-              let exec_qty =
-                if Float.(vpin_scale < 1.0) then
-                  Int.max 1 (Float.to_int (Float.round_nearest
-                    (Float.of_int pos_qty *. vpin_scale)))
-                else pos_qty
-              in
-              (* Layer 4: Data quality gate *)
-              let dq_scale = match data_quality_gate with
-                | None -> 1.0
-                | Some dq ->
-                  let ob = List.find orderbooks ~f:(fun ob ->
-                    [%compare.equal: instrument] ob.instrument sig_.instrument)
+          let pg = strategy.portfolio_greeks () in
+          (* Position limits requires an async balance/positions fetch, so its
+             gate result (if a limit is configured) is computed here, before the
+             pure typed gate chain below. [None] = no limit configured. *)
+          let%bind pl_result =
+            match position_limits with
+            | None -> return None
+            | Some plc ->
+              let%bind pos_res = E.get_positions state.conn in
+              let positions = match pos_res with Ok p -> p | Error _ -> [] in
+              let%bind equity, avail_margin =
+                match margin_cache with
+                | Some mc ->
+                  let bal = Margin_cache.get mc in
+                  let avail = match get_margin with
+                    | Some f -> f ()
+                    | None -> bal.available_cents
                   in
-                  (match ob with
-                  | None -> 1.0
-                  | Some ob ->
-                    let r = Sibyl_risk.Data_quality_gate.check dq ~orderbook:ob
-                      ~signal_age_s:0.0 ~confidence:1.0 in
-                    if not r.approved then begin
-                      errors := (sprintf "data_quality: %s" r.reason) :: !errors;
-                      0.0
-                    end else r.scale)
+                  return (bal.total_equity_cents, avail)
+                | None ->
+                  let%bind bal_res = E.get_balance state.conn in
+                  let equity = match bal_res with
+                    | Ok b -> b.total_equity_cents | Error _ -> 0 in
+                  let avail = match get_margin with
+                    | Some f -> f ()
+                    | None ->
+                      (match bal_res with
+                       | Ok b -> b.available_cents | Error _ -> 0)
+                  in
+                  return (equity, avail)
               in
-              (* Layer 5: CVaR gate *)
-              let cvar_scale = match cvar_gate with
-                | None -> 1.0
-                | Some cg ->
-                  let r = Sibyl_risk.Cvar_gate.check cg in
-                  if not r.approved then begin
-                    errors := (sprintf "cvar: %s" r.reason) :: !errors;
-                    0.0
-                  end else r.scale
+              let order : order =
+                { id = ""; instrument = sig_.instrument; side = sig_.side
+                ; price_cents = sig_.price_cents; quantity = sig_.quantity
+                ; filled_quantity = 0; status = Pending
+                ; created_at = Time_ns.now () }
               in
-              if Float.(dq_scale <= 0.0) || Float.(cvar_scale <= 0.0) then
-                return ()
-              else
-              let final_qty =
-                Float.to_int (Float.round_nearest
-                  (Float.of_int exec_qty *. liq_scale *. dq_scale *. cvar_scale *. margin_gate_scale))
-                |> Int.max 1
-              in
+              return
+                (Some
+                   (Sibyl_risk.Position_limits.check plc ~positions
+                      ~total_equity_cents:equity ~available_margin_cents:avail_margin
+                      ~order))
+          in
+          (* Typed risk ladder (greeks -> position-limits -> VPIN-scale ->
+             data-quality -> CVaR). Each gate advances a phantom stage and folds
+             in its size effect; [execute_checked]/[Gated.to_order] accept ONLY
+             the fully-staged value, so skipping or reordering a gate, or
+             executing a raw signal, is a COMPILE error. The cycle-level scales
+             (liquidity x margin-gate) are seeded as the base scale. *)
+          let chain =
+            let g1 = Gated.of_signal sig_ ~base_scale:(liq_scale *. margin_gate_scale) in
+            Result.bind (Gated.greeks g1 pg risk_limits) ~f:(fun g2 ->
+              Result.bind (Gated.position_limits g2 pl_result) ~f:(fun g3 ->
+                let g4 = Gated.scale_vpin g3 ~scale:vpin_scale in
+                let ob =
+                  List.find orderbooks ~f:(fun ob ->
+                    [%compare.equal: instrument] ob.instrument sig_.instrument)
+                in
+                Result.bind (Gated.data_quality g4 data_quality_gate ~orderbook:ob)
+                  ~f:(fun g5 -> Gated.cvar g5 cvar_gate)))
+          in
+          (match chain with
+           | Error msg ->
+             errors := msg :: !errors;
+             return ()
+           | Ok g6 ->
+              let final_qty = Gated.final_quantity g6 in
               (* Record order in feed metrics *)
               (match feed_metrics with
                | Some fm ->
                  Feed_metrics.record_order fm
                    ~instrument:(instrument_to_string sig_.instrument)
                | None -> ());
-              let%bind exec_result = execute_signal state
-                { instrument = sig_.instrument
-                ; side = sig_.side
-                ; price_cents = sig_.price_cents
-                ; quantity = final_qty
-                ; reason = sig_.reason
-                }
-              in
+              let%bind exec_result = execute_checked state g6 in
               (match exec_result with
                | Ok filled ->
                  orders_total := !orders_total + 1;
