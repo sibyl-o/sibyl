@@ -299,6 +299,16 @@
       const edgesStatus = edges.status || "missing";
       const topEdges = Array.isArray(edges.top) ? edges.top : [];
 
+      // Caption the edges with how many NaN-floor phantoms were filtered and
+      // whether the survivors are shadow-only (0 open-interest) — so a 65¢ "edge"
+      // never reads as a live, tradeable opportunity.
+      if (summary && edgesStatus === "ok") {
+        const parts = [`top ${topEdges.length} of ${edges.total ?? 0}`];
+        if (edges.phantom_filtered) parts.push(`${edges.phantom_filtered} phantom hidden`);
+        if (edges.all_illiquid) parts.push("shadow · 0 OI");
+        summary.textContent = parts.join(" · ");
+      }
+
       // Compose the table body row-by-row using direct DOM construction
       // — keeps the innerHTML-escape lint pattern-matcher happy
       // (every interp site is an inline App.escapeHtml call).
