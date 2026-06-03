@@ -56,7 +56,11 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 DATA_DIR = _REPO / "data"
-DOMAINS = ("crypto", "economics", "nhl", "mlb", "weather", "equities")
+# "futures" was missing here, so a futures paper kill-switch latch never got the
+# durable stop→rebase→restart reset — it sat triggered for days (e.g. 5.5d on a
+# self-healed reconciliation_escalation trip) because the hourly scrubber's
+# file-only clear is clobbered by the running trader's checkpoint.
+DOMAINS = ("crypto", "economics", "nhl", "mlb", "weather", "equities", "futures")
 
 
 def _reset_one(domain: str, today_utc: str) -> None:  # noqa: PLR0915

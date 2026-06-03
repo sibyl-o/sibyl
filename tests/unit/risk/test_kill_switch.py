@@ -262,6 +262,19 @@ class TestManualTriggerReset:
         assert not ks.is_triggered
         assert ks.trigger_event is None
 
+    def test_last_trigger_reason(self):
+        """last_trigger_reason is None when armed, the reason when tripped, and
+        None again after reset — the reconciliation auto-clear branches on it."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        assert ks.last_trigger_reason is None
+
+        ks.update_equity(90_000)  # daily-loss trip
+        assert ks.is_triggered
+        assert ks.last_trigger_reason == "daily_loss"
+
+        ks.reset()
+        assert ks.last_trigger_reason is None
+
     def test_reset_preserves_history(self):
         """Reset keeps event history for audit trail."""
         ks = KillSwitch(initial_equity_cents=100_000)

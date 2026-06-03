@@ -383,6 +383,14 @@ def model_init_price(registry: DomainRegistry, contract_id: str) -> int:
     Asks the registry for the model that handles this contract, then calls
     ``model.predict()`` to get a probability.  Falls back to 50 if the
     model or context is unavailable.
+
+    Passes the domain prediction context (OHLCV prices, spot, supplementary
+    feeds) exactly like the per-cycle directional path, so the model isn't
+    starved at startup — without it crypto's ``_predict_ml`` saw
+    ``prices=NoneType`` and logged the alarming ``$97000 hardcoded`` /
+    ``no price data`` warnings once per contract at every (re)start. Cosmetic
+    (the seed is overwritten by the first ``PaperPriceFeed.update``) but the
+    spam made the dashboard look broken.
     """
     try:
         metadata = registry.parse_contract(contract_id)
@@ -393,7 +401,9 @@ def model_init_price(registry: DomainRegistry, contract_id: str) -> int:
         if model is None:
             return 50
 
-        prob = model.predict(contract_id, metadata)
+        plugin = registry.get_plugin(contract_id)
+        context = plugin.get_prediction_context(metadata) if plugin else {}
+        prob = model.predict(contract_id, metadata, **context)
         if prob is None:
             return 50
 

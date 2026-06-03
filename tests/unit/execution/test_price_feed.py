@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from sibyl.domains.base import ContractMetadata
-from sibyl.execution.price_feed import PaperPriceFeed, _bs_prob
+from sibyl.execution.price_feed import PaperPriceFeed, _bs_prob, model_init_price
 
 pytestmark = pytest.mark.anyio
 
@@ -85,6 +85,45 @@ class TestBsProb:
         assert prob <= 0.98
         prob = _bs_prob(spot=1.0, strike=1000000.0, tte_years=0.001, vol=0.01)
         assert prob >= 0.02
+
+
+class TestModelInitPriceContext:
+    """model_init_price must pass the domain prediction context to the model —
+    without it crypto's _predict_ml saw prices=NoneType and logged the alarming
+    $97k-hardcoded / no-price-data warnings at every (re)start."""
+
+    def test_passes_prediction_context_to_model(self):
+        meta = _make_metadata()
+        model = MagicMock()
+        model.predict.return_value = 0.62
+        plugin = MagicMock()
+        ctx = {"prices": _make_price_df(), "spot_price": 95000.0}
+        plugin.get_prediction_context.return_value = ctx
+
+        registry = MagicMock()
+        registry.parse_contract.return_value = meta
+        registry.get_model_for_contract.return_value = model
+        registry.get_plugin.return_value = plugin
+
+        price = model_init_price(registry, "KXBTC-test")
+
+        # context was threaded through (not an empty-context call)
+        plugin.get_prediction_context.assert_called_once_with(meta)
+        model.predict.assert_called_once_with("KXBTC-test", meta, **ctx)
+        assert price == 62  # 0.62 → 62¢
+
+    def test_falls_back_to_50_without_plugin(self):
+        meta = _make_metadata()
+        model = MagicMock()
+        model.predict.return_value = 0.40
+        registry = MagicMock()
+        registry.parse_contract.return_value = meta
+        registry.get_model_for_contract.return_value = model
+        registry.get_plugin.return_value = None  # no plugin → empty context
+
+        price = model_init_price(registry, "KXBTC-test")
+        model.predict.assert_called_once_with("KXBTC-test", meta)
+        assert price == 40
 
 
 class TestPaperPriceFeed:

@@ -289,6 +289,41 @@ class TestBalanceDiscrepancies:
 
         assert not report.balance_checked
 
+    async def test_paper_mode_skips_balance_category(self):
+        """reconcile_balance=False (paper) raises NO balance discrepancy even on
+        a huge mismatch — the dual paper-ledger drift is not a real risk event,
+        and it previously escalated to a false reconciliation_escalation halt."""
+        client = _mock_client(balance_cents=209)  # paper "exchange" drained to $2
+
+        recon = Reconciler(
+            client,
+            local_positions=[],
+            local_balance_cents=910609,  # PnLTracker truth ~$9.1k (would be critical)
+            balance_tolerance_cents=100,
+            reconcile_balance=False,
+        )
+        report = await recon.run()
+
+        assert report.balance_checked  # still marked checked (just skipped)
+        assert report.critical_count == 0
+        assert not any(d.category == "balance" for d in report.discrepancies)
+
+    async def test_live_mode_still_flags_balance(self):
+        """reconcile_balance=True (default, live) still raises the discrepancy."""
+        client = _mock_client(balance_cents=50000)
+
+        recon = Reconciler(
+            client,
+            local_positions=[],
+            local_balance_cents=45000,  # off by $50
+            balance_tolerance_cents=100,
+            reconcile_balance=True,
+        )
+        report = await recon.run()
+
+        assert report.critical_count == 1
+        assert any(d.category == "balance" for d in report.discrepancies)
+
 
 # ============================================================
 # Portfolio-relative balance tolerance (D16)

@@ -89,6 +89,13 @@ class ExecutionAlphaContext:
     hawkes_estimator: HawkesEstimator | None = None
 
 
+# Consecutive CLEAN reconciliation rounds required to auto-clear a self-healed
+# reconciliation_escalation kill-switch latch. Small so a recovered trader
+# re-arms within a couple of cycles; scoped strictly to the recon reason so real
+# risk trips (drawdown/daily_loss/CVaR) are never auto-cleared.
+_RECON_AUTOCLEAR_CLEAN_ROUNDS = 2
+
+
 @dataclass
 class LiveTraderConfig:
     """Configuration for the live trader."""
@@ -130,6 +137,13 @@ class LiveTraderConfig:
     # bridge so binary-domain tournament scorers can scope rows.
     tournament_variant: str = ""
     tournament_model_id: str = ""
+    # Consecutive critical reconciliation rounds before escalating to a kill
+    # switch. Mirrors TraderConfig.reconciliation_escalation_threshold so the
+    # [trader] TOML knob actually reaches the running trader (previously absent
+    # here, so the escalation read getattr(..., 3) and the deployed value was
+    # dead config). With paper balance reconciliation now skipped this is mostly
+    # a live-mode / defense-in-depth control.
+    reconciliation_escalation_threshold: int = 3
 
 
 class LiveTrader:
@@ -381,6 +395,10 @@ class LiveTrader:
 
         # Reconciliation escalation counter
         self._consecutive_recon_critical = 0
+        # Consecutive CLEAN reconciliation rounds — used to auto-clear a
+        # self-healed reconciliation_escalation kill-switch latch (the latch
+        # otherwise persists indefinitely after the condition resolves).
+        self._consecutive_recon_clean = 0
 
         # M10: Checkpoint save failure escalation counter
         self._consecutive_checkpoint_failures = 0
@@ -2272,6 +2290,31 @@ class LiveTrader:
                                 )
                     else:
                         self._consecutive_recon_critical = 0
+                        # Auto-clear a self-healed reconciliation_escalation
+                        # latch: once reconciliation is CLEAN for N consecutive
+                        # rounds the false-positive condition is gone, so re-arm
+                        # the kill switch IN MEMORY (the source of truth — a
+                        # state-file-only clear is clobbered by the next
+                        # _save_full_checkpoint; persistence here follows the
+                        # in-memory reset). Scoped strictly to the recon reason
+                        # so drawdown/daily_loss/CVaR trips never auto-clear.
+                        ks = self._risk_manager.kill_switch
+                        if (
+                            ks.is_triggered
+                            and ks.last_trigger_reason == "reconciliation_escalation"
+                        ):
+                            self._consecutive_recon_clean += 1
+                            if self._consecutive_recon_clean >= _RECON_AUTOCLEAR_CLEAN_ROUNDS:
+                                logger.warning(
+                                    "Reconciliation CLEAN for %d rounds — "
+                                    "auto-clearing self-healed "
+                                    "reconciliation_escalation kill switch",
+                                    self._consecutive_recon_clean,
+                                )
+                                ks.reset()
+                                self._consecutive_recon_clean = 0
+                        else:
+                            self._consecutive_recon_clean = 0
                 else:
                     # Fallback: basic position/balance check across ALL venues.
                     # Single-venue traders have one entry so behaviour is
