@@ -84,6 +84,39 @@ class TestSeed:
         # leaderboard without grepping the seed script.
         assert "Temporal Fusion Transformer" in spec["notes"]
 
+    def test_v17_specs_tagged_dl_expert(self, crypto_tournament):
+        # Every cohort member is a deep net → must carry the dl_expert tag
+        # so auto_promote_eligible applies the ADR-005 §5 gate.
+        module = _load_module()
+        module.seed_all(["tft", "mamba", "itransformer", "kan", "wavenet"], include_baseline=False)
+        for name, spec in crypto_tournament.state.challengers.items():
+            assert spec["tags"] == ["dl_expert"], (name, spec.get("tags"))
+
+    def test_reseed_retags_legacy_untagged_challenger(self, crypto_tournament):
+        # Simulate state seeded BEFORE the tag was added (tags=[]), then
+        # re-seed: it must reconcile the tag in place, not skip.
+        from sibyl.research.tournament import ChallengerSpec
+
+        legacy = ChallengerSpec(
+            name="crypto_tft_v17",
+            parent_model_id="crypto_v16b",
+            model_id_filter="crypto_tft_v17",
+            tags=[],  # the pre-fix state
+        )
+        crypto_tournament.register_challenger(legacy)
+        assert crypto_tournament.state.challengers["crypto_tft_v17"]["tags"] == []
+
+        module = _load_module()
+        result = module.seed_all(["tft"], include_baseline=False)
+        assert result[0].startswith("retagged:tft="), result
+        assert crypto_tournament.state.challengers["crypto_tft_v17"]["tags"] == ["dl_expert"]
+
+    def test_reseed_already_tagged_is_noop(self, crypto_tournament):
+        module = _load_module()
+        module.seed_all(["tft"], include_baseline=False)  # seeds WITH the tag
+        again = module.seed_all(["tft"], include_baseline=False)
+        assert again[0].startswith("already-seeded:tft="), again
+
 
 class TestBaseline:
     """E11: production-baseline challenger for cross-comparison."""
