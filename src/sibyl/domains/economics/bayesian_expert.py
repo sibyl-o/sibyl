@@ -380,6 +380,15 @@ class EconomicsBayesianExpert(BayesianExpert):
 
     # -- Persistence ------------------------------------------------------------
 
+    @property
+    def model_dir(self) -> Path | None:
+        """Directory this expert was loaded from, or None if built in-memory.
+
+        Used by the online-update subscriber to persist the evolved
+        regime_probs back to the same artifact.
+        """
+        return getattr(self, "_loaded_from", None)
+
     def save(self, path: str | Path) -> None:
         """Save regime-switching posterior draws."""
         if not self.is_fitted:
@@ -509,6 +518,9 @@ class EconomicsBayesianExpert(BayesianExpert):
         )
         # Store sigma_constant for correct round-trip save→load
         expert._sigma_constant = sigma_constant if is_distributional else False
+        # Remember the load directory so online updates can persist the evolved
+        # regime_probs back to the same artifact (closes the restart-loss gap).
+        expert._loaded_from = p
 
         logger.info(
             "EconomicsBayesianExpert loaded from %s (%d draws, %d regimes, distributional=%s)",
