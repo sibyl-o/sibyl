@@ -428,7 +428,12 @@ class TestRun:
         )
         assert len(outcomes) == 2
 
-    def test_unsupported_origin_releases_claim_for_future_run(self):
+    def test_unsupported_origin_terminal_fails_not_requeued(self):
+        # An unsupported-origin ticket is a PERMANENT structural mismatch:
+        # terminal-fail it (retry=False) so claim_next (oldest-first) advances
+        # instead of re-claiming the same ticket every drain iteration. The old
+        # retry=True spun the loop on one missing-origin ticket and starved the
+        # convertible backlog for days.
         t = _fake_tournament()
         q = _fake_queue()
         q.claim_next.side_effect = [
@@ -444,8 +449,38 @@ class TestRun:
         )
         assert len(outcomes) == 1
         assert outcomes[0].skipped is True
-        # Released back via fail(retry=True) so a future run sees it
         assert len(q.failed) == 1
+        ticket_id, _msg, retry = q.failed[0]
+        assert ticket_id == 42
+        assert retry is False  # terminal — not re-queued for a future claim
+
+    def test_drain_does_not_spin_on_permanent_skip(self):
+        """Regression for the loop-stall: a permanent-skip ticket must be
+        terminal-failed so a re-queueing queue can't re-serve it within the
+        same drain. Models a stateful queue where retry=True re-enqueues the
+        oldest ticket (the real bug); the fix (retry=False) breaks the spin
+        and lets the convertible ticket behind it materialize."""
+        t = _fake_tournament()
+        q = _fake_queue()
+        bad = _ticket(ticket_id=42, origin="manual_adhoc")  # oldest → claimed first
+        good = _ticket(ticket_id=43, title="ok", origin="weekly_synthesis")
+        pending = [bad, good]
+
+        def _claim(**kwargs):
+            return pending.pop(0) if pending else None
+
+        def _fail_stateful(ticket_id, error_message, retry=False):
+            q.failed.append((ticket_id, error_message, retry))
+            if retry:  # the buggy path re-queued the oldest ticket → infinite re-claim
+                pending.insert(0, bad)
+
+        q.claim_next.side_effect = _claim
+        q.fail.side_effect = _fail_stateful
+
+        outcomes = mod.run(tournament=t, queue=q, max_spawn=5, rounds=8, dry_run=False)
+        # bad terminal-failed (retry=False) → not re-queued → good materialized
+        assert q.failed and q.failed[0] == (42, q.failed[0][1], False)
+        assert any(not o.skipped and o.challenger_name == "hyp-43-ok" for o in outcomes)
 
 
 # ===========================================================================

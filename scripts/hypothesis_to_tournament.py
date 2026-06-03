@@ -372,19 +372,27 @@ def run(
             rounds=rounds,
             dry_run=dry_run,
         )
-        # If we skipped (unsupported origin/domain), release the claim
-        # so a future worker (or a Stage 3b run with broader support)
-        # can pick it up again.
+        # A skipped ticket must NOT be re-queued: claim_next is oldest-first
+        # (priority DESC, created_at ASC), so retry=True re-claimed the same
+        # unconvertible ticket every iteration of this drain — one missing-origin
+        # ticket spun the loop and starved the convertible backlog (45 good
+        # tickets blocked behind 23 origin-less ones for days). Unsupported
+        # origin/domain are PERMANENT structural mismatches → terminal-fail so
+        # the drain advances; when Stage 3b lands a new domain Tournament class,
+        # the synthesizer emits fresh tickets (failed ones are operator-requeueable).
+        # Transient skips (e.g. complete_failed) keep retrying.
         if outcome.skipped and not dry_run:
+            reason = outcome.skip_reason or "skipped"
+            permanent = reason.startswith(("unsupported_origin", "unsupported_domain"))
             try:
                 queue.fail(
                     outcome.ticket_id,
-                    error_message=outcome.skip_reason or "skipped",
-                    retry=True,
+                    error_message=reason,
+                    retry=not permanent,
                 )
-            except Exception as exc:  # noqa: BLE001 — best-effort release
+            except Exception as exc:  # noqa: BLE001 — best-effort
                 logger.debug(
-                    "fail-with-retry release failed for ticket %d: %s",
+                    "fail release failed for ticket %d: %s",
                     outcome.ticket_id,
                     exc,
                 )
