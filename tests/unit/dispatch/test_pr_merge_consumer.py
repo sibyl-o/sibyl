@@ -7,6 +7,7 @@ injected gh runner and a fake ChatActions, no GitHub or DB.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
@@ -34,15 +35,24 @@ def _fake_chat_actions(actions):
     return ca
 
 
-def _recording_gh():
+def _recording_gh(state: str = "OPEN", action_rc: int = 0, action_err: str = ""):
+    """Fake gh: answers the `pr view --json state` preflight with ``state``;
+    the merge/close action returns ``action_rc``."""
     calls: list[list[str]] = []
 
     def run(args):
         calls.append(args)
-        return (0, "merged", "")
+        if args[1] == "view":
+            return (0, json.dumps({"state": state}), "")
+        return (action_rc, "" if action_rc else "ok", action_err)
 
     run.calls = calls  # type: ignore[attr-defined]
     return run
+
+
+def _action_verbs(calls):
+    """The non-preflight gh verbs, e.g. ['merge'] or ['close']."""
+    return [c[1] for c in calls if c[1] != "view"]
 
 
 # ── PR-number parsing ─────────────────────────────────────────────────
@@ -70,7 +80,7 @@ def test_confirmed_merges_squash_and_marks_consumed() -> None:
     )
     counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
     assert counts == {"merged": 1, "closed": 0, "errors": 0}
-    assert gh.calls == [["pr", "merge", "643", "--squash", "--delete-branch"]]
+    assert _action_verbs(gh.calls) == ["merge"]  # preflighted, then merged
     ca.mark_consumed.assert_called_once()
     assert ca.mark_consumed.call_args.kwargs["outcome"]["merged"] is True
 
@@ -85,8 +95,32 @@ def test_denied_closes_and_marks_consumed() -> None:
     )
     counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
     assert counts == {"merged": 0, "closed": 1, "errors": 0}
-    assert gh.calls == [["pr", "close", "644", "--delete-branch"]]
+    assert _action_verbs(gh.calls) == ["close"]
     assert ca.mark_consumed.call_args.kwargs["outcome"]["closed"] is True
+
+
+# ── idempotency vs out-of-band PR state ───────────────────────────────
+
+
+def test_confirmed_already_merged_is_idempotent_no_merge_call() -> None:
+    gh = _recording_gh(state="MERGED")
+    ca = _fake_chat_actions(
+        [_action(11, "confirmed", {"pr_url": "https://github.com/raold/sibyl/pull/646"})]
+    )
+    counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
+    assert counts == {"merged": 1, "closed": 0, "errors": 0}
+    assert _action_verbs(gh.calls) == []  # never tried to re-merge
+    assert ca.mark_consumed.call_args.kwargs["outcome"]["already"] is True
+
+
+def test_denied_already_closed_is_idempotent_no_close_call() -> None:
+    gh = _recording_gh(state="CLOSED")
+    ca = _fake_chat_actions(
+        [_action(12, "denied", {"pr_url": "https://github.com/raold/sibyl/pull/647"})]
+    )
+    counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
+    assert counts == {"merged": 0, "closed": 1, "errors": 0}
+    assert _action_verbs(gh.calls) == []
 
 
 # ── error paths ───────────────────────────────────────────────────────
@@ -103,16 +137,15 @@ def test_missing_pr_number_counts_error_but_still_consumes() -> None:
     assert "error" in ca.mark_consumed.call_args.kwargs["outcome"]
 
 
-def test_gh_merge_failure_is_not_counted_as_merged() -> None:
-    def failing_gh(args):
-        return (1, "", "merge conflict")
-
+def test_gh_merge_failure_raises_and_counts_error() -> None:
+    # rc != 0 now raises in _process_pr → outer handler records the error
+    # (matches promote/halt consumers; no silent "consumed-but-failed").
+    gh = _recording_gh(action_rc=1, action_err="merge conflict")
     ca = _fake_chat_actions(
         [_action(10, "confirmed", {"pr_url": "https://github.com/raold/sibyl/pull/645"})]
     )
-    counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=failing_gh)
+    counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
     assert counts == {"merged": 0, "closed": 0, "errors": 1}
-    # marked consumed with merged=False + detail
     outcome = ca.mark_consumed.call_args.kwargs["outcome"]
-    assert outcome["merged"] is False
-    assert "merge conflict" in outcome["detail"]
+    assert "error" in outcome
+    assert "merge conflict" in outcome["error"]

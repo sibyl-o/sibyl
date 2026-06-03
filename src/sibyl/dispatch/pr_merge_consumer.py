@@ -17,6 +17,7 @@ safe-path + green PRs merge silently inside the worker (complement mode).
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import subprocess
@@ -45,13 +46,34 @@ def _default_gh_runner(args: list[str]) -> tuple[int, str, str]:
 
 
 def _pr_number(payload: dict[str, Any]) -> str | None:
-    """Resolve the PR number from the payload (explicit field or URL)."""
+    """Resolve the PR number from the payload (explicit field or URL).
+
+    Returns a digits-only string or ``None``. A non-positive / non-numeric
+    ``pr_number`` is treated as absent (guards against 0 / serialization
+    bugs reaching ``gh``)."""
     num = payload.get("pr_number")
     if num is not None:
-        return str(num)
+        try:
+            n = int(num)
+        except (TypeError, ValueError):
+            n = 0
+        if n > 0:
+            return str(n)
     url = payload.get("pr_url") or ""
     m = _PR_NUM_RE.search(url)
     return m.group(1) if m else None
+
+
+def _gh_pr_state(pr: str, gh_runner: GhRunner) -> str | None:
+    """Best-effort current PR state (OPEN/CLOSED/MERGED); ``None`` if
+    unknown (then the caller proceeds and lets the action fail loudly)."""
+    rc, out, _ = gh_runner(["pr", "view", pr, "--json", "state"])
+    if rc != 0:
+        return None
+    try:
+        return (json.loads(out) or {}).get("state")
+    except (json.JSONDecodeError, ValueError):
+        return None
 
 
 def consume_pending_prs(
@@ -96,32 +118,42 @@ def _process_pr(action: ChatAction, gh_runner: GhRunner) -> dict[str, Any]:
             f"(payload pr_url={payload.get('pr_url')!r})"
         )
 
+    # Preflight: the PR may have moved out-of-band between the Telegram
+    # send and the button tap (someone merged/closed it on GitHub, or
+    # main advanced into a conflict). Make both verbs idempotent against
+    # the live state, and raise on a *genuine* gh failure so the outer
+    # handler records an accurate error (mirrors promote/halt consumers).
+    state = _gh_pr_state(pr, gh_runner)
+
     if action.status == "denied":
+        if state in ("CLOSED", "MERGED"):
+            logger.info(
+                "PR action %d DENIED but PR %s already %s — ack", action.action_id, pr, state
+            )
+            return {"closed": True, "already": True, "pr": pr, "state": state}
         rc, out, err = gh_runner(["pr", "close", pr, "--delete-branch"])
-        ok = rc == 0
-        logger.info("PR action %d DENIED → gh pr close %s (rc=%d)", action.action_id, pr, rc)
-        return {
-            "closed": ok,
-            "pr": pr,
-            "resolved_by": action.resolved_by,
-            "detail": (err or out)[:200] if not ok else "",
-        }
+        if rc != 0:
+            raise RuntimeError(f"gh pr close {pr} failed (rc={rc}): {(err or out)[:200]}")
+        logger.info("PR action %d DENIED → closed %s", action.action_id, pr)
+        return {"closed": True, "pr": pr, "resolved_by": action.resolved_by}
 
     if action.status == "confirmed":
+        if state == "MERGED":
+            logger.info(
+                "PR action %d CONFIRMED but PR %s already merged — ack", action.action_id, pr
+            )
+            return {"merged": True, "already": True, "pr": pr}
+        if state == "CLOSED":
+            raise RuntimeError(f"cannot merge PR {pr}: it is already CLOSED")
         rc, out, err = gh_runner(["pr", "merge", pr, "--squash", "--delete-branch"])
-        ok = rc == 0
+        if rc != 0:
+            raise RuntimeError(f"gh pr merge {pr} failed (rc={rc}): {(err or out)[:200]}")
         logger.warning(
-            "PR action %d CONFIRMED by %s → gh pr merge %s --squash (rc=%d)",
+            "PR action %d CONFIRMED by %s → merged %s",
             action.action_id,
             action.resolved_by or "unknown",
             pr,
-            rc,
         )
-        return {
-            "merged": ok,
-            "pr": pr,
-            "resolved_by": action.resolved_by,
-            "detail": (err or out)[:200] if not ok else "",
-        }
+        return {"merged": True, "pr": pr, "resolved_by": action.resolved_by}
 
     raise RuntimeError(f"unexpected status {action.status!r} for PR action {action.action_id}")
