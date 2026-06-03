@@ -6,6 +6,8 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from sibyl.research.tournament import score_round_for_crypto_challenger
 
 
@@ -208,3 +210,66 @@ class TestCryptoScorer:
         # Only the 5 well-formed crypto rows count
         assert result.n_observations == 5
         assert result.ic is not None
+
+
+class TestPredictionSpread:
+    """D2 degeneracy-guard: the scorer measures prediction std so a hollow
+    expert (pinned preds → deceptive Brier IC ~0.75) can be rejected."""
+
+    def test_hollow_predictions_yield_zero_std(self, tmp_path: Path):
+        # Every prediction pinned at 0.5 → population std exactly 0.0.
+        now = datetime(2026, 4, 30, tzinfo=UTC)
+        outcomes_path = tmp_path / "validator_outcomes.jsonl"
+        rows = [
+            _row(settled_at=now - timedelta(days=i % 25), predicted_prob=0.5, outcome=(i % 2 == 0))
+            for i in range(40)
+        ]
+        _write(outcomes_path, rows)
+        result = score_round_for_crypto_challenger(
+            challenger_name="hollow",
+            as_of=now.isoformat(),
+            window_days=30,
+            outcomes_path=str(outcomes_path),
+        )
+        assert result.pred_std == 0.0
+        # A hollow expert still scores a deceptively-good Brier IC...
+        assert result.ic is not None
+        assert result.ic == pytest.approx(0.75, abs=0.01)  # 1 - (0.5-o)^2 = 0.75
+        # ...but distinct fraction collapses to 1/n.
+        assert result.pred_distinct_frac == pytest.approx(1 / 40)
+
+    def test_varied_predictions_yield_healthy_std(self, tmp_path: Path):
+        now = datetime(2026, 4, 30, tzinfo=UTC)
+        outcomes_path = tmp_path / "validator_outcomes.jsonl"
+        # Spread predictions across [0.05, 0.95] → std well above 0.05 floor.
+        rows = []
+        for i in range(40):
+            p = 0.05 + (i % 19) * 0.05
+            rows.append(
+                _row(settled_at=now - timedelta(days=i % 25), predicted_prob=p, outcome=(p > 0.5))
+            )
+        _write(outcomes_path, rows)
+        result = score_round_for_crypto_challenger(
+            challenger_name="healthy",
+            as_of=now.isoformat(),
+            window_days=30,
+            outcomes_path=str(outcomes_path),
+        )
+        assert result.pred_std is not None
+        assert result.pred_std > 0.05
+        assert result.pred_distinct_frac is not None
+        assert result.pred_distinct_frac > 0.3
+
+    def test_insufficient_data_leaves_std_none(self, tmp_path: Path):
+        now = datetime(2026, 4, 30, tzinfo=UTC)
+        outcomes_path = tmp_path / "validator_outcomes.jsonl"
+        _write(outcomes_path, [_row(settled_at=now, predicted_prob=0.6, outcome=True)])  # n=1
+        result = score_round_for_crypto_challenger(
+            challenger_name="thin",
+            as_of=now.isoformat(),
+            window_days=30,
+            outcomes_path=str(outcomes_path),
+        )
+        assert result.ic is None  # n<2
+        assert result.pred_std is None
+        assert result.pred_distinct_frac is None
