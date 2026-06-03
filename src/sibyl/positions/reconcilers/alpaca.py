@@ -70,6 +70,15 @@ class AlpacaReconciler(Reconciler):
 
     # ── reconcile ──────────────────────────────────────────────────────
 
+    def cash_balances(self) -> list[tuple[str, str, int]]:
+        """Alpaca account equity (cash + positions value) for the cash row."""
+        try:
+            cents = asyncio.run(self._get_client().get_balance_cents())
+            return [(self.account, "alpaca", int(cents))]
+        except Exception:  # noqa: BLE001 — never break the reconcile job
+            logger.debug("alpaca get_balance_cents failed", exc_info=True)
+            return []
+
     def reconcile(self) -> ReconcilerResult:
         from datetime import UTC, datetime
 

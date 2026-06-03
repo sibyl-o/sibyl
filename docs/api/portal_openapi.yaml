@@ -3996,6 +3996,27 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
 
+  /api/portal/balances:
+    get:
+      tags: [portal]
+      summary: Broker cash balances (cash side of the Positions page)
+      description: |
+        Reads the `broker_balances` PG table (one row per `(account, broker)`,
+        refreshed by the positions-reconcile job's balance pass). Pairs with
+        `/api/portal/positions/ledger` so the dashboard shows held + worth +
+        CASH per account (audit H3/M3). Optional `?account=` filter.
+      parameters:
+        - in: query
+          name: account
+          schema: { type: string }
+          required: false
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
   /api/portal/risk/series:
     get:
       tags: [portal]

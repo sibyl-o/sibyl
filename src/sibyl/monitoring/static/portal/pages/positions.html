@@ -40,7 +40,7 @@
 (function () {
   const App = window.SibylPortal;
   const W = window.SibylWidgets || {};
-  const state = { pollTimer: null, account: "", openOnly: true, accountsSeen: [] };
+  const state = { pollTimer: null, account: "", openOnly: true, accountsSeen: [], balancesByAccount: {} };
 
   function fmtCents(c) {
     if (c == null) return "—";
@@ -174,6 +174,10 @@
       metaSpan.textContent = agg.marked > 0
         ? `${rows.length} positions · value ${fmtCents(agg.value)} · unreal ${App.fmtUSDDelta(agg.unreal / 100)} · cost ${fmtCents(agg.basis)}`
         : `${rows.length} positions · cost ${fmtCents(basis)}`;
+      // Cash side (audit H3/M3): append the account's uninvested cash from the
+      // broker_balances refresh, so each account shows held + worth + CASH.
+      const cash = state.balancesByAccount[acct];
+      if (cash != null) metaSpan.textContent += ` · cash ${fmtCents(cash)}`;
       header.appendChild(titleSpan);
       header.appendChild(metaSpan);
       const body = document.createElement("div");
@@ -219,11 +223,22 @@
     }
   }
 
+  async function loadBalances() {
+    // Best-effort cash side (audit H3/M3); a failure just leaves the prior map.
+    try {
+      const data = await App.fetchJSON("/api/portal/balances");
+      const map = {};
+      for (const b of (data.balances || [])) map[b.account] = b.cash_cents;
+      state.balancesByAccount = map;
+    } catch (err) { /* cash is non-critical — keep the last good map */ }
+  }
+
   async function loadPositions() {
     const acctParam = state.account ? `&account=${encodeURIComponent(state.account)}` : "";
     const url = `/api/portal/positions/ledger?open_only=${state.openOnly}${acctParam}`;
     try {
       const data = await App.fetchJSON(url);
+      await loadBalances();
       const summary = data.summary || {};
       renderStrip(summary, data.positions || []);
       renderAccountFilter(summary.by_account || {});

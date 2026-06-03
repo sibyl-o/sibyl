@@ -160,7 +160,17 @@ def main() -> int:
         print(f"[positions-reconcile] no reconcilers selected (only={args.only!r})")
         return 1
 
+    # Cash side (dashboard audit H3/M3): a ledger to park each broker's balance.
+    # Best-effort — if PG is down we still reconcile positions.
+    try:
+        from sibyl.positions.balances import BalancesLedger
+
+        bal_ledger: Any = BalancesLedger()
+    except Exception:  # noqa: BLE001
+        bal_ledger = None
+
     results = []
+    bal_upserts = 0
     for rec in reconcilers:
         result = rec.reconcile()
         results.append(result)
@@ -168,6 +178,15 @@ def main() -> int:
             f"[{rec.name}] seen={result.rows_seen} updated={result.rows_updated} "
             f"errors={len(result.errors)} duration={result.duration_s:.2f}s"
         )
+        if bal_ledger is not None and not args.dry_run:
+            for account, broker, cents in rec.cash_balances():
+                try:
+                    bal_ledger.upsert(account=account, broker=broker, cash_cents=cents)
+                    bal_upserts += 1
+                except Exception:  # noqa: BLE001 — cash row is non-critical
+                    pass
+    if bal_upserts:
+        print(f"[balances] upserted {bal_upserts} broker cash balance(s)")
 
     summary = _summarize(results)
     drift = _check_drift_after()

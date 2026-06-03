@@ -2763,6 +2763,45 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             },
         }
 
+    @router.get("/api/portal/balances")
+    async def api_portal_balances(
+        account: str | None = Query(default=None),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Broker cash balances — the cash side of the Positions page (audit H3/M3).
+
+        Reads from ``broker_balances`` (one row per (account, broker), refreshed by
+        the positions-reconcile job's balance pass). Pairs with the positions ledger
+        so the dashboard shows held + worth + CASH per account. ``reconcile_age_s``
+        ages the oldest reading so a stale/dead refresh is visible.
+        """
+        from sibyl.positions.balances import BalancesLedger
+
+        rows = BalancesLedger().snapshot(account=account)
+        by_account: dict[str, int] = {}
+        total_cash = 0
+        oldest: datetime | None = None
+        for r in rows:
+            by_account[r.account] = by_account.get(r.account, 0) + r.cash_cents
+            total_cash += r.cash_cents
+            ts = r.reconciled_ts
+            if ts is not None:
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=UTC)
+                if oldest is None or ts < oldest:
+                    oldest = ts
+        reconcile_age_s = round((datetime.now(UTC) - oldest).total_seconds(), 1) if oldest else None
+        return {
+            "balances": [r.to_dict() for r in rows],
+            "summary": {
+                "n_balances": len(rows),
+                "by_account": by_account,
+                "total_cash_cents": total_cash,
+                "oldest_reconciled_ts": oldest.isoformat() if oldest else None,
+                "reconcile_age_s": reconcile_age_s,
+            },
+        }
+
     @router.get("/api/portal/paper_trading")
     async def api_portal_paper_trading(
         _role: Role = require_role(Role.ANALYST),
