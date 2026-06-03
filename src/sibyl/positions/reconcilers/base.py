@@ -89,6 +89,16 @@ class Reconciler(abc.ABC):
         capture them in ``ReconcilerResult.errors`` and return."""
         raise NotImplementedError
 
+    def cash_balances(self) -> list[tuple[str, str, int]]:
+        """Optional: current uninvested cash as ``(account, broker, cash_cents)``.
+
+        Opt-in (default: none) so the balances refresh (dashboard audit H3/M3)
+        only queries brokers that implement it. A reconciler may own several
+        accounts (paper books) → returns a list. Like :meth:`reconcile` it MUST
+        NOT raise — return ``[]`` on any broker error (the cash row just stays
+        stale, never breaks the reconcile job)."""
+        return []
+
     def _start_result(self) -> ReconcilerResult:
         """Helper: timestamped result skeleton subclasses can populate."""
         now = datetime.now(UTC)

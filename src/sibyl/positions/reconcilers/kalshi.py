@@ -112,6 +112,15 @@ class KalshiReconciler(Reconciler):
         self._client = KalshiClient(auth=KalshiAuth.from_env())
         return self._client
 
+    def cash_balances(self) -> list[tuple[str, str, int]]:
+        """Kalshi portfolio cash balance for the cash row."""
+        try:
+            cents = asyncio.run(self._get_client().get_balance_cents())
+            return [(self.account, "kalshi", int(cents))]
+        except Exception:  # noqa: BLE001 — never break the reconcile job
+            logger.debug("kalshi get_balance_cents failed", exc_info=True)
+            return []
+
     def reconcile(self) -> ReconcilerResult:
         from datetime import UTC, datetime
 
