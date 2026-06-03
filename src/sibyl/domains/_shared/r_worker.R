@@ -152,9 +152,17 @@ handle_fit_garch <- function(params) {
 # uses to draw multivariate-t (heavier JOINT tails than the Gaussian copula).
 # A low nu => strong tail dependence. Lazy-loaded (heavy C++ via Rcpp/Boost) so
 # the worker still starts without it; Python falls back to the Gaussian copula.
+# Provisioning note (G1): the `copula` package is HOST-INSTALLED on gmk, not
+# pinned in renv.lock (a clean `renv::restore()` will NOT bring it back). It
+# needs the system GSL: `sudo apt-get install libgsl-dev` then
+# `renv::install("copula")`. ping() exposes `copula_available` so callers can
+# detect the gap; when absent, stress_scenarios fail-soft to the Gaussian
+# copula (no tail dependence). To make the t-copula durable, snapshot the
+# host-installed version into renv.lock on gmk (the Hash must come from the
+# host, so it is intentionally not hand-authored here).
 handle_fit_copula <- function(params) {
   if (!requireNamespace("copula", quietly = TRUE)) {
-    stop("copula not installed (renv::install('copula') on the host)")
+    stop("copula not installed: apt-get install libgsl-dev && renv::install('copula') on the host")
   }
   suppressMessages(suppressWarnings(require(copula, quietly = TRUE)))
   # returns_matrix arrives via jsonlite::fromJSON(simplifyVector = TRUE), which

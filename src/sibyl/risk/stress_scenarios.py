@@ -2,12 +2,19 @@
 
 Generates correlated stress scenarios via three methods:
     1. **Historical replay** — selects worst N-day windows from observed returns.
-    2. **Gaussian copula** — fits rank correlations, stresses them toward 1,
+    2. **Elliptical copula** — fits rank correlations, stresses them toward 1,
        then generates synthetic correlated returns via empirical marginals.
+       The dependence structure is a Gaussian copula by default; when an
+       :class:`~sibyl.ipc.r_bridge.RBridge` is supplied, a Student-t copula is
+       fitted (``copula::tCopula`` in R) so the scenarios carry joint TAIL
+       dependence — assets co-crash together, which a Gaussian copula cannot
+       represent. Fail-soft: any R-side problem falls back to Gaussian.
     3. **Tail scenarios** — isolates extreme loss days and amplifies them.
 
 Used by risk management to estimate portfolio drawdowns under adverse conditions
-and to size positions conservatively when tail risk is elevated.
+and to size positions conservatively when tail risk is elevated. The t-copula
+``portfolio_impact`` feeds :meth:`sibyl.risk.tail_risk.CVaRGate.refit_stress_floor`,
+so fatter joint tails can tighten the live CVaR gate (not merely the dashboard).
 
 References:
     Embrechts, McNeil & Straumann (2002). "Correlation and dependence in
@@ -213,6 +220,11 @@ class StressScenarioGenerator:
         Args:
             returns: (n_days, n_assets) return matrix.
             n: Number of scenarios to generate.
+            rbridge: Optional :class:`~sibyl.ipc.r_bridge.RBridge`. When supplied
+                (and the R ``copula`` package is available), a Student-t copula
+                is fitted and its degrees-of-freedom drive a tail-dependent
+                multivariate-t draw, giving fatter JOINT tails. When ``None`` or
+                on any R-side failure, the Gaussian copula path runs unchanged.
 
         Returns:
             List of :class:`StressScenario`.
