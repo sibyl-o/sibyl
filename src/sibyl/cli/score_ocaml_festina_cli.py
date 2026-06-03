@@ -19,12 +19,14 @@ downstream `sibyl festina run` pipeline can be exercised without a
 running OCaml engine. --live reads the OCaml-side IPC artifact at
 ``${IPC_BASE_DIR:-/tmp/sibyl-dx}/{vol_term,vrp,stress_headroom}.json``.
 
-Note: as of 2026-05, the OCaml-side IPC writers
-(``Live_surface.write_to_ipc`` etc.) **do not exist yet** — the only
-way to produce a non-empty live artifact is to write it manually for
-testing, or wait for the OCaml-side writers to ship. The ``--live``
-path is plumbed end-to-end so flipping the systemd service to ``--live``
-becomes a one-line change once the OCaml writers land.
+Status (2026-06): the OCaml-side writers SHIP and run on gmk as a timer
+(``sibyl-dx festina-write`` via ``sibyl-dx-festina-writer.timer``); the
+realized-variance / realized-tail feeders and the Bates stress path are live
+too. So ``--live`` reads real OCaml math, not a placeholder. What is NOT yet
+flipped is routing that output into the *live* conviction composite: gmk runs
+``FESTINA_OCAML_MODE=--shadow`` (output archived to ``data/festina_shadow/``)
+pending the 2-week soak sign-off (TODO O1-OP-1) — flipping it to ``--live`` is
+an operator change to ``/etc/sibyl/env`` on gmk, not a code change here.
 """
 
 from __future__ import annotations
@@ -88,9 +90,10 @@ def _vrp_primary(ipc_entry: dict) -> float:
 def _stress_headroom_primary(ipc_entry: dict) -> float:
     """Tail-risk headroom primary signal.
 
-    OCaml emits ``baseline_tail_loss - current_tail_loss`` from the
-    Heston / Rough Heston surface fit. Positive = surface implies less
-    tail risk than baseline (headroom available, bullish). Negative =
+    OCaml emits ``baseline_tail_loss - current_tail_loss`` from a Bates
+    jump-diffusion Monte-Carlo tail estimate (with an SVI left-wing-slope
+    proxy when the Bates path is unavailable). Positive = surface implies
+    less tail risk than baseline (headroom available, bullish). Negative =
     surface implies more tail risk than baseline (no headroom, bearish).
     """
     val = ipc_entry.get("tail_headroom")
@@ -184,9 +187,20 @@ def _live_scores(source: str, tickers: list[str]) -> tuple[dict[str, float], lis
     primary_fn = _PRIMARY_FNS[source]
     ipc_path = _ipc_path(source)
     if not ipc_path.exists():
+        # LOUD: in --live the OCaml writer/timer is expected to be running, so a
+        # missing artifact is an ops problem (dead timer, wiped tmpfs after a
+        # reboot, IPC_BASE_DIR mismatch), not a benign "not shipped yet". Warn
+        # structurally; _score_ocaml_impl then exits non-zero so the systemd
+        # unit fails visibly instead of overwriting yesterday's good scores.
+        logger.warning(
+            "festina_ocaml_artifact_missing source=%s path=%s "
+            "(is sibyl-dx-festina-writer.timer running? tmpfs wiped on reboot?)",
+            source,
+            ipc_path,
+        )
         console.print(
-            f"[yellow]OCaml IPC artifact not found at {ipc_path} — "
-            f"OCaml writers may not have shipped yet. Empty live artifact.[/]"
+            f"[red]OCaml IPC artifact MISSING at {ipc_path} in --live mode — "
+            f"check the sibyl-dx-festina-writer timer / IPC_BASE_DIR.[/]"
         )
         return {}, list(tickers)
 
@@ -196,6 +210,32 @@ def _live_scores(source: str, tickers: list[str]) -> tuple[dict[str, float], lis
     except (OSError, json.JSONDecodeError, KeyError, ValueError, TypeError) as exc:
         console.print(f"[red]Malformed OCaml IPC artifact at {ipc_path}: {exc}[/]")
         raise typer.Exit(code=1) from exc
+
+    # Staleness: a present-but-stale pipe (writer died, clock skew) would
+    # otherwise be read as fresh. Downstream FileBackedSource decays aged
+    # readings by half-life, but a silently-stale source still warrants a loud
+    # warning. Threshold = 26h (the dashboard's STALE_GRACE_FACTOR=1.5 × the
+    # ~daily writer cadence). Warn-only — we still return the (decaying) scores.
+    as_of_raw = payload.get("as_of")
+    if isinstance(as_of_raw, str):
+        try:
+            as_of = datetime.fromisoformat(as_of_raw)
+            if as_of.tzinfo is None:
+                as_of = as_of.replace(tzinfo=UTC)
+            age_h = (datetime.now(UTC) - as_of).total_seconds() / 3600.0
+            if age_h > 26.0:
+                logger.warning(
+                    "festina_ocaml_artifact_stale source=%s age_h=%.1f as_of=%s",
+                    source,
+                    age_h,
+                    as_of_raw,
+                )
+                console.print(
+                    f"[yellow]OCaml {source} artifact is STALE "
+                    f"({age_h:.1f}h old) — writer may have stopped.[/]"
+                )
+        except ValueError:
+            logger.warning("festina_ocaml_artifact_bad_as_of source=%s as_of=%r", source, as_of_raw)
 
     scores: dict[str, float] = {}
     missing: list[str] = []

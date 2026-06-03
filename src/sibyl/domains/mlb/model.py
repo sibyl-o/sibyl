@@ -82,11 +82,19 @@ class MLBPredictionModel(PredictionModel):
         self,
         model_dir: str = "",
         db: Any = None,
-        bayesian_blend: float = 0.4,
+        bayesian_blend: float = 0.0,
     ) -> None:
         self._model_dir = model_dir
         self._db = db
-        self._bayesian_blend = bayesian_blend  # 0.0=XGBoost only, 1.0=Bayes only
+        # 0.0 = XGBoost only, 1.0 = Bayes only. DEFAULTS TO 0.0 (defensive):
+        # the shipped MLB posterior was trained on SYNTHETIC pitcher ids
+        # (500001-500060) that never match real MLBAM ids at inference, so the
+        # starter random effect — the LARGEST variance component in the
+        # hierarchical model (sigma_starter ~ 0.70 vs team ~ 0.16) — silently
+        # contributes a zero offset. Blending that degraded posterior in (the
+        # old 0.4 default) can only hurt. Re-enable by passing a positive blend
+        # once a posterior trained on real pitcher ids ships.
+        self._bayesian_blend = bayesian_blend
         self._win_prob_model: Any = None
         self._spread_model: Any = None
         self._total_model: Any = None

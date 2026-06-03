@@ -72,9 +72,15 @@ class NHLPredictionModel(PredictionModel):
         futures   — 0.5 (uniform prior, no trained model)
     """
 
-    def __init__(self, model_dir: str = "", db: Any = None) -> None:
+    def __init__(self, model_dir: str = "", db: Any = None, bayesian_blend: float = 0.4) -> None:
         self._model_dir = model_dir
         self._db = db
+        # 0.0 = XGBoost only, 1.0 = Bayes only. Default 0.4 preserves the
+        # historical hardcoded blend; now configurable for parity with MLB so
+        # the blend can be dialed down without a code change. NHL goalie ids
+        # appear to be real player ids (unlike MLB's synthetic pitcher ids), so
+        # 0.4 is kept as the default.
+        self._bayesian_blend = bayesian_blend
         self._win_prob_model: Any = None
         self._spread_model: Any = None
         self._total_model: Any = None
@@ -355,7 +361,8 @@ class NHLPredictionModel(PredictionModel):
                 if bayesian_prob is None or math.isnan(bayesian_prob):
                     bayesian_prob = None
                 else:
-                    home_win_prob = 0.6 * home_win_prob + 0.4 * bayesian_prob
+                    w = self._bayesian_blend
+                    home_win_prob = (1.0 - w) * home_win_prob + w * bayesian_prob
             except Exception:
                 logger.warning("NHL Bayesian prediction failed", exc_info=True)
 
