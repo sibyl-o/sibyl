@@ -487,17 +487,26 @@
         // surfaces (halts, recommendations, anomalies, cohorts, service
         // failures) and sorts severity-desc + ts-desc — items[0] is the
         // top-of-mind finding. NAV + Day P&L unchanged.
-        const [trading, worklist] = await Promise.all([
-          this.fetchJSON("/api/trading").catch(() => []),
+        // NAV is now the WHOLE book — paper equity + live-broker cash + marked
+        // live positions — from /api/portal/portfolio/nav (the ledger the topbar
+        // used to ignore). Fall back to paper-only /api/trading if it's down so
+        // the headline degrades rather than blanks.
+        const [navData, worklist] = await Promise.all([
+          this.fetchJSON("/api/portal/portfolio/nav?curve=false").catch(() => null),
           this.fetchJSON("/api/portal/worklist").catch(() => ({ items: [] })),
         ]);
         let nav = 0;
-        if (Array.isArray(trading)) {
-          for (const s of trading) {
-            nav += s.equity_cents || 0;
+        let dayPnl = 0;
+        if (navData && navData.total_nav_cents != null) {
+          nav = navData.total_nav_cents;
+          dayPnl = navData.day_pnl_cents || 0;
+        } else {
+          const trading = await this.fetchJSON("/api/trading").catch(() => []);
+          if (Array.isArray(trading)) {
+            for (const s of trading) nav += s.equity_cents || 0;
           }
+          dayPnl = this.computeDayPnlCents(Array.isArray(trading) ? trading : []);
         }
-        const dayPnl = this.computeDayPnlCents(Array.isArray(trading) ? trading : []);
         const items = Array.isArray(worklist.items) ? worklist.items : [];
 
         // NAV — flash on change, format, write text.

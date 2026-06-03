@@ -137,6 +137,36 @@ def _escalate(summary: dict[str, Any], drift: dict[str, Any]) -> bool:
     return True
 
 
+def _record_nav_snapshot() -> bool:
+    """Persist a unified-NAV point each cycle so the dashboard has a real curve.
+
+    Sources paper-book equity (state files) + live-broker cash/marks (the ledgers
+    this script just reconciled). Best-effort — a failure here must never fail the
+    reconcile run, so everything is wrapped and a False return is non-fatal.
+    """
+    try:
+        from pathlib import Path
+
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+        from sibyl.positions.nav import compute_snapshot, record_snapshot
+
+        repo_root = Path(__file__).resolve().parent.parent
+        states = DashboardDataReader(repo_root).read_paper_states()
+        snap = compute_snapshot(states)
+        ok: bool = record_snapshot(snap)
+        if ok:
+            print(
+                f"[nav] total={snap.total_nav_cents / 100:.2f} "
+                f"(paper={snap.paper_equity_cents / 100:.2f} "
+                f"live_cash={snap.live_cash_cents / 100:.2f} "
+                f"live_value={snap.live_value_cents / 100:.2f})"
+            )
+        return ok
+    except Exception as exc:  # noqa: BLE001 — never break reconcile
+        print(f"[nav] snapshot skipped: {exc}")
+        return False
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
@@ -193,6 +223,10 @@ def main() -> int:
                     pass
     if bal_upserts:
         print(f"[balances] upserted {bal_upserts} broker cash balance(s)")
+
+    # Unified-NAV equity-curve point (paper + live), best-effort.
+    if not args.dry_run:
+        _record_nav_snapshot()
 
     summary = _summarize(results)
     drift = _check_drift_after()
