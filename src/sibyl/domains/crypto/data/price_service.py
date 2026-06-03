@@ -39,6 +39,30 @@ _COOLDOWN_BY_INTERVAL: dict[str, int] = {
     "1w": 300,
 }
 
+# Number of bars per calendar day for each interval — used to size feature
+# lookbacks by *time* rather than a fixed bar count (correct across cadences).
+_BARS_PER_DAY: dict[str, float] = {
+    "1m": 1440,
+    "5m": 288,
+    "15m": 96,
+    "30m": 48,
+    "1h": 24,
+    "2h": 12,
+    "4h": 6,
+    "6h": 4,
+    "12h": 2,
+    "1d": 1,
+    "1w": 1 / 7,
+}
+
+# Longest feature window (calendar days) across the crypto extractor — driven by
+# ret_90d / realized_cap_change_30d / amihud_illiquidity_60d, etc. Prediction
+# contexts MUST fetch at least this much history or the long-horizon features
+# stay NaN and trip the feature_nan_ratio quality gate. (2026-06-02 diagnostic:
+# v16b NaN was 24/53=45% BLOCKED at the 100-bar default vs 5-7/53 PASS at full
+# depth — the production crypto NaN floor was purely a lookback-depth bug.)
+_LONGEST_FEATURE_DAYS = 100
+
 
 class CryptoPriceService:
     """Maintains rolling OHLCV windows for crypto assets.
@@ -103,6 +127,19 @@ class CryptoPriceService:
             return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
 
         return df.tail(lookback_bars).reset_index(drop=True)
+
+    def feature_lookback_bars(self, target_days: int = _LONGEST_FEATURE_DAYS) -> int:
+        """Bars needed to cover the longest feature window at this interval.
+
+        The crypto extractor has features up to ~90 calendar days (ret_90d,
+        amihud_illiquidity_60d, realized_cap_change_30d, …). Sizing the lookback
+        by *time* keeps it correct across cadences — 100 days is 2400 bars at 1h
+        but 28800 at 5m. Floored at 100 so it never under-fetches the old
+        default. The full OHLCV frame already lives in cache, so a deeper tail()
+        is near-free (only feature extraction sees the extra, vectorized, rows).
+        """
+        per_day = _BARS_PER_DAY.get(self._interval, 24.0)
+        return max(100, int(target_days * per_day))
 
     async def refresh(self, asset: str) -> int:
         """Fetch latest bars from Binance and update store + cache.

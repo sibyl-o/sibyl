@@ -76,7 +76,11 @@ class CryptoDomainPlugin(DomainPlugin):
         if self._price_service is None:
             return {}
         asset = metadata.extra.get("asset", "BTC")
-        prices = self._price_service.get_prices(asset)
+        # Fetch enough history to populate long-horizon features (ret_90d, etc.).
+        # The 100-bar default starves them to NaN and trips the feature_nan_ratio
+        # quality gate, silently blocking every crypto prediction in production.
+        lookback = self._price_service.feature_lookback_bars()
+        prices = self._price_service.get_prices(asset, lookback_bars=lookback)
         if prices.empty:
             return {}
         spot = float(prices["close"].iloc[-1])
@@ -88,7 +92,7 @@ class CryptoDomainPlugin(DomainPlugin):
 
         # Cross-asset data (BTC↔ETH spread features)
         cross_asset = "ETH" if asset == "BTC" else "BTC"
-        cross_prices = self._price_service.get_prices(cross_asset)
+        cross_prices = self._price_service.get_prices(cross_asset, lookback_bars=lookback)
         if not cross_prices.empty:
             ctx["cross_asset_prices"] = cross_prices
 

@@ -98,6 +98,34 @@ class TestGetPrices:
         store.load.assert_called_once_with("BTC", "1d")
 
 
+class TestFeatureLookbackBars:
+    """Sizing the feature lookback by time keeps long-horizon features populated
+    across cadences — the 100-bar default was the production NaN-floor bug."""
+
+    def test_hourly_covers_90d_features(self):
+        # 100 days * 24 bars/day = 2400 — enough for ret_90d at 1h.
+        service = CryptoPriceService(_make_store(), interval="1h")
+        assert service.feature_lookback_bars() == 2400
+
+    def test_five_minute_scales_up(self):
+        # Same 100 days is far more bars at a finer cadence.
+        service = CryptoPriceService(_make_store(), interval="5m")
+        assert service.feature_lookback_bars() == 28800
+
+    def test_daily_floored_at_old_default(self):
+        # 100 days at 1d = 100 bars; never under-fetches the legacy default.
+        service = CryptoPriceService(_make_store(), interval="1d")
+        assert service.feature_lookback_bars() == 100
+
+    def test_unknown_interval_falls_back_to_hourly(self):
+        service = CryptoPriceService(_make_store(), interval="3h")
+        assert service.feature_lookback_bars() == 2400  # default 24 bars/day
+
+    def test_custom_target_days(self):
+        service = CryptoPriceService(_make_store(), interval="1h")
+        assert service.feature_lookback_bars(target_days=30) == 720
+
+
 class TestPreload:
     def test_loads_multiple_assets(self):
         data = _make_ohlcv(50)

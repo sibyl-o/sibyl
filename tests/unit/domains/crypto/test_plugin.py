@@ -53,6 +53,7 @@ class TestCryptoPredictionContext:
 
     def test_returns_prices_from_service(self):
         price_service = MagicMock()
+        price_service.feature_lookback_bars.return_value = 2400
         price_service.get_prices.return_value = pd.DataFrame(
             {
                 "timestamp": pd.to_datetime(["2026-02-14"]),
@@ -74,10 +75,11 @@ class TestCryptoPredictionContext:
         assert "prices" in ctx
         assert "as_of" in ctx
         assert len(ctx["prices"]) == 1
-        # Called twice: once for BTC (primary), once for ETH (cross-asset)
+        # Called twice: BTC (primary) + ETH (cross-asset), both at the deep
+        # feature lookback so long-horizon features aren't NaN-starved.
         assert price_service.get_prices.call_count == 2
-        price_service.get_prices.assert_any_call("BTC")
-        price_service.get_prices.assert_any_call("ETH")
+        price_service.get_prices.assert_any_call("BTC", lookback_bars=2400)
+        price_service.get_prices.assert_any_call("ETH", lookback_bars=2400)
 
     def test_cross_asset_prices_in_context(self):
         price_service = MagicMock()
@@ -139,6 +141,7 @@ class TestCryptoPredictionContext:
 
     def test_uses_asset_from_metadata(self):
         price_service = MagicMock()
+        price_service.feature_lookback_bars.return_value = 2400
         price_service.get_prices.return_value = pd.DataFrame(
             {
                 "timestamp": pd.to_datetime(["2026-02-14"]),
@@ -159,8 +162,8 @@ class TestCryptoPredictionContext:
         plugin.get_prediction_context(metadata)
         # Called twice: once for ETH (primary), once for BTC (cross-asset)
         assert price_service.get_prices.call_count == 2
-        price_service.get_prices.assert_any_call("ETH")
-        price_service.get_prices.assert_any_call("BTC")
+        price_service.get_prices.assert_any_call("ETH", lookback_bars=2400)
+        price_service.get_prices.assert_any_call("BTC", lookback_bars=2400)
 
 
 class TestRegistryIntegration:
