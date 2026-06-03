@@ -232,3 +232,53 @@ class TestSetScorer:
         restored = get_scorer("crypto")
         assert restored is not fake
         assert restored is original
+
+
+class TestEquitiesScorerBackdate:
+    """The equities walk-forward IC needs a FULLY-REALIZED horizon: scoring at
+    as_of=now leaves every ticker without a forward price (n_obs=0, ic=None).
+    The adapter must anchor the scoring date horizon_days back."""
+
+    def _capture(self, monkeypatch):
+        import sibyl.research.tournament_registry as reg
+
+        captured: dict = {}
+
+        def _fake_score(*, challenger_name, model_dir, as_of, horizon_days, cohort_label=""):
+            captured["as_of"] = as_of
+            captured["horizon_days"] = horizon_days
+            captured["model_dir"] = model_dir
+            return "ROUND_RESULT"
+
+        monkeypatch.setattr(reg, "score_round_for_challenger", _fake_score)
+        return reg, captured
+
+    def test_backdates_as_of_by_horizon_plus_buffer(self, monkeypatch):
+        reg, captured = self._capture(monkeypatch)
+        out = reg._equities_scorer(
+            {"challenger_name": "hyp-1-x", "parent_model_id": "equities_v7"},
+            "2026-06-03",
+        )
+        assert out == "ROUND_RESULT"
+        # 2026-06-03 minus (252 + 7) days = 2025-09-17 (NOT the raw as_of)
+        assert captured["as_of"] == "2025-09-17"
+        assert captured["horizon_days"] == 252
+        assert captured["model_dir"] == "models/equities_v7"
+
+    def test_custom_horizon_backdates_accordingly(self, monkeypatch):
+        reg, captured = self._capture(monkeypatch)
+        reg._equities_scorer(
+            {"challenger_name": "x", "horizon_days": 120},
+            "2026-06-03",
+        )
+        # 2026-06-03 minus (120 + 7) days = 2026-01-27
+        assert captured["as_of"] == "2026-01-27"
+        assert captured["horizon_days"] == 120
+
+    def test_pinned_score_as_of_overrides_backdating(self, monkeypatch):
+        reg, captured = self._capture(monkeypatch)
+        reg._equities_scorer(
+            {"challenger_name": "x", "score_as_of": "2024-01-15"},
+            "2026-06-03",
+        )
+        assert captured["as_of"] == "2024-01-15"  # explicit fold replay wins
