@@ -393,6 +393,313 @@ class TestRun:
 # ===========================================================================
 
 
+def _spec(name: str, *, model_id_filter: str | None = None, active: bool = True):
+    """Build a real ChallengerSpec (what list_challengers returns)."""
+    from sibyl.research.tournament import ChallengerSpec
+
+    return ChallengerSpec(
+        name=name,
+        parent_model_id="crypto_v16b",
+        model_id_filter=model_id_filter,
+    )
+
+
+def _tournament_with_specs(specs):
+    """Fake tournament whose list_challengers returns the given specs and
+    whose record_round / state.challengers accept those names."""
+    t = MagicMock()
+    state = MagicMock()
+    state.challengers = {s.name: {"active": True} for s in specs}
+    t.state = state
+    t.recorded = []
+    t.list_challengers.return_value = list(specs)
+    t.record_round.side_effect = lambda r: t.recorded.append(r)
+    t.compute_leaderboard.return_value = []
+    t.auto_promote_eligible.return_value = []
+    return t
+
+
+class TestScoreActiveChallengers:
+    """The --all-active periodic round: score the whole roster, no queue."""
+
+    def test_scores_every_active_challenger(self):
+        specs = [_spec("crypto_tft_v17"), _spec("crypto_mamba_v17")]
+        t = _tournament_with_specs(specs)
+
+        def _scorer(payload, as_of):
+            from sibyl.research.tournament import RoundResult
+
+            return RoundResult(
+                challenger_name=payload["challenger_name"],
+                round_at=as_of,
+                ic=0.47,
+                n_observations=65,
+                n_tickers=20,
+                pred_std=0.17,
+            )
+
+        outcomes = mod.score_active_challengers(
+            domain="crypto",
+            tournament=t,
+            scorer=_scorer,
+            as_of="2026-04-30T00:00:00+00:00",
+            dry_run=False,
+        )
+        assert len(outcomes) == 2
+        assert all(not o.skipped for o in outcomes)
+        assert all(o.ticket_id is None for o in outcomes)  # no tickets in this path
+        assert {o.challenger_name for o in outcomes} == {"crypto_tft_v17", "crypto_mamba_v17"}
+        # A round was recorded for each
+        assert len(t.recorded) == 2
+
+    def test_payload_carries_model_id_filter_from_spec(self):
+        specs = [_spec("crypto_tft_v17", model_id_filter="crypto_tft_v17")]
+        t = _tournament_with_specs(specs)
+        seen = {}
+
+        def _scorer(payload, as_of):
+            seen.update(payload)
+            from sibyl.research.tournament import RoundResult
+
+            return RoundResult(
+                challenger_name=payload["challenger_name"],
+                round_at=as_of,
+                ic=0.5,
+                n_observations=10,
+                n_tickers=3,
+            )
+
+        mod.score_active_challengers(
+            domain="crypto",
+            tournament=t,
+            scorer=_scorer,
+            as_of="2026-04-30T00:00:00+00:00",
+            dry_run=False,
+        )
+        # The spec's model_id_filter + challenger_name + domain reach the scorer
+        assert seen["model_id_filter"] == "crypto_tft_v17"
+        assert seen["challenger_name"] == "crypto_tft_v17"
+        assert seen["domain"] == "crypto"
+
+    def test_dry_run_does_not_score_or_record(self):
+        specs = [_spec("a"), _spec("b")]
+        t = _tournament_with_specs(specs)
+        scorer = MagicMock()
+        outcomes = mod.score_active_challengers(
+            domain="crypto",
+            tournament=t,
+            scorer=scorer,
+            as_of="2026-04-30T00:00:00+00:00",
+            dry_run=True,
+        )
+        assert len(outcomes) == 2
+        assert all(not o.skipped and o.ic is None for o in outcomes)
+        assert scorer.called is False
+        assert t.record_round.called is False
+
+    def test_one_scorer_failure_does_not_sink_the_roster(self):
+        specs = [_spec("good1"), _spec("bad"), _spec("good2")]
+        t = _tournament_with_specs(specs)
+
+        def _scorer(payload, as_of):
+            from sibyl.research.tournament import RoundResult
+
+            if payload["challenger_name"] == "bad":
+                raise RuntimeError("model file missing")
+            return RoundResult(
+                challenger_name=payload["challenger_name"],
+                round_at=as_of,
+                ic=0.4,
+                n_observations=50,
+                n_tickers=5,
+            )
+
+        outcomes = mod.score_active_challengers(
+            domain="crypto",
+            tournament=t,
+            scorer=_scorer,
+            as_of="2026-04-30T00:00:00+00:00",
+            dry_run=False,
+        )
+        by_name = {o.challenger_name: o for o in outcomes}
+        assert by_name["bad"].skipped is True
+        assert by_name["bad"].skip_reason.startswith("scorer_failed:")
+        # The two good ones still scored + recorded
+        assert by_name["good1"].skipped is False
+        assert by_name["good2"].skipped is False
+        assert len(t.recorded) == 2
+
+    def test_record_failure_isolated_keeps_metric(self):
+        specs = [_spec("x")]
+        t = _tournament_with_specs(specs)
+        t.record_round.side_effect = RuntimeError("disk full")
+
+        def _scorer(payload, as_of):
+            from sibyl.research.tournament import RoundResult
+
+            return RoundResult(
+                challenger_name="x", round_at=as_of, ic=0.33, n_observations=12, n_tickers=2
+            )
+
+        outcomes = mod.score_active_challengers(
+            domain="crypto",
+            tournament=t,
+            scorer=_scorer,
+            as_of="2026-04-30T00:00:00+00:00",
+            dry_run=False,
+        )
+        assert outcomes[0].skipped is True
+        assert outcomes[0].skip_reason.startswith("record_failed:")
+        assert outcomes[0].ic == 0.33  # metric still surfaced
+
+    def test_empty_roster_yields_no_outcomes(self):
+        t = _tournament_with_specs([])
+        scorer = MagicMock()
+        outcomes = mod.score_active_challengers(
+            domain="nfl",
+            tournament=t,
+            scorer=scorer,
+            as_of="2026-04-30T00:00:00+00:00",
+            dry_run=False,
+        )
+        assert outcomes == []
+        # Dormant timer must not call the scorer at all.
+        assert scorer.called is False
+
+    def test_window_days_injected_into_payload(self):
+        specs = [_spec("crypto_tft_v17", model_id_filter="crypto_tft_v17")]
+        t = _tournament_with_specs(specs)
+        seen = {}
+
+        def _scorer(payload, as_of):
+            seen.update(payload)
+            from sibyl.research.tournament import RoundResult
+
+            return RoundResult(
+                challenger_name=payload["challenger_name"],
+                round_at=as_of,
+                ic=0.5,
+                n_observations=10,
+                n_tickers=3,
+            )
+
+        mod.score_active_challengers(
+            domain="crypto",
+            tournament=t,
+            scorer=_scorer,
+            as_of="2026-04-30T00:00:00+00:00",
+            dry_run=False,
+            window_days=7,
+        )
+        # The weekly cadence's 7-day window reaches the scorer.
+        assert seen["window_days"] == 7
+
+    def test_window_days_omitted_leaves_payload_unset(self):
+        specs = [_spec("crypto_tft_v17")]
+        t = _tournament_with_specs(specs)
+        seen = {}
+
+        def _scorer(payload, as_of):
+            seen.update(payload)
+            from sibyl.research.tournament import RoundResult
+
+            return RoundResult(
+                challenger_name=payload["challenger_name"],
+                round_at=as_of,
+                ic=0.5,
+                n_observations=10,
+                n_tickers=3,
+            )
+
+        mod.score_active_challengers(
+            domain="crypto",
+            tournament=t,
+            scorer=_scorer,
+            as_of="2026-04-30T00:00:00+00:00",
+            dry_run=False,
+            window_days=None,
+        )
+        # No override → scorer falls back to its own default (not our concern here).
+        assert "window_days" not in seen
+
+
+class TestAllActiveIntegration:
+    """End-to-end with REAL objects (no mocks): a real CryptoTournament +
+    the real binary scorer adapter + a real validator_outcomes.jsonl, to
+    prove asdict(ChallengerSpec) round-trips through the actual scorer and
+    a round is recorded with pred_std populated + persisted."""
+
+    def test_real_crypto_tournament_records_round_with_pred_std(self, tmp_path):
+        import json
+        from datetime import timedelta
+
+        from sibyl.research.tournament import ChallengerSpec, CryptoTournament
+        from sibyl.research.tournament_registry import get_scorer
+
+        # Real outcomes file: 40 settled crypto contracts tagged with our model.
+        now = datetime(2026, 4, 30, tzinfo=UTC)
+        outcomes_path = tmp_path / "validator_outcomes.jsonl"
+        with outcomes_path.open("w") as fh:
+            for i in range(40):
+                settled = now - timedelta(days=i % 6)  # inside a 7-day window
+                prob = 0.05 + (i % 19) * 0.05  # spread → healthy pred_std
+                fh.write(
+                    json.dumps(
+                        {
+                            "domain": "crypto",
+                            "model_id": "crypto_tft_v17",
+                            "settled_at": settled.isoformat(),
+                            "contract_id": f"KX-{i}",
+                            "signal_predicted_prob": prob,
+                            "actual_outcome_yes": prob > 0.5,
+                        }
+                    )
+                    + "\n"
+                )
+
+        # Real tournament with one registered challenger.
+        t = CryptoTournament(state_path=tmp_path / "state.json")
+        t.register_challenger(
+            ChallengerSpec(
+                name="crypto_tft_v17",
+                parent_model_id="crypto_v16b",
+                model_id_filter="crypto_tft_v17",
+                tags=["dl_expert"],
+            )
+        )
+
+        # Real scorer adapter, but point it at our temp outcomes via the spec
+        # payload. score_active_challengers builds the payload from the spec;
+        # outcomes_path is read from payload, so set it on the spec's notes? No —
+        # the adapter reads payload["outcomes_path"]; inject via a wrapper.
+        real_scorer = get_scorer("crypto")
+
+        def scorer_with_outcomes(payload, as_of):
+            payload = {**payload, "outcomes_path": str(outcomes_path)}
+            return real_scorer(payload, as_of)
+
+        outcomes = mod.score_active_challengers(
+            domain="crypto",
+            tournament=t,
+            scorer=scorer_with_outcomes,
+            as_of=now.isoformat(),
+            dry_run=False,
+            window_days=7,
+        )
+
+        assert len(outcomes) == 1
+        assert outcomes[0].skipped is False
+        assert outcomes[0].ic is not None
+        # The round was persisted with pred_std populated (the #653 field).
+        rounds = t.rounds_for("crypto_tft_v17")
+        assert len(rounds) == 1
+        assert rounds[0].pred_std is not None
+        assert rounds[0].pred_std > 0.05  # healthy spread, clears the guard floor
+        # And the state file actually persisted it.
+        reloaded = CryptoTournament(state_path=tmp_path / "state.json")
+        assert len(reloaded.rounds_for("crypto_tft_v17")) == 1
+
+
 class TestMaybeAutoPromote:
     def test_empty_leaderboard_no_promote(self):
         t = _fake_tournament()

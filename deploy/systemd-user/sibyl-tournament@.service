@@ -1,0 +1,27 @@
+[Unit]
+# Templated per-domain research-tournament round runner. The instance
+# name (%i) is the domain: sibyl-tournament@crypto.service,
+# sibyl-tournament@equities.service, ... — one unit file for all 7
+# domains. Scores every active challenger's round so the promotion gates
+# (>=2 rounds for mean_ic, >=4 consecutive for the streak) accumulate.
+Description=Sibyl research tournament round — %i domain
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Zombie guard: never run from a stale checkout (see docs/zombie_check).
+ExecStartPre=/bin/sh -c '[ "$$PWD" = "/home/sibyl/sibyl" ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+# --window-days 7 matches the weekly timer cadence so consecutive rounds
+# cover adjacent, NON-overlapping windows (independent observations for the
+# DSR + "4 consecutive weeks" streak gate). Equities ignores it (keys on
+# horizon_days). See score_active_challengers().
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/tournament_round.py --domain %i --all-active --window-days 7
+
+# No [Install] section: this is a timer-driven oneshot (the festina-cohort
+# pattern), NOT a boot service. The weekly sibyl-tournament@<domain>.timer is
+# the only trigger; Persistent=true on the timer catches missed runs after
+# downtime. Omitting [Install] also stops sync_user_units.sh from trying to
+# `systemctl enable` a bare template service (which would error harmlessly).

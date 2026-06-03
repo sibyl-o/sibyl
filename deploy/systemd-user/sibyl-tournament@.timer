@@ -1,0 +1,20 @@
+[Unit]
+# Templated weekly timer — one per domain via the instance name (%i):
+# `systemctl --user enable --now sibyl-tournament@crypto.timer`.
+Description=Sibyl research tournament round timer — %i domain
+
+[Timer]
+# Weekly, NOT daily: the tournament's promotion gate is "≥4 consecutive
+# *weeks* of sustained lead" (see Tournament docstring). A daily cadence
+# would (a) make the streak gate 4 days instead of 4 weeks and (b) score
+# heavily-overlapping 30-day windows that aren't independent rounds.
+# Monday 02:30 box-local time (America/New_York) — matches the other
+# Sibyl timers (no UTC suffix), and lands after the weekend
+# retrain/settlement batches. RandomizedDelaySec spreads the 7 domains.
+OnCalendar=Mon *-*-* 02:30:00
+RandomizedDelaySec=1800
+Persistent=true
+Unit=sibyl-tournament@%i.service
+
+[Install]
+WantedBy=timers.target
