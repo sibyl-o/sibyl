@@ -118,6 +118,13 @@ class SignalValue:
             increasing. Used for rate-of-change gating downstream.
         source: Source name matching a key in FestinaConfig.weights.
         observed_at: Timestamp of the reading.
+        uncertainty: Non-negative prediction-uncertainty width for this reading
+            (e.g. a Bayesian posterior std, or a credible-interval half-width).
+            0.0 = no uncertainty information supplied (the default), which makes
+            the downstream sizing shrink a no-op. Larger = less certain. The
+            composite blends this exactly like magnitude (weight × decay) into
+            ConvictionScore.uncertainty, and ConvictionAllocator can only ever
+            use it to SHRINK a position, never to grow one.
     """
 
     magnitude: float
@@ -125,6 +132,7 @@ class SignalValue:
     acceleration: float
     source: str
     observed_at: datetime
+    uncertainty: float = 0.0
 
     def __post_init__(self) -> None:
         # Fail-fast on bad data. A silent NaN in any field would propagate
@@ -140,6 +148,12 @@ class SignalValue:
             raise ValueError(f"decay must be in [0, 1], got {self.decay!r}")
         if not math.isfinite(self.acceleration):
             raise ValueError(f"acceleration must be finite, got {self.acceleration!r}")
+        # Uncertainty is a width: must be finite and non-negative so it can only
+        # reduce size. A negative value would invert the sizing shrink.
+        if not math.isfinite(self.uncertainty):
+            raise ValueError(f"uncertainty must be finite, got {self.uncertainty!r}")
+        if self.uncertainty < 0.0:
+            raise ValueError(f"uncertainty must be >= 0, got {self.uncertainty!r}")
         _require_tz_aware(self.observed_at, "observed_at")
 
     @property
@@ -197,6 +211,12 @@ class ConvictionScore:
             this ticker. Diagnostic — a high count indicates thin coverage.
         n_sources: Count of sources that contributed (len(by_source)).
         timestamp: When the composite was computed.
+        uncertainty: Weight-and-decay-blended prediction uncertainty across the
+            contributing sources (same transform as `composite`, on each
+            source's SignalValue.uncertainty). 0.0 when no source supplied
+            uncertainty. ConvictionAllocator shrinks a name's effective
+            conviction by 1 / (1 + λ · uncertainty), so this can only ever
+            reduce a position's size, never increase it.
     """
 
     ticker: str
@@ -207,6 +227,7 @@ class ConvictionScore:
     n_sources: int
     timestamp: datetime
     raw_magnitudes: dict[str, float] = field(default_factory=dict)
+    uncertainty: float = 0.0
 
     def to_dict(self) -> dict[str, object]:
         """Serializable dict for the run-stored pattern (ADR-002 section 3).
@@ -224,6 +245,7 @@ class ConvictionScore:
             "missing_sources": list(self.missing_sources),
             "n_sources": self.n_sources,
             "timestamp": self.timestamp.isoformat(),
+            "uncertainty": self.uncertainty,
         }
 
 
@@ -378,6 +400,10 @@ class ConvictionComposite:
     ) -> ConvictionScore | None:
         contributions: dict[str, float] = {}
         accel_contributions: dict[str, float] = {}
+        # Uncertainty is blended with the SAME transform as magnitude
+        # (weight × decay, plus the redistribution scale below) so the
+        # composite's uncertainty is on the same footing as its level.
+        uncertainty_contributions: dict[str, float] = {}
         # Raw magnitudes preserved alongside weighted contributions so
         # downstream per-source analysis (autofit backfill, IC studies)
         # can recover the original signal without un-winding
@@ -392,6 +418,7 @@ class ConvictionComposite:
                 continue
             contributions[source] = weight * reading.magnitude * reading.decay
             accel_contributions[source] = weight * reading.acceleration
+            uncertainty_contributions[source] = weight * reading.uncertainty * reading.decay
             raw_magnitudes[source] = reading.magnitude
 
         if len(contributions) < self._config.min_sources:
@@ -411,10 +438,14 @@ class ConvictionComposite:
                 scale = 1.0 / present_weight
                 contributions = {k: v * scale for k, v in contributions.items()}
                 accel_contributions = {k: v * scale for k, v in accel_contributions.items()}
+                uncertainty_contributions = {
+                    k: v * scale for k, v in uncertainty_contributions.items()
+                }
         # policy == "neutral": missing sources contribute 0, no rescaling.
 
         composite = sum(contributions.values())
         acceleration = sum(accel_contributions.values())
+        uncertainty = sum(uncertainty_contributions.values())
 
         return ConvictionScore(
             ticker=ticker,
@@ -425,6 +456,7 @@ class ConvictionComposite:
             n_sources=len(contributions),
             timestamp=now,
             raw_magnitudes=dict(raw_magnitudes),
+            uncertainty=uncertainty,
         )
 
 
