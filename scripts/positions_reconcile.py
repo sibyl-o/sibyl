@@ -170,7 +170,6 @@ def main() -> int:
         bal_ledger = None
 
     results = []
-    bal_upserts = 0
     for rec in reconcilers:
         result = rec.reconcile()
         results.append(result)
@@ -178,7 +177,14 @@ def main() -> int:
             f"[{rec.name}] seen={result.rows_seen} updated={result.rows_updated} "
             f"errors={len(result.errors)} duration={result.duration_s:.2f}s"
         )
-        if bal_ledger is not None and not args.dry_run:
+
+    # Cash pass: FRESH reconciler instances. reconcile()'s asyncio.run() closes
+    # the event loop the broker client's async session was bound to, so calling
+    # cash_balances() (a second asyncio.run) on the SAME instance fails. Fresh
+    # instances each get a fresh client + first asyncio.run. Best-effort.
+    bal_upserts = 0
+    if bal_ledger is not None and not args.dry_run:
+        for rec in _build_reconcilers(only_set):
             for account, broker, cents in rec.cash_balances():
                 try:
                     bal_ledger.upsert(account=account, broker=broker, cash_cents=cents)
