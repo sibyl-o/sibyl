@@ -59,6 +59,16 @@ class TestKeyboardLayouts:
             for row in rows:
                 assert all(isinstance(b, Button) for b in row)
 
+    def test_pr_keyboard_merge_close_maps_to_confirm_deny(self) -> None:
+        # Autonomous dev loop: Merge→confirm, Close→deny so the existing
+        # poller verb-routing handles it with no poller change.
+        rows = keyboard_for_kind("PR")
+        verbs = {b.verb for row in rows for b in row}
+        assert verbs == {"confirm", "deny"}
+        labels = {b.text for row in rows for b in row}
+        assert any("Merge" in t for t in labels)
+        assert any("Close" in t for t in labels)
+
     def test_unknown_kind_falls_back_to_confirm_deny(self) -> None:
         rows = keyboard_for_kind("UNKNOWN_KIND")
         verbs = [b.verb for row in rows for b in row]

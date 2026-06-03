@@ -58,6 +58,9 @@ MAX_GATE_ITERS = int(os.environ.get("SIBYL_AUTODEV_MAX_ITERS", "4"))
 # Auto-merge is opt-in via env so the gmk oneshot worker never merges
 # unattended; the Mac supervisor exports SIBYL_AUTODEV_AUTOMERGE=1.
 AUTOMERGE_ENABLED = os.environ.get("SIBYL_AUTODEV_AUTOMERGE", "0") == "1"
+# How long a Telegram PR-approval request stays actionable. A PR can wait
+# for the operator's next stoplight — default 24h.
+PR_APPROVAL_EXPIRY_S = int(os.environ.get("SIBYL_AUTODEV_PR_APPROVAL_EXPIRY_S", str(24 * 3600)))
 # Tail of the gate output fed back to claude / embedded in the draft PR.
 _GATE_TAIL_CHARS = 4000
 
@@ -194,6 +197,14 @@ def _execute(
         )
         merge_action = decision.action
 
+    # 5b. Complement-mode operator ping. If the PR was opened but NOT
+    #     auto-merged (non-safe diff, red gate, CI red, …), request a
+    #     Telegram tap-to-approve via the chat_actions substrate. Safe+green
+    #     PRs that auto-merged stay silent — that's the whole point of
+    #     "complement": only human-needed PRs interrupt you.
+    if merge_action != "merged":
+        _maybe_request_pr_approval(task, pr_url, reason=merge_action, green=green)
+
     # 6. Record outcome.
     sha = _git(worktree, "rev-parse", "HEAD").strip()
     outcome: dict[str, Any] = {
@@ -246,6 +257,37 @@ def _handle_transient(
         )
         return WorkerResult(task.dispatch_id, "retried", error="rate_limited")
     return None
+
+
+def _maybe_request_pr_approval(
+    task: DispatchTask, pr_url: str, *, reason: str, green: bool
+) -> None:
+    """Enqueue a ``PR`` chat-action so the operator can tap ✅ Merge / ❌ Close
+    in Telegram. Fail-soft: a chat_ops/DB hiccup must never fail the task —
+    the PR is already open, the worst case is no ping (the PR waits for a
+    manual look)."""
+    try:
+        from sibyl.chat_ops.actions import ChatActions
+
+        ChatActions().request(
+            "PR",
+            {
+                "pr_url": pr_url,
+                "dispatch_id": task.dispatch_id,
+                "title": _truncate(task.subtask_brief, 120),
+                "reason": reason,
+                "gate_green": green,
+            },
+            requested_by="auto-dev",
+            expires_in_seconds=PR_APPROVAL_EXPIRY_S,
+        )
+        logger.info(
+            "dispatch %d: requested Telegram PR approval (reason=%s)", task.dispatch_id, reason
+        )
+    except Exception:  # noqa: BLE001 — never fail the task on a notify hiccup
+        logger.warning(
+            "dispatch %d: could not enqueue PR approval", task.dispatch_id, exc_info=True
+        )
 
 
 # ---------------------------------------------------------------------------
