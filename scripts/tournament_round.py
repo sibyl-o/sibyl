@@ -14,22 +14,35 @@ Stage 3c ships equities + crypto. Stage 3c+ adds NFL/MLB/NHL/Weather/
 Economics as their per-domain scorers ship — each one just registers
 in ``tournament_registry._SCORERS`` and gets picked up here for free.
 
-Idempotency: TOURNAMENT_RUN tickets are claim-based (atomic
-queued→claimed transition via ``ResearchQueue.claim_next``), so two
-concurrent runners never double-process. After scoring, the ticket is
-marked completed with the RoundResult linkage.
+Two modes:
 
-Designed for daily systemd-timer execution::
+* **Ticket mode** (default): drain TOURNAMENT_RUN tickets — the
+  hypothesis flow, one challenger per ticket. Idempotent + claim-based
+  (atomic queued→claimed via ``ResearchQueue.claim_next``), so two
+  concurrent runners never double-process. After scoring, the ticket is
+  marked completed with the RoundResult linkage.
+* **All-active mode** (``--all-active``): score EVERY active challenger
+  directly from its registered spec — the *periodic* "re-score the whole
+  roster" round that lets the promotion gates accumulate observations.
+  No queue, no tickets. This is what the weekly per-domain timer runs.
 
-    sibyl-tournament-equities.timer   →  --domain equities
-    sibyl-tournament-crypto.timer     →  --domain crypto
+Both modes run ``auto_promote_eligible`` afterward (unless
+``--skip-promote``).
+
+Designed for **weekly** systemd-timer execution — the tournament's
+promotion semantics are "≥4 consecutive *weeks* of sustained lead" (see
+``Tournament`` docstring), so the canonical cadence is weekly, not daily.
+A templated unit covers every domain::
+
+    sibyl-tournament@crypto.timer    →  --domain crypto --all-active
+    sibyl-tournament@equities.timer  →  --domain equities --all-active
 
 Usage::
 
-    python scripts/tournament_round.py --domain crypto
+    python scripts/tournament_round.py --domain crypto --all-active
+    python scripts/tournament_round.py --domain crypto                 # ticket mode
     python scripts/tournament_round.py --domain equities --max-tickets 3
-    python scripts/tournament_round.py --domain crypto --as-of 2026-04-30T00:00:00+00:00
-    python scripts/tournament_round.py --domain crypto --dry-run
+    python scripts/tournament_round.py --domain crypto --all-active --dry-run
 """
 
 from __future__ import annotations
@@ -38,7 +51,7 @@ import argparse
 import json
 import logging
 import sys
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -49,9 +62,12 @@ DEFAULT_MAX_TICKETS = 10  # safety cap per run
 
 @dataclass(frozen=True)
 class RoundOutcome:
-    """Result of one TOURNAMENT_RUN ticket processed."""
+    """Result of one challenger scored — via a TOURNAMENT_RUN ticket
+    (``run``) or directly from its registered spec
+    (``score_active_challengers``). ``ticket_id`` is None in the
+    all-active path because no ticket is involved."""
 
-    ticket_id: int
+    ticket_id: int | None
     challenger_name: str | None
     domain: str
     ic: float | None
@@ -268,6 +284,135 @@ def run(
     return outcomes
 
 
+def score_active_challengers(
+    *,
+    domain: str,
+    tournament: Any,
+    scorer: Any,
+    as_of: str,
+    dry_run: bool,
+    window_days: int | None = None,
+) -> list[RoundOutcome]:
+    """Score EVERY active challenger directly from its registered spec.
+
+    This is the *periodic* round — the "re-score the whole roster" pass a
+    weekly timer fires so the promotion gates accumulate observations. A
+    challenger needs ≥2 valid rounds before ``mean_ic`` is computable and
+    ≥4 *consecutive* leading rounds before the streak gate opens, so a
+    brand-new challenger is ~4-6 real weeks away from auto-promotion
+    eligibility even in the best case.
+
+    It differs from :func:`run`'s ticket-draining path in two ways:
+
+    1. **No queue.** The hypothesis flow enqueues one TOURNAMENT_RUN ticket
+       per newly-synthesized challenger; this path instead walks the
+       already-registered active roster, so no ResearchQueue round-trip and
+       no ticket accumulation if a run is missed (each fire is a fresh,
+       independent round).
+    2. **Spec-derived payload.** Each scorer adapter (registry) reads its
+       parameters from a payload dict via ``.get()`` with defaults. The
+       registered :class:`ChallengerSpec` already carries every key an
+       adapter needs (``model_id_filter``, ``parent_model_id``, …), so the
+       payload is just ``asdict(spec)`` plus the ``challenger_name`` /
+       ``domain`` the adapters key on. Extra keys are ignored by ``.get()``.
+
+    ``window_days``: when set, injected into the payload as the binary
+    scorer's trailing-window length. The weekly timer passes 7 so
+    consecutive rounds cover *adjacent, non-overlapping* windows — i.e.
+    statistically independent observations, which is what the DSR and the
+    "4 consecutive weeks" streak gate assume. (Left as the scorer's own
+    default — 30 — the rounds would share ~23/30 of their data and the
+    streak/DSR would over-count one window re-measured.) The equities
+    scorer keys on ``horizon_days`` instead and ignores this.
+
+    Per-challenger failures are isolated into ``RoundOutcome.skip_reason``
+    so one bad model never sinks the whole roster's round. Returns one
+    outcome per active challenger (``ticket_id=None``).
+    """
+    outcomes: list[RoundOutcome] = []
+    active = tournament.list_challengers(active_only=True)
+    if not active:
+        # Observability: an enabled timer for a domain with no seeded
+        # challengers is a harmless no-op, but a SILENT one — surface it so
+        # ops can tell "dormant by design" from "roster vanished".
+        logger.warning(
+            "[tour-round] domain=%s has 0 active challengers — nothing to score "
+            "(dormant timer; seed challengers to activate)",
+            domain,
+        )
+        return outcomes
+    for spec in active:
+        name = spec.name
+        # Spec → payload. asdict() carries model_id_filter/parent_model_id/etc;
+        # challenger_name + domain are the keys every adapter reads.
+        payload: dict[str, Any] = {**asdict(spec), "challenger_name": name, "domain": domain}
+        if window_days is not None:
+            payload["window_days"] = window_days
+
+        if dry_run:
+            print(
+                f"[tour-round] (dry-run) would score domain={domain} "
+                f"challenger={name} as_of={as_of}"
+            )
+            outcomes.append(
+                RoundOutcome(
+                    ticket_id=None,
+                    challenger_name=name,
+                    domain=domain,
+                    ic=None,
+                    n_observations=0,
+                    skipped=False,
+                    skip_reason=None,
+                )
+            )
+            continue
+
+        try:
+            result = scorer(payload, as_of)
+        except Exception as exc:  # noqa: BLE001 — isolate per-challenger
+            outcomes.append(
+                RoundOutcome(
+                    ticket_id=None,
+                    challenger_name=name,
+                    domain=domain,
+                    ic=None,
+                    n_observations=0,
+                    skipped=True,
+                    skip_reason=f"scorer_failed:{exc}",
+                )
+            )
+            continue
+
+        try:
+            tournament.record_round(result)
+        except Exception as exc:  # noqa: BLE001
+            outcomes.append(
+                RoundOutcome(
+                    ticket_id=None,
+                    challenger_name=name,
+                    domain=domain,
+                    ic=result.ic,
+                    n_observations=result.n_observations,
+                    skipped=True,
+                    skip_reason=f"record_failed:{exc}",
+                )
+            )
+            continue
+
+        outcomes.append(
+            RoundOutcome(
+                ticket_id=None,
+                challenger_name=name,
+                domain=domain,
+                ic=result.ic,
+                n_observations=result.n_observations,
+                skipped=False,
+                skip_reason=None,
+            )
+        )
+    return outcomes
+
+
 def maybe_auto_promote(tournament: Any, *, dry_run: bool) -> dict[str, Any]:
     """Compute the leaderboard and run auto_promote_eligible. Returns a summary."""
     leaderboard = tournament.compute_leaderboard()
@@ -316,6 +461,17 @@ def main() -> int:
         help="ISO-8601 UTC timestamp for the round (default: now).",
     )
     parser.add_argument(
+        "--window-days",
+        type=int,
+        default=None,
+        help=(
+            "All-active mode only: trailing-window length (days) for the binary "
+            "Brier scorer. Set to the timer cadence (e.g. 7 for weekly) so "
+            "consecutive rounds are NON-overlapping → independent observations "
+            "for the DSR + streak gates. Default: the scorer's own 30."
+        ),
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print plan without claiming tickets, scoring, or promoting.",
@@ -324,6 +480,16 @@ def main() -> int:
         "--skip-promote",
         action="store_true",
         help="Score rounds but do not run auto_promote_eligible afterward.",
+    )
+    parser.add_argument(
+        "--all-active",
+        action="store_true",
+        help=(
+            "Periodic-round mode: score EVERY active challenger directly from "
+            "its registered spec (no TOURNAMENT_RUN tickets, no queue). This is "
+            "what the weekly sibyl-tournament@<domain>.timer runs so the "
+            "promotion gates accumulate observations. Ignores --max-tickets."
+        ),
     )
     args = parser.parse_args()
 
@@ -353,18 +519,29 @@ def main() -> int:
         )
         return 1
 
-    queue = ResearchQueue()
     as_of = args.as_of or _now_iso()
 
-    outcomes = run(
-        domain=args.domain,
-        tournament=tournament,
-        scorer=scorer,
-        queue=queue,
-        max_tickets=args.max_tickets,
-        as_of=as_of,
-        dry_run=args.dry_run,
-    )
+    if args.all_active:
+        # Periodic-round mode: score the whole active roster, no queue.
+        outcomes = score_active_challengers(
+            domain=args.domain,
+            tournament=tournament,
+            scorer=scorer,
+            as_of=as_of,
+            dry_run=args.dry_run,
+            window_days=args.window_days,
+        )
+    else:
+        queue = ResearchQueue()
+        outcomes = run(
+            domain=args.domain,
+            tournament=tournament,
+            scorer=scorer,
+            queue=queue,
+            max_tickets=args.max_tickets,
+            as_of=as_of,
+            dry_run=args.dry_run,
+        )
 
     n_scored = sum(1 for o in outcomes if not o.skipped and o.ic is not None)
     n_skipped = sum(1 for o in outcomes if o.skipped)
@@ -375,20 +552,24 @@ def main() -> int:
             skip_reasons[key] = skip_reasons.get(key, 0) + 1
 
     for o in outcomes:
+        # All-active rounds carry no ticket; label by challenger instead.
+        loc = (
+            f"ticket={o.ticket_id}"
+            if o.ticket_id is not None
+            else f"challenger={o.challenger_name}"
+        )
         if o.skipped:
-            print(f"[tour-round] SKIP ticket={o.ticket_id} reason={o.skip_reason}")
+            print(f"[tour-round] SKIP {loc} reason={o.skip_reason}")
         elif o.ic is None:
             print(
-                f"[tour-round] (dry-run) ticket={o.ticket_id} challenger={o.challenger_name}"
+                f"[tour-round] (dry-run) {loc} challenger={o.challenger_name}"
                 if args.dry_run
-                else f"[tour-round] DEGEN ticket={o.ticket_id} "
-                f"challenger={o.challenger_name} (no IC)"
+                else f"[tour-round] DEGEN {loc} challenger={o.challenger_name} (no IC)"
             )
         else:
             print(
-                f"[tour-round] OK ticket={o.ticket_id} "
-                f"challenger={o.challenger_name} ic={o.ic:+.4f} "
-                f"n={o.n_observations}"
+                f"[tour-round] OK {loc} challenger={o.challenger_name} "
+                f"ic={o.ic:+.4f} n={o.n_observations}"
             )
 
     promote_summary: dict[str, Any] = {"n_entries": 0, "n_promoted": 0}
@@ -403,6 +584,7 @@ def main() -> int:
         json.dumps(
             {
                 "domain": args.domain,
+                "mode": "all-active" if args.all_active else "tickets",
                 "as_of": as_of,
                 "n_processed": len(outcomes),
                 "n_scored": n_scored,
