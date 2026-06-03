@@ -170,3 +170,37 @@ def test_response_shape_keys(client) -> None:
     for k in ("generated_at", "window_hours", "settlements", "timers", "macro"):
         assert k in body
     assert body["window_hours"] == 24
+
+
+class TestParseTimerNext:
+    """`_parse_timer_next` — systemd list-timers `next` is epoch-microseconds.
+
+    Regression: the old code fed this int into datetime.fromisoformat(), which
+    raised ValueError for every timer, so the calendar always showed 0 fires.
+    """
+
+    def test_epoch_micros_int(self) -> None:
+        from sibyl.monitoring.portal_routes import _parse_timer_next
+
+        # 1780486800000000 µs → 2026-06-03T11:40:00Z
+        dt = _parse_timer_next(1780486800000000)
+        assert dt is not None
+        assert dt.tzinfo is not None
+        assert dt == datetime(2026, 6, 3, 11, 40, tzinfo=UTC)
+
+    def test_epoch_micros_numeric_string(self) -> None:
+        from sibyl.monitoring.portal_routes import _parse_timer_next
+
+        assert _parse_timer_next("1780486800000000") == datetime(2026, 6, 3, 11, 40, tzinfo=UTC)
+
+    def test_iso_string_still_supported(self) -> None:
+        from sibyl.monitoring.portal_routes import _parse_timer_next
+
+        dt = _parse_timer_next("2026-06-03T11:40:00Z")
+        assert dt == datetime(2026, 6, 3, 11, 40, tzinfo=UTC)
+
+    def test_sentinels_and_garbage_return_none(self) -> None:
+        from sibyl.monitoring.portal_routes import _parse_timer_next
+
+        for raw in (None, "", "n/a", "-", "not-a-date", True):
+            assert _parse_timer_next(raw) is None

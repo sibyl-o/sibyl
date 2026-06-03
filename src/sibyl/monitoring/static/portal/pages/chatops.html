@@ -512,32 +512,31 @@
     const root = document.getElementById("chatops-auto-actions-mount");
     if (!root) return;
     try {
-      const data = await App.fetchJSON(
-        "/api/audit-trail?event_type=OPERATOR_OVERRIDE&limit=200"
-      );
-      const events = (data.events || []).filter(e => {
-        const ctx = e.context || {};
-        const actor = ctx.actor || "";
-        return typeof actor === "string" && actor.startsWith("auto:");
+      // Auto-action telemetry lives in the lessons store under auto:* sources
+      // (anomaly subscriber, tournament auto-promote, positions-reconcile,
+      // weekly synthesizer) — the flywheel writes lessons, NOT audit-trail
+      // OPERATOR_OVERRIDE rows (of which there are 0), so this panel was
+      // permanently empty while the flywheel was busy. 2026-06-03 fix.
+      const data = await App.fetchJSON("/api/portal/lessons?days=7&limit=200");
+      const events = (data.lessons || []).filter(l => {
+        const src = l.source || "";
+        return typeof src === "string" && src.startsWith("auto");
       });
       if (events.length === 0) {
         root.innerHTML = `<div class="muted" style="font-size:11px">
-          No auto-actions in the last week. The anomaly subscriber and
-          tournament auto-promote will populate this once their gates
-          fire.
+          No auto-actions in the last 7 days. The anomaly subscriber,
+          tournament auto-promote, and reconcile loop populate this as
+          their gates fire.
         </div>`;
         return;
       }
-      const rows = events.map(e => {
-        const ctx = e.context || {};
-        return {
-          ts: e.timestamp || "",
-          actor: ctx.actor || "—",
-          override_type: e.override_type || "—",
-          target: ctx.model_id || ctx.ticket_id || ctx.challenger || "—",
-          reason: e.reason || "",
-        };
-      });
+      const rows = events.map(l => ({
+        ts: l.created_at || "",
+        actor: l.source || "—",
+        override_type: l.kind || "—",
+        target: l.domain || "—",
+        reason: l.summary || "",
+      }));
       W.DenseTable.render(root, {
         pageSize: 25,
         search: rows.length > 8,

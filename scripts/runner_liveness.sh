@@ -57,8 +57,14 @@ runners_json="[]"
 
 for unit in "${UNITS[@]}"; do
     name="${unit%.service}"
-    active=$(systemctl --user is-active "$unit" 2>/dev/null || echo "unknown")
-    failed=$(systemctl --user is-failed "$unit" 2>/dev/null || echo "unknown")
+    active=$(systemctl --user is-active "$unit" 2>/dev/null) || true
+    [ -n "$active" ] || active="unknown"
+    # is-failed prints a state word (active/inactive/failed) to stdout AND exits
+    # non-zero for a healthy unit; the old `|| echo unknown` appended a second
+    # line, so `failed` was the literal "active\nunknown". Capture the clean
+    # token instead (a real failure prints "failed"). 2026-06-03 fix.
+    failed=$(systemctl --user is-failed "$unit" 2>/dev/null) || true
+    [ -n "$failed" ] || failed="unknown"
     since=$(systemctl --user show "$unit" \
         --property=ActiveEnterTimestamp \
         --value 2>/dev/null || echo "")

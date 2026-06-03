@@ -740,10 +740,12 @@
       renderFreshness(freshnessData);
       renderBooks(bookData.rows || []);
       patchWeekMonthStrip(bookData.rows || []);
-      // /api/tournament returns either {variants:[...]} or [...] depending
-      // on the implementation — handle both.
+      // /api/tournament returns {leaderboard, halted, promoted} (or rarely a
+      // bare list). The page used to read .variants/.rows — neither key exists
+      // — so the leaderboard panel was ALWAYS empty. Read .leaderboard first.
+      // 2026-06-03 fix.
       const variants = Array.isArray(tournamentData) ? tournamentData
-        : (tournamentData.variants || tournamentData.rows || []);
+        : (tournamentData.leaderboard || tournamentData.variants || tournamentData.rows || []);
       renderTournament(variants);
       renderHorizons(horizonsData.horizons || []);
       renderDxStrategies(dxData.strategies || []);

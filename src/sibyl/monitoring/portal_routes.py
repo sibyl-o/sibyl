@@ -129,6 +129,38 @@ def _grafana_base() -> str:
     return os.environ.get("SIBYL_GRAFANA_PUBLIC_URL", "").rstrip("/")
 
 
+def _parse_timer_next(raw: Any) -> datetime | None:
+    """Parse the ``next`` field from ``systemctl list-timers --output=json``.
+
+    systemd emits ``next`` as **microseconds since the UNIX epoch** (an int) under
+    ``--output=json`` — e.g. ``1780486800000000``. The old code fed that straight
+    into ``datetime.fromisoformat()``, which raised ``ValueError`` for every timer
+    and dropped them all, so the calendar's "timer fires" panel always showed 0.
+    Handle the epoch-µs int (and numeric string), falling back to ISO for safety.
+    2026-06-03 fix.
+    """
+    if isinstance(raw, bool):  # bool is an int subclass — exclude explicitly
+        return None
+    if isinstance(raw, (int, float)):
+        try:
+            return datetime.fromtimestamp(raw / 1_000_000, tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
+    s = str(raw).strip()
+    if not s or s in {"n/a", "-"}:
+        return None
+    if s.isdigit():  # numeric string → epoch-µs
+        try:
+            return datetime.fromtimestamp(int(s) / 1_000_000, tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
 def grafana_solo_url(
     *,
     dashboard_uid: str,
@@ -4603,6 +4635,26 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             for c in candidates:
                 if c.get("edge_cents") is None:
                     c["edge_cents"] = c.get("net_edge_cents", c.get("gross_edge_cents"))
+
+            # Drop phantom edges: illiquid brackets where the model prints ~99%
+            # against a market_mid of 0 yield a fake ~96¢ edge that never trades
+            # (the crypto NaN-floor / zero-volume-bracket artifact). An edge is
+            # only real if the market actually quotes — keep when we can't tell
+            # (fields absent), drop only on an explicit no-quote/no-volume read.
+            # 2026-06-03 fix.
+            def _has_quote(e: dict[str, Any]) -> bool:
+                mid = e.get("market_mid_cents")
+                bid = e.get("yes_bid")
+                vol = e.get("volume_24h")
+                if mid is not None and bid is not None and (mid or 0) == 0 and (bid or 0) == 0:
+                    return False
+                if vol is not None and (vol or 0) == 0 and (mid or 0) == 0:
+                    return False
+                return True
+
+            n_before = len(candidates)
+            candidates = [c for c in candidates if _has_quote(c)]
+            contract_edges["phantom_filtered"] = n_before - len(candidates)
             candidates.sort(key=lambda e: abs(float(e.get("edge_cents") or 0)), reverse=True)
             contract_edges["top"] = candidates[:5]
             contract_edges["total"] = len(candidates)
@@ -4714,14 +4766,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     for t in raw_timers:
                         if not isinstance(t, dict):
                             continue
-                        next_iso = t.get("next")
-                        if not next_iso or next_iso in {"n/a", "-"}:
-                            continue
-                        try:
-                            next_dt = datetime.fromisoformat(str(next_iso).replace("Z", "+00:00"))
-                            if next_dt.tzinfo is None:
-                                next_dt = next_dt.replace(tzinfo=UTC)
-                        except ValueError:
+                        next_dt = _parse_timer_next(t.get("next"))
+                        if next_dt is None:
                             continue
                         if not (now <= next_dt <= cutoff):
                             continue
