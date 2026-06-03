@@ -231,6 +231,20 @@
       mount.appendChild(d);
       return;
     }
+    // The endpoint returns HTTP 200 with an `error` field on a backend failure
+    // (e.g. DB unreachable), so the try/catch above won't fire. Surface it
+    // instead of rendering a benign "$0.00 / no matured trades" over a broken
+    // read — the operator must be able to tell real-zero from broken.
+    if (data && data.error) {
+      mount.replaceChildren();
+      const d = document.createElement("div");
+      d.className = "page-error";
+      d.style.fontSize = "11px";
+      d.textContent = "shadow-pnl backend error: " + data.error;
+      mount.appendChild(d);
+      if (badge) { badge.className = "badge neg"; badge.textContent = "ERROR"; }
+      return;
+    }
     const series = data.series || [];
     const cum = data.cumulative_excess_cents || 0;
     const prof = data.profitable;

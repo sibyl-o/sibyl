@@ -162,12 +162,21 @@
       return;
     }
     const g = cop.gaussian || {};
-    const t = cop.t_copula || {};
+    // t_copula is null when the R worker is down — we no longer relabel a second
+    // Gaussian draw as Student-t. Render the row as a muted "Gaussian only" note
+    // rather than a fake red fat-tail result.
+    const t = cop.t_copula;
+    const tAvail = cop.t_copula_available !== false && t != null;
     const nuText = cop.t_copula_nu == null
-      ? (cop.r_available ? "—" : "R worker down → Gaussian only")
+      ? (tAvail ? "—" : (cop.degraded_reason || "R worker down → Gaussian only"))
       : `ν = ${cop.t_copula_nu}`;
     const wideText = cop.tail_widening == null ? "—" : `${cop.tail_widening}×`;
     const basketText = (cop.basket || []).join(" ");
+    // When R is down, t_copula is null — show the degradation reason in the
+    // worst-case cell instead of a fake red fat-tail number. Every ${} stays
+    // wrapped in App.escapeHtml so the innerHTML guard passes.
+    const tWorst = tAvail ? fmtPct(t.worst_case) : (cop.degraded_reason || "Gaussian only (R down)");
+    const tCvar = tAvail ? fmtPct(t.cvar_5pct) : "—";
     root.innerHTML = `
       <table class="dense">
         <tr><th></th><th>Worst case</th><th>5% CVaR</th></tr>
@@ -175,8 +184,8 @@
           <td>${App.escapeHtml(fmtPct(g.worst_case))}</td>
           <td>${App.escapeHtml(fmtPct(g.cvar_5pct))}</td></tr>
         <tr><th>Student-t copula</th>
-          <td><span class="neg">${App.escapeHtml(fmtPct(t.worst_case))}</span></td>
-          <td><span class="neg">${App.escapeHtml(fmtPct(t.cvar_5pct))}</span></td></tr>
+          <td class="${tAvail ? "neg" : "muted"}">${App.escapeHtml(tWorst)}</td>
+          <td class="${tAvail ? "neg" : "muted"}">${App.escapeHtml(tCvar)}</td></tr>
       </table>
       <table class="dense" style="margin-top:6px">
         <tr><th>Tail widening (t / Gaussian CVaR)</th><td><strong>${App.escapeHtml(wideText)}</strong></td></tr>
