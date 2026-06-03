@@ -31,8 +31,9 @@ What DOES ship:
   * A predictable mapping from challenger name → model_id, so when each
     trainer lands the produced model_id is unambiguous.
 
-Idempotent: re-running reports "already seeded" for each architecture
-that already has a spec and exits 0.
+Idempotent + reconciling: re-running reports "already-seeded" for each
+architecture whose spec already matches, "retagged" if it repaired drifted
+tags (e.g. a spec seeded before the dl_expert tag existed), and exits 0.
 
 Usage::
 
@@ -118,6 +119,13 @@ def _spec_for(architecture: str, rationale: str) -> ChallengerSpec:
         name=model_id,
         parent_model_id=PARENT_MODEL_ID,
         model_id_filter=model_id,
+        # dl_expert tag is load-bearing: auto_promote_eligible gates any
+        # challenger tagged "dl_expert" behind the ADR-005 §5 preconditions
+        # (≥5 diverse DL experts + settlement signal) before flipping it to
+        # shadow_production. Every v17 cohort member is a deep net, so each
+        # MUST carry the tag — without it the gate is silently bypassed and a
+        # single crypto DL expert could graduate before the cohort is ready.
+        tags=["dl_expert"],
         notes=(
             f"v17 cohort member — {rationale} "
             f"Scored only against validator-outcome rows whose model_id == "
@@ -163,10 +171,24 @@ def seed_baseline(*, dry_run: bool = False) -> str:
 
 
 def seed_architecture(architecture: str, rationale: str, *, dry_run: bool = False) -> str:
-    """Seed one cohort member. Returns a one-line status string."""
+    """Seed one cohort member. Returns a one-line status string.
+
+    Idempotent + reconciling: if the challenger is already registered but
+    its ``tags`` drifted from the desired spec (e.g. it was seeded before
+    the ``dl_expert`` tag was added), the tags are updated in place rather
+    than skipped. This lets a re-run repair existing tournament state so
+    the ADR-005 §5 gate engages, without requiring deactivate/re-register.
+    """
     spec = _spec_for(architecture, rationale)
     tournament = get_tournament(DOMAIN)
-    if spec.name in tournament.state.challengers:
+    existing = tournament.state.challengers.get(spec.name)
+    if existing is not None:
+        if existing.get("tags") != spec.tags:
+            if dry_run:
+                return f"would-retag:{architecture}={spec.name} {existing.get('tags')}→{spec.tags}"
+            existing["tags"] = list(spec.tags)
+            tournament.state.save(tournament.state_path)
+            return f"retagged:{architecture}={spec.name} tags={spec.tags}"
         return f"already-seeded:{architecture}={spec.name}"
     if dry_run:
         return f"would-seed:{architecture}={spec.name}@{tournament.state_path}"
