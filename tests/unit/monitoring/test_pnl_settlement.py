@@ -189,3 +189,48 @@ class TestCheckpointAndRestore:
 
         # Verify positions still valid
         assert restored.open_position_ids == {"C1", "C2"}
+
+
+class TestSettlementInvariant:
+    """Settlement must preserve cash+open_cost-realized==initial EXACTLY, incl.
+    multi-lot positions where the rounded avg-entry used to leave a residual
+    (the economics/nhl checkpoint-drift bug — task #36)."""
+
+    def test_multilot_settlement_invariant_exact_win(self):
+        t = PnLTracker(initial_equity_cents=BANKROLL)
+        # total_cost=201 over qty 6 → round(33.5)=34 → 34*6=204 ≠ 201 (the bug)
+        t.record_fill("X", Side.YES, 33, 3)
+        t.record_fill("X", Side.YES, 34, 3)
+        assert t.check_accounting_consistency() == (True, 0)
+        pnl = t.settle_contract("X", market_outcome_yes=True)
+        # exact realized = payout - true cost = 600 - 201 = 399 (NOT (100-34)*6=396)
+        assert pnl == 399
+        assert t.check_accounting_consistency() == (True, 0)  # was (False, 3)
+
+    def test_multilot_settlement_invariant_exact_loss(self):
+        t = PnLTracker(initial_equity_cents=BANKROLL)
+        t.record_fill("X", Side.YES, 33, 3)
+        t.record_fill("X", Side.YES, 34, 3)
+        pnl = t.settle_contract("X", market_outcome_yes=False)  # loss
+        assert pnl == -201  # exact: payout 0 - true cost 201
+        assert t.check_accounting_consistency() == (True, 0)
+
+    def test_many_multilot_settlements_no_drift(self):
+        """Accumulated invariant stays exact across many multi-lot settles —
+        the mechanism that drifted economics to +$5004."""
+        t = PnLTracker(initial_equity_cents=10_000_000)
+        for i in range(200):
+            cid = f"C{i}"
+            t.record_fill(cid, Side.YES, 33, 7)
+            t.record_fill(cid, Side.YES, 34, 5)  # total 12 @ avg round(33.58)=34
+            t.settle_contract(cid, market_outcome_yes=(i % 2 == 0))
+        assert t.check_accounting_consistency() == (True, 0)
+
+    def test_legacy_direct_record_settlement_unchanged(self):
+        """A direct record_settlement(avg_entry_cents=...) without cost_basis_cents
+        keeps the old (rounded) behaviour — backward compatible."""
+        t = PnLTracker(initial_equity_cents=BANKROLL)
+        t.record_fill("KXNFL-KC", Side.YES, 60, 10)
+        t.record_settlement("KXNFL-KC", outcome_yes=True, quantity=10, avg_entry_cents=60)
+        # single-lot: cost = 60*10 = 600, payout 1000 → realized 400
+        assert t.realized_pnl_cents == 400
