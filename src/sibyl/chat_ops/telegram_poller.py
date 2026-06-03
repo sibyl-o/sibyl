@@ -68,7 +68,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_OFFSET_PATH = Path("data/chat_ops/telegram_offset.txt")
 LONG_POLL_TIMEOUT_S = 25  # Telegram's recommended max
-DEFAULT_POLL_KINDS = ("HALT", "TRADE", "GATE", "PROMOTE", "DEPRECATE")
+DEFAULT_POLL_KINDS = ("HALT", "TRADE", "GATE", "PROMOTE", "DEPRECATE", "PR")
 
 
 # ---------------------------------------------------------------------------

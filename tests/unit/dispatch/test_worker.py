@@ -88,6 +88,62 @@ class TestRunOnce:
         assert outcome["gate_green"] is True
         assert outcome["files_touched"] == 1
 
+    def test_no_ping_when_automerged(self, mock_queue, tmp_path) -> None:
+        """Complement mode: a safe+green PR that auto-merges stays silent."""
+        from contextlib import ExitStack
+
+        from sibyl.dispatch.automerge import MergeDecision
+
+        mock_queue.claim_next.return_value = _task()
+        with ExitStack() as es:
+            for p in _common_patches(tmp_path, claude_result=_claude("ok"), gate=(0, "")):
+                es.enter_context(p)
+            es.enter_context(patch("sibyl.dispatch.worker.AUTOMERGE_ENABLED", True))
+            es.enter_context(
+                patch(
+                    "sibyl.dispatch.worker.automerge.maybe_automerge",
+                    return_value=MergeDecision("merged", "safe", "ok"),
+                )
+            )
+            ping = es.enter_context(patch("sibyl.dispatch.worker._maybe_request_pr_approval"))
+            run_once(repo_root=tmp_path)
+        ping.assert_not_called()
+
+    def test_ping_when_left_as_draft(self, mock_queue, tmp_path) -> None:
+        """Green but non-safe diff → not merged → Telegram ping."""
+        from contextlib import ExitStack
+
+        from sibyl.dispatch.automerge import MergeDecision
+
+        mock_queue.claim_next.return_value = _task()
+        with ExitStack() as es:
+            for p in _common_patches(tmp_path, claude_result=_claude("ok"), gate=(0, "")):
+                es.enter_context(p)
+            es.enter_context(patch("sibyl.dispatch.worker.AUTOMERGE_ENABLED", True))
+            es.enter_context(
+                patch(
+                    "sibyl.dispatch.worker.automerge.maybe_automerge",
+                    return_value=MergeDecision("left_as_draft", "needs_human", "non-safe"),
+                )
+            )
+            ping = es.enter_context(patch("sibyl.dispatch.worker._maybe_request_pr_approval"))
+            run_once(repo_root=tmp_path)
+        ping.assert_called_once()
+        assert ping.call_args.kwargs["reason"] == "left_as_draft"
+
+    def test_ping_when_gate_red_needs_human(self, mock_queue, tmp_path) -> None:
+        """Red gate → [needs-human] draft → Telegram ping."""
+        from contextlib import ExitStack
+
+        mock_queue.claim_next.return_value = _task()
+        with ExitStack() as es:
+            for p in _common_patches(tmp_path, claude_result=_claude("ok"), gate=(1, "boom")):
+                es.enter_context(p)
+            ping = es.enter_context(patch("sibyl.dispatch.worker._maybe_request_pr_approval"))
+            run_once(repo_root=tmp_path)
+        ping.assert_called_once()
+        assert ping.call_args.kwargs["reason"] == "skipped_red"
+
     def test_automerge_off_leaves_for_human_no_gh(self, mock_queue, tmp_path) -> None:
         """Default (automerge off): green PR is left for a human and
         maybe_automerge is NOT called (so no `gh pr checks --watch` hang)."""

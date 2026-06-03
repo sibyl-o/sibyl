@@ -64,7 +64,7 @@ logger = logging.getLogger(__name__)
 # events bypass dedup AND continue to page via the webhook channel as
 # before (per γ-1); they're NOT routed through ALERT, since paging-grade
 # urgency shouldn't sit in a queue waiting to be ack'd.
-VALID_KINDS = frozenset({"HALT", "GATE", "TRADE", "PROMOTE", "DEPRECATE", "ALERT"})
+VALID_KINDS = frozenset({"HALT", "GATE", "TRADE", "PROMOTE", "DEPRECATE", "ALERT", "PR"})
 VALID_STATUSES = frozenset({"pending", "confirmed", "denied", "expired", "consumed"})
 TERMINAL_STATUSES = frozenset({"denied", "expired", "consumed"})
 

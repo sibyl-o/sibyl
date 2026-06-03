@@ -1,0 +1,118 @@
+"""Tests for :mod:`sibyl.dispatch.pr_merge_consumer`.
+
+Verifies the confirmed→merge / denied→close routing, PR-number parsing,
+and that every consumed action is marked consumed (idempotency) — with an
+injected gh runner and a fake ChatActions, no GitHub or DB.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from unittest.mock import MagicMock
+
+from sibyl.chat_ops.actions import ChatAction
+from sibyl.dispatch import pr_merge_consumer as pmc
+
+
+def _action(action_id: int, status: str, payload: dict) -> ChatAction:
+    now = datetime.now(UTC)
+    return ChatAction(
+        action_id=action_id,
+        kind="PR",
+        payload=payload,
+        requested_by="auto-dev",
+        requested_at=now,
+        expires_at=now,
+        status=status,
+        resolved_by="telegram:@dro",
+    )
+
+
+def _fake_chat_actions(actions):
+    ca = MagicMock()
+    ca.consumable.return_value = actions
+    return ca
+
+
+def _recording_gh():
+    calls: list[list[str]] = []
+
+    def run(args):
+        calls.append(args)
+        return (0, "merged", "")
+
+    run.calls = calls  # type: ignore[attr-defined]
+    return run
+
+
+# ── PR-number parsing ─────────────────────────────────────────────────
+
+
+def test_pr_number_from_url() -> None:
+    assert pmc._pr_number({"pr_url": "https://github.com/raold/sibyl/pull/643"}) == "643"
+
+
+def test_pr_number_explicit_field_wins() -> None:
+    assert pmc._pr_number({"pr_number": 99, "pr_url": "…/pull/643"}) == "99"
+
+
+def test_pr_number_none_when_unresolvable() -> None:
+    assert pmc._pr_number({"pr_url": "not-a-pr-url"}) is None
+
+
+# ── confirmed → merge ─────────────────────────────────────────────────
+
+
+def test_confirmed_merges_squash_and_marks_consumed() -> None:
+    gh = _recording_gh()
+    ca = _fake_chat_actions(
+        [_action(7, "confirmed", {"pr_url": "https://github.com/raold/sibyl/pull/643"})]
+    )
+    counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
+    assert counts == {"merged": 1, "closed": 0, "errors": 0}
+    assert gh.calls == [["pr", "merge", "643", "--squash", "--delete-branch"]]
+    ca.mark_consumed.assert_called_once()
+    assert ca.mark_consumed.call_args.kwargs["outcome"]["merged"] is True
+
+
+# ── denied → close ────────────────────────────────────────────────────
+
+
+def test_denied_closes_and_marks_consumed() -> None:
+    gh = _recording_gh()
+    ca = _fake_chat_actions(
+        [_action(8, "denied", {"pr_url": "https://github.com/raold/sibyl/pull/644"})]
+    )
+    counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
+    assert counts == {"merged": 0, "closed": 1, "errors": 0}
+    assert gh.calls == [["pr", "close", "644", "--delete-branch"]]
+    assert ca.mark_consumed.call_args.kwargs["outcome"]["closed"] is True
+
+
+# ── error paths ───────────────────────────────────────────────────────
+
+
+def test_missing_pr_number_counts_error_but_still_consumes() -> None:
+    gh = _recording_gh()
+    ca = _fake_chat_actions([_action(9, "confirmed", {"pr_url": "garbage"})])
+    counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
+    assert counts["errors"] == 1
+    assert gh.calls == []  # never reached gh
+    # still marked consumed so it doesn't loop forever
+    ca.mark_consumed.assert_called_once()
+    assert "error" in ca.mark_consumed.call_args.kwargs["outcome"]
+
+
+def test_gh_merge_failure_is_not_counted_as_merged() -> None:
+    def failing_gh(args):
+        return (1, "", "merge conflict")
+
+    ca = _fake_chat_actions(
+        [_action(10, "confirmed", {"pr_url": "https://github.com/raold/sibyl/pull/645"})]
+    )
+    counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=failing_gh)
+    assert counts == {"merged": 0, "closed": 0, "errors": 1}
+    # marked consumed with merged=False + detail
+    outcome = ca.mark_consumed.call_args.kwargs["outcome"]
+    assert outcome["merged"] is False
+    assert "merge conflict" in outcome["detail"]

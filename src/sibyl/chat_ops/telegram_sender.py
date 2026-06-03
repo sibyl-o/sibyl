@@ -88,6 +88,11 @@ KIND_KEYBOARDS: dict[str, list[list[Button]]] = {
     "DEPRECATE": [
         [Button("⬇ Deprecate", "confirm"), Button("✋ Keep", "deny")],
     ],
+    # Autonomous dev loop: a PR that needs a human decision. "Merge" maps
+    # to confirm, "Close" to deny — both already routed by telegram_poller.
+    "PR": [
+        [Button("✅ Merge", "confirm"), Button("❌ Close", "deny")],
+    ],
 }
 
 
