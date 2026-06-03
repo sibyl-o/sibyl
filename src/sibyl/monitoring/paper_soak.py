@@ -25,9 +25,10 @@ Design notes
   the domain isn't in soak yet (``status='not_in_soak'``).
 * Settlement count is pulled from ``sibyl_events`` directly so we don't
   depend on the lessons store.
-* Reconciliation status is currently a stub (``unknown``) — reconcilers do
-  not yet publish a centralized verdict event. This module is structured so
-  the field can fill in later without breaking the public shape.
+* Reconciliation status is derived from the newest ``broker_reconciled_ts`` in
+  ``positions_ledger`` for the domain: ``reconciled`` within the freshness
+  window, ``stale`` beyond it, ``unknown`` when the domain has no reconciled
+  rows. (Was a hardcoded ``unknown`` stub through 2026-06-03.)
 * Approval status reads ``chat_actions`` for the most recent
   ``kind='PROMOTION_APPROVAL'`` row resolved for the domain (or ``None`` if
   no chat-actions infra is wired).
@@ -171,7 +172,10 @@ def _settlement_count(domain: str, since: datetime, db: Any) -> int:
     if db is None:
         return 0
     try:
-        rows = db.query(
+        # SibylDatabase exposes fetch_one/fetch_all/transaction — there is no
+        # ``.query()`` (the old call AttributeError'd into the except below, so
+        # every domain read 0 despite real settlement rows). 2026-06-03 fix.
+        row = db.fetch_one(
             "SELECT count(*) FROM sibyl_events "
             "WHERE channel = 'settlement' AND domain = %s AND created_at >= %s",
             (domain, since),
@@ -179,13 +183,7 @@ def _settlement_count(domain: str, since: datetime, db: Any) -> int:
     except Exception as exc:  # noqa: BLE001
         logger.warning("paper_soak: settlement count failed for %s: %s", domain, exc)
         return 0
-    if not rows:
-        return 0
-    first = rows[0]
-    if isinstance(first, dict):
-        # First column of the row, whatever it's named.
-        return int(next(iter(first.values()), 0) or 0)
-    return int(first[0] or 0)
+    return int(row[0] or 0) if row else 0
 
 
 def _approval_status(domain: str, db: Any) -> str:
@@ -193,23 +191,55 @@ def _approval_status(domain: str, db: Any) -> str:
     if db is None:
         return "unknown"
     try:
-        rows = db.query(
+        # fetch_one, not the non-existent .query(); chat_actions is keyed by
+        # requested_at (there is no created_at column — the old ORDER BY would
+        # have errored even past the method fix). 2026-06-03 fix.
+        row = db.fetch_one(
             "SELECT status FROM chat_actions "
             "WHERE kind = 'PROMOTION_APPROVAL' "
             "AND payload ->> 'domain' = %s "
-            "ORDER BY created_at DESC LIMIT 1",
+            "ORDER BY requested_at DESC LIMIT 1",
             (domain,),
         )
     except Exception as exc:  # noqa: BLE001
         logger.debug("paper_soak: approval lookup failed for %s: %s", domain, exc)
         return "unknown"
-    if not rows:
+    if not row:
         return "pending"
-    first = rows[0]
-    val = first.get("status") if isinstance(first, dict) else first[0]
-    if val == "resolved":
-        return "approved"
-    return "pending"
+    return "approved" if row[0] == "resolved" else "pending"
+
+
+# Reconcile cadence on gmk is every 10 min; 1h gives headroom for a missed tick
+# before a domain's ledger is called "stale".
+_RECONCILE_FRESH_S = 3600.0
+
+
+def _reconciliation_status(domain: str, db: Any, now: datetime) -> str:
+    """Freshness of the positions-ledger broker reconcile for ``domain``.
+
+    ``reconciled`` when the newest ``broker_reconciled_ts`` in ``positions_ledger``
+    for the domain is within :data:`_RECONCILE_FRESH_S`, ``stale`` when older,
+    ``unknown`` when the domain has no reconciled rows or the DB is unreachable.
+    Replaces the hardcoded ``"unknown"`` that made the ADR-004 gate's
+    reconciliation column meaningless. 2026-06-03 fix.
+    """
+    if db is None:
+        return "unknown"
+    try:
+        row = db.fetch_one(
+            "SELECT max(broker_reconciled_ts) FROM positions_ledger WHERE domain = %s",
+            (domain,),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("paper_soak: reconcile lookup failed for %s: %s", domain, exc)
+        return "unknown"
+    if not row or row[0] is None:
+        return "unknown"
+    ts = row[0]
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=UTC)
+    age_s = (now - ts).total_seconds()
+    return "reconciled" if age_s <= _RECONCILE_FRESH_S else "stale"
 
 
 class PaperSoakProgress:
@@ -262,7 +292,7 @@ class PaperSoakProgress:
             settlement_events = _settlement_count(domain, soak_start, self._db)
 
         approval = _approval_status(domain, self._db) if in_soak else "not_required"
-        reconciliation = "unknown"  # see module docstring
+        reconciliation = _reconciliation_status(domain, self._db, self._now)
 
         status: str
         if is_live:

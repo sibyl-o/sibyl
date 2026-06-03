@@ -292,27 +292,48 @@ class RiskLensPanelReader:
         gen = StressScenarioGenerator()
         try:
             gaussian = gen.copula_scenarios(returns, _COPULA_N_SCENARIOS, rbridge=None)
-            t_copula = gen.copula_scenarios(returns, _COPULA_N_SCENARIOS, rbridge=rbridge)
         except Exception as exc:  # noqa: BLE001
-            return {"status": "error", "detail": f"copula draw failed: {exc}"}
-
+            return {"status": "error", "detail": f"gaussian copula draw failed: {exc}"}
         g_worst, g_cvar = _portfolio_tail(np, gaussian)
-        t_worst, t_cvar = _portfolio_tail(np, t_copula)
-        nu = _extract_copula_nu(gen, returns, rbridge, np)
-        # Tail widening: how much fatter the t-copula 5% CVaR is vs Gaussian.
-        # Both CVaRs are negative (losses); ratio > 1 => t-copula tail is worse.
+
+        # The Student-t copula needs the R worker to fit the df (nu). Without it,
+        # ``copula_scenarios(..., rbridge=None)`` silently returns ANOTHER Gaussian
+        # draw — so the old code reported that second Gaussian as the "t-copula"
+        # row and a `tail_widening` that was pure draw-to-draw sampling noise. Only
+        # compute + emit the t-copula block when R is actually available; otherwise
+        # null it and flag the degradation so the UI shows "Gaussian only" rather
+        # than a pseudo-distinct fat-tail result. 2026-06-03 fix.
+        nu = _extract_copula_nu(gen, returns, rbridge, np) if rbridge is not None else None
+        t_available = rbridge is not None and nu is not None
+        t_block: dict[str, Any] | None = None
         widening: float | None = None
-        if g_cvar is not None and t_cvar is not None and g_cvar < 0:
-            widening = round(t_cvar / g_cvar, 4)
+        if t_available:
+            try:
+                t_copula = gen.copula_scenarios(returns, _COPULA_N_SCENARIOS, rbridge=rbridge)
+            except Exception as exc:  # noqa: BLE001
+                t_available = False
+                logger.debug("risk_lens: t-copula draw failed, Gaussian-only: %s", exc)
+            else:
+                t_worst, t_cvar = _portfolio_tail(np, t_copula)
+                t_block = {"worst_case": t_worst, "cvar_5pct": t_cvar}
+                # Both CVaRs are negative (losses); ratio > 1 => t-copula tail worse.
+                if g_cvar is not None and t_cvar is not None and g_cvar < 0:
+                    widening = round(t_cvar / g_cvar, 4)
         return {
             "status": "ok",
             "basket": list(close_series),
             "n_assets": returns.shape[1],
             "n_days": returns.shape[0],
-            "r_available": rbridge is not None and nu is not None,
+            "r_available": t_available,
+            "t_copula_available": t_available,
+            "degraded_reason": (
+                None
+                if t_available
+                else "R worker unavailable — Gaussian copula only (no Student-t comparison)"
+            ),
             "t_copula_nu": nu,
             "gaussian": {"worst_case": g_worst, "cvar_5pct": g_cvar},
-            "t_copula": {"worst_case": t_worst, "cvar_5pct": t_cvar},
+            "t_copula": t_block,
             "tail_widening": widening,
             "note": (
                 "Equal-weight daily portfolio return under 2000 copula draws. "

@@ -45,21 +45,28 @@ class _FakeRegistry:
 
 
 class _FakeDb:
-    """Minimal SibylDatabase stub: maps (sql_substr, params) → rows."""
+    """Minimal SibylDatabase stub — mirrors the real ``fetch_one`` interface.
+
+    The prior stub exposed ``.query()``, a method ``SibylDatabase`` does not have
+    (it has fetch_one/fetch_all/transaction). That masked the production
+    AttributeError that zeroed every soak gate — the test agreed with the bug.
+    fetch_one returns a tuple-or-None, exactly like the real handle. 2026-06-03.
+    """
 
     def __init__(self) -> None:
         self.settlement_counts: dict[str, int] = {}
         self.approvals: dict[str, str] = {}  # domain → 'resolved' | 'pending'
+        self.reconcile_ts: dict[str, datetime] = {}  # domain → newest broker_reconciled_ts
 
-    def query(self, sql: str, params: tuple) -> list[tuple]:
+    def fetch_one(self, sql: str, params: tuple) -> tuple | None:
         if "FROM sibyl_events" in sql and "channel = 'settlement'" in sql:
-            domain = params[0]
-            return [(self.settlement_counts.get(domain, 0),)]
+            return (self.settlement_counts.get(params[0], 0),)
         if "FROM chat_actions" in sql and "PROMOTION_APPROVAL" in sql:
-            domain = params[0]
-            val = self.approvals.get(domain)
-            return [{"status": val}] if val is not None else []
-        return []
+            val = self.approvals.get(params[0])
+            return (val,) if val is not None else None
+        if "FROM positions_ledger" in sql and "broker_reconciled_ts" in sql:
+            return (self.reconcile_ts.get(params[0]),)
+        return None
 
 
 class TestPaperSoakReport:
@@ -151,6 +158,41 @@ class TestPaperSoakReport:
         soak = PaperSoakProgress(reg, db, domains=("mlb",), now=NOW)
         report = soak.report_one("mlb")
         assert report.days_elapsed == 40
+
+    def test_settlement_count_uses_fetch_one(self):
+        # Regression: the gate must read REAL settlement counts via fetch_one,
+        # not silently zero them (the .query() AttributeError bug). Below-target
+        # settlements must produce an events blocker — proving the count flows.
+        soak_start = (NOW - timedelta(days=SOAK_DAYS_TARGET + 1)).isoformat()
+        reg = _FakeRegistry(
+            [_FakeEntry(domain="crypto", status="shadow_production", registered_at=soak_start)]
+        )
+        db = _FakeDb()
+        db.settlement_counts["crypto"] = 42
+        soak = PaperSoakProgress(reg, db, domains=("crypto",), now=NOW)
+        report = soak.report_one("crypto")
+        assert report.settlement_events == 42
+        assert any("events: 42 / 100" in b for b in report.blockers)
+
+    def test_reconciliation_status_reflects_ledger_age(self):
+        soak_start = (NOW - timedelta(days=SOAK_DAYS_TARGET + 1)).isoformat()
+        reg = _FakeRegistry(
+            [_FakeEntry(domain="nhl", status="shadow_production", registered_at=soak_start)]
+        )
+        db = _FakeDb()
+        db.settlement_counts["nhl"] = SOAK_EVENTS_TARGET + 5
+        db.approvals["nhl"] = "resolved"
+        soak = PaperSoakProgress(reg, db, domains=("nhl",), now=NOW)
+        # No ledger row → unknown (not a blocker).
+        assert soak.report_one("nhl").reconciliation_status == "unknown"
+        # Fresh reconcile (5 min ago) → reconciled.
+        db.reconcile_ts["nhl"] = NOW - timedelta(minutes=5)
+        assert soak.report_one("nhl").reconciliation_status == "reconciled"
+        # Stale reconcile (3h ago, past the 1h freshness window) → stale + blocker.
+        db.reconcile_ts["nhl"] = NOW - timedelta(hours=3)
+        report = soak.report_one("nhl")
+        assert report.reconciliation_status == "stale"
+        assert any("reconciliation" in b for b in report.blockers)
 
     def test_report_all_returns_one_per_domain(self):
         reg = _FakeRegistry([])

@@ -213,11 +213,16 @@
         const msg = document.createElement("div");
         msg.className = "muted";
         msg.style.fontSize = "11px";
-        msg.textContent = (
-          "No domain has persistent rolling Rank IC yet. " +
-          "Equities populates after a few weekly Festina runs land via " +
-          "festina_composite_stats; other domains need their own writer."
-        );
+        // Prefer the backend's honest maturity explanation (why it's empty —
+        // substrate too young) over a generic "no data" that reads as broken.
+        const eqNote = (domains.equities || {}).maturity_note;
+        msg.textContent = eqNote
+          ? `Rolling Rank IC maturing. ${eqNote} (Writer: festina_composite_stats; other domains need their own writer.)`
+          : (
+            "No domain has persistent rolling Rank IC yet. " +
+            "Equities populates after a few weekly Festina runs land via " +
+            "festina_composite_stats; other domains need their own writer."
+          );
         root.appendChild(msg);
       } else {
         const W = 600, H = 200, PAD_L = 36, PAD_R = 8, PAD_T = 12, PAD_B = 28;

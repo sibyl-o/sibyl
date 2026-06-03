@@ -4928,10 +4928,17 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     @router.get("/api/portal/rolling-ic")
     async def api_portal_rolling_ic(
         days: int = Query(default=365, ge=30, le=730),
-        horizon_days: int = Query(default=252, ge=1, le=720),
+        horizon_days: int = Query(default=90, ge=1, le=720),
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
         """Per-domain rolling Rank IC over the last N days.
+
+        Default ``horizon_days`` is **90** to match the writer
+        (``sibyl-festina-composite-backfill``, which persists 90d rows): the
+        reader previously defaulted to 252 and so never matched a single
+        persisted row — the alarm read ``no_data`` forever. 90d is the operative
+        leading proxy; the formal ADR-002 horizon (252d) only accrues enough
+        matured Festina runs to plot in ~2027. 2026-06-03 fix.
 
         Audit 2026-05-24 §3e. ADR-002's revisit trigger is
         "v7 rolling Rank IC < 0.08 for 2 quarters" — but no widget
@@ -4982,13 +4989,35 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             ]
             latest_ic: float | None = ic_values[-1] if ic_values else None
             below_trigger_runs = sum(1 for v in ic_values if v < ADR_002_TRIGGER)
+            # When there's no series yet, explain *why* (substrate maturity), so
+            # the panel reads "maturing" not "broken". The IC join needs a Festina
+            # run that's matured `horizon_days` forward; runs only began recently.
+            maturity_note: str | None = None
+            if not series:
+                with get_db().get_connection() as conn2, conn2.cursor() as cur2:
+                    cur2.execute("SELECT min(run_at), count(*) FROM festina_runs")
+                    mrow = cur2.fetchone()
+                earliest = mrow[0] if mrow else None
+                if earliest is not None:
+                    from datetime import timedelta as _td
+
+                    matures = earliest + _td(days=horizon_days)
+                    maturity_note = (
+                        f"No matured {horizon_days}d IC yet — Festina runs began "
+                        f"{earliest.date().isoformat()}; first {horizon_days}d point "
+                        f"matures ~{matures.date().isoformat()}."
+                    )
+                else:
+                    maturity_note = "No Festina runs recorded yet."
             domains["equities"] = {
                 "status": "ok" if series else "no_data",
+                "horizon_days": horizon_days,
                 "series": series,
                 "n_points": len(series),
                 "latest_rank_ic": latest_ic,
                 "below_trigger_runs": below_trigger_runs,
                 "below_trigger_now": (latest_ic is not None and latest_ic < ADR_002_TRIGGER),
+                "maturity_note": maturity_note,
             }
         except Exception as exc:  # noqa: BLE001
             logger.warning("rolling-ic: equities read failed: %s", exc)
@@ -5229,23 +5258,26 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         limit: int = Query(default=180, ge=1, le=720),
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
-        """Festina synthetic NAV series — answers _is Festina profitable?_
+        """Festina shadow-cohort cumulative P&L — answers _is Festina profitable?_
 
         Builds a cumulative P&L series from ``festina_shadow_pnl`` (migration
         022) — one matured composite-cohort trade per point, ordered by
         ``entry_date``, with a running cumulative for the green/red header
-        badge. HIGH-4 fix (audit 2026-05-30): this previously queried
-        ``festina_shadow_equity``, a table **no migration ever creates** — the
-        UndefinedTable error was swallowed and the endpoint returned
-        ``cumulative_excess_cents:0 / profitable:None`` on every call,
-        permanently mislabelling Festina as flat. ``benchmark`` is accepted for
+        badge. (Real ``festina_shadow_pnl`` rows — nothing synthetic; the prior
+        "synthetic NAV" wording was a misnomer.) ``benchmark`` is accepted for
         backward compatibility but no longer filters (the per-trade table has no
         benchmark column; excess is already benchmark-relative).
+
+        Uses ``get_db()`` (the from-env pooled handle) — a bare
+        ``SibylDatabase()`` defaults to host ``localhost``, which is refused on
+        gmk (env pins ``DB_HOST=127.0.0.1``), so every call errored and the UI
+        rendered a benign "$0.00 / no matured trades" instead of the failure.
+        2026-06-03 fix.
         """
         try:
-            from sibyl.db import SibylDatabase
+            from sibyl.db import get_db
 
-            db = SibylDatabase()
+            db = get_db()
             with db.get_connection() as conn, conn.cursor() as cur:
                 cur.execute(
                     """
