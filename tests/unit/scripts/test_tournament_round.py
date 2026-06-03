@@ -748,6 +748,98 @@ class TestAllActiveIntegration:
         assert len(reloaded.rounds_for("crypto_tft_v17")) == 1
 
 
+class TestCompletePendingTickets:
+    """The all-active ticket-drain: close TOURNAMENT_RUN tickets the
+    materializer enqueued, without re-scoring (the round already scored them)."""
+
+    def test_completes_tickets_for_scored_challengers(self):
+        q = _fake_queue()
+        q.claim_next.side_effect = [
+            _ticket(ticket_id=1, challenger_name="crypto_tft_v17"),
+            _ticket(ticket_id=2, challenger_name="crypto_mamba_v17"),
+            None,
+        ]
+        tally = mod.complete_pending_tickets(
+            domain="crypto",
+            queue=q,
+            scored={"crypto_tft_v17", "crypto_mamba_v17"},
+            as_of="2026-04-30T00:00:00+00:00",
+            max_tickets=10,
+        )
+        assert tally["completed"] == 2
+        assert {tid for tid, _ in q.completed} == {1, 2}
+        assert not q.failed
+
+    def test_terminal_fails_ticket_for_inactive_challenger(self):
+        q = _fake_queue()
+        q.claim_next.side_effect = [
+            _ticket(ticket_id=5, challenger_name="deactivated_model"),
+            None,
+        ]
+        tally = mod.complete_pending_tickets(
+            domain="crypto",
+            queue=q,
+            scored={"crypto_tft_v17"},  # the ticket's challenger isn't here
+            as_of="2026-04-30T00:00:00+00:00",
+            max_tickets=10,
+        )
+        assert tally["failed_inactive"] == 1
+        assert q.failed[0][0] == 5
+        assert q.failed[0][2] is False  # terminal, not retry
+        assert not q.completed
+
+    def test_wrong_domain_released_at_end_no_reclaim_spin(self):
+        # A foreign-domain ticket must be released (retry=True) but only AFTER
+        # the claim loop, so it isn't immediately re-claimed (the #663 trap).
+        q = _fake_queue()
+        q.claim_next.side_effect = [
+            _ticket(ticket_id=9, domain="equities", challenger_name="eq_x"),
+            _ticket(ticket_id=1, domain="crypto", challenger_name="crypto_tft_v17"),
+            None,
+        ]
+        tally = mod.complete_pending_tickets(
+            domain="crypto",
+            queue=q,
+            scored={"crypto_tft_v17"},
+            as_of="2026-04-30T00:00:00+00:00",
+            max_tickets=10,
+        )
+        assert tally["completed"] == 1
+        assert tally["released_other_domain"] == 1
+        # The crypto ticket completed; the equities ticket released with retry.
+        assert q.completed == [(1, q.completed[0][1])]
+        assert q.failed[0] == (9, "wrong_domain_drain:crypto", True)
+
+    def test_claim_error_is_best_effort(self):
+        q = _fake_queue()
+        q.claim_next.side_effect = RuntimeError("PG down")
+        tally = mod.complete_pending_tickets(
+            domain="crypto",
+            queue=q,
+            scored={"crypto_tft_v17"},
+            as_of="2026-04-30T00:00:00+00:00",
+            max_tickets=10,
+        )
+        assert tally["errors"] == 1  # logged, did not raise
+
+    def test_empty_queue_is_noop(self):
+        q = _fake_queue()
+        q.claim_next.side_effect = [None]
+        tally = mod.complete_pending_tickets(
+            domain="crypto",
+            queue=q,
+            scored=set(),
+            as_of="2026-04-30T00:00:00+00:00",
+            max_tickets=10,
+        )
+        assert tally == {
+            "completed": 0,
+            "failed_inactive": 0,
+            "released_other_domain": 0,
+            "errors": 0,
+        }
+
+
 class TestMaybeAutoPromote:
     def test_empty_leaderboard_no_promote(self):
         t = _fake_tournament()

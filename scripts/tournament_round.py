@@ -24,7 +24,12 @@ Two modes:
 * **All-active mode** (``--all-active``): score EVERY active challenger
   directly from its registered spec — the *periodic* "re-score the whole
   roster" round that lets the promotion gates accumulate observations.
-  No queue, no tickets. This is what the weekly per-domain timer runs.
+  This is what the weekly per-domain timer runs. It then *drains* pending
+  TOURNAMENT_RUN tickets for the domain (the materializer enqueues one
+  alongside registering each challenger; all-active already scored the
+  registered challenger, so the ticket only needs closing — folding that
+  close in here is why the old per-domain ticket-mode
+  ``sibyl-tournament-<domain>`` drainers were retired, see #46).
 
 Both modes run ``auto_promote_eligible`` afterward (unless
 ``--skip-promote``).
@@ -34,8 +39,8 @@ promotion semantics are "≥4 consecutive *weeks* of sustained lead" (see
 ``Tournament`` docstring), so the canonical cadence is weekly, not daily.
 A templated unit covers every domain::
 
-    sibyl-tournament@crypto.timer    →  --domain crypto --all-active
-    sibyl-tournament@equities.timer  →  --domain equities --all-active
+    sibyl-tournament-round@crypto.timer    →  --domain crypto --all-active
+    sibyl-tournament-round@equities.timer  →  --domain equities --all-active
 
 Usage::
 
@@ -413,6 +418,92 @@ def score_active_challengers(
     return outcomes
 
 
+def complete_pending_tickets(
+    *,
+    domain: str,
+    queue: Any,
+    scored: set[str],
+    as_of: str,
+    max_tickets: int,
+) -> dict[str, int]:
+    """Close out pending TOURNAMENT_RUN tickets for ``domain`` after an
+    all-active round.
+
+    Why this exists: the hypothesis→tournament materializer
+    (``hypothesis_to_tournament.py``) both *registers* a ChallengerSpec AND
+    enqueues a parallel TOURNAMENT_RUN ticket. Because the all-active round
+    already scores every *registered* challenger, that ticket's scoring job
+    is already done — it only needs closing. Folding the close into the
+    all-active runner (rather than keeping the old per-domain ticket-mode
+    ``sibyl-tournament-<domain>`` drainers, which would *re-score* the same
+    challengers and double-count rounds) is the consolidation: one weekly
+    round scores the roster and drains the ticket backlog, no double-scoring.
+
+    Semantics per claimed TOURNAMENT_RUN ticket:
+      * wrong domain  → released (retry=True) for that domain's runner;
+        buffered + released only at the end so it isn't re-claimed in this
+        same drain loop (the #663 spin-the-loop trap).
+      * challenger was scored this round → ``complete`` (round already
+        recorded under that challenger).
+      * challenger absent from the active roster (deactivated / never
+        registered) → terminal ``fail`` so the queue advances.
+
+    Best-effort: every queue op is isolated; a failure is logged and the
+    already-recorded rounds still stand. Returns a tally for the JSON log.
+    """
+    tally = {"completed": 0, "failed_inactive": 0, "released_other_domain": 0, "errors": 0}
+    deferred: list[int] = []
+    for _ in range(max_tickets):
+        try:
+            ticket = queue.claim_next(
+                kinds=["TOURNAMENT_RUN"],
+                worker_id=f"auto:all_active_drain:{domain}",
+            )
+        except Exception as exc:  # noqa: BLE001 — best-effort drain
+            logger.warning("[tour-round] ticket drain claim failed: %s", exc)
+            tally["errors"] += 1
+            break
+        if ticket is None:
+            break
+        tid = int(ticket.ticket_id)
+        payload = ticket.payload or {}
+        tdomain = str(payload.get("domain") or "")
+        cname = str(payload.get("challenger_name") or "")
+        if tdomain and tdomain != domain:
+            deferred.append(tid)  # release AFTER the loop → no re-claim spin
+            continue
+        try:
+            if cname and cname in scored:
+                queue.complete(
+                    tid,
+                    outcome={
+                        "closed_by": "all_active_round",
+                        "domain": domain,
+                        "challenger_name": cname,
+                        "round_at": as_of,
+                    },
+                )
+                tally["completed"] += 1
+            else:
+                queue.fail(
+                    tid,
+                    error_message=f"challenger_not_active:{cname or '(missing)'}",
+                    retry=False,
+                )
+                tally["failed_inactive"] += 1
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[tour-round] ticket %d close failed: %s", tid, exc)
+            tally["errors"] += 1
+    for tid in deferred:
+        try:
+            queue.fail(tid, error_message=f"wrong_domain_drain:{domain}", retry=True)
+            tally["released_other_domain"] += 1
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[tour-round] release of ticket %d failed: %s", tid, exc)
+            tally["errors"] += 1
+    return tally
+
+
 def maybe_auto_promote(tournament: Any, *, dry_run: bool) -> dict[str, Any]:
     """Compute the leaderboard and run auto_promote_eligible. Returns a summary."""
     leaderboard = tournament.compute_leaderboard()
@@ -486,9 +577,9 @@ def main() -> int:
         action="store_true",
         help=(
             "Periodic-round mode: score EVERY active challenger directly from "
-            "its registered spec (no TOURNAMENT_RUN tickets, no queue). This is "
-            "what the weekly sibyl-tournament@<domain>.timer runs so the "
-            "promotion gates accumulate observations. Ignores --max-tickets."
+            "its registered spec, then drain pending TOURNAMENT_RUN tickets for "
+            "the domain. This is what the weekly sibyl-tournament-round@<domain>"
+            ".timer runs so the promotion gates accumulate observations."
         ),
     )
     args = parser.parse_args()
@@ -521,8 +612,10 @@ def main() -> int:
 
     as_of = args.as_of or _now_iso()
 
+    ticket_drain: dict[str, int] = {}
     if args.all_active:
-        # Periodic-round mode: score the whole active roster, no queue.
+        # Periodic-round mode: score the whole active roster (no queue needed
+        # for scoring — the spec carries everything the scorer reads).
         outcomes = score_active_challengers(
             domain=args.domain,
             tournament=tournament,
@@ -531,6 +624,26 @@ def main() -> int:
             dry_run=args.dry_run,
             window_days=args.window_days,
         )
+        # Then drain any pending TOURNAMENT_RUN tickets for this domain: the
+        # materializer enqueues them alongside registering the challenger, and
+        # this all-active round already scored every registered challenger, so
+        # the tickets only need closing — NOT re-scoring by a separate
+        # ticket-mode runner (which would double-count rounds). Best-effort:
+        # queue unavailable → log + skip, scoring still stands. Skipped in
+        # dry-run + when --skip-promote signals a read-only pass.
+        if not args.dry_run:
+            scored = {o.challenger_name for o in outcomes if o.challenger_name and not o.skipped}
+            try:
+                ticket_drain = complete_pending_tickets(
+                    domain=args.domain,
+                    queue=ResearchQueue(),
+                    scored=scored,
+                    as_of=as_of,
+                    max_tickets=max(args.max_tickets, len(scored) + 10),
+                )
+            except Exception as exc:  # noqa: BLE001 — never let drain sink the round
+                logger.warning("[tour-round] ticket drain unavailable: %s", exc)
+                ticket_drain = {"errors": 1}
     else:
         queue = ResearchQueue()
         outcomes = run(
@@ -588,6 +701,7 @@ def main() -> int:
                 "n_skipped": n_skipped,
                 "skip_reasons": skip_reasons,
                 "promote": promote_summary,
+                "ticket_drain": ticket_drain,
                 "dry_run": args.dry_run,
             }
         )
