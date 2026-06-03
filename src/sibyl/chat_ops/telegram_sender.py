@@ -172,16 +172,51 @@ class SendResult:
     error: str | None = None
 
 
+# OpenClaw stores the bot token (and the operator's allow-listed chat id)
+# in its config; scripts/lib/telegram_notify.sh already falls back to it.
+# We do the same so the chatops poller authenticates from the SAME source
+# of truth — no secret duplicated into /etc/sibyl/env, no id hardcoded.
+_OPENCLAW_CONFIG = os.environ.get(
+    "SIBYL_OPENCLAW_CONFIG", os.path.expanduser("~/.openclaw/openclaw.json")
+)
+
+
+def _openclaw_telegram() -> dict[str, Any]:
+    """The ``channels.telegram`` block from OpenClaw's config, or ``{}``.
+    Fail-soft — a missing/unreadable config just means no fallback."""
+    try:
+        with open(_OPENCLAW_CONFIG) as fh:
+            cfg = json.load(fh)
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+    tg = (cfg.get("channels") or {}).get("telegram") if isinstance(cfg, dict) else None
+    return tg if isinstance(tg, dict) else {}
+
+
 def _resolve_token(explicit: str | None) -> str | None:
-    """Token precedence: explicit arg → ``TELEGRAM_BOT_TOKEN`` env."""
-    return explicit or os.environ.get("TELEGRAM_BOT_TOKEN") or None
+    """Token precedence: explicit arg → ``TELEGRAM_BOT_TOKEN`` env →
+    OpenClaw config ``channels.telegram.botToken``."""
+    if explicit:
+        return explicit
+    env = os.environ.get("TELEGRAM_BOT_TOKEN")
+    if env:
+        return env
+    return _openclaw_telegram().get("botToken") or None
 
 
 def _resolve_chat_id(explicit: str | int | None) -> str | None:
-    """Chat-id precedence: explicit arg → ``TELEGRAM_USER_ID`` env."""
+    """Chat-id precedence: explicit arg → ``TELEGRAM_USER_ID`` /
+    ``SIBYL_TELEGRAM_USER_ID`` env → OpenClaw ``allowFrom[0]``."""
     if explicit is not None:
         return str(explicit)
-    return os.environ.get("TELEGRAM_USER_ID") or None
+    for var in ("TELEGRAM_USER_ID", "SIBYL_TELEGRAM_USER_ID"):
+        val = os.environ.get(var)
+        if val:
+            return val
+    allow = _openclaw_telegram().get("allowFrom")
+    if isinstance(allow, list) and allow:
+        return str(allow[0])
+    return None
 
 
 def send_telegram_with_inline_kb(
