@@ -1,8 +1,14 @@
 """Add PR to chat_actions.kind CHECK constraint.
 
-Revision ID: 035
-Revises: 034
+Revision ID: 036
+Revises: 035
 Create Date: 2026-06-03
+
+NOTE: originally authored as revision 035, but a parallel PR
+(035_portfolio_nav_history) merged with the same revision id off 034,
+creating a duplicate-035 branch. Renumbered to 036 (chaining after 035)
+to linearize the history. On gmk the portfolio_nav 035 had already
+claimed the slot, so this migration never ran there until the renumber.
 
 Background — the autonomous dev loop (PR #626) opens PRs that may need a
 human decision (a diff that touches non-safe paths, or one whose local
@@ -21,8 +27,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision: str = "035"
-down_revision: str | None = "034"
+revision: str = "036"
+down_revision: str | None = "035"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
