@@ -33,29 +33,43 @@
     const stream = root.querySelector(".tape-stream");
     const items = [];
 
-    // A trade row is "renderable" iff it has BOTH a recognizable
-    // identifier AND a price. Without this filter the bootstrap from
-    // /api/trades?limit=30 happily renders rows like {event:"order_sent"}
-    // (no fill_price yet) or settlement audit rows missing ticker —
-    // each becomes a meaningless `? @ —` placeholder tick. Multiplied
-    // by 30 rows that's the "FILLS parade" the audit caught 2026-05-01.
+    // Trade-log rows are shaped {timestamp, event, data:{...}} — the fill
+    // fields (contract_id, price_cents, side, quantity) live under `data`, NOT
+    // at top level, so the old top-level reads dropped every row and the tape
+    // was permanently empty. Unwrap `data` and only render actual fills (the
+    // log also carries signal/order/risk_breach/snapshot events). 2026-06-03.
+    function fields(t) {
+      const d = (t && typeof t.data === "object" && t.data) ? t.data : (t || {});
+      return {
+        event: t && t.event,
+        ticker: d.ticker || d.contract_id || d.symbol,
+        price: d.fill_price != null ? d.fill_price
+          : (d.price_cents != null ? d.price_cents : d.price),
+        side: d.side || d.action || "",
+        qty: d.fill_qty != null ? d.fill_qty : (d.quantity != null ? d.quantity : d.qty),
+      };
+    }
+
     function isRenderable(t) {
       if (t == null || typeof t !== "object") return false;
-      const hasId = !!(t.ticker || t.contract_id || t.symbol);
-      const hasPrice =
-        t.fill_price != null || t.price != null || t.price_cents != null;
-      return hasId && hasPrice;
+      const f = fields(t);
+      if (f.event && f.event !== "fill") return false;  // tape = fills only
+      return !!f.ticker && f.price != null;
     }
 
     function fmtTick(t) {
-      const side = (t.side || t.action || "").toUpperCase();
-      const sideCls = side.startsWith("BUY") ? "pos" : (side.startsWith("SELL") ? "neg" : "muted");
-      const ticker = t.ticker || t.contract_id || t.symbol;
-      const price = t.fill_price != null ? t.fill_price : (t.price != null ? t.price : t.price_cents);
-      const qty = t.fill_qty != null ? t.fill_qty : t.qty || t.quantity || "";
-      const priceStr = (typeof price === "number" && price > 1)
-        ? `$${(price > 100 ? price / 100 : price).toFixed(2)}`
-        : (price != null ? price + "¢" : "—");
+      const f = fields(t);
+      const side = String(f.side).toUpperCase();
+      const sideCls = side.startsWith("BUY") || side === "YES" ? "pos"
+        : (side.startsWith("SELL") || side === "NO" ? "neg" : "muted");
+      const ticker = f.ticker;
+      const price = f.price;
+      const qty = f.qty != null ? f.qty : "";
+      // price is in cents: 1-99 = a Kalshi contract (show "57¢"), >=100 = an
+      // equity/option $-amount in cents (show "$125.00"). The old heuristic
+      // rendered 57¢ as "$57.00".
+      const priceStr = typeof price !== "number" ? (price != null ? String(price) : "—")
+        : (price >= 100 ? `$${(price / 100).toFixed(2)}` : `${price}¢`);
       return `
         <span class="tape-tick">
           <span class="ticker">${App.escapeHtml(ticker)}</span>

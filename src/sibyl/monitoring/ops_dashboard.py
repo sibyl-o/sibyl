@@ -603,10 +603,17 @@ class DashboardDataReader:
         results: list[dict[str, Any]] = []
         base = self.project_root / log_dir
 
-        # Also check versioned dirs: logs/trading_v11, etc.
+        # Versioned + domain dirs: logs/trading_v11, logs/trading_weather_v2, …
+        # Glob ``trading_*`` (was ``trading_v*``, which missed weather_v2). The
+        # base ``logs/trading`` is the generic, often fill-less book; the old code
+        # read it FIRST and ``break``-ed once it filled scan_limit with its
+        # signal/risk_breach rows — starving the fill-rich versioned dirs, so the
+        # Live page fills tape was permanently empty (the 1034 fills in
+        # trading_v11 were never reached). Read EVERY dir (each tail-capped) and
+        # sort globally. 2026-06-03 fix.
         candidates = [base]
         if base.parent.is_dir():
-            candidates.extend(sorted(base.parent.glob(f"{base.name}_v*"), reverse=True))
+            candidates.extend(sorted(base.parent.glob(f"{base.name}_*"), reverse=True))
 
         # Read more rows than ``limit`` so we still get ``limit`` actual
         # trades after filtering snapshots — typical fill:snapshot ratio
@@ -621,8 +628,6 @@ class DashboardDataReader:
                     cache_key=f"trades:{jsonl}:{scan_limit}",
                 )
                 results.extend(entries)
-                if len(results) >= scan_limit:
-                    break
 
         if not include_snapshots:
             results = [r for r in results if r.get("event") != "equity_snapshot"]
