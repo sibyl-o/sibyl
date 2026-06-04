@@ -4,11 +4,10 @@ After=network-online.target
 Wants=network-online.target
 # Fetches upcoming earnings dates for the earnings-straddle universe via FMP
 # and writes /tmp/sibyl-dx/earnings_calendar.json for the OCaml earnings_straddle
-# strategy. NO PrivateTmp -- must write the SHARED IPC dir (contrast
-# sibyl-earnings-transcripts.service, which writes to data/ and uses PrivateTmp).
-# No API key / no upcoming earnings -> empty calendar, exit 0 (strategy is
-# fail-safe: empty calendar = no trades). Runs in the same scope/user as the
-# dx-paper engine so the /tmp/sibyl-dx uid-guard passes.
+# strategy. Must NOT sandbox /tmp (no private temp dir) — writes the SHARED IPC
+# dir so the OCaml engine can read it. No API key / no upcoming earnings ->
+# empty calendar, exit 0 (strategy is fail-safe: empty calendar = no trades).
+# Runs in the same scope/user as the dx-paper engine so the uid-guard passes.
 
 [Service]
 Type=oneshot
