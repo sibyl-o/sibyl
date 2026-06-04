@@ -1,95 +1,49 @@
-<div class="page-title">Live · Production Pulse</div>
+<div class="page-title">Live</div>
 
-<!-- Operator worklist (top-of-page, salience-first) -->
-<div class="widget" data-widget-id="live-worklist" style="margin-bottom: 8px">
-  <div class="widget-header">
-    <span class="title">Operator worklist</span>
-    <span class="muted" id="worklist-summary">…</span>
-  </div>
-  <div class="widget-body" id="live-worklist-mount"></div>
-</div>
-
-<!-- Active halts with reason + recovery checklist (decision-support).
-     Hidden when zero halts; the count tile already conveys the all-clear case. -->
-<div class="widget" id="live-halts-widget" data-widget-id="live-halts" style="margin-bottom: 8px; display: none">
-  <div class="widget-header">
-    <span class="title">Active halts</span>
-    <span class="muted" id="live-halts-summary"></span>
-  </div>
-  <div class="widget-body" id="live-halts-mount"></div>
-</div>
-
-<!-- Failed sibyl-* systemd units (audit R-P2-3). Surfaces boot-time check
-     failures (sibyl-env-readable, sibyl-binary-smoketest from PR #95) +
-     any other sibyl-* unit in failed state. Hidden when none failed. -->
-<div class="widget" id="live-failed-units-widget" data-widget-id="live-failed-units" style="margin-bottom: 8px; display: none">
-  <div class="widget-header">
-    <span class="title">Failed units</span>
-    <span class="muted" id="live-failed-units-summary"></span>
-  </div>
-  <div class="widget-body" id="live-failed-units-mount"></div>
-</div>
-
-<!-- Per-section handler error rates (audit R-P2-4). Counts both
-     uncaught route exceptions (via ASGI middleware) AND handlers that
-     caught exceptions internally and returned 200-with-empty (via
-     _safe_error instrumentation). Hidden when no errors in the last
-     hour — operator focuses elsewhere when nothing's actively broken. -->
-<div class="widget" id="live-handler-errors-widget" data-widget-id="live-handler-errors" style="margin-bottom: 8px; display: none">
-  <div class="widget-header">
-    <span class="title">Handler errors</span>
-    <span class="muted" id="live-handler-errors-summary"></span>
-  </div>
-  <div class="widget-body" id="live-handler-errors-mount"></div>
-</div>
-
-<!-- Stat strip — top row of stat cards -->
+<!-- ───────── 1 · MONEY HERO ─────────
+     The page now LEADS with the book, not a wall of ops failures. Total NAV
+     (paper + live broker), Day P&L, positions, realized, and the halt count. -->
 <div class="stat-strip" id="live-stat-strip">
   <div data-stat="nav"></div>
   <div data-stat="day-pnl"></div>
   <div data-stat="positions"></div>
+  <div data-stat="realized"></div>
   <div data-stat="halts"></div>
-  <div data-stat="recs"></div>
 </div>
 
-<!-- Active traders + DX/Alpaca IPC liveness — composed client-side from
-     /api/trading (paper book pnl_history age) + /api/ipc (DX feeds).
-     Gives the operator a "what's actually running" view independent of
-     systemd unit state, which often disagrees with reality (audit
-     2026-05-01 found sibyl-paper-* services 'disabled' yet running). -->
-<div class="grid cols-12" style="margin-top: 8px; gap: 8px">
+<!-- ───────── 2 · WHAT'S TRADING + RECENT FILLS ───────── -->
+<div class="grid cols-12" style="margin-top:10px;gap:8px">
   <div class="span-7 widget" data-widget-id="live-traders">
     <div class="widget-header">
-      <span class="title">Active traders</span>
+      <span class="title">What's trading</span>
       <span class="muted" id="live-traders-summary"></span>
     </div>
     <div class="widget-body" id="live-traders-mount"></div>
   </div>
-  <div class="span-5 widget" data-widget-id="live-ipc-feeds">
+  <div class="span-5 widget" data-widget-id="live-fills">
     <div class="widget-header">
-      <span class="title">DX / Alpaca feeds</span>
-      <span class="muted" id="live-ipc-summary"></span>
+      <span class="title">Recent fills</span>
+      <span class="muted">last trades across books</span>
     </div>
-    <div class="widget-body" id="live-ipc-mount"></div>
+    <div class="widget-body"><div id="live-tape"></div></div>
   </div>
 </div>
 
-<!-- Broker connectivity strip — IBKR gateway probe state from
-     IbkrConnectivityMonitor (sibyl-ibkr-connectivity.service). -->
-<div class="widget" data-widget-id="live-broker-status" style="margin-top: 8px">
+<!-- ───────── 3 · SYSTEM HEALTH (triaged) ─────────
+     One section, severity-triaged: real trading incidents (kill-switch halts)
+     first, then genuine service failures, then batch-job noise collapsed. This
+     replaces the old worklist / active-halts / failed-units / handler-errors
+     stack that buried a 5-day Futures halt under nightly-backup noise. -->
+<div class="widget" data-widget-id="live-health" style="margin-top:10px">
   <div class="widget-header">
-    <span class="title">Broker connectivity</span>
-    <span class="muted" id="live-broker-summary"></span>
+    <span class="title">System health</span>
+    <span class="muted" id="live-health-summary">…</span>
   </div>
-  <div class="widget-body" id="live-broker-mount"></div>
+  <div class="widget-body" id="live-health-mount"></div>
 </div>
 
-<!-- DX live values — closes audit 2026-05-24 §3b. The endpoints have
-     been parsing the OCaml IPC files (vol_regime.json, contract_edges.json,
-     portfolio_greeks.json) for weeks; the IPC widget above shows only
-     freshness. This row shows the actual values the operator should
-     be reading. -->
-<div class="grid cols-12" style="margin-top: 8px; gap: 8px">
+<!-- ───────── 4 · LIVE INFRA ───────── -->
+<div class="grid cols-12" style="margin-top:10px;gap:8px">
   <div class="span-6 widget" data-widget-id="live-portfolio-greeks">
     <div class="widget-header">
       <span class="title">Portfolio Greeks</span>
@@ -100,41 +54,40 @@
   <div class="span-6 widget" data-widget-id="live-dx-live">
     <div class="widget-header">
       <span class="title">Vol regime · contract edges</span>
-      <span class="muted" id="live-dx-live-summary">OCaml DX top-5 edges</span>
+      <span class="muted" id="live-dx-live-summary">OCaml DX top edges</span>
     </div>
     <div class="widget-body" id="live-dx-live-mount"></div>
   </div>
 </div>
+<div class="grid cols-12" style="margin-top:8px;gap:8px">
+  <div class="span-7 widget" data-widget-id="live-ipc-feeds">
+    <div class="widget-header">
+      <span class="title">DX / Alpaca feeds</span>
+      <span class="muted" id="live-ipc-summary"></span>
+    </div>
+    <div class="widget-body" id="live-ipc-mount"></div>
+  </div>
+  <div class="span-5 widget" data-widget-id="live-broker-status">
+    <div class="widget-header">
+      <span class="title">Broker connectivity</span>
+      <span class="muted" id="live-broker-summary"></span>
+    </div>
+    <div class="widget-body" id="live-broker-mount"></div>
+  </div>
+</div>
 
-<!-- Trade tape (NYSE-style) -->
-<div id="live-tape"></div>
-
-<!-- Risk gates strip -->
+<!-- ───────── 5 · RISK GATES + DATA FRESHNESS ───────── -->
 <div class="page-section">Risk gates</div>
 <div class="gates" id="live-risk-gates"></div>
 
-<!-- Heartbeats grid -->
-<div class="page-section">Heartbeats</div>
+<div class="page-section">Data freshness</div>
 <div class="heartbeats" id="live-heartbeats"></div>
 
-<!-- Grafana embeds row 1 -->
-<div class="page-section">Charts</div>
-<div class="grid cols-12">
-  <div class="span-6" id="emb-stacked-pnl"></div>
-  <div class="span-6" id="emb-regime"></div>
-  <div class="span-6" id="emb-latency"></div>
-  <div class="span-6" id="emb-audit-rate"></div>
-</div>
-
-<!-- Pending recommendations table — hidden when zero recs (worklist
-     already covers the populated case at the top of the page). -->
-<div id="live-recs-section" style="display: none">
-  <div class="page-section">Pending recommendations</div>
+<!-- ───────── 6 · PENDING RECOMMENDATIONS (hidden when none) ───────── -->
+<div id="live-recs-section" style="margin-top:10px; display:none">
   <div class="widget" data-widget-id="live-recs">
-    <div class="widget-header"><span class="title">Operator review queue</span></div>
-    <div class="widget-body">
-      <div id="live-recs-table"></div>
-    </div>
+    <div class="widget-header"><span class="title">Pending recommendations</span></div>
+    <div class="widget-body"><div id="live-recs-table"></div></div>
   </div>
 </div>
 
@@ -143,46 +96,237 @@
   const App = window.SibylPortal;
   const W = window.SibylWidgets;
 
-  App.pages.live = function (root) {
-    bootWorklist();
-    bootHalts();
-    bootFailedUnits();
-    bootHandlerErrors();
-    bootStats();
-    bootTraders();
-    bootIPCFeeds();
-    bootBrokerStatus();
-    bootPortfolioGreeks();
-    bootDxLive();
-    bootTape();
-    bootGates();
-    bootHeartbeats();
-    bootEmbeds();
-    bootRecs();
-    // Refresh failed-units every 30s — boot-time checks land in failed
-    // state quickly after a regression (chmod / missing binary), and
-    // operators want to see them without a page reload.
-    if (App.pages.live._failedUnitsTimer) clearInterval(App.pages.live._failedUnitsTimer);
-    App.pages.live._failedUnitsTimer = setInterval(bootFailedUnits, 30_000);
-    // Refresh handler-errors every 60s — slower than failed-units because
-    // handler errors are accumulating-counter shaped (not state-flip), so
-    // a 60s cadence still surfaces a sustained burst within the operator's
-    // attention window without polling overhead.
-    if (App.pages.live._handlerErrorsTimer) clearInterval(App.pages.live._handlerErrorsTimer);
-    App.pages.live._handlerErrorsTimer = setInterval(bootHandlerErrors, 60_000);
-    // Listen to relevant WS events for visual flashes + worklist refresh.
-    App.on("kill_switch_change", () => { bootGates(); bootWorklist(); bootHalts(); });
-    App.on("recommendation_decided", () => { bootRecs(); bootWorklist(); });
-    App.on("recommendation_pending", () => { bootRecs(); bootWorklist(); });
+  const fmtAge = (s) => {
+    if (s == null) return "?";
+    if (s < 60) return Math.floor(s) + "s";
+    if (s < 3600) return Math.floor(s / 60) + "m";
+    if (s < 86400) return Math.floor(s / 3600) + "h";
+    return Math.floor(s / 86400) + "d";
   };
 
-  // Broker connectivity — reads /api/broker/ibkr/status which mirrors
-  // the IbkrConnectivityMonitor state file. State is one of:
-  //   green    healthy
-  //   yellow   ≥3 consecutive probe failures (warning fired)
-  //   red      ≥10 consecutive probe failures (critical fired)
-  //   stale    state file older than 3× probe interval (monitor down)
-  //   unknown  state file missing entirely
+  App.pages.live = function (root) {
+    bootStats();
+    bootTraders();
+    bootTape();
+    bootSystemHealth();
+    bootPortfolioGreeks();
+    bootDxLive();
+    bootIPCFeeds();
+    bootBrokerStatus();
+    bootGates();
+    bootHeartbeats();
+    bootRecs();
+    // Refresh the triaged health section every 30s (failed units + halts flip
+    // state quickly); refresh the money hero on the same cadence.
+    if (App.pages.live._healthTimer) clearInterval(App.pages.live._healthTimer);
+    App.pages.live._healthTimer = setInterval(() => { bootSystemHealth(); bootStats(); }, 30_000);
+    App.on("kill_switch_change", () => { bootSystemHealth(); bootStats(); bootGates(); });
+    App.on("recommendation_decided", () => { bootRecs(); });
+    App.on("recommendation_pending", () => { bootRecs(); });
+  };
+
+  // ───────── money hero ─────────
+  async function bootStats() {
+    try {
+      const [trading, risk, recs, navData] = await Promise.all([
+        App.fetchJSON("/api/trading").catch(() => []),
+        App.fetchJSON("/api/risk").catch(() => ({})),
+        App.fetchJSON("/api/portal/recommendations?status=pending").catch(() => ({})),
+        App.fetchJSON("/api/portal/portfolio/nav?window_h=168").catch(() => null),
+      ]);
+      let posCount = 0;
+      if (Array.isArray(trading)) {
+        for (const s of trading) posCount += (s.open_positions || 0);
+      }
+      // NAV + curve from the unified endpoint (paper books + live-broker cash +
+      // marked live positions). Fall back to paper-only if it's down.
+      let nav = 0, dayPnl = 0, realized = 0, sparkData = [], navDelta = "paper + live broker";
+      if (navData && navData.total_nav_cents != null) {
+        nav = navData.total_nav_cents;
+        dayPnl = navData.day_pnl_cents || 0;
+        realized = navData.realized_pnl_cents || 0;
+        posCount += (navData.n_live_positions || 0);
+        sparkData = (Array.isArray(navData.curve) ? navData.curve : []).map(p => (p.nav_cents || 0) / 100);
+        const paperUSD = (navData.paper_equity_cents || 0) / 100;
+        const liveUSD = ((navData.live_cash_cents || 0) + (navData.live_value_cents || 0)) / 100;
+        navDelta = `paper ${App.fmtUSD(paperUSD)} · live ${App.fmtUSD(liveUSD)}`;
+      } else {
+        if (Array.isArray(trading)) for (const s of trading) nav += (s.equity_cents || 0);
+        dayPnl = App.computeDayPnlCents(Array.isArray(trading) ? trading : []);
+      }
+      const halted = (risk.kill_switches || []).filter(k => k.active).length;
+
+      W.StatCard.render(document.querySelector("[data-stat=nav]"), {
+        title: "Total NAV", value: App.fmtUSD(nav / 100), delta: navDelta, sparkData,
+      });
+      W.StatCard.render(document.querySelector("[data-stat=day-pnl]"), {
+        title: "Day P&L", value: App.fmtUSDDelta(dayPnl / 100),
+        valueClass: dayPnl >= 0 ? "pos" : "neg",
+      });
+      W.StatCard.render(document.querySelector("[data-stat=positions]"), {
+        title: "Open positions", value: posCount,
+      });
+      W.StatCard.render(document.querySelector("[data-stat=realized]"), {
+        title: "Realized P&L", value: App.fmtUSDDelta(realized / 100),
+        valueClass: realized >= 0 ? "pos" : "neg",
+      });
+      W.StatCard.render(document.querySelector("[data-stat=halts]"), {
+        title: "Halted strategies", value: halted,
+        valueClass: halted > 0 ? "warn" : "muted",
+      });
+    } catch (err) {
+      console.warn("live stats err:", err);
+    }
+  }
+
+  function bootTape() {
+    W.LiveFeed.mount(document.getElementById("live-tape"), { maxItems: 30 });
+  }
+
+  // ───────── system health (triaged: incidents → services → batch) ─────────
+  async function bootSystemHealth() {
+    const mount = document.getElementById("live-health-mount");
+    const summary = document.getElementById("live-health-summary");
+    if (!mount) return;
+    try {
+      const [haltsResp, unitsResp] = await Promise.all([
+        App.fetchJSON("/api/portal/halts/active").catch(() => ({ halts: [] })),
+        App.fetchJSON("/api/portal/units/failed").catch(() => ({ units: [] })),
+      ]);
+      const incidents = haltsResp.halts || [];
+      // Drop clean exits (exit-0 oneshots that hit a start-limit are not real
+      // failures). Split the rest into genuine services vs batch/oneshot noise.
+      const BATCH = /train|backtest|sweep|digest|review|backup|ingest|rebuild|brief|sync|sanity|cohort|materialize|metrics|memory|oracle|probe/i;
+      const failed = (unitsResp.units || []).filter(u => u.exit_code !== 0);
+      const services = failed.filter(u => !BATCH.test(u.unit || ""));
+      const batch = failed.filter(u => BATCH.test(u.unit || ""));
+
+      summary.textContent =
+        `${incidents.length} incident${incidents.length === 1 ? "" : "s"} · ` +
+        `${services.length} service · ${batch.length} batch`;
+
+      if (incidents.length === 0 && services.length === 0 && batch.length === 0) {
+        mount.innerHTML = `<div class="muted" style="font-size:12px;padding:10px">
+          ✓ all clear — no active halts, no failed services, no batch errors.</div>`;
+        return;
+      }
+
+      const blocks = [];
+
+      // — Trading incidents (kill-switch halts) — red, prominent, actionable.
+      if (incidents.length) {
+        blocks.push(`<div style="font-size:11px;color:#888;margin:2px 0 4px">🔴 TRADING INCIDENTS</div>`);
+        for (const h of incidents) {
+          const recov = (h.recovery_checklist || []).length
+            ? `<ul style="margin:3px 0 0 14px;padding:0;font-size:11px;color:#aaa">${h.recovery_checklist.map(s => `<li>${App.escapeHtml(s)}</li>`).join("")}</ul>`
+            : "";
+          blocks.push(`
+            <div style="border-left:3px solid #d04848;padding:6px 8px;margin-bottom:4px;background:rgba(208,72,72,0.06)">
+              <div style="display:flex;align-items:center;gap:8px;font-size:12px">
+                <strong style="color:#e06a6a">${App.escapeHtml(h.strategy)}</strong>
+                <span class="muted" style="font-size:11px">${App.escapeHtml(h.layer || h.halt_type || "")}</span>
+                <span style="flex:1">${App.escapeHtml(h.reason || "—")}</span>
+                <span class="muted" style="font-size:11px">${fmtAge(h.age_s)} ago</span>
+                <button class="danger" data-clear-strategy="${App.escapeHtml(h.strategy)}" style="font-size:11px;padding:2px 8px">clear</button>
+              </div>${recov}
+            </div>`);
+        }
+      }
+
+      // — Service failures — amber, shown (genuine sibyl services down).
+      if (services.length) {
+        blocks.push(`<div style="font-size:11px;color:#888;margin:6px 0 4px">🟠 SERVICE FAILURES</div>`);
+        for (const u of services) {
+          const exit = u.exit_code != null ? ` · exit ${u.exit_code}` : "";
+          blocks.push(`
+            <div style="border-left:3px solid #d4a843;padding:5px 8px;margin-bottom:3px;font-size:12px">
+              <div style="display:flex;align-items:center;gap:8px">
+                <strong style="color:#d4a843">${App.escapeHtml(u.unit)}</strong>
+                <span class="muted" style="font-size:11px">${App.escapeHtml(u.scope || "")}</span>
+                <span style="flex:1">${App.escapeHtml(u.description || "—")}</span>
+                <span class="muted" style="font-size:11px">${App.escapeHtml(u.result || "failed")}${exit} · ${fmtAge(u.age_s)} ago</span>
+              </div>
+            </div>`);
+        }
+      }
+
+      // — Batch health — collapsed; nightly jobs failing isn't a trading event.
+      if (batch.length) {
+        blocks.push(`
+          <details style="margin-top:6px">
+            <summary class="muted" style="font-size:11px;cursor:pointer">🟡 ${batch.length} batch job${batch.length === 1 ? "" : "s"} failed (nightly/oneshot)</summary>
+            <div style="margin-top:4px">
+              ${batch.map(u => `<div style="font-size:11px;padding:3px 8px;color:#999;border-left:2px solid #555">
+                <strong>${App.escapeHtml(u.unit)}</strong>
+                <span class="muted">· ${App.escapeHtml(u.result || "failed")}${u.exit_code != null ? " exit " + u.exit_code : ""} · ${fmtAge(u.age_s)} ago</span>
+              </div>`).join("")}
+            </div>
+          </details>`);
+      }
+
+      mount.innerHTML = blocks.join("");
+
+      // Wire the clear-halt buttons (operator-override, audit-logged).
+      mount.querySelectorAll("button[data-clear-strategy]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const s = btn.dataset.clearStrategy;
+          if (!W.ActionPanel.confirm(`Clear halt on ${s}? Logged as an operator override.`)) return;
+          await W.ActionPanel.callApi("/api/portal/clear-killswitch", { strategy: s, reason: "operator_cleared_via_portal" }, null);
+          await bootSystemHealth();
+          await bootStats();
+        });
+      });
+    } catch (err) {
+      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+    }
+  }
+
+  // ───────── what's trading ─────────
+  async function bootTraders() {
+    const mount = document.getElementById("live-traders-mount");
+    const summary = document.getElementById("live-traders-summary");
+    if (!mount) return;
+    try {
+      const data = await App.fetchJSON("/api/trading");
+      const rows = Array.isArray(data) ? data : (data.strategies || []);
+      const now = Date.now();
+      const sampleTs = (s) => s && (s.ts || s.timestamp);
+      const enriched = rows.map(r => {
+        const label = r.label || r.domain || r.version || "?";
+        const hist = Array.isArray(r.pnl_history) ? r.pnl_history : [];
+        let age_s = null;
+        if (hist.length) {
+          const ts = sampleTs(hist[hist.length - 1]);
+          if (ts) { const t = new Date(ts).getTime(); if (!isNaN(t)) age_s = Math.max(0, Math.floor((now - t) / 1000)); }
+        }
+        const ks = !!(r.kill_switch_active || (r.kill_switch && r.kill_switch.triggered));
+        return { label, age_s, ks, equity_cents: r.equity_cents, pos: r.open_positions, trades: r.trade_count };
+      });
+      enriched.sort((a, b) => (a.age_s ?? 1e12) - (b.age_s ?? 1e12));
+      const live = enriched.filter(e => e.age_s != null && e.age_s < 3600).length;
+      const stale = enriched.filter(e => e.age_s == null || e.age_s >= 86400).length;
+      summary.textContent = `${live} live · ${stale} stale · ${enriched.length} books`;
+      const header = `<div style="display:grid;grid-template-columns:140px 64px 88px 56px 64px 1fr;gap:6px;font-size:11px;padding:4px 8px;color:#888;border-bottom:1px solid #333">
+          <div>book</div><div>age</div><div>equity</div><div>pos</div><div>trades</div><div></div></div>`;
+      mount.innerHTML = header + enriched.map(e => {
+          const ageBg = e.age_s == null ? "#444" : e.age_s < 3600 ? "#1a4d1a" : e.age_s < 86400 ? "#665522" : "#7a1a1a";
+          const ageColor = e.age_s == null ? "#bbb" : e.age_s < 3600 ? "#cfc" : e.age_s < 86400 ? "#fec" : "#fcc";
+          const haltBadge = e.ks ? '<span style="background:#7a1a1a;color:#fcc;padding:1px 4px;border-radius:2px;font-size:10px;font-weight:bold">HALT</span>' : '';
+          return `<div style="display:grid;grid-template-columns:140px 64px 88px 56px 64px 1fr;gap:6px;font-size:12px;padding:4px 8px;border-bottom:1px solid #222">
+            <div><strong>${App.escapeHtml(e.label)}</strong></div>
+            <div><span style="background:${ageBg};color:${ageColor};padding:1px 6px;border-radius:2px;font-size:11px">${e.age_s == null ? "—" : fmtAge(e.age_s)}</span></div>
+            <div>${e.equity_cents != null ? App.fmtUSD(e.equity_cents / 100) : "—"}</div>
+            <div>${e.pos != null ? e.pos : "—"}</div>
+            <div>${e.trades != null ? e.trades : "—"}</div>
+            <div>${haltBadge}</div>
+          </div>`;
+        }).join("");
+    } catch (err) {
+      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
+    }
+  }
+
+  // ───────── broker connectivity ─────────
   async function bootBrokerStatus() {
     const mount = document.getElementById("live-broker-mount");
     const summary = document.getElementById("live-broker-summary");
@@ -190,43 +334,27 @@
     try {
       const data = await App.fetchJSON("/api/broker/ibkr/status");
       const state = String(data.state || "unknown").toLowerCase();
-      const dotColor = ({
-        green: "#22c55e",
-        yellow: "#eab308",
-        red: "#ef4444",
-        stale: "#94a3b8",
-        unknown: "#64748b",
-      })[state] || "#64748b";
-      const last = data.last_success_at
-        ? new Date(data.last_success_at).toLocaleTimeString()
-        : "never";
+      const dotColor = ({ green: "#22c55e", yellow: "#eab308", red: "#ef4444", stale: "#94a3b8", unknown: "#64748b" })[state] || "#64748b";
+      const last = data.last_success_at ? new Date(data.last_success_at).toLocaleTimeString() : "never";
       const accounts = (data.managed_accounts || []).join(", ") || "—";
       const ageS = data.age_s != null ? `${Math.round(data.age_s)}s ago` : "—";
       mount.innerHTML = `
-        <div style="display:flex;gap:24px;flex-wrap:wrap;align-items:baseline">
-          <div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${dotColor};margin-right:6px"></span>
-               IBKR <strong>${state}</strong></div>
-          <div class="muted">accounts: ${accounts}</div>
-          <div class="muted">last probe: ${ageS}</div>
-          <div class="muted">last success: ${last}</div>
-          <div class="muted">consec. fails: ${data.consecutive_failures ?? 0}</div>
+        <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:baseline;font-size:12px">
+          <div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${dotColor};margin-right:6px"></span>IBKR <strong>${state}</strong></div>
+          <div class="muted">accts: ${App.escapeHtml(accounts)}</div>
+          <div class="muted">probe: ${ageS}</div>
+          <div class="muted">last ok: ${last}</div>
+          <div class="muted">fails: ${data.consecutive_failures ?? 0}</div>
         </div>
-        ${data.last_error ? `<div class="muted" style="margin-top:4px;font-size:12px">last error: ${App.escapeHtml(String(data.last_error))}</div>` : ""}
-      `;
-      if (summary) {
-        summary.textContent = `${data.host || "?"}:${data.port || "?"} · ${state}`;
-      }
+        ${data.last_error ? `<div class="muted" style="margin-top:4px;font-size:11px">last error: ${App.escapeHtml(String(data.last_error))}</div>` : ""}`;
+      if (summary) summary.textContent = `${data.host || "?"}:${data.port || "?"} · ${state}`;
     } catch (e) {
       mount.innerHTML = `<div class="muted">probe state unavailable</div>`;
       if (summary) summary.textContent = "—";
     }
   }
 
-  // ────────────── 3b: Portfolio Greeks card ──────────────
-  // Reads /api/portfolio-greeks (already-existing endpoint, ops_dashboard.py:2826).
-  // Status values mirror the endpoint: missing / corrupt / stale / fresh.
-  // Pre-fix the IPC freshness widget showed `portfolio_greeks.json` age
-  // but nothing exposed the Δ Γ ν Θ values themselves.
+  // ───────── portfolio greeks ─────────
   async function bootPortfolioGreeks() {
     const mount = document.getElementById("live-greeks-mount");
     const summary = document.getElementById("live-greeks-summary");
@@ -234,48 +362,26 @@
     try {
       const data = await App.fetchJSON("/api/portfolio-greeks");
       const status = data.status || "missing";
-      // Renders the status badge into the summary slot via DOM
-      // construction — the innerHTML lint matches inline App.escapeHtml
-      // calls literally so a pre-built `badge` HTML chunk doesn't pass
-      // even with internally-escaped content.
       function setBadge() {
         if (!summary) return;
-        summary.replaceChildren(
-          Object.assign(document.createElement("span"), {
-            className: "badge",
-            textContent: String(status),
-          })
-        );
+        summary.replaceChildren(Object.assign(document.createElement("span"), { className: "badge", textContent: String(status) }));
       }
       if (status === "missing" || status === "corrupt") {
-        mount.innerHTML = `<div class="muted" style="font-size:11px">
-          OCaml DX greeks IPC absent or corrupt — portfolio_greeks.json
-          not being written. Heartbeats panel below shows the writer
-          status; this card populates as soon as DX engine cycles.
-        </div>`;
+        mount.innerHTML = `<div class="muted" style="font-size:11px">OCaml DX greeks IPC absent/corrupt — portfolio_greeks.json not being written. Populates when the DX engine cycles.</div>`;
         setBadge();
         return;
       }
       const fmt = v => (v == null ? "—" : Number(v).toFixed(2));
-      const nOpts = data.n_options_positions ?? 0;
-      const nEq = data.n_equity_positions ?? 0;
-      const updated = data.updated_at ? `updated ${App.escapeHtml(String(data.updated_at))}` : "";
+      const nOpts = data.n_options_positions ?? 0, nEq = data.n_equity_positions ?? 0;
       const ageS = data.age_s != null ? App.fmtAge(data.age_s) : "—";
       mount.innerHTML = `
         <div class="grid cols-4" style="gap:8px">
-          <div class="stat-card"><div class="muted" style="font-size:10px">Δ DELTA</div>
-            <div style="font-size:18px"><strong>${App.escapeHtml(String(fmt(data.net_delta)))}</strong></div></div>
-          <div class="stat-card"><div class="muted" style="font-size:10px">Γ GAMMA</div>
-            <div style="font-size:18px"><strong>${App.escapeHtml(String(fmt(data.net_gamma)))}</strong></div></div>
-          <div class="stat-card"><div class="muted" style="font-size:10px">ν VEGA</div>
-            <div style="font-size:18px"><strong>${App.escapeHtml(String(fmt(data.net_vega)))}</strong></div></div>
-          <div class="stat-card"><div class="muted" style="font-size:10px">Θ THETA</div>
-            <div style="font-size:18px"><strong>${App.escapeHtml(String(fmt(data.net_theta)))}</strong></div></div>
+          <div class="stat-card"><div class="muted" style="font-size:10px">Δ DELTA</div><div style="font-size:18px"><strong>${App.escapeHtml(String(fmt(data.net_delta)))}</strong></div></div>
+          <div class="stat-card"><div class="muted" style="font-size:10px">Γ GAMMA</div><div style="font-size:18px"><strong>${App.escapeHtml(String(fmt(data.net_gamma)))}</strong></div></div>
+          <div class="stat-card"><div class="muted" style="font-size:10px">ν VEGA</div><div style="font-size:18px"><strong>${App.escapeHtml(String(fmt(data.net_vega)))}</strong></div></div>
+          <div class="stat-card"><div class="muted" style="font-size:10px">Θ THETA</div><div style="font-size:18px"><strong>${App.escapeHtml(String(fmt(data.net_theta)))}</strong></div></div>
         </div>
-        <div class="muted" style="font-size:10px; margin-top:6px">
-          ${App.escapeHtml(String(nOpts))} option pos · ${App.escapeHtml(String(nEq))} equity pos · ${App.escapeHtml(String(ageS))} ago · ${App.escapeHtml(String(updated))}
-        </div>
-      `;
+        <div class="muted" style="font-size:10px;margin-top:6px">${App.escapeHtml(String(nOpts))} option · ${App.escapeHtml(String(nEq))} equity · ${App.escapeHtml(String(ageS))} ago</div>`;
       setBadge();
     } catch (err) {
       mount.innerHTML = `<div class="page-error">greeks read failed: ${App.escapeHtml(err.message || String(err))}</div>`;
@@ -283,10 +389,7 @@
     }
   }
 
-  // ────────────── 3b: Vol regime + contract edges ──────────────
-  // Reads /api/portal/dx-live (new endpoint, this PR). Server parses
-  // vol_regime.json + contract_edges.json so the operator sees the
-  // classification + top-5 edges instead of just "file is N seconds old".
+  // ───────── vol regime + contract edges ─────────
   async function bootDxLive() {
     const mount = document.getElementById("live-dx-live-mount");
     const summary = document.getElementById("live-dx-live-summary");
@@ -298,27 +401,16 @@
       const regimeStatus = vr.status || "missing";
       const edgesStatus = edges.status || "missing";
       const topEdges = Array.isArray(edges.top) ? edges.top : [];
-
-      // Caption the edges with how many NaN-floor phantoms were filtered and
-      // whether the survivors are shadow-only (0 open-interest) — so a 65¢ "edge"
-      // never reads as a live, tradeable opportunity.
       if (summary && edgesStatus === "ok") {
         const parts = [`top ${topEdges.length} of ${edges.total ?? 0}`];
         if (edges.phantom_filtered) parts.push(`${edges.phantom_filtered} phantom hidden`);
         if (edges.all_illiquid) parts.push("shadow · 0 OI");
         summary.textContent = parts.join(" · ");
       }
-
-      // Compose the table body row-by-row using direct DOM construction
-      // — keeps the innerHTML-escape lint pattern-matcher happy
-      // (every interp site is an inline App.escapeHtml call).
       mount.innerHTML = `
         <div style="margin-bottom:6px">Vol regime: <span id="dx-live-regime-cell">—</span></div>
-        <table class="dense">
-          <thead><tr><th>Contract</th><th>Domain</th><th>Edge</th></tr></thead>
-          <tbody id="dx-live-edges-body"></tbody>
-        </table>
-      `;
+        <table class="dense"><thead><tr><th>Contract</th><th>Domain</th><th>Edge</th></tr></thead>
+        <tbody id="dx-live-edges-body"></tbody></table>`;
       const regimeCell = document.getElementById("dx-live-regime-cell");
       if (regimeCell) {
         if (regimeStatus === "ok") {
@@ -327,14 +419,12 @@
           regimeCell.replaceChildren(strong);
           if (vr.classification) {
             const span = document.createElement("span");
-            span.className = "muted";
-            span.textContent = ` (${vr.classification})`;
+            span.className = "muted"; span.textContent = ` (${vr.classification})`;
             regimeCell.appendChild(span);
           }
         } else {
           const span = document.createElement("span");
-          span.className = "muted";
-          span.textContent = String(regimeStatus);
+          span.className = "muted"; span.textContent = String(regimeStatus);
           regimeCell.replaceChildren(span);
         }
       }
@@ -342,31 +432,19 @@
       if (edgesBody) {
         edgesBody.replaceChildren();
         if (topEdges.length === 0) {
-          const tr = document.createElement("tr");
-          const td = document.createElement("td");
-          td.colSpan = 3;
-          td.className = "muted";
-          td.style.fontSize = "10px";
-          td.textContent = String(edgesStatus);
-          tr.appendChild(td);
-          edgesBody.appendChild(tr);
+          const tr = document.createElement("tr"), td = document.createElement("td");
+          td.colSpan = 3; td.className = "muted"; td.style.fontSize = "10px"; td.textContent = String(edgesStatus);
+          tr.appendChild(td); edgesBody.appendChild(tr);
         } else {
           for (const e of topEdges) {
             const tr = document.createElement("tr");
-            const tdC = document.createElement("td");
-            tdC.textContent = String(e.contract_id || "?");
-            const tdD = document.createElement("td");
-            tdD.textContent = String(e.domain || "—");
-            const tdE = document.createElement("td");
-            tdE.className = "num";
+            const tdC = document.createElement("td"); tdC.textContent = String(e.contract_id || "?");
+            const tdD = document.createElement("td"); tdD.textContent = String(e.domain || "—");
+            const tdE = document.createElement("td"); tdE.className = "num";
             tdE.textContent = e.edge_cents != null ? `${e.edge_cents}¢` : "—";
-            tr.append(tdC, tdD, tdE);
-            edgesBody.appendChild(tr);
+            tr.append(tdC, tdD, tdE); edgesBody.appendChild(tr);
           }
         }
-      }
-      if (summary) {
-        summary.textContent = `${topEdges.length} edges · regime ${vr.regime || "—"}`;
       }
     } catch (err) {
       mount.innerHTML = `<div class="page-error">dx-live read failed: ${App.escapeHtml(err.message || String(err))}</div>`;
@@ -374,437 +452,7 @@
     }
   }
 
-  // Active halts panel — answers "why is X halted, what do I do?"
-  // Hidden entirely when zero halts; the stat-strip Halts count covers
-  // the all-clear case without using vertical real estate.
-  async function bootHalts() {
-    const widget = document.getElementById("live-halts-widget");
-    const mount = document.getElementById("live-halts-mount");
-    const summary = document.getElementById("live-halts-summary");
-    if (!widget || !mount) return;
-    try {
-      const data = await App.fetchJSON("/api/portal/halts/active");
-      const halts = data.halts || [];
-      if (halts.length === 0) {
-        widget.style.display = "none";
-        return;
-      }
-      widget.style.display = "";
-      const auto = halts.filter(h => h.halt_type === "auto").length;
-      const manual = halts.filter(h => h.halt_type === "manual").length;
-      summary.textContent = `${halts.length} active · ${auto} auto · ${manual} manual`;
-
-      const fmtAge = (s) => {
-        if (s == null) return "?";
-        if (s < 60) return s + "s";
-        if (s < 3600) return Math.floor(s / 60) + "m";
-        if (s < 86400) return Math.floor(s / 3600) + "h";
-        return Math.floor(s / 86400) + "d";
-      };
-      const typeColor = { auto: "#d04848", manual: "#d4a843", unknown: "#888" };
-
-      mount.innerHTML = `
-        <div style="display:flex;flex-direction:column;gap:6px;font-size:12px">
-          ${halts.map(h => `
-            <div style="border-left:3px solid ${typeColor[h.halt_type] || '#888'};padding:6px 8px;background:rgba(255,255,255,0.02)">
-              <div style="display:flex;align-items:center;gap:8px">
-                <strong style="color:${typeColor[h.halt_type] || '#888'}">${App.escapeHtml(h.strategy)}</strong>
-                <span class="muted" style="font-size:11px">${App.escapeHtml(h.layer || h.halt_type)}</span>
-                <span style="flex:1">${App.escapeHtml(h.reason || '—')}</span>
-                <span class="muted" style="font-size:11px">${fmtAge(h.age_s)} ago${h.halted_by ? ' · by ' + App.escapeHtml(h.halted_by) : ''}</span>
-                <button class="primary" data-clear-strategy="${App.escapeHtml(h.strategy)}" style="font-size:11px;padding:2px 8px">clear</button>
-              </div>
-              ${(h.recovery_checklist || []).length > 0 ? `
-                <div style="margin-top:4px;padding-left:8px;font-size:11px;color:#aaa">
-                  <span class="muted">recovery:</span>
-                  <ul style="margin:2px 0 0 12px;padding:0">
-                    ${h.recovery_checklist.map(step => `<li>${App.escapeHtml(step)}</li>`).join("")}
-                  </ul>
-                </div>` : ''}
-            </div>
-          `).join("")}
-        </div>`;
-
-      // Wire clear buttons to the existing /api/portal/clear-killswitch endpoint.
-      mount.querySelectorAll("button[data-clear-strategy]").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          const s = btn.dataset.clearStrategy;
-          if (!W.ActionPanel.confirm(`Clear halt on ${s}? This is operator-overrides logged.`)) return;
-          await W.ActionPanel.callApi("/api/portal/clear-killswitch", { strategy: s, reason: "operator_cleared_via_portal" }, null);
-          await bootHalts();
-          await bootStats();
-        });
-      });
-    } catch (err) {
-      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
-      widget.style.display = "";
-    }
-  }
-
-  // Failed sibyl-* systemd units (audit R-P2-3). Surfaces boot-time
-  // check failures (sibyl-env-readable + sibyl-binary-smoketest from
-  // PR #95) plus any other sibyl-* unit in failed state. Hidden when
-  // none failed — avoids burning vertical real estate on the all-clear
-  // case. Polls every 30s from App.pages.live's setInterval.
-  async function bootFailedUnits() {
-    const widget = document.getElementById("live-failed-units-widget");
-    const mount = document.getElementById("live-failed-units-mount");
-    const summary = document.getElementById("live-failed-units-summary");
-    if (!widget || !mount) return;
-    try {
-      const data = await App.fetchJSON("/api/portal/units/failed");
-      const units = data.units || [];
-      if (units.length === 0) {
-        widget.style.display = "none";
-        return;
-      }
-      widget.style.display = "";
-      const userScope = units.filter(u => u.scope === "user").length;
-      const systemScope = units.filter(u => u.scope === "system").length;
-      summary.textContent = `${units.length} failed · ${userScope} user · ${systemScope} system`;
-
-      const fmtAge = (s) => {
-        if (s == null) return "?";
-        if (s < 60) return s + "s";
-        if (s < 3600) return Math.floor(s / 60) + "m";
-        if (s < 86400) return Math.floor(s / 3600) + "h";
-        return Math.floor(s / 86400) + "d";
-      };
-      const resultColor = {
-        "exit-code": "#d04848",
-        "timeout": "#d4a843",
-        "signal": "#d04848",
-        "core-dump": "#d04848",
-      };
-
-      mount.innerHTML = `
-        <div style="display:flex;flex-direction:column;gap:6px;font-size:12px">
-          ${units.map(u => {
-            const color = resultColor[u.result] || "#888";
-            const exitFrag = u.exit_code != null ? ` · exit ${u.exit_code}` : "";
-            return `
-            <div style="border-left:3px solid ${color};padding:6px 8px;background:rgba(255,255,255,0.02)">
-              <div style="display:flex;align-items:center;gap:8px">
-                <strong style="color:${color}">${App.escapeHtml(u.unit)}</strong>
-                <span class="muted" style="font-size:11px">${App.escapeHtml(u.scope)}</span>
-                <span style="flex:1">${App.escapeHtml(u.description || '—')}</span>
-                <span class="muted" style="font-size:11px">${App.escapeHtml(u.result || 'failed')}${exitFrag} · ${fmtAge(u.age_s)} ago</span>
-              </div>
-              <div style="margin-top:4px;padding-left:8px;font-size:11px;color:#aaa">
-                <span class="muted">recover:</span>
-                <code>journalctl ${u.scope === "user" ? "--user " : ""}-u ${App.escapeHtml(u.unit)} --no-pager -n 30</code>
-              </div>
-            </div>`;
-          }).join("")}
-        </div>`;
-    } catch (err) {
-      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
-      widget.style.display = "";
-    }
-  }
-
-  // Per-section handler errors (audit R-P2-4). Polled every 60s from
-  // App.pages.live's setInterval. Hidden when total_1h == 0 — operator
-  // focuses elsewhere when nothing's actively broken.
-  async function bootHandlerErrors() {
-    const widget = document.getElementById("live-handler-errors-widget");
-    const mount = document.getElementById("live-handler-errors-mount");
-    const summary = document.getElementById("live-handler-errors-summary");
-    if (!widget || !mount) return;
-    try {
-      const data = await App.fetchJSON("/api/portal/handler-errors");
-      const sections = (data.sections || []).filter(s => (s.errors_1h || 0) > 0);
-      const total_1h = data.total_1h || 0;
-      if (total_1h === 0 || sections.length === 0) {
-        widget.style.display = "none";
-        return;
-      }
-      widget.style.display = "";
-      // Sort by severity (red→yellow→green) then by errors_1h desc so
-      // the operator sees the worst section at top.
-      const colorRank = { red: 0, yellow: 1, green: 2 };
-      sections.sort((a, b) => {
-        const c = (colorRank[a.color] ?? 3) - (colorRank[b.color] ?? 3);
-        return c !== 0 ? c : (b.errors_1h - a.errors_1h);
-      });
-      const reds = sections.filter(s => s.color === "red").length;
-      const ambers = sections.filter(s => s.color === "yellow").length;
-      summary.textContent =
-        `${total_1h} errors / 1h · ${reds} red · ${ambers} yellow`;
-
-      const colorHex = { red: "#d04848", yellow: "#d4a843", green: "#22c55e" };
-      mount.innerHTML = `
-        <div style="display:flex;flex-direction:column;gap:6px;font-size:12px">
-          ${sections.map(s => {
-            const color = colorHex[s.color] || "#888";
-            return `
-            <div style="border-left:3px solid ${color};padding:6px 8px;background:rgba(255,255,255,0.02)">
-              <div style="display:flex;align-items:center;gap:8px">
-                <strong style="color:${color}">${App.escapeHtml(s.section)}</strong>
-                <span style="flex:1"></span>
-                <span class="muted" style="font-size:11px">${s.errors_5m}/5m</span>
-                <span style="font-size:13px;color:${color};font-weight:600">${s.errors_1h}/1h</span>
-              </div>
-              <div style="margin-top:4px;padding-left:8px;font-size:11px;color:#aaa">
-                <span class="muted">grep:</span>
-                <code>journalctl --user -u sibyl-dashboard --since "1h ago" | grep "id="</code>
-              </div>
-            </div>`;
-          }).join("")}
-        </div>`;
-    } catch (err) {
-      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
-      widget.style.display = "";
-    }
-  }
-
-  async function bootWorklist() {
-    const root = document.getElementById("live-worklist-mount");
-    const summary = document.getElementById("worklist-summary");
-    if (!root) return;
-    try {
-      const data = await App.fetchJSON("/api/portal/worklist");
-      const items = data.items || [];
-      summary.textContent = items.length === 0
-        ? "all clear — nothing needs your attention"
-        : `${data.n_high || 0} high · ${items.length} total`;
-      if (items.length === 0) {
-        root.innerHTML = `<div class="muted" style="font-size:11px;padding:8px">
-          No active halts, no pending recommendations, no fresh anomalies, no failing services.
-        </div>`;
-        return;
-      }
-      const sevColor = { high: "#d04848", medium: "#d4a843", low: "#5b8bd6" };
-      const kindIcon = {
-        halt: "🛑",
-        recommendation: "🟡",
-        anomaly: "⚠️",
-        cohort: "📦",
-        service_failure: "💥",
-      };
-      // Audit 2026-05-04 atomic-trace BUG #3: defensive ts parsing.
-      // Route emits ts in ISO format normally, but the recommendation
-      // source has a `str(created)` fallback that can produce non-ISO
-      // strings (e.g. 'YYYY-MM-DD HH:MM:SS' with space instead of T).
-      // ts.slice(11, 16) on a non-ISO string returns garbage.
-      // new Date() handles both formats; on parse failure we render no
-      // chip rather than corrupt characters.
-      const formatTs = (ts) => {
-        if (!ts) return "";
-        const d = new Date(ts);
-        if (isNaN(d.getTime())) return "";
-        const hh = String(d.getUTCHours()).padStart(2, "0");
-        const mm = String(d.getUTCMinutes()).padStart(2, "0");
-        return `${hh}:${mm}Z`;
-      };
-
-      // Audit 2026-05-04 atomic-trace BUG #6: unify the visible vs
-      // hidden render path so items 11..N keep their action buttons.
-      // Previously the `<details>` overflow stripped the button column.
-      const renderRow = (item, isHidden) => {
-        const tsChip = formatTs(item.ts);
-        // Audit 2026-05-04 atomic-trace BUG #7: surface the full
-        // summary as a tooltip when the route truncated to 140 chars
-        // (anomaly source emits both `summary` and `summary_full`).
-        const fullTitle = item.summary_full && item.summary_full !== item.summary
-          ? ` title="${App.escapeHtml(item.summary_full)}"`
-          : "";
-        return `
-          <div style="display:flex;align-items:center;gap:8px;padding:${isHidden ? '3px' : '4px'} 6px;border-left:${isHidden ? '2px' : '3px'} solid ${sevColor[item.severity] || '#888'};${isHidden ? '' : 'background:rgba(255,255,255,0.02)'}">
-            <span style="width:18px">${kindIcon[item.kind] || '·'}</span>
-            <span style="flex:1"${fullTitle}>${App.escapeHtml(item.summary || '')}</span>
-            ${item.action
-              ? `<button class="${item.severity === 'high' ? 'danger' : 'primary'}" data-link="${App.escapeHtml(item.link || '')}" style="font-size:11px;padding:2px 8px">${App.escapeHtml(item.action)}</button>`
-              : ''}
-            ${tsChip ? `<span class="muted" style="font-size:10px;width:60px;text-align:right">${tsChip}</span>` : ''}
-          </div>`;
-      };
-      const visible = items.slice(0, 10);
-      const hidden = items.slice(10);
-      root.innerHTML = `
-        <div style="display:flex;flex-direction:column;gap:3px;font-size:12px">
-          ${visible.map(item => renderRow(item, false)).join("")}
-          ${hidden.length > 0
-            ? `<details style="font-size:11px;padding:4px"><summary class="muted">+ ${hidden.length} more</summary>
-                ${hidden.map(item => renderRow(item, true)).join("")}
-              </details>`
-            : ''}
-        </div>`;
-      // Wire action buttons. Audit 2026-05-04 atomic-trace BUG #5:
-      // preserve the `#fragment` portion so navigation can scroll to
-      // the linked anchor (e.g. `live#rec-<id>`). Previously the JS
-      // discarded everything past `#`, so 'approve rec' clicks landed
-      // on /live but never scrolled to the rec.
-      root.querySelectorAll("button[data-link]").forEach(btn => {
-        btn.addEventListener("click", () => {
-          const link = btn.dataset.link;
-          if (!link) return;
-          const [page, frag] = link.split("#");
-          if (page) {
-            App.navigate(page);
-            if (frag) {
-              // Wait for the page-fragment fetch to swap the DOM,
-              // then scroll the anchor into view. 250ms is a generous
-              // upper bound for the local fetch round-trip; reading
-              // its result before that is racy but harmless.
-              setTimeout(() => {
-                const target = document.getElementById(frag);
-                if (target) target.scrollIntoView({behavior: "smooth", block: "center"});
-              }, 250);
-            }
-          }
-        });
-      });
-    } catch (err) {
-      summary.textContent = "load failed";
-      root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
-    }
-  }
-
-  async function bootStats() {
-    try {
-      // /api/risk is the ground truth for kill-switch state; /api/strategies
-      // only knows about strategies that have FILLED at least once, so it
-      // misses every halted-before-first-fill case (audit 2026-04-29 — the
-      // "Halted" stat showed 0 while 3 domains were actively halted).
-      const [trading, risk, recs, navData] = await Promise.all([
-        App.fetchJSON("/api/trading"),
-        App.fetchJSON("/api/risk"),
-        App.fetchJSON("/api/portal/recommendations?status=pending"),
-        App.fetchJSON("/api/portal/portfolio/nav?window_h=168").catch(() => null),
-      ]);
-      let posCount = 0;
-      if (Array.isArray(trading)) {
-        for (const s of trading) posCount += (s.open_positions || 0);
-      }
-      // NAV + equity curve now come from the unified endpoint (paper books +
-      // live-broker cash + marked live positions). The old path summed paper
-      // equity_cents and drew the FIRST book's pnl_history — which was a
-      // zero-fill book pinned flat at $1,000, hence the flat line.
-      let nav = 0, dayPnl = 0, sparkData = [], navDelta = "paper books · live → g w";
-      if (navData && navData.total_nav_cents != null) {
-        nav = navData.total_nav_cents;
-        dayPnl = navData.day_pnl_cents || 0;
-        posCount += (navData.n_live_positions || 0);
-        const curve = Array.isArray(navData.curve) ? navData.curve : [];
-        sparkData = curve.map(p => (p.nav_cents || 0) / 100);
-        const paperUSD = (navData.paper_equity_cents || 0) / 100;
-        const liveUSD = ((navData.live_cash_cents || 0) + (navData.live_value_cents || 0)) / 100;
-        navDelta = `paper ${App.fmtUSD(paperUSD)} · live ${App.fmtUSD(liveUSD)}`;
-      } else {
-        // Fallback: paper-only headline if the NAV endpoint is unavailable.
-        if (Array.isArray(trading)) {
-          for (const s of trading) nav += (s.equity_cents || 0);
-        }
-        dayPnl = App.computeDayPnlCents(Array.isArray(trading) ? trading : []);
-      }
-      const halted = (risk.kill_switches || []).filter(k => k.active).length;
-
-      W.StatCard.render(document.querySelector("[data-stat=nav]"), {
-        title: "Total NAV",
-        value: App.fmtUSD(nav / 100),
-        delta: navDelta,
-        sparkData,
-      });
-      W.StatCard.render(document.querySelector("[data-stat=day-pnl]"), {
-        title: "Day P&L",
-        value: App.fmtUSDDelta(dayPnl / 100),
-        valueClass: dayPnl >= 0 ? "pos" : "neg",
-      });
-      W.StatCard.render(document.querySelector("[data-stat=positions]"), {
-        title: "Open positions",
-        value: posCount,
-      });
-      W.StatCard.render(document.querySelector("[data-stat=halts]"), {
-        title: "Halted strategies",
-        value: halted,
-        valueClass: halted > 0 ? "warn" : "muted",
-      });
-      W.StatCard.render(document.querySelector("[data-stat=recs]"), {
-        title: "Pending recs",
-        value: recs.count || 0,
-        valueClass: (recs.count || 0) > 0 ? "info" : "muted",
-      });
-    } catch (err) {
-      console.warn("live stats err:", err);
-    }
-  }
-
-  function bootTape() {
-    W.LiveFeed.mount(document.getElementById("live-tape"), { maxItems: 30 });
-  }
-
-  // ─── Active traders + IPC feeds (audit 2026-05-01 — closes the gap
-  // where the dashboard rendered stale state as if current and didn't
-  // surface OCaml DX / Alpaca activity at all) ──────────────────────
-  async function bootTraders() {
-    const mount = document.getElementById("live-traders-mount");
-    const summary = document.getElementById("live-traders-summary");
-    if (!mount) return;
-    try {
-      const data = await App.fetchJSON("/api/trading");
-      const rows = Array.isArray(data) ? data : (data.strategies || []);
-      const now = Date.now();
-      const sampleTs = (s) => s && (s.ts || s.timestamp);
-      const fmtAge = (s) => {
-        if (s == null) return "?";
-        if (s < 60) return s + "s";
-        if (s < 3600) return Math.floor(s / 60) + "m";
-        if (s < 86400) return Math.floor(s / 3600) + "h";
-        return Math.floor(s / 86400) + "d";
-      };
-      // Per strategy: last_pnl_age + ks state. Color by data freshness.
-      const enriched = rows.map(r => {
-        const label = r.label || r.domain || "?";
-        const hist = Array.isArray(r.pnl_history) ? r.pnl_history : [];
-        let age_s = null;
-        if (hist.length) {
-          const last = hist[hist.length - 1];
-          const ts = sampleTs(last);
-          if (ts) {
-            const t = new Date(ts).getTime();
-            if (!isNaN(t)) age_s = Math.max(0, Math.floor((now - t) / 1000));
-          }
-        }
-        const ks = !!(r.kill_switch_active || (r.kill_switch && r.kill_switch.triggered));
-        return { label, age_s, ks, equity_cents: r.equity_cents,
-                 pos: r.open_positions, trades: r.trade_count };
-      });
-      // Sort by freshness ascending (freshest first).
-      enriched.sort((a, b) => (a.age_s ?? 1e12) - (b.age_s ?? 1e12));
-      const live = enriched.filter(e => e.age_s != null && e.age_s < 3600).length;
-      const stale = enriched.filter(e => e.age_s == null || e.age_s >= 86400).length;
-      summary.textContent = `${live} live (<1h) · ${stale} stale (>24h or unknown) · ${enriched.length} total`;
-      mount.innerHTML = `
-        <div style="display:grid;grid-template-columns:140px 70px 90px 70px 70px 1fr;gap:6px;font-size:11px;padding:4px 8px;color:#888;border-bottom:1px solid #333">
-          <div>strategy</div><div>age</div><div>equity</div><div>pos</div><div>trades</div><div></div>
-        </div>
-        ${enriched.map(e => {
-          const ageBg = e.age_s == null ? "#444"
-            : e.age_s < 3600 ? "#1a4d1a"
-            : e.age_s < 86400 ? "#665522"
-            : "#7a1a1a";
-          const ageColor = e.age_s == null ? "#bbb"
-            : e.age_s < 3600 ? "#cfc"
-            : e.age_s < 86400 ? "#fec"
-            : "#fcc";
-          const haltBadge = e.ks
-            ? '<span style="background:#7a1a1a;color:#fcc;padding:1px 4px;border-radius:2px;font-size:10px;font-weight:bold">HALT</span>'
-            : '';
-          return `<div style="display:grid;grid-template-columns:140px 70px 90px 70px 70px 1fr;gap:6px;font-size:12px;padding:4px 8px;border-bottom:1px solid #222">
-            <div><strong>${App.escapeHtml(e.label)}</strong></div>
-            <div><span style="background:${ageBg};color:${ageColor};padding:1px 6px;border-radius:2px;font-size:11px">${e.age_s == null ? "—" : fmtAge(e.age_s)}</span></div>
-            <div>${e.equity_cents != null ? App.fmtUSD(e.equity_cents / 100) : "—"}</div>
-            <div>${e.pos != null ? e.pos : "—"}</div>
-            <div>${e.trades != null ? e.trades : "—"}</div>
-            <div>${haltBadge}</div>
-          </div>`;
-        }).join("")}`;
-    } catch (err) {
-      mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
-    }
-  }
-
+  // ───────── DX / Alpaca IPC feeds ─────────
   async function bootIPCFeeds() {
     const mount = document.getElementById("live-ipc-mount");
     const summary = document.getElementById("live-ipc-summary");
@@ -812,182 +460,81 @@
     try {
       const data = await App.fetchJSON("/api/ipc");
       const files = data.files || [];
-      const active = data.active_files != null ? data.active_files : files.filter(f => f.exists && !f.stale).length;
-      const stale = data.stale_files != null ? data.stale_files : files.filter(f => f.exists && f.stale).length;
-      summary.textContent = `${active} active · ${stale} stale · ${files.length} total`;
-      // Surface OCaml DX + Alpaca + Festina IPC files. Each row colored
-      // by freshness — operator instantly sees if delta-hedge / options-
-      // chain / portfolio-greeks feeds are still flowing.
-      const fmtAge = (s) => {
-        if (s == null) return "?";
-        if (s < 60) return s.toFixed(0) + "s";
-        if (s < 3600) return (s / 60).toFixed(0) + "m";
-        if (s < 86400) return (s / 3600).toFixed(0) + "h";
-        return (s / 86400).toFixed(0) + "d";
-      };
       mount.innerHTML = files.length === 0
         ? `<div class="muted" style="padding:8px;font-size:11px">no IPC files (DX engine + Alpaca paper-trader inactive)</div>`
         : files.map(f => {
-            const age = f.age_seconds;
-            const stale = f.stale;
-            // category=conditional files (halt/vol_regime/vol_arb/hedge_weights/
-            // metrics) are only written when their subsystem is active. Missing
-            // is operationally normal — render in muted grey "n/a" not red
-            // "missing" so the operator's eye doesn't keep snagging on healthy
-            // state. Audit 2026-05-01.
-            const isConditional = f.category === "conditional";
-            const bg = !f.exists
-              ? (isConditional ? "#2a2a2a" : "#444")
-              : stale ? "#7a1a1a"
-              : age != null && age < 60 ? "#1a4d1a"
-              : "#665522";
-            const fg = !f.exists
-              ? (isConditional ? "#888" : "#bbb")
-              : stale ? "#fcc"
-              : age != null && age < 60 ? "#cfc"
-              : "#fec";
+            const age = f.age_seconds, stale = f.stale, isConditional = f.category === "conditional";
+            const bg = !f.exists ? (isConditional ? "#2a2a2a" : "#444") : stale ? "#7a1a1a" : age != null && age < 60 ? "#1a4d1a" : "#665522";
+            const fg = !f.exists ? (isConditional ? "#888" : "#bbb") : stale ? "#fcc" : age != null && age < 60 ? "#cfc" : "#fec";
             const label = f.exists ? fmtAge(age) : (isConditional ? "n/a" : "missing");
-            // Inline reason for conditional-missing files so 'n/a' isn't
-            // a mystery: the operator sees WHY the file is absent without
-            // needing to read the source. Audit 2026-05-01.
-            const reasonLine =
-              !f.exists && isConditional && f.missing_reason
-                ? `<div class="muted" style="font-size:10px;padding-left:6px;color:#666">${App.escapeHtml(f.missing_reason)}</div>`
-                : "";
+            const reasonLine = !f.exists && isConditional && f.missing_reason
+              ? `<div class="muted" style="font-size:10px;padding-left:6px;color:#666">${App.escapeHtml(f.missing_reason)}</div>` : "";
             return `<div style="display:grid;grid-template-columns:1fr 60px;gap:6px;font-size:11px;padding:3px 8px;border-bottom:1px solid #222">
               <div><code>${App.escapeHtml(f.file)}</code>${reasonLine}</div>
               <div style="text-align:right"><span style="background:${bg};color:${fg};padding:1px 6px;border-radius:2px">${label}</span></div>
             </div>`;
           }).join("");
-      // Recompute the header summary using categories: only count
-      // required-missing as "stale" so the header reflects real outages.
       if (summary) {
         const required = files.filter(f => f.category !== "conditional");
         const reqActive = required.filter(f => f.exists && !f.stale).length;
         const reqStale = required.filter(f => !f.exists || f.stale).length;
-        const condActive = files.filter(
-          f => f.category === "conditional" && f.exists && !f.stale,
-        ).length;
-        summary.textContent =
-          `${reqActive}/${required.length} required active · ` +
-          `${condActive} conditional active · ${reqStale} required stale`;
+        summary.textContent = `${reqActive}/${required.length} required active · ${reqStale} stale`;
       }
     } catch (err) {
       mount.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   }
 
+  // ───────── risk gates ─────────
   async function bootGates() {
     const root = document.getElementById("live-risk-gates");
     if (!root) return;
     try {
       const data = await App.fetchJSON("/api/portal/risk-gates");
       root.innerHTML = (data.layers || []).map(l => {
-        // currently_tripped = latest RISK_CHECK for this layer was a
-        // rejection. Server falls back to historical trips_recent for
-        // older clients. UI renders only the current state.
         const tripped = !!l.currently_tripped;
-        const cls = tripped ? "tripped" : "healthy";
-        return `
-          <div class="gate ${cls}">
-            <div class="gate-name">${App.escapeHtml(l.name)}</div>
-            <div class="gate-state">${tripped ? "TRIPPED" : "OK"}</div>
-            <div class="gate-meta">${l.trips_recent || 0} historical · ${l.last_trip_ts ? App.fmtAge((Date.now() - new Date(l.last_trip_ts).getTime()) / 1000) + " ago" : "never"}</div>
-          </div>
-        `;
+        return `<div class="gate ${tripped ? "tripped" : "healthy"}">
+          <div class="gate-name">${App.escapeHtml(l.name)}</div>
+          <div class="gate-state">${tripped ? "TRIPPED" : "OK"}</div>
+          <div class="gate-meta">${l.trips_recent || 0} historical · ${l.last_trip_ts ? App.fmtAge((Date.now() - new Date(l.last_trip_ts).getTime()) / 1000) + " ago" : "never"}</div>
+        </div>`;
       }).join("");
     } catch (err) {
       root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   }
 
+  // ───────── data freshness heartbeats ─────────
   async function bootHeartbeats() {
     const root = document.getElementById("live-heartbeats");
     if (!root) return;
     try {
       const data = await App.fetchJSON("/api/data-freshness");
-      const sources = Array.isArray(data.sources) ? data.sources
-        : (Array.isArray(data) ? data : []);
-      // No more slice(0, 24) — _DATA_SOURCES has 28 entries and
-      // truncation silently hid 4 of them. Audit 2026-05-01.
-      // Server already sorts by severity (stale → warn → fresh)
-      // so the operator scans top-left → bottom-right and the
-      // problems jump out first.
+      const sources = Array.isArray(data.sources) ? data.sources : (Array.isArray(data) ? data : []);
       root.innerHTML = sources.map(s => {
         const name = s.label || s.name || s.source || s.path || "?";
         const age = s.age_s || s.age_seconds || 0;
-        // R-P2-5: prefer the server-computed `state` field (5 values:
-        // fresh / warn / stale / writer-empty / missing). Falls back to
-        // the legacy stale/warn/fresh derivation when an older server
-        // doesn't emit `state` yet — keeps the panel correct during
-        // partial deploys.
-        const stale = !!s.stale;
-        const warn_t = s.warn_threshold_s ?? 1800;
+        const stale = !!s.stale, warn_t = s.warn_threshold_s ?? 1800;
         const cls = s.state || (stale ? "stale" : (age > warn_t ? "warn" : "fresh"));
-        const cadence = s.cadence_label
-          ? `<span class="muted" style="font-size:9px;letter-spacing:0.5px">${s.cadence_label}</span>`
-          : "";
-        // For `writer-empty` show "(empty)" alongside age — the file's
-        // mtime is fresh but the contents aren't, so age alone is
-        // misleading. For `missing` keep the existing "missing" label.
+        const cadence = s.cadence_label ? `<span class="muted" style="font-size:9px;letter-spacing:0.5px">${App.escapeHtml(s.cadence_label)}</span>` : "";
         let ageLabel;
-        if (s.exists === false || cls === "missing") {
-          ageLabel = "missing";
-        } else if (cls === "writer-empty") {
-          ageLabel = `${App.fmtAge(age)} (empty)`;
-        } else {
-          ageLabel = App.fmtAge(age);
-        }
-        // Audit R-MARKET-1: responsible_unit on the title attribute so
-        // hovering a stale row tells the operator which systemd unit
-        // should be writing it. Saves a `grep deploy/systemd*/` round
-        // when triaging "why is this red?". Falls back to "(unset)" for
-        // older API responses without the field.
+        if (s.exists === false || cls === "missing") ageLabel = "missing";
+        else if (cls === "writer-empty") ageLabel = `${App.fmtAge(age)} (empty)`;
+        else ageLabel = App.fmtAge(age);
         const unit = s.responsible_unit || "(unset)";
-        let tooltip = `path: ${s.path || "?"}\nresponsible: ${unit}\ncadence: ${s.cadence_label || "?"}\nthreshold: ${s.threshold_s}s\nstate: ${cls}`;
-        if (cls === "writer-empty") {
-          tooltip += `\n\nwriter ran recently but produced 0 rows / 0 tickers.\nlikely upstream API outage — check journalctl -u ${unit}`;
-        } else if (cls === "missing") {
-          tooltip += "\n\nfile never written — first-run state or deletion.";
-        }
-        return `
-          <div class="heartbeat-cell ${cls}" title="${App.escapeHtml(tooltip)}">
-            <span class="name">${App.escapeHtml(name)} ${cadence}</span>
-            <span class="age">${ageLabel}</span>
-          </div>
-        `;
+        let tooltip = `path: ${s.path || "?"}\nresponsible: ${unit}\ncadence: ${s.cadence_label || "?"}\nstate: ${cls}`;
+        if (cls === "writer-empty") tooltip += `\n\nwriter ran but produced 0 rows — likely upstream outage; check journalctl -u ${unit}`;
+        else if (cls === "missing") tooltip += "\n\nfile never written — first-run state or deletion.";
+        return `<div class="heartbeat-cell ${cls}" title="${App.escapeHtml(tooltip)}">
+          <span class="name">${App.escapeHtml(name)} ${cadence}</span>
+          <span class="age">${ageLabel}</span></div>`;
       }).join("");
     } catch (err) {
       root.innerHTML = `<div class="page-error">${App.escapeHtml(String(err))}</div>`;
     }
   }
 
-  async function bootEmbeds() {
-    try {
-      const data = await App.fetchJSON("/api/portal/grafana-embeds");
-      const live = (data.panels && data.panels.live) || [];
-      const map = {
-        "live-stacked-pnl": "emb-stacked-pnl",
-        "live-regime": "emb-regime",
-        "live-latency": "emb-latency",
-        "live-audit-rate": "emb-audit-rate",
-      };
-      for (const item of live) {
-        const targetId = map[item.id];
-        if (!targetId) continue;
-        const el = document.getElementById(targetId);
-        if (!el) continue;
-        // Height bumped 220 → 360 (audit 2026-05-01): the legend + last
-        // row of the per-strategy PnL table was being cut off and required
-        // scroll. 360 fits the chart (≈260px) plus a 4-row legend table
-        // without scroll for the typical strategy count.
-        W.GrafanaEmbed.render(el, { url: item.url, title: item.title, height: 360 });
-      }
-    } catch (err) {
-      console.warn("embeds err:", err);
-    }
-  }
-
+  // ───────── pending recommendations (hidden when none) ─────────
   async function bootRecs() {
     const section = document.getElementById("live-recs-section");
     const root = document.getElementById("live-recs-table");
@@ -998,8 +545,7 @@
       if (section) section.style.display = recs.length === 0 ? "none" : "";
       if (recs.length === 0) return;
       W.DenseTable.render(root, {
-        rows: recs,
-        pageSize: 25,
+        rows: recs, pageSize: 25,
         columns: [
           { key: "request_id", label: "ID", render: r => `<span class="muted">${App.escapeHtml(r.request_id.slice(-8))}</span>` },
           { key: "strategy", label: "Strategy", render: r => `<span class="pill ${r.strategy}">${App.escapeHtml(r.strategy)}</span>` },
@@ -1009,12 +555,9 @@
           { key: "est_price", label: "Est$", num: true, render: r => "$" + (r.est_price || 0).toFixed(2) },
           { key: "confidence", label: "Conf", num: true, render: r => ((r.confidence || 0) * 100).toFixed(0) + "%" },
           { key: "reason", label: "Reason", render: r => `<span class="truncate" title="${App.escapeHtml(r.reason)}">${App.escapeHtml(r.reason)}</span>` },
-          {
-            key: "actions", label: "", render: r => `
-              <button class="success" onclick="window.__sibylApprove('${r.request_id}')">✓</button>
-              <button class="danger" onclick="window.__sibylReject('${r.request_id}')">✗</button>
-            `
-          },
+          { key: "actions", label: "", render: r => `
+            <button class="success" onclick="window.__sibylApprove('${r.request_id}')">✓</button>
+            <button class="danger" onclick="window.__sibylReject('${r.request_id}')">✗</button>` },
         ],
       });
     } catch (err) {
@@ -1022,7 +565,6 @@
     }
   }
 
-  // Bind handlers used by inline buttons
   window.__sibylApprove = async function (rid) {
     if (!W.ActionPanel.confirm("Approve recommendation " + rid + "?")) return;
     await W.ActionPanel.callApi("/api/portal/approve-rec", { request_id: rid, action: "approve" }, null);
