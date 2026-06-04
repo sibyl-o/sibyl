@@ -65,6 +65,13 @@ ck "wt    git checkout other-branch  BLOCK" 2 "$(prew 'git checkout some-other')
 ck "wt    git checkout owned-branch  ALLOW" 0 "$(prew 'git checkout claude/test-tag')"
 ck "wt    git merge foo (no rule)    ALLOW" 0 "$(prew 'git merge foo')"
 
+echo "== PreToolUse guard: Rule 0 — never remove the worktree you're standing in =="
+ck "wt    remove own worktree (cwd inside)    BLOCK" 2 "$(prew "git worktree remove $WT")"
+ck "wt    remove own worktree --force         BLOCK" 2 "$(prew "git worktree remove --force $WT")"
+ck "wt    git -C main worktree remove self     BLOCK" 2 "$(prew "git -C $TMP worktree remove --force $WT")"
+ck "wt    remove a SIBLING dir (cwd outside)   ALLOW" 0 "$(prew "git worktree remove $TMP")"
+ck "main  remove a worktree from outside it    ALLOW" 0 "$(pre "git worktree remove $WT")"
+
 echo "== pre-commit guard (_session-guard.sh) =="
 git -C "$TMP" checkout -q main
 ck "main/main      pre-commit        ALLOW" 0 "$(sg "$TMP")"
