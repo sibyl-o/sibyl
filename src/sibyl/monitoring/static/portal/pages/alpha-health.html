@@ -181,7 +181,27 @@
       const conv = data.overall_conversion;
       const counter = document.getElementById("alpha-conversion-pct");
       if (counter) {
-        counter.textContent = conv == null ? "—" : (conv * 100).toFixed(1) + "%";
+        if (conv == null) {
+          counter.textContent = "—";
+        } else {
+          const pct = conv * 100;
+          counter.textContent = pct.toFixed(1) + "%";
+          // overall_conversion = auto_promotions (lessons DB) / scout_findings
+          // (research/scout-pending.md) — two different populations, so the
+          // ratio can exceed 100% (32 promos vs 12 scouted). That's NOT a true
+          // funnel conversion; flag it honestly instead of letting "266.7%"
+          // read as a healthy pass-through rate.
+          if (pct > 100) {
+            counter.classList.add("warn");
+            counter.title =
+              "Promotions outpace scouted findings — these counts come from " +
+              "different sources (lessons DB vs scout-pending.md), so this is " +
+              "not a true funnel pass-through rate.";
+          } else {
+            counter.classList.remove("warn");
+            counter.removeAttribute("title");
+          }
+        }
       }
     } catch (err) {
       stagesRoot.innerHTML = `<div class="page-error">alpha-funnel load failed: ${App.escapeHtml(err.message || String(err))}</div>`;

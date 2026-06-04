@@ -67,8 +67,8 @@
       const files = (ipc.files || []).slice(0, 30);
       document.getElementById("ipc-grid").innerHTML = files.map(f => `
         <div class="heartbeat-cell ${f.stale ? 'stale' : 'fresh'}">
-          <span class="name">${App.escapeHtml(f.name || f.path)}</span>
-          <span class="age">${App.fmtAge(f.age_s || f.age_seconds || 0)}</span>
+          <span class="name">${App.escapeHtml(f.file || f.name || f.path || "?")}</span>
+          <span class="age">${App.fmtAge(f.age_seconds ?? f.age_s ?? 0)}</span>
         </div>
       `).join("") || `<div class="muted">no IPC files</div>`;
     } catch (err) {
