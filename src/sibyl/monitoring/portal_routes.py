@@ -733,6 +733,27 @@ def _compute_hourly_buckets(runs: list[dict[str, Any]], now_epoch: float) -> lis
     return buckets
 
 
+def _downsample_equity(pnl_history: list[Any], max_points: int = 50) -> list[int]:
+    """Even-stride downsample of a book's equity series for a sparkline.
+
+    Samples across the WHOLE history (not just the tail) so a move earlier in the
+    day stays visible — the per-book Day P&L and its sparkline should agree. Flat
+    books (a few distinct equity levels) render flat, as they should.
+    """
+    series = [
+        int(h.get("equity_cents") or 0)
+        for h in pnl_history
+        if isinstance(h, dict) and h.get("equity_cents") is not None
+    ]
+    if len(series) <= max_points:
+        return series
+    step = len(series) / max_points
+    out = [series[min(len(series) - 1, int(i * step))] for i in range(max_points)]
+    # Always include the final point so the sparkline ends at current equity.
+    out[-1] = series[-1]
+    return out
+
+
 def _compute_dispatcher_split(runs: list[dict[str, Any]], now_epoch: float) -> dict[str, int]:
     """Split 24h failure count into real-vs-dispatcher noise.
 
@@ -3013,13 +3034,15 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "max_drawdown_pct": s.get("max_drawdown_pct"),
                 "trade_count": int(s.get("trade_count") or 0),
                 "win_rate": s.get("win_rate"),
-                # Sparkline source — pnl_history equity series, trimmed to
-                # last 50 points to keep payload small.
-                "sparkline": [
-                    int(h.get("equity_cents") or 0)
-                    for h in pnl_history[-50:]
-                    if isinstance(h, dict)
-                ],
+                # Sparkline source — the book's whole equity trajectory,
+                # evenly downsampled to <=50 points. Pre-fix it plotted the last
+                # 50 RAW points, which for a low-frequency book is a flat recent
+                # plateau even when the book moved earlier in the day — e.g.
+                # economics showed a -$88 DAY P&L next to a flat line because the
+                # loss (history point 291/608) was older than the last 50 samples.
+                # Sampling the full series keeps that move visible while staying
+                # cheap; flat books stay flat (a few distinct equity levels).
+                "sparkline": _downsample_equity(pnl_history),
             }
             rows.append(row)
             total_nav += equity
