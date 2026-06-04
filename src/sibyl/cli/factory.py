@@ -1560,6 +1560,19 @@ def _auto_generate_contracts(
                     "Auto-generated %d weather paper contracts via Kalshi",
                     len(weather_contracts),
                 )
+            # Freshness sidecar — the dashboard's "Weather scanner" row probes
+            # data/weather/.last_check ("scanner-driven: paper-weather"). The Kalshi
+            # auto-gen path never wrote it, so the row read "missing" even though the
+            # scan ran fine each cycle. Write it whenever discovery completes (a
+            # 0-contract scan still means "the scanner ran"), like the equity ingest.
+            from sibyl.monitoring.freshness_sidecar import write_last_check_sidecar
+
+            write_last_check_sidecar(
+                Path("data/weather"),
+                source="weather_scanner",
+                universe_size=len(weather_contracts),
+                tickers_with_signals=len(weather_contracts),
+            )
 
     # Sync paper client with real Kalshi prices for NHL/MLB/Weather
     # Defense-in-depth: dedup unambiguously-formatted binary-game contracts
