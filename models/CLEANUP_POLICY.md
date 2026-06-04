@@ -96,23 +96,26 @@ These are NEVER archived without an ADR:
 
 ```
 models/
-  _archive/                       <- new, gitignored or git-tracked TBD
+  _archive/                       <- gitignored cold storage (RESOLVED below)
     crypto_v1/
     crypto_v2/
     ...
     equities_v3/
-  registry.json                   <- still tracked
+  registry.json                   <- gitignored (ADR-011: PG is registry SoT)
   README.md
   <active_model_dirs>/
 ```
 
-Open question: should `models/_archive/` itself be gitignored or kept?
-Tracked makes recovery instant but bloats the repo. Gitignored requires
-either an `_archive/` tarball pushed to S3-equivalent storage or a
-"dead artifacts are dead, don't worry about it" stance. **Default to
-gitignoring `_archive/`** and tarballing the contents to local cold
-storage outside the repo before each prune; revisit if a recovery is
-ever actually needed.
+**RESOLVED (2026-06-04): `models/_archive/` is gitignored.** It is per-box cold
+storage of retired-but-regenerable artifacts (backed by borg, indexed in PG),
+not source. Tracking it (PR #738 did, via `git mv`) made every box's local
+`cleanup_models` archives — also `shutil.move()`'d into `models/_archive/`,
+untracked — shadow the tracked paths and **abort every `git pull`** (a recurring
+deploy collision). Nothing in `src/` reads `_archive`, the live trader loads
+config-pinned `model_dir`s (never `_archive`), and `deploy-local.sh` never pulls
+models from git — so gitignoring is zero-blast-radius. The 132 previously-tracked
+files were untracked via `git rm --cached` (kept on disk). git history retains
+the blobs, so `git show` recovery remains possible if ever needed.
 
 ## Trigger conditions
 

@@ -104,6 +104,14 @@ models/*/feature_availability.json
 # prod box committing registry churn to its own main.
 models/registry.json
 
+# Retired models are COLD STORAGE, not git. cleanup_models moves deprecated
+# dirs to models/_archive/ on each box (regenerable runtime state, backed by
+# borg, indexed in PG) — committing them (PR #738 did, via `git mv`) makes the
+# prod box's own untracked archives shadow the tracked paths and ABORT every
+# `git pull` (the recurring deploy collision). Nothing in src/ reads _archive;
+# resolves the CLEANUP_POLICY.md "gitignore or keep" open question → gitignore.
+models/_archive/
+
 # Autopilot retrain intermediates (Phase B5 of plan
 # 2026-05-18_v17-stack-comprehensive-fix-plan.md).
 # Crypto + equities autopilots produce timestamped dirs every retrain
