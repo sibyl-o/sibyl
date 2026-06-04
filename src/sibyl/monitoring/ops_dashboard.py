@@ -590,15 +590,20 @@ class DashboardDataReader:
         log_dir: str = "logs/trading",
         limit: int = 200,
         include_snapshots: bool = False,
+        events: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Read most recent lines from trade JSONL files.
 
-        ``trades.jsonl`` interleaves real trade events (``order_fill``,
-        ``order_sent``, ``settlement``) with periodic ``equity_snapshot``
-        rows used for chart data. By default the endpoint surfaces only
-        actual trade events — pre-fix the dashboard's "Recent trades"
-        pane was 95% snapshots which read as "no trading happening" even
-        when the system was actively filling.
+        ``trades.jsonl`` interleaves real trade events (``fill``, ``order``,
+        ``signal``, ``settlement``) with periodic ``equity_snapshot`` rows used
+        for chart data. By default the endpoint surfaces only actual trade events
+        — pre-fix the dashboard's "Recent trades" pane was 95% snapshots which
+        read as "no trading happening" even when the system was actively filling.
+
+        ``events`` restricts to specific event types (e.g. ``{"fill"}`` for the
+        Live fills tape). Because a sought event can sit far behind the tail when
+        a book is idle/halted, the scan window is widened when ``events`` is set,
+        so the last N matching rows are reached even if days old.
         """
         results: list[dict[str, Any]] = []
         base = self.project_root / log_dir
@@ -617,19 +622,25 @@ class DashboardDataReader:
 
         # Read more rows than ``limit`` so we still get ``limit`` actual
         # trades after filtering snapshots — typical fill:snapshot ratio
-        # is ~1:20 so 5x oversample is a safe floor.
-        scan_limit = limit if include_snapshots else max(limit * 5, 500)
+        # is ~1:20 so 5x oversample is a safe floor. When hunting a specific
+        # (often sparse/old) event set, scan the whole tail aggressively.
+        if events:
+            scan_limit, max_bytes = 50_000, 8_000_000
+        else:
+            scan_limit, max_bytes = (limit if include_snapshots else max(limit * 5, 500)), 500_000
         for cand in candidates:
             jsonl = cand / "trades.jsonl"
             if jsonl.is_file():
                 entries = self._cached_read(
                     jsonl,
-                    lambda p: self._tail_jsonl(p, scan_limit),
-                    cache_key=f"trades:{jsonl}:{scan_limit}",
+                    lambda p: self._tail_jsonl(p, scan_limit, max_bytes),
+                    cache_key=f"trades:{jsonl}:{scan_limit}:{max_bytes}",
                 )
                 results.extend(entries)
 
-        if not include_snapshots:
+        if events:
+            results = [r for r in results if r.get("event") in events]
+        elif not include_snapshots:
             results = [r for r in results if r.get("event") != "equity_snapshot"]
 
         # Sort by timestamp descending, limit
@@ -637,8 +648,17 @@ class DashboardDataReader:
         return results[:limit]
 
     @staticmethod
-    def _tail_jsonl(path: Path | None, limit: int = 200) -> list[dict[str, Any]]:
-        """Read last *limit* lines of a JSONL file efficiently."""
+    def _tail_jsonl(
+        path: Path | None, limit: int = 200, max_bytes: int = 500_000
+    ) -> list[dict[str, Any]]:
+        """Read last *limit* lines of a JSONL file efficiently.
+
+        ``max_bytes`` bounds the from-end seek window for large files. The
+        default (~500KB ≈ 3k lines) suits the recent-events view; callers
+        hunting a *rare* event (e.g. fills, which can sit thousands of lines
+        behind a wall of signal/snapshot rows when a book is halted) pass a
+        larger window so those lines are actually reached.
+        """
         if path is None or not path.is_file():
             return []
 
@@ -646,10 +666,9 @@ class DashboardDataReader:
         try:
             # Read from end — seek backwards for large files
             size = path.stat().st_size
-            if size > 1_000_000:  # >1MB: seek from end
+            if size > max_bytes:  # seek from end
                 with open(path, "rb") as f:
-                    # Read last ~500KB (generous for 200 lines)
-                    seek_pos = max(0, size - 500_000)
+                    seek_pos = max(0, size - max_bytes)
                     f.seek(seek_pos)
                     chunk = f.read().decode("utf-8", errors="replace")
                     lines = chunk.strip().splitlines()
@@ -2539,9 +2558,15 @@ def create_app(project_root: Path | None = None) -> Any:
     async def api_trades(
         limit: int = Query(200, ge=1, le=1000),
         include_snapshots: bool = Query(False),
+        event: str | None = Query(None, description="Restrict to event types, e.g. 'fill'"),
         _role: Role = require_role(Role.ANALYST),
     ) -> list[dict[str, Any]]:
-        return reader.read_trade_log(limit=limit, include_snapshots=include_snapshots)
+        # ``?event=fill`` (comma-separable) backs the Live fills tape: returns the
+        # last N fills even when a book is halted and they sit deep in the log.
+        events = {e.strip() for e in event.split(",") if e.strip()} if event else None
+        return reader.read_trade_log(
+            limit=limit, include_snapshots=include_snapshots, events=events
+        )
 
     @app.get("/api/experiments")
     async def api_experiments(

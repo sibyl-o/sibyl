@@ -90,10 +90,14 @@
       if (typeof App.flash === "function") App.flash(stream.firstElementChild);
     }
 
-    // Bootstrap from /api/trades
-    App.fetchJSON("/api/trades?limit=30").then(rows => {
-      if (Array.isArray(rows)) {
+    // Bootstrap from /api/trades — ?event=fill returns the last N FILLS even
+    // when a book is halted and the recent log tail is all signal/order rows
+    // (otherwise the 30 most-recent events are never fills → empty tape).
+    App.fetchJSON("/api/trades?limit=" + maxItems + "&event=fill").then(rows => {
+      if (Array.isArray(rows) && rows.length) {
         for (const r of rows.slice().reverse()) addItem(r, false);
+      } else if (!items.length) {
+        stream.innerHTML = `<span class="muted">no fills logged</span>`;
       }
     }).catch(() => {});
 
