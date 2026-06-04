@@ -157,7 +157,9 @@ def test_realistic_book_dollar_beta_is_sane_not_500m() -> None:
     max_hedge_contracts=5 clamp (|raw| < 5).
     """
     book = [
-        Position(contract_id="AAPL", side=Side.BUY, quantity=250, avg_entry_cents=50_000, multiplier=1)
+        Position(
+            contract_id="AAPL", side=Side.BUY, quantity=250, avg_entry_cents=50_000, multiplier=1
+        )
     ]
     strat = _strategy()
     dollar_beta_cents = strat._compute_book_dollar_beta(book)

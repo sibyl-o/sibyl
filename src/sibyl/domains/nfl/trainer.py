@@ -191,9 +191,7 @@ class NFLModelTrainer:
         # order so the downstream temporal split + early-stopping carve-out slice
         # are deterministic — otherwise X_train can land a single class and the
         # trainer raises "y_train has 1 unique classes" (a recurring CI flake).
-        result = result.reindex(
-            [gid for gid in games_df["game_id"] if gid in result.index]
-        )
+        result = result.reindex([gid for gid in games_df["game_id"] if gid in result.index])
 
         # Path 1D: inject FeatureStore-adopted candidates so retrains
         # can pick up auto-promoted DSL features (Wedge 3A loop closure).

@@ -1173,13 +1173,9 @@ async def _read_cicd_payload(project_root: Path | None = None) -> dict[str, Any]
                     # the dashboard read ~65% (11/17) when the true failure rate
                     # was a few percent. Surface cancellations separately.
                     "fail_24h": sum(
-                        1
-                        for r in last24
-                        if r.get("conclusion") in ("failure", "timed_out")
+                        1 for r in last24 if r.get("conclusion") in ("failure", "timed_out")
                     ),
-                    "cancelled_24h": sum(
-                        1 for r in last24 if r.get("conclusion") == "cancelled"
-                    ),
+                    "cancelled_24h": sum(1 for r in last24 if r.get("conclusion") == "cancelled"),
                 }
             )
         # Sort by 24h activity desc so the busiest workflows lead.

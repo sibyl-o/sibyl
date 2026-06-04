@@ -157,9 +157,7 @@ class TestReconcile:
         PaperStateReconciler(data_dir=state_dir, ledger=fake_ledger).reconcile()
         assert fake_ledger.apply_mark.call_count == 0
 
-    def test_orphan_ledger_rows_are_zeroed(
-        self, tmp_path: Path, fake_ledger: MagicMock
-    ) -> None:
+    def test_orphan_ledger_rows_are_zeroed(self, tmp_path: Path, fake_ledger: MagicMock) -> None:
         # The crypto state file self-prunes: an expired bracket vanishes from the
         # file rather than being written as a quantity:0 close, so its ledger row
         # would freeze open forever. The reconciler must zero any open ledger row
@@ -191,13 +189,15 @@ class TestReconcile:
         assert result.rows_orphaned == 1
         # The orphan A was upserted to local_qty=0 and broker-truthed to 0.
         zero_upserts = [
-            c for c in fake_ledger.upsert.call_args_list
+            c
+            for c in fake_ledger.upsert.call_args_list
             if c.kwargs.get("contract_id") == "KXBTC-26JUN0407-B62150"
         ]
         assert len(zero_upserts) == 1
         assert zero_upserts[0].kwargs["local_qty"] == 0
         zero_broker = [
-            c for c in fake_ledger.apply_broker_truth.call_args_list
+            c
+            for c in fake_ledger.apply_broker_truth.call_args_list
             if c.kwargs.get("contract_id") == "KXBTC-26JUN0407-B62150"
         ]
         assert len(zero_broker) == 1

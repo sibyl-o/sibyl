@@ -168,9 +168,7 @@ def compute_edges(
 # Kalshi correlated-bet trap (.claude/rules/kalshi-betting.md). Multi-outcome
 # types (futures with 8+ teams, fomc strikes) are NOT deduped — different
 # strikes are genuinely independent.
-_BINARY_GAME_EVENT_TYPES = frozenset(
-    {"moneyline", "win", "puck_line", "spread", "total"}
-)
+_BINARY_GAME_EVENT_TYPES = frozenset({"moneyline", "win", "puck_line", "spread", "total"})
 
 
 def _opp_edge(o: EventOpportunity) -> float:
