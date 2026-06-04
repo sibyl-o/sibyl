@@ -181,7 +181,7 @@ All bootstraps:
 | **Training** | | | |
 | `sibyl-train.service` | oneshot | timer-triggered | NFL model retraining |
 | `sibyl-train.timer` | timer | `Tue 04:00` | Weekly Tuesday retrain trigger |
-| **Serving** | | | |
+| **Agents & Proxies** | | | |
 | `sibyl-architect.service` | notify | always-on | Architecture/research agent |
 | `sibyl-options-proxy.service` | notify | always-on | Options data proxy |
 | **Ingestion** | | | |
