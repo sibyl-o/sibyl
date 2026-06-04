@@ -768,7 +768,10 @@ class TestResearchRegistry:
         registry_dir = Path(__file__).resolve().parents[3] / "research"
         from sibyl.research.registry import ResearchRegistry
 
-        reg = ResearchRegistry(registry_dir=str(registry_dir))
+        # Pin the JSON backend: this fixture asserts against the committed
+        # research/ JSON files, so it must not read PG when the ambient
+        # SIBYL_REGISTRY_BACKEND=pg leaks in from the dev/gmk environment.
+        reg = ResearchRegistry(registry_dir=str(registry_dir), backend="json")
         return {
             eid: {
                 "status": e.status,
