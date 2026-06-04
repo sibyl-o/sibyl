@@ -56,6 +56,22 @@ REQUIRED_R_PACKAGES: tuple[str, ...] = (
 )
 
 
+# The warm R worker's accelerator packages (src/sibyl/domains/_shared/r_worker.R,
+# driven by sibyl.ipc.r_bridge). Every caller falls back to NumPy/scipy when they
+# are absent, so a MISSING one is NOT a WARN — it just means the R-accelerated path
+# isn't running (the unit suite stays green on the fallback). We probe them anyway
+# and report availability as INFO so the fallback state is *visible* rather than
+# silent: the 2026-06-04 red main (#758) was a wiped renv lib silently dropping
+# `evd`, which the WARN-only required-list never surfaced. Install via
+# scripts/install_r_worker_deps.sh (USER lib; renv autoloader disabled).
+OPTIONAL_R_PACKAGES: tuple[str, ...] = (
+    "evd",  # POT/GPD tail fit — r_bridge.fit_evt (also a worker-startup library())
+    "rugarch",  # GARCH(1,1) quasi-ML — r_bridge.fit_garch
+    "copula",  # Student-t copula nu — r_bridge.fit_copula
+    "urca",  # Engle-Granger ADF — r_bridge.fit_cointegration
+)
+
+
 _LIBRARY_CALL_RE = re.compile(r"^\s*(?:library|require)\(([A-Za-z][A-Za-z0-9._]*)")
 
 
@@ -142,7 +158,7 @@ def check_r_packages() -> Finding:
             summary="Rscript not on PATH; off-host check skipped",
         )
 
-    probe = _probe_r_packages(REQUIRED_R_PACKAGES)
+    probe = _probe_r_packages(REQUIRED_R_PACKAGES + OPTIONAL_R_PACKAGES)
     if not probe:
         return Finding(
             surface="deps/r_packages",
@@ -152,8 +168,14 @@ def check_r_packages() -> Finding:
             summary="Rscript probe returned no rows (R install broken?); skipped",
         )
 
-    missing = sorted(p for p, v in probe.items() if v is None)
-    present = {p: v for p, v in probe.items() if v is not None}
+    missing = sorted(p for p, v in probe.items() if v is None and p in REQUIRED_R_PACKAGES)
+    present = {p: v for p, v in probe.items() if v is not None and p in REQUIRED_R_PACKAGES}
+
+    # Accelerator (optional) packages: report-only, never WARN. This makes the
+    # R-worker fallback state visible — `accelerators_missing` non-empty means
+    # CI/the host is running the NumPy/scipy fallback for those paths, not R.
+    accelerators = {p: probe.get(p) for p in OPTIONAL_R_PACKAGES}
+    accel_missing = sorted(p for p, v in accelerators.items() if v is None)
 
     # Host isn't set up to run sibyl R at all (0 packages installed) →
     # treat as off-host. The check is meant to catch DRIFT (host had
@@ -187,16 +209,28 @@ def check_r_packages() -> Finding:
                 "missing": missing,
                 "present": present,
                 "required_count": len(REQUIRED_R_PACKAGES),
+                "accelerators": accelerators,
+                "accelerators_missing": accel_missing,
             },
             remediation=(
                 "run `bash scripts/install_gmk_r_deps.sh` (or copy + run on the affected host)"
             ),
         )
+    accel_note = (
+        f"; {len(accel_missing)} accelerator(s) on fallback: {', '.join(accel_missing)}"
+        if accel_missing
+        else "; all R-worker accelerators live"
+    )
     return Finding(
         surface="deps/r_packages",
         check_id="every_imported_r_pkg_installed",
         severity="info",
         ok=True,
-        summary=(f"all {len(REQUIRED_R_PACKAGES)} required R packages installed"),
-        detail={"present": present, "required_count": len(REQUIRED_R_PACKAGES)},
+        summary=(f"all {len(REQUIRED_R_PACKAGES)} required R packages installed{accel_note}"),
+        detail={
+            "present": present,
+            "required_count": len(REQUIRED_R_PACKAGES),
+            "accelerators": accelerators,
+            "accelerators_missing": accel_missing,
+        },
     )

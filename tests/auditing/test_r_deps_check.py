@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from sibyl.auditing.checks.r_deps import (
+    OPTIONAL_R_PACKAGES,
     REQUIRED_R_PACKAGES,
     _inventory_r_libraries,
     check_r_packages,
@@ -124,12 +125,49 @@ def test_required_packages_covers_every_library_call_in_src() -> None:
     without `foo` being added to REQUIRED_R_PACKAGES, this test fails
     and forces the operator to either add it or justify the omission."""
     referenced = _inventory_r_libraries()
-    required = set(REQUIRED_R_PACKAGES)
-    new_imports = referenced - required
+    classified = set(REQUIRED_R_PACKAGES) | set(OPTIONAL_R_PACKAGES)
+    new_imports = referenced - classified
     assert not new_imports, (
-        f"R packages imported in src/ but not in REQUIRED_R_PACKAGES "
-        f"(add to r_deps.py:REQUIRED_R_PACKAGES): {sorted(new_imports)}"
+        f"R packages imported in src/ but not classified in r_deps.py "
+        f"(add to REQUIRED_R_PACKAGES, or OPTIONAL_R_PACKAGES if a graceful-"
+        f"fallback accelerator): {sorted(new_imports)}"
     )
+
+
+def test_required_and_optional_tiers_are_disjoint() -> None:
+    """A package is either a hard dep (WARN if missing) or a graceful
+    accelerator (INFO) — never both."""
+    assert not (set(REQUIRED_R_PACKAGES) & set(OPTIONAL_R_PACKAGES))
+
+
+def test_optional_missing_does_not_warn_and_is_reported() -> None:
+    """Accelerator (optional) packages missing → still INFO-OK, but their
+    fallback state is surfaced in the summary + detail (observability, #758)."""
+    fake_probe = dict.fromkeys(REQUIRED_R_PACKAGES, "1.0.0")
+    fake_probe.update(dict.fromkeys(OPTIONAL_R_PACKAGES, None))  # all on fallback
+    with (
+        patch("sibyl.auditing.checks.r_deps.shutil.which", lambda _: "/usr/bin/Rscript"),
+        patch("sibyl.auditing.checks.r_deps._probe_r_packages", return_value=fake_probe),
+    ):
+        f = check_r_packages()
+    assert f.ok is True
+    assert f.severity == "info"  # missing accelerators never WARN
+    assert "fallback" in f.summary
+    assert set(f.detail["accelerators_missing"]) == set(OPTIONAL_R_PACKAGES)
+
+
+def test_optional_present_reported_as_live() -> None:
+    """When the accelerators are installed, the check says so."""
+    fake_probe = dict.fromkeys(REQUIRED_R_PACKAGES, "1.0.0")
+    fake_probe.update(dict.fromkeys(OPTIONAL_R_PACKAGES, "2.0.0"))
+    with (
+        patch("sibyl.auditing.checks.r_deps.shutil.which", lambda _: "/usr/bin/Rscript"),
+        patch("sibyl.auditing.checks.r_deps._probe_r_packages", return_value=fake_probe),
+    ):
+        f = check_r_packages()
+    assert f.ok is True
+    assert f.detail["accelerators_missing"] == []
+    assert "live" in f.summary
 
 
 # ── Live-repo regression ───────────────────────────────────────────
