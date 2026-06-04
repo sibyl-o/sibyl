@@ -46,8 +46,9 @@
         <string>08-18</string>
         <key>SIBYL_AUTODEV_DAYS</key>
         <string>1-5</string>
+        <!-- PR-only (2026-06-04): autodev opens PRs for human review; no auto-merge. Set to 1 to re-enable. -->
         <key>SIBYL_AUTODEV_AUTOMERGE</key>
-        <string>1</string>
+        <string>0</string>
         <key>UV_FROZEN</key>
         <string>1</string>
     </dict>
