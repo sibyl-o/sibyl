@@ -327,6 +327,17 @@ jobs:
           key: pytest-${{ runner.os }}-${{ runner.name }}--deep-${{ github.sha }}
           restore-keys: |
             pytest-${{ runner.os }}-${{ runner.name }}--deep-
+      - name: Guard — torch present + DL tests collect (no silent skip)
+        # The whole point of this job is to actually RUN the torch-gated DL
+        # tests. If the `deep` extra breaks, every importorskip("torch") file
+        # would skip and this job would pass GREEN with ZERO DL coverage — the
+        # exact 2026-06-02 blind spot. Fail loudly instead (CI audit 2026-06-04).
+        run: |
+          uv run python -c "import torch; print('torch', torch.__version__)"
+          n=$(uv run pytest tests/unit/domains/crypto tests/unit/domains/equities/dl_experts \
+                --collect-only -q -p no:randomly -m 'not integration' 2>/dev/null | grep -cE '::')
+          echo "DL tests collected: $n"
+          test "$n" -ge 50 || { echo "::error::only $n DL tests collected — deep extra broken?"; exit 1; }
       - name: pytest (deep — torch-gated DL experts)
         # Scoped to the dirs/files containing the ~20 importorskip("torch")
         # files (11 crypto + 6 equities + 2 learning + 1 scripts; counts as of

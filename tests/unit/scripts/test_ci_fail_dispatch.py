@@ -225,6 +225,20 @@ class TestDispatch:
         assert second["reason"] == "already_dispatched"
         assert len(spawned) == 1, "second dispatch must not spawn the fixer"
 
+        # COR-6: a DIFFERENT run_id (the other gating workflow, CI vs Test) on
+        # the SAME commit must also be deduped — only one fixer per commit.
+        third = _mod.dispatch(
+            run_id=99,  # different run_id (e.g. the Test workflow's run)
+            workflow="Test",
+            commit_sha="a" * 40,  # same commit
+            head_branch="main",
+            repo="me/sibyl",
+            dispatch_dir=tmp_path,
+        )
+        assert third["dispatched"] is False
+        assert third["reason"] == "already_dispatched_for_sha"
+        assert len(spawned) == 1, "cross-workflow re-dispatch must not spawn a 2nd fixer"
+
     def test_dry_run_does_not_write_manifest(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
