@@ -783,3 +783,110 @@ class TestHeartbeatEchoHandling:
 
         d._poll_once()
         d._handle_notify.assert_called_once_with('{"id":1,"event_type":"trip"}')
+
+
+# ── LLM-diff corruption hardening (trip #324, 2026-06-04) ──────────────
+#
+# Economics trip #324's auto-investigation produced a CORRECT fix but
+# emitted it as a unified diff whose blank CONTEXT line lost its leading
+# space (a markdown round-trip / LLM artifact). `git apply` reported
+# "corrupt patch at line 38" and the good fix died as investigation_only.
+# These tests pin the repair: blank hunk-body lines are re-spaced before
+# the apply check, so a well-reasoned diff isn't lost to serialization.
+
+
+class TestDiffCorruptionHardening:
+    def _corrupt_blank_context_diff(self, repo: Path) -> str:
+        """A real git diff against a file with a blank line, then strip the
+        leading space off the blank CONTEXT line (the #324 corruption)."""
+        f = repo / "MULTI.md"
+        f.write_text("one\n\nthree\n")  # line 2 is intentionally blank
+        subprocess.run(["git", "add", "MULTI.md"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "multi"], cwd=repo, check=True)
+        f.write_text("one\n\nTHREE\n")  # change line 3; line 2 stays blank context
+        diff = subprocess.run(
+            ["git", "diff", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        f.write_text("one\n\nthree\n")  # restore working copy
+        # git emits the blank context line as " \n" (leading space); the
+        # corruption is its loss → a bare "\n".
+        assert " \n" in diff, "expected a blank context line in the diff"
+        corrupt = diff.replace(" \n", "\n")
+        return corrupt
+
+    def test_corrupt_blank_context_line_normalized_and_applies(
+        self, tmp_repo, artifact_dir
+    ) -> None:
+        corrupt = self._corrupt_blank_context_diff(tmp_repo)
+        response = f"Root cause: line 3.\n\n```diff\n{corrupt}```\n"
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response=response
+        )
+        extracted = sub._extract_unified_diff(response)
+        assert extracted is not None
+        # The blank hunk-body line must be re-spaced (no bare empty line
+        # inside the hunk) and the patch must now pass git apply --check.
+        assert sub._patch_applies(extracted) is True
+
+    def test_miscounted_hunk_header_applies_via_recount(self, tmp_repo, artifact_dir) -> None:
+        """Faithful trip-#324 reproduction: a diff whose @@ line-counts are
+        wrong (the LLM declared more body lines than it emitted) fails plain
+        ``git apply`` with 'corrupt patch at line N'. The --recount flag in
+        _patch_applies must recompute the counts so the otherwise-correct
+        fix is not lost to investigation_only."""
+        target = tmp_repo / "TARGET.md"
+        original = target.read_text()
+        target.write_text("alpha\nBETA\ngamma\n")
+        diff = subprocess.run(
+            ["git", "diff", "HEAD"],
+            cwd=tmp_repo,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        target.write_text(original)
+        # Mangle the hunk header counts (as #324's LLM did): claim 99 lines.
+        corrupt = diff.replace("@@ -1,3 +1,3 @@", "@@ -1,6 +1,99 @@")
+        assert "@@ -1,6 +1,99 @@" in corrupt
+
+        sub, _, _ = _make_subscriber(repo=tmp_repo, artifact_dir=artifact_dir)
+        extracted = sub._extract_unified_diff(f"```diff\n{corrupt}```\n")
+        assert extracted is not None
+        # Plain `git apply --check` would fail 'corrupt patch'; --recount
+        # rescues it.
+        assert sub._patch_applies(extracted) is True
+
+    def test_normalize_diff_respaces_blank_hunk_lines(self, tmp_repo, artifact_dir) -> None:
+        sub, _, _ = _make_subscriber(repo=tmp_repo, artifact_dir=artifact_dir)
+        patch = (
+            "--- a/x.py\n"
+            "+++ b/x.py\n"
+            "@@ -1,3 +1,3 @@\n"
+            " import os\n"
+            "\n"  # blank CONTEXT line, corrupted (no leading space)
+            "-old = 1\n"
+            "+new = 1\n"
+        )
+        fixed = sub._normalize_diff(patch)
+        lines = fixed.split("\n")
+        # The blank context line (between the @@ and the -/+ lines) is now " ".
+        assert " import os" in lines
+        assert lines[lines.index(" import os") + 1] == " "
+        # Header lines untouched.
+        assert "--- a/x.py" in lines
+        assert "@@ -1,3 +1,3 @@" in lines
+
+    def test_normalize_diff_preserves_trailing_newline_and_headers(
+        self, tmp_repo, artifact_dir
+    ) -> None:
+        sub, _, _ = _make_subscriber(repo=tmp_repo, artifact_dir=artifact_dir)
+        # A genuinely-empty line OUTSIDE any hunk (between two file headers)
+        # must NOT be turned into a space — only hunk-body blanks are repaired.
+        patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
+        fixed = sub._normalize_diff(patch)
+        assert fixed.endswith("\n")
+        assert fixed.count("\n") == patch.count("\n")  # no spurious lines added

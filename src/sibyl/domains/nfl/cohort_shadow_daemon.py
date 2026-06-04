@@ -248,18 +248,38 @@ class NFLCohortShadowDaemon:
         stays unit-testable without the NFLMarketScanner / NFLFeatureExtractor
         constructor signatures (which require a Kalshi client + PG conn
         not available in the test sandbox).
+
+        Missing-model resilience (gmk 2026-06-04): a single member whose
+        model dir is absent (``FileNotFoundError``) is **skipped with a
+        warning**, not fatal — the cohort runs with whichever members
+        load. Aborting all three because one was missing (config listed
+        ``nfl_bayesian`` while only ``nfl_bayesian_v1`` was on disk) is
+        what caused the daemon to exit-0 → Restart= storm → start-limit-hit.
+        Genuine config bugs (unknown ``model_kind``, missing
+        ``bayesian_loader_cls``) still raise — they are not recoverable by
+        retrying and the operator must fix the config.
         """
         from sibyl.domains.shared.tabular_single_expert import (
             TabularSingleExpertPredictor,
         )
 
-        return [
-            TabularSingleExpertPredictor(
-                model_id=p["model_id"],
-                domain="nfl",
-                models_root=config.models_root,
-                model_kind=p.get("model_kind"),  # type: ignore[arg-type]
-                bayesian_loader_cls=bayesian_loader_cls,
-            )
-            for p in config.predictors
-        ]
+        predictors: list[Any] = []
+        for p in config.predictors:
+            try:
+                predictors.append(
+                    TabularSingleExpertPredictor(
+                        model_id=p["model_id"],
+                        domain="nfl",
+                        models_root=config.models_root,
+                        model_kind=p.get("model_kind"),  # type: ignore[arg-type]
+                        bayesian_loader_cls=bayesian_loader_cls,
+                    )
+                )
+            except FileNotFoundError as exc:
+                logger.warning(
+                    "nfl cohort: skipping predictor %r — model artifact missing "
+                    "(%s). Cohort continues with the remaining members.",
+                    p.get("model_id"),
+                    exc,
+                )
+        return predictors

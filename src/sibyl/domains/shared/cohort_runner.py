@@ -24,9 +24,11 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from sibyl.markets.base import Side
 from sibyl.trading.signal import Signal
@@ -37,6 +39,68 @@ if TYPE_CHECKING:
     )
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
+
+
+class CohortNotReadyError(RuntimeError):
+    """Raised by :func:`load_cohort_until_ready` only when ``max_attempts``
+    is exhausted (a test bound). Production passes ``max_attempts=None`` and
+    never sees this — it idles indefinitely instead."""
+
+
+def load_cohort_until_ready(
+    *,
+    config_path: Path,
+    attempt: Callable[[], _T | None],
+    log: logging.Logger,
+    recheck_seconds: int = 300,
+    sleeper: Callable[[float], None] = time.sleep,
+    max_attempts: int | None = None,
+) -> _T:
+    """Resolve a cohort's payload, idling IN PLACE (never exiting) until ready.
+
+    ``attempt()`` returns the loaded payload (e.g. ``(config, predictors)``)
+    when the cohort is ready, or a falsy value (``None`` / empty list) when it
+    is not (config not staged, zero predictors loaded). It may raise for a
+    genuine non-recoverable config error — that propagates so the unit
+    surfaces a real failure instead of idling on a typo.
+
+    **Why idle instead of exit-0?** The cohort systemd units are
+    ``Restart=always`` (postmortem 2026-05-13 §C3: a daemon that exits 0 on a
+    recoverable error must always-restart or it silently stays down). But a
+    clean exit-0 under ``Restart=always`` restart-STORMS to ``start-limit-hit``
+    (the NFL cohort flap, 2026-06-04). Staying alive + re-checking squares the
+    circle: no storm, no silent-down, and it self-heals the instant the
+    operator stages the config / trains the model — no manual restart needed.
+
+    ``max_attempts`` bounds the loop for tests; production passes ``None``.
+    """
+    attempts = 0
+    while True:
+        if config_path.is_file():
+            payload = attempt()
+            if payload:
+                return payload
+            log.warning(
+                "cohort not ready (no predictors loaded from %s) — idling, "
+                "recheck in %ds (Restart=always-safe, no exit-0 storm)",
+                config_path,
+                recheck_seconds,
+            )
+        else:
+            log.warning(
+                "cohort config %s not staged — idling, recheck in %ds "
+                "(Restart=always-safe, no exit-0 storm)",
+                config_path,
+                recheck_seconds,
+            )
+        attempts += 1
+        if max_attempts is not None and attempts >= max_attempts:
+            raise CohortNotReadyError(
+                f"cohort not ready after {attempts} attempt(s) (config={config_path})"
+            )
+        sleeper(recheck_seconds)
 
 
 COHORT_DECISION_TAG: str = "shadow_record"

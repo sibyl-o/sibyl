@@ -845,8 +845,44 @@ auto-clear kill switches or that disable risk gates.
         for match in self._DIFF_RE.finditer(response):
             block = match.group(1).strip()
             if block.startswith("diff --git") or block.startswith("--- "):
-                return block + "\n"
+                return self._normalize_diff(block + "\n")
         return None
+
+    @staticmethod
+    def _normalize_diff(patch: str) -> str:
+        """Repair the most common LLM unified-diff corruption.
+
+        Blank CONTEXT lines inside a hunk must start with a single space;
+        an LLM (or a markdown round-trip that strips trailing whitespace)
+        often emits them as a bare empty line, which ``git apply`` rejects
+        as ``corrupt patch at line N``. Re-add the leading space to empty
+        lines that fall inside a hunk body, while leaving genuinely-empty
+        lines outside hunks (and the trailing newline) untouched.
+
+        This pairs with the ``--recount`` flag in :meth:`_patch_applies`:
+        ``--recount`` forgives wrong ``@@`` line counts (the trip #324
+        failure), this forgives lost-space blank lines. Between them the
+        two cover the corruptions that otherwise sink an otherwise-correct
+        auto-investigation diff into ``investigation_only``.
+        """
+        lines = patch.split("\n")
+        trailing_nl = bool(lines) and lines[-1] == ""
+        body = lines[:-1] if trailing_nl else lines
+        out: list[str] = []
+        in_hunk = False
+        for ln in body:
+            if ln.startswith("@@"):
+                in_hunk = True
+            elif ln.startswith(("diff --git", "--- ", "+++ ", "index ")):
+                in_hunk = False
+            if in_hunk and ln == "":
+                out.append(" ")
+            else:
+                out.append(ln)
+        result = "\n".join(out)
+        if trailing_nl:
+            result += "\n"
+        return result
 
     def _patch_applies(self, patch: str) -> bool:
         """``git apply --check`` against the current repo working tree."""
@@ -878,8 +914,13 @@ auto-clear kill switches or that disable risk gates.
                 )
             except (FileNotFoundError, subprocess.TimeoutExpired):
                 pass  # refresh is an optimization; the apply check is authoritative
+            # --recount: forgive wrong @@ hunk line-counts, the trip #324
+            # corruption (LLM declared "@@ -1644,6 +1644,33 @@" but emitted a
+            # different number of body lines → "corrupt patch at line 38").
+            # git recomputes the counts from the body instead of failing the
+            # parse. Pairs with _normalize_diff() (lost-space blank lines).
             proc = self._subprocess_runner(
-                [_DEFAULT_GIT_BIN, "apply", "--check", "--3way", patch_path],
+                [_DEFAULT_GIT_BIN, "apply", "--check", "--recount", "--3way", patch_path],
                 cwd=str(self._repo_dir),
                 capture_output=True,
                 text=True,

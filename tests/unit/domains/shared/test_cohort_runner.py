@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
 from sibyl.domains.shared.cohort_runner import (
+    CohortNotReadyError,
     CohortRecordResult,
     TabularCohortShadowRunner,
+    load_cohort_until_ready,
 )
 
 
@@ -113,3 +116,89 @@ class TestConstructionInvariants:
         assert len(results) == 2
         assert all(isinstance(r, CohortRecordResult) for r in results)
         assert all(r.recorded for r in results)
+
+
+# ── load_cohort_until_ready — idle-instead-of-exit-0 (NFL flap 2026-06-04) ──
+
+
+class TestLoadCohortUntilReady:
+    """The entrypoint must idle in place (never exit-0) on a staging gap so a
+    Restart=always unit doesn't restart-storm to start-limit-hit (§C3)."""
+
+    def test_returns_immediately_when_ready(self, tmp_path) -> None:
+        cfg = tmp_path / "c.toml"
+        cfg.write_text("x = 1\n")
+        slept: list[float] = []
+        out = load_cohort_until_ready(
+            config_path=cfg,
+            attempt=lambda: ("config", ["p1", "p2"]),
+            log=logging.getLogger("t"),
+            sleeper=slept.append,
+        )
+        assert out == ("config", ["p1", "p2"])
+        assert slept == []  # ready first try → never slept
+
+    def test_idles_while_config_missing_then_self_heals(self, tmp_path) -> None:
+        cfg = tmp_path / "c.toml"  # does NOT exist yet
+        slept: list[float] = []
+
+        def _sleeper(_s: float) -> None:
+            slept.append(_s)
+            if len(slept) == 2:  # operator "stages" the config mid-idle
+                cfg.write_text("x = 1\n")
+
+        out = load_cohort_until_ready(
+            config_path=cfg,
+            attempt=lambda: ("config", ["p1"]),
+            log=logging.getLogger("t"),
+            recheck_seconds=300,
+            sleeper=_sleeper,
+        )
+        assert out == ("config", ["p1"])
+        assert slept == [300, 300]  # idled twice, then config appeared
+
+    def test_idles_while_predictors_empty(self, tmp_path) -> None:
+        cfg = tmp_path / "c.toml"
+        cfg.write_text("x = 1\n")
+        calls = {"n": 0}
+        slept: list[float] = []
+
+        def _attempt():
+            calls["n"] += 1
+            return ("config", ["p1"]) if calls["n"] >= 3 else None  # empty twice
+
+        out = load_cohort_until_ready(
+            config_path=cfg,
+            attempt=_attempt,
+            log=logging.getLogger("t"),
+            sleeper=slept.append,
+        )
+        assert out == ("config", ["p1"])
+        assert len(slept) == 2  # idled until predictors loaded
+
+    def test_max_attempts_bounds_the_idle(self, tmp_path) -> None:
+        cfg = tmp_path / "c.toml"  # never staged
+        with pytest.raises(CohortNotReadyError):
+            load_cohort_until_ready(
+                config_path=cfg,
+                attempt=lambda: None,
+                log=logging.getLogger("t"),
+                sleeper=lambda _s: None,
+                max_attempts=3,
+            )
+
+    def test_real_config_error_propagates(self, tmp_path) -> None:
+        cfg = tmp_path / "c.toml"
+        cfg.write_text("malformed\n")
+
+        def _attempt():
+            raise ValueError("bad toml")
+
+        # A genuine config error must surface, not idle forever.
+        with pytest.raises(ValueError, match="bad toml"):
+            load_cohort_until_ready(
+                config_path=cfg,
+                attempt=_attempt,
+                log=logging.getLogger("t"),
+                sleeper=lambda _s: None,
+            )
