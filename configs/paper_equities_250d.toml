@@ -20,12 +20,17 @@ enforce_kill_switch = true
 enforce_position_limits = true
 
 [strategy.directional]
+enabled = false
+
+# 250-day holding horizon (design notes in configs/paper_equities.toml).
+[strategy.equities_value]
 enabled = true
-min_edge_cents = 0
-max_contracts_per_signal = 1
-kelly_fraction_cap = 0.10
-use_meta_labeling = false
-round_trip_cost_cents = 0
+model_dir = "models/equities_v7"
+top_n = 20
+max_holding_days = 250
+round_trip_cost_bps = 5.0
+bankroll_dollars = 25000.0
+state_path = "data/paper_equities_250d_state.json"
 
 [monitoring]
 log_trades = true
@@ -40,7 +45,7 @@ data_dir = "data/equities"
 [trader]
 mode = "paper"
 domain = "equities"
-exchange = "alpaca"
+exchange = "paper"  # isolated PaperMarketClient — see configs/paper_equities.toml
 poll_interval_seconds = 86400.0
 paper_spread_cents = 2
 paper_slippage_cents = 0

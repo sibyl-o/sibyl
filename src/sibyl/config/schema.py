@@ -467,6 +467,32 @@ class FuturesStrategyConfig:
 
 
 @dataclass
+class EquitiesValueStrategyConfig:
+    """Per-cycle equities value-rebalance parameters (holding-horizon soak).
+
+    Maps to ``[strategy.equities_value]`` in TOML. When ``enabled``, the equities
+    paper trader uses :class:`sibyl.trading.equities_value.
+    EquitiesValueRebalanceStrategy` instead of the prediction-market
+    DirectionalStrategy. The 6 ``sibyl-paper-equities*`` services share one model
+    and differ ONLY by ``max_holding_days`` (the holding horizon under test). The
+    strategy keeps its own isolated dollar NAV ledger (``state_path``) and places
+    no broker orders, so it never conflicts with Festina's shared Alpaca book.
+    """
+
+    enabled: bool = False  # opt-in — when False the equities trader stays directional
+    model_dir: str = "models/equities_v7"
+    top_n: int = 20
+    max_holding_days: int = 252  # the per-horizon knob (30/60/90/120/250)
+    min_piotroski: int = 5
+    min_altman_z: float = 2.0
+    max_sector_pct: float = 0.25
+    include_adrs: bool = False
+    bankroll_dollars: float = 25_000.0
+    round_trip_cost_bps: float = 5.0  # per-side cost; keeps short vs long horizons honest
+    state_path: str = ""  # isolated ledger JSON; e.g. data/paper_equities_30d_state.json
+
+
+@dataclass
 class StrategyConfigs:
     """All strategy configurations."""
 
@@ -488,6 +514,9 @@ class StrategyConfigs:
         default_factory=MeanReversionStrategyConfig,
     )
     futures: FuturesStrategyConfig = field(default_factory=FuturesStrategyConfig)
+    equities_value: EquitiesValueStrategyConfig = field(
+        default_factory=EquitiesValueStrategyConfig,
+    )
 
 
 @dataclass
