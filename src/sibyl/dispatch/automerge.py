@@ -18,6 +18,7 @@ is testable without GitHub.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -90,33 +91,61 @@ def classify_diff(changed_paths: Iterable[str]) -> str:
 GhRunner = Callable[[list[str]], "tuple[int, str, str]"]
 
 
+def _wait_for_ci(
+    pr_ref: str,
+    gh_runner: GhRunner,
+    *,
+    sleep_fn: Callable[[float], None],
+    register_attempts: int = 12,
+    register_sleep_s: float = 20.0,
+) -> tuple[bool, str]:
+    """Block on full CI, tolerating the registration race.
+
+    ``gh pr checks --watch`` blocks until checks complete — BUT on a
+    just-opened PR the checks often aren't registered yet, in which case
+    gh prints "no checks reported" and returns immediately (non-zero).
+    Taking that at face value falsely marks every fresh PR ``ci_failed``.
+    So: if we see the no-checks signal, wait and retry until checks appear
+    (bounded), then let ``--watch`` do its real blocking. Returns
+    ``(green, detail)``.
+    """
+    for _ in range(register_attempts):
+        rc, out, err = gh_runner(["pr", "checks", pr_ref, "--watch"])
+        text = f"{out}\n{err}".lower()
+        if "no check" in text:  # checks not registered yet → wait + retry
+            sleep_fn(register_sleep_s)
+            continue
+        return rc == 0, f"gh pr checks rc={rc}"
+    return False, "checks never registered within budget"
+
+
 def maybe_automerge(
     pr_ref: str,
     changed_paths: Iterable[str],
     *,
     gh_runner: GhRunner,
     do_merge: bool = True,
+    sleep_fn: Callable[[float], None] | None = None,
 ) -> MergeDecision:
     """Decide and (optionally) execute an auto-merge.
 
     Steps: classify → (if not safe, leave as draft) → block on full CI
-    via ``gh pr checks --watch`` → (if green) ``gh pr merge --squash``.
+    via :func:`_wait_for_ci` (``gh pr checks --watch`` + registration-race
+    tolerance) → (if green) ``gh pr merge --squash``.
 
     ``do_merge=False`` stops after the CI check and reports
     ``"would_merge"`` (used for dry-run verification).
     """
+    sleep_fn = sleep_fn or time.sleep
     classification = classify_diff(changed_paths)
     if classification != SAFE:
         logger.info("pr %s classified needs_human — leaving as draft", pr_ref)
         return MergeDecision("left_as_draft", classification, "diff touches non-allowlisted paths")
 
-    # Block until all checks complete; exit 0 ⇒ all passed.
-    rc, out, err = gh_runner(["pr", "checks", pr_ref, "--watch"])
-    if rc != 0:
-        logger.warning(
-            "pr %s CI not green (gh pr checks rc=%d): %s", pr_ref, rc, (err or out)[:200]
-        )
-        return MergeDecision("ci_failed", classification, f"gh pr checks rc={rc}")
+    green, detail = _wait_for_ci(pr_ref, gh_runner, sleep_fn=sleep_fn)
+    if not green:
+        logger.warning("pr %s CI not green: %s", pr_ref, detail)
+        return MergeDecision("ci_failed", classification, detail)
 
     if not do_merge:
         return MergeDecision("would_merge", classification, "CI green; merge suppressed (dry-run)")

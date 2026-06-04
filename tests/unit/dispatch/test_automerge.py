@@ -101,3 +101,34 @@ def test_dry_run_stops_at_would_merge() -> None:
     dec = am.maybe_automerge("123", ["docs/x.md"], gh_runner=run, do_merge=False)
     assert dec.action == "would_merge"
     assert [c[1] for c in run.calls] == ["checks"]
+
+
+def test_waits_through_check_registration_race() -> None:
+    """REGRESSION: a just-opened PR often has no checks registered yet, so
+    `gh pr checks --watch` returns 'no checks' immediately. We must wait +
+    retry until checks appear, not falsely mark it ci_failed."""
+    state = {"checks": 0}
+
+    def run(args):
+        if args[1] == "checks":
+            state["checks"] += 1
+            if state["checks"] == 1:
+                return (1, "", "no checks reported on the 'claude/x' branch")
+            return (0, "all checks passed", "")
+        return (0, "merged", "")  # merge
+
+    slept: list[float] = []
+    dec = am.maybe_automerge("123", ["docs/x.md"], gh_runner=run, sleep_fn=slept.append)
+    assert dec.action == "merged"
+    assert state["checks"] == 2  # retried once after the no-checks race
+    assert slept == [20.0]
+
+
+def test_gives_up_if_checks_never_register() -> None:
+    def run(args):
+        if args[1] == "checks":
+            return (1, "", "no checks reported")
+        return (0, "", "")
+
+    dec = am.maybe_automerge("123", ["docs/x.md"], gh_runner=run, sleep_fn=lambda s: None)
+    assert dec.action == "ci_failed"
