@@ -39,6 +39,10 @@ append-only README edit. Tagged `(auto-dev)` so `scripts/todos_to_dispatch.py` e
 **README sync (edit existing, append-only):**
 - [ ] **AD-20 (P3) — Sync monitoring README.** Append rows to `src/sibyl/monitoring/README.md` for `alpha_funnel.py` per-domain breakdown (#578) and the risk-lens panel (#572). Append-only; don't mutate existing rows. (auto-dev)
 
+**Dead-code-audit follow-ups (2026-06-04 — safe, well-scoped):**
+- [ ] **AD-21 (P3) — Fix `TestPaperCryptoConfig` silent skip.** `tests/integration/test_config_wiring.py:29` loads `CONFIG_DIR / "paper_crypto_v12.toml"` where `CONFIG_DIR = configs/`, but `paper_crypto_v12.toml` now lives only in `configs/.archive/` — so the whole class silently `skip`s and no longer guards crypto config wiring. Fix: repoint the test to `configs/.archive/paper_crypto_v12.toml` (the archived source of truth) so it runs again; keep all existing assertions. Verify it stops skipping with `uv run pytest tests/integration/test_config_wiring.py::TestPaperCryptoConfig -rs`. (auto-dev)
+- [ ] **AD-22 (P4) — Repoint the `crypto_v6` write-trap default.** `sibyl flow crypto-train` defaults `--output` to `models/crypto_v6` (`cli/__init__.py:1111`, `prefect_flows.py:220`) — a `deprecated` model dir; a manual run with no `--output` silently regenerates the dead dir. Change both defaults to the current production crypto model dir (`models/crypto_v16b`) or require `--output` explicitly. Add/extend a CLI default test. (auto-dev)
+
 ---
 
 ## Open — Session 2026-06-01 (codebase-wide TODO discovery sweep)

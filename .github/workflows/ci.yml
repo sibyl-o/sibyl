@@ -76,6 +76,12 @@ jobs:
         # Restart=on-failure unless explicitly exempted (postmortem
         # 2026-05-13 §Component 3).
         run: python3 scripts/check_restart_policy.py
+      - name: check-orphan-subscribers
+        # 2026-06-04 dead-code audit: refuse a NEW SettlementBus subscriber
+        # (defines on_settlement) that is never constructed/subscribed in src/
+        # — the ModelPerformanceMonitor dead-weight shape. Existing orphans are
+        # grandfathered in scripts/check_orphan_subscribers.baseline.txt.
+        run: python3 scripts/check_orphan_subscribers.py
       - name: check-deselect-ttl
         # 2026-05-21 Tier-2: every CI integration --ignore= entry must
         # have a non-expired TTL in .github/deselect-ttls.yaml.
