@@ -18,10 +18,11 @@ than its physics-driven threshold:
   * Festina runs weekly → 7d ceiling for the OCaml ones
   * Nightly UW/FMP scorers → 24h ceiling
 
-OCaml emitters (Phase B #15) don't exist yet, so vol_term/vrp/
-stress_headroom artifacts are expected-missing today. The check still
-emits WARN per source (not INFO) so the operator sees the tally; once
-PR #15 lands those will flip to INFO and stay there.
+All 10 sources now have shipping emitters: the OCaml-fed trio is written
+by sibyl-festina-ocaml-scoring and accumulation/analyst/fundamentals by
+sibyl-festina-{accumulation,analyst,fundamentals}. A source's WARN here
+therefore means its scoring timer is genuinely stale/down, not that the
+emitter is unbuilt.
 """
 
 from __future__ import annotations
@@ -40,8 +41,7 @@ logger = logging.getLogger(__name__)
 # Per-source freshness ceilings in seconds. Sources not in this dict
 # fall back to a 7-day default (matches Festina's weekly cadence).
 _SOURCE_THRESHOLDS_S: dict[str, int] = {
-    # OCaml-fed: nightly via sibyl-festina-ocaml-scoring.timer (writers don't
-    # exist yet — Phase B #15)
+    # OCaml-fed: nightly via sibyl-festina-ocaml-scoring.timer
     "vol_term": 86400,
     "vrp": 86400,
     "stress_headroom": 86400,
@@ -232,13 +232,14 @@ _WEIGHT_CLAMP_THRESHOLD_DAYS = 30
     check_id="weight_not_clamped_at_zero",
     description=(
         "no Festina source has had its DEFAULT weight at 0.0 for >30 days "
-        "without a corresponding source-stats record. Catches dead emitters: "
-        "vol_term/vrp/stress_headroom are expected at 0.0 today (OCaml writers "
-        "don't exist yet — Phase B #15), so they're tracked as INFO not WARN."
+        "without a corresponding source-stats record. Catches dead emitters. "
+        "All 10 sources (incl. vol_term/vrp/stress_headroom, whose OCaml "
+        "emitters now ship via sibyl-festina-ocaml-scoring) carry non-zero "
+        "weight today, so any 0.0 weight is a real WARN."
     ),
 )
 def check_festina_source_weight_ramp() -> list[Finding]:
-    """Per-source weight=0.0 → INFO with reason; per-source weight>0 → INFO."""
+    """Per-source weight>0 → INFO active; weight=0.0 → WARN (likely dead emitter)."""
     try:
         from sibyl.trading.festina import DEFAULT_WEIGHTS
     except Exception as exc:  # noqa: BLE001
@@ -253,9 +254,6 @@ def check_festina_source_weight_ramp() -> list[Finding]:
             )
         ]
 
-    # Sources whose weight=0.0 is intentional pending Phase B #15.
-    pending_ocaml = frozenset(_OCAML_FED_SOURCES)
-
     findings: list[Finding] = []
     for source, weight in DEFAULT_WEIGHTS.items():
         if weight > 0.0:
@@ -267,24 +265,6 @@ def check_festina_source_weight_ramp() -> list[Finding]:
                     ok=True,
                     summary=f"festina source {source!r} active (weight={weight})",
                     detail={"source": source, "weight": weight},
-                )
-            )
-        elif source in pending_ocaml:
-            findings.append(
-                Finding(
-                    surface="festina/source_weight_ramp",
-                    check_id=f"weight:{source}",
-                    severity="info",
-                    ok=True,
-                    summary=(
-                        f"festina source {source!r} at weight 0.0 pending "
-                        f"OCaml emitter (Phase B #15)"
-                    ),
-                    detail={
-                        "source": source,
-                        "weight": weight,
-                        "blocked_on": "Phase B #15 / FE1",
-                    },
                 )
             )
         else:

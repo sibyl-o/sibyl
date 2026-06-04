@@ -24,13 +24,15 @@ def test_active_sources_are_info() -> None:
     assert all("active" in f.summary for f in active)
 
 
-def test_pending_ocaml_sources_are_info() -> None:
-    """vol_term/vrp/stress_headroom at weight=0 are INFO (pending #15)."""
+def test_ocaml_sources_are_active() -> None:
+    """vol_term/vrp/stress_headroom now carry weight (0.05/0.05/0.10) and their
+    OCaml emitters ship, so they report INFO 'active' — not pending #15."""
     findings = check_festina_source_weight_ramp()
     for src in _OCAML_FED_SOURCES:
         f = next(x for x in findings if x.detail.get("source") == src)
-        assert f.ok is True, f"OCaml-pending source {src} should be INFO"
-        assert "pending" in f.summary.lower() or f.detail.get("weight", 1) > 0
+        assert f.ok is True, f"OCaml source {src} should be INFO"
+        assert f.detail.get("weight", 0) > 0, f"OCaml source {src} should be active"
+        assert "active" in f.summary
 
 
 def test_unexpected_zero_weight_would_warn(monkeypatch) -> None:

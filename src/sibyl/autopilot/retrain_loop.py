@@ -457,25 +457,12 @@ def _nfl_metrics_from_report(report: Any) -> dict[str, float]:
     portfolio PnL (Kelly-sized) so a real Sharpe is computable. Out
     of scope for the F11 substrate PR.
     """
-    if report is None:
-        return {}
-    season_reports = getattr(report, "season_reports", None) or []
-    if not season_reports:
-        return {}
+    # Shared win-probability mapper — identical math for NFL/NHL/MLB reports,
+    # all of which expose season_reports[].predictions[].{predicted_win_prob,
+    # home_won}. See sibyl.backtesting.winprob.winprob_metrics.
+    from sibyl.backtesting.winprob import winprob_metrics
 
-    all_preds = [p for sr in season_reports for p in getattr(sr, "predictions", []) or []]
-    if not all_preds:
-        return {}
-
-    n = len(all_preds)
-    correct = sum(1 for p in all_preds if (p.predicted_win_prob >= 0.5) == bool(p.home_won))
-    hit_rate = correct / n
-
-    brier_sum = sum((p.predicted_win_prob - (1.0 if p.home_won else 0.0)) ** 2 for p in all_preds)
-    brier = brier_sum / n if n > 0 else 0.0
-    skill = 1.0 - brier / 0.25
-
-    return {"hit_rate": float(hit_rate), "ic": float(skill)}
+    return winprob_metrics(report)
 
 
 def _run_equities_walk_forward(model_dir: str, window_days: int) -> dict[str, float]:
@@ -536,6 +523,91 @@ def _run_nfl_walk_forward(model_dir: str) -> dict[str, float]:
     return _nfl_metrics_from_report(report)
 
 
+def _run_nhl_walk_forward(model_dir: str) -> dict[str, float]:
+    """Run NHL walk-forward backtest via NHLBacktester (F11.nhl).
+
+    Season-unit walk-forward over PostgreSQL ``nhl_games``; the window-days
+    parameter is ignored (a "window" makes no sense mid-season). Fail-soft:
+    any error (missing data, trainer failure) logs and returns ``{}`` so the
+    gate reports NO_BASELINE rather than crashing the autopilot.
+    """
+    from sibyl.backtesting.winprob import winprob_metrics
+
+    try:
+        from sibyl.domains.nhl.backtest import NHLBacktester
+        from sibyl.domains.nhl.db import NHLDatabase
+
+        db = NHLDatabase()
+        report = NHLBacktester(db=db, model_dir=model_dir).run(train_start=2022)
+        return winprob_metrics(report)
+    except Exception as exc:  # noqa: BLE001 — never let a backtest failure halt the loop
+        logger.warning(
+            "F11.nhl: NHL walk-forward backtest failed (%s); gate will report NO_BASELINE. %s",
+            type(exc).__name__,
+            exc,
+        )
+        return {}
+
+
+def _run_mlb_walk_forward(model_dir: str) -> dict[str, float]:
+    """Run MLB walk-forward backtest via MLBBacktester (F11.mlb).
+
+    Season-unit walk-forward over PostgreSQL ``mlb_games``; window-days ignored.
+    Fail-soft → ``{}`` (NO_BASELINE) on any error.
+    """
+    from sibyl.backtesting.winprob import winprob_metrics
+
+    try:
+        from sibyl.domains.mlb.backtest import MLBBacktester
+        from sibyl.domains.mlb.db import MLBDatabase
+
+        db = MLBDatabase()
+        report = MLBBacktester(db=db, model_dir=model_dir).run(train_start=2021)
+        return winprob_metrics(report)
+    except Exception as exc:  # noqa: BLE001 — never let a backtest failure halt the loop
+        logger.warning(
+            "F11.mlb: MLB walk-forward backtest failed (%s); gate will report NO_BASELINE. %s",
+            type(exc).__name__,
+            exc,
+        )
+        return {}
+
+
+def _run_economics_walk_forward(model_dir: str) -> dict[str, float]:
+    """Run economics backtest via EconomicsBacktester (F11.economics).
+
+    Economics is event-driven, not season/window based: the rule-based +
+    Bayesian model is scored against the known FOMC/CPI/GDP/payrolls event
+    history (``generate_*_events``). ``model_dir`` is unused — the model is
+    rule-based. Maps EconomicsBacktestResult → the canary gate's
+    {hit_rate, ic}: hit_rate ← accuracy, ic ← Brier skill score. Fail-soft → {}.
+    """
+    try:
+        from sibyl.domains.economics.backtest import EconomicsBacktester
+        from sibyl.domains.economics.model import EconomicsPredictionModel
+
+        model = EconomicsPredictionModel()
+        backtester = EconomicsBacktester(model=model)
+        events = EconomicsBacktester.generate_fed_events()
+        events.extend(EconomicsBacktester.generate_cpi_events())
+        events.extend(EconomicsBacktester.generate_gdp_events())
+        events.extend(EconomicsBacktester.generate_payrolls_events())
+        result = backtester.run(events)
+        if result.n_events == 0:
+            return {}
+        return {
+            "hit_rate": float(result.accuracy),
+            "ic": float(1.0 - result.brier_score / 0.25),
+        }
+    except Exception as exc:  # noqa: BLE001 — never let a backtest failure halt the loop
+        logger.warning(
+            "F11.economics: economics backtest failed (%s); gate will report NO_BASELINE. %s",
+            type(exc).__name__,
+            exc,
+        )
+        return {}
+
+
 def _run_walk_forward(
     *,
     domain: str,
@@ -550,9 +622,11 @@ def _run_walk_forward(
 
       - ``equities`` → ``EquityBacktester`` (data/equities/* parquets)
       - ``nfl`` → ``NFLBacktester`` (postgres ``games`` + ``plays``)
-      - ``mlb`` / ``nhl`` / ``weather`` / ``economics`` → not yet
-        implemented; logs a clear "F11 sub-item not implemented"
-        warning and returns ``{}`` (gate then reports NO_BASELINE)
+      - ``nhl`` → ``NHLBacktester`` (postgres ``nhl_games``, win-prob)
+      - ``mlb`` → ``MLBBacktester`` (postgres ``mlb_games``, win-prob)
+      - ``economics`` → ``EconomicsBacktester`` (FOMC/CPI/GDP/payrolls events)
+      - ``weather`` → not yet implemented; logs a clear "F11 sub-item not
+        implemented" warning and returns ``{}`` (gate then reports NO_BASELINE)
       - ``crypto`` (and any other generic-loader-compatible domain)
         → ``WalkForwardLiveBacktester`` as before
 
@@ -568,7 +642,16 @@ def _run_walk_forward(
     if domain == "nfl":
         return _run_nfl_walk_forward(model_dir)
 
-    if domain in {"mlb", "nhl", "weather", "economics"}:
+    if domain == "nhl":
+        return _run_nhl_walk_forward(model_dir)
+
+    if domain == "mlb":
+        return _run_mlb_walk_forward(model_dir)
+
+    if domain == "economics":
+        return _run_economics_walk_forward(model_dir)
+
+    if domain == "weather":
         logger.warning(
             "F11 partial: per-domain backtester dispatch for %r not yet "
             "implemented — needs domain-specific historical-data loader. "

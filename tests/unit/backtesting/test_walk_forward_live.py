@@ -91,6 +91,28 @@ def _make_synthetic_snapshots(
 # ---------------------------------------------------------------------------
 
 
+class TestLoadDataPgGuard:
+    """B1: _load_data must fail loudly for PG-backed domains rather than
+    silently globbing an empty data/{domain}/ and returning a zeroed result."""
+
+    @pytest.mark.parametrize("domain", ["nfl", "mlb", "nhl", "economics"])
+    def test_pg_backed_domain_raises_without_data_dir(self, domain: str):
+        with pytest.raises(ValueError, match="parquet-only"):
+            _load_data(domain, "", "2026-01-01", "2026-02-01")
+
+    def test_pg_backed_domain_with_explicit_data_dir_does_not_raise(self):
+        # Explicit data_dir is the documented escape hatch — it must not raise
+        # (it falls through to the parquet loader, which returns [] for a
+        # nonexistent dir, but that is the caller's explicit choice).
+        result = _load_data("nfl", "/tmp/sibyl_nonexistent_bt_dir", "2026-01-01", "2026-02-01")
+        assert result == []
+
+    def test_unknown_domain_still_uses_generic_loader(self):
+        # A non-PG, non-crypto/equities domain keeps the generic parquet path.
+        result = _load_data("politics", "", "2026-01-01", "2026-02-01")
+        assert result == []
+
+
 class TestBacktestParser:
     """Tests for the backtest contract parser."""
 

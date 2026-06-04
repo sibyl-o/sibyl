@@ -274,10 +274,25 @@ def walk_forward_impl(
     import asyncio
 
     from sibyl.backtesting.walk_forward_live import (
+        _PG_BACKED_DOMAINS,
         LiveBacktestConfig,
         WalkForwardLiveBacktester,
     )
     from sibyl.execution.trade_executor import CostModel
+
+    # WalkForwardLiveBacktester is parquet-only. PG-backed domains (nfl/mlb/nhl/
+    # economics) keep their history in PostgreSQL — there's no parquet to glob, so
+    # this command would otherwise silently produce a zeroed result. Send the
+    # operator to the domain-aware `sibyl backtest`, which dispatches to the real
+    # PG/event backtester. An explicit --data-dir overrides (forces the parquet path).
+    if domain in _PG_BACKED_DOMAINS and not data_dir:
+        console.print(
+            f"[red]Domain {domain!r} is PostgreSQL-backed and unsupported by "
+            f"`walk-forward` (parquet-only).[/] Use [bold]sibyl backtest {domain}[/] "
+            f"instead — it routes to {_PG_BACKED_DOMAINS[domain]}. To force the parquet "
+            f"path anyway, pass --data-dir with pre-materialized snapshots."
+        )
+        raise typer.Exit(2)
 
     config = LiveBacktestConfig(
         start_date=start,

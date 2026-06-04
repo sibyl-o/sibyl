@@ -1322,6 +1322,18 @@ def run(
     accumulation_previous: Path | None = typer.Option(
         None, "--accumulation-previous", help="Previous-run accumulation artifact."
     ),
+    analyst_predictions: Path | None = typer.Option(
+        None, "--analyst-predictions", help="Analyst consensus + revision-momentum artifact."
+    ),
+    analyst_previous: Path | None = typer.Option(
+        None, "--analyst-previous", help="Previous-run analyst artifact."
+    ),
+    fundamentals_predictions: Path | None = typer.Option(
+        None, "--fundamentals-predictions", help="FMP fundamental-scores artifact."
+    ),
+    fundamentals_previous: Path | None = typer.Option(
+        None, "--fundamentals-previous", help="Previous-run fundamentals artifact."
+    ),
     insider_predictions: Path | None = typer.Option(
         None, "--insider-predictions", help="UW insider-flow artifact."
     ),
@@ -1391,6 +1403,10 @@ def run(
         equities_v7_previous=equities_v7_previous,
         accumulation_predictions=accumulation_predictions,
         accumulation_previous=accumulation_previous,
+        analyst_predictions=analyst_predictions,
+        analyst_previous=analyst_previous,
+        fundamentals_predictions=fundamentals_predictions,
+        fundamentals_previous=fundamentals_previous,
         insider_predictions=insider_predictions,
         insider_previous=insider_previous,
         dark_pool_predictions=dark_pool_predictions,
@@ -1408,6 +1424,7 @@ def run(
         console.print(
             "[red]No sources provided.[/] Pass at least one of "
             "--equities-v7-predictions, --accumulation-predictions, "
+            "--analyst-predictions, --fundamentals-predictions, "
             "--insider-predictions, --dark-pool-predictions, "
             "--options-flow-predictions, --vol-term-predictions, "
             "--vrp-predictions, --stress-headroom-predictions."
