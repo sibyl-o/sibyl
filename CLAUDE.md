@@ -274,7 +274,7 @@ Full 2026-05-24 audit-closeout narrative (6 changes + new endpoints/pages + WAD 
 - **`STALE_GRACE_FACTOR = 1.5`** (`src/sibyl/monitoring/ops_dashboard.py`) keeps daily-cadence sources `warn` (amber) in the 24h-36h band instead of `stale` (red) at the cadence boundary.
 - **`TradeApprovalGate` modes** (`off`/`observe`/`live`) in `LiveTrader._trade_approval_check`; `sibyl-paper-crypto.service` pinned to `observe` (ADR-005 PROMOTE asymmetry: paper→shadow autonomous, shadow→live gated).
 - New endpoints (all `portal_routes.py`): `/api/portal/{futures,dx-live,festina/ocaml-outputs,rolling-ic,calendar/24h,lessons/embeddings_status,deep-hedger}`. New page `/portal/futures` (nav `g u`).
-- **Operator gotcha**: `git pull` on gmk is plain `git pull`; `scripts/sync_user_units.sh` syncs user-scope units; system-scope units need `sudo cp` + `sudo systemctl daemon-reload`.
+- **Operator gotcha**: `git pull` on gmk is plain `git pull`; `scripts/sync_user_units.sh` syncs user-scope units; system-scope units need `sudo cp` + `sudo systemctl daemon-reload`. **Persistent daemons (dispatch-listener, dashboard, paper-*) import `sibyl` once at startup — a bare `git pull` leaves them on stale code.** A post-merge hook (`scripts/install_post_merge_hook.sh`, install once on gmk) now auto-restarts stale daemons after a pull via `scripts/restart_stale_daemons.sh` (staggered, soak-safe, defers to `deploy-local.sh` when migrations change).
 
 ## Local Development Services
 

@@ -439,12 +439,25 @@ def test_reconcile_genuine_escalates_no_rerun_no_merge() -> None:
     assert not gh.did("pr", "merge", "730", "--squash")
 
 
-def test_reconcile_closed_pr_skipped() -> None:
+def test_reconcile_closed_pr_marked_terminal_and_skipped() -> None:
+    # A PR merged out-of-band (inline path / operator ✅) → skipped AND flagged
+    # terminal so it drops out of the candidate set next pass.
     gh = FakeGh({"700": {"state": "MERGED", "files": [], "checks": []}})
     q = FakeQueue([_task(5, 700)])
     counts = _run(q, gh)
     assert counts["skipped"] == 1
     assert not gh.did("pr", "checks", "700")
+    assert q.journaled[0][1]["reconcile"]["terminal"] is True
+    assert q.journaled[0][1]["reconcile"]["last_state"] == "MERGED"
+
+
+def test_reconcile_terminal_flagged_task_not_a_candidate() -> None:
+    # Once flagged terminal, the task is no longer scanned at all (no gh calls).
+    t = _task(6, 701)
+    t.outcome = {**(t.outcome or {}), "reconcile": {"terminal": True, "last_state": "MERGED"}}
+    gh = FakeGh({"701": {"state": "MERGED"}})
+    _run(FakeQueue([t]), gh)
+    assert gh.calls == []  # never even fetched its state
 
 
 def test_reconcile_skips_already_merged_tasks() -> None:

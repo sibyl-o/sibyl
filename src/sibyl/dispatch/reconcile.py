@@ -452,17 +452,23 @@ def _candidate_tasks(queue: DispatchQueue) -> list[DispatchTask]:
     """Tasks that opened a PR which may still need reconciling.
 
     A task is a candidate iff it recorded a ``pr_url``, did *not* already
-    auto-merge (``merge_action == 'merged'`` ones are closed), and is recent
-    (within ``RECONCILE_WINDOW_HOURS`` — an old PR still red is stuck/abandoned,
-    not a flake to keep re-running). The live OPEN filter in
-    :func:`reconcile_open_prs` does the authoritative pruning."""
+    auto-merge (``merge_action == 'merged'``), is *not* flagged terminal (its PR
+    was found MERGED/CLOSED on a prior pass), and is recent (within
+    ``RECONCILE_WINDOW_HOURS`` — an old PR still red is stuck/abandoned, not a
+    flake to keep re-running). The live OPEN filter in
+    :func:`reconcile_open_prs` does the authoritative pruning; the terminal flag
+    just stops us re-fetching a PR that merged out-of-band (via the inline path
+    or operator ✅) every pass for the rest of the window."""
     cutoff = datetime.now(UTC) - timedelta(hours=RECONCILE_WINDOW_HOURS)
     tasks = queue.list_tasks(limit=max(RECONCILE_MAX_PRS * 4, 40))
     out: list[DispatchTask] = []
     for t in tasks:
         if not t.pr_url:
             continue
-        if (t.outcome or {}).get("merge_action") == "merged":
+        outcome = t.outcome or {}
+        if outcome.get("merge_action") == "merged":
+            continue
+        if (outcome.get("reconcile") or {}).get("terminal"):
             continue
         if t.created_at is not None and t.created_at < cutoff:
             continue
@@ -547,8 +553,15 @@ def _reconcile_one(
     operator_decided: set[str] | None,
 ) -> str:
     state = _pr_state(gh_runner, pr)
+    if state in ("MERGED", "CLOSED"):
+        # Definitively terminal (merged via the inline path / operator ✅, or
+        # closed) → flag it so it drops out of the candidate set instead of
+        # being re-fetched every pass for the rest of the 72h window.
+        _mark_terminal(queue, task, state)
+        return "skipped"
     if state != "OPEN":
-        return "skipped"  # merged/closed out-of-band, or unknown → leave alone
+        # Unknown / None (transient gh error) → leave a candidate, retry next tick.
+        return "skipped"
 
     checks = _pr_checks(gh_runner, pr)
     if checks is None:
@@ -644,6 +657,19 @@ def _journal(
         queue.merge_outcome(task.dispatch_id, patch)
     except Exception:  # noqa: BLE001
         logger.warning("reconcile: could not journal dispatch %d", task.dispatch_id, exc_info=True)
+
+
+def _mark_terminal(queue: DispatchQueue, task: DispatchTask, state: str) -> None:
+    """Flag a task whose PR is now MERGED/CLOSED so :func:`_candidate_tasks`
+    stops re-fetching it every pass. Preserves any prior reconcile fields."""
+    prior = (task.outcome or {}).get("reconcile") or {}
+    patch = {"reconcile": {**prior, "terminal": True, "last_state": state}}
+    try:
+        queue.merge_outcome(task.dispatch_id, patch)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "reconcile: could not mark dispatch %d terminal", task.dispatch_id, exc_info=True
+        )
 
 
 class _advisory_lock:
