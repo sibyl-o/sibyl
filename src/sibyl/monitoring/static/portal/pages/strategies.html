@@ -35,13 +35,21 @@
     const halted = strategies.filter(s => s.halted).length;
     const armed = total - halted;
     const totalFills = strategies.reduce((acc, s) => acc + (s.n_filled || 0), 0);
-    const pnl7d = sumOptional("realized_7d_cents") / 100;
-    const pnl30d = sumOptional("realized_30d_cents") / 100;
-    const pnl90d = sumOptional("realized_90d_cents") / 100;
+    // Return null (→ render "—") when NO strategy reports the window, so an
+    // untracked window shows "—" rather than a fake $0.00. Paper books + Festina
+    // don't track rolling 7d/30d; only the all-time figure ("90d" key) is real.
+    const sumOrNull = (key) => {
+      const vals = strategies.map(s => s[key]).filter(v => v != null);
+      return vals.length ? vals.reduce((a, b) => a + b, 0) / 100 : null;
+    };
+    const pnl7d = sumOrNull("realized_7d_cents");
+    const pnl30d = sumOrNull("realized_30d_cents");
+    const pnl90d = sumOrNull("realized_90d_cents");
 
     const strip = document.getElementById("strategies-strip");
     if (!strip) return;
-    const pnlClass = (v) => v > 0 ? "pos" : (v < 0 ? "neg" : "muted");
+    const pnlClass = (v) => v == null ? "muted" : (v > 0 ? "pos" : (v < 0 ? "neg" : "muted"));
+    const pnlVal = (v) => v == null ? "—" : App.fmtUSDDelta(v);
 
     W.StatCard.render(strip.querySelector("[data-stat=strategies-total]"), {
       title: "STRATEGIES",
@@ -60,19 +68,17 @@
       delta: totalFills === 0 ? "none" : "across all strategies",
     });
     W.StatCard.render(strip.querySelector("[data-stat=strategies-pnl-7d]"), {
-      title: "PNL 7d",
-      value: App.fmtUSDDelta(pnl7d),
-      valueClass: pnlClass(pnl7d),
+      title: "PNL 7d", value: pnlVal(pnl7d), valueClass: pnlClass(pnl7d),
+      delta: pnl7d == null ? "not tracked" : "",
     });
     W.StatCard.render(strip.querySelector("[data-stat=strategies-pnl-30d]"), {
-      title: "PNL 30d",
-      value: App.fmtUSDDelta(pnl30d),
-      valueClass: pnlClass(pnl30d),
+      title: "PNL 30d", value: pnlVal(pnl30d), valueClass: pnlClass(pnl30d),
+      delta: pnl30d == null ? "not tracked" : "",
     });
     W.StatCard.render(strip.querySelector("[data-stat=strategies-pnl-90d]"), {
-      title: "PNL 90d",
-      value: App.fmtUSDDelta(pnl90d),
-      valueClass: pnlClass(pnl90d),
+      // The "90d" key is actually all-time realized for paper books — label it
+      // honestly rather than implying a 90-day window.
+      title: "PNL all-time", value: pnlVal(pnl90d), valueClass: pnlClass(pnl90d),
     });
   }
 

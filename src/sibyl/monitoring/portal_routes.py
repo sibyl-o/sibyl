@@ -446,6 +446,7 @@ def read_audit_trail(
     project_root: Path,
     *,
     event_type: str | None = None,
+    exclude_event_type: str | None = None,
     start: str | None = None,
     end: str | None = None,
     contract: str | None = None,
@@ -512,6 +513,8 @@ def read_audit_trail(
         if not isinstance(evt, dict):
             continue
         if et and evt.get("event_type") != et:
+            continue
+        if exclude_event_type and evt.get("event_type") == exclude_event_type:
             continue
         if start and evt.get("timestamp", "") < start:
             continue
@@ -2332,6 +2335,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     @router.get("/api/audit-trail")
     async def api_audit_trail(
         event_type: str | None = Query(default=None),
+        exclude_event_type: str | None = Query(
+            default=None,
+            description="Drop this event type (e.g. MARKET_SNAPSHOT) so it can't flood the tail",
+        ),
         start: str | None = Query(default=None),
         end: str | None = Query(default=None),
         contract: str | None = Query(default=None),
@@ -2343,6 +2350,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         events = read_audit_trail(
             project_root,
             event_type=event_type,
+            exclude_event_type=exclude_event_type,
             start=start,
             end=end,
             contract=contract,
@@ -4945,7 +4953,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             metrics = entry.get("metrics") or {}
             lb = leaderboard.get(mid) or {}
             sig = last_signal.get(mid) or {}
-            sig_prob = sig.get("signal_predicted_prob") or sig.get("predicted_prob")
+            # Explicit None-check, not `or`: a legitimate predicted prob of 0.0
+            # is falsy and was being dropped to the fallback (then to neutral).
+            sig_prob = sig.get("signal_predicted_prob")
+            if sig_prob is None:
+                sig_prob = sig.get("predicted_prob")
             direction: str | None = None
             if isinstance(sig_prob, int | float):
                 # >0.55 = long lean; <0.45 = short lean; in-between neutral.

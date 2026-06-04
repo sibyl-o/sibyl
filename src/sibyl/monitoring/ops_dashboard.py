@@ -2466,12 +2466,14 @@ def create_app(project_root: Path | None = None) -> Any:
                         "n_pending": 0,
                         "n_rejected": 0,
                         "total_realized_cents": 0,
-                        "realized_7d_cents": 0,
-                        "realized_30d_cents": 0,
-                        "realized_90d_cents": 0,
-                        "sharpe_7d": 0.0,
-                        "sharpe_30d": 0.0,
-                        "sharpe_90d": 0.0,
+                        # Festina doesn't track rolling realized windows either —
+                        # null renders "—", not a fake $0.00 (matches paper books).
+                        "realized_7d_cents": None,
+                        "realized_30d_cents": None,
+                        "realized_90d_cents": None,
+                        "sharpe_7d": None,
+                        "sharpe_30d": None,
+                        "sharpe_90d": None,
                         "last_fill_at": f_state["latest"].get("run_at") or "",
                         "halted": is_halted("festina"),
                         "source": "festina",
@@ -2672,7 +2674,12 @@ def create_app(project_root: Path | None = None) -> Any:
                 if isinstance(pos, dict):
                     qty = pos.get("quantity", 0)
                     fills = pos.get("fills_fifo", [])
-                    avg_price = fills[0][0] if fills and fills[0] else 50
+                    # Skip un-priced positions rather than defaulting to a 50¢
+                    # avg price — fabricating a mid silently distorts VaR/ES and
+                    # concentration. A fill-less position has no basis to size.
+                    if not (fills and fills[0]):
+                        continue
+                    avg_price = fills[0][0]
                     # Apply the contract multiplier so options (×100) and futures
                     # (×50/×10) notional isn't understated in VaR/ES/concentration
                     # (audit M1). Defaults to 1 (current behaviour) for books whose
