@@ -479,7 +479,7 @@ class LiveTrader:
         return frozenset(self._clients.keys())
 
     # ------------------------------------------------------------------
-    # Shadow paper-ledger producer (ADR-009 phase 2)
+    # Shadow paper-ledger producer (ADR-013 phase 2)
     # ------------------------------------------------------------------
 
     def _ledger_account(self) -> str:
@@ -488,7 +488,7 @@ class LiveTrader:
         The shadow ledger keys on ``UNIQUE(domain, account, idempotency_key)``.
         Without distinguishing live from paper, a live and a paper book for the
         same domain would collide on identical (domain, idempotency_key) — so
-        the account tag (ADR-009 A1) keeps the two books' events separate. The
+        the account tag (ADR-013 A1) keeps the two books' events separate. The
         live producers are not paper-gated; the account tag is what makes them
         safe to run in both modes.
         """
@@ -500,7 +500,7 @@ class LiveTrader:
         ``TraderConfig`` has no ``domain`` field, so the fill producer's old
         ``getattr(self._config, "domain", "")`` was always empty and EVERY
         book's fills were mis-tagged ``"unknown"`` — a single conflated bucket
-        the soak (which folds per-domain) never reconciles (ADR-009 cutover
+        the soak (which folds per-domain) never reconciles (ADR-013 cutover
         bug). Resolve per-contract via the same registry → static-prefix chain
         ``_settle_expired`` uses, so single- and multi-domain traders both tag
         fills with the book's real domain. Fail-soft to ``"unknown"``.
@@ -533,7 +533,7 @@ class LiveTrader:
     def _shadow_ledger_fill(self, order: Any, fill_price: int) -> None:
         """Append a fill to the shadow paper-ledger event log.
 
-        ADR-009 phase 2: gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1`` and
+        ADR-013 phase 2: gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1`` and
         fully fail-soft — the append-only log runs ALONGSIDE the authoritative
         PnLTracker so a fold can be validated against it before any cutover.
         Never affects the trading path: any error is swallowed, and the flag
@@ -577,7 +577,7 @@ class LiveTrader:
     ) -> None:
         """Append a settlement to the shadow paper-ledger event log.
 
-        ADR-009 phase 2, gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1``,
+        ADR-013 phase 2, gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1``,
         fail-soft. ``price_cents`` encodes the market outcome (100 = YES, 0 =
         NO) so the fold's ``settle_contract`` reproduces the live realized P&L;
         ``realized_pnl_cents`` carries the realized delta for cross-check.
@@ -1854,7 +1854,7 @@ class LiveTrader:
             fill_price,
             order.filled_quantity,
         )
-        # Shadow paper-ledger producer (ADR-009 phase 2, off by default).
+        # Shadow paper-ledger producer (ADR-013 phase 2, off by default).
         # Appends the same fill to the append-only event log so a fold can be
         # validated against the live tracker before any cutover. Fail-soft +
         # flag-gated — never affects the trading path.
@@ -2764,7 +2764,7 @@ class LiveTrader:
                         )
                     )
 
-                # Shadow paper-ledger producer (ADR-009 phase 2, off by
+                # Shadow paper-ledger producer (ADR-013 phase 2, off by
                 # default). `favorable` here is the market_outcome_yes value
                 # passed to settle_contract, so the fold replays the identical
                 # settlement. Outside the bus block so it fires even when the

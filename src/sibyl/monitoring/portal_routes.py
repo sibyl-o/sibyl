@@ -4466,7 +4466,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     async def api_portal_deep_hedger(
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
-        """Deep-hedger deploy-gate + promotion state per underlying (ADR-006).
+        """Deep-hedger deploy-gate + promotion state per underlying (ADR-012).
 
         Reads the training-cycle JSONL log + on-disk weight presence. ``active_path``
         is ``nn`` only when the deploy gate promoted weights to the OCaml-consumed

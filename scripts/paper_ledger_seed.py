@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seed the shadow paper-ledger from the live tracker checkpoints (ADR-009).
+"""Seed the shadow paper-ledger from the live tracker checkpoints (ADR-013).
 
 The shadow producers (``SIBYL_PAPER_LEDGER_SHADOW=1``) only append events on
 *new* fills / settlements, so a book that is dormant, quality-gated, or simply

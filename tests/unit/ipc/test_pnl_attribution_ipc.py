@@ -1,4 +1,4 @@
-"""Tests for the Greeks-decomposed P&L attribution IPC reader (ADR-006 D4).
+"""Tests for the Greeks-decomposed P&L attribution IPC reader (ADR-012 D4).
 
 OCaml's ``trading/pnl_attribution.ml`` publishes ``pnl_attribution.json``; the
 Python ML layer reads it as a book-level feature (theta-carry vs directional vs

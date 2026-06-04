@@ -61,7 +61,7 @@ def register_hedger_policy(
                 "tags": ["hedge_policy", underlying.lower()],
             },
             description=(
-                f"Deep-hedger CVaR policy for {underlying.upper()} (ADR-006). "
+                f"Deep-hedger CVaR policy for {underlying.upper()} (ADR-012). "
                 f"{'Promoted by deploy gate.' if promoted else 'Staged; gate held.'}"
             ),
         )

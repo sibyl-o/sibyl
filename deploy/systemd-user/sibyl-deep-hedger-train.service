@@ -1,5 +1,5 @@
 [Unit]
-Description=Sibyl deep-hedger weekly train→eval→gate→promote cycle (ADR-006)
+Description=Sibyl deep-hedger weekly train→eval→gate→promote cycle (ADR-012)
 After=network-online.target
 Wants=network-online.target
 # Non-blocking — failure here is recoverable. Promotion is gated by ADR-005 §5

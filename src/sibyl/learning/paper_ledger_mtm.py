@@ -1,4 +1,4 @@
-"""SHADOW-gated mark-to-market producer for the paper ledger (ADR-009 A2).
+"""SHADOW-gated mark-to-market producer for the paper ledger (ADR-013 A2).
 
 Bridges the futures daily-variation stream onto the append-only event log: a
 :class:`~sibyl.learning.settlement_bus.MtmSubscriber` that, when

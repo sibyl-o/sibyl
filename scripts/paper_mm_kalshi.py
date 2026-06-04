@@ -418,7 +418,7 @@ class PaperMMTrader:
     def _shadow_ledger_realized(
         self, contract_id: str, side: str, quantity: int, price_cents: int, realized_pnl_cents: int
     ) -> None:
-        """Append a realized-P&L ``adjustment`` to the shadow paper-ledger (ADR-009).
+        """Append a realized-P&L ``adjustment`` to the shadow paper-ledger (ADR-013).
 
         The MM book is a residual book (persists only ``realized_pnl_cents``), so
         each position-reducing fill books an ``adjustment`` with the per-close

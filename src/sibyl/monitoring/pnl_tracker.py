@@ -337,7 +337,7 @@ class PnLTracker:
         """Book a realized-P&L adjustment that has no per-lot fill detail.
 
         For books that realize P&L without a FIFO fill stream the tracker can
-        reconstruct — e.g. the equities Alpaca notional-order book (ADR-009
+        reconstruct — e.g. the equities Alpaca notional-order book (ADR-013
         phase 3, ``adjustment`` ledger events). Moves both cash and realized by
         the same amount so the accounting invariant
         (``cash + open_cost_basis - realized == initial``) is preserved: the
@@ -348,7 +348,7 @@ class PnLTracker:
         self._realized_pnl_cents += realized_pnl_cents
 
     def record_mtm(self, daily_pnl_cents: int) -> None:
-        """Book a daily mark-to-market variation (futures, ADR-009 A2).
+        """Book a daily mark-to-market variation (futures, ADR-013 A2).
 
         Futures realize P&L by daily variation margin, not binary settlement:
         ``daily_pnl = (settle - prior) * qty * multiplier`` is transferred in

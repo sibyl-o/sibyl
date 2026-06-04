@@ -334,7 +334,7 @@ def cmd_train(args: argparse.Namespace) -> int:
     cfg = _underlying_config(args.underlying)
 
     # Optionally re-seed the Heston regime from live observables so the policy
-    # trains under production-like vol instead of the static preset (ADR-006).
+    # trains under production-like vol instead of the static preset (ADR-012).
     if getattr(args, "calibrate_from_ipc", False):
         from sibyl.trading.hedging.heston_calibrator import calibrate_heston_seed
 
@@ -624,7 +624,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_train.add_argument(
         "--calibrate-from-ipc",
         action="store_true",
-        help="re-seed Heston params from live vol_term.json + --realized-vol (ADR-006)",
+        help="re-seed Heston params from live vol_term.json + --realized-vol (ADR-012)",
     )
     p_train.add_argument(
         "--realized-vol",

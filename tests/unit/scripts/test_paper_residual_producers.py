@@ -1,4 +1,4 @@
-"""Tests for the residual-book shadow-ledger producers wired in ADR-009 PR-C.
+"""Tests for the residual-book shadow-ledger producers wired in ADR-013 PR-C.
 
 The VRP and Kalshi-MM paper books bypass LiveTrader, so each got its own
 ``_shadow_ledger_realized`` that appends an ``adjustment`` event on every close.

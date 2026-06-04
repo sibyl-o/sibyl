@@ -264,7 +264,7 @@ class TestBuildState:
         assert (realized, winning, closing) == (300, 1, 1)
 
     def test_shadow_ledger_producer_noop_without_flag(self, monkeypatch):
-        """ADR-009 phase 3: equities shadow producer is OFF by default."""
+        """ADR-013 phase 3: equities shadow producer is OFF by default."""
         monkeypatch.delenv("SIBYL_PAPER_LEDGER_SHADOW", raising=False)
         called = []
         # If the flag is off, append_event must never be reached.
