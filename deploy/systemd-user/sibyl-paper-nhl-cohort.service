@@ -11,11 +11,7 @@ WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
 ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/run_nhl_cohort_shadow.py --config /etc/sibyl/paper-nhl-cohort.toml
-# Restart=on-failure (NOT =always): the entrypoint exits 0 to idle when
-# config/models aren't staged; under =always that clean exit restart-storms
-# to start-limit-hit (the NFL-cohort flap, gmk 2026-06-04). on-failure
-# leaves a clean idle alone while still restarting genuine crashes.
-Restart=on-failure
+Restart=always
 RestartSec=30
 StartLimitIntervalSec=600
 StartLimitBurst=5

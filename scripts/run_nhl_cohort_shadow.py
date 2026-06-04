@@ -22,38 +22,36 @@ def main(argv: list[str] | None = None) -> int:
     logger = logging.getLogger("nhl_cohort_shadow")
     args = _build_parser().parse_args(argv)
 
-    if not args.config.is_file():
-        logger.warning(
-            "config %s not found — exit 0 to avoid burning Restart= credits "
-            "while operator stages the file",
-            args.config,
-        )
-        return 0
-
     from sibyl.domains.nhl.bayesian_expert import NHLBayesianExpert
     from sibyl.domains.nhl.cohort_shadow import NHLCohortShadowRunner
     from sibyl.domains.nhl.cohort_shadow_daemon import (
         NHLCohortShadowDaemon,
         NHLCohortShadowDaemonConfig,
     )
+    from sibyl.domains.shared.cohort_runner import load_cohort_until_ready
 
-    try:
-        config = NHLCohortShadowDaemonConfig.from_toml(args.config)
-    except Exception:  # noqa: BLE001
-        logger.exception("failed to load cohort config from %s", args.config)
-        return 2
+    def _attempt() -> tuple[NHLCohortShadowDaemonConfig, list] | None:
+        cfg = NHLCohortShadowDaemonConfig.from_toml(args.config)
+        try:
+            preds = NHLCohortShadowDaemon.build_predictors(
+                cfg, bayesian_loader_cls=NHLBayesianExpert
+            )
+        except FileNotFoundError as exc:
+            # Model artifact not staged yet → not ready (idle, don't exit-0).
+            logger.warning("cohort model artifact missing: %s", exc)
+            return None
+        return (cfg, preds) if preds else None
 
-    try:
-        predictors = NHLCohortShadowDaemon.build_predictors(
-            config, bayesian_loader_cls=NHLBayesianExpert
-        )
-    except FileNotFoundError as exc:
-        logger.warning("daemon load deferred: %s", exc)
-        return 0
-
-    runner = NHLCohortShadowRunner(
-        predictors=predictors, decisions_path=config.decisions_path
+    # Idle in place (never exit-0) until config + predictors are ready —
+    # exit-0 under Restart=always restart-storms (NFL cohort flap 2026-06-04,
+    # postmortem 2026-05-13 §C3).
+    config, predictors = load_cohort_until_ready(
+        config_path=args.config,
+        attempt=_attempt,
+        log=logger,
     )
+
+    runner = NHLCohortShadowRunner(predictors=predictors, decisions_path=config.decisions_path)
     scan_contracts, extract_features = _build_live_io()
     daemon = NHLCohortShadowDaemon(
         runner=runner,

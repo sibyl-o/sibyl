@@ -9,11 +9,13 @@ Usage::
 
     python scripts/run_nfl_cohort_shadow.py --config /etc/sibyl/paper-nfl-cohort.toml
 
-Idle on missing config / missing models — exits 0 with a logged
-message. The systemd unit is ``Restart=on-failure`` (NOT
-``Restart=always``) precisely so a clean exit-0 idle does NOT trigger a
-restart while the operator stages the config / trains the models. Pair
-the two: exit-0-idle only avoids a restart storm under ``on-failure``.
+Idle on missing config / missing models — the entrypoint stays ALIVE
+(``load_cohort_until_ready`` sleeps + re-checks) instead of exiting 0.
+The unit is ``Restart=always`` (postmortem 2026-05-13 §C3); a clean
+exit-0 under ``=always`` restart-storms to start-limit-hit (the NFL
+cohort flap, 2026-06-04), so we never exit on a staging gap — we idle
+in place and self-heal when the operator stages the config / trains the
+models.
 """
 
 from __future__ import annotations
@@ -49,48 +51,33 @@ def main(argv: list[str] | None = None) -> int:
     logger = logging.getLogger("nfl_cohort_shadow")
     args = _build_parser().parse_args(argv)
 
-    if not args.config.is_file():
-        logger.warning(
-            "config %s not found — exit 0 to avoid burning Restart= credits "
-            "while operator stages the file",
-            args.config,
-        )
-        return 0
-
     from sibyl.domains.nfl.bayesian_expert import NFLBayesianExpert
     from sibyl.domains.nfl.cohort_shadow import NFLCohortShadowRunner
     from sibyl.domains.nfl.cohort_shadow_daemon import (
         NFLCohortShadowDaemon,
         NFLCohortShadowDaemonConfig,
     )
+    from sibyl.domains.shared.cohort_runner import load_cohort_until_ready
 
-    try:
-        config = NFLCohortShadowDaemonConfig.from_toml(args.config)
-    except Exception:  # noqa: BLE001
-        logger.exception("failed to load cohort config from %s", args.config)
-        return 2
-
-    # Build predictors. build_predictors() skips members whose model
-    # artifact is missing (logs a warning) and returns the survivors, so
-    # one stale model_id no longer aborts the whole cohort. If EVERY
-    # member is missing we have nothing to run — log + exit 0 to idle.
-    # Exit 0 is safe only because the unit is Restart=on-failure (NOT
-    # Restart=always): a clean exit means "nothing staged yet", which
-    # must not burn restart credits into a start-limit-hit. (gmk
-    # 2026-06-04: the old return-0-under-Restart=always was a restart
-    # storm, the exact opposite of the docstring's stated intent.)
-    predictors = NFLCohortShadowDaemon.build_predictors(
-        config,
-        bayesian_loader_cls=NFLBayesianExpert,
-    )
-    if not predictors:
-        logger.warning(
-            "no cohort predictors loaded from %s — every member's model artifact "
-            "is missing. Idling (exit 0); run the nfl trainer / seed_nfl_cohort.py "
-            "or fix the model_ids in the config, then restart the unit.",
-            args.config,
+    def _attempt() -> tuple[NFLCohortShadowDaemonConfig, list] | None:
+        # build_predictors() skips members whose model artifact is missing
+        # (logs a warning) and returns the survivors, so one stale model_id
+        # no longer aborts the whole cohort. Returns falsy → not ready
+        # (idle); a malformed TOML raises → surfaces a real failure.
+        cfg = NFLCohortShadowDaemonConfig.from_toml(args.config)
+        preds = NFLCohortShadowDaemon.build_predictors(
+            cfg,
+            bayesian_loader_cls=NFLBayesianExpert,
         )
-        return 0
+        return (cfg, preds) if preds else None
+
+    # Idle in place (never exit-0) until config + ≥1 predictor are ready.
+    # See module docstring: exit-0 under Restart=always restart-storms.
+    config, predictors = load_cohort_until_ready(
+        config_path=args.config,
+        attempt=_attempt,
+        log=logger,
+    )
 
     runner = NFLCohortShadowRunner(
         predictors=predictors,

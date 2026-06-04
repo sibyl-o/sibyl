@@ -46,35 +46,35 @@ def main(argv: list[str] | None = None) -> int:
     logger = logging.getLogger("mlb_cohort_shadow")
     args = _build_parser().parse_args(argv)
 
-    if not args.config.is_file():
-        logger.warning(
-            "config %s not found — exit 0 to avoid burning Restart= credits "
-            "while operator stages the file",
-            args.config,
-        )
-        return 0
-
     from sibyl.domains.mlb.bayesian_expert import MLBBayesianExpert
     from sibyl.domains.mlb.cohort_shadow import MLBCohortShadowRunner
     from sibyl.domains.mlb.cohort_shadow_daemon import (
         MLBCohortShadowDaemon,
         MLBCohortShadowDaemonConfig,
     )
+    from sibyl.domains.shared.cohort_runner import load_cohort_until_ready
 
-    try:
-        config = MLBCohortShadowDaemonConfig.from_toml(args.config)
-    except Exception:  # noqa: BLE001
-        logger.exception("failed to load cohort config from %s", args.config)
-        return 2
+    def _attempt() -> tuple[MLBCohortShadowDaemonConfig, list] | None:
+        cfg = MLBCohortShadowDaemonConfig.from_toml(args.config)
+        try:
+            preds = MLBCohortShadowDaemon.build_predictors(
+                cfg,
+                bayesian_loader_cls=MLBBayesianExpert,
+            )
+        except FileNotFoundError as exc:
+            # Model artifact not staged yet → not ready (idle, don't exit-0).
+            logger.warning("cohort model artifact missing: %s", exc)
+            return None
+        return (cfg, preds) if preds else None
 
-    try:
-        predictors = MLBCohortShadowDaemon.build_predictors(
-            config,
-            bayesian_loader_cls=MLBBayesianExpert,
-        )
-    except FileNotFoundError as exc:
-        logger.warning("daemon load deferred: %s", exc)
-        return 0
+    # Idle in place (never exit-0) until config + predictors are ready —
+    # exit-0 under Restart=always restart-storms (NFL cohort flap 2026-06-04,
+    # postmortem 2026-05-13 §C3).
+    config, predictors = load_cohort_until_ready(
+        config_path=args.config,
+        attempt=_attempt,
+        log=logger,
+    )
 
     runner = MLBCohortShadowRunner(
         predictors=predictors,
