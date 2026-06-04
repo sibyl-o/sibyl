@@ -1,0 +1,227 @@
+# Dispatch — Autonomous Dev Loop
+
+PG-backed durable task queue for multi-agent autonomous development. A
+**dispatcher** session enqueues self-contained sub-task briefs; one or
+more **worker** sessions claim them atomically, implement each in an
+isolated git worktree, iterate against the local CI mirror until green,
+open a PR, and conditionally auto-merge — all while waiting out Claude
+Max-plan rate-limits instead of failing on them.
+
+The queue is "Pattern C" from the multi-agent dispatch design and shares
+its primitive (`BIGSERIAL` id + JSONB payload + status enum + atomic
+`SELECT ... FOR UPDATE SKIP LOCKED` claim + `pg_notify` trigger) with
+[`research.queue`](../research/queue.py) (migration 008) and
+[`chat_ops.actions`](../chat_ops/actions.py) (migrations 009/010). The
+table is created by **migration 019** (`migrations/versions/019_dispatch_tasks.py`).
+
+## Pipeline
+
+```
+ TODOS.md (auto-dev)          dispatcher session
+        │                            │
+        ▼  todos_to_dispatch.py      ▼  DispatchQueue.enqueue()
+   ┌──────────────────────────────────────────────┐
+   │            dispatch_tasks  (Postgres)         │
+   │   queued → claimed → in_progress              │
+   │                    ↘ completed | failed       │
+   │                    ↘ cancelled (manual)       │
+   └──────────────────────────────────────────────┘
+        │ claim_next()  (FOR UPDATE SKIP LOCKED)
+        ▼
+   ┌─────────────────── worker.run_once() ─────────────────────┐
+   │ 1. mark_in_progress                                       │
+   │ 2. new-claude-session.sh  → isolated worktree off origin/main
+   │ 3. IMPLEMENT turn   ── run_claude_resilient() ───┐        │
+   │ 4. no changes? → fail(retry=False)               │ rate- │
+   │ 5. ITERATE-TO-GREEN: `just pre-push`             │ limit │
+   │    while red & iters < MAX_ITERS:                │ aware │
+   │        run_claude_resilient(resume=True) ────────┘        │
+   │ 6. push branch + `gh pr create`                          │
+   │ 7. automerge.maybe_automerge()  (safe-path + green CI)   │
+   │ 8. complete() / fail() + record outcome                  │
+   └──────────────────────────────────────────────────────────┘
+        │ not auto-merged → Telegram tap-to-approve
+        ▼
+   pr_merge_consumer.consume_pending_prs()  →  gh pr merge / close
+```
+
+Cross-process status changes fan out to the ops dashboard in real time via
+`DispatchTasksListener` (LISTEN on `dispatch_tasks_changed`).
+
+## Modules
+
+| Module | Purpose |
+|--------|---------|
+| `queue.py` | `DispatchQueue` CRUD + `DispatchTask` dataclass over the `dispatch_tasks` table. Atomic `claim_next` (`FOR UPDATE SKIP LOCKED`), `enqueue`/`complete`/`fail(retry=…)`/`cancel`, `list_tasks`/`stats`. No JSON fallback — operational state always goes through PG. |
+| `worker.py` | `run_once()` — claim one task → claude → iterate-to-green → PR → conditional auto-merge. Oneshot by default. |
+| `claude_resilient.py` | Rate-limit-aware wrapper around headless `claude -p`. Classifies each turn (`ok`/`rate_limit`/`overloaded`/`hard_error`/`no_output`) and sleeps out usage limits / transient overloads. |
+| `automerge.py` | Pure `classify_diff` safe-path classifier + `maybe_automerge` (blocks on green CI, then `gh pr merge --squash`). Default-deny. |
+| `pr_merge_consumer.py` | Applies operator-confirmed/denied `PR` chat-actions via `gh` (merge on ✅, close on ❌). Runs every 60s via `sibyl chatops consume`. |
+| `notify_listener.py` | `DispatchTasksListener` — daemon thread that LISTENs on `dispatch_tasks_changed` and forwards to the dashboard's in-process event bus. |
+
+## Lifecycle and status arc
+
+`queued → claimed → in_progress → (completed | failed)`, plus a manual
+`cancelled`. `TERMINAL_STATUSES = {completed, failed, cancelled}`. The
+worker maps its result to one of: `completed`, `failed`, `retried`,
+`no_changes`, `needs_human`, `dry_run`.
+
+- **`fail(retry=True)`** requeues the row (`status='queued'`,
+  `retry_count+1`, worker cleared) so a later window retries it. Used for
+  rate-limit give-ups and uncaught exceptions while `retry_count < MAX_RETRIES` (2).
+- **`fail(retry=False)`** is terminal. Used when the agent produced no
+  changes (retrying won't help) or the gate stayed red after `MAX_ITERS`
+  fix-up turns (handed off as a `[needs-human]` draft PR).
+
+## Worker: claim → iterate-to-green → PR
+
+`run_once()` claims one task and runs the whole pipeline inside a single
+`try/except` so any uncaught exception becomes `fail()` (with retry while
+under `MAX_RETRIES`). Key steps in `worker._execute_inner`:
+
+1. **Fresh worktree off `origin/main`.** `_make_worktree` fetches
+   `origin/main` first, then runs `scripts/new-claude-session.sh
+   dispatch-<id> origin/main` so the diff is scoped to the task (a stale
+   local `main` would balloon the diff and inherit unrelated gate
+   failures). The worktree (+ local branch) is always removed in a
+   `finally`; the work is already pushed to origin, so the locals are
+   disposable and a same-id retry recreates cleanly.
+2. **Implement turn** via `run_claude_resilient(_implement_brief(...))`.
+3. **No changes?** `fail(retry=False)` → `no_changes`.
+4. **Iterate-to-green:** run `just pre-push` ourselves; while it's red and
+   `iters < SIBYL_AUTODEV_MAX_ITERS`, resume claude (`resume=True`) with
+   the failing tail (`_GATE_TAIL_CHARS = 4000`) and re-run the gate. If
+   `just` isn't installed the gate is skipped (server CI still gates).
+   `UV_FROZEN=1` is set for the gate so `uv run` can't rewrite `uv.lock`.
+5. **Push + PR.** Lockfile churn from `uv run` is discarded first
+   (`_discard_lockfile_churn`) so it never leaks into the diff or flips
+   the auto-merge classifier. Red gates open a `--draft` `[needs-human]`
+   PR with the gate tail in a `<details>` block.
+6. **Conditional auto-merge** (below), then record a structured `outcome`
+   (commit, branch, files touched, `gate_green`, `gate_iters`,
+   `merge_action`) and `complete()` / `fail()`.
+
+The worker shells out to `claude` directly (not `scripts/claude_invoke.py`):
+the Ollama fallback can't make file edits, so on a rate-limit we **wait**
+rather than degrade.
+
+## `claude_resilient` — rate-limit handling
+
+The single biggest unattended failure mode is a Max-plan **usage limit**
+or a transient **overloaded** error mid-task. A bare `subprocess.run`
+treats any non-zero exit as a hard failure and burns a retry immediately.
+`run_claude_resilient` replaces that with a classify-and-wait loop:
+
+1. Invokes `claude -p` with `--output-format json` and
+   `--dangerously-skip-permissions` (unattended; the worktree + the
+   PreToolUse git-guard are the safety envelope). The subprocess env
+   strips `ANTHROPIC_API_KEY` & friends (via
+   `learning.claude_print_invoker.claude_subprocess_env`) so the call
+   bills the operator's Max plan, **not** the paid API.
+2. **Classifies** the outcome from the JSON envelope (`is_error` /
+   `api_error_status`) *and* a text-regex fallback over stdout/stderr:
+   `ok` / `rate_limit` / `overloaded` / `hard_error` / `no_output`.
+   Rate-limit is checked before overloaded so "usage limit" wins over a
+   co-occurring "overloaded"; auth/credit errors are `hard_error` (waiting
+   won't fix them). A clean, non-error turn is **not** scanned for
+   rate/overload keywords — so an agent legitimately *describing* a
+   "timeout" or "retry" in its result prose can't false-trip a backoff.
+3. On **`rate_limit`** it parses any `resets at <time>` / `resets in N`
+   clause (`parse_reset_seconds`) and sleeps until the reset, else uses
+   the exponential `_RATE_BACKOFF` ladder; **`overloaded`** uses the
+   shorter `_OVERLOAD_BACKOFF` ladder. Both add up to `_MAX_JITTER_S` of
+   jitter.
+4. **Bounds total wall-clock** at `SIBYL_AUTODEV_MAX_WAIT_S` (default 8h):
+   once the *next* required wait would push cumulative sleep over budget,
+   it returns `status="rate_limited_gaveup"` and the worker requeues the
+   task (`fail(retry=True)`) for a later window.
+
+Everything is dependency-injected (`runner` / `sleep_fn` / `now_fn` /
+`jitter_fn`) so the retry/backoff/reset-parse logic is unit-testable with
+no real subprocesses and no real sleeping.
+
+## `automerge` — safe-path classifier
+
+Sibyl trades real capital under an ADR/gate culture, and the repo has **no
+GitHub-side branch protection** on the free tier (TODOS.md §C8 waiver). So
+this classifier + a CI-green check *is* the merge gate — conservative and
+**default-deny**.
+
+`classify_diff(changed_paths)` returns `"safe"` iff **every** changed path
+is auto-merge eligible, else `"needs_human"` (empty input → `needs_human`):
+
+- **Safe:** `tests/**`, `docs/**`, any `**/*.md`, and `scripts/check_*.py`
+  (the additive lint/drift guards only).
+- **Never auto-merge** (documented in `_DANGER_PREFIXES`): `src/sibyl/trading/`,
+  `risk/`, `execution/`, `markets/`, `exchanges/`, plus `configs/`,
+  `deploy/`, `alembic/`, `ocaml/` — and anything else not on the allowlist.
+
+`maybe_automerge` classifies → (if not safe) leaves a draft → blocks on
+full CI via `_wait_for_ci` (`gh pr checks --watch`, tolerating the
+just-opened-PR "no checks reported" registration race) → on green,
+`gh pr merge --squash`. The worker only calls it when
+`SIBYL_AUTODEV_AUTOMERGE=1` **and** the local gate is green — otherwise it
+would block the worker on `--watch` (~25 min) for a PR it won't merge.
+
+**Complement mode:** safe + green PRs merge silently; everything else
+(non-safe diff, red gate, CI red) opens the PR and pings the operator for
+a Telegram tap-to-approve (`_maybe_request_pr_approval` → `chat_ops`
+substrate). `pr_merge_consumer` then applies the ✅/❌ decision.
+
+## Environment knobs
+
+### Worker / dispatch (`worker.py`, `scripts/dispatch_worker.py`)
+
+| Var | Default | Effect |
+|-----|---------|--------|
+| `SIBYL_DISPATCH_WORKER` | `0` | Must be `1` to enable the worker (or pass `--force`); guards against a stray `daemon-reload`. |
+| `SIBYL_AUTODEV_MAX_ITERS` | `4` | Iterate-to-green fix-up turns before handing off a `[needs-human]` draft PR. |
+| `SIBYL_AUTODEV_AUTOMERGE` | `0` | `1` enables conditional auto-merge (safe-path + green CI). The supervisor exports `1`; the gmk oneshot worker leaves it off. |
+| `SIBYL_AUTODEV_PR_APPROVAL_EXPIRY_S` | `86400` | How long a Telegram PR-approval request stays actionable (24h). |
+| `SIBYL_DISPATCH_TIMEOUT_S` | `1800` | Timeout for a single `just pre-push` gate run. |
+| `SIBYL_DISPATCH_CLAUDE_BIN` | `claude` | `claude` binary used by the worker's binary preflight. |
+| `SIBYL_DISPATCH_GH_BIN` | `gh` | `gh` binary for PR create/merge. |
+
+### Resilient claude runner (`claude_resilient.py`)
+
+| Var | Default | Effect |
+|-----|---------|--------|
+| `SIBYL_AUTODEV_MAX_WAIT_S` | `28800` (8h) | Cumulative-sleep budget before giving up with `rate_limited_gaveup`. |
+| `SIBYL_AUTODEV_TURN_TIMEOUT_S` | `1800` | Per-turn timeout for one `claude -p` invocation (treated as transient → one retry). |
+
+### Supervisor (`scripts/auto_dev_supervisor.sh`)
+
+| Var | Default | Effect |
+|-----|---------|--------|
+| `SIBYL_AUTODEV_CONCURRENCY` | `3` | Parallel workers per drain pass. |
+| `SIBYL_AUTODEV_HOURS` | `08-18` | Active window (24h, `HH-HH`). |
+| `SIBYL_AUTODEV_DAYS` | `1-5` | Active ISO weekdays (`a-b`, 1=Mon). |
+| `SIBYL_AUTODEV_IDLE_SLEEP_S` | `600` | Sleep between passes / when parked. |
+| `SIBYL_AUTODEV_REPO` | this worktree's root | Repo root the supervisor operates on. |
+
+Kill switch: `touch ~/.claude/AUTODEV_DISABLE` parks the supervisor loop
+until removed. `UV_FROZEN=1` is exported for the same lockfile reason as
+the gate.
+
+## Entry points
+
+- **Feeder** — `scripts/todos_to_dispatch.py`: enqueues open `TODOS.md`
+  items tagged with a trailing `(auto-dev)` marker. Idempotent (skips
+  codes that already have a non-cancelled task); `--dry-run` to preview.
+- **Worker** — `scripts/dispatch_worker.py`: oneshot CLI/systemd wrapper
+  around `worker.run_once()`. Exit codes: `0` processed a task, `2` queue
+  empty, `3` disabled. Flags: `--max-tasks`, `--dry-run`, `--force`.
+- **Supervisor** — `scripts/auto_dev_supervisor.sh`: the Mac driver that
+  tops up the queue from TODOS.md and runs concurrent worker passes inside
+  an active window. Wrap in `caffeinate -i` so display-sleep doesn't pause it.
+
+## Database
+
+Table `dispatch_tasks` (migration 019). Indexes: `idx_dispatch_tasks_claim`
+(partial on `status='queued'`, the claim hot path), `..._parent`
+(dispatcher lookup), `..._recent` (dashboard scan). The
+`trg_dispatch_tasks_notify` AFTER INSERT/UPDATE trigger fires
+`pg_notify('dispatch_tasks_changed', …)` with `{op, dispatch_id, status,
+parent_session, worker_session}` — consumed by `DispatchTasksListener`.
+</content>
+</invoke>
