@@ -1,4 +1,4 @@
-"""Tests for the ADR-006 learned skew modulation in MarketMaker.
+"""Tests for the ADR-012 learned skew modulation in MarketMaker.
 
 Verifies the no-regression invariant (no policy / boost=0 → identical analytical
 skew) and that a loaded policy only *increases* clearing aggressiveness.

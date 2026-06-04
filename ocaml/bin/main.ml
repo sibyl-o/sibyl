@@ -607,7 +607,7 @@ let build_trading_context
       (* Track cycle-of-last-hedge to avoid ping-pong if hedge hasn't filled yet *)
       let last_hedge_cycle = ref 0 in
       let tick_counter = ref 0 in
-      (* ADR-006: optionally delegate the composite's delta-hedge leg to the
+      (* ADR-012: optionally delegate the composite's delta-hedge leg to the
          learned Deep_hedger (SPY). OFF by default — the env flag keeps the
          analytical Portfolio_greeks_coordinator hedge as the baseline, so the
          default composite is unchanged. The Deep_hedger itself falls back to

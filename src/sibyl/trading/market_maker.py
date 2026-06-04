@@ -105,7 +105,7 @@ class MarketMakerConfig(StrategyConfig):
     adverse_spread_multiplier: float = 1.5  # Spread multiplier when AS is high
     pin_pause_threshold: float = 0.30  # Pause quoting when PIN > this
 
-    # ── Learned inventory-clearing skew (ADR-006, gated) ────────────────
+    # ── Learned inventory-clearing skew (ADR-012, gated) ────────────────
     # When a deep-hedger policy is promoted AND max_skew_boost > 0, the policy's
     # |tanh output| ∈ [0,1] scales the inventory skew by 1 + |out|*max_skew_boost
     # — a learned, cost-aware clearing aggressiveness. Both defaults keep it
@@ -437,7 +437,7 @@ class MarketMaker(TradingStrategy):
         half_spread = total_spread / 2.0
 
         # Inventory skew: pushes quotes toward reducing inventory. A promoted
-        # deep-hedger policy can boost the clearing aggressiveness (ADR-006).
+        # deep-hedger policy can boost the clearing aggressiveness (ADR-012).
         skew = (
             inventory
             * self._config.skew_cents_per_lot
@@ -473,7 +473,7 @@ class MarketMaker(TradingStrategy):
         return bid, ask
 
     # ------------------------------------------------------------------
-    # Learned skew modulation (ADR-006)
+    # Learned skew modulation (ADR-012)
     # ------------------------------------------------------------------
 
     def _skew_multiplier(self, inventory: int, total_spread: float) -> float:

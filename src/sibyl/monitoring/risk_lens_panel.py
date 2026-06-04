@@ -110,7 +110,7 @@ class RiskLensPanelReader:
     # ── D4: Greeks-decomposed P&L attribution ─────────────────────
 
     def read_pnl_attribution(self) -> dict[str, Any]:
-        """Read the OCaml trader's Greeks-decomposed P&L (ADR-006 D4).
+        """Read the OCaml trader's Greeks-decomposed P&L (ADR-012 D4).
 
         Returns ``{"status": "no_attribution"}`` until the OCaml DX trader writes
         ``pnl_attribution.json`` (e.g. at a daily boundary). All values in cents.

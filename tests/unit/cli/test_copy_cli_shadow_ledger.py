@@ -1,4 +1,4 @@
-"""Tests for the copy-book shadow-ledger producer (ADR-009 phase 3 follow-up)."""
+"""Tests for the copy-book shadow-ledger producer (ADR-013 phase 3 follow-up)."""
 
 from __future__ import annotations
 

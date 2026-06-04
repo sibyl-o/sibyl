@@ -3,7 +3,7 @@
 The OCaml ``Deep_hedger`` strategy (``ocaml/lib/trading/deep_hedger.ml``) is the
 portfolio-Greek hedging *substrate*; ``DeepHedgeTrainer``
 (``sibyl.domains.crypto.deep_hedge_trainer``) is the policy *trainer*. This
-package is the cross-domain glue that ADR-006 introduces:
+package is the cross-domain glue that ADR-012 introduces:
 
 * :mod:`heston_calibrator` — seed per-underlying Heston parameters from the live
   SVI term structure instead of static presets.

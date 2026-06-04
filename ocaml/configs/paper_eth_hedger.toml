@@ -1,4 +1,4 @@
-# Sibyl-DX ETH Deep Hedger (ADR-006)
+# Sibyl-DX ETH Deep Hedger (ADR-012)
 #
 # ETH options book hedged with the ETH perpetual using the learned deep-hedge
 # policy. Falls back to analytical delta hedge until the deploy gate promotes

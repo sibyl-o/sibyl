@@ -604,7 +604,7 @@ class VRPPaperTrader:
         exit_price_cents: int,
         realized_pnl_cents: int,
     ) -> None:
-        """Append a realized-P&L ``adjustment`` to the shadow paper-ledger (ADR-009).
+        """Append a realized-P&L ``adjustment`` to the shadow paper-ledger (ADR-013).
 
         The VRP book is a residual book \u2014 it persists only ``realized_pnl_cents``,
         no FIFO tracker \u2014 so each close books an ``adjustment`` carrying the

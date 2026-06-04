@@ -175,7 +175,7 @@ def create_settlement_subscribers(
                 exc_info=True,
             )
 
-    # ADR-009 A2: SHADOW-gated MTM producer for the futures book — appends the
+    # ADR-013 A2: SHADOW-gated MTM producer for the futures book — appends the
     # daily variation margin to the paper ledger so the fold covers the one book
     # that realizes via mark-to-market, not FIFO open/close fills. No-op unless
     # SIBYL_PAPER_LEDGER_SHADOW=1; ready-but-dormant until the MarkToMarketSettler
@@ -1706,7 +1706,7 @@ def _restore_checkpoint(
         pnl_tracker = PnLTracker.from_checkpoint(trader_config.checkpoint_path)
         logger.info("Loaded PnL checkpoint from %s", trader_config.checkpoint_path)
 
-        # ADR-009 phase 5 cutover (FLAG-GATED, default OFF): when
+        # ADR-013 phase 5 cutover (FLAG-GATED, default OFF): when
         # SIBYL_PAPER_LEDGER_CANONICAL=1, the append-only event log is
         # authoritative — fold it and let it win over the checkpoint on any
         # disagreement (logged CRITICAL). Default (flag unset) is a no-op:

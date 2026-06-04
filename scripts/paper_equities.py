@@ -431,7 +431,7 @@ def log_trade(trade: dict[str, Any]) -> None:
 def _shadow_ledger_realized(symbol: str, realized_pnl_cents: int, order_id: str | None) -> None:
     """Append an equities realized-P&L 'adjustment' to the shadow ledger.
 
-    ADR-009 phase 3: the equities Alpaca book is a non-LiveTrader loop the
+    ADR-013 phase 3: the equities Alpaca book is a non-LiveTrader loop the
     phase-2 fill/settlement producers never see (audit GAP 7). It uses NOTIONAL
     (dollar-amount) orders, so the trade log carries no fill price×qty and there
     is no FIFO to reconstruct — only a per-close ``realized_pnl_cents`` (captured

@@ -1,4 +1,4 @@
-"""Tests for the shadow paper-ledger event log (ADR-009 phase 2).
+"""Tests for the shadow paper-ledger event log (ADR-013 phase 2).
 
 Covers the pure fold (no DB) and the producer/loader/shadow-assert against a
 lightweight in-memory fake DB that mimics the ``UNIQUE(idempotency_key)
@@ -208,7 +208,7 @@ def test_fold_settlement_no_side_loss_matches_live():
 
 
 def test_fold_applies_mtm_daily_variation():
-    """ADR-009 A2: futures 'mtm' events book the daily variation margin
+    """ADR-013 A2: futures 'mtm' events book the daily variation margin
     (realized_pnl_cents) directly. Invariant preserved."""
     events = [
         # Two daily marks: +$120 then -$45 variation.
@@ -254,7 +254,7 @@ def test_fold_mtm_no_realized_is_noop():
 
 
 def test_fold_applies_adjustment_realized():
-    """ADR-009 phase 3: 'adjustment' events book realized P&L directly
+    """ADR-013 phase 3: 'adjustment' events book realized P&L directly
     (equities notional book has no FIFO). Invariant preserved."""
     events = [
         LedgerEvent("equities", "adjustment", "AAPL", "", 0, 0, TS, "a1", realized_pnl_cents=5000),
@@ -379,7 +379,7 @@ def test_seed_is_idempotent():
 
 
 def test_seed_with_realized_baseline_matches():
-    """KEYSTONE (ADR-009 cutover): a book with BOTH open positions and nonzero
+    """KEYSTONE (ADR-013 cutover): a book with BOTH open positions and nonzero
     accumulated realized seeds to a fold that reproduces the tracker's cash AND
     realized EXACTLY — both deltas 0. Without the realized baseline the fold
     would report -realized on both and fail the --require-all cutover gate."""
@@ -515,7 +515,7 @@ def test_append_fail_soft_on_db_error():
 
 
 class TestReconcileOnBoot:
-    """ADR-009 phase 5 cutover: fold-vs-checkpoint reconciliation at boot."""
+    """ADR-013 phase 5 cutover: fold-vs-checkpoint reconciliation at boot."""
 
     def test_agreeing_log_returns_checkpoint_unchanged(self):
         db = _FakeDB()

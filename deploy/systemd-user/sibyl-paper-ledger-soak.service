@@ -1,5 +1,5 @@
 [Unit]
-Description=Sibyl paper-ledger shadow soak (ADR-009 phase 2 — fold vs live tracker)
+Description=Sibyl paper-ledger shadow soak (ADR-013 phase 2 — fold vs live tracker)
 After=network-online.target
 Wants=network-online.target
 

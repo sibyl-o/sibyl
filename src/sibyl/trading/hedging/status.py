@@ -1,4 +1,4 @@
-"""Deep-hedger operational status for the ops dashboard (ADR-006).
+"""Deep-hedger operational status for the ops dashboard (ADR-012).
 
 Folds the per-underlying training-cycle log + on-disk weight presence into a
 single dict the dashboard renders. File-based and dependency-light so it is

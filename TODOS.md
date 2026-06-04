@@ -19,7 +19,7 @@ append-only README edit. Tagged `(auto-dev)` so `scripts/todos_to_dispatch.py` e
 - [ ] **AD-5 (P2) — Document the autopilot loop.** Create `src/sibyl/autopilot/README.md` describing the scheduled train → candidate-eval → auto-promote loop (ADR-005) and its env/flag gates. (auto-dev)
 - [ ] **AD-6 (P2) — Document the CLI subpackage.** Create `src/sibyl/cli/README.md` listing the 15 CLI sub-modules and the top-level `sibyl …` commands (run/train/model/research/scan/…). (auto-dev)
 - [ ] **AD-7 (P2) — Document the IPC bridges.** Create `src/sibyl/ipc/README.md` covering the file-based DXBridge (`/tmp/sibyl-dx/*.json`) and the warm `r_bridge` Rscript JSON-RPC worker (ADR-008). (auto-dev)
-- [x] **AD-8 (P2) — Operator runbook for the mark-to-market ledger.** Create `docs/runbooks/adr009-mark-to-market-ledger.md` (ADR-009): seed-with-realized-baseline, MTM producers, 3-way assertion, soak exclusions. (auto-dev)
+- [x] **AD-8 (P2) — Operator runbook for the mark-to-market ledger.** Create `docs/runbooks/adr013-mark-to-market-ledger.md` (ADR-013): seed-with-realized-baseline, MTM producers, 3-way assertion, soak exclusions. (auto-dev)
 
 **New unit-test files (pure / mockable logic):**
 - [ ] **AD-9 (P3) — Test reconciliation balance tolerance.** Create `tests/unit/execution/test_reconciliation_tolerance.py` unit-testing `_effective_balance_tolerance()` (#584): 100¢ floor, scales with `|balance|`, zero-equity guard. (auto-dev)

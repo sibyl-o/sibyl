@@ -1,4 +1,4 @@
-"""Tests for the ADR-006 learned-policy modulation in EquityIndexBetaHedge.
+"""Tests for the ADR-012 learned-policy modulation in EquityIndexBetaHedge.
 
 Verifies the no-regression invariant (no policy → analytical behavior) and the
 safety invariants (the policy can only under-rebalance toward the analytical

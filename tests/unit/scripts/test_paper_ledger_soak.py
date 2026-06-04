@@ -1,4 +1,4 @@
-"""Tests for scripts/paper_ledger_soak.py — the ADR-009 phase-2 shadow soak."""
+"""Tests for scripts/paper_ledger_soak.py — the ADR-013 phase-2 shadow soak."""
 
 from __future__ import annotations
 
@@ -235,7 +235,7 @@ def _write_equities_residual_state(data_dir: Path, realized_pnl_cents: int) -> N
 
 
 def test_soak_equities_residual_realized_only_ok(tmp_path: Path):
-    """ADR-009 phase 3: equities book uses realized-only fold (no tracker ckpt)."""
+    """ADR-013 phase 3: equities book uses realized-only fold (no tracker ckpt)."""
     data = tmp_path / "data"
     _write_equities_residual_state(data, 6000)
     db = _FakeDB()
@@ -269,7 +269,7 @@ def test_soak_equities_residual_detects_drift(tmp_path: Path):
 
 
 def test_soak_includes_copy_book(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """ADR-009 phase 3 follow-up: the copy book (outside data/) is folded too."""
+    """ADR-013 phase 3 follow-up: the copy book (outside data/) is folded too."""
     import json as _json
 
     data = tmp_path / "data"
@@ -575,7 +575,7 @@ def test_require_all_custom_exclude_unblocks(tmp_path: Path, monkeypatch: pytest
 
 
 def test_soak_live_book_folds_against_live_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """ADR-009 A1: a live book (data/live_state.json) folds against account='live'."""
+    """ADR-013 A1: a live book (data/live_state.json) folds against account='live'."""
     data = tmp_path / "data"
     data.mkdir(parents=True)
     live = PnLTracker(initial_equity_cents=100_000)
