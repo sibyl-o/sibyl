@@ -53,9 +53,10 @@ Cross-process status changes fan out to the ops dashboard in real time via
 | Module | Purpose |
 |--------|---------|
 | `queue.py` | `DispatchQueue` CRUD + `DispatchTask` dataclass over the `dispatch_tasks` table. Atomic `claim_next` (`FOR UPDATE SKIP LOCKED`), `enqueue`/`complete`/`fail(retry=…)`/`cancel`, `list_tasks`/`stats`. No JSON fallback — operational state always goes through PG. |
-| `worker.py` | `run_once()` — claim one task → claude → iterate-to-green → PR → conditional auto-merge. Oneshot by default. |
+| `worker.py` | `run_once()` — claim one task → claude → iterate-to-green → PR → conditional auto-merge. Oneshot by default. When the queue is empty it runs an idle `reconcile` pass (below). |
 | `claude_resilient.py` | Rate-limit-aware wrapper around headless `claude -p`. Classifies each turn (`ok`/`rate_limit`/`overloaded`/`hard_error`/`no_output`) and sleeps out usage limits / transient overloads. |
 | `automerge.py` | Pure `classify_diff` safe-path classifier + `maybe_automerge` (blocks on green CI, then `gh pr merge --squash`). Default-deny. |
+| `reconcile.py` | **Idle-time PR self-healing.** When the worker has no task to claim, scans its own still-open PRs: reruns unrelated-shard CI **flakes** once (`gh run rerun --failed`), merges any that went green (safe-path + automerge), and escalates **genuine** failures. Pure `classify_failure`/`decide`; merge gate is independent of the flake classifier (never merges while any check is red). Closes the gap where a flake left a green-able PR stuck red until a human reran it. |
 | `pr_merge_consumer.py` | Applies operator-confirmed/denied `PR` chat-actions via `gh` (merge on ✅, close on ❌). Runs every 60s via `sibyl chatops consume`. |
 | `notify_listener.py` | `DispatchTasksListener` — daemon thread that LISTENs on `dispatch_tasks_changed` and forwards to the dashboard's in-process event bus. |
 
@@ -181,6 +182,14 @@ substrate). `pr_merge_consumer` then applies the ✅/❌ decision.
 | `SIBYL_DISPATCH_TIMEOUT_S` | `1800` | Timeout for a single `just pre-push` gate run. |
 | `SIBYL_DISPATCH_CLAUDE_BIN` | `claude` | `claude` binary used by the worker's binary preflight. |
 | `SIBYL_DISPATCH_GH_BIN` | `gh` | `gh` binary for PR create/merge. |
+
+### Idle reconcile (`reconcile.py`)
+
+| Var | Default | Effect |
+|-----|---------|--------|
+| `SIBYL_AUTODEV_RECONCILE` | `1` | `0` disables the idle PR-reconcile pass entirely. Its only *actions* are CI reruns (no capital, no merge) and — gated *additionally* by `SIBYL_AUTODEV_AUTOMERGE` — squash-merges of already-green safe-path PRs. |
+| `SIBYL_AUTODEV_RECONCILE_WINDOW_H` | `72` | Only reconcile PRs from tasks created within this window; an older PR still red is treated as stuck/abandoned, not a flake to keep re-running. |
+| `SIBYL_AUTODEV_RECONCILE_MAX_PRS` | `15` | Cap on PRs inspected per idle tick (the ~2-min cadence revisits the rest). |
 
 ### Resilient claude runner (`claude_resilient.py`)
 

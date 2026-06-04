@@ -223,6 +223,25 @@ class DispatchQueue:
                 (dispatch_id,),
             )
 
+    def merge_outcome(self, dispatch_id: int, patch: dict[str, Any]) -> None:
+        """Shallow-merge ``patch`` into the task's ``outcome`` jsonb (top-level
+        key replace) without touching status/timestamps.
+
+        Used by idle-time reconcile (:mod:`sibyl.dispatch.reconcile`) to journal
+        what it did to an already-terminal task's PR. Postgres ``||`` is a
+        top-level merge, so the caller passes the *fully rebuilt* sub-object
+        (e.g. ``{"reconcile": {...}}``). No-op on a missing dispatch_id.
+        """
+        if not isinstance(patch, dict):
+            raise TypeError(f"patch must be dict, got {type(patch).__name__}")
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE dispatch_tasks "
+                "SET outcome = COALESCE(outcome, '{}'::jsonb) || %s::jsonb "
+                "WHERE dispatch_id=%s",
+                (json.dumps(patch), dispatch_id),
+            )
+
     # ---- read side ---------------------------------------------------
 
     def get(self, dispatch_id: int) -> DispatchTask | None:
