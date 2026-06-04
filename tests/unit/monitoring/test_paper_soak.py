@@ -116,9 +116,12 @@ class TestPaperSoakReport:
         assert report.status == "ready"
         assert report.blockers == []
 
-    def test_live_short_circuits_other_blockers(self):
-        # If a model is already at status=production, gate_verdict is LIVE
-        # regardless of clock/events — the gate's already been passed.
+    def test_production_status_is_not_live(self):
+        # Registry status=production means the production MODEL, NOT live routing.
+        # Per ADR-004 a domain only goes live on an operator /promote_from_shadow.
+        # A production model at a 2-day clock must therefore be WAITING (mid-soak),
+        # NOT LIVE — the previous code short-circuited to LIVE and made every
+        # in-soak domain render "LIVE" at a 25/28 clock.
         soak_start = (NOW - timedelta(days=2)).isoformat()
         reg = _FakeRegistry(
             [_FakeEntry(domain="equities", status="production", registered_at=soak_start)]
@@ -126,9 +129,9 @@ class TestPaperSoakReport:
         db = _FakeDb()
         soak = PaperSoakProgress(reg, db, domains=("equities",), now=NOW)
         report = soak.report_one("equities")
-        assert report.gate_verdict == "LIVE"
-        assert report.status == "live"
-        assert report.blockers == []
+        assert report.gate_verdict == "WAITING"
+        assert report.status == "in_progress"
+        assert any("clock" in b for b in report.blockers)
 
     def test_event_blocker_only(self):
         soak_start = (NOW - timedelta(days=SOAK_DAYS_TARGET + 1)).isoformat()
