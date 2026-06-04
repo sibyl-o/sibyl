@@ -47,6 +47,10 @@ class EquitiesBayesianExpert(BayesianExpert):
         Current regime probability vector (updated online).
     """
 
+    # Artifact directory this expert was loaded from (set by ``load``), so online
+    # updates can persist evolved posteriors back. Read via the ``model_dir`` property.
+    _loaded_from: Path | None = None
+
     def __init__(
         self,
         *,
