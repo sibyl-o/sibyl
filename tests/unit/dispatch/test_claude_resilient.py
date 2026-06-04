@@ -165,6 +165,37 @@ def test_build_cmd_resume() -> None:
     assert "--continue" in cmd
 
 
+def test_build_cmd_effort_appended_as_pair() -> None:
+    cmd = cr.build_cmd("do it", resume=False, claude_bin="claude", effort="max")
+    assert cmd[cmd.index("--effort") + 1] == "max"
+
+
+def test_build_cmd_no_effort_omits_flag() -> None:
+    cmd = cr.build_cmd("do it", resume=False, claude_bin="claude", effort=None)
+    assert "--effort" not in cmd
+
+
+# ── resolve_effort ────────────────────────────────────────────────────
+
+
+def test_resolve_effort_defaults_to_max(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SIBYL_AUTODEV_EFFORT", raising=False)
+    assert cr.resolve_effort() == "max"
+
+
+def test_resolve_effort_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SIBYL_AUTODEV_EFFORT", "high")
+    assert cr.resolve_effort() == "high"
+
+
+@pytest.mark.parametrize("disabled", ["auto", "default", "none", "", "  "])
+def test_resolve_effort_disabled_values_return_none(
+    monkeypatch: pytest.MonkeyPatch, disabled: str
+) -> None:
+    monkeypatch.setenv("SIBYL_AUTODEV_EFFORT", disabled)
+    assert cr.resolve_effort() is None
+
+
 # ── run_claude_resilient orchestration ────────────────────────────────
 
 

@@ -27,6 +27,36 @@ scripts/sync_user_units.sh          # install/refresh user-scope units + daemon-
 **`alembic upgrade heads`** (skip with `SIBYL_DEPLOY_SKIP_MIGRATE=1`), then
 the service restarts.
 
+### Auto-restart on bare `git pull` (post-merge hook)
+
+The footgun this closes: the ~28 **persistent** user daemons (`sibyl-dispatch-listener`,
+`sibyl-dashboard`, every `sibyl-paper-*` trader, the options/spot/ibkr services, …) import
+the `sibyl` package **once at startup**, so a bare `git pull` that skips `deploy-local.sh`
+leaves them silently running **stale code** until restarted. (The retired oneshot dispatch
+timer re-exec'd the venv each fire and never had this problem — the event-driven listener and
+every other daemon do.)
+
+Install once on the daemon host:
+
+```bash
+ssh gmk && cd /home/sibyl/sibyl && scripts/install_post_merge_hook.sh
+```
+
+After that, any `git pull` that changes daemon code runs
+`scripts/restart_stale_daemons.sh` (detached, staggered) and restarts the stale daemons.
+It is a **lightweight complement** to `deploy-local.sh`, not a replacement:
+
+- **Defers to `deploy-local.sh` when the pull brings migrations** — it will NOT auto-restart
+  onto a possibly-un-migrated schema; it prints a note to run `deploy-local.sh` (which
+  migrates first). For pure code/config pulls it just restarts.
+- **Soak-safe** — restarting a `sibyl-paper-*` trader does **not** reset ADR-004 soak
+  progress: soak is wall-clock since the model's `registered_at` (registry) + the settlement
+  count (Postgres), both durable across restarts (`src/sibyl/monitoring/paper_soak.py`);
+  positions/PnL reload from PG. A restart costs only a brief trading gap (dx-paper ~12 min for
+  its OCaml IPC re-handshake), reconciled cleanly on startup.
+- Run it by hand anytime: `scripts/restart_stale_daemons.sh --all --dry-run` (preview),
+  `--all` (restart all regardless of diff). Progress when hook-triggered: `/tmp/sibyl-redeploy.log`.
+
 **To roll back the live host:** there are no release dirs on the live path —
 roll back by git revision:
 

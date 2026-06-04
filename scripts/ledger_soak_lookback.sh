@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ADR-009 phase-2 shadow-soak lookback (one-shot, scheduled 2026-06-03).
+# ADR-013 phase-2 shadow-soak lookback (one-shot, scheduled 2026-06-03).
 # Runs the cutover gate + reports the verdict to Slack. Read-only — never
 # sets SIBYL_PAPER_LEDGER_CANONICAL (cutover stays an explicit operator action).
 set -uo pipefail
@@ -24,7 +24,7 @@ else
     VERDICT="⏳ NOT READY — --require-all failed (a book is still skipped/empty or drifting). Keep soaking; do NOT cut over."
 fi
 
-MSG="*ADR-009 paper-ledger soak lookback* (2026-06-03)
+MSG="*ADR-013 paper-ledger soak lookback* (2026-06-03)
 Events: ${ROWS}
 Gate (--require-all) exit: ${GATE}
 ${VERDICT}"

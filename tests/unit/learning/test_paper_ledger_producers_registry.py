@@ -1,6 +1,6 @@
-"""Pin the set of paper-ledger producers (ADR-009 §120 revisit trigger).
+"""Pin the set of paper-ledger producers (ADR-013 §120 revisit trigger).
 
-ADR-009 makes ``paper_ledger_events`` the single canonical money source; every
+ADR-013 makes ``paper_ledger_events`` the single canonical money source; every
 other money figure must be a projection of it. The revisit trigger says: "a new
 money-bearing store that is neither a log producer nor a labelled projection is
 a regression — add a CI test pinning 'no new independent money tally'."
@@ -20,7 +20,7 @@ from pathlib import Path
 _REPO = Path(__file__).resolve().parents[3]
 
 # Files allowed to append to the canonical ledger. Each is a deliberate
-# producer wired in ADR-009 phases 2-3. Adding a row here is the explicit
+# producer wired in ADR-013 phases 2-3. Adding a row here is the explicit
 # sign-off that a new money path is a real ledger producer.
 _ALLOWED_PRODUCERS = {
     "src/sibyl/execution/live_trader.py",  # phase 2: fill + settlement producers
@@ -53,7 +53,7 @@ def test_no_unexpected_ledger_producers() -> None:
     actual = _files_calling_append_event()
     unexpected = actual - _ALLOWED_PRODUCERS
     assert not unexpected, (
-        "New paper-ledger producer(s) not in the ADR-009 §120 allowlist: "
+        "New paper-ledger producer(s) not in the ADR-013 §120 allowlist: "
         f"{sorted(unexpected)}. If this is a deliberate, real ledger producer, "
         "add it to _ALLOWED_PRODUCERS. If it's an accidental second money tally, "
         "it violates the canonical-source invariant — route it through an "
@@ -67,5 +67,5 @@ def test_allowlisted_producers_still_present() -> None:
     missing = _ALLOWED_PRODUCERS - actual
     assert not missing, (
         f"Expected ledger producer(s) no longer reference append_event: {sorted(missing)}. "
-        "If intentionally removed, update _ALLOWED_PRODUCERS + ADR-009 phase 3."
+        "If intentionally removed, update _ALLOWED_PRODUCERS + ADR-013 phase 3."
     )

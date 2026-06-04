@@ -1,4 +1,4 @@
-"""ADR-009 cutover bug: the fill producer tagged every book's fills 'unknown'.
+"""ADR-013 cutover bug: the fill producer tagged every book's fills 'unknown'.
 
 ``TraderConfig`` has no ``domain`` field, so ``_shadow_ledger_fill`` read an
 always-empty ``self._config.domain`` and dumped crypto/economics/nhl/futures

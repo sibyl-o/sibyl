@@ -1,7 +1,7 @@
-"""Append-only paper-trading ledger event log (ADR-009 phase 2, SHADOW).
+"""Append-only paper-trading ledger event log (ADR-013 phase 2, SHADOW).
 
 The 2026-05-30 P&L audit found no canonical source of truth for paper money.
-ADR-009's cure is one append-only event log (`paper_ledger_events`, migration
+ADR-013's cure is one append-only event log (`paper_ledger_events`, migration
 028) from which all money figures are derived. This module is **phase 2**: it
 provides the producer (`append_*`), the fold (`fold_to_tracker`), and the
 shadow assert (`fold_matches_tracker`) — but **switches no authority**. The
@@ -60,7 +60,7 @@ __all__ = [
 
 @dataclass(frozen=True)
 class LedgerEvent:
-    """One row of ``paper_ledger_events`` (ADR-009 §1)."""
+    """One row of ``paper_ledger_events`` (ADR-013 §1)."""
 
     domain: str
     event_type: str  # fill | settlement | mtm | adjustment
@@ -220,11 +220,11 @@ def fold_to_tracker(events: list[LedgerEvent], initial_equity_cents: int) -> PnL
             tracker.settle_contract(ev.contract_id, market_outcome_yes)
         elif ev.event_type == "adjustment":
             # Realized P&L with no per-lot fill detail (equities notional book,
-            # ADR-009 phase 3). Books realized + cash directly.
+            # ADR-013 phase 3). Books realized + cash directly.
             if ev.realized_pnl_cents is not None:
                 tracker.record_adjustment(ev.realized_pnl_cents)
         elif ev.event_type == "mtm":
-            # Futures daily mark-to-market variation (ADR-009 A2). The producer
+            # Futures daily mark-to-market variation (ADR-013 A2). The producer
             # records the per-session daily P&L delta in realized_pnl_cents.
             if ev.realized_pnl_cents is not None:
                 tracker.record_mtm(ev.realized_pnl_cents)
@@ -404,7 +404,7 @@ def fold_realized_matches(
 ) -> tuple[bool, dict]:
     """Realized-only shadow assert for books with no PnLTracker checkpoint.
 
-    The equities Alpaca book (ADR-009 phase 3) realizes P&L via notional
+    The equities Alpaca book (ADR-013 phase 3) realizes P&L via notional
     orders and persists only ``realized_pnl_cents`` in ``paper_equities_state
     .json`` — there is no FIFO tracker to compare cash/positions against. So we
     fold the log (whose ``adjustment`` events carry per-close realized) and
@@ -442,7 +442,7 @@ def reconcile_on_boot(
     account: str = "paper",
     db: object | None = None,
 ) -> PnLTracker:
-    """ADR-009 phase 5 cutover: return the AUTHORITATIVE tracker at boot.
+    """ADR-013 phase 5 cutover: return the AUTHORITATIVE tracker at boot.
 
     Gated by the caller (``SIBYL_PAPER_LEDGER_CANONICAL=1``). Folds the log and
     compares to the checkpoint-loaded tracker:

@@ -146,7 +146,7 @@ class TestAccountingConsistency:
         assert residual == 1000
 
     def test_record_adjustment_preserves_invariant(self):
-        """ADR-009 phase 3: record_adjustment books realized + cash in
+        """ADR-013 phase 3: record_adjustment books realized + cash in
         lockstep, so the accounting invariant stays exact."""
         t = PnLTracker(initial_equity_cents=100_000)
         t.record_adjustment(5000)
@@ -157,7 +157,7 @@ class TestAccountingConsistency:
         assert ok and residual == 0
 
     def test_record_mtm_preserves_invariant(self):
-        """ADR-009 A2: record_mtm books daily variation margin into cash +
+        """ADR-013 A2: record_mtm books daily variation margin into cash +
         realized in lockstep, preserving the accounting invariant."""
         t = PnLTracker(initial_equity_cents=1_000_000)
         t.record_mtm(12000)  # +$120 daily variation

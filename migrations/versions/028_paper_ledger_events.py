@@ -1,11 +1,11 @@
-"""Append-only paper-trading ledger event log (ADR-009 phase 2, shadow).
+"""Append-only paper-trading ledger event log (ADR-013 phase 2, shadow).
 
 Revision ID: 028
 Revises: 027
 Create Date: 2026-05-30
 
 The 2026-05-30 P&L audit found no canonical source of truth for paper money —
-≥10 stores each accumulate independently off the same events. ADR-009's cure
+≥10 stores each accumulate independently off the same events. ADR-013's cure
 is one append-only event log from which all money figures are derived.
 
 This migration creates ``paper_ledger_events`` but does NOT switch any

@@ -1,4 +1,4 @@
-"""Add mark_cents to positions_ledger (ADR-009 / dashboard audit C1).
+"""Add mark_cents to positions_ledger (ADR-013 / dashboard audit C1).
 
 Revision ID: 029
 Revises: 028

@@ -1,4 +1,4 @@
-"""Tests for the SHADOW-gated MTM ledger producer (ADR-009 A2).
+"""Tests for the SHADOW-gated MTM ledger producer (ADR-013 A2).
 
 The futures book realizes via daily variation margin, not FIFO fills, so its
 ledger coverage comes from ``mtm`` events. ``LedgerMtmSubscriber`` bridges the

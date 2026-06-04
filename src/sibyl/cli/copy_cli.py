@@ -16,7 +16,7 @@ console = Console()
 def _shadow_ledger_copy_realized(token_id: str, realized_pnl_cents: int) -> None:
     """Append a copy-trade realized-P&L 'adjustment' to the shadow ledger.
 
-    ADR-009 phase 3 follow-up: the copy-trade paper book runs on the
+    ADR-013 phase 3 follow-up: the copy-trade paper book runs on the
     ``sibyl copy run`` loop (NOT LiveTrader) and accumulates realized P&L per
     exit into ``paper_copy_trader_state.json`` — the last uninstrumented
     non-LiveTrader money path. Like the equities residual book it has no FIFO
@@ -400,7 +400,7 @@ def copy_run_impl(
         shutdown = _asyncio.Event()
         # Restore cumulative realized from the persisted state so it survives
         # restarts and stays consistent with the append-only paper_ledger_events
-        # log (ADR-009 fold). Previously this started at 0 every session and the
+        # log (ADR-013 fold). Previously this started at 0 every session and the
         # per-cycle persist overwrote the prior total — so realized silently reset
         # to $0 on each restart and the shadow soak flagged a fold-vs-tracker
         # drift forever (the events accumulate, the tracker didn't).

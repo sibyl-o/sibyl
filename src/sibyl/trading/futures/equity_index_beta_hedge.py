@@ -81,7 +81,7 @@ class EquityIndexBetaHedgeConfig(StrategyConfig):
     # "writer not wired" until one does (and sets an explicit absolute dir).
     state_dir: str | None = None
 
-    # ── Learned-policy modulation (ADR-006, gated) ──────────────────────
+    # ── Learned-policy modulation (ADR-012, gated) ──────────────────────
     # When ``policy_path`` is set AND the file exists (i.e. the deploy gate has
     # promoted ES weights into the production path), the deep-hedger policy
     # modulates *how far* to rebalance toward the analytical dollar-beta target
@@ -208,7 +208,7 @@ class EquityIndexBetaHedge(TradingStrategy):
         raw_target = -dollar_beta / dollar_per_contract
         analytical_target = self._clamp_target(raw_target)
 
-        # Learned-policy modulation (ADR-006). Falls back to the analytical
+        # Learned-policy modulation (ADR-012). Falls back to the analytical
         # target when no gated policy is present.
         target_quantity = self._policy_modulated_target(
             analytical_target=analytical_target,
@@ -409,7 +409,7 @@ class EquityIndexBetaHedge(TradingStrategy):
         )
 
     # ------------------------------------------------------------------
-    # Learned-policy modulation (ADR-006)
+    # Learned-policy modulation (ADR-012)
     # ------------------------------------------------------------------
 
     def _policy_modulated_target(

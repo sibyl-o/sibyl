@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Shadow paper-ledger soak monitor (ADR-009 phase 2).
+"""Shadow paper-ledger soak monitor (ADR-013 phase 2).
 
 For each paper book, reconstructs a :class:`PnLTracker` by folding the
 append-only ``paper_ledger_events`` log and asserts it reproduces the LIVE
 tracker checkpoint (``data/paper_<domain>_state.json``). A non-zero residual
 is the signature of a money store mutated without its counterpart — an
-un-instrumented mutation site that MUST be found before any cutover (ADR-009
+un-instrumented mutation site that MUST be found before any cutover (ADR-013
 phase 5). On drift it fires a ``WebhookNotifier`` alert and exits non-zero, so
 it can run as a systemd timer / CI guard.
 
@@ -56,7 +56,7 @@ def _copy_state_path() -> Path:
     )
 
 
-# Live-money books (ADR-009 A1). Each entry is (checkpoint_path, domain). Live
+# Live-money books (ADR-013 A1). Each entry is (checkpoint_path, domain). Live
 # books fold against account='live'. Default covers configs/live_crypto.toml
 # (data/live_state.json, domain=crypto). Overridable via SIBYL_LIVE_BOOKS as a
 # comma-separated "path:domain" list for additional live configs / tests.
@@ -74,7 +74,7 @@ def _live_books(data_dir: Path) -> list[tuple[Path, str]]:
     return [(data_dir / "live_state.json", "crypto")]
 
 
-# Books deliberately OUT of the --require-all cutover gate (ADR-009 PR-C audit).
+# Books deliberately OUT of the --require-all cutover gate (ADR-013 PR-C audit).
 # These have no money to reconcile, so an empty log is EXPECTED, not a blocker:
 #   - harvester: stale — the EdgeHarvester standalone loop has no running service.
 #   - weather_fx: signal-only — the ForecastEx book generates signals but executes
@@ -94,7 +94,7 @@ def _broker_leg(domain: str, data_dir: Path) -> dict[str, Any] | None:
     The fold-vs-snapshot leg is what this soak computes directly; the
     snapshot-vs-broker leg is already produced by ``daily_reconcile`` and
     persisted to ``data/reconciliation/<target>/_history.jsonl``. Composing
-    both gives the three-way assert ADR-009 phase 4 calls for — fold ↔ snapshot
+    both gives the three-way assert ADR-013 phase 4 calls for — fold ↔ snapshot
     ↔ broker — without re-implementing any broker I/O here.
 
     Returns the latest history row ({clean, balance_diff_cents, ...}) or None
@@ -134,7 +134,7 @@ def _soak_one_book(
     """Fold + compare a single book. Returns a result dict (never raises).
 
     ``account`` selects which ledger book to fold against ('paper' or 'live',
-    ADR-009 A1) — a live trader's events live under account='live'.
+    ADR-013 A1) — a live trader's events live under account='live'.
     """
     from sibyl.learning.paper_ledger import fold_matches_tracker, fold_realized_matches
     from sibyl.monitoring.pnl_tracker import PnLTracker
@@ -146,7 +146,7 @@ def _soak_one_book(
 
     # A residual snapshot (equities Alpaca, copy book) persists only a realized
     # total — NOT a PnLTracker checkpoint (no cash_cents/fills_fifo) — so it
-    # gets the realized-only fold compare (ADR-009 phase 3).
+    # gets the realized-only fold compare (ADR-013 phase 3).
     is_tracker_ckpt = (
         isinstance(raw, dict) and "cash_cents" in raw and "day_start_equity_cents" in raw
     )

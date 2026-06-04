@@ -1,4 +1,4 @@
-# Operator runbook — mark-to-market paper ledger (ADR-009 / ADR-013)
+# Operator runbook — mark-to-market paper ledger (ADR-013)
 
 Operator guide for the append-only paper-trading ledger and its **mark-to-market
 (MTM)** producer. Covers how to seed a book with its realized baseline, the four
@@ -6,13 +6,14 @@ event producers (including the futures `mtm` daily-variation path), the three-wa
 fold ↔ snapshot ↔ broker assertion the soak runs, and which books are
 deliberately excluded from the cutover gate.
 
-> **Numbering note.** This work was filed as **ADR-009** and the code, schema,
-> and systemd units still carry `ADR-009 …` strings. It was renumbered to
-> **[ADR-013: Canonical Paper-Trading Ledger](../adr/013-canonical-paper-ledger.md)**
+> **Numbering note.** This work was originally filed as **ADR-009**, then
+> renumbered to **[ADR-013: Canonical Paper-Trading Ledger](../adr/013-canonical-paper-ledger.md)**
 > on 2026-06-02 to resolve a collision with
-> [ADR-009: Cross-Language Differential Testing](../adr/009-xlang-differential-testing.md).
-> Historical "ADR-009 ledger" references point at ADR-013; this runbook keeps
-> the `adr009-` filename to match the in-code strings operators will grep for.
+> [ADR-009: Cross-Language Differential Testing](../adr/009-xlang-differential-testing.md)
+> (which kept 009). On 2026-06-04 all code, schema, systemd-unit, and test
+> strings were canonicalized from `ADR-009` to `ADR-013`, so a fresh checkout
+> has no lingering "ADR-009 ledger" references. Old commits/PRs that say
+> "ADR-009 paper ledger" mean this (ADR-013).
 
 ## What this is
 
@@ -55,7 +56,7 @@ NOTHING`. Settlement replays, mirror calls, and crash double-fires are all
 no-ops — the single guard whose absence was the audit's root cause.
 
 `account` ('paper' vs 'live') keeps the paper and live books for one domain from
-colliding on the unique key (ADR-009 A1).
+colliding on the unique key (ADR-013 A1).
 
 ## Seed with the realized baseline
 

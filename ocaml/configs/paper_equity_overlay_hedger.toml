@@ -1,4 +1,4 @@
-# Sibyl-DX Equity-Option Overlay Deep Hedger (ADR-006)
+# Sibyl-DX Equity-Option Overlay Deep Hedger (ADR-012)
 #
 # Hedges the residual delta of the Festina equity-option overlay (covered calls
 # on holds, cash-secured puts on watches, collars) with the underlying ETF/equity

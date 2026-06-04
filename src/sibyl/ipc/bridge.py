@@ -360,7 +360,7 @@ class DXBridge:
         return vol_arb_ipc_from_json(data)
 
     def read_pnl_attribution(self) -> PnlAttributionIPC | None:
-        """Read Greeks-decomposed P&L attribution from OCaml DX (ADR-006 D4).
+        """Read Greeks-decomposed P&L attribution from OCaml DX (ADR-012 D4).
 
         A book-level feature for Python ML: theta-carry vs directional vs vol.
         Returns ``None`` until the OCaml trader publishes an attribution (e.g.

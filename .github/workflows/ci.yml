@@ -80,6 +80,12 @@ jobs:
         # 2026-05-21 Tier-2: every CI integration --ignore= entry must
         # have a non-expired TTL in .github/deselect-ttls.yaml.
         run: pip install --quiet PyYAML && python3 scripts/check_deselect_ttl.py
+      - name: check-shard-coverage
+        # CI audit 2026-06-04: every tests/unit test file must be reachable by
+        # some test-matrix shard. Guards against the gate silently shrinking
+        # (the explicit path list had dropped ~524 tests, incl. all of
+        # tests/unit/dispatch — they only ran in the non-paging nightly).
+        run: pip install --quiet PyYAML && python3 scripts/check_shard_coverage.py
       - name: check-smoke-paths
         # DEP-2 (audit 2026-05-29): the deploy smoke-test path lists in
         # scripts/deploy-local.sh + deploy/post-receive must resolve to
@@ -197,20 +203,24 @@ jobs:
         include:
           - shard: domains
             paths: tests/unit/domains
+          # non-domains = EVERYTHING under tests/unit except the domains subtree.
+          # Self-correcting by construction (the two shards partition tests/unit),
+          # so a new test dir/file can never silently fall out of the gate. The
+          # old hand-maintained explicit list had silently dropped ~524 tests
+          # (dispatch/positions/push/tracking + 12 loose test_*.py) — they ran
+          # only in the non-paging nightly, never as a merge gate (CI audit
+          # 2026-06-04). scripts/check_shard_coverage.py guards this invariant.
           - shard: non-domains
-            paths: >-
-              tests/unit/trading tests/unit/learning tests/unit/monitoring
-              tests/unit/agents tests/unit/architect tests/unit/autopilot
-              tests/unit/backtesting tests/unit/chat_ops tests/unit/cli
-              tests/unit/compat tests/unit/config tests/unit/deploy
-              tests/unit/exchanges tests/unit/execution tests/unit/ingestion
-              tests/unit/integrations tests/unit/ipc tests/unit/llm
-              tests/unit/markets tests/unit/models tests/unit/optim
-              tests/unit/orchestration tests/unit/pricing tests/unit/research
-              tests/unit/risk tests/unit/scripts tests/unit/serving
-              tests/unit/supervisor tests/unit/test_cache.py
+            paths: tests/unit --ignore=tests/unit/domains
     env:
       SIBYL_TEST_MODE: '1'
+      # 8 self-hosted runners share ONE AMD/ROCm GPU. Auto-detecting the GPU in
+      # the unit suite (a probing matmul under the GPU lock) is the root of the
+      # recurring `Timeout (>Ns)` torch flake class. The unit suite doesn't need
+      # the GPU — pin it to CPU (device.py honors SIBYL_DEVICE with top priority)
+      # so there's no 8-way GPU-init race. The dedicated test-deep job keeps the
+      # GPU. (CI audit 2026-06-04.)
+      SIBYL_DEVICE: cpu
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:

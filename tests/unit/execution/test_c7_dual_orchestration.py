@@ -35,6 +35,24 @@ from sibyl.trading.signal import Signal
 # ============================================================
 
 
+async def _wait_until(predicate, *, timeout: float = 3.0, interval: float = 0.005) -> bool:
+    """Poll ``predicate()`` until truthy or ``timeout`` elapses.
+
+    Replaces fixed ``await asyncio.sleep(...)`` in tests that race a
+    background task scheduled on the loop: returns as soon as the work is
+    done (fast) and waits up to a generous ceiling under load (non-flaky).
+    """
+    import asyncio
+
+    loop = asyncio.get_event_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        if predicate():
+            return True
+        await asyncio.sleep(interval)
+    return bool(predicate())
+
+
 def _make_signal(
     target_exchange: str = "kalshi",
     contract_id: str = "TEST-CONTRACT",
@@ -619,10 +637,8 @@ class TestArbOrchestrator:
 
         # Call the fill callback directly (in a running event loop context)
         orch._on_fill_callback(order, signal)
-        # The callback creates a task; need to let the event loop process it
-        import asyncio
-
-        await asyncio.sleep(0.01)
+        # The callback creates a task; wait for the event loop to process it.
+        await _wait_until(lambda: strategy.on_fill.await_count > 0)
         strategy.on_fill.assert_awaited_once()
 
 

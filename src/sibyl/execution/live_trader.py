@@ -37,6 +37,7 @@ import logging
 import signal as _signal
 import time
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -70,6 +71,23 @@ from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import TradingStrategy
 
 logger = logging.getLogger(__name__)
+
+
+def _merge_retained_position_ids(new_ids: list[str], position_ids: Iterable[str]) -> list[str]:
+    """Append open-position contract IDs that a fresh refresh dropped.
+
+    Keeps the refresher's ordering for ``new_ids``, then appends any
+    ``position_ids`` not already present, in sorted order so the result is
+    deterministic. Always returns a NEW list (never mutates/aliases
+    ``new_ids``); when nothing is missing the result equals ``list(new_ids)``.
+
+    Extracted from :meth:`LiveTrader._contract_refresh_loop` so the
+    retention logic is unit-testable without racing the async loop +
+    ``asyncio.to_thread`` against a wall-clock sleep (the source of the
+    TestPositionRetention CI flakes).
+    """
+    missing = set(position_ids) - set(new_ids)
+    return new_ids + sorted(missing)
 
 
 @dataclass
@@ -461,7 +479,7 @@ class LiveTrader:
         return frozenset(self._clients.keys())
 
     # ------------------------------------------------------------------
-    # Shadow paper-ledger producer (ADR-009 phase 2)
+    # Shadow paper-ledger producer (ADR-013 phase 2)
     # ------------------------------------------------------------------
 
     def _ledger_account(self) -> str:
@@ -470,7 +488,7 @@ class LiveTrader:
         The shadow ledger keys on ``UNIQUE(domain, account, idempotency_key)``.
         Without distinguishing live from paper, a live and a paper book for the
         same domain would collide on identical (domain, idempotency_key) — so
-        the account tag (ADR-009 A1) keeps the two books' events separate. The
+        the account tag (ADR-013 A1) keeps the two books' events separate. The
         live producers are not paper-gated; the account tag is what makes them
         safe to run in both modes.
         """
@@ -482,7 +500,7 @@ class LiveTrader:
         ``TraderConfig`` has no ``domain`` field, so the fill producer's old
         ``getattr(self._config, "domain", "")`` was always empty and EVERY
         book's fills were mis-tagged ``"unknown"`` — a single conflated bucket
-        the soak (which folds per-domain) never reconciles (ADR-009 cutover
+        the soak (which folds per-domain) never reconciles (ADR-013 cutover
         bug). Resolve per-contract via the same registry → static-prefix chain
         ``_settle_expired`` uses, so single- and multi-domain traders both tag
         fills with the book's real domain. Fail-soft to ``"unknown"``.
@@ -515,7 +533,7 @@ class LiveTrader:
     def _shadow_ledger_fill(self, order: Any, fill_price: int) -> None:
         """Append a fill to the shadow paper-ledger event log.
 
-        ADR-009 phase 2: gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1`` and
+        ADR-013 phase 2: gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1`` and
         fully fail-soft — the append-only log runs ALONGSIDE the authoritative
         PnLTracker so a fold can be validated against it before any cutover.
         Never affects the trading path: any error is swallowed, and the flag
@@ -559,7 +577,7 @@ class LiveTrader:
     ) -> None:
         """Append a settlement to the shadow paper-ledger event log.
 
-        ADR-009 phase 2, gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1``,
+        ADR-013 phase 2, gated behind ``SIBYL_PAPER_LEDGER_SHADOW=1``,
         fail-soft. ``price_cents`` encodes the market outcome (100 = YES, 0 =
         NO) so the fold's ``settle_contract`` reproduces the live realized P&L;
         ``realized_pnl_cents`` carries the realized delta for cross-check.
@@ -1836,7 +1854,7 @@ class LiveTrader:
             fill_price,
             order.filled_quantity,
         )
-        # Shadow paper-ledger producer (ADR-009 phase 2, off by default).
+        # Shadow paper-ledger producer (ADR-013 phase 2, off by default).
         # Appends the same fill to the append-only event log so a fold can be
         # validated against the live tracker before any cutover. Fail-soft +
         # flag-gated — never affects the trading path.
@@ -2442,16 +2460,18 @@ class LiveTrader:
                         fast_retry_remaining = self._EMPTY_REFRESH_FAST_RETRY_MAX
                         old_count = len(self._config.contract_ids)
                         # Retain contract IDs for open positions so they
-                        # continue to get price updates and exit checks
+                        # continue to get price updates and exit checks.
+                        # Pure merge extracted to _merge_retained_position_ids
+                        # (unit-tested directly; see TestPositionRetention).
                         position_ids = self._pnl_tracker.open_position_ids
-                        new_set = set(new_ids)
-                        missing = position_ids - new_set
-                        if missing:
-                            new_ids = new_ids + sorted(missing)
+                        merged = _merge_retained_position_ids(new_ids, position_ids)
+                        retained = len(merged) - len(new_ids)
+                        if retained:
                             logger.info(
                                 "Retaining %d position contracts after refresh",
-                                len(missing),
+                                retained,
                             )
+                        new_ids = merged
                         self._config.contract_ids = new_ids
                         logger.info(
                             "Contract refresh: %d → %d contracts",
@@ -2744,7 +2764,7 @@ class LiveTrader:
                         )
                     )
 
-                # Shadow paper-ledger producer (ADR-009 phase 2, off by
+                # Shadow paper-ledger producer (ADR-013 phase 2, off by
                 # default). `favorable` here is the market_outcome_yes value
                 # passed to settle_contract, so the fold replays the identical
                 # settlement. Outside the bus block so it fires even when the

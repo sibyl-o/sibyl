@@ -2564,7 +2564,7 @@ paths:
   /api/portal/deep-hedger:
     get:
       tags: [risk]
-      summary: Deep-hedger deploy-gate + promotion state per underlying (ADR-006)
+      summary: Deep-hedger deploy-gate + promotion state per underlying (ADR-012)
       description: |
         Reads the training-cycle JSONL log + on-disk weight presence and
         folds them into a per-underlying status dict. `active_path` is `nn`
