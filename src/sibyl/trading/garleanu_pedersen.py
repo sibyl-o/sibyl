@@ -1,4 +1,12 @@
-"""Cost-aware portfolio rebalancing (Garleanu & Pedersen 2013).
+"""EXPERIMENTAL — NOT WIRED (2026-06-04).
+
+This module is built but not connected to any production path. Its concern —
+cost-aware portfolio rebalancing — is already served by the live
+``rebalancing_engine.py`` (RebalancingEngine) + ``equities_value.py``. Do NOT
+assume it is validated or exercised beyond its own unit test; re-verify against
+the live rebalancers and add integration coverage before wiring it in.
+
+Cost-aware portfolio rebalancing (Garleanu & Pedersen 2013).
 
 Instead of hard turnover constraints, trades toward the optimal portfolio
 with cost-proportional dampening:

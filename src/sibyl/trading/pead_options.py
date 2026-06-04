@@ -1,4 +1,11 @@
-"""PEAD + Options Strategy — earnings-driven alpha with IV crush.
+"""EXPERIMENTAL — NOT WIRED (2026-06-04).
+
+This module is built but not connected to any scanner/executor/CLI/systemd
+path. The shipped PEAD logic lives in ``domains/equities/earnings_drift.py``
+(the CAR/SUE calculator). Do NOT assume this is validated beyond its own unit
+test; reconcile with ``earnings_drift.py`` before wiring it in.
+
+PEAD + Options Strategy — earnings-driven alpha with IV crush.
 
 Combines two well-documented effects:
 1. **Pre-earnings IV crush**: Implied volatility inflates before earnings
