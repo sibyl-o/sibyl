@@ -79,7 +79,7 @@ rl = [
     "stable-baselines3>=2.8.0",
     "gymnasium>=0.28",
 ]
-dashboard = ["fastapi>=0.136.3", "uvicorn[standard]>=0.48.0", "prometheus-client>=0.25.0"]
+dashboard = ["fastapi>=0.136.3", "uvicorn[standard]>=0.49.0", "prometheus-client>=0.25.0"]
 visual-audit = ["playwright>=1.60.0"]
 openclaw = [
     "mcp>=1.27.2",
