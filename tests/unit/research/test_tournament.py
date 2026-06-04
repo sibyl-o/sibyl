@@ -409,10 +409,16 @@ class TestScoreRoundForChallenger:
         # Mock universe
         mock_universe = MagicMock()
         mock_universe.get_tickers.return_value = tickers
+        mock_universe.sector_map = {}  # no sectors → cohort sr_* injection is a no-op here
 
-        # Mock ValueScorer
+        # Mock ValueScorer. The cohort two-pass splits scoring into build_features
+        # (returns a ticker-tagged base feature dict) + predict_features. With an
+        # empty sector_map the sr_* injection is a no-op, so predict_features maps
+        # straight back to the test's ``scores``.
         mock_scorer = MagicMock()
-        mock_scorer.score.side_effect = lambda t, *_args, **_kwargs: scores.get(t)
+        mock_scorer.build_features.side_effect = lambda t, *_a, **_k: {"_ticker": t}
+        mock_scorer.predict_features.side_effect = lambda feats: scores.get(feats["_ticker"])
+        mock_scorer.score.side_effect = lambda t, *_a, **_k: scores.get(t)
 
         # Mock EquityDataStore — build a price frame per ticker
         def _load_prices(ticker, _start, _end):
