@@ -85,6 +85,13 @@ def run_once(
     task = q.claim_next()
     if task is None:
         logger.info("dispatch queue empty")
+        # Idle path: nothing to build, so reconcile our own open PRs (rerun
+        # unrelated-shard flakes once, merge any that went green, escalate
+        # genuine failures). Kept strictly off the task hot-path — it only
+        # runs when there is no task to claim — and fail-soft so a reconcile
+        # hiccup can never crash the worker. See sibyl.dispatch.reconcile.
+        if not dry_run:
+            _maybe_reconcile()
         return None
 
     logger.info(
@@ -112,6 +119,21 @@ def run_once(
             "retried" if retry else "failed",
             error=f"{type(exc).__name__}: {exc}",
         )
+
+
+def _maybe_reconcile() -> None:
+    """Idle-tick reconcile of the worker's own open PRs. Fully fail-soft:
+    imports lazily (so a reconcile bug never breaks task processing) and
+    swallows every exception (the worker's job is done — this is bonus
+    housekeeping)."""
+    try:
+        from sibyl.dispatch.reconcile import RECONCILE_ENABLED, reconcile_open_prs
+
+        if not RECONCILE_ENABLED:
+            return
+        reconcile_open_prs(automerge_enabled=AUTOMERGE_ENABLED)
+    except Exception:  # noqa: BLE001 — reconcile is best-effort housekeeping
+        logger.warning("idle reconcile pass raised", exc_info=True)
 
 
 def _execute(
