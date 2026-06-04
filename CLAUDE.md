@@ -85,7 +85,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/futures/` | Futures domain plugin (ADR-003 Phase 1): `FuturesContractParser` matches CME `{ROOT}{year}{month-code}` (ES/MES/NQ/MNQ/RTY/M2K/YM/MYM/ZN/ZB/ZF/ZT/VX), stub `FuturesPredictionModel` (TSMOM/beta-hedge emit Signals directly, not via predict()). |
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, Glicko-2 ratings, CPCV splitter, TailGAN/VAE augmentors, MacroDataProvider, GNN/LSTM/PageRank/Hawkes ranking models, JaccardDedup. |
 | `src/sibyl/models/` | Model registry (JSON or PG via `SIBYL_REGISTRY_BACKEND`). Retention policy: `models/CLEANUP_POLICY.md`. |
-| `src/sibyl/cli/` | Typer CLI split into 15 sub-modules. Top-level: `sibyl run/train/model/research/scan/calibrate/logs/monitor/dashboard/allocate/copy/kol/rank/report-equities/freshness/backtest/walk-forward/reconcile`. |
+| `src/sibyl/cli/` | Typer CLI split into 35 sub-modules. Top-level groups: `sibyl run/train/model/research/scan/calibrate/logs/monitor/dashboard/allocate/copy/kol/rank/report-equities/freshness/backtest/walk-forward/reconcile/db/rec/kill-switches/autopilot/mcp/audit/dispatch/festina/paper/equities/optimize/config`. |
 | `src/sibyl/research/` | Research registry (408 items, 22 categories), ResearchScout (35 sources), digest pipeline, ResearchQueue (PG, 8 ticket kinds), EquityTournament with walk-forward IC scoring. |
 | `src/sibyl/serving/` | gRPC model serving (server/client/manifest/loader + .proto). |
 | `src/sibyl/config/` | TOML config loader + schemas (TraderConfig, MonitorConfig, PPOTunerConfig, AllocationConfig). |
@@ -108,10 +108,11 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/learning/lessons.py` (+ anomaly_router/anomaly_to_ticket) | Self-improving flywheel. AnomalyToTicketSubscriber turns settlement losses / drift / flash-crash / alpha decay into research-queue tickets. LessonsStore = cross-side mac↔gmk knowledge store (migration 011). Weekly synthesizer auto-enqueues HYPOTHESIS tickets. |
 | `src/sibyl/learning/kill_switch_investigator.py` | Kill-switch trip auto-investigation flywheel: PG `NOTIFY sibyl_kill_switch` → gather context → headless `claude --print` → draft PR. Critical reasons only, 24h dedup. Unit `sibyl-killswitch-investigator.service`. Injects prior playbooks for the trip signature (empty store ⇒ byte-identical prompt); no-match + no-fix → OPS_TICKET. Detail: `docs/KEY_CLASSES.md`. |
 | `src/sibyl/learning/playbook_store.py` (+ playbook_vector/trajectory_index/playbook_bridges/operator_model) | Hermes-inspired **procedural memory**. PlaybookStore = distilled diagnose→fix→verify playbooks keyed by `signature` (migration 025; `trade` kind = advisory conditioner context). `scripts/playbook_synthesis.py` (weekly `sibyl-playbook-synthesis.timer`) distills them from resolved trajectories, recomputes success scores, auto-deprecates below 0.3, exports high-score SKILL.md (OpenClaw/agentskills.io interop). OperatorModel = transparent Honcho-analog approval profile annotated onto PROMOTE requests (advisory, never auto-confirms — ADR-005 sign-off preserved). Cross-domain transfer via `playbook_bridges.toml` (per-bridge 4-week soak, off by default). All fail-soft, off the trader hot path, env/flag-gated. |
+| `src/sibyl/dispatch/` | Autonomous-dev dispatch loop: PG-backed work queue (SKIP LOCKED), `claude_resilient` rate-limit-resilient runner, `automerge` safe-path classifier, `pr_merge_consumer`, idle-time `reconcile`, and the event-driven `notify_listener` (LISTEN `dispatch_tasks_changed`) behind `sibyl-dispatch-listener.service`. CLI: `sibyl dispatch`. |
 | `src/sibyl/db.py` | PG connection pool (SibylDatabase). |
 | `src/sibyl/cache.py` | TTLCache (monotonic). |
 | `src/sibyl/log_config.py` | structlog config + log_timing() context manager. |
-| `deploy/` | 400 systemd units (233 system + 167 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
+| `deploy/` | 396 systemd units (220 system + 176 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
 
 ## Key ABCs & Hierarchies
 
@@ -225,10 +226,10 @@ Pattern: CLAUDE.md/guidance = "I should"; a hook = the harness *guarantees* it. 
 
 ## Dependencies
 
-Core: httpx, websockets, cryptography, typer, rich, tomli, river, structlog, typing-extensions
-ML/Data: xgboost, pandas, numpy, scikit-learn, pyarrow, yfinance
-Deep Learning: torch (ROCm 6.4 — `pyproject.toml` uses `pytorch-rocm` index). 7 DL modules auto-detect GPU via `_get_device()`. XGBoost GPU does NOT work on AMD/ROCm — silently falls back to CPU.
-Optional: anthropic, prefect, duckdb, mlflow (install separately, conflicts w/ pyarrow>=23), pybaseball, fastapi+uvicorn (dashboard extra), ib_async (IBKR extra)
+Core: httpx, websockets, cryptography, typer, rich, tomli, river, structlog, typing-extensions, pydantic, pyarrow, orjson, pyyaml, curl-cffi, urllib3, sdnotify
+ML/Data: xgboost, pandas, numpy, scikit-learn, yfinance
+Deep Learning: torch (ROCm 6.4 on linux via the `pytorch-rocm` index + `pytorch-triton-rocm`; plain torch on darwin). 7 DL modules auto-detect GPU via `_get_device()`. XGBoost GPU does NOT work on AMD/ROCm — silently falls back to CPU.
+Optional extras (pyproject `optional-dependencies`): claude (anthropic), nfl, prefect, orchestration, duckdb, mlb (pybaseball), crypto-ml, deep, fomc-nlp, rl, dashboard (fastapi+uvicorn), visual-audit, openclaw, ibkr (ib_async), public (publicdotcom-py), db, ops, serving, rag, prod, dev
 Dev: pytest, ruff, mypy
 
 ## Data Ingestion
@@ -252,7 +253,7 @@ NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injur
 
 > Counts drift fast — treat as a snapshot. Audit history, production-hardening enumeration, and infra growth detail live in `docs/SESSION_LOG.md`; load-bearing hardening internals in `docs/KEY_CLASSES.md`.
 
-- ~1037 Python src + 43 R + 7 SQL + 6 Stan + 214 OCaml + 401 deploy units (233 system / 168 user), ~332K LOC src, 28 alembic migrations
+- ~1058 Python src + 42 R + 7 SQL + 6 Stan + 223 OCaml + 396 deploy units (220 system / 176 user), ~342K LOC src, 36 alembic migrations
 - ~22K unit (collected) + 613 integration tests, CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities

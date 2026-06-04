@@ -10,23 +10,27 @@ The registry migrated from a single `registry.json` to per-category files under 
 research/
   index.json                  # Category → filename manifest
   categories/
-    backtesting.json          # 3 items
-    calibration.json          # 10 items
-    crypto.json               # 10 items  (NEW 2026-05-10 — proposed crypto-domain hypotheses)
-    deep_learning.json        # 16 items  (NEW in P5)
+    backtesting.json          # 5 items
+    calibration.json          # 12 items
+    deep_learning.json        # 22 items
     drift.json                # 5 items
-    ensemble.json             # 12 items
-    execution.json            # 35 items
-    feature_engineering.json  # 26 items
-    feature_selection.json    # 5 items
-    llm_signals.json          # 12 items  (NEW in P5)
-    microstructure.json       # 16 items  (NEW in P5)
-    monitoring.json           # 5 items
-    portfolio.json            # 5 items
-    regime.json               # 3 items
-    risk.json                 # 9 items
-    sizing.json               # 7 items
-    strategy.json             # 3 items
+    ensemble.json             # 15 items
+    equities.json             # 41 items
+    execution.json            # 41 items
+    feature_engineering.json  # 33 items
+    feature_selection.json    # 7 items
+    infrastructure.json       # 7 items
+    llm_signals.json          # 14 items
+    microstructure.json       # 19 items
+    monitoring.json           # 7 items
+    options.json              # 46 items
+    portfolio.json            # 6 items
+    regime.json               # 4 items
+    risk.json                 # 10 items
+    sizing.json               # 8 items
+    sports.json               # 24 items
+    strategy.json             # 11 items
+    value_investing.json      # 50 items
     weather.json              # 21 items
   benchmarks/                 # Evaluation results
   papers/                     # Paper notes per item
@@ -44,7 +48,7 @@ research/
 
 ## How It All Fits Together
 
-The 17 research categories map onto the production trading pipeline. Each category addresses a different layer of the system:
+The 22 research categories map onto the production trading pipeline. Each category addresses a different layer of the system:
 
 ```
                               RESEARCH CATEGORY MAP

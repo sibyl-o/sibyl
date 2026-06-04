@@ -145,6 +145,5 @@ Production config templates live in `deploy/`:
 - `deploy/config.prod.toml` -- live trading (NFL + crypto)
 - `deploy/config.paper-crypto.toml` -- production paper trading on mini PC
 - `deploy/config.paper-equities.toml` -- production paper trading for equities
-- `deploy/config.paper-equities.toml` -- production paper trading for equities
 
 These reference `/opt/sibyl/shared/` paths and read secrets from `/etc/sibyl/env` via systemd `EnvironmentFile`.

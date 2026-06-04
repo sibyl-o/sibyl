@@ -349,11 +349,11 @@
 ### Supervisor (`src/sibyl/supervisor/`)
 - `SupervisorConfig` (`config.py`) — configuration for autonomous paper trading oversight
 - `SupervisorState` (`state.py`) — persistent state tracking for supervisor
-- `Watcher` (`watcher.py`) — 5-min scanner: paper state monitoring, settlement replay, refit queue
-- `Retrainer` (`retrainer.py`) — subprocess train → validate → deploy pipeline
-- `Analyst` (`analyst.py`) — daily Claude Haiku diagnosis + meta-learning
+- `SupervisorWatcher` (`watcher.py`) — 5-min scanner: paper state monitoring, settlement replay, refit queue
+- `SupervisorRetrainer` (`retrainer.py`) — subprocess train → validate → deploy pipeline
+- `SupervisorAnalyst` (`analyst.py`) — daily Claude Haiku diagnosis + meta-learning
 - `InterventionTracker` (`intervention_tracker.py`) — meta-learning from supervisor actions
-- `ValidationGate` (`validation.py`) — model validation gates for supervisor-driven retraining
+- `ValidationResult` + `validate_candidate()` (`validation.py`) — model validation gates for supervisor-driven retraining
 
 ## Final-11: DL Architecture Expansion + gRPC Serving
 
@@ -380,9 +380,9 @@
 - `TFTModel` v2 (`domains/crypto/tft_model.py`) — enhanced Temporal Fusion Transformer: improved variable selection, interpretable attention, multi-horizon forecasting
 
 ### gRPC Model Serving
-- `SibylServingServer` (`serving/server.py`) — gRPC model serving: load/predict/health endpoints, concurrent model management
-- `SibylServingClient` (`serving/client.py`) — async gRPC client: predict(), health_check(), model listing
-- `ModelManifest` (`serving/manifest.py`) — model artifact packaging: metadata, dependencies, versioning
+- `ModelServingServer` (`serving/server.py`) — gRPC model serving: load/predict/health endpoints, concurrent model management
+- `ModelServingClient` (`serving/client.py`) — async gRPC client: predict(), health_check(), model listing
+- `ServingManifest` (`serving/manifest.py`) — model artifact packaging: metadata, dependencies, versioning (InputSpec/OutputSpec/DeviceRequirements sub-dataclasses)
 - `ModelLoader` (`serving/model_loader.py`) — dynamic model loading: artifact unpacking, class instantiation, GPU placement
 
 ### OCaml Extensions
@@ -474,7 +474,7 @@
 - `AlpacaReconciler` (`src/sibyl/positions/reconcilers/alpaca.py`) — REST-pull of Alpaca paper equities into the ledger. Phase 1.4b.
 - `KalshiReconciler` (`src/sibyl/positions/reconcilers/kalshi.py`) — prediction-market positions ingest. Phase 1.4c.
 - `DriftEvaluator`, `Breach`, `DEFAULT_POLICY` (`src/sibyl/positions/drift.py`) — declarative policy of (max_drift_pct, max_age_s) per asset_class; emits Breach events on excursion.
-- `PositionsLedger` (`src/sibyl/positions/ledger.py`) — Python API for the migration-016 `positions_ledger` table. Single canonical truth across domains and brokers.
+- `PositionsLedger` (`src/sibyl/positions/ledger.py`) — Python API for the migration-014 `positions_ledger` table. Single canonical truth across domains and brokers.
 
 ## Dashboard Decision-Support (PR #69, May 2026)
 

@@ -138,6 +138,8 @@ Scripts for experimental analysis and model development:
 | `format_candidate_comment.py` | Render the candidate-backtest PR comment body from a verdicts JSON file (extracted from a workflow heredoc) | `.github/workflows/candidate-backtest.yml` |
 | `retire_legacy_guards.sh` | One-shot: retire the two legacy global session guards, leaving `_claude_git_pretool.sh` as the single enforcement layer | operator, post session-isolation merge |
 | `test-session-guards.sh` | Regression test for the sibyl session guards against a throwaway `/tmp` repo; run after editing any guard | manual / pre-commit |
+| `_session-prepush-gate.sh` | Native git `pre-push` hook: fast ruff (check + format) gate before a push reaches CI; fail-open, bypass `--no-verify`. Installed per-worktree by `install-session-hook.sh` | git pre-push hook |
+| `worktree-gc.sh` | Safely sweep MERGED `claude/*` worktrees, skipping the current session's by construction (squash-merge aware via `gh`); dry-run default, `--apply` to act | manual |
 
 ### Safety
 
