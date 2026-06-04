@@ -221,3 +221,71 @@ class TestParseFedWatch:
         result = FedWatchFetcher._parse_fedwatch(data)
         assert result is not None
         assert result.meetings[0].current_rate == 4.75
+
+
+class TestParseKalshiFedDecision:
+    """The live FedWatch source (2026-06-04): Kalshi KXFEDDECISION markets.
+
+    Prices are DOLLAR-denominated strings (yes_bid_dollars="0.46" == 46%); the
+    parser must use them directly (no /100) and map bucket suffixes to slots.
+    """
+
+    @staticmethod
+    def _market(event, suffix, close, bid, ask, last="0.00"):
+        return {
+            "event_ticker": event,
+            "ticker": f"{event}-{suffix}",
+            "close_time": close,
+            "yes_bid_dollars": bid,
+            "yes_ask_dollars": ask,
+            "last_price_dollars": last,
+        }
+
+    def test_parse_buckets_and_mid(self):
+        ev = "KXFEDDECISION-26OCT"
+        data = {
+            "markets": [
+                self._market(ev, "H0", "2026-10-28T18:59:00Z", "0.46", "0.63"),
+                self._market(ev, "C25", "2026-10-28T18:59:00Z", "0.05", "0.12"),
+                self._market(ev, "C26", "2026-10-28T18:59:00Z", "0.01", "0.08"),
+                self._market(ev, "H25", "2026-10-28T18:59:00Z", "0.28", "0.43"),
+                self._market(ev, "H26", "2026-10-28T18:59:00Z", "0.02", "0.06"),
+            ]
+        }
+        result = FedWatchFetcher._parse_kalshi_feddecision(data)
+        assert result is not None
+        m = result.next_meeting
+        assert m.meeting_date == "26OCT"
+        assert m.hold_prob == pytest.approx(0.545)  # mid(0.46,0.63)
+        assert m.cut_25_prob == pytest.approx(0.085)
+        assert m.cut_50_prob == pytest.approx(0.045)  # C26 → cut_50 slot (>25bps)
+        assert m.hike_25_prob == pytest.approx(0.355 + 0.04)  # H25 mid + H26 mid
+        assert m.any_cut_prob == pytest.approx(0.085 + 0.045)
+
+    def test_meetings_sorted_by_close_time(self):
+        data = {
+            "markets": [
+                self._market("KXFEDDECISION-26DEC", "H0", "2026-12-16T19:00:00Z", "0.50", "0.52"),
+                self._market("KXFEDDECISION-26OCT", "H0", "2026-10-28T18:59:00Z", "0.58", "0.60"),
+            ]
+        }
+        result = FedWatchFetcher._parse_kalshi_feddecision(data)
+        assert result is not None
+        assert [m.meeting_date for m in result.meetings] == ["26OCT", "26DEC"]  # soonest first
+
+    def test_falls_back_to_last_price_when_no_bidask(self):
+        data = {
+            "markets": [
+                self._market(
+                    "KXFEDDECISION-26OCT", "H0", "2026-10-28T18:59:00Z", "0", "0", last="0.59"
+                )
+            ]
+        }
+        result = FedWatchFetcher._parse_kalshi_feddecision(data)
+        assert result is not None
+        assert result.next_meeting.hold_prob == pytest.approx(0.59)  # NOT divided by 100
+
+    def test_empty_markets(self):
+        assert FedWatchFetcher._parse_kalshi_feddecision({"markets": []}) is None
+        assert FedWatchFetcher._parse_kalshi_feddecision({}) is None
+        assert FedWatchFetcher._parse_kalshi_feddecision([]) is None

@@ -3,8 +3,11 @@
 These are free public model outputs that update roughly weekly. Most retail
 Kalshi traders don't systematically consume them, so they're a source of edge.
 
-- GDPNow: https://www.atlantafed.org/cktool/gdpnow (JSON)
-- CPI Nowcast: https://www.clevelandfed.org/indicators-and-data/inflation-nowcasting
+- GDPNow: https://www.atlantafed.org/rss/GDPNow (RSS/XML — the old
+  /cktool/public/api/gdpnow JSON API now 404s; 2026-06-04)
+- CPI Nowcast: https://www.clevelandfed.org/-/media/files/webcharts/inflationnowcasting/nowcast_year.json
+  (the old /api/inflnow/current now 404s; the webchart JSON is Akamai
+  bot-protected → requires a browser User-Agent; 2026-06-04)
 
 Both are cached with a configurable TTL (default 6 hours) since nowcasts
 update infrequently but we want freshness at prediction time.
@@ -13,8 +16,11 @@ update infrequently but we want freshness at prediction time.
 from __future__ import annotations
 
 import logging
+import re
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -39,8 +45,20 @@ class NowcastData:
     model_version: str = ""
 
 
-_GDPNOW_URL = "https://www.atlantafed.org/cktool/public/api/gdpnow"
-_CPINOW_URL = "https://www.clevelandfed.org/api/inflnow/current"
+# GDPNow moved off the old JSON API to an RSS feed (XML, regex-parsed).
+_GDPNOW_URL = "https://www.atlantafed.org/rss/GDPNow"
+# Cleveland Fed inflation-nowcasting webchart JSON (YoY%). nowcast_month.json /
+# nowcast_quarter.json are the MoM / quarterly-annualized companions.
+_CPINOW_URL = (
+    "https://www.clevelandfed.org/-/media/files/webcharts/"
+    "inflationnowcasting/nowcast_year.json?sc_lang=en"
+)
+# Both Fed CDNs (Atlanta=Sitecore/Akamai, Cleveland=Akamai) 403/blackhole the
+# default httpx UA — send a browser UA.
+_BROWSER_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+)
 
 
 class NowcastFetcher:
@@ -72,10 +90,15 @@ class NowcastFetcher:
             return None
 
         try:
-            resp = httpx.get(_GDPNOW_URL, timeout=10.0, follow_redirects=True)
+            resp = httpx.get(
+                _GDPNOW_URL,
+                timeout=10.0,
+                follow_redirects=True,
+                headers={"User-Agent": _BROWSER_UA},
+            )
             resp.raise_for_status()
-            data = resp.json()
-            result = self._parse_gdpnow(data)
+            # RSS feed → XML text, NOT JSON.
+            result = self._parse_gdpnow(resp.text)
             if result is not None:
                 self._set_cache("gdpnow", result)
             return result
@@ -96,7 +119,14 @@ class NowcastFetcher:
             return None
 
         try:
-            resp = httpx.get(_CPINOW_URL, timeout=10.0, follow_redirects=True)
+            # Akamai-protected webchart JSON: needs a browser UA; ~7MB file so
+            # a generous timeout (the 6h cache means we fetch rarely).
+            resp = httpx.get(
+                _CPINOW_URL,
+                timeout=30.0,
+                follow_redirects=True,
+                headers={"User-Agent": _BROWSER_UA},
+            )
             resp.raise_for_status()
             data = resp.json()
             result = self._parse_cpinow(data)
@@ -120,85 +150,110 @@ class NowcastFetcher:
 
     # -- Parsing ----------------------------------------------------------
 
-    @staticmethod
-    def _parse_gdpnow(data: Any) -> NowcastData | None:
-        """Parse Atlanta Fed GDPNow JSON response.
+    # Atlanta Fed RSS phrasing: "...is 3.8 percent on May 28, down from 4.3
+    # percent on May 21." (stable wording for years). Allows a leading "-"
+    # since GDPNow can nowcast negative growth.
+    _GDPNOW_RE = re.compile(r"is\s+(-?\d+(?:\.\d+)?)\s*percent\s+on\s+([A-Z][a-z]+\s+\d{1,2})")
+    _GDPNOW_PREV_RE = re.compile(r"from\s+(-?\d+(?:\.\d+)?)\s*percent\s+on")
 
-        The API returns a list of forecast snapshots. We want the latest.
-        Format varies but typically contains forecast estimates.
+    @staticmethod
+    def _parse_gdpnow(text: Any) -> NowcastData | None:
+        """Parse the Atlanta Fed GDPNow RSS feed (XML).
+
+        The latest estimate, prior estimate, and as-of date live in the first
+        <item>'s free-text <description>; we regex them out. Fail-soft → None.
         """
+        if not isinstance(text, str):
+            return None
         try:
-            # The GDPNow API returns forecast data — extract latest estimate.
-            # Handle both list-of-dicts and nested formats.
-            if isinstance(data, list) and data:
-                latest = data[-1]
-                raw = latest.get("forecast", latest.get("estimate"))
-                if raw is None:
-                    logger.warning("GDPNow: no forecast/estimate field in response")
-                    return None
-                estimate = float(raw)
-                previous = None
-                if len(data) >= 2:
-                    prev = data[-2]
-                    prev_raw = prev.get("forecast", prev.get("estimate"))
-                    if prev_raw is not None:
-                        previous = float(prev_raw)
-                return NowcastData(
-                    source="gdpnow",
-                    estimate=estimate,
-                    previous=previous,
-                    as_of_date=str(latest.get("date", latest.get("forecastDate", ""))),
-                )
-            elif isinstance(data, dict):
-                # Single-object response
-                raw = data.get("forecast", data.get("estimate"))
-                if raw is None:
-                    logger.warning("GDPNow: no forecast/estimate field in response")
-                    return None
-                estimate = float(raw)
-                return NowcastData(
-                    source="gdpnow",
-                    estimate=estimate,
-                    as_of_date=str(data.get("date", data.get("forecastDate", ""))),
-                )
-        except (KeyError, TypeError, ValueError):
-            logger.warning("Failed to parse GDPNow response", exc_info=True)
-        return None
+            root = ET.fromstring(text)
+            items = root.findall(".//item")
+            if not items:
+                logger.warning("GDPNow: no <item> in RSS feed")
+                return None
+            latest = items[0]
+            desc = (latest.findtext("description") or "").strip()
+            m = NowcastFetcher._GDPNOW_RE.search(desc)
+            if not m:
+                logger.warning("GDPNow: estimate regex did not match RSS description")
+                return None
+            estimate = float(m.group(1))
+
+            previous: float | None = None
+            mp = NowcastFetcher._GDPNOW_PREV_RE.search(desc)
+            if mp:
+                previous = float(mp.group(1))
+            elif len(items) >= 2:
+                desc2 = items[1].findtext("description") or ""
+                mp2 = NowcastFetcher._GDPNOW_RE.search(desc2)
+                if mp2:
+                    previous = float(mp2.group(1))
+
+            # Prefer the RFC-822 pubDate → ISO; fall back to the in-text date.
+            as_of = m.group(2)
+            pub = (latest.findtext("pubDate") or "").strip()
+            if pub:
+                try:
+                    as_of = parsedate_to_datetime(pub).date().isoformat()
+                except (TypeError, ValueError):
+                    pass
+            return NowcastData(
+                source="gdpnow",
+                estimate=estimate,
+                previous=previous,
+                as_of_date=as_of,
+            )
+        except (ET.ParseError, ValueError, TypeError):
+            logger.warning("Failed to parse GDPNow RSS", exc_info=True)
+            return None
 
     @staticmethod
     def _parse_cpinow(data: Any) -> NowcastData | None:
-        """Parse Cleveland Fed inflation nowcast response."""
+        """Parse the Cleveland Fed inflation-nowcasting webchart JSON.
+
+        Shape: a JSON array of per-target-month chart objects (oldest first).
+        The last element is the current target month; its ``dataset`` holds
+        series ("CPI Inflation", "Core CPI Inflation", "PCE Inflation", ...),
+        each a per-business-day array of {value: "<str>", ...}. We take the
+        last non-empty value of "CPI Inflation" as the headline YoY nowcast.
+        """
         try:
-            if isinstance(data, dict):
-                # Cleveland Fed returns nested structure with CPI forecasts
-                estimate = float(
-                    data.get("cpiInflation", data.get("headline", data.get("estimate", 0.0))) or 0.0
-                )
-                return NowcastData(
-                    source="cpinow",
-                    estimate=estimate,
-                    as_of_date=str(data.get("date", data.get("asOf", ""))),
-                )
-            elif isinstance(data, list) and data:
-                latest = data[-1]
-                estimate = float(
-                    latest.get("cpiInflation", latest.get("headline", latest.get("estimate", 0.0)))
-                )
-                previous = None
-                if len(data) >= 2:
-                    prev = data[-2]
-                    previous = float(
-                        prev.get("cpiInflation", prev.get("headline", prev.get("estimate", 0.0)))
-                    )
-                return NowcastData(
-                    source="cpinow",
-                    estimate=estimate,
-                    previous=previous,
-                    as_of_date=str(latest.get("date", latest.get("asOf", ""))),
-                )
-        except (KeyError, TypeError, ValueError):
+            if not isinstance(data, list) or not data:
+                logger.warning("CPI Nowcast: expected non-empty JSON array")
+                return None
+            latest = data[-1]  # current target month
+            as_of = str(latest.get("chart", {}).get("_comment", "")).split(" ")[0]
+
+            def _series_values(name: str) -> list[float]:
+                for s in latest.get("dataset", []):
+                    if s.get("seriesname") == name:
+                        out: list[float] = []
+                        for p in s.get("data", []):
+                            v = p.get("value")
+                            if v not in (None, ""):
+                                try:
+                                    out.append(float(v))
+                                except (TypeError, ValueError):
+                                    continue
+                        return out
+                return []
+
+            cpi = _series_values("CPI Inflation")
+            if not cpi:
+                logger.warning("CPI Nowcast: no non-empty 'CPI Inflation' series values")
+                return None
+            estimate = round(cpi[-1], 3)
+            previous = round(cpi[-2], 3) if len(cpi) >= 2 else None
+            return NowcastData(
+                source="cpinow",
+                estimate=estimate,
+                previous=previous,
+                as_of_date=as_of,
+                model_version="clev_nowcast_year",
+            )
+        except (KeyError, TypeError, ValueError, IndexError):
             logger.warning("Failed to parse CPI Nowcast response", exc_info=True)
-        return None
+            return None
 
     # -- Caching ----------------------------------------------------------
 
