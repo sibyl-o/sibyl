@@ -143,7 +143,7 @@ dev = [
     # already in place.
     "pytest-socket>=0.8.0",
     "hypothesis>=6.155.1",
-    "ruff>=0.15.14",  # 2026-05-25: bumped to bust stale gmk-nucbox CI venv cache
+    "ruff>=0.15.15",  # 2026-05-25: bumped to bust stale gmk-nucbox CI venv cache
     "mypy>=2.1.0",
     "sibyl[nfl]",
     "sibyl[ibkr]",
