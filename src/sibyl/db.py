@@ -74,6 +74,22 @@ def _load_dotenv() -> dict[str, str]:
     return vals
 
 
+def _normalize_db_host(host: str) -> str:
+    """Force IPv4 loopback for localhost.
+
+    ``localhost`` is dual-stack: libpq resolves it to IPv6 ``::1`` first and only
+    falls back to ``127.0.0.1`` after the connect *times out*. When Postgres (or a
+    Docker port-forward, as in local dev) answers only on IPv4, every connection
+    eats up to ``connect_timeout`` seconds on the dead ``::1`` attempt — invisible
+    in isolation (~33ms vs ~5ms) but under parallel test load (xdist ``-n 4``) it
+    balloons into the ``connection to server at "localhost" (::1) ... timeout
+    expired`` cascades that made ``just pre-push`` flaky for months. Pin the IPv4
+    loopback so there is no dead IPv6 attempt. (gmk prod already sets
+    ``DB_HOST=127.0.0.1`` for exactly this reason.)
+    """
+    return "127.0.0.1" if host in ("localhost", "::1") else host
+
+
 @dataclass
 class SibylDatabaseConfig:
     host: str = "localhost"
@@ -89,6 +105,11 @@ class SibylDatabaseConfig:
     # comfortable headroom; per-process callers (CLI, paper traders,
     # ingestion jobs) override via DB_MAX_CONNECTIONS env var.
     max_connections: int = 16
+
+    def __post_init__(self) -> None:
+        # Normalize on every construction path (default, from_dict, from_env) so
+        # no caller can reintroduce the dual-stack ``localhost`` hang.
+        self.host = _normalize_db_host(self.host)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SibylDatabaseConfig:

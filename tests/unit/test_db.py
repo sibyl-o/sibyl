@@ -22,7 +22,9 @@ from sibyl.db import (
 class TestSibylDatabaseConfig:
     def test_defaults(self):
         cfg = SibylDatabaseConfig()
-        assert cfg.host == "localhost"
+        # "localhost" is normalized to the IPv4 loopback to avoid the dual-stack
+        # ::1 connect-timeout hang (see test_localhost_normalized_to_ipv4).
+        assert cfg.host == "127.0.0.1"
         assert cfg.port == 5432
         assert cfg.dbname == "sibyl"
         assert cfg.user == "sibyl"
@@ -31,6 +33,16 @@ class TestSibylDatabaseConfig:
         # Bumped from 5 → 16 in audit 2026-05-02 M11 — dashboard
         # alone holds ~9 connections (5-pool + listeners + festina).
         assert cfg.max_connections == 16
+
+    def test_localhost_normalized_to_ipv4(self):
+        # localhost / ::1 → 127.0.0.1 on every construction path. Avoids the
+        # dual-stack ::1 connect-timeout cascade that made pre-push flaky.
+        assert SibylDatabaseConfig(host="localhost").host == "127.0.0.1"
+        assert SibylDatabaseConfig(host="::1").host == "127.0.0.1"
+        assert SibylDatabaseConfig.from_dict({"host": "localhost"}).host == "127.0.0.1"
+        # A real hostname/IP passes through untouched.
+        assert SibylDatabaseConfig(host="db.prod").host == "db.prod"
+        assert SibylDatabaseConfig(host="10.0.0.5").host == "10.0.0.5"
 
     def test_from_dict(self):
         cfg = SibylDatabaseConfig.from_dict(
