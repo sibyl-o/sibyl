@@ -240,6 +240,21 @@ jobs:
         run: uv run sibyl config validate --strict
       - name: Check deploy.conf ↔ pyproject prod extras
         run: bash scripts/check-deploy-extras.sh
+      - name: pip-audit (known-CVE gate)
+        # CI audit 2026-06-04: a dependency bump to a KNOWN-vulnerable version
+        # must red the PR, not surface next-morning in the (non-blocking)
+        # nightly pip-audit. The lock is clean today (nightly pip-audit green).
+        # Accepted/unfixable advisories go in .github/pip-audit-ignore.txt so a
+        # newly-published CVE on an UNCHANGED dep can't permanently tarpit PRs.
+        run: |
+          # --no-emit-project: audit the DEPENDENCIES, not the sibyl package
+          # itself. pip-audit resolves the reqs in an ephemeral py3.11 env;
+          # including sibyl (requires-python >=3.13) errors out the whole audit.
+          uv export --format requirements-txt --no-hashes --no-emit-project > /tmp/sibyl-reqs.txt
+          ignores=$(grep -vE '^\s*(#|$)' .github/pip-audit-ignore.txt 2>/dev/null \
+            | awk '{print "--ignore-vuln", $1}' | tr '\n' ' ')
+          echo "ignoring: ${ignores:-(none)}"
+          uv tool run pip-audit -r /tmp/sibyl-reqs.txt --progress-spinner off $ignores
 
       - name: Sibyl audit pipeline gate (Phase B #14)
         # The 36+ checks under src/sibyl/auditing/checks/ catch a long tail
