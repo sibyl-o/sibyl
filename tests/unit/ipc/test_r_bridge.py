@@ -45,6 +45,47 @@ def rb():
         br.close()
 
 
+def test_request_skips_renv_banner_preamble(monkeypatch) -> None:
+    """The renv activation banner on stdout must not break JSON parsing.
+
+    Under renv, R prints an activation banner to stdout on the first request;
+    it contaminated the JSON channel so every t-copula call failed and Risk Lens
+    fell back to Gaussian-only. request() must read past non-JSON preamble lines.
+    Hermetic — no real R needed.
+    """
+    from unittest.mock import MagicMock
+
+    class _FakeStdout:
+        def __init__(self, lines):
+            self._lines = list(lines)
+
+        def readline(self):
+            return self._lines.pop(0) if self._lines else ""
+
+    proc = MagicMock()
+    proc.stdin = MagicMock()
+    proc.stdout = _FakeStdout(
+        [
+            "- Project '/home/sibyl/sibyl' loaded. [renv 1.0.3]\n",  # banner noise
+            '{"id": 1, "result": {"nu": 13725.12, "n": 120, "d": 4}}\n',
+        ]
+    )
+
+    import threading
+
+    br = r_bridge.RBridge.__new__(r_bridge.RBridge)
+    br._lock = threading.Lock()
+    br._restart_limit = 2
+    br._next_id = 0
+    monkeypatch.setattr(br, "_ensure_proc", lambda: proc, raising=False)
+    monkeypatch.setattr(br, "_kill_proc", lambda: None, raising=False)
+    # select() reports stdout ready immediately.
+    monkeypatch.setattr(r_bridge.select, "select", lambda *a, **k: ([proc.stdout], [], []))
+
+    result = br.request("fit_copula", {"x": [1, 2, 3]})
+    assert result == {"nu": 13725.12, "n": 120, "d": 4}
+
+
 def test_ping(rb) -> None:
     p = rb.ping()
     assert p["pong"] is True

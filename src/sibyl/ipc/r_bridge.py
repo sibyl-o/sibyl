@@ -135,10 +135,24 @@ class RBridge:
                     ready, _, _ = select.select([proc.stdout], [], [], timeout)
                     if not ready:
                         raise RWorkerError(f"R worker: '{method}' timed out after {timeout}s")
-                    resp_line = proc.stdout.readline()
-                    if not resp_line:
-                        raise RWorkerError("R worker closed stdout (died — deps missing?)")
-                    resp = json.loads(resp_line)
+                    # Skip non-JSON preamble. Under renv (the correct mode on
+                    # gmk) R prints an activation banner to stdout on the first
+                    # request; it contaminated the JSON channel so EVERY t-copula
+                    # call failed "R worker unavailable" and Risk Lens fell back to
+                    # Gaussian-only. Read past any non-`{` line to the JSON reply.
+                    resp = None
+                    for _ in range(8):
+                        resp_line = proc.stdout.readline()
+                        if not resp_line:
+                            raise RWorkerError("R worker closed stdout (died — deps missing?)")
+                        stripped = resp_line.strip()
+                        if stripped.startswith("{"):
+                            resp = json.loads(stripped)
+                            break
+                    if resp is None:
+                        raise RWorkerError(
+                            f"R worker: no JSON reply for '{method}' (preamble noise)"
+                        )
                     if resp.get("error"):
                         # Handler-level error — a real result, not a transport
                         # failure. Surface without restarting the worker.
