@@ -7,7 +7,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from sibyl.execution.live_trader import LiveTrader, LiveTraderConfig
+from sibyl.execution.live_trader import (
+    LiveTrader,
+    LiveTraderConfig,
+    _merge_retained_position_ids,
+)
 from sibyl.execution.trade_executor import TradeExecutor
 from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
 from sibyl.markets.base import (
@@ -188,6 +192,26 @@ def _make_trader(
     }
 
     return trader, mocks
+
+
+async def _wait_until(predicate, *, timeout: float = 3.0, interval: float = 0.005) -> bool:
+    """Poll ``predicate()`` until it returns truthy or ``timeout`` elapses.
+
+    Replaces fixed ``await asyncio.sleep(...)`` in tests that race a
+    background loop: it returns as soon as the loop has done its work (fast)
+    and waits up to a generous ceiling under load (non-flaky). Returns the
+    final predicate value. For absence assertions, use a short timeout and
+    assert the predicate stayed false.
+    """
+    import asyncio
+
+    loop = asyncio.get_event_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        if predicate():
+            return True
+        await asyncio.sleep(interval)
+    return bool(predicate())
 
 
 # ============================================================
@@ -447,7 +471,8 @@ class TestIpcHeartbeatLoop:
         trader._config.ipc_heartbeat_interval_seconds = 0.01
         trader._running = True
         task = asyncio.create_task(trader._ipc_heartbeat_loop())
-        await asyncio.sleep(0.05)
+        hb_path = ipc_dir / "heartbeat.json"
+        await _wait_until(lambda: hb_path.exists())
         trader._running = False
         task.cancel()
         try:
@@ -455,7 +480,6 @@ class TestIpcHeartbeatLoop:
         except asyncio.CancelledError:
             pass
 
-        hb_path = ipc_dir / "heartbeat.json"
         assert hb_path.exists(), "heartbeat.json should be written"
         data = json.loads(hb_path.read_text())
         assert "sibyl_last_seen" in data
@@ -552,7 +576,7 @@ class TestWatchdogHeartbeat:
         trader._running = True
 
         task = asyncio.create_task(trader._watchdog_heartbeat_loop())
-        await asyncio.sleep(2.5)
+        await _wait_until(lambda: bool(pings))
         trader._running = False
         task.cancel()
         try:
@@ -580,7 +604,9 @@ class TestWatchdogHeartbeat:
         trader._running = True
 
         task = asyncio.create_task(trader._watchdog_heartbeat_loop())
-        await asyncio.sleep(2.5)
+        # Bounded wait > the ~1s ping interval (WATCHDOG_USEC=2000000): returns
+        # early if a wrongful ping appears, else gives the loop time to iterate.
+        await _wait_until(lambda: bool(pings), timeout=1.5)
         trader._running = False
         task.cancel()
         try:
@@ -605,7 +631,7 @@ class TestWatchdogHeartbeat:
         trader._running = True
 
         task = asyncio.create_task(trader._watchdog_heartbeat_loop())
-        await asyncio.sleep(2.5)
+        await _wait_until(lambda: bool(pings))
         trader._running = False
         task.cancel()
         try:
@@ -670,7 +696,7 @@ class TestReconciliation:
         import asyncio
 
         task = asyncio.create_task(trader._reconciliation_loop())
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: reconciler.run.called)
         trader._running = False
         task.cancel()
         try:
@@ -706,7 +732,7 @@ class TestReconciliation:
         trader._running = True
         trader._config.reconciliation_interval_seconds = 0.01
         task = asyncio.create_task(trader._reconciliation_loop())
-        await asyncio.sleep(0.1)
+        await _wait_until(lambda: ks.reset.called)
         trader._running = False
         task.cancel()
         try:
@@ -736,7 +762,9 @@ class TestReconciliation:
         trader._running = True
         trader._config.reconciliation_interval_seconds = 0.01
         task = asyncio.create_task(trader._reconciliation_loop())
-        await asyncio.sleep(0.1)
+        # The reconciler running proves the loop iterated at least once; the
+        # latch must still NOT auto-clear a real (non-recon) risk trip.
+        await _wait_until(lambda: reconciler.run.called)
         trader._running = False
         task.cancel()
         try:
@@ -756,7 +784,7 @@ class TestReconciliation:
         import asyncio
 
         task = asyncio.create_task(trader._reconciliation_loop())
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: mocks["client"].get_positions.called)
         trader._running = False
         task.cancel()
         try:
@@ -787,7 +815,7 @@ class TestReconciliation:
         trader._config.reconciliation_interval_seconds = 0.01
 
         task = asyncio.create_task(trader._reconciliation_loop())
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: secondary.get_positions.called)
         trader._running = False
         task.cancel()
         try:
@@ -818,7 +846,9 @@ class TestReconciliation:
         trader._config.reconciliation_interval_seconds = 0.01
 
         task = asyncio.create_task(trader._reconciliation_loop())
-        await asyncio.sleep(0.05)
+        # The good primary's get_positions firing proves the broken venue
+        # didn't abort the sweep.
+        await _wait_until(lambda: mocks["client"].get_positions.called)
         trader._running = False
         task.cancel()
         try:
@@ -941,10 +971,11 @@ class TestContractRefresh:
         trader, _ = _make_trader()
         trader._config.contract_refresh_interval_seconds = 0.01
         trader._contract_refresher = lambda: ["NEW-A", "NEW-B"]
+        initial_ids = list(trader._config.contract_ids)
 
         trader._running = True
         task = asyncio.create_task(trader._contract_refresh_loop())
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: trader._config.contract_ids != initial_ids)
         trader._running = False
         task.cancel()
         try:
@@ -1089,70 +1120,22 @@ class TestCheckpointIntegration:
 
 
 class TestPositionRetention:
-    async def test_position_ids_retained_after_refresh(self):
+    def test_position_ids_retained_after_refresh(self):
         """Contract refresh should keep position contract IDs in the list."""
-        trader, mocks = _make_trader()
-        trader._config.contract_refresh_interval_seconds = 0.01
-        trader._contract_refresher = lambda: ["NEW-A", "NEW-B"]
-        # Simulate open positions with IDs not in the new list
-        mocks["pnl_tracker"].open_position_ids = {"OLD-X", "OLD-Y"}
+        assert _merge_retained_position_ids(["NEW-A", "NEW-B"], {"OLD-X", "OLD-Y"}) == [
+            "NEW-A",
+            "NEW-B",
+            "OLD-X",
+            "OLD-Y",
+        ]
 
-        trader._running = True
-        task = asyncio.create_task(trader._contract_refresh_loop())
-        await asyncio.sleep(0.05)
-        trader._running = False
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-
-        ids = trader._config.contract_ids
-        assert "NEW-A" in ids
-        assert "NEW-B" in ids
-        assert "OLD-X" in ids
-        assert "OLD-Y" in ids
-
-    async def test_no_duplicates_when_position_matches_new(self):
+    def test_no_duplicates_when_position_matches_new(self):
         """Position IDs already in new list should not be duplicated."""
-        trader, mocks = _make_trader()
-        trader._config.contract_refresh_interval_seconds = 0.01
-        trader._contract_refresher = lambda: ["A", "B"]
-        mocks["pnl_tracker"].open_position_ids = {"A", "C"}
+        assert _merge_retained_position_ids(["A", "B"], {"A", "C"}) == ["A", "B", "C"]
 
-        trader._running = True
-        task = asyncio.create_task(trader._contract_refresh_loop())
-        await asyncio.sleep(0.05)
-        trader._running = False
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-
-        ids = trader._config.contract_ids
-        assert ids.count("A") == 1  # Not duplicated
-        assert "B" in ids
-        assert "C" in ids
-
-    async def test_no_positions_no_extras(self):
+    def test_no_positions_no_extras(self):
         """With no open positions, refresh produces only new IDs."""
-        trader, mocks = _make_trader()
-        trader._config.contract_refresh_interval_seconds = 0.01
-        trader._contract_refresher = lambda: ["NEW-A", "NEW-B"]
-        mocks["pnl_tracker"].open_position_ids = set()
-
-        trader._running = True
-        task = asyncio.create_task(trader._contract_refresh_loop())
-        await asyncio.sleep(0.05)
-        trader._running = False
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-
-        assert trader._config.contract_ids == ["NEW-A", "NEW-B"]
+        assert _merge_retained_position_ids(["NEW-A", "NEW-B"], set()) == ["NEW-A", "NEW-B"]
 
 
 # ============================================================
