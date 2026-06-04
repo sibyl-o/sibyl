@@ -37,6 +37,7 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -259,6 +260,18 @@ def _handle_transient(
     return None
 
 
+def _sibyl_cli() -> str:
+    """Absolute path to the ``sibyl`` console script in the active venv.
+
+    Alias-proof: on gmk ``sibyl`` is a shell alias (the worktree-session
+    helper) that shadows the CLI binary, so a bare ``sibyl …`` emitted into
+    an interactive shell (e.g. OpenClaw's agent) gets hijacked. The venv
+    path bypasses that. Falls back to bare ``sibyl`` if the script isn't
+    found next to the interpreter."""
+    cand = Path(sys.executable).with_name("sibyl")
+    return str(cand) if cand.exists() else "sibyl"
+
+
 def _maybe_request_pr_approval(
     task: DispatchTask, pr_url: str, *, reason: str, green: bool
 ) -> None:
@@ -302,12 +315,16 @@ def _maybe_request_pr_approval(
         from sibyl.chat_ops.telegram_sender import send_telegram_text
 
         gate = "✅ green" if green else "❌ RED"
+        # Absolute venv path, NOT bare `sibyl`: on gmk `sibyl` is a shell
+        # alias (worktree helper) that shadows the CLI, so the bare command
+        # gets hijacked when OpenClaw's agent runs it.
+        cli = _sibyl_cli()
         msg = (
             f"🔵 autodev PR needs review (gate {gate}, {reason})\n"
             f"dispatch {task.dispatch_id}: {_truncate(task.subtask_brief, 100)}\n"
             f"{pr_url}\n\n"
-            f"Merge → reply:\n  sibyl chatops resolve {action_id} --confirm\n"
-            f"Close → reply:\n  sibyl chatops resolve {action_id} --deny"
+            f"Merge → reply:\n  {cli} chatops resolve {action_id} --confirm\n"
+            f"Close → reply:\n  {cli} chatops resolve {action_id} --deny"
         )
         # parse_mode=None keeps the resolve command copy-pasteable (no
         # Markdown escaping of the URL / flags).
