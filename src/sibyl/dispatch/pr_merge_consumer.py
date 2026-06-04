@@ -145,6 +145,17 @@ def _process_pr(action: ChatAction, gh_runner: GhRunner) -> dict[str, Any]:
             return {"merged": True, "already": True, "pr": pr}
         if state == "CLOSED":
             raise RuntimeError(f"cannot merge PR {pr}: it is already CLOSED")
+        # Update the PR branch onto its base before merging. A needs-human PR
+        # that waited while the loop merged others drifts BEHIND main; without
+        # this, `gh pr merge` fails the moment the branch is behind/conflicted.
+        # update-branch resolves a clean drift (no-op if already current); a
+        # genuine conflict it can't auto-resolve surfaces as a clear
+        # needs-manual-rebase error rather than a bare merge failure.
+        rc_u, out_u, err_u = gh_runner(["pr", "update-branch", pr])
+        if rc_u != 0 and "conflict" in f"{out_u}\n{err_u}".lower():
+            raise RuntimeError(
+                f"PR {pr} has conflicts update-branch can't auto-resolve — needs manual rebase"
+            )
         # No --delete-branch (GitHub auto-deletes the remote on merge; avoids
         # the local-branch-delete failure when run from a worktree).
         rc, out, err = gh_runner(["pr", "merge", pr, "--squash"])

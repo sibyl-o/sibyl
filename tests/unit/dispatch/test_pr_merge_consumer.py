@@ -35,16 +35,20 @@ def _fake_chat_actions(actions):
     return ca
 
 
-def _recording_gh(state: str = "OPEN", action_rc: int = 0, action_err: str = ""):
+def _recording_gh(
+    state: str = "OPEN", action_rc: int = 0, action_err: str = "", ub_rc: int = 0, ub_err: str = ""
+):
     """Fake gh: answers the `pr view --json state` preflight with ``state``;
-    the merge/close action returns ``action_rc``."""
+    `update-branch` returns ``ub_rc``/``ub_err``; merge/close returns ``action_rc``."""
     calls: list[list[str]] = []
 
     def run(args):
         calls.append(args)
         if args[1] == "view":
             return (0, json.dumps({"state": state}), "")
-        return (action_rc, "" if action_rc else "ok", action_err)
+        if args[1] == "update-branch":
+            return (ub_rc, "", ub_err)
+        return (action_rc, "" if action_rc else "ok", action_err)  # merge / close
 
     run.calls = calls  # type: ignore[attr-defined]
     return run
@@ -80,9 +84,23 @@ def test_confirmed_merges_squash_and_marks_consumed() -> None:
     )
     counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
     assert counts == {"merged": 1, "closed": 0, "errors": 0}
-    assert _action_verbs(gh.calls) == ["merge"]  # preflighted, then merged
+    # preflight (view) → update-branch (rebase onto base) → merge
+    assert _action_verbs(gh.calls) == ["update-branch", "merge"]
     ca.mark_consumed.assert_called_once()
     assert ca.mark_consumed.call_args.kwargs["outcome"]["merged"] is True
+
+
+def test_confirmed_update_branch_conflict_is_needs_manual_no_merge() -> None:
+    """A stale PR that update-branch can't auto-resolve → clear error, and
+    we do NOT attempt the doomed merge."""
+    gh = _recording_gh(ub_rc=1, ub_err="merge conflict between base and head")
+    ca = _fake_chat_actions(
+        [_action(21, "confirmed", {"pr_url": "https://github.com/raold/sibyl/pull/648"})]
+    )
+    counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
+    assert counts == {"merged": 0, "closed": 0, "errors": 1}
+    assert "merge" not in _action_verbs(gh.calls)  # never attempted the merge
+    assert "manual rebase" in ca.mark_consumed.call_args.kwargs["outcome"]["error"]
 
 
 # ── denied → close ────────────────────────────────────────────────────
