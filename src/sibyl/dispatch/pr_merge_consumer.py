@@ -6,7 +6,7 @@ a ``PR`` chat-action with ``payload={pr_url, dispatch_id, ...}``. The
 operator taps ✅ Merge / ❌ Close in Telegram (→ confirm/deny). This
 consumer (run every 60s via ``sibyl chatops consume``) then:
 
-- **confirmed** → ``gh pr merge <n> --squash --delete-branch``
+- **confirmed** → ``gh pr merge <n> --squash`` (GitHub auto-deletes remote)
 - **denied**    → ``gh pr close <n> --delete-branch``
 
 and marks the action consumed so a retry never double-acts.
@@ -145,7 +145,9 @@ def _process_pr(action: ChatAction, gh_runner: GhRunner) -> dict[str, Any]:
             return {"merged": True, "already": True, "pr": pr}
         if state == "CLOSED":
             raise RuntimeError(f"cannot merge PR {pr}: it is already CLOSED")
-        rc, out, err = gh_runner(["pr", "merge", pr, "--squash", "--delete-branch"])
+        # No --delete-branch (GitHub auto-deletes the remote on merge; avoids
+        # the local-branch-delete failure when run from a worktree).
+        rc, out, err = gh_runner(["pr", "merge", pr, "--squash"])
         if rc != 0:
             raise RuntimeError(f"gh pr merge {pr} failed (rc={rc}): {(err or out)[:200]}")
         logger.warning(

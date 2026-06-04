@@ -150,7 +150,13 @@ def maybe_automerge(
     if not do_merge:
         return MergeDecision("would_merge", classification, "CI green; merge suppressed (dry-run)")
 
-    rc, out, err = gh_runner(["pr", "merge", pr_ref, "--squash", "--delete-branch"])
+    # No --delete-branch: GitHub auto-deletes the remote branch on merge
+    # (delete_branch_on_merge is enabled), and from inside the PR's own
+    # worktree the local-branch-delete step fails (the branch is checked
+    # out there) → gh exits non-zero even though the merge succeeded →
+    # false "error" + false ping. The worker cleans up the local
+    # worktree/branch separately.
+    rc, out, err = gh_runner(["pr", "merge", pr_ref, "--squash"])
     if rc != 0:
         return MergeDecision("error", classification, f"gh pr merge rc={rc}: {(err or out)[:200]}")
     logger.info("pr %s auto-merged (squash)", pr_ref)
