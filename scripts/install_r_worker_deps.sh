@@ -51,7 +51,13 @@ if (grepl("renv/library", target, fixed = TRUE)) {
        "Run with RENV_CONFIG_AUTOLOADER_ENABLED=FALSE (this script sets it).")
 }
 
-pkgs <- c("jsonlite", "evd", "rugarch", "copula", "urca")
+# `gsl` (R pkg) is a copula dependency. gmk's SITE-library gsl.so was built
+# against an older R ABI and fails to load on R 4.6.0 with
+# `undefined symbol: EXTPTR_PTR`, which cascades into "lazy loading failed for
+# package 'copula'". Installing a fresh gsl into the USER lib (recompiled against
+# the running R) shadows the stale site copy and lets copula load. Keep gsl
+# BEFORE copula in this vector so it's present when copula installs.
+pkgs <- c("jsonlite", "evd", "rugarch", "gsl", "copula", "urca")
 for (p in pkgs) {
   if (requireNamespace(p, quietly = TRUE)) {
     cat(sprintf("✓ %-9s already installed (%s)\n", p, packageVersion(p)))
