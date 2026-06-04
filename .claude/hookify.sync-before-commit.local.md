@@ -2,8 +2,8 @@
 name: sync-before-commit
 enabled: true
 event: bash
-pattern: git\s+commit
-action: warn
+pattern: (?:^|[;&|]\s*)git\s+commit\b
+action: block
 ---
 
 **Pre-commit sync check required.**

@@ -101,7 +101,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/mcp/` | MCP server exposing ops-portal API to OpenClaw / Claude sessions (sibyl_lessons, halt, clear-killswitch tools). |
 | `src/sibyl/positions/` | Unified positions ledger + reconcilers (Alpaca / IBKR / Kalshi / paper) + drift policy + DriftEvaluator. PR #19 + Phase-1 lineage. |
 | `src/sibyl/integrations/` | Optional: MLflow, DuckDB analytics, Prefect workflows. |
-| `src/sibyl/backtesting/` | MultiDomain + WalkForwardLive + FestinaIC backtesters. |
+| `src/sibyl/backtesting/` | MultiDomain + WalkForwardLive + FestinaIC backtesters. `winprob.py` = shared win-probability result types (`WinProbReport`/`winprob_metrics`) for the NFL/NHL/MLB autopilot backtesters (F11). WalkForwardLive `_load_data` fails loudly for PG-backed domains (nfl/mlb/nhl/economics) instead of silently globbing empty parquet. |
 | `src/sibyl/trading/festina/` | Festina operating-mode subpackage (ADR-002 production): ConvictionComposite, ConvictionAllocator (SLSQP), plan_orders, FestinaRunRepository, FestinaShadowPortfolio. Closes signals→composite→gate→allocator→broker loop. |
 | `src/sibyl/trading/hedging/` | Deep-hedger cross-domain glue (ADR-012): HestonCalibrator, hedger_gate (fail-closed ADR-005 §5), promote, policy_inference (NumPy twin of OCaml `Nn_inference`), registry_sync, status. Drives `scripts/run_deep_hedger_cycle.py`. Full breakdown: `docs/KEY_CLASSES.md`. |
 | `src/sibyl/chat_ops/` | OpenClaw × Telegram approval substrate. ChatActions PG queue (5 kinds × 5 statuses), ChatActionsListener (LISTEN/NOTIFY fan-out). Drives `/api/portal/chatops/*` + `chatops.html`. |

@@ -22,8 +22,8 @@ Source data: FMP ``/stable/ratios?period=annual`` via the existing
 (which exposes ``fmp_fcf_yield_ttm`` + ``fmp_roe_ttm`` among ~25 other
 value features).
 
-Default DEFAULT_WEIGHTS["fundamentals"] = 0.11 — sits between
-options_flow (0.11) and insider (0.10) in the production composite.
+Default DEFAULT_WEIGHTS["fundamentals"] = 0.09 — tied with
+options_flow (0.09) and just above insider (0.08) in the production composite.
 """
 
 from __future__ import annotations

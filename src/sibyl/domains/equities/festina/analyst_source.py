@@ -21,8 +21,8 @@ in the analyst space.
 Source data: FMP ``/stable/price-target-summary`` via
 :class:`sibyl.domains.equities.data.price_target_fetcher.PriceTargetFetcher`.
 
-Default DEFAULT_WEIGHTS["analyst"] = 0.13 — slotted between
-options_flow (0.11) and dark_pool (0.15).
+Default DEFAULT_WEIGHTS["analyst"] = 0.10 — slotted between
+fundamentals/options_flow (0.09) and dark_pool (0.12).
 """
 
 from __future__ import annotations

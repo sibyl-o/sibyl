@@ -462,8 +462,29 @@ def _load_equities_data(data_dir: str, start_date: str, end_date: str) -> list[d
     return snapshots
 
 
+# Domains whose historical data lives in PostgreSQL (or, for economics, an
+# event list) rather than parquet under data/{domain}/. WalkForwardLiveBacktester
+# has no PG loader, so the generic parquet glob below would silently return []
+# and run() would emit a zeroed LiveBacktestResult — a silent footgun. Fail loudly
+# and name the real, PG-aware backtester instead. The autopilot already routes
+# these correctly (sibyl.autopilot.retrain_loop._run_walk_forward); this guard
+# protects ad-hoc callers (e.g. `sibyl walk-forward nfl`).
+_PG_BACKED_DOMAINS: dict[str, str] = {
+    "nfl": "sibyl.domains.nfl.backtest.NFLBacktester (postgres games/plays)",
+    "mlb": "sibyl.domains.mlb.backtest.MLBBacktester (postgres mlb_games)",
+    "nhl": "sibyl.domains.nhl.backtest.NHLBacktester (postgres nhl_games)",
+    "economics": "sibyl.domains.economics.backtest.EconomicsBacktester (event list)",
+}
+
+
 def _load_data(domain: str, data_dir: str, start_date: str, end_date: str) -> list[dict[str, Any]]:
-    """Dispatch to the domain-specific data loader."""
+    """Dispatch to the domain-specific data loader.
+
+    Raises:
+        ValueError: when ``domain`` is PG-backed (nfl/mlb/nhl/economics) and no
+            explicit ``data_dir`` of parquet snapshots was supplied — that domain
+            has no parquet on disk, so a silent zeroed backtest would result.
+    """
     if domain == "crypto":
         resolved_dir = data_dir or "data/crypto"
         return _load_crypto_data(resolved_dir, start_date, end_date)
@@ -471,6 +492,16 @@ def _load_data(domain: str, data_dir: str, start_date: str, end_date: str) -> li
         resolved_dir = data_dir or "data/equities"
         return _load_equities_data(resolved_dir, start_date, end_date)
     else:
+        if domain in _PG_BACKED_DOMAINS and not data_dir:
+            raise ValueError(
+                f"WalkForwardLiveBacktester is parquet-only and has no loader for the "
+                f"PG-backed domain {domain!r}: its history lives in PostgreSQL, not "
+                f"data/{domain}/*.parquet, so this backtest would silently produce a "
+                f"zeroed result. Use {_PG_BACKED_DOMAINS[domain]} instead — the autopilot "
+                f"routes it via sibyl.autopilot.retrain_loop._run_walk_forward, and "
+                f"`sibyl backtest {domain}` exposes it on the CLI. To force the parquet "
+                f"path anyway, pass an explicit data_dir of pre-materialized snapshots."
+            )
         # Generic loader: try any parquet files in the data dir
         resolved_dir = data_dir or f"data/{domain}"
         return _load_crypto_data(resolved_dir, start_date, end_date)

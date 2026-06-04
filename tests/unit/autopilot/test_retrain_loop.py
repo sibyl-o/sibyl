@@ -476,10 +476,11 @@ class TestNFLDispatch:
 
 
 class TestPartialDomainsDispatch:
-    """F11 partial: mlb/nhl/weather/economics log a clear 'not implemented'
-    warning and return {} — gate then emits NO_BASELINE verdict."""
+    """F11 partial: weather is the only remaining domain without a backtester —
+    it logs a clear 'not implemented' warning and returns {} (gate → NO_BASELINE).
+    nhl/mlb/economics now dispatch to real backtesters (see TestNHL/MLB/EconDispatch)."""
 
-    @pytest.mark.parametrize("domain", ["mlb", "nhl", "weather", "economics"])
+    @pytest.mark.parametrize("domain", ["weather"])
     def test_partial_domains_return_empty_with_warning(
         self, domain: str, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -500,8 +501,8 @@ class TestPartialDomainsDispatch:
             for m in msgs
         )
 
-    def test_partial_domains_do_not_invoke_generic_backtester(self) -> None:
-        """The partial-domain branch must NOT fall through to the generic
+    def test_weather_does_not_invoke_generic_backtester(self) -> None:
+        """The remaining partial domain must NOT fall through to the generic
         loader (which would produce all-zero metrics — the failure mode
         F11 is meant to surface)."""
         from unittest.mock import patch
@@ -510,11 +511,171 @@ class TestPartialDomainsDispatch:
 
         with patch("sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester") as mock_generic:
             _run_walk_forward(
-                domain="mlb",
+                domain="weather",
                 model_dir="models/x",
                 backtest_window_days=30,
             )
         mock_generic.assert_not_called()
+
+
+class TestNHLDispatch:
+    """F11.nhl: domain=nhl dispatches to NHLBacktester (postgres nhl_games),
+    win-prob metrics (hit_rate ← directional accuracy, ic ← Brier skill)."""
+
+    def test_nhl_dispatches_to_nhl_backtester(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        import sibyl.domains.nhl.backtest  # noqa: F401
+        import sibyl.domains.nhl.db  # noqa: F401
+        from sibyl.autopilot.retrain_loop import _run_walk_forward
+
+        preds = [
+            SimpleNamespace(predicted_win_prob=0.7, home_won=True),
+            SimpleNamespace(predicted_win_prob=0.3, home_won=False),
+            SimpleNamespace(predicted_win_prob=0.6, home_won=True),
+            SimpleNamespace(predicted_win_prob=0.7, home_won=False),  # wrong
+        ]
+        sr = SimpleNamespace(predictions=preds)
+        mock_report = SimpleNamespace(season_reports=[sr])
+        mock_backtester = MagicMock()
+        mock_backtester.run.return_value = mock_report
+
+        with (
+            patch(
+                "sibyl.domains.nhl.backtest.NHLBacktester",
+                return_value=mock_backtester,
+            ) as mock_cls,
+            patch("sibyl.domains.nhl.db.NHLDatabase"),
+            patch("sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester") as mock_generic,
+        ):
+            metrics = _run_walk_forward(
+                domain="nhl", model_dir="models/nhl_v1", backtest_window_days=90
+            )
+
+        mock_cls.assert_called_once()
+        mock_backtester.run.assert_called_once()
+        mock_generic.assert_not_called()
+        assert metrics["hit_rate"] == 0.75
+        # brier_sum = 0.09+0.09+0.16+0.49 = 0.83; brier=0.2075; skill=0.17
+        assert abs(metrics["ic"] - 0.17) < 0.01
+
+    def test_nhl_backtest_failure_is_fail_soft(self) -> None:
+        """A backtester error must degrade to {} (NO_BASELINE), not crash."""
+        from unittest.mock import patch
+
+        import sibyl.domains.nhl.db  # noqa: F401
+        from sibyl.autopilot.retrain_loop import _run_walk_forward
+
+        with patch("sibyl.domains.nhl.db.NHLDatabase", side_effect=RuntimeError("no db")):
+            metrics = _run_walk_forward(
+                domain="nhl", model_dir="models/nhl_v1", backtest_window_days=90
+            )
+        assert metrics == {}
+
+
+class TestMLBDispatch:
+    """F11.mlb: domain=mlb dispatches to MLBBacktester (postgres mlb_games)."""
+
+    def test_mlb_dispatches_to_mlb_backtester(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        import sibyl.domains.mlb.backtest  # noqa: F401
+        import sibyl.domains.mlb.db  # noqa: F401
+        from sibyl.autopilot.retrain_loop import _run_walk_forward
+
+        preds = [
+            SimpleNamespace(predicted_win_prob=0.8, home_won=True),
+            SimpleNamespace(predicted_win_prob=0.4, home_won=False),
+        ]
+        mock_report = SimpleNamespace(season_reports=[SimpleNamespace(predictions=preds)])
+        mock_backtester = MagicMock()
+        mock_backtester.run.return_value = mock_report
+
+        with (
+            patch(
+                "sibyl.domains.mlb.backtest.MLBBacktester",
+                return_value=mock_backtester,
+            ) as mock_cls,
+            patch("sibyl.domains.mlb.db.MLBDatabase"),
+            patch("sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester") as mock_generic,
+        ):
+            metrics = _run_walk_forward(
+                domain="mlb", model_dir="models/mlb_v2", backtest_window_days=90
+            )
+
+        mock_cls.assert_called_once()
+        mock_backtester.run.assert_called_once()
+        mock_generic.assert_not_called()
+        assert metrics["hit_rate"] == 1.0  # both correct
+
+
+class TestEconomicsDispatch:
+    """F11.economics: domain=economics dispatches to EconomicsBacktester
+    (FOMC/CPI/GDP/payrolls event history); hit_rate ← accuracy, ic ← Brier skill."""
+
+    def test_economics_dispatches_to_economics_backtester(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        import sibyl.domains.economics.backtest  # noqa: F401
+        import sibyl.domains.economics.model  # noqa: F401
+        from sibyl.autopilot.retrain_loop import _run_walk_forward
+
+        mock_result = SimpleNamespace(n_events=12, accuracy=0.75, brier_score=0.20)
+        mock_backtester = MagicMock()
+        mock_backtester.run.return_value = mock_result
+
+        with (
+            patch(
+                "sibyl.domains.economics.backtest.EconomicsBacktester",
+                return_value=mock_backtester,
+            ) as mock_bt_cls,
+            patch("sibyl.domains.economics.model.EconomicsPredictionModel"),
+            patch("sibyl.backtesting.walk_forward_live.WalkForwardLiveBacktester") as mock_generic,
+        ):
+            mock_bt_cls.generate_fed_events.return_value = []
+            mock_bt_cls.generate_cpi_events.return_value = []
+            mock_bt_cls.generate_gdp_events.return_value = []
+            mock_bt_cls.generate_payrolls_events.return_value = []
+            metrics = _run_walk_forward(
+                domain="economics", model_dir="models/economics_v3", backtest_window_days=30
+            )
+
+        mock_backtester.run.assert_called_once()
+        mock_generic.assert_not_called()
+        assert metrics["hit_rate"] == 0.75
+        assert abs(metrics["ic"] - (1.0 - 0.20 / 0.25)) < 1e-9  # 1 - 0.8 = 0.2
+
+    def test_economics_zero_events_returns_empty(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        import sibyl.domains.economics.backtest  # noqa: F401
+        import sibyl.domains.economics.model  # noqa: F401
+        from sibyl.autopilot.retrain_loop import _run_walk_forward
+
+        mock_backtester = MagicMock()
+        mock_backtester.run.return_value = SimpleNamespace(
+            n_events=0, accuracy=0.0, brier_score=0.0
+        )
+
+        with (
+            patch(
+                "sibyl.domains.economics.backtest.EconomicsBacktester",
+                return_value=mock_backtester,
+            ) as mock_bt_cls,
+            patch("sibyl.domains.economics.model.EconomicsPredictionModel"),
+        ):
+            mock_bt_cls.generate_fed_events.return_value = []
+            mock_bt_cls.generate_cpi_events.return_value = []
+            mock_bt_cls.generate_gdp_events.return_value = []
+            mock_bt_cls.generate_payrolls_events.return_value = []
+            metrics = _run_walk_forward(
+                domain="economics", model_dir="models/economics_v3", backtest_window_days=30
+            )
+        assert metrics == {}
 
 
 # ---------------------------------------------------------------------------

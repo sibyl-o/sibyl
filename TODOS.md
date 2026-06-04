@@ -268,6 +268,17 @@ Estimated effort: ~1 day per domain, sequenced. Crypto first (closest to working
 
 Until F11 ships: F4 is **functionally inert** for production candidates — workflow runs, comments verdicts, but every verdict is `NO_BASELINE` because the freeze step refuses to write zeros.
 
+### 2026-06-04 — autopilot `retrain_loop` real backtesters (NHL/MLB/economics)
+
+The CI freeze path (`freeze_baseline.py`) above closed sports/weather/economics via *registry-lift* (reading cached metrics). The **autopilot flywheel** (`retrain_loop._run_walk_forward`) was separate and still routed `nhl`/`mlb`/`weather`/`economics` to a NO_BASELINE warning. Now upgraded to **real walk-forward backtesters**:
+
+- [x] **NHL** — `_run_nhl_walk_forward` → `sibyl.domains.nhl.backtest.NHLBacktester` (postgres `nhl_games`, per-fold `NHLModelTrainer`, moneyline `predict_full`). Win-prob only (no persisted odds) → `hit_rate` + Brier-skill `ic`.
+- [x] **MLB** — `_run_mlb_walk_forward` → `sibyl.domains.mlb.backtest.MLBBacktester` (postgres `mlb_games`, `status='Final'`, `win` contract). Same win-prob metric shape.
+- [x] **Economics** — `_run_economics_walk_forward` → `EconomicsBacktester` over FOMC/CPI/GDP/payrolls event history; `hit_rate ← accuracy`, `ic ← Brier skill`.
+- [ ] **Weather** — still NO_BASELINE in the autopilot (GFS-ensemble, not a games table). Remaining F11 sub-item.
+
+Shared win-prob result types live in `sibyl.backtesting.winprob` (`WinProbReport`/`winprob_metrics`, duck-typed so NFL reports reuse the same mapper). All three runners are fail-soft (return `{}` → NO_BASELINE on any error, never crash the loop). Backtesters score win-probability only because the NHL/MLB schemas persist no closing-line/odds data and `predict_full` returns a collapsed `probability`.
+
 ---
 
 ## Open — Session 2026-05-18 (post-v17-merge audit)

@@ -1,10 +1,11 @@
 [Unit]
 Description=Sibyl Festina weekly conviction-composite run (ADR-002)
-After=network-online.target sibyl-festina-v7-bootstrap.service sibyl-festina-uw-scoring.service
-Wants=network-online.target sibyl-festina-v7-bootstrap.service sibyl-festina-uw-scoring.service
+After=network-online.target sibyl-festina-v7-bootstrap.service sibyl-festina-uw-scoring.service sibyl-festina-accumulation.service sibyl-festina-analyst.service sibyl-festina-fundamentals.service
+Wants=network-online.target sibyl-festina-v7-bootstrap.service sibyl-festina-uw-scoring.service sibyl-festina-accumulation.service sibyl-festina-analyst.service sibyl-festina-fundamentals.service
 # Festina consumes artifacts written by upstream scoring jobs:
 #   - sibyl-festina-v7-bootstrap writes data/festina/equities_v7.json
 #   - sibyl-festina-uw-scoring writes data/festina/{insider,dark_pool,options_flow}.json
+#   - sibyl-festina-{accumulation,analyst,fundamentals} write data/festina/{accumulation,analyst,fundamentals}.json
 # Wants= (not Requires=) means a bootstrap failure won't block this run —
 # but the After= dependency ensures we always see the LATEST output when
 # both ran successfully. The per-source decay scalar handles staleness
@@ -36,12 +37,22 @@ ExecStartPre=/home/sibyl/sibyl/scripts/festina_v7_freshness_gate.sh
 # in /etc/sibyl/env. The CLI args below wire them into the weekly run.
 # Without these flags the OCaml IPC files rotted unread, leaving the
 # composite stuck at 4 of 7 non-zero-weight sources (W2-prereq, 2026-05-18).
-# accumulation / analyst / fundamentals are not added — they have no
-# producer pipeline yet; tracked as separate substrate gaps.
+#
+# accumulation / analyst / fundamentals (0.16 + 0.10 + 0.09 = 0.35 of the
+# composite weight) are now wired below. Their producers ship as
+# sibyl-festina-{accumulation,analyst,fundamentals}.{service,timer}
+# (scripts/score_{accumulation,analyst,fundamentals}.py → data/festina/*.json).
+# Before this wiring the 0.35 was silently rescaled across the other 7
+# sources by the composite's redistribute policy — harmless but dead.
+# Producers write current-only artifacts (no .prev.json), so no
+# --*-previous acceleration flags here; acceleration degrades to 0.
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl festina run \
     --tickers-file /home/sibyl/sibyl/configs/festina_universe.txt \
     --equities-v7-predictions /home/sibyl/sibyl/data/festina/equities_v7.json \
     --equities-v7-previous /home/sibyl/sibyl/data/festina/equities_v7.prev.json \
+    --accumulation-predictions /home/sibyl/sibyl/data/festina/accumulation.json \
+    --analyst-predictions /home/sibyl/sibyl/data/festina/analyst.json \
+    --fundamentals-predictions /home/sibyl/sibyl/data/festina/fundamentals.json \
     --insider-predictions /home/sibyl/sibyl/data/festina/insider.json \
     --dark-pool-predictions /home/sibyl/sibyl/data/festina/dark_pool.json \
     --options-flow-predictions /home/sibyl/sibyl/data/festina/options_flow.json \

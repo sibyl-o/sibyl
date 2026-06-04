@@ -7,10 +7,10 @@ is by construction a short-horizon signal).
 
 Festina-Lente weighted A/D at 0.37 — the highest weight in the original
 six-source composite — because institutional flow is believed to lead
-fundamentals. Sibyl's default weighting is lower (0.20) because we add
-Equities v7 as an independent first-class signal, but the weight-tuning
-methodology (docs/festina/weight-tuning-methodology.md) will refit from
-realized IC.
+fundamentals. Sibyl's default weighting is lower (DEFAULT_WEIGHTS["accumulation"]
+= 0.16) because we add Equities v7 as an independent first-class signal at the
+same 0.16, but the weight-tuning methodology
+(docs/festina/weight-tuning-methodology.md) will refit from realized IC.
 """
 
 from __future__ import annotations
