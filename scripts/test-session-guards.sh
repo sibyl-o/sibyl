@@ -81,6 +81,16 @@ ck "main/feat ESC  pre-commit        ALLOW" 0 "$( ( cd "$TMP" && SIBYL_ALLOW_MAI
 ck "wt/owned       pre-commit        ALLOW" 0 "$(sg "$WT")"
 git -C "$TMP" checkout -q main
 
+echo "== session hooks installer (installs BOTH pre-commit + pre-push) =="
+bash "$GH/install-session-hook.sh" "$WT" >/dev/null 2>&1
+wt_hooks=$(cd "$WT" && git rev-parse --git-path hooks); wt_hooks=$(cd "$WT" && cd "$wt_hooks" && pwd -P)
+ck "installer  pre-commit symlink present    OK" 0 "$([ -L "$wt_hooks/pre-commit" ] && echo 0 || echo 1)"
+ck "installer  pre-push   symlink present    OK" 0 "$([ -L "$wt_hooks/pre-push" ] && echo 0 || echo 1)"
+
+echo "== pre-push gate (_session-prepush-gate.sh) — fail-open outside the sibyl repo =="
+ck "prepush  non-sibyl repo (no pyproject)  ALLOW" 0 "$( ( cd "$TMP" && bash "$GH/_session-prepush-gate.sh" >/dev/null 2>&1; echo $? ) )"
+ck "prepush  GUARD_DISABLE bypass            ALLOW" 0 "$( ( cd "$TMP" && SIBYL_SESSION_GUARD_DISABLE=1 bash "$GH/_session-prepush-gate.sh" >/dev/null 2>&1; echo $? ) )"
+
 echo "== SessionStart banner (session_start_assert.sh) — can't block, signals only =="
 ck "main/main      session-start  ALLOW(0)" 0 "$(ss "$TMP")"
 git -C "$TMP" checkout -q cicd-audit-fixes-2026-05-29

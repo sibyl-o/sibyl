@@ -213,6 +213,16 @@ Before recommending Kalshi bets, dedupe by event_ticker (strip the trailing `-TE
 
 Simple commit messages. NEVER add Co-Authored-By or AI attribution headers.
 
+## Before pushing
+
+Run `just pre-push` before every push — it's the full local mirror of CI (ruff, mypy + pytest on the branch diff, config validate, OpenAPI/guard drift) and turns a ~25-min red CI cycle into a ~2-min local one. This is **proactive guidance** (best-effort).
+
+The **enforced backstop** is two-layer, so a missed `just pre-push` can't ship red:
+- **`pre-push` git hook** (`scripts/_session-prepush-gate.sh`, installed per-worktree by `new-claude-session.sh`) runs the *fast* ruff subset (lint + format) on every `git push` in seconds — the most common CI red, blocked before it reaches CI. Fail-open (never wedges a push on infra); bypass with `git push --no-verify`. Deliberately not the full gate (no pytest/mypy/OCaml — that'd be a multi-minute push blocker and would double-run the autodev worker).
+- **CI** runs the complete gate on every PR; merge requires green.
+
+Pattern: CLAUDE.md/guidance = "I should"; a hook = the harness *guarantees* it. Use both — see also the `_claude_git_pretool.sh` worktree-remove guard (Rule 0) + `_session-guard.sh` pre-commit.
+
 ## Dependencies
 
 Core: httpx, websockets, cryptography, typer, rich, tomli, river, structlog, typing-extensions

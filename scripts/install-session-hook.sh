@@ -1,54 +1,56 @@
 #!/usr/bin/env bash
-# Install the session-guard pre-commit hook into a worktree.
+# Install the session git hooks into a worktree:
+#   pre-commit → scripts/_session-guard.sh        (branch/worktree safety)
+#   pre-push   → scripts/_session-prepush-gate.sh  (fast ruff gate before CI)
 #
-# Idempotent: safe to re-run. Replaces any existing pre-commit hook with a
-# symlink to scripts/_session-guard.sh — back up first if you have a custom
-# pre-commit hook you want to preserve.
+# Idempotent: safe to re-run. Replaces an existing session hook (symlink)
+# in place; backs up any existing NON-session hook first so user work isn't
+# silently clobbered.
 #
 # Usage:
 #   scripts/install-session-hook.sh [worktree-path]
 #     worktree-path defaults to $PWD
 #
 # Called automatically by scripts/new-claude-session.sh; can be re-run on
-# existing worktrees to upgrade them after the guard logic changes.
+# existing worktrees to upgrade them after the hook logic changes.
 set -euo pipefail
 
 target_worktree="${1:-$PWD}"
 target_worktree=$(cd "$target_worktree" && pwd -P)
 
-# Resolve the canonical repo root the guard script lives in (not the
-# worktree being installed — they're different dirs after git worktree add).
+# Resolve the canonical repo root the hook scripts live in (not the worktree
+# being installed — they're different dirs after git worktree add).
 main_repo=$(cd "$(dirname "$0")/.." && pwd -P)
-guard_script="$main_repo/scripts/_session-guard.sh"
-
-if [[ ! -f "$guard_script" ]]; then
-    echo "ERROR: guard script not found at $guard_script" >&2
-    exit 1
-fi
-if [[ ! -x "$guard_script" ]]; then
-    echo "ERROR: guard script is not executable: $guard_script" >&2
-    echo "       run: chmod +x $guard_script" >&2
-    exit 1
-fi
 
 # A worktree's .git is a regular file pointing to the main repo's
 # .git/worktrees/<name>/ dir. Hooks live under that subdir, not at the main
 # repo's .git/hooks/. `git rev-parse --git-path hooks` resolves this correctly.
 hooks_dir=$(cd "$target_worktree" && git rev-parse --git-path hooks)
 hooks_dir=$(cd "$target_worktree" && cd "$hooks_dir" && pwd -P)
-
 mkdir -p "$hooks_dir"
-hook="$hooks_dir/pre-commit"
 
-# Back up any existing non-session hook so we don't silently clobber user work
-if [[ -e "$hook" && ! -L "$hook" ]]; then
-    backup="$hook.bak.$(date +%s)"
-    mv "$hook" "$backup"
-    echo "  backed up existing pre-commit → $backup"
-fi
-if [[ -L "$hook" ]]; then
-    rm "$hook"
-fi
+# install_hook <hook-name> <script-path>: symlink one git hook, backing up an
+# existing real (non-symlink) hook so we never silently clobber user work.
+install_hook() {
+    local name="$1" script="$2" hook="$hooks_dir/$1"
+    if [[ ! -f "$script" ]]; then
+        echo "ERROR: hook script not found at $script" >&2
+        exit 1
+    fi
+    if [[ ! -x "$script" ]]; then
+        echo "ERROR: hook script is not executable: $script" >&2
+        echo "       run: chmod +x $script" >&2
+        exit 1
+    fi
+    if [[ -e "$hook" && ! -L "$hook" ]]; then
+        local backup="$hook.bak.$(date +%s)"
+        mv "$hook" "$backup"
+        echo "  backed up existing $name → $backup"
+    fi
+    [[ -L "$hook" ]] && rm "$hook"
+    ln -s "$script" "$hook"
+    echo "  ✓ $name installed: $hook → $script"
+}
 
-ln -s "$guard_script" "$hook"
-echo "  ✓ session-guard installed: $hook → $guard_script"
+install_hook pre-commit "$main_repo/scripts/_session-guard.sh"
+install_hook pre-push   "$main_repo/scripts/_session-prepush-gate.sh"
