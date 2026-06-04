@@ -259,6 +259,53 @@ class TestReadTradeLog:
         trades = reader.read_trade_log()
         assert len(trades) == 1
 
+    def test_fills_in_versioned_dir_not_starved_by_base(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        # Regression: the base logs/trading dir is often a flood of fill-less
+        # equity_snapshot rows. The old code read it first and `break`-ed once
+        # scan_limit was filled, never reaching the fill-rich versioned dir — so
+        # the Live fills tape was permanently empty. Base = 1100 snapshots (over
+        # the ~1000 scan_limit), v11 = 3 fills; all 3 fills must still surface.
+        base_events = [
+            {"timestamp": f"2026-02-28T00:00:{i:04d}+00:00", "event": "equity_snapshot", "data": {}}
+            for i in range(1100)
+        ]
+        _write_trades_jsonl(project_root / "logs" / "trading", base_events)
+        v11 = project_root / "logs" / "trading_v11"
+        v11.mkdir()
+        _write_trades_jsonl(
+            v11,
+            [
+                {
+                    "timestamp": f"2026-02-28T03:00:0{i}+00:00",
+                    "event": "fill",
+                    "data": {"contract_id": f"FILL{i}", "price_cents": 50, "side": "yes"},
+                }
+                for i in range(3)
+            ],
+        )
+        fills = [t for t in reader.read_trade_log() if t.get("event") == "fill"]
+        assert len(fills) == 3
+
+    def test_weather_v2_dir_globbed(self, reader: DashboardDataReader, project_root: Path):
+        # trading_weather_v2 must be picked up — the old glob `trading_v*` missed
+        # it (it starts `trading_w…`); the fix globs `trading_*`.
+        wdir = project_root / "logs" / "trading_weather_v2"
+        wdir.mkdir()
+        _write_trades_jsonl(
+            wdir,
+            [
+                {
+                    "timestamp": "2026-02-28T01:00:00+00:00",
+                    "event": "fill",
+                    "data": {"contract_id": "WX"},
+                }
+            ],
+        )
+        trades = reader.read_trade_log()
+        assert any(t.get("data", {}).get("contract_id") == "WX" for t in trades)
+
 
 # ============================================================
 # DashboardDataReader — model registry
