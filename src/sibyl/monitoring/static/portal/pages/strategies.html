@@ -42,8 +42,18 @@
       const vals = strategies.map(s => s[key]).filter(v => v != null);
       return vals.length ? vals.reduce((a, b) => a + b, 0) / 100 : null;
     };
-    const pnl7d = sumOrNull("realized_7d_cents");
-    const pnl30d = sumOrNull("realized_30d_cents");
+    // Rolling 7d/30d windows aren't tracked for paper books (only all-time is).
+    // Some strategies still emit ``realized_7d_cents: 0`` rather than null, which
+    // made the hero read a misleading "+$0.00" while the per-row column honestly
+    // showed "—" (and while all-time is -$331). Treat an all-zero window as
+    // untracked so the hero matches the rows: "—", not a fake zero.
+    const sumOrNullNonZero = (key) => {
+      const vals = strategies.map(s => s[key]).filter(v => v != null);
+      if (!vals.length || vals.every(v => v === 0)) return null;
+      return vals.reduce((a, b) => a + b, 0) / 100;
+    };
+    const pnl7d = sumOrNullNonZero("realized_7d_cents");
+    const pnl30d = sumOrNullNonZero("realized_30d_cents");
     const pnl90d = sumOrNull("realized_90d_cents");
 
     const strip = document.getElementById("strategies-strip");

@@ -270,16 +270,19 @@
         ? d.opportunities[0]
         : null;
       const health = healthByDomain[name] || {};
+      // EventOpportunity exposes edge_vs_reference_cents / edge_vs_market_cents
+      // (see opportunities/base.py + sports.html); there is no flat edge_cents.
+      // Prefer the reference edge (sportsbook/consensus), fall back to model.
+      // Round to 1dp — the raw values are full-precision floats
+      // (e.g. -27.29573590096286) that otherwise dump 14 digits into the cell.
+      const rawEdge = topEdge
+        ? (topEdge.edge_vs_reference_cents ?? topEdge.edge_vs_market_cents ?? null)
+        : null;
       return {
         domain: name,
         candidates: oppsCount,
         top: topEdge ? (topEdge.ticker || topEdge.contract_id || topEdge.event || "—") : "—",
-        // EventOpportunity exposes edge_vs_reference_cents / edge_vs_market_cents
-        // (see opportunities/base.py + sports.html); there is no flat edge_cents.
-        // Prefer the reference edge (sportsbook/consensus), fall back to model.
-        top_edge_cents: topEdge
-          ? (topEdge.edge_vs_reference_cents ?? topEdge.edge_vs_market_cents ?? "—")
-          : "—",
+        top_edge_cents: rawEdge == null ? "—" : Math.round(rawEdge * 10) / 10,
         severity: health.severity || "—",
         model_age: health.model_age_days == null ? "—" : `${health.model_age_days}d`,
         promotions_7d: health.n_auto_promotions_7d ?? "—",
