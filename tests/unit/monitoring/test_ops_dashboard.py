@@ -368,6 +368,56 @@ class TestReadModelRegistry:
     def test_missing_registry(self, reader: DashboardDataReader):
         assert reader.read_model_registry() == []
 
+    def test_reads_pg_when_backend_pg(
+        self, reader: DashboardDataReader, project_root: Path, monkeypatch
+    ):
+        # backend=pg → read PG (source of truth), NOT the JSON file. Write a
+        # different JSON to prove PG wins.
+        from dataclasses import dataclass, field
+
+        (project_root / "models" / "registry.json").write_text(
+            json.dumps({"stale_json": {"domain": "x", "status": "deprecated", "metrics": {}}})
+        )
+        monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "pg")
+
+        @dataclass
+        class _E:
+            model_id: str
+            domain: str = "crypto"
+            version: int = 16
+            status: str = "production"
+            n_features: int = 53
+            metrics: dict = field(default_factory=lambda: {"accuracy": 0.84})
+            trained_at: str = "2026-06-01T00:00:00+00:00"
+            description: str = ""
+
+        class _Reg:
+            def list_all(self):
+                return [_E(model_id="crypto_v16b")]
+
+        monkeypatch.setattr("sibyl.models.registry.ModelRegistry", _Reg)
+        reader._pg_registry_cache = None
+        models = reader.read_model_registry()
+        assert {m["model_id"] for m in models} == {"crypto_v16b"}  # PG, not stale JSON
+        assert next(m for m in models if m["model_id"] == "crypto_v16b")["accuracy"] == 0.84
+
+    def test_pg_falls_back_to_json_on_error(
+        self, reader: DashboardDataReader, project_root: Path, monkeypatch
+    ):
+        (project_root / "models" / "registry.json").write_text(
+            json.dumps({"json_fallback": {"domain": "x", "status": "production", "metrics": {}}})
+        )
+        monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "pg")
+
+        class _Reg:
+            def list_all(self):
+                raise RuntimeError("PG down")
+
+        monkeypatch.setattr("sibyl.models.registry.ModelRegistry", _Reg)
+        reader._pg_registry_cache = None
+        models = reader.read_model_registry()
+        assert {m["model_id"] for m in models} == {"json_fallback"}  # graceful JSON fallback
+
 
 # ============================================================
 # DashboardDataReader — IPC status

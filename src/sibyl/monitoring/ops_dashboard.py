@@ -290,6 +290,9 @@ class DashboardDataReader:
         self.ipc_dir = ipc_dir
         self._cache_ttl_s = cache_ttl_s
         self._cache: dict[str, _CacheEntry] = {}
+        # (monotonic_ts, rows) cache for the PG-backed model registry read so
+        # /api/trading's per-poll model-status cross-ref doesn't query PG each cycle.
+        self._pg_registry_cache: tuple[float, list[dict[str, Any]]] | None = None
 
     # -- cache helpers -------------------------------------------------------
 
@@ -693,7 +696,33 @@ class DashboardDataReader:
     # -- model registry ------------------------------------------------------
 
     def read_model_registry(self) -> list[dict[str, Any]]:
-        """Parse models/registry.json."""
+        """Model registry rows for the dashboard.
+
+        Reads the **PostgreSQL** registry when ``SIBYL_REGISTRY_BACKEND=pg`` (the
+        source of truth on gmk per ADR-011) so the dashboard can't serve a stale
+        ``models/registry.json`` — the registry file is gitignored + regenerated
+        on demand there, so a missed regen would otherwise silently show old model
+        data. Falls back to the JSON file otherwise, or if PG is unreachable. PG
+        reads are cached for the reader TTL (``/api/trading`` cross-references
+        model status every poll). 2026-06-04.
+        """
+        if os.getenv("SIBYL_REGISTRY_BACKEND", "json") == "pg":
+            cached = self._pg_registry_cache
+            now = time.monotonic()
+            if cached is not None and (now - cached[0]) < max(self._cache_ttl_s, 30.0):
+                return cached[1]
+            try:
+                from dataclasses import asdict
+
+                from sibyl.models.registry import ModelRegistry
+
+                entries = ModelRegistry().list_all()
+                rows = self._parse_model_registry_dict({e.model_id: asdict(e) for e in entries})
+                self._pg_registry_cache = (now, rows)
+                return rows
+            except Exception as exc:  # noqa: BLE001 — fall back to the JSON file
+                logger.warning("read_model_registry: PG read failed, using JSON: %s", exc)
+
         path = self.project_root / "models" / "registry.json"
         result: list[dict[str, Any]] = self._cached_read(path, self._parse_model_registry)
         return result
@@ -706,7 +735,12 @@ class DashboardDataReader:
             raw = json.loads(path.read_text())
         except (json.JSONDecodeError, OSError):
             return []
+        return DashboardDataReader._parse_model_registry_dict(raw)
 
+    @staticmethod
+    def _parse_model_registry_dict(raw: dict[str, Any]) -> list[dict[str, Any]]:
+        """Transform a model_id-keyed registry dict (from JSON or PG) into the
+        flat per-model shape the dashboard frontend renders."""
         models: list[dict[str, Any]] = []
         for model_id, entry in raw.items():
             metrics = entry.get("metrics", {})
