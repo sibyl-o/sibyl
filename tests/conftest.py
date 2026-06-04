@@ -121,6 +121,39 @@ def _scrub_external_credentials(request, monkeypatch):
             monkeypatch.setattr(mod, attr, _NONEXISTENT_CONFIG, raising=False)
 
 
+# Operational feature flags that the production / dispatch-worker environment
+# exports (a systemd unit env, the dispatch worker's shell) but that unit tests
+# must not inherit. Unlike the external credentials above, these don't gate
+# network dispatch — they switch code down a *different behavioral branch*. The
+# canonical case: SIBYL_PAPER_LEDGER_CANONICAL=1 (ADR-013 phase-5 cutover) makes
+# create_live_trader fold the live `paper_ledger_events` Postgres table over the
+# boot checkpoint; when it leaks into the test env, the checkpoint-restore unit
+# tests (TestPaperPositionRestore) read real local paper-trading rows and fail —
+# deterministic on a box running the paper-trading flywheel, green in CI (which
+# never sets it). Tests that exercise the ON path call reconcile_on_boot directly
+# with an explicit db=, so forcing the flag OFF here is safe: no unit test reads
+# the var by name.
+_OPERATIONAL_FLAG_ENV_VARS = frozenset(
+    {
+        "SIBYL_PAPER_LEDGER_CANONICAL",
+    }
+)
+
+
+@pytest.fixture(autouse=True)
+def _neutralize_operational_flags(request, monkeypatch):
+    """Make unit tests hermetic w.r.t. ambient operational feature flags.
+
+    Autouse + setup-time, mirroring ``_scrub_external_credentials``: a test that
+    wants a flag ON sets it via its own ``monkeypatch.setenv`` (which runs after
+    this fixture and wins). Skipped for ``@pytest.mark.integration``.
+    """
+    if request.node.get_closest_marker("integration") is not None:
+        return
+    for var in _OPERATIONAL_FLAG_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+
 def pytest_collection_modifyitems(config, items):
     """Give XGBoost-fitting (`@pytest.mark.slow`) tests headroom over the global
     30s timeout.
