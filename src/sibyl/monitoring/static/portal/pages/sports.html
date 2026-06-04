@@ -585,11 +585,20 @@
     // a refresh in the background so the operator sees data without
     // having to click. The auto-refresh is fire-and-forget — the manual
     // Refresh button still works for explicit re-runs.
-    if (_isCacheEmpty()) {
+    if (_isCacheEmpty() || _isCacheStale()) {
       autoRefreshOnLoad();
     }
     startCountdownTicker();
   };
+
+  // A populated-but-old snapshot was shown indefinitely until a manual "Refresh
+  // All" — the page only auto-refreshed when EMPTY. Now also refresh on staleness
+  // (age past the snapshot's own stale_after_s) so a normal visit shows fresh opps.
+  function _isCacheStale() {
+    if (!_state.snapshot || !_state.snapshot.last_updated) return false;
+    const age = computeAge(_state.snapshot.last_updated);
+    return age != null && age > (_state.snapshot.stale_after_s || 600);
+  }
 
   function _isCacheEmpty() {
     if (!_state.snapshot) return true;
