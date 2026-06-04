@@ -1447,6 +1447,46 @@ class TestCICDWorkflowStats:
 # ─────────────────────────────────────────────────────────────────────
 
 
+class TestDownsampleEquity:
+    """`_downsample_equity` samples the WHOLE equity series so an earlier-in-day
+    move stays visible on the sparkline (matching the per-book Day P&L)."""
+
+    def test_short_history_passes_through(self):
+        from sibyl.monitoring.portal_routes import _downsample_equity
+
+        assert _downsample_equity([{"equity_cents": 100}, {"equity_cents": 200}]) == [100, 200]
+
+    def test_earlier_move_survives_downsample(self):
+        # economics-shaped: a dip at point ~291/608, then a flat plateau. The
+        # last-50-points sparkline missed it; the full-series sample must not.
+        from sibyl.monitoring.portal_routes import _downsample_equity
+
+        hist = [{"equity_cents": 1_000_000}] * 291 + [{"equity_cents": 991_186}] * 317
+        out = _downsample_equity(hist)
+        assert len(out) == 50
+        assert min(out) == 991_186  # the dip is visible
+        assert out[-1] == 991_186  # ends at current equity
+
+    def test_flat_book_stays_flat(self):
+        from sibyl.monitoring.portal_routes import _downsample_equity
+
+        flat = [{"equity_cents": 2_500_000}] * 613 + [{"equity_cents": 2_500_002}]
+        out = _downsample_equity(flat)
+        assert len(out) == 50
+        assert len(set(out)) <= 2  # essentially flat
+
+    def test_skips_malformed_points(self):
+        from sibyl.monitoring.portal_routes import _downsample_equity
+
+        hist = [
+            {"equity_cents": 100},
+            {"no_equity": 1},
+            {"equity_cents": None},
+            {"equity_cents": 300},
+        ]
+        assert _downsample_equity(hist) == [100, 300]
+
+
 class TestCICDDispatcherSplit:
     """`_compute_dispatcher_split` separates CI Fail Dispatcher + Notify
     red main from real CI/Test fails for the FAILS tile headline."""
