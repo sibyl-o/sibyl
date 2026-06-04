@@ -1,0 +1,15 @@
+# pip-audit ignore-list — accepted/unfixable advisories for the PR-gating
+# pip-audit step (test.yml `config-validate`). One advisory ID per line; blank
+# lines and #-comments are skipped. Each entry MUST carry a comment explaining
+# why it is accepted (no fix yet / not exploitable in our usage / tracked
+# elsewhere) and ideally a date or tracking link, so the list gets pruned.
+#
+# WHY a PR gate + escape hatch: a dependency bump to a KNOWN-vulnerable version
+# should red the PR, not surface next morning in the (non-blocking) nightly. But
+# a newly-published CVE for an UNCHANGED dep would otherwise block every PR until
+# a fix ships — so genuinely-unfixable/accepted advisories go here to keep the
+# gate from becoming a tarpit. Keep this list SHORT; prefer bumping the dep.
+#
+# Format:  GHSA-xxxx-xxxx-xxxx   # reason — owner/date
+#
+# (empty — the lock is clean as of 2026-06-04; nightly pip-audit green)
