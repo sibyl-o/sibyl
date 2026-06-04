@@ -72,6 +72,19 @@ ck "wt    git -C main worktree remove self     BLOCK" 2 "$(prew "git -C $TMP wor
 ck "wt    remove a SIBLING dir (cwd outside)   ALLOW" 0 "$(prew "git worktree remove $TMP")"
 ck "main  remove a worktree from outside it    ALLOW" 0 "$(pre "git worktree remove $WT")"
 
+echo "== worktree-gc liveness (never reap harness-managed / live-session worktrees) =="
+if command -v gh >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+    git -C "$TMP" worktree add -q "$TMP/.claude/worktrees/harness-wt" -b claude/harness-test main 2>/dev/null
+    wgc_reg="$TMP/mock-sessions.json"
+    printf '{"sessions":[{"id":"x","worktree":"%s","branch":"claude/test-tag"}]}\n' "$WT" > "$wgc_reg"
+    wgc_out=$( cd "$TMP" && SIBYL_SESSIONS_REGISTRY="$wgc_reg" bash "$GH/worktree-gc.sh" 2>&1 )
+    ck "wgc  harness-managed (.claude/worktrees) SKIPPED" 0 "$(printf '%s' "$wgc_out" | grep -q 'skip (harness-managed)' && echo 0 || echo 1)"
+    ck "wgc  registered live session SKIPPED          " 0 "$(printf '%s' "$wgc_out" | grep -q 'skip (live session)' && echo 0 || echo 1)"
+    git -C "$TMP" worktree remove --force "$TMP/.claude/worktrees/harness-wt" 2>/dev/null || true
+else
+    echo "  SKIP worktree-gc liveness tests (gh/jq unavailable)"
+fi
+
 echo "== pre-commit guard (_session-guard.sh) =="
 git -C "$TMP" checkout -q main
 ck "main/main      pre-commit        ALLOW" 0 "$(sg "$TMP")"

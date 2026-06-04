@@ -26,7 +26,7 @@ Sibyl started as a domain-agnostic prediction-market trading system — a fork o
 ### Equities model version policy
 
 - **v7** = canonical production. Frozen. `LiveTrader(mode='production')` reads only v7.
-- **v8c** = shadow soak (4-week paper validation against v7). Cannot auto-promote to live without operator approval + full gate (IC, IR, hit, corr-vs-v7, DSR, PBO).
+- **shadow** = the current `shadow_production` model — now `equities_v8_use_meta_features` (IC=0.158, IR=1.221, PBO=0.0); the earlier `v8c` residualized variant was demoted. Paper soak vs v7; cannot auto-promote to live without operator approval + full gate (IC, IR, hit, corr-vs-v7, DSR, PBO).
 - **v8 levers** (`residualize_target` + `rank_normalize` + `use_meta_features`, all three on simultaneously) **empirically degrade** vs v7: rank_ic 0.1094 (−21%), IR 0.804 (−24%), hit 0.831 (−8%) on 2026-05-02. Forensic at `data/equities_v8_levers_forensic.md`. **Keep defaults False.** Future lever experiments should ablate one-at-a-time, not stacked.
 - **v9 candidates** (`v9_20260428`, `v9_20260430`) auto-promoted on the IC-ratio≥1.05 gate; treat as **experimental** until the full 6-metric gate passes.
 - `configs/paper_equities_v8c.toml` and `paper_equities_v14.toml` are research configs, not promotion paths. Never auto-route to a live exchange.
