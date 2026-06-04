@@ -3,7 +3,7 @@ name: sync-before-commit
 enabled: true
 event: bash
 pattern: git\s+commit
-action: warn
+action: block
 ---
 
 **Pre-commit sync check required.**
