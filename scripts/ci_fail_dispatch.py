@@ -229,6 +229,21 @@ def already_dispatched(dispatch_dir: Path, key: str) -> bool:
     return manifest_path(dispatch_dir, key).is_file()
 
 
+def already_dispatched_for_sha(dispatch_dir: Path, commit_sha: str) -> bool:
+    """True iff ANY dispatch manifest already exists for this commit, regardless
+    of run_id.
+
+    COR-6: a single broken main commit fails BOTH gating workflows (CI and Test)
+    with DIFFERENT run_ids, so the per-(sha, run_id) key lets each fire its own
+    fixer. One fixer per commit is the intent (the manifest means "we already
+    dispatched, don't re-spawn"), so dedup at the commit level too. The
+    concurrency group in ci-fail-dispatch.yml serializes the two runs per
+    head_sha, so the first has written its manifest before the second checks."""
+    if not dispatch_dir.is_dir():
+        return False
+    return any(dispatch_dir.glob(f"{commit_sha[:12]}_*.json"))
+
+
 def write_manifest(dispatch_dir: Path, manifest: DispatchManifest) -> Path:
     dispatch_dir.mkdir(parents=True, exist_ok=True)
     path = manifest_path(dispatch_dir, manifest.dedup_key)
@@ -359,6 +374,10 @@ def dispatch(
     key = dedup_key(commit_sha, run_id)
     if already_dispatched(dispatch_dir, key):
         return {"dispatched": False, "reason": "already_dispatched", "dedup_key": key}
+    # COR-6: don't fire a second fixer when the OTHER gating workflow (CI vs
+    # Test) already dispatched for this same commit under a different run_id.
+    if already_dispatched_for_sha(dispatch_dir, commit_sha):
+        return {"dispatched": False, "reason": "already_dispatched_for_sha", "dedup_key": key}
 
     log_text = fetch_failing_log(run_id, repo=repo)
     failed_jobs = fetch_failed_jobs(run_id, repo=repo)
