@@ -32,7 +32,7 @@ append-only README edit. Tagged `(auto-dev)` so `scripts/todos_to_dispatch.py` e
 - [ ] **AD-16 (P3) — Test CVaR gate live-equity tracking.** Create `tests/unit/risk/test_tail_risk_live_equity.py` (#577): repeated `CVaRGate.update_equity()` rescales the cents thresholds; rejects ≤0. (auto-dev)
 
 **New lint guards (`scripts/check_*.py` + test; follow the `check_innerhtml_escapes.py` template, baseline existing hits so the guard's own `test_real_repo_exits_clean` passes; do NOT wire into pre-push/CI):**
-- [ ] **AD-17 (P4) — Guard: hardcoded absolute paths.** Create `scripts/check_hardcoded_paths.py` + `tests/unit/scripts/test_check_hardcoded_paths.py` flagging `/home/sibyl` / `/Users/` literals in `src/sibyl/**`, with a baseline for existing hits. (auto-dev)
+- [x] **AD-17 (P4) — Guard: hardcoded absolute paths.** Create `scripts/check_hardcoded_paths.py` + `tests/unit/scripts/test_check_hardcoded_paths.py` flagging `/home/sibyl` / `/Users/` literals in `src/sibyl/**`, with a baseline for existing hits. (auto-dev)
 - [ ] **AD-18 (P4) — Guard: subprocess API-key leak.** Create `scripts/check_subprocess_api_leaks.py` + test flagging `subprocess` calls that invoke `claude` without stripping `ANTHROPIC_API_KEY` (allowlist `claude_subprocess_env()`). (auto-dev)
 - [ ] **AD-19 (P4) — Guard: systemd cross-scope reference.** Create `scripts/check_systemd_scope_crossing.py` + test flagging a system-scope unit referencing a user-scope unit (or vice-versa) under `deploy/`. (auto-dev)
 
