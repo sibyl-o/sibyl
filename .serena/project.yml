@@ -108,7 +108,7 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   lib+test files, pricing/Greeks/vol arb/market making) kept as Greeks library for
   equity options overlays. Production models: NFL v3 (418 features, 61.8% acc), Crypto
   v16b (53 features, 84.49% acc, 0.934 AUC), Equities v7 (97 features, IC=0.139, IR=1.056),
-  Equities v8c shadow_production (102 features, IC=0.112, IR=1.106). Festina loop
+  Equities v8_use_meta_features shadow_production (IC=0.158, IR=1.221, PBO=0.0). Festina loop
   closed end-to-end on paper 2026-04-18: signals→ConvictionComposite →operator gate
   (HOLD/WATCH/TRIM/EXIT)→ConvictionAllocator (long-only convex QP via scipy SLSQP)→paper
   executor (idempotent ledger). Closed-loop research factory live on NucBox 2026-04-25:

@@ -6,7 +6,7 @@ Local model artifacts for Sibyl's prediction models — 57 version directories o
 
 ```
    6 Production         ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   4%
-   1 Shadow-Production  █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%   (equities_v8c 4-week soak vs v7)
+   1 Shadow-Production  █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%   (equities_v8_use_meta_features soak vs v7; v8c demoted)
    6 Candidate          ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   4%   (equities v9 candidates auto-promoted on ratio≥1.05 vs v7)
   70 Experimental       ███████████████████░░░░░░░░░░░░░░░░░░  52%
   51 Deprecated         ██████████████░░░░░░░░░░░░░░░░░░░░░░░░  38%

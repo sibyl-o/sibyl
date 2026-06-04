@@ -19,14 +19,14 @@ Sibyl started as a domain-agnostic prediction-market trading system — a fork o
 - **Autonomous learning (ADR-005)**: Settlement events drive anomaly→ticket→tournament→shadow-promotion without daily operator supervision. PPO RL execution agent and OCaml deep hedger NN training are explicitly deferred until ≥5 diverse DL experts ship (DirichletStacker re-enable threshold).
 - **Futures overlay (ADR-003)**: ES/MES on IBKR with TSMOM + beta overlay, in phased rollout. Allocated via `PortfolioOrchestrator` at a configurable `futures_share` (default 0.30) alongside Festina at `equity_share` (default 0.70).
 - **OCaml DX engine**: Greeks library + edge harvester for equity-option overlays (covered calls on holds, cash-secured puts on watches). Standalone retail options market-taking remains retired per ADR-002 §1's microstructure argument.
-- **Deep hedger cross-domain rollout (ADR-012)**: OCaml `Deep_hedger` NN unfrozen behind a fail-closed deploy gate mirroring ADR-005 §5 (`src/sibyl/trading/hedging/`). **No production weights ship until the gate passes** — until then OCaml + Python `EquityIndexBetaHedge` run analytical baselines (no-regression invariant). One JSON artifact, two hosts (OCaml hedges crypto + equity-option books; Python modulates the ES beta overlay). `SIBYL_DEEP_HEDGER_BYPASS_GATE=1` for offline experiments. Detail: see ADR-012 (filed as ADR-006, renumbered) + Module Map row + `docs/KEY_CLASSES.md`.
+- **Deep hedger cross-domain rollout (ADR-012)**: OCaml `Deep_hedger` NN unfrozen behind a fail-closed deploy gate (mirrors ADR-005 §5, `src/sibyl/trading/hedging/`). **No production weights ship until the gate passes** — OCaml + Python `EquityIndexBetaHedge` run analytical baselines until then (one JSON artifact, two hosts). `SIBYL_DEEP_HEDGER_BYPASS_GATE=1` for offline experiments. Detail: ADR-012 + `docs/KEY_CLASSES.md`.
 - **Overlays off by default (2026-05-24 consolidation, prose in `docs/SESSION_LOG.md`)**: long-horizon MU override (`horizon_alignment.py` + `lead_time_signal.py`, PRs #368-370); cross-domain Bayesian priors (`cross_domain_priors.py`, 3 bridges, `docs/runbooks/cross_domain_priors.md`, PR #371); memory-pressure probe (`monitoring/memory_pressure.py` + `sibyl-memory-pressure.{service,timer}`, PR #366).
 - **Revisit triggers**: see ADR-005 §Revisit triggers and ADR-002's preserved trigger (v7 rolling Rank IC < 0.08 for 2 quarters, or new retail venue with inside-quote fills).
 
 ### Equities model version policy
 
 - **v7** = canonical production. Frozen. `LiveTrader(mode='production')` reads only v7.
-- **v8c** = shadow soak (4-week paper validation against v7). Cannot auto-promote to live without operator approval + full gate (IC, IR, hit, corr-vs-v7, DSR, PBO).
+- **shadow** = the current `shadow_production` model — now `equities_v8_use_meta_features` (IC=0.158, IR=1.221, PBO=0.0); the earlier `v8c` residualized variant was demoted. Paper soak vs v7; cannot auto-promote to live without operator approval + full gate (IC, IR, hit, corr-vs-v7, DSR, PBO).
 - **v8 levers** (`residualize_target` + `rank_normalize` + `use_meta_features`, all three on simultaneously) **empirically degrade** vs v7: rank_ic 0.1094 (−21%), IR 0.804 (−24%), hit 0.831 (−8%) on 2026-05-02. Forensic at `data/equities_v8_levers_forensic.md`. **Keep defaults False.** Future lever experiments should ablate one-at-a-time, not stacked.
 - **v9 candidates** (`v9_20260428`, `v9_20260430`) auto-promoted on the IC-ratio≥1.05 gate; treat as **experimental** until the full 6-metric gate passes.
 - `configs/paper_equities_v8c.toml` and `paper_equities_v14.toml` are research configs, not promotion paths. Never auto-route to a live exchange.
@@ -94,7 +94,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/architect/` | Autonomous supervisory daemon — wraps the supervisor with DuckDB knowledge graph + LLM reasoning + cross-domain causal loops. |
 | `src/sibyl/auditing/` | Health-audit framework (shell-script aborts, config drift, swallowed-exception detection) — runs as oneshot CLI, emits JSON findings. |
 | `src/sibyl/autopilot/` | Scheduled training → candidate eval → auto-promote loop. Closes the model lifecycle without operator action per ADR-005. |
-| `src/sibyl/optim/` | GEPA-style reflective prompt optimizer + reusable evolve→constraint-gate→draft-PR harness. `StringConstantsArtifact` (AST-locate prompt constants → git patch), `ReflectiveMutator`, `optimize()` Pareto loop, `gates` (diff-size/semantic/fitness/tests, fail-closed + `SIBYL_OPTIM_BYPASS_*`), `pr_writer.draft_pr_from_diff` (shared with kill_switch_investigator), `runner.run_optimization`. `rewards/` wires 4 artifacts: equities-analyst (Rank IC), fed-statement (directional Spearman), explain (LLM-judge), sec-scout (event-study). CLI: `sibyl optimize list/build-panel/prompt`. |
+| `src/sibyl/optim/` | GEPA-style reflective prompt optimizer + reusable evolve→constraint-gate→draft-PR harness (`StringConstantsArtifact`, `ReflectiveMutator`, `optimize()` Pareto loop, fail-closed `gates` + `SIBYL_OPTIM_BYPASS_*`, `pr_writer.draft_pr_from_diff` shared w/ kill_switch_investigator). `rewards/` wires 4 artifacts (equities-analyst/fed-statement/explain/sec-scout). CLI `sibyl optimize`. Detail: `docs/KEY_CLASSES.md`. |
 | `src/sibyl/ingestion/` | Generic order-book + trade ingest → per-day parquet for LOBReplayEngine + QueuePositionModel. |
 | `src/sibyl/ipc/` | File-based bridge to OCaml DX (`/tmp/sibyl-dx/*.json`). DXBridge writer/reader, Heartbeat/HaltState/Order messages. Plus `r_bridge.py` (warm Rscript JSON-RPC worker, ADR-008). The synchronous-CALL complement is `src/sibyl/ocaml/kernel.py::DxKernel` (ADR-007): JSON-RPC to a warm `sibyl-dx serve` engine over a private stdio subprocess or, via `$SIBYL_DX_KERNEL_SOCK`, a fleet-shared `sibyl-dx-kernel.service` Unix-domain socket. |
 | `src/sibyl/llm/` | Pluggable LLM clients (Anthropic / OpenAI / Ollama) with shared `messages.create()` shape; `factory.get_llm_client()` selects via env. |
@@ -107,7 +107,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/chat_ops/` | OpenClaw × Telegram approval substrate. ChatActions PG queue (5 kinds × 5 statuses), ChatActionsListener (LISTEN/NOTIFY fan-out). Drives `/api/portal/chatops/*` + `chatops.html`. |
 | `src/sibyl/learning/lessons.py` (+ anomaly_router/anomaly_to_ticket) | Self-improving flywheel. AnomalyToTicketSubscriber turns settlement losses / drift / flash-crash / alpha decay into research-queue tickets. LessonsStore = cross-side mac↔gmk knowledge store (migration 011). Weekly synthesizer auto-enqueues HYPOTHESIS tickets. |
 | `src/sibyl/learning/kill_switch_investigator.py` | Kill-switch trip auto-investigation flywheel: PG `NOTIFY sibyl_kill_switch` → gather context → headless `claude --print` → draft PR. Critical reasons only, 24h dedup. Unit `sibyl-killswitch-investigator.service`. Injects prior playbooks for the trip signature (empty store ⇒ byte-identical prompt); no-match + no-fix → OPS_TICKET. Detail: `docs/KEY_CLASSES.md`. |
-| `src/sibyl/learning/playbook_store.py` (+ playbook_vector/trajectory_index/playbook_bridges/operator_model) | Hermes-inspired **procedural memory**. PlaybookStore = distilled diagnose→fix→verify playbooks keyed by `signature` (migration 025; `trade` kind = advisory conditioner context). `scripts/playbook_synthesis.py` (weekly `sibyl-playbook-synthesis.timer`) distills them from resolved trajectories, recomputes success scores, auto-deprecates below 0.3, exports high-score SKILL.md (OpenClaw/agentskills.io interop). OperatorModel = transparent Honcho-analog approval profile annotated onto PROMOTE requests (advisory, never auto-confirms — ADR-005 sign-off preserved). Cross-domain transfer via `playbook_bridges.toml` (per-bridge 4-week soak, off by default). All fail-soft, off the trader hot path, env/flag-gated. |
+| `src/sibyl/learning/playbook_store.py` (+ playbook_vector/trajectory_index/playbook_bridges/operator_model) | Hermes-inspired **procedural memory**. PlaybookStore = distilled diagnose→fix→verify playbooks keyed by `signature` (migration 025). Weekly `playbook_synthesis.py` distills from resolved trajectories, auto-deprecates <0.3, exports high-score SKILL.md. OperatorModel = advisory PROMOTE approval profile (never auto-confirms — ADR-005 sign-off preserved). Cross-domain transfer via `playbook_bridges.toml` (off by default). All fail-soft, off hot path. Detail: `docs/KEY_CLASSES.md`. |
 | `src/sibyl/dispatch/` | Autonomous-dev dispatch loop: PG-backed work queue (SKIP LOCKED), `claude_resilient` rate-limit-resilient runner, `automerge` safe-path classifier, `pr_merge_consumer`, idle-time `reconcile`, and the event-driven `notify_listener` (LISTEN `dispatch_tasks_changed`) behind `sibyl-dispatch-listener.service`. CLI: `sibyl dispatch`. |
 | `src/sibyl/db.py` | PG connection pool (SibylDatabase). |
 | `src/sibyl/cache.py` | TTLCache (monotonic). |
@@ -172,11 +172,7 @@ Environment variables (optional): `IBKR_HOST`, `IBKR_PORT`, `IBKR_CLIENT_ID`, `I
 Products: Equities (SMART routing), CME futures (micro BTC/ETH), ForecastEx prediction markets (BUY-only, 3.83% APY)
 Dependency: `ib_async` (optional extra: `pip install sibyl[ibkr]`)
 
-**Production deploy on gmk** (see `MEMORY.md` for the full saga):
-- Bare-metal IB Gateway 10.45 + IBC 3.23.0 under `~/.config/systemd/user/ibgateway.service`. Headless via Xvfb :99 — no Sway/X11 session needed at boot. Linger=yes makes the user manager start at boot, `WantedBy=default.target` fires the unit. ExecStart wraps `gatewaystart.sh -inline`.
-- Connectivity probe at `~/.config/systemd/user/sibyl-ibkr-connectivity.service` runs `python -m sibyl.monitoring.ibkr_connectivity` every 60s, writes JSON snapshot to `/tmp/sibyl-ibkr-connectivity.json`, alerts via webhook on YELLOW (≥3 fails) / RED (≥10 fails) transitions.
-- Smoke test: `uv run python scripts/test_ibkr_connection.py` for one-shot 5-stage validation.
-- **Gotchas worth re-reading before touching**: paper-account password ≠ live password (separate IBKR auth backend); use `gatewaystart.sh` not `twsstart.sh`; pass `-inline` for systemd; do not retry paper logins more than 3-4 times (locks the live parent).
+**Production deploy on gmk** (full saga: Serena `handoff/_archive/session_handoff_2026-05-09_ibkr-gateway`): bare-metal IB Gateway 10.45 + IBC 3.23.0 under `~/.config/systemd/user/ibgateway.service`, headless via Xvfb :99, `ExecStart` wraps `gatewaystart.sh -inline`, Linger=yes for boot start. Connectivity probe `sibyl-ibkr-connectivity.service` (60s) → `/tmp/sibyl-ibkr-connectivity.json` + webhook on YELLOW (≥3)/RED (≥10). Smoke: `scripts/test_ibkr_connection.py`. **Gotchas**: paper password ≠ live password; `gatewaystart.sh` not `twsstart.sh`; `-inline` for systemd; don't retry paper logins >3-4× (locks the live parent).
 
 ### Public.com
 Environment variables: `PUBLIC_API_SECRET`, `PUBLIC_ACCOUNT_ID`
@@ -245,7 +241,7 @@ NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injur
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
 - **System tables** (migration 003): `model_registry`, `research_registry`, `paper_trading_state` (+ positions/pnl_history/tracked_orders), `allocation_state`, `sibyl_events` — shared pool via `src/sibyl/db.py` (max 5 connections)
-- Backend selection: `SIBYL_REGISTRY_BACKEND=pg` enables PG for model/research registries (default: `json`). **gmk production runs `pg`** as of the ADR-011 Phase-1 cutover (2026-06-02): the registry source of truth is PostgreSQL, `models/registry.json` is gitignored + regenerated on demand via `sibyl model export-json`, and the flywheel no longer commits it to gmk's `main` (closes the prod-`main` divergence). Models still live on disk and the live-order path is `model_dir`-pinned (registry-independent). Backfill via `scripts/migrate_json_to_pg.py` carries `dl_expert` tags (the ADR-005 gate stays at its real count) and coerces research `priority` to the 1-5 range (migration `033`). Runbook: `docs/runbooks/adr011-registry-pg-cutover.md`.
+- Backend selection: `SIBYL_REGISTRY_BACKEND=pg` enables PG for model/research registries (default `json`). **gmk prod runs `pg`** (ADR-011 cutover 2026-06-02): PG is SoT, `models/registry.json` gitignored + regenerated via `sibyl model export-json`, flywheel no longer commits it (closes prod-`main` divergence); live-order path is `model_dir`-pinned (registry-independent). Backfill `scripts/migrate_json_to_pg.py` carries `dl_expert` tags + coerces research priority 1-5 (migration `033`). Runbook: `docs/runbooks/adr011-registry-pg-cutover.md`.
 - `sibyl_events` has AFTER INSERT trigger for auto `pg_notify()` — powers PgEventBus cross-process delivery
 - Migration: `uv run alembic upgrade head` then `uv run python scripts/migrate_json_to_pg.py`
 
@@ -257,26 +253,16 @@ NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injur
 - ~22K unit (collected) + 613 integration tests, CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
-- **Production models** (6): Crypto v16b (53 ft, 84.49% acc), NFL v3 (418 ft, 61.8% acc), Equities v7 (97 ft, IC=0.139, IR=1.056, LightGBM LambdaRank 252d), Economics Bayesian v3, MLB v2, NHL v1 (+ NHLFuturesModel), Weather v2. **Shadow** (1): Equities v8c (102 ft, IC=0.112, soak vs v7 since 2026-04-23). Retention: `models/CLEANUP_POLICY.md`.
+- **Production models** (6): Crypto v16b (53 ft, 84.49% acc), NFL v3 (418 ft, 61.8% acc), Equities v7 (97 ft, IC=0.139, IR=1.056, LightGBM LambdaRank 252d), Economics Bayesian v3, MLB v2, NHL v1 (+ NHLFuturesModel), Weather v2. **Shadow** (1): Equities v8_use_meta_features (IC=0.158, IR=1.221, PBO=0.0, meta-features; soak vs v7 — v8c residualized variant demoted). Retention: `models/CLEANUP_POLICY.md`.
 - Research registry: ~408 items / 22 categories; ResearchScout: 35 sources in `configs/research_sources.toml`, IDF-weighted dedup
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
 
 ## OCaml Sibyl-DX (Derivatives Engine)
 
-Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`).
+`ocaml/` — derivatives kernel alongside Python via file-based IPC (`/tmp/sibyl-dx/`) + synchronous `DxKernel` JSON-RPC. **OCaml handles** pricing (BS/SVI/SABR/Heston/Rough Heston), Greeks, delta + deep hedger (Bühler NN + analytical fallback), vol arb, Avellaneda-Stoikov MM, Almgren-Chriss execution, edge/arb/copy executors. **Python handles** ML signals, domain logic, training (incl. deep-hedge CVaR loss). Risk: KillSwitch → VPIN → Liquidity → Greeks → PositionLimits → DataQuality → CVaR → Margin → Execute. Festina writers (`festina_writer.ml`) emit `{vol_term,vrp,stress_headroom}.json` (vol_term = real SVI; vrp/stress_headroom = sign-honest proxies); IV-inversion fallback (`live_surface.ml::effective_iv`) when chain IV=0. Exchanges: Deribit/Alpaca/Kalshi/Polymarket/Paper/Backtest. Build: `cd ocaml && eval $(opam env) && dune build && dune test`.
 
-- **OCaml handles**: Pricing (BS, SVI, SABR, Heston, Rough Heston), Greeks, delta hedge, deep hedger (NN policy), vol arb, market maker (Avellaneda-Stoikov), execution (Almgren-Chriss/TWAP/VWAP)
-- **Python handles**: ML signals, domain logic, model training, deep hedge training (CVaR loss)
-- **Risk hierarchy**: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → MarginGate → Execute. Production readiness: graceful shutdown, preflight checks, margin gate, partial fills.
-- **Strategies**: delta hedge, deep hedger (Bühler et al. 2019, NN policy + analytical fallback), vol arb (SVI/SABR/Heston/Rough Heston), market maker (Avellaneda-Stoikov), edge harvester (IPC-fed contract edges), arb executor (cross-exchange Kalshi↔Polymarket), copy trader (Polymarket wallet mimicry via IPC leader signals)
-- **Festina source writers** (`lib/trading/festina_writer.ml`): emit `{vol_term,vrp,stress_headroom}.json` from a calibrated SVI surface via `sibyl-dx festina-write`. `vol_term` is real SVI math; `vrp` + `stress_headroom` are **sign-honest proxies** until realized-vol + Heston tail land. Detail in `docs/SESSION_LOG.md`.
-- **IV inversion fallback** (`lib/trading/live_surface.ml::effective_iv`): when chain `c.iv = 0` (free Alpaca, OPRA gated), invert IV from mid via Newton-Raphson; pairs with `spot_prices.json` (`scripts/spot_prices_service.py`).
-- **Exchange**: Deribit REST+WS+HMAC, Alpaca REST (OCC options + equity, paper/live), Kalshi REST (RSA-PSS auth), Polymarket CLOB REST (HMAC-SHA256 auth), Paper, Backtest (timeline-based)
-- **Edge pipeline**: Python `edge_scanner_service.py --arb` writes edges+arbs to IPC → OCaml reads, filters, executes
-- **Regime**: Two-axis regime state (direction from Python HMM via IPC × volatility from native rolling percentile), 3×3 multiplier adapter, IPC-primary with native fallback
-- **Flash crash**: Composite CUSUM+VPIN+spread blow-out detector, auto-trips kill switch with 600s cooldown
-- **Build**: `cd ocaml && eval $(opam env) && dune build && dune test`
+Full detail (strategies, regime adapter, flash-crash detector, edge pipeline, exchange auth): **`ocaml/README.md`**.
 
 ## Dashboard hardening — operative knobs
 
@@ -295,46 +281,23 @@ Ops Dashboard runs as systemd user service `sibyl-dashboard.service` on port 827
 
 ## Subagent Patterns
 
-**Two-phase pattern for cross-domain changes**: (1) parallel worktree agents create new files (modules, tests, R scripts); (2) sequential edits in main workspace for shared files (model.py, `__init__.py`, CLI). Worktree-isolated edits to existing files don't propagate back — only new files persist.
-
-**Parallelize**: new files per domain, domain test suites (crypto/nfl/nhl/mlb/learning/trading are independent), R script creation, doc updates across 20+ READMEs.
-**Don't parallelize**: edits to shared files — do those sequentially in main.
-
-**Agent types**: `general-purpose`+worktree for new domain module+tests; `Explore` for codebase search; `Plan` for architecture; `code-reviewer` post-batch.
-
-**Safety protocol** — three hooks prevent work loss:
-1. `claude-worktree-guard` (WorktreeRemove): auto-commits dirty worktrees before removal.
-2. `claude-subagent-checkpoint` (SubagentStop): logs agent id/type/summary to `~/.claude/plans/agent-progress.log` (survives compaction).
-3. `claude-progress-writer` (PostToolUse on Bash): logs every `git commit` to the same log.
-
-**Agent discipline** before returning from a worktree: `git add -A && git commit -m "..."`, `git push origin HEAD`, include branch+commit hash in result. After compaction, read `~/.claude/plans/agent-progress.log` to recover.
+**Two-phase for cross-domain changes**: (1) parallel worktree agents create NEW files (modules/tests/R); (2) sequential edits in main for SHARED files (model.py, `__init__.py`, CLI) — worktree edits to existing files don't propagate back, only new files persist. **Parallelize** new files / independent domain test suites / R scripts / multi-README docs; **don't parallelize** shared-file edits. **Agent types**: `general-purpose`+worktree (new module+tests), `Explore` (search), `Plan` (architecture), `code-reviewer` (post-batch). **Safety hooks**: `claude-worktree-guard` auto-commits dirty worktrees on removal; `claude-subagent-checkpoint` + `claude-progress-writer` log agent summaries / commits to `~/.claude/plans/agent-progress.log` (survives compaction — read it to recover). **Discipline** before returning from a worktree: commit + `git push origin HEAD` + report branch+hash.
 
 ## Parallel Claude Code Sessions
 
-Multiple concurrent Claude Code sessions on this machine share ONE git checkout by default — branch switches, staging, and `git commit` are all global. The 2026-05-14 fallout: a commit from session A landed on session B's branch with session B's files but session A's message (see `docs/parallel-sessions.md` for the postmortem). Recovery required `git commit --amend` + branch swaps.
-
-**One git worktree per concurrent session — never work in the shared main checkout.** The `sibyl` shell alias is worktree-first, and the PreToolUse guard makes the main checkout git-read-only (see below). Helpers:
+Concurrent sessions share ONE git checkout by default (branch/stage/commit all global) → cross-session commit bleed (2026-05-14 postmortem). **Rule: one git worktree per session — never work in the shared main checkout.** The `sibyl` shell alias is worktree-first; the PreToolUse guard (`scripts/_claude_git_pretool.sh`) makes the primary checkout fully git-read-only — denies branch switch + all index/history mutation (`add`/`commit`/`merge`/`rebase`/`stash`/…) *including commits to `main`*; predicate is "is this the primary worktree?" (branch-name-agnostic). `worktree add`/`fetch`/`pull`/`status`/`log`/`diff` stay allowed. Helpers:
 
 | Command | Purpose |
 |---|---|
-| `sibyl <tag>` (shell alias, `~/.zshrc`) | **Default entry point.** Runs `new-claude-session.sh <tag>`, then `cd`s into the worktree and launches `claude` — one isolated session in one command. `sibyl` alone → throwaway native `claude --worktree`; `sibyl -m`/`--main` → read-only main checkout. |
-| `scripts/new-claude-session.sh <tag> [base]` | Create `../sibyl-<tag>/` worktree on `claude/<tag>-YYYY-MM-DD` branch (off `main` by default). Installs the per-worktree pre-commit guard. **Sets `commit.gpgsign=false` per-worktree** so AFK Claude commits don't hang on Yubikey touch. Registers in `~/.claude/plans/active-sessions.json`. |
-| `scripts/end-claude-session.sh <tag> [--pr] [--keep-branch]` | Push unpushed commits, remove the worktree, **delete the local branch** (work stays on origin), deregister. `--pr` opens a draft PR via `gh pr create`. `--keep-branch` skips the local-branch delete. Remote branch is auto-deleted by GitHub when its PR merges (`delete_branch_on_merge` enabled). |
-| `scripts/install-session-hook.sh [path]` | Re-install the pre-commit guard into an existing worktree (run after guard logic changes). |
-| `just pre-push` | Local mirror of CI gates: ruff check/format, mypy + pytest on the branch's diff vs `origin/main`, config validate, OpenAPI drift. ~2 min vs ~25 min waiting for CI. |
-| `just session-gc [-- --apply]` | Sweep `~/.claude/plans/active-sessions.json` of dead worktree entries (terminal crash, manual `rm`). Dry-run by default; pass `-- --apply` to mutate, `-- --apply --prune-stale-branches` to also drop matching local branches. |
+| `sibyl <tag>` (shell alias) | **Default entry.** `new-claude-session.sh <tag>` → cd worktree → launch claude. `sibyl` alone → throwaway `claude --worktree`; `sibyl -m` → read-only main. |
+| `scripts/new-claude-session.sh <tag> [base]` | Create `../sibyl-<tag>/` worktree on `claude/<tag>-DATE` (off `main`). Installs pre-commit + pre-push guards, sets per-worktree `commit.gpgsign=false`, registers in active-sessions.json. |
+| `scripts/end-claude-session.sh <tag> [--pr] [--keep-branch]` | Push, remove worktree, delete local branch (work stays on origin), deregister. `--pr` opens a draft PR. |
+| `just pre-push` | Local CI mirror: ruff check/format + mypy/pytest on the branch diff + config/OpenAPI/guard drift. ~2 min vs ~25 min CI. |
+| `just session-gc [-- --apply]` | Sweep dead worktree entries from active-sessions.json. |
 
-The pre-commit guard (`scripts/_session-guard.sh`) reads `.claude-session.json` at the worktree root and refuses commits if (a) branch ≠ session's owner branch, (b) cwd ≠ session's worktree path, (c) another session in the registry claims the same branch. Bypass with `git commit --no-verify` or `SIBYL_SESSION_GUARD_DISABLE=1`. Missing `jq` is a hard failure (was silent noop until 2026-05-17). Worktrees without `.claude-session.json` (legacy main, subagent worktrees) are unaffected.
+**Escape vars — per-command, NEVER export globally** (a leaked export silently disables all protection): `SIBYL_SESSION_GUARD_DISABLE=1` (master kill-switch) and `SIBYL_ALLOW_MAIN_GIT=1 <git cmd>` (deliberate main maintenance). The pre-commit guard (`_session-guard.sh`) also refuses commits on a branch/cwd mismatch (bypass `--no-verify`). Signing: `gpgsign=true` on main, `false` in `claude/*` worktrees (re-sign at squash-merge). Guard regression test: `scripts/test-session-guards.sh` (in `just pre-push` + CI).
 
-**Main checkout is fully git-read-only for sessions (PreToolUse, 2026-05-29/30).** `scripts/_claude_git_pretool.sh` is the **single enforcement layer** — the only hook that can actually block a tool call. From the **primary** worktree it denies branch switches and **all** index/history mutation (`add`/`reset`/`commit`/`merge`/`rebase`/`stash`/`cherry-pick`), *including commits to `main`* — so `sibyl -m` is genuinely read-only and every real edit happens in a worktree. The predicate is **branch-name-agnostic** — "is this the primary worktree?" (`git rev-parse --git-dir == --git-common-dir`), not a `claude/*` glob (closing the 2026-05-29 hole where a `claude/…` branch renamed to a bare name slipped past the prefix check). `git worktree add`, `fetch`, `pull`, `status`, `log`, `diff` stay allowed, so the worktree workflow + inspection work normally.
-
-- **Two escape vars only**: `SIBYL_SESSION_GUARD_DISABLE=1` (master kill-switch — turns off *every* guard) and `SIBYL_ALLOW_MAIN_GIT=1 <git cmd>` (targeted, for deliberate main maintenance). ⚠️ `SIBYL_SESSION_GUARD_DISABLE` is a per-command escape, **not** something to export globally — if it leaks from your launching shell it silently disables all protection; `session_start_assert.sh` now warns loudly when it's set process-wide.
-- **Legacy guards retired** (`sibyl-branch-guard.sh`, `sibyl-session-enter-guard.sh`) — subsumed by the read-only-main pretool + the worktree-default `sibyl` alias. Run `scripts/retire_legacy_guards.sh` once after this merges (removes their global registrations, idempotent + reversible).
-- **Regression test**: `scripts/test-session-guards.sh` (26 cases, hermetic) — wired into `just pre-push` + the CI `workflow-lint` job so the guards can't silently rot.
-
-**Signing**: `commit.gpgsign=true` on the main checkout (your own commits sign normally), `commit.gpgsign=false` inside `claude/*` worktrees. Re-sign at merge time — GitHub's squash button signs with its verified key, or `git rebase --signoff origin/main` locally before fast-forward.
-
-Full rationale + recovery patterns: `docs/parallel-sessions.md`.
+Full rationale, guard internals, escape-var detail, recovery patterns: **`docs/parallel-sessions.md`**.
 
 ## Documentation Sync
 

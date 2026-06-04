@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# Safely remove merged claude/* worktrees — EXCLUDING the one you're in.
+# Safely remove merged claude/* worktrees — EXCLUDING any that are live.
 #
 # The recurring footgun (2026-06-04): a hand-rolled `git worktree remove`
 # loop that deletes the worktree the current session is running from →
 # Stop hooks + shells then fail with `posix_spawn '/bin/sh'` ENOENT. This
-# helper makes cleanup a single safe command: it skips the worktree
-# containing $PWD / $CLAUDE_PROJECT_DIR by construction, runs every removal
-# from the MAIN checkout (never from inside a target), and only touches
-# claude/* branches whose PR is MERGED (squash-merge aware, via gh).
+# helper makes cleanup a single safe command. It removes a worktree ONLY when
+# ALL hold: not the current session's ($PWD / $CLAUDE_PROJECT_DIR); not a
+# harness-managed `.claude/worktrees/*` (the Claude Code harness owns + GCs
+# those); not a LIVE session (registered in the active-sessions registry OR
+# with a process cwd'd inside — the 2026-06-04 cross-session reap that removed
+# two other sessions' merged worktrees); and a claude/* branch whose PR is
+# MERGED (squash-merge aware, via gh). Every removal runs from the MAIN
+# checkout (never from inside a target).
 #
 # Usage:
 #   scripts/worktree-gc.sh            # dry-run (default) — prints the plan
@@ -31,6 +35,27 @@ main=$(dirname "$common")
 here=$(pwd -P 2>/dev/null || true)
 proj=$(cd "${CLAUDE_PROJECT_DIR:-/nonexistent}" 2>/dev/null && pwd -P || true)
 
+# Liveness source of truth: the new-claude-session registry (overridable for
+# tests). A worktree registered here, or with a live process cwd'd inside, is
+# an ACTIVE session — never reap it even if its PR merged (the 2026-06-04
+# cross-session footgun: a sweep removed two other sessions' merged worktrees).
+registry="${SIBYL_SESSIONS_REGISTRY:-$HOME/.claude/plans/active-sessions.json}"
+
+_is_live() {
+    local wt="$1" br="$2"
+    if [[ -f "$registry" ]] && command -v jq >/dev/null 2>&1; then
+        jq -e --arg wt "$wt" --arg br "$br" \
+            '.sessions[]? | select(.worktree == $wt or .branch == $br)' \
+            "$registry" >/dev/null 2>&1 && return 0
+    fi
+    # Ground truth: a running process cwd'd at/under the worktree. Best-effort
+    # — lsof absence is NOT proof of death, so this only ADDS protection.
+    if command -v lsof >/dev/null 2>&1; then
+        lsof -d cwd 2>/dev/null | grep -qF "$wt" && return 0
+    fi
+    return 1
+}
+
 if ! command -v gh >/dev/null 2>&1; then
     echo "worktree-gc: gh not on PATH (needed for squash-merge detection)" >&2
     exit 1
@@ -52,8 +77,19 @@ while IFS= read -r line; do
         echo "skip (current session): $wt"; skipped=$((skipped+1)); continue
     fi
 
+    # Never reap the Claude Code harness's own worktrees — it creates + GCs
+    # those itself; manually removing one footguns whatever session owns it.
+    case "$wt" in
+        */.claude/worktrees/*) echo "skip (harness-managed): $wt"; skipped=$((skipped+1)); continue ;;
+    esac
+
     br=$(git -C "$wt" branch --show-current 2>/dev/null || echo "")
     case "$br" in claude/*) ;; *) echo "skip (not claude/*): $wt [$br]"; skipped=$((skipped+1)); continue ;; esac
+
+    # Never reap a LIVE session's worktree, even if its PR merged.
+    if _is_live "$wt" "$br"; then
+        echo "skip (live session): $wt [$br]"; skipped=$((skipped+1)); continue
+    fi
 
     # Squash-merge aware: a merged PR for this branch is the truth (the
     # branch tip is NOT an ancestor of main after a squash, so git
