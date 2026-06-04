@@ -2,7 +2,7 @@
 name: sync-before-commit
 enabled: true
 event: bash
-pattern: git\s+commit
+pattern: (?:^|[;&|]\s*)git\s+commit\b
 action: block
 ---
 
