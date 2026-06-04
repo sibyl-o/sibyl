@@ -37,7 +37,11 @@ def test_default_fns_are_fail_closed() -> None:
     assert r.passed is False
 
 
-def test_count_dl_experts(tmp_path) -> None:
+def test_count_dl_experts(tmp_path, monkeypatch) -> None:
+    # Pin the JSON backend so the test is hermetic regardless of an ambient
+    # SIBYL_REGISTRY_BACKEND=pg (ADR-011 makes PG the gmk source of truth);
+    # count_dl_experts honors that env var, so without this it would read PG.
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
     p = tmp_path / "registry.json"
     p.write_text(json.dumps({"a": {"tags": ["dl_expert"]}, "b": {"tags": []}}))
     assert count_dl_experts(p) == 1
