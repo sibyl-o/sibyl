@@ -7,12 +7,24 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 # Opt-in: flip to "1" once you want the worker live. Default 0 so a stray
-# daemon-reload doesn't quietly start creating PRs.
+# daemon-reload doesn't quietly start creating PRs. On gmk it's flipped via
+# a local drop-in (systemctl --user edit) rather than committing "1".
 Environment=SIBYL_DISPATCH_WORKER=0
+# Complement-mode auto-merge: safe-path + full-CI-green PRs squash-merge
+# silently; everything else (non-safe diff / red gate) opens a PR and pings
+# the operator (Telegram via OpenClaw). Only acts when the worker is enabled.
+Environment=SIBYL_AUTODEV_AUTOMERGE=1
 Environment=PATH=/home/sibyl/.nvm/versions/node/v24.15.0/bin:/home/sibyl/sibyl/.venv/bin:/home/sibyl/.local/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/dispatch_worker.py --max-tasks 1
-TimeoutStartSec=1800
+# Gentle on the trading box: lowest CPU/IO priority + a hard memory cap so
+# the dev loop always yields to live trading and can't OOM the host. A
+# claude turn + `just pre-push` + (auto-merge) CI-watch can run ~30-40 min.
+Nice=15
+CPUWeight=20
+IOSchedulingClass=idle
+MemoryMax=4G
+TimeoutStartSec=3600
 # Per scripts/dispatch_worker.py:
 #   exit 2 — queue empty, no-op (normal idle case)
 #   exit 3 — worker disabled by SIBYL_DISPATCH_WORKER!=1 (opt-in not flipped)

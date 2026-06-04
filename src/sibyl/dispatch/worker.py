@@ -133,6 +133,24 @@ def _execute(
     worktree = _make_worktree(repo_root, tag)
     logger.info("worktree created at %s", worktree)
 
+    try:
+        return _execute_inner(q, task, worktree=worktree)
+    finally:
+        # Always remove the worktree (+ local branch). The branch is pushed
+        # to origin (PRs track origin), so the local copies are disposable.
+        # Keeps an unattended box from piling up worktrees, and lets a
+        # same-id retry recreate cleanly.
+        _cleanup_worktree(repo_root, worktree)
+
+
+def _execute_inner(
+    q: DispatchQueue,
+    task: DispatchTask,
+    *,
+    worktree: Path,
+) -> WorkerResult:
+    """Post-worktree pipeline. Split out so ``_execute`` guarantees worktree
+    cleanup in a ``finally`` regardless of outcome or exception."""
     # 1. Implement turn (rate-limit-aware). A rate-limit gave-up is not the
     #    task's fault — requeue so a later window retries it.
     res = run_claude_resilient(_implement_brief(task.subtask_brief), cwd=worktree)
@@ -242,6 +260,48 @@ def _execute(
     )
     logger.warning("dispatch %d needs human: %s", task.dispatch_id, pr_url)
     return WorkerResult(task.dispatch_id, "needs_human", pr_url=pr_url, error="gate_red")
+
+
+def _cleanup_worktree(repo_root: Path, worktree: Path) -> None:
+    """Remove a dispatch worktree + its local branch (best-effort, never
+    raises). The work is already pushed to origin, so the local worktree and
+    branch are disposable; cleaning them keeps a long-running unattended box
+    from accumulating checkouts and frees the ``dispatch-<id>`` tag for a
+    retry."""
+    branch: str | None = None
+    try:
+        branch = (
+            subprocess.run(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                cwd=worktree,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            ).stdout.strip()
+            or None
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for args in (
+        ["git", "worktree", "remove", "--force", str(worktree)],
+        ["git", "worktree", "prune"],
+    ):
+        try:
+            subprocess.run(args, cwd=repo_root, capture_output=True, timeout=60, check=False)
+        except (OSError, subprocess.SubprocessError):
+            logger.debug("cleanup %s failed", args, exc_info=True)
+    if branch and branch not in ("main", "HEAD"):
+        try:
+            subprocess.run(
+                ["git", "branch", "-D", branch],
+                cwd=repo_root,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            logger.debug("local branch delete failed for %s", branch, exc_info=True)
 
 
 def _handle_transient(
