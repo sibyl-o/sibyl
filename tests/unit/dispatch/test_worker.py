@@ -268,3 +268,55 @@ class TestWorkerResult:
         assert r.dispatch_id == 7
         assert r.status == "completed"
         assert r.pr_url == "https://x"
+
+
+def test_maybe_request_pr_approval_enqueues_and_notifies(monkeypatch) -> None:
+    """The Option-C path: enqueue a PR chat-action (audit) AND send a
+    one-way Telegram notice carrying the copy-pasteable resolve commands."""
+    from sibyl.chat_ops.telegram_sender import SendResult
+    from sibyl.dispatch import worker
+
+    captured: dict = {}
+
+    class _FakeCA:
+        def request(self, kind, payload, **kw):
+            captured["kind"] = kind
+            captured["payload"] = payload
+            captured["requested_by"] = kw.get("requested_by")
+            return 42
+
+    def _fake_send(text, **kw):
+        captured["text"] = text
+        captured["parse_mode"] = kw.get("parse_mode")
+        return SendResult(ok=True, message_id=1)
+
+    monkeypatch.setattr("sibyl.chat_ops.actions.ChatActions", lambda: _FakeCA())
+    monkeypatch.setattr("sibyl.chat_ops.telegram_sender.send_telegram_text", _fake_send)
+
+    worker._maybe_request_pr_approval(
+        _task(dispatch_id=7, brief="do X"),
+        "https://github.com/raold/sibyl/pull/658",
+        reason="skipped_red",
+        green=False,
+    )
+    assert captured["kind"] == "PR"
+    assert captured["payload"]["pr_url"].endswith("/pull/658")
+    assert "pull/658" in captured["text"]
+    assert "sibyl chatops resolve 42 --confirm" in captured["text"]
+    assert "sibyl chatops resolve 42 --deny" in captured["text"]
+    assert captured["parse_mode"] is None  # keep command copy-pasteable
+
+
+def test_maybe_request_pr_approval_failsoft_on_enqueue_error(monkeypatch) -> None:
+    """A chat_ops/DB hiccup must never raise out of the worker."""
+    from sibyl.dispatch import worker
+
+    class _BoomCA:
+        def request(self, *a, **k):
+            raise RuntimeError("db down")
+
+    monkeypatch.setattr("sibyl.chat_ops.actions.ChatActions", lambda: _BoomCA())
+    # must not raise
+    worker._maybe_request_pr_approval(
+        _task(), "https://github.com/raold/sibyl/pull/1", reason="x", green=True
+    )
