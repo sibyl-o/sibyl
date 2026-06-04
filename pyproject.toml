@@ -72,9 +72,9 @@ deep = [
     "pytorch-triton-rocm>=3.5; sys_platform == 'linux'",
     "torch>=2.10; sys_platform == 'darwin'",
 ]
-# transformers >=5.9.0 closes CVE-2025-14921 (TransformerXL checkpoint
+# transformers >=5.10.1 closes CVE-2025-14921 (TransformerXL checkpoint
 # deserialization → RCE on from_pretrained) plus CVE-2025-14926/14927.
-fomc-nlp = ["transformers>=5.9.0"]
+fomc-nlp = ["transformers>=5.10.1"]
 rl = [
     "stable-baselines3>=2.8.0",
     "gymnasium>=0.28",
