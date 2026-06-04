@@ -40,11 +40,17 @@ def state_dir(tmp_path: Path) -> Path:
             }
         )
     )
-    (tmp_path / "paper_equities_state.json").write_text(
+    # A second still-registered book (nhl) to exercise multi-book reconcile.
+    # (paper_equities_state.json was retired 2026-06-04 as an orphan zombie book.)
+    (tmp_path / "paper_nhl_state.json").write_text(
         json.dumps(
             {
                 "positions": {
-                    "AAPL": {"side": "buy", "quantity": 10, "fills_fifo": [[18500, 10]]},
+                    "KXNHLGAME-26JUN09CARVGK-VGK": {
+                        "side": "yes",
+                        "quantity": 10,
+                        "fills_fifo": [[46, 10]],
+                    },
                 }
             }
         )
@@ -118,7 +124,7 @@ class TestReconcile:
         rec = PaperStateReconciler(data_dir=state_dir, ledger=fake_ledger)
         result = rec.reconcile()
 
-        # Two valid economics positions + one equities position = 3 rows seen.
+        # Two valid economics positions + one nhl position = 3 rows seen.
         assert result.rows_seen == 3
         assert result.rows_updated == 3
         assert result.errors == []
@@ -134,7 +140,7 @@ class TestReconcile:
         # Inspect one upsert call — account should be "paper:<domain>".
         accounts = {call.kwargs["account"] for call in fake_ledger.upsert.call_args_list}
         assert "paper:economics" in accounts
-        assert "paper:equities" in accounts
+        assert "paper:nhl" in accounts
 
     def test_missing_state_file_is_silent(self, tmp_path: Path, fake_ledger: MagicMock) -> None:
         # No state files in tmp_path → reconciler runs cleanly with 0 rows.
@@ -208,10 +214,10 @@ class TestMarkToMarket:
         assert parsed["C"].mark_cents is None  # 0 is not a usable mark
 
     def test_malformed_json_recorded_as_error(self, tmp_path: Path, fake_ledger: MagicMock) -> None:
-        (tmp_path / "paper_equities_state.json").write_text("{{not json")
+        (tmp_path / "paper_nhl_state.json").write_text("{{not json")
         rec = PaperStateReconciler(data_dir=tmp_path, ledger=fake_ledger)
         result = rec.reconcile()
-        assert any("paper_equities_state.json" in e for e in result.errors)
+        assert any("paper_nhl_state.json" in e for e in result.errors)
         assert result.ok is False
 
     def test_ledger_exception_does_not_abort_run(

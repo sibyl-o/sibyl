@@ -11,16 +11,16 @@ own local writes.
 Files scanned: ``data/paper_<domain>_state.json``.
 Domains we recognize as canonical (filename → domain):
 
-    paper_equities_state.json   → equities (broker=alpaca via paper)
     paper_crypto_state.json     → crypto   (broker=kalshi)
     paper_economics_state.json  → economics (broker=kalshi)
     paper_nhl_state.json        → nhl      (broker=kalshi)
     paper_mlb_state.json        → mlb      (broker=kalshi)
     paper_vrp_state.json        → vrp      (broker=paper)
-    paper_weather_fx_state.json → weather  (broker=kalshi)
 
 Other paper_*_state.json files (copy_trader, harvester, mm_economics)
 are skipped — they're either dormant or auxiliary.
+paper_equities_state.json + paper_weather_fx_state.json retired 2026-06-04
+(orphan zombie books — see ops_dashboard._PAPER_STATE_REGISTRY note).
 """
 
 from __future__ import annotations
@@ -42,13 +42,12 @@ logger = logging.getLogger(__name__)
 # behind this paper account" so dashboards can show e.g. "paper:equities
 # (paper-of-alpaca)".
 _DOMAIN_MAP: dict[str, tuple[str, str]] = {
-    "paper_equities_state": ("equities", "paper"),
     "paper_crypto_state": ("crypto", "paper"),
     "paper_economics_state": ("economics", "paper"),
     "paper_nhl_state": ("nhl", "paper"),
     "paper_mlb_state": ("mlb", "paper"),
     "paper_vrp_state": ("vrp", "paper"),
-    "paper_weather_fx_state": ("weather", "paper"),
+    # paper_equities_state + paper_weather_fx_state retired 2026-06-04 (orphans).
 }
 
 

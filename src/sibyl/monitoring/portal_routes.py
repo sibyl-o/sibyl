@@ -5255,23 +5255,22 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         Sources the cohort paper traders' checkpoints
         ``data/paper_equities_<H>d_state.json`` for H in
         30/60/90/120/250 (per ``configs/paper_equities_<H>d.toml``
-        ``checkpoint_path``), plus the canonical primary book at
-        ``data/paper_equities_state.json``.
+        ``checkpoint_path``). The 250d cohort IS the long-horizon book.
 
         2026-05-29 audit: the previous probe used
         ``data/equities_h<H>/paper_state.json`` and horizons
         21/42/63/84/175 — paths no codepath ever writes — so the panel
         was structurally always empty. (Cohort files appear once the
-        ``sibyl-paper-equities-<H>d`` services run; until then only the
-        primary book populates.)
+        ``sibyl-paper-equities-<H>d`` services run.)
+        2026-06-04: dropped the bare ``paper_equities_state.json`` 252d
+        candidate — it's an orphan since PR #683 repointed the value
+        strategy to ``data/equities_value_ledger.json`` (it was the
+        dashboard's stale "Equities" zombie book).
         """
         data_dir = project_root / "data"
         horizons: list[dict[str, Any]] = []
-        # Canonical primary book (default checkpoint path) + the 30/60/90/120/250d
-        # cohort checkpoints the LiveTrader services actually write.
-        candidates = [
-            (252, data_dir / "paper_equities_state.json"),
-        ]
+        # The 30/60/90/120/250d cohort checkpoints the LiveTrader services write.
+        candidates: list[tuple[int, Path]] = []
         for h in (30, 60, 90, 120, 250):
             candidates.append((h, data_dir / f"paper_equities_{h}d_state.json"))
         seen: set[int] = set()
