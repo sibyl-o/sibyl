@@ -178,7 +178,15 @@
         { key: "status", label: "Status",
           render: m => `<span class="pill ${m.status || ''}">${App.escapeHtml(m.status || '?')}</span>` },
         { key: "model_type", label: "Type",
-          render: m => `<span class="muted" style="font-size:10px">${App.escapeHtml(m.model_type || '—')}</span>` },
+          // The registry has no reliable model_type string, but the ADR-005
+          // dl_expert cohort carries tags=["dl_expert"], and rankers populate
+          // rank_ic. Derive a useful label instead of rendering all "—".
+          render: m => {
+            const isDL = Array.isArray(m.tags) && m.tags.includes("dl_expert");
+            if (isDL) return `<span class="pill" title="ADR-005 dl_expert">dl_expert</span>`;
+            const label = m.model_type || (isRanker(m) ? "ranker" : "");
+            return `<span class="muted" style="font-size:10px">${App.escapeHtml(label || '—')}</span>`;
+          } },
         { key: "n_features", label: "Feats", num: true },
         // Primary metric: rank_ic for rankers, accuracy for classifiers.
         { key: "primary_metric", label: "Primary", num: true,

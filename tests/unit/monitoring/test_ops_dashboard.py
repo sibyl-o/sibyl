@@ -418,6 +418,33 @@ class TestReadModelRegistry:
         models = reader.read_model_registry()
         assert {m["model_id"] for m in models} == {"json_fallback"}  # graceful JSON fallback
 
+    def test_parse_surfaces_tags_and_derives_dl_expert_type(self):
+        # Models page TYPE column was all "—" because the row dict never carried
+        # tags and model_type was almost always absent. dl_expert-tagged models
+        # must surface tags=["dl_expert"] and model_type="dl_expert".
+        rows = DashboardDataReader._parse_model_registry_dict(
+            {
+                "crypto_wavenet_v17": {
+                    "domain": "crypto",
+                    "status": "experimental",
+                    "tags": ["dl_expert"],
+                    "metrics": {},
+                },
+                "equities_v7": {
+                    "domain": "equities",
+                    "status": "production",
+                    "metrics": {"rank_ic": 0.139},
+                },
+            }
+        )
+        by_id = {r["model_id"]: r for r in rows}
+        assert by_id["crypto_wavenet_v17"]["tags"] == ["dl_expert"]
+        assert by_id["crypto_wavenet_v17"]["model_type"] == "dl_expert"
+        # Non-DL ranker: no tags, model_type stays None (frontend derives "ranker"
+        # from rank_ic), and tags is an empty list (never missing).
+        assert by_id["equities_v7"]["tags"] == []
+        assert by_id["equities_v7"]["model_type"] is None
+
 
 # ============================================================
 # DashboardDataReader — IPC status

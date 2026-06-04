@@ -756,8 +756,13 @@ class DashboardDataReader:
                     "domain": entry.get("domain", ""),
                     "version": entry.get("version"),
                     "status": entry.get("status", ""),
+                    # ``tags`` exists on every ModelEntry (PG + JSON backends);
+                    # the ADR-005 dl_expert cohort carries tags=["dl_expert"].
+                    # Surface it so the Models page TYPE column isn't all "—".
+                    "tags": entry.get("tags") or [],
                     "model_type": entry.get("model_type")
-                    or entry.get("metadata", {}).get("model_type"),
+                    or entry.get("metadata", {}).get("model_type")
+                    or ("dl_expert" if "dl_expert" in (entry.get("tags") or []) else None),
                     "n_features": entry.get("n_features"),
                     "n_features_original": entry.get("n_features_original"),
                     # Classifier metrics

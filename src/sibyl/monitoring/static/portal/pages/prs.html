@@ -138,13 +138,22 @@
       title: "CI status", value: ciVal, valueClass: ciCls, subtitle: ciSub,
     });
 
+    // GitHub computes mergeStateStatus lazily; `gh pr list` returns the cached
+    // value, which is UNKNOWN until something forces computation. Don't conflate
+    // "unknown for every PR" with "0 conflicts / all clean" — the per-row column
+    // honestly shows "unknown", so the hero must too.
+    const prsArr = (p && p.prs) || [];
+    const knownMerge = prsArr.filter(r => r.merge_state && r.merge_state !== "unknown").length;
+    const allUnknown = prsArr.length > 0 && knownMerge === 0;
     W.StatCard.render(strip.querySelector("[data-stat=mergeable]"), {
       title: "Mergeable",
-      value: ghFailed ? "?" : s.mergeable_clean.toString(),
+      value: ghFailed ? "?" : allUnknown ? "—" : s.mergeable_clean.toString(),
       valueClass: ghFailed ? "warn" :
+                  allUnknown ? "muted" :
                   s.mergeable_clean > 0 ? "pos" :
                   s.mergeable_blocked > 0 ? "neg" : "muted",
       subtitle: ghFailed ? "no data" :
+                allUnknown ? "computing…" :
                 s.mergeable_blocked > 0 ? `${s.mergeable_blocked} blocked / dirty` :
                 "all clean",
     });
