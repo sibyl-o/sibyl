@@ -52,6 +52,15 @@ class TestDeviceManagerSingleton:
 class TestDeviceConfig:
     """Tests for device selection configuration."""
 
+    @pytest.fixture(autouse=True)
+    def _clear_device_env(self, monkeypatch):
+        # These tests drive selection via a mocked torch / explicit DeviceConfig.
+        # The CI `test` job sets SIBYL_DEVICE=cpu (to dodge the 8-runner/1-GPU
+        # init flake), which would short-circuit _resolve_device before the
+        # config/probe logic these tests exercise. Clear it so they test the
+        # real selection path.
+        monkeypatch.delenv("SIBYL_DEVICE", raising=False)
+
     @patch("sibyl.learning.device.torch")
     def test_force_device_cpu(self, mock_torch):
         """DeviceConfig(force_device='cpu') forces CPU regardless of GPU."""
@@ -103,6 +112,12 @@ class TestDeviceInfo:
 
 class TestMPSDevice:
     """Tests for Apple Silicon MPS backend selection."""
+
+    @pytest.fixture(autouse=True)
+    def _clear_device_env(self, monkeypatch):
+        # See TestDeviceConfig._clear_device_env: SIBYL_DEVICE=cpu (CI default)
+        # would short-circuit before the mocked MPS-selection logic under test.
+        monkeypatch.delenv("SIBYL_DEVICE", raising=False)
 
     @patch("sibyl.learning.device.torch")
     def test_mps_selected_when_cuda_unavailable(self, mock_torch):
