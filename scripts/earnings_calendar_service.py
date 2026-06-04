@@ -132,9 +132,9 @@ async def _fetch_earnings_alpaca(tickers: list[str]) -> list[dict[str, Any]]:
                     },
                 )
                 if resp.status_code == 200:
-                    # Alpaca's corporate actions don't include earnings dates directly
-                    # This is a placeholder — real earnings data needs FMP or similar
-                    _ = resp.json()
+                    # Alpaca corporate actions don't carry earnings dates — FMP
+                    # is the correct source. Intentionally empty (stub).
+                    pass
             except Exception:  # noqa: BLE001
                 pass
             await asyncio.sleep(0.1)

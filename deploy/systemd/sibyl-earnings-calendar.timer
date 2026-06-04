@@ -7,6 +7,7 @@ Description=Sibyl earnings calendar refresh (daily 11:00 UTC)
 # missed fire after downtime. The earnings-straddle service also Wants= this
 # unit, so the calendar is (re)produced on strategy start (survives gmk's
 # tmpfs /tmp wipe on reboot).
+Unit=sibyl-earnings-calendar.service
 OnCalendar=*-*-* 11:00:00 UTC
 Persistent=true
 RandomizedDelaySec=300
