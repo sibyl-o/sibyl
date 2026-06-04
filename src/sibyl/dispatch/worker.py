@@ -56,8 +56,11 @@ MAX_RETRIES = 2
 # Iterate-to-green: how many fix-up turns after the first implement turn
 # before we give up and hand off a [needs-human] draft PR.
 MAX_GATE_ITERS = int(os.environ.get("SIBYL_AUTODEV_MAX_ITERS", "4"))
-# Auto-merge is opt-in via env so the gmk oneshot worker never merges
-# unattended; the Mac supervisor exports SIBYL_AUTODEV_AUTOMERGE=1.
+# Auto-merge is opt-in via env (default OFF). Policy 2026-06-04: autodev is
+# PR-ONLY — every dispatch unit sets SIBYL_AUTODEV_AUTOMERGE=0, so each
+# autodev PR opens green-and-ready but waits for human review/merge (plus a
+# Telegram tap-to-approve ping). Flip a unit's env to =1 to re-enable
+# safe-path auto-merge for that driver.
 AUTOMERGE_ENABLED = os.environ.get("SIBYL_AUTODEV_AUTOMERGE", "0") == "1"
 # How long a Telegram PR-approval request stays actionable. A PR can wait
 # for the operator's next stoplight — default 24h.
@@ -621,7 +624,20 @@ def _open_pr(
         f"**Branch:** `{branch}`\n"
         f"**Local gate (`just pre-push`):** {'✅ green' if green else '❌ red — needs a human'}\n"
     )
-    cmd = [DEFAULT_GH_BIN, "pr", "create", "--title", title, "--head", branch]
+    # Tag every autodev PR with the `auto-dev` label so they're filterable /
+    # auditable (they're authored under the operator's account, otherwise
+    # indistinguishable from human PRs). The label must exist in the repo.
+    cmd = [
+        DEFAULT_GH_BIN,
+        "pr",
+        "create",
+        "--title",
+        title,
+        "--head",
+        branch,
+        "--label",
+        "auto-dev",
+    ]
     if not green:
         body += (
             f"\n<details><summary>gate output tail</summary>\n\n```\n{gate_tail}\n```\n</details>\n"

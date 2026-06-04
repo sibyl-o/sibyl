@@ -1,32 +1,21 @@
-# Session Handoff — 2026-05-31 (CI/CD audit + git-guard consolidation)
+# Session Handoff — 2026-06-04 (autonomous-dev hardening + /sync)
 
-Mac-side session: a full audit of the GitHub Actions CI/CD pipeline (72 findings, all fixed) followed by consolidation of the local git-discipline guard system. Closed with a 9-layer `/sync` documentation pass. Prior handoff archived at `handoff/_archive/session_handoff_2026-05-17_festina-empty-scores.md`.
+Mac-side session. Hardened the autonomous-dev / dispatch loop, fixed a self-inflicted worktree footgun with durable guards, cleaned a stuck main checkout, and closed with a 9-layer `/sync` doc pass. Prior handoff archived at `handoff/_archive/session_handoff_2026-05-31_cicd-guards`.
 
-> The intervening sessions (05-18 → 05-30) did not write a Serena handoff; their per-session detail lives in the home auto-memory index `~/.claude/projects/-Users-dro-rice-sibyl/memory/MEMORY.md`. Most relevant: dashboard audit closeouts (05-22/24/25), the paper-P&L SoT audit + ADR-013 (formerly ADR-009; 05-30, PR #501 NOT merged), the OCaml/R integration roadmap (05-29, ADR-007 + PR #456/#457), and the GEPA prompt-optimizer harness (`src/sibyl/optim/`).
+> The intervening sessions (2026-06-01 → 06-03) did NOT write a Serena handoff; their per-session detail lives in the home auto-memory index `~/.claude/projects/-Users-dro-rice-sibyl/memory/MEMORY.md` (the authoritative running log). Highlights: halt/soak false-positive fix (#668/#673/#680/#683/#686), dashboard unified-NAV + audit waves (#659/#666), **ADR-009 paper-ledger cutover** + **ADR-011 registry→PG cutover** (registry.json now gitignored, PG is SoT), crypto-bracket remediation (#621/#648/#654), DL-tournament loop closed (#663), and the autonomous-dev loop standing up on gmk (#626 + Telegram-via-OpenClaw approval).
 
 ## What landed this session
-
-### CI/CD audit — 72 findings, all fixed
-- **Composite action** `.github/actions/setup-sibyl-venv/action.yml` — collapses the repeated venv-bootstrap across jobs. Later set `enable-cache: false` + dropped the `.venv` GitHub-cache entry (PERF-1): the 10GB per-repo GitHub cache cap is a platform constant and unraisable, so venv + dune caches now live on **gmk's local 1TB disk** via `UV_CACHE_DIR` (warm `uv sync` = 0.84s).
-- **SEC-1** — fork-PR + pwn-request gates on the self-hosted runners; `gitleaks` is now a hard binary gate; `bandit` switched from a non-deterministic `-b baseline` to `[tool.bandit] skips` for 7 false-positive rule classes (baseline drifted across runners).
-- **Integration extracted** to a reusable `on: workflow_call` workflow — `.github/workflows/integration.yml` (PR #486), `uses:`-invoked from `ci.yml`. **COR-9 caveat (verified live):** integration runs PR-only, so it misses the squash-merge SHA on `main` — a guard-message reword (#493) slipped a regression past it; fixed in #500. A nightly integration run on `main` is the deferred follow-up.
-- Test shards pinned with `-p no:randomly` where single-class-fold / reseed flakes were biting (pytest-randomly reshuffles + reseeds global np.random).
-
-### Git-guard consolidation (PR #493 + #500)
-- Retired `branch-guard` + `enter-guard` → **PreToolUse-only**, branch-agnostic model. `scripts/_claude_git_pretool.sh` Rule 1b now blocks **all** main-checkout git mutation (`add|reset|commit|merge|rebase|stash|cherry-pick`) regardless of branch — main-checkout detection via `git rev-parse --git-dir == --git-common-dir`. Escape: `SIBYL_ALLOW_MAIN_GIT=1`.
-- `scripts/retire_legacy_guards.sh` (idempotent jq) removes the two legacy registrations from `~/.claude/settings.json` + archives the scripts — **operator runs this after `main` pulls #493.**
-- `scripts/test-session-guards.sh` — hermetic (unsets escape vars at top), 26 cases, wired into CI workflow-lint + `just pre-push`. #500 updated `tests/integration/scripts/test_session_guard.py` to branch-agnostic wording + a hermetic autouse fixture.
-- **Trap learned:** `SIBYL_SESSION_GUARD_DISABLE=1` had leaked process-wide, silently muting *all* guards for the whole session. Made the disable LOUD (`session_start_assert.sh`) + tests hermetic. It is runtime-only (no config file) — **operator must clear it from the launch env.**
-
-### Doc sync (PR #507, merged `08d5b99c`)
-9-layer `/sync`: refreshed stale stats across 15 living docs (py src 967→1037, OCaml 202→214, deploy units →400, model registry →134, crypto features 170→214, exchanges →7, equities XGBoost→LightGBM, MLB v1→v2) + a SESSION_LOG entry + `core/project_overview` memory. Docs-only → CI `paths-ignore` skips it.
+- **Event-driven dispatch driver (#728, #729).** Retired the 2-min `sibyl-dispatch-worker.timer` for `sibyl-dispatch-listener.service` — a persistent daemon on PG `LISTEN dispatch_tasks_changed`, serial `run_once` drain, 300s fallback poll. GOTCHA: persistent daemon ⇒ needs `systemctl restart` on `git pull`; needs the DB password on the LISTEN conn (#729).
+- **Worktree-self-removal guard + safe GC (#733).** `_claude_git_pretool.sh` Rule 0 DENIES `git worktree remove` of the cwd's/`$CLAUDE_PROJECT_DIR`'s own worktree (the `posix_spawn '/bin/sh' ENOENT` footgun = missing cwd, not missing shell). New `scripts/worktree-gc.sh` (squash-merge-aware, skips current).
+- **Native pre-push ruff gate + two-layer push discipline (#737).** `scripts/_session-prepush-gate.sh` (fast ruff, fail-open); `install-session-hook.sh` now installs BOTH pre-commit + pre-push; CLAUDE.md "Before pushing" documents guidance-vs-hook. See `mem:feedback_dev_workflow_guards_2026-06-04` (auto-memory).
+- **Stale-daemon restart (#736)** (parallel session): post-`git pull` hook restarts running `sibyl-*` daemons staggered.
+- **Doc /sync (#746).** Refreshed stats + fixed stale class names in KEY_CLASSES (Supervisor*/ModelServing*/ServingManifest/validate_candidate; PositionsLedger migration 014) + registry-PG-backed in models/README + per-category research list + SESSION_LOG entry + `core/project_overview` memory. **Stat trap:** naive `find .` 10×-inflates R/SQL/Stan because **9 nested worktrees live under `.claude/worktrees/`** — exclude them. Canonical: 1058 src / 42 R / 7 SQL / 6 Stan / 223 OCaml / 396 deploy / ~342K LOC / 36 migrations / 1290 test files / 408 research items / 57 model dirs.
 
 ## Open / deferred
-- **PR #501** (paper-P&L SoT fixes + `sibyl paper reconcile`) — NOT merged; phases 2-7 + ADR-013 (formerly ADR-009) event-log cure deferred. See `project_paper_pnl_audit_2026-05-30`.
-- **COR-9 nightly integration on `main`** — the structural gap that let #493's regression through; still a follow-up.
-- OCaml/R roadmap remaining threads: A2 serve daemon, B1 warm R worker, Thread C R-stats, D2-D4 (ADRs 008/009 TBD).
+- **Layer-9 file-org (not auto-fixed):** 2 stray root `*.jsonl` (`critical_alerts.jsonl`, `failed_alerts.jsonl`) — gitignored; a relative-path alert writer emits to CWD. Fix the writer's output path.
+- **Worktree cleanup:** the `sibyl-prepush-gate` / `sibyl-docs-sync` worktrees (this session's) are disposable once merged — sweep from the main checkout with `scripts/worktree-gc.sh --apply`.
+- **gc-liveness (#3 deferred):** `gc-claude-sessions.sh` should skip worktrees with a *live* session (cross-session reap was the original `gleaming-hopping` deletion).
 
-## Operator action items (Mac → gmk)
-1. After `main` pulls #493: run `scripts/retire_legacy_guards.sh` on this Mac.
-2. Clear `SIBYL_SESSION_GUARD_DISABLE` from the shell/launch env (it's runtime-only).
-3. gmk: `git pull` in `/home/sibyl/sibyl`; the CI cache dirs now expect `UV_CACHE_DIR` on local disk (no action if runners already export it).
+## Operator action items
+1. The Mac main checkout was stuck at #480 + dirty (abandoned in-main WIP) — cleaned this session (stash@{0} holds it, recoverable; drop once confirmed junk). Hooks re-pointed at main.
+2. Confirm gmk is on `main` + has pulled before relying on the new dispatch-listener / daemon-restart wiring.

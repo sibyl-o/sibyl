@@ -10,10 +10,11 @@ EnvironmentFile=/etc/sibyl/env
 # daemon-reload doesn't quietly start creating PRs. On gmk it's flipped via
 # a local drop-in (systemctl --user edit) rather than committing "1".
 Environment=SIBYL_DISPATCH_WORKER=0
-# Complement-mode auto-merge: safe-path + full-CI-green PRs squash-merge
-# silently; everything else (non-safe diff / red gate) opens a PR and pings
-# the operator (Telegram via OpenClaw). Only acts when the worker is enabled.
-Environment=SIBYL_AUTODEV_AUTOMERGE=1
+# PR-only policy (2026-06-04): autodev opens a green-and-ready PR and ALWAYS
+# leaves it for human review/merge (+ a Telegram tap-to-approve ping) — no
+# unattended auto-merge. Flip to =1 to re-enable complement-mode safe-path
+# auto-merge (safe-path + full-CI-green PRs squash-merge silently).
+Environment=SIBYL_AUTODEV_AUTOMERGE=0
 # Reasoning-effort tier for each headless claude turn (claude_resilient.py).
 # "max" = deepest reasoning, no token-spend cap — affordable here because the
 # dispatch queue (TODOS.md) bounds how many tasks ever run. Dial back with

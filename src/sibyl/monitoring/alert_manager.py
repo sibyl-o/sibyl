@@ -77,6 +77,28 @@ class Alert:
     metadata: dict | None = None
 
 
+def _default_log_dir() -> Path:
+    """Resolve the alerts log dir robustly against the operator's cwd.
+
+    Precedence: ``SIBYL_DATA_DIR``/logs → walk up to the repo root
+    (``pyproject.toml``) + ``data/logs`` → ``Path.cwd()/data/logs``.
+    The bare ``Path.cwd()`` fallback used previously silently scattered
+    ``critical_alerts.jsonl`` / ``failed_alerts.jsonl`` into the repo root
+    whenever an AlertManager ran without a configured ``log_dir`` (e.g. a
+    script started from the checkout) — found 2026-06-04 in a doc-sync
+    audit. Mirrors ``recommendations._default_queue_dir``.
+    """
+    env = os.environ.get("SIBYL_DATA_DIR", "").strip()
+    if env:
+        return Path(env) / "logs"
+    cur = Path(__file__).resolve()
+    for _ in range(6):
+        if (cur.parent / "pyproject.toml").exists():
+            return cur.parent / "data" / "logs"
+        cur = cur.parent
+    return Path.cwd() / "data" / "logs"
+
+
 class AlertManager:
     """Dispatches alerts with per-title cooldown.
 
@@ -372,11 +394,11 @@ class AlertManager:
         """Append a CRITICAL alert to ``critical_alerts.jsonl``.
 
         Ensures critical events are always persisted to disk regardless
-        of webhook success.  Falls back to the current working directory
-        if no ``log_dir`` is configured.
+        of webhook success.  Falls back to ``SIBYL_DATA_DIR/logs`` (or the
+        repo's ``data/logs``) if no ``log_dir`` is configured.
         """
         try:
-            log_dir = Path(self.config.log_dir) if self.config.log_dir else Path.cwd()
+            log_dir = Path(self.config.log_dir) if self.config.log_dir else _default_log_dir()
             log_dir.mkdir(parents=True, exist_ok=True)
             path = log_dir / "critical_alerts.jsonl"
             payload: dict[str, Any] = {
@@ -397,11 +419,12 @@ class AlertManager:
     def _write_failed_alert(self, payload: dict[str, Any]) -> None:
         """Append a failed alert payload to ``failed_alerts.jsonl``.
 
-        Falls back to the current working directory if no ``log_dir`` is
-        configured.  File-write errors are logged but never propagated.
+        Falls back to ``SIBYL_DATA_DIR/logs`` (or the repo's ``data/logs``)
+        if no ``log_dir`` is configured.  File-write errors are logged but
+        never propagated.
         """
         try:
-            log_dir = Path(self.config.log_dir) if self.config.log_dir else Path.cwd()
+            log_dir = Path(self.config.log_dir) if self.config.log_dir else _default_log_dir()
             log_dir.mkdir(parents=True, exist_ok=True)
             path = log_dir / "failed_alerts.jsonl"
             with path.open("a") as fh:

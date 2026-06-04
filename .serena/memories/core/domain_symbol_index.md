@@ -242,4 +242,4 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | Symbol | File |
 |--------|------|
 | `ModelRegistry`, `ModelEntry` | `models/registry.py` |
-| Registry data | `models/registry.json` (93 entries: 6 production, 1 shadow_production, 35 experimental, 48 deprecated, 3 candidate) |
+| Registry data | PostgreSQL-backed since ADR-011 (`registry.json` gitignored, regenerate via `sibyl model export-json`); 57 model dirs on disk |
