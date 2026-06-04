@@ -4,22 +4,24 @@ These tests hit real external endpoints and verify that the fetchers
 can parse actual responses. They are tagged @pytest.mark.integration
 and excluded from the default test suite.
 
-Endpoint status as of 2026-03-01:
-- GDPNow (Atlanta Fed): URL changed, cktool API removed → returns None
-- CPI Nowcast (Cleveland Fed): URL changed, inflnow API removed → returns None
-- FedWatch (CME): Blocks non-browser requests → returns None
+Endpoint status as of 2026-06-04 (restored):
+- GDPNow (Atlanta Fed): RSS feed (atlantafed.org/rss/GDPNow) → working ✓
+- CPI Nowcast (Cleveland Fed): webchart JSON (UA-gated) → working ✓
+- FedWatch: switched CME → Kalshi KXFEDDECISION (CME now OAuth-paid) → working ✓
 - Consensus (FMP): Legacy endpoint, requires pre-Aug-2025 key → returns None
 - Fed Statements (federalreserve.gov): Working ✓
 
-These tests serve as canary monitors — when an endpoint comes back
-online or a new URL is discovered, the corresponding xfail test will
-start passing and can be promoted to required.
+The ``*_returns_data`` tests hit live endpoints (xfail-soft to tolerate CI
+network/Akamai blocks); the ``*_graceful_none`` tests monkeypatch a dead URL to
+deterministically verify the fetcher degrades to None instead of raising.
 """
 
 from __future__ import annotations
 
 import pytest
 
+from sibyl.domains.economics.data import fedwatch_fetcher as fedwatch_mod
+from sibyl.domains.economics.data import nowcast_fetcher as nowcast_mod
 from sibyl.domains.economics.data.consensus_fetcher import ConsensusFetcher
 from sibyl.domains.economics.data.fed_statement_fetcher import FedStatementFetcher
 from sibyl.domains.economics.data.fedwatch_fetcher import FedWatchFetcher
@@ -31,49 +33,53 @@ pytestmark = pytest.mark.integration
 class TestNowcastFetcherLive:
     """Test NowcastFetcher against Atlanta Fed and Cleveland Fed APIs."""
 
-    @pytest.mark.xfail(reason="Atlanta Fed cktool API removed ~2025", strict=False)
+    # Endpoints restored 2026-06-04 (GDPNow→RSS, CPI→webchart JSON). xfail-soft
+    # (strict=False) hedges CI: live Fed CDNs are Akamai-protected and may
+    # rate-limit/block a runner IP — a miss is tolerated, a hit xpasses.
+    @pytest.mark.xfail(reason="live Atlanta Fed RSS — may be unreachable from CI", strict=False)
     def test_gdpnow_returns_data(self):
         fetcher = NowcastFetcher()
         result = fetcher.get_gdpnow()
         assert result is not None
         assert result.estimate != 0.0
 
-    @pytest.mark.xfail(reason="Cleveland Fed inflnow API removed ~2025", strict=False)
+    @pytest.mark.xfail(
+        reason="live Cleveland Fed webchart — may be unreachable from CI", strict=False
+    )
     def test_cpinow_returns_data(self):
         fetcher = NowcastFetcher()
         result = fetcher.get_cpinow()
         assert result is not None
         assert result.estimate != 0.0
 
-    def test_gdpnow_graceful_none(self):
-        """GDPNow returns None (not raise) when endpoint is unavailable."""
+    def test_gdpnow_graceful_none(self, monkeypatch):
+        """Returns None (not raise) when the endpoint is unreachable."""
+        monkeypatch.setattr(nowcast_mod, "_GDPNOW_URL", "https://atlantafed.invalid/dead")
         fetcher = NowcastFetcher()
-        result = fetcher.get_gdpnow()
-        # Currently expected to be None; will flip when URL is fixed
-        assert result is None
+        assert fetcher.get_gdpnow() is None
 
-    def test_cpinow_graceful_none(self):
-        """CPI Nowcast returns None (not raise) when endpoint is unavailable."""
+    def test_cpinow_graceful_none(self, monkeypatch):
+        """Returns None (not raise) when the endpoint is unreachable."""
+        monkeypatch.setattr(nowcast_mod, "_CPINOW_URL", "https://clevelandfed.invalid/dead")
         fetcher = NowcastFetcher()
-        result = fetcher.get_cpinow()
-        assert result is None
+        assert fetcher.get_cpinow() is None
 
 
 class TestFedWatchFetcherLive:
-    """Test FedWatchFetcher against CME API."""
+    """Test FedWatchFetcher against the live Kalshi KXFEDDECISION endpoint."""
 
-    @pytest.mark.xfail(reason="CME blocks non-browser requests", strict=False)
+    @pytest.mark.xfail(reason="live Kalshi endpoint — may be unreachable from CI", strict=False)
     def test_fedwatch_returns_data(self):
         fetcher = FedWatchFetcher()
         result = fetcher.get_fedwatch()
         assert result is not None
         assert len(result.meetings) > 0
 
-    def test_fedwatch_graceful_none(self):
-        """FedWatch returns None (not raise) when CME blocks the request."""
+    def test_fedwatch_graceful_none(self, monkeypatch):
+        """Returns None (not raise) when the endpoint is unreachable."""
+        monkeypatch.setattr(fedwatch_mod, "_KALSHI_FEDDECISION_URL", "https://kalshi.invalid/dead")
         fetcher = FedWatchFetcher()
-        result = fetcher.get_fedwatch()
-        assert result is None
+        assert fetcher.get_fedwatch() is None
 
 
 class TestConsensusFetcherLive:

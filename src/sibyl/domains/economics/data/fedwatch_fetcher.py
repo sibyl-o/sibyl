@@ -1,18 +1,21 @@
-"""CME FedWatch tool data fetcher.
+"""FOMC rate-move probability fetcher.
 
-FedWatch probabilities are the single most informative prior for rate decisions.
-They're derived from 30-Day Fed Funds futures prices and represent the
-"smart money" consensus for each upcoming FOMC meeting.
+Per-meeting rate probabilities are the single most informative prior for rate
+decisions — the "smart money" consensus for each upcoming FOMC meeting.
 
-Source: CME FedWatch Tool (public JSON endpoint, no auth required)
-Alternative: FRED's DFEDTAR (target rate) + fed funds futures implied rates
+Source (2026-06-04): Kalshi public KXFEDDECISION markets. The CME FedWatch
+endpoint (https://www.cmegroup.com/services/fed-funds-target) is dead for
+server-side use — it ReadTimeouts, and CME's current machine API
+(markets.api.cmegroup.com/fedwatch) is OAuth-gated/paid. Kalshi's
+KXFEDDECISION series is unauthenticated JSON, maps 1:1 onto the hold/cut/hike
+buckets, and is the same venue Sibyl already trades. No auth required.
 
 The fetcher extracts:
 - Meeting-by-meeting rate probabilities (hold, 25bp cut, 50bp cut, etc.)
 - Cumulative expected cuts by year-end
 - Implied probability of any cut at next meeting
 
-Cached with 1-hour TTL since FedWatch updates intraday.
+Cached with 1-hour TTL since the markets update intraday.
 """
 
 from __future__ import annotations
@@ -74,7 +77,15 @@ class FedWatchData:
         return f
 
 
+# DEAD (2026-06-04): ReadTimeouts server-side; CME's current API is OAuth-paid.
 _FEDWATCH_URL = "https://www.cmegroup.com/services/fed-funds-target"
+# Kalshi public FOMC-decision markets — unauthenticated JSON; buckets H0/C25/
+# C26/H25/H26 map onto hold/cut_25/cut_50/hike. NOTE: v2 prices are
+# DOLLAR-denominated STRINGS (yes_bid_dollars="0.46" == 46% prob) — do NOT /100.
+_KALSHI_FEDDECISION_URL = (
+    "https://api.elections.kalshi.com/trade-api/v2/markets"
+    "?series_ticker=KXFEDDECISION&status=open&limit=200"
+)
 
 
 class FedWatchFetcher:
@@ -93,7 +104,7 @@ class FedWatchFetcher:
         self._cache: tuple[float, FedWatchData] | None = None
 
     def get_fedwatch(self) -> FedWatchData | None:
-        """Fetch the latest FedWatch probabilities.
+        """Fetch the latest per-meeting rate probabilities (via Kalshi).
 
         Returns None if the fetch fails or httpx is unavailable.
         """
@@ -106,19 +117,19 @@ class FedWatchFetcher:
 
         try:
             resp = httpx.get(
-                _FEDWATCH_URL,
+                _KALSHI_FEDDECISION_URL,
                 timeout=10.0,
                 follow_redirects=True,
                 headers={"Accept": "application/json"},
             )
             resp.raise_for_status()
             data = resp.json()
-            result = self._parse_fedwatch(data)
+            result = self._parse_kalshi_feddecision(data)
             if result is not None:
                 self._cache = (time.monotonic(), result)
             return result
         except Exception:
-            logger.warning("FedWatch fetch failed", exc_info=True)
+            logger.warning("FedWatch (Kalshi KXFEDDECISION) fetch failed", exc_info=True)
             return None
 
     def get_features(self) -> dict[str, float]:
@@ -207,6 +218,77 @@ class FedWatchFetcher:
 
         except (KeyError, TypeError, ValueError):
             logger.warning("Failed to parse FedWatch response", exc_info=True)
+            return None
+
+    @staticmethod
+    def _parse_kalshi_feddecision(data: Any) -> FedWatchData | None:
+        """Parse Kalshi KXFEDDECISION ``/markets`` JSON into per-meeting probs.
+
+        One market per (meeting × bucket); ``event_ticker`` groups a meeting,
+        ticker suffix is the bucket (H0=hold, C25=cut25, C26=cut>25→cut_50 slot,
+        H25=hike25, H26=hike>25). Prices are dollar strings already in [0,1] —
+        use the bid/ask mid (fallback last_price). Meetings sorted by close_time
+        ascending so meetings[0] is the soonest. Fail-soft → None.
+        """
+        try:
+            markets = data.get("markets", []) if isinstance(data, dict) else []
+            if not markets:
+                return None
+
+            def _prob(m: dict) -> float:
+                try:
+                    bid = float(m.get("yes_bid_dollars") or 0.0)
+                    ask = float(m.get("yes_ask_dollars") or 0.0)
+                    if bid > 0.0 and ask > 0.0:
+                        return (bid + ask) / 2.0
+                    return float(m.get("last_price_dollars") or 0.0)
+                except (TypeError, ValueError):
+                    return 0.0
+
+            by_meeting: dict[str, dict[str, Any]] = {}
+            for m in markets:
+                et = m.get("event_ticker")
+                tk = m.get("ticker", "")
+                if not et or "-" not in tk:
+                    continue
+                suffix = tk.rsplit("-", 1)[-1]  # H0 / C25 / C26 / H25 / H26
+                d = by_meeting.setdefault(et, {"_close": m.get("close_time", "")})
+                d[suffix] = _prob(m)
+                if not d.get("_close"):
+                    d["_close"] = m.get("close_time", "")
+
+            if not by_meeting:
+                return None
+
+            meetings: list[MeetingProbabilities] = []
+            for et, d in sorted(by_meeting.items(), key=lambda kv: kv[1].get("_close", "")):
+                hold = float(d.get("H0", 0.0))
+                cut25 = float(d.get("C25", 0.0))
+                cut50 = float(d.get("C26", 0.0))  # Kalshi "Cut >25bps" → 50bp slot
+                hike25 = float(d.get("H25", 0.0)) + float(d.get("H26", 0.0))
+                any_cut = max(0.0, min(1.0, cut25 + cut50))
+                meetings.append(
+                    MeetingProbabilities(
+                        meeting_date=et.replace("KXFEDDECISION-", ""),
+                        hold_prob=hold,
+                        cut_25_prob=cut25,
+                        cut_50_prob=cut50,
+                        hike_25_prob=hike25,
+                        any_cut_prob=any_cut,
+                        current_rate=0.0,  # not exposed by Kalshi; backfill from FRED if needed
+                    )
+                )
+            if not meetings:
+                return None
+
+            year_end = sum(m.cut_25_prob * 1.0 + m.cut_50_prob * 2.0 for m in meetings)
+            return FedWatchData(
+                meetings=meetings,
+                year_end_expected_cuts=year_end,
+                as_of="kalshi_feddecision",
+            )
+        except (KeyError, TypeError, ValueError):
+            logger.warning("Failed to parse Kalshi KXFEDDECISION response", exc_info=True)
             return None
 
     @staticmethod

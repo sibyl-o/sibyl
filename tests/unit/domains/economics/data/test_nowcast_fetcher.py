@@ -58,60 +58,92 @@ class TestNowcastFetcher:
         assert isinstance(result, dict)
 
 
+_GDPNOW_RSS = """<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel>
+<item>
+<pubDate>Thu, 28 May 2026 11:02:00 EST</pubDate>
+<description>The GDPNow model estimate for real GDP growth (seasonally adjusted
+annual rate) in the second quarter of 2026 is 3.8 percent on May 28, down from
+4.3 percent on May 21.</description>
+</item>
+<item>
+<pubDate>Thu, 21 May 2026 11:00:00 EST</pubDate>
+<description>The GDPNow model estimate ... is 4.3 percent on May 21, up from 4.1
+percent on May 16.</description>
+</item>
+</channel></rss>"""
+
+
 class TestParseGDPNow:
-    def test_parse_list_format(self):
-        data = [
-            {"forecast": 2.3, "date": "2026-02-01"},
-            {"forecast": 2.5, "date": "2026-02-15"},
-        ]
-        result = NowcastFetcher._parse_gdpnow(data)
+    def test_parse_rss_latest_and_prior(self):
+        result = NowcastFetcher._parse_gdpnow(_GDPNOW_RSS)
         assert result is not None
-        assert result.estimate == 2.5
-        assert result.previous == 2.3
+        assert result.estimate == 3.8  # latest item's "is X percent"
+        assert result.previous == 4.3  # inline "down from Y percent"
+        assert result.as_of_date == "2026-05-28"  # from RFC-822 pubDate
         assert result.source == "gdpnow"
 
-    def test_parse_dict_format(self):
-        data = {"forecast": 2.8, "date": "2026-02-15"}
-        result = NowcastFetcher._parse_gdpnow(data)
+    def test_parse_negative_nowcast(self):
+        rss = _GDPNOW_RSS.replace("is 3.8 percent on May 28", "is -1.2 percent on May 28")
+        result = NowcastFetcher._parse_gdpnow(rss)
         assert result is not None
-        assert result.estimate == 2.8
+        assert result.estimate == -1.2
 
-    def test_parse_empty_list(self):
-        result = NowcastFetcher._parse_gdpnow([])
-        assert result is None
+    def test_parse_no_items(self):
+        assert NowcastFetcher._parse_gdpnow("<rss><channel></channel></rss>") is None
 
-    def test_parse_estimate_key(self):
-        data = [{"estimate": 3.0, "forecastDate": "2026-02-15"}]
-        result = NowcastFetcher._parse_gdpnow(data)
-        assert result is not None
-        assert result.estimate == 3.0
+    def test_parse_description_without_estimate(self):
+        rss = "<rss><channel><item><description>no number here</description></item></channel></rss>"
+        assert NowcastFetcher._parse_gdpnow(rss) is None
 
-    def test_parse_invalid_data(self):
-        result = NowcastFetcher._parse_gdpnow("not a dict or list")
-        assert result is None
+    def test_parse_invalid_xml(self):
+        assert NowcastFetcher._parse_gdpnow("not xml at all <<<") is None
+
+    def test_parse_non_string(self):
+        assert NowcastFetcher._parse_gdpnow({"forecast": 2.5}) is None
+
+
+def _cpi_chart(cpi_values: list[str], as_of: str = "2026-06-04 00:00") -> list:
+    """Build a Cleveland-Fed webchart array fixture with one target month."""
+    return [
+        {
+            "chart": {"_comment": as_of, "subcaption": "2026-6"},
+            "dataset": [
+                {"seriesname": "CPI Inflation", "data": [{"value": v} for v in cpi_values]},
+                {"seriesname": "Core CPI Inflation", "data": [{"value": "2.83"}]},
+            ],
+        }
+    ]
 
 
 class TestParseCPINow:
-    def test_parse_dict_format(self):
-        data = {"cpiInflation": 3.1, "date": "2026-02-15"}
+    def test_parse_webchart_latest_and_prior(self):
+        data = _cpi_chart(["4.00", "4.05", ""])  # trailing future day is empty
         result = NowcastFetcher._parse_cpinow(data)
         assert result is not None
-        assert result.estimate == 3.1
+        assert result.estimate == 4.05  # last NON-empty CPI value
+        assert result.previous == 4.00
+        assert result.as_of_date == "2026-06-04"
         assert result.source == "cpinow"
 
-    def test_parse_list_format(self):
-        data = [
-            {"headline": 3.0, "asOf": "2026-02-01"},
-            {"headline": 3.1, "asOf": "2026-02-15"},
-        ]
-        result = NowcastFetcher._parse_cpinow(data)
+    def test_uses_last_target_month_element(self):
+        older = _cpi_chart(["3.90"], as_of="2026-05-01 00:00")[0]
+        current = _cpi_chart(["4.10"])[0]
+        result = NowcastFetcher._parse_cpinow([older, current])
         assert result is not None
-        assert result.estimate == 3.1
-        assert result.previous == 3.0
+        assert result.estimate == 4.10  # data[-1] is the current month
 
-    def test_parse_empty(self):
+    def test_parse_empty_list(self):
         assert NowcastFetcher._parse_cpinow([]) is None
-        # Empty dict → estimate=0.0 (fallback default), not None
-        result = NowcastFetcher._parse_cpinow({})
-        assert result is not None
-        assert result.estimate == 0.0
+
+    def test_parse_no_cpi_series(self):
+        data = [
+            {"chart": {"_comment": "x"}, "dataset": [{"seriesname": "PCE Inflation", "data": []}]}
+        ]
+        assert NowcastFetcher._parse_cpinow(data) is None
+
+    def test_parse_all_empty_values(self):
+        assert NowcastFetcher._parse_cpinow(_cpi_chart(["", ""])) is None
+
+    def test_parse_non_list(self):
+        assert NowcastFetcher._parse_cpinow({"cpiInflation": 3.1}) is None
