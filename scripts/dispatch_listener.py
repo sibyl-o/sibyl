@@ -74,6 +74,7 @@ def main(argv: list[str] | None = None) -> int:
         print("dispatch-listener disabled (set SIBYL_DISPATCH_WORKER=1 to enable)")
         return 3
 
+    from sibyl.db import SibylDatabaseConfig
     from sibyl.dispatch.notify_listener import DispatchTasksListener
     from sibyl.dispatch.worker import run_once
 
@@ -83,7 +84,11 @@ def main(argv: list[str] | None = None) -> int:
         if _should_wake(ev):
             wake.set()
 
-    listener = DispatchTasksListener(on_event)
+    # The LISTEN connection needs the DB password explicitly — the default
+    # DSN omits it (same as the dashboard's listener wiring). Without this
+    # the connection silently fails and the daemon exits 1.
+    password = SibylDatabaseConfig.from_env().password or None
+    listener = DispatchTasksListener(on_event, password=password)
     if not listener.start():
         logger.error("could not open LISTEN connection; exiting (systemd restarts)")
         return 1
