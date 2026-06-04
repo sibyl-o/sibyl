@@ -35,7 +35,11 @@ enabled = true
 
 [domains.equities]
 enabled = true
-model_dir = "models/equities_v6"
+# v7 is canonical production (ADR-002 / CLAUDE.md); v6 is deprecated. This
+# Alpaca-direct paper service is a maintained-but-disabled fallback (the live
+# equities line is sibyl-paper-equities + the v7 horizon traders) — keep its
+# pin on the current production model so enabling the fallback is correct.
+model_dir = "models/equities_v7"
 data_dir = "data/equities"
 venues = ["alpaca"]
 
