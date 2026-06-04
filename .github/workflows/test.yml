@@ -247,7 +247,10 @@ jobs:
         # Accepted/unfixable advisories go in .github/pip-audit-ignore.txt so a
         # newly-published CVE on an UNCHANGED dep can't permanently tarpit PRs.
         run: |
-          uv export --format requirements-txt --no-hashes > /tmp/sibyl-reqs.txt
+          # --no-emit-project: audit the DEPENDENCIES, not the sibyl package
+          # itself. pip-audit resolves the reqs in an ephemeral py3.11 env;
+          # including sibyl (requires-python >=3.13) errors out the whole audit.
+          uv export --format requirements-txt --no-hashes --no-emit-project > /tmp/sibyl-reqs.txt
           ignores=$(grep -vE '^\s*(#|$)' .github/pip-audit-ignore.txt 2>/dev/null \
             | awk '{print "--ignore-vuln", $1}' | tr '\n' ' ')
           echo "ignoring: ${ignores:-(none)}"

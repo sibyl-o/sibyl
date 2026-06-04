@@ -120,8 +120,20 @@ jobs:
         run: |
           set -uo pipefail
           # pip-audit reads resolved versions from uv.lock via `uv export`.
-          uv export --format requirements-txt --no-hashes > /tmp/sibyl-reqs.txt
+          # --no-emit-project: audit the DEPENDENCIES, not sibyl itself — it
+          # resolves in an ephemeral py3.11 env and sibyl's requires-python
+          # >=3.13 errored the whole audit, which `|| true` + a 0-count then
+          # silently read as "no vulnerabilities" (false-green; CI audit
+          # 2026-06-04).
+          uv export --format requirements-txt --no-hashes --no-emit-project > /tmp/sibyl-reqs.txt
           uv tool run pip-audit -r /tmp/sibyl-reqs.txt --format json > pip-audit.json || true
+          # Guard the false-green: an audit ERROR yields no/invalid JSON, and a
+          # naive count would read 0. Require a valid dependencies array first.
+          if ! jq -e '.dependencies | type == "array"' pip-audit.json >/dev/null 2>&1; then
+            echo "::error::pip-audit produced no valid report — the audit itself failed"
+            head -c 500 pip-audit.json || true
+            exit 1
+          fi
           count=$(jq '[.dependencies[]? | select((.vulns | length) > 0)] | length' pip-audit.json)
           echo "vulnerable packages: $count"
           if [ "$count" -gt 0 ]; then
