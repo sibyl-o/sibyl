@@ -29,6 +29,13 @@ class BayesianUpdateSubscriber:
         The EconomicsPredictionModel (for feature cache access).
     expert:
         The EconomicsBayesianExpert to update.
+    save_dir:
+        Directory to persist the evolved posterior to. Defaults to the expert's
+        own load directory (``expert.model_dir``). ``None`` (and no model_dir)
+        ⇒ in-memory only.
+    save_every:
+        Persist after this many updates. Default 0 disables persistence, which
+        is byte-identical to the historical in-memory-only behaviour.
     """
 
     def __init__(
@@ -36,10 +43,16 @@ class BayesianUpdateSubscriber:
         plugin: Any,
         model: Any,
         expert: Any,
+        *,
+        save_dir: Any | None = None,
+        save_every: int = 0,
     ) -> None:
         self._plugin = plugin
         self._model = model
         self._expert = expert
+        self._save_dir = save_dir
+        self._save_every = max(0, int(save_every))
+        self._since_save = 0
 
     def on_settlement(self, event: SettlementEvent) -> None:
         """Handle a settlement event by updating Bayesian regime probs."""
@@ -76,6 +89,7 @@ class BayesianUpdateSubscriber:
             threshold=threshold,
             direction=direction,
         )
+        self._since_save += 1
 
         logger.info(
             "Bayesian regime update for %s: obs=%s pred=%.3f ind=%s thr=%s → probs=%s",
@@ -86,3 +100,18 @@ class BayesianUpdateSubscriber:
             threshold,
             self._expert.regime_probs.tolist(),
         )
+        self._maybe_persist()
+
+    def _maybe_persist(self) -> None:
+        """Throttled persistence of the evolved posterior (fail-soft)."""
+        if self._save_every <= 0 or self._since_save < self._save_every:
+            return
+        target = self._save_dir or getattr(self._expert, "model_dir", None)
+        if target is None:
+            return
+        try:
+            self._expert.save(target)
+            self._since_save = 0
+            logger.info("Economics Bayesian posterior persisted to %s", target)
+        except Exception:  # noqa: BLE001 — persistence must never break settlement
+            logger.warning("Economics Bayesian persist failed", exc_info=True)

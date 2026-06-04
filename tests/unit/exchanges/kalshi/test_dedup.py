@@ -7,8 +7,13 @@ from dataclasses import dataclass
 import pytest
 
 from sibyl.exchanges.kalshi.dedup import (
+    BinaryPortfolio,
+    BracketExposure,
+    CorrelatedBetError,
+    EventBet,
     dedupe_by_event,
     dedupe_contract_ids_by_event,
+    event_id_of,
     event_ticker_of,
     is_correlated_pair,
 )
@@ -241,3 +246,98 @@ class TestDedupeContractIdsByEvent:
         assert "KXNHLGAME-26APR16STLUTA-STL" in result
         assert "KXMLB-26-WIN-NYY" in result
         assert "KXMLB-26-WIN-BOS" in result
+
+
+class TestEventIdOf:
+    def test_strips_outcome_suffix(self) -> None:
+        assert event_id_of("KXNHLGAME-26APR16STLUTA-STL") == "KXNHLGAME-26APR16STLUTA"
+
+    def test_both_sides_share_event_id(self) -> None:
+        assert event_id_of("KXNHLGAME-26APR16STLUTA-STL") == event_id_of(
+            "KXNHLGAME-26APR16STLUTA-UTA"
+        )
+
+
+class TestBinaryPortfolio:
+    def test_both_sides_of_one_event_cannot_coexist(self) -> None:
+        # The 2026-04-16 loss: Blues NO + Utah YES were the same bet doubled.
+        p = BinaryPortfolio.from_signals(
+            [
+                _Signal("KXNHLGAME-26APR16STLUTA-STL", 18),
+                _Signal("KXNHLGAME-26APR16STLUTA-UTA", 16),
+            ]
+        )
+        assert len(p) == 1
+        # Higher-edge side survives.
+        assert p.contract_ids() == ["KXNHLGAME-26APR16STLUTA-STL"]
+
+    def test_distinct_events_both_kept(self) -> None:
+        p = BinaryPortfolio.from_signals(
+            [
+                _Signal("KXNHLGAME-26APR16STLUTA-STL", 18),
+                _Signal("KXNHLGAME-26APR16LACGY-LA", 26),
+            ]
+        )
+        assert len(p) == 2
+
+    def test_keep_higher_edge_regardless_of_order(self) -> None:
+        p = BinaryPortfolio.from_signals(
+            [
+                _Signal("KXNHLGAME-26APR16STLUTA-UTA", 16),
+                _Signal("KXNHLGAME-26APR16STLUTA-STL", 18),
+            ]
+        )
+        assert p.contract_ids() == ["KXNHLGAME-26APR16STLUTA-STL"]
+
+    def test_reject_policy_raises_on_collision(self) -> None:
+        p = BinaryPortfolio()
+        p.add(
+            EventBet(event_id_of("KXNHLGAME-26APR16STLUTA-STL"), "KXNHLGAME-26APR16STLUTA-STL", 18)
+        )
+        with pytest.raises(CorrelatedBetError):
+            p.add(
+                EventBet(
+                    event_id_of("KXNHLGAME-26APR16STLUTA-UTA"), "KXNHLGAME-26APR16STLUTA-UTA", 16
+                ),
+                on_conflict="reject",
+            )
+
+    def test_signals_returns_survivors(self) -> None:
+        sigs = [
+            _Signal("KXNHLGAME-26APR16STLUTA-STL", 18),
+            _Signal("KXNHLGAME-26APR16STLUTA-UTA", 16),
+            _Signal("KXNHLGAME-26APR16LACGY-LA", 26),
+        ]
+        p = BinaryPortfolio.from_signals(sigs)
+        survivors = {s.contract_id for s in p.signals()}
+        assert survivors == {"KXNHLGAME-26APR16STLUTA-STL", "KXNHLGAME-26APR16LACGY-LA"}
+
+    def test_matches_dedupe_by_event_survivor_set(self) -> None:
+        # Structural type and the legacy filter agree on the survivor set.
+        sigs = [
+            _Signal("KXNHLGAME-26APR16STLUTA-STL", 18),
+            _Signal("KXNHLGAME-26APR16STLUTA-UTA", 16),
+            _Signal("KXNHLGAME-26APR16LACGY-LA", 26),
+        ]
+        legacy = {s.contract_id for s in dedupe_by_event(sigs)}
+        structural = set(BinaryPortfolio.from_signals(sigs).contract_ids())
+        assert legacy == structural
+
+
+class TestBracketExposure:
+    def test_multiple_legs_of_one_event_coexist(self) -> None:
+        # Scalar-bracket: legs are different outcomes, NOT the doubling trap.
+        ev = event_id_of("KXBTC-26JAN0117-B40000")
+        exposure = BracketExposure(event=ev)
+        exposure.add_leg(EventBet(ev, "KXBTC-26JAN0117-B40000", 5))
+        exposure.add_leg(EventBet(ev, "KXBTC-26JAN0117-B41000", 7))
+        exposure.add_leg(EventBet(ev, "KXBTC-26JAN0117-T42000", 3))
+        assert len(exposure) == 3  # all legal — not deduped to 1
+        assert exposure.total_edge_cents() == 15  # joint exposure unit
+
+    def test_leg_from_different_event_rejected(self) -> None:
+        ev = event_id_of("KXBTC-26JAN0117-B40000")
+        exposure = BracketExposure(event=ev)
+        other = event_id_of("KXETH-26JAN0117-B3000")
+        with pytest.raises(ValueError, match="does not belong"):
+            exposure.add_leg(EventBet(other, "KXETH-26JAN0117-B3000", 4))

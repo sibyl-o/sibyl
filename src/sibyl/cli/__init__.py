@@ -922,9 +922,9 @@ def score_uw_options_flow(
 
 _OCAML_STUB_HELP = (
     "Write synthetic scores instead of reading the OCaml IPC artifact — for "
-    "offline development / wiring tests. Deterministic per-ticker. The OCaml "
-    "side IPC writers do not exist yet (as of 2026-05), so --stub is the only "
-    "non-empty path until they ship."
+    "offline development / wiring tests (deterministic per-ticker). --live reads "
+    "the real OCaml-side artifact, which ships and runs on gmk via the "
+    "sibyl-dx-festina-writer timer; use --live there and --stub for off-LAN dev."
 )
 
 

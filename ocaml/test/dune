@@ -26,6 +26,7 @@
   test_staleness
   test_parallel
   test_position_limits
+  test_gated
   test_vol_surface_fit
   test_vpin
   test_almgren_chriss

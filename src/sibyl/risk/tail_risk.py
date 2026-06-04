@@ -517,6 +517,22 @@ class TailRiskEstimator:
         }
 
 
+def stress_cvar_floor_cents(impact: dict[str, float], equity_cents: int) -> int:
+    """Convert a copula-stress portfolio impact into a CVaR floor in cents.
+
+    ``impact`` is the dict returned by
+    :meth:`~sibyl.risk.stress_scenarios.StressScenarioGenerator.portfolio_impact`.
+    Its ``expected_shortfall`` is a signed fractional portfolio return (negative
+    for a loss); this multiplies the loss magnitude by live equity to get a
+    cents CVaR floor for :meth:`CVaRGate.apply_stress_floor`. A non-loss, empty,
+    or non-finite impact yields 0 (no floor).
+    """
+    es = impact.get("expected_shortfall", 0.0)
+    if not math.isfinite(es) or es >= 0.0 or equity_cents <= 0:
+        return 0
+    return int(round(abs(es) * equity_cents))
+
+
 class CVaRGate:
     """Risk gate that scales/blocks signals based on CVaR tail risk.
 
@@ -558,6 +574,13 @@ class CVaRGate:
         # Seeded from config so callers that never call update_equity() are
         # unaffected — fixes D8 (static equity_cents frozen at construction).
         self._equity_cents: int = self.config.equity_cents
+        # Optional CVaR floor (cents) from cross-asset copula stress
+        # (StressScenarioGenerator + t-copula). The gate thresholds on
+        # max(historical-GPD CVaR, this floor), so fatter joint-tail
+        # co-movement can only TIGHTEN the gate, never loosen it. 0 = no floor
+        # (the default) → behaviour identical to the floor-unaware gate. Set via
+        # apply_stress_floor()/refit_stress_floor().
+        self._stress_cvar_floor_cents: int = 0
 
     @property
     def estimator(self) -> TailRiskEstimator:
@@ -582,6 +605,56 @@ class CVaRGate:
             )
             return
         self._equity_cents = equity_cents
+
+    def apply_stress_floor(self, cents: int) -> None:
+        """Set the cross-asset stress CVaR floor (cents).
+
+        The gate thresholds on ``max(historical-GPD CVaR, floor)``, so this can
+        only ever push the effective CVaR UP — fatter joint-tail co-movement
+        tightens the gate, it never loosens it. Negative values are clamped to
+        0 (no floor). Pass 0 to clear a previously-set floor.
+        """
+        self._stress_cvar_floor_cents = max(0, int(cents))
+
+    def refit_stress_floor(
+        self,
+        returns_matrix: Any,
+        weights: dict[str, float],
+        *,
+        rbridge: Any | None = None,
+    ) -> int:
+        """Recompute the stress CVaR floor from a cross-asset return matrix.
+
+        Runs :class:`~sibyl.risk.stress_scenarios.StressScenarioGenerator` over
+        ``returns_matrix`` (n_days × n_assets) and converts the portfolio
+        expected-shortfall into a cents floor via the current live equity.
+        When ``rbridge`` is supplied the generator fits a Student-t copula
+        (tail-dependent); without it the floor falls back to the Gaussian
+        copula. This is the live producer for :meth:`apply_stress_floor` — call
+        it on the same cadence as :meth:`update`.
+
+        Fail-soft: any error (missing scipy, degenerate matrix, R worker down)
+        leaves the floor unchanged and returns the current value, so the risk
+        hot path can never be broken by the stress computation.
+
+        Returns the floor in cents that is now in effect.
+        """
+        try:
+            import numpy as np
+
+            from sibyl.risk.stress_scenarios import StressScenarioGenerator
+
+            mat = np.asarray(returns_matrix, dtype=np.float64)
+            if mat.ndim != 2 or mat.size == 0 or not weights:
+                return self._stress_cvar_floor_cents
+            gen = StressScenarioGenerator()
+            scenarios = gen.generate(mat, list(weights.keys()), rbridge=rbridge)
+            impact = gen.portfolio_impact(scenarios, weights)
+            floor = stress_cvar_floor_cents(impact, self._equity_cents)
+            self.apply_stress_floor(floor)
+        except Exception:  # noqa: BLE001 — must never crash the risk path
+            logger.warning("CVaRGate.refit_stress_floor failed; floor unchanged", exc_info=True)
+        return self._stress_cvar_floor_cents
 
     def update(
         self,
@@ -642,28 +715,43 @@ class CVaRGate:
         Returns:
             CVaRCheckResult with approval status and scaling.
         """
+        # When the historical GPD estimator has no fit yet, the gate is normally
+        # a pass-through (cold start). But a cross-asset copula stress FLOOR is
+        # derived independently of the GPD, so it must still be able to gate even
+        # cold. Preserve the exact legacy cold-start behaviour when no floor is
+        # set (the default).
         if not self._estimator.fitted:
-            return CVaRCheckResult(approved=True, scale=1.0, reason="cold_start")
+            if self._stress_cvar_floor_cents <= 0:
+                return CVaRCheckResult(approved=True, scale=1.0, reason="cold_start")
+            cvar_cents = 0
+        else:
+            try:
+                cvar_cents = self._estimator.cvar_cents(
+                    self.config.cvar_confidence,
+                    self._equity_cents,  # D8: live equity, not the static config seed
+                )
+            except ValueError:
+                # shape >= 1.0 → infinite mean → extreme tail risk, block
+                logger.warning("CVaR undefined (shape >= 1.0), blocking signal")
+                result = CVaRCheckResult(
+                    approved=False,
+                    scale=0.0,
+                    reason="infinite_mean_tail_risk (GPD shape >= 1.0)",
+                    is_extreme=True,
+                )
+                self._publish_breach(signal, result)
+                return result
+            except RuntimeError:
+                # Estimator reports not-fitted mid-call. Fall through on the
+                # stress floor alone if one is set, else cold-start pass.
+                if self._stress_cvar_floor_cents <= 0:
+                    return CVaRCheckResult(approved=True, scale=1.0, reason="cvar_not_fitted")
+                cvar_cents = 0
 
-        try:
-            cvar_cents = self._estimator.cvar_cents(
-                self.config.cvar_confidence,
-                self._equity_cents,  # D8: live equity, not the static config seed
-            )
-        except ValueError:
-            # shape >= 1.0 → infinite mean → extreme tail risk, block
-            logger.warning("CVaR undefined (shape >= 1.0), blocking signal")
-            result = CVaRCheckResult(
-                approved=False,
-                scale=0.0,
-                reason="infinite_mean_tail_risk (GPD shape >= 1.0)",
-                is_extreme=True,
-            )
-            self._publish_breach(signal, result)
-            return result
-        except RuntimeError:
-            # Not fitted — pass through (cold start)
-            return CVaRCheckResult(approved=True, scale=1.0, reason="cvar_not_fitted")
+        # Take the more conservative of the historical-GPD CVaR and the
+        # cross-asset copula stress floor. With no floor set (default 0) this is
+        # a no-op; otherwise joint-tail co-movement can only tighten the gate.
+        cvar_cents = max(cvar_cents, self._stress_cvar_floor_cents)
 
         if cvar_cents >= self.config.extreme_cvar_cents:
             result = CVaRCheckResult(

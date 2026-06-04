@@ -128,6 +128,8 @@ def create_settlement_subscribers(
                             plugin=econ_plugin,
                             model=econ_model,
                             expert=econ_expert,
+                            save_dir=getattr(econ_expert, "model_dir", None),
+                            save_every=10,
                         )
                         bus.subscribe(update_sub)
                         subscribers.append(update_sub)
@@ -146,6 +148,32 @@ def create_settlement_subscribers(
             )
             bus.subscribe(refit_trigger)
             subscribers.append(refit_trigger)
+
+    # Equities Bayesian regime online updates via settlement bus. Mirrors the
+    # economics wiring (equities settles through the bus); the binary outcome
+    # maps directly onto the expert's regime update. Off the trader hot path,
+    # fail-soft, and persists the evolved regime_probs so the learning survives
+    # a restart. Runs alongside the generic refit trigger wired in the loop.
+    if "equities" in domain_names:
+        try:
+            from sibyl.domains.equities.bayesian_update_subscriber import (
+                EquitiesBayesianUpdateSubscriber,
+            )
+
+            eq_registry = registry or DomainRegistry()
+            eq_plugin = eq_registry._plugins.get("equities")
+            if eq_plugin is not None:
+                eq_model = eq_plugin.get_model()
+                eq_expert = getattr(eq_model, "_bayesian_expert", None)
+                if eq_expert is not None:
+                    eq_sub = EquitiesBayesianUpdateSubscriber(expert=eq_expert)
+                    bus.subscribe(eq_sub)
+                    subscribers.append(eq_sub)
+        except Exception:
+            logger.debug(
+                "Equities Bayesian update subscriber not wired",
+                exc_info=True,
+            )
 
     # ADR-009 A2: SHADOW-gated MTM producer for the futures book — appends the
     # daily variation margin to the paper ledger so the fold covers the one book

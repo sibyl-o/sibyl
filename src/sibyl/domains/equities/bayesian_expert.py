@@ -47,6 +47,10 @@ class EquitiesBayesianExpert(BayesianExpert):
         Current regime probability vector (updated online).
     """
 
+    # Artifact directory this expert was loaded from (set by ``load``), so online
+    # updates can persist evolved posteriors back. Read via the ``model_dir`` property.
+    _loaded_from: Path | None = None
+
     def __init__(
         self,
         *,
@@ -190,6 +194,15 @@ class EquitiesBayesianExpert(BayesianExpert):
 
     # -- Persistence ------------------------------------------------------------
 
+    @property
+    def model_dir(self) -> Path | None:
+        """Directory this expert was loaded from, or None if built in-memory.
+
+        Used by the online-update subscriber to persist the evolved
+        regime_probs back to the same artifact.
+        """
+        return getattr(self, "_loaded_from", None)
+
     def save(self, path: str | Path) -> None:
         """Save regime-switching posterior draws."""
         if not self.is_fitted:
@@ -280,6 +293,9 @@ class EquitiesBayesianExpert(BayesianExpert):
             regime_probs=regime_probs,
             diagnostics=artifact.get("diagnostics", {}),
         )
+        # Remember the load directory so online updates can persist the evolved
+        # regime_probs back to the same artifact (closes the restart-loss gap).
+        expert._loaded_from = p
 
         logger.info(
             "EquitiesBayesianExpert loaded from %s (%d draws, %d regimes)",

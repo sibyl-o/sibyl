@@ -12,8 +12,16 @@ Artifact format (canonical):
     {
       "as_of": "2026-04-18T12:00:00+00:00",
       "source": "equities_v7",          # matches Festina weight key
-      "scores": {"AAPL": 1.234, "MSFT": 0.891, ...}
+      "scores": {"AAPL": 1.234, "MSFT": 0.891, ...},
+      "uncertainty": {"AAPL": 0.12, "MSFT": 0.31, ...}   # OPTIONAL
     }
+
+The optional `uncertainty` map carries a per-ticker prediction-uncertainty
+width (e.g. a Venn-ABERS interval half-width or a Bayesian posterior std).
+It is plumbed onto each SignalValue and blended into ConvictionScore.uncertainty
+so the allocator can shrink less-certain names. Absent or partial maps default
+to 0.0 (no shrink) — so an existing scores-only artifact keeps its current
+behaviour exactly.
 
 Any additional metadata (e.g. `trained_at`, `model_version`) is permitted
 and ignored by the base class.
@@ -103,6 +111,9 @@ class FileBackedSource:
             payload = json.loads(self._predictions_path.read_text())
             scores_by_ticker: dict[str, float] = payload["scores"]
             observed_at = datetime.fromisoformat(payload["as_of"])
+            # Optional per-ticker uncertainty width. Missing/partial -> 0.0
+            # (no shrink), preserving scores-only artifacts byte-for-byte.
+            uncertainty_by_ticker: dict[str, float] = payload.get("uncertainty") or {}
         except (OSError, json.JSONDecodeError, KeyError, ValueError, TypeError) as exc:
             logger.warning(
                 "%s artifact at %s is malformed (%s); source produces no readings",
@@ -136,12 +147,22 @@ class FileBackedSource:
                 continue
             raw_delta = deltas.get(ticker)
             acceleration = 0.0 if raw_delta is None else (raw_delta - mean_delta) / sigma_delta
+            # Coerce uncertainty to a finite, non-negative width; a malformed
+            # entry degrades to 0.0 (no shrink) rather than failing the source.
+            raw_unc = uncertainty_by_ticker.get(ticker, 0.0)
+            try:
+                unc = float(raw_unc)
+            except (TypeError, ValueError):
+                unc = 0.0
+            if not math.isfinite(unc) or unc < 0.0:
+                unc = 0.0
             result[ticker] = SignalValue(
                 magnitude=magnitudes_now[ticker],
                 decay=decay,
                 acceleration=acceleration,
                 source=self.name,
                 observed_at=observed_at,
+                uncertainty=unc,
             )
         return result
 

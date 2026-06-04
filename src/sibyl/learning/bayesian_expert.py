@@ -217,6 +217,33 @@ class BayesianExpert:
         upper = float(np.percentile(probs, 100 * (1 - alpha / 2)))
         return (lower, upper)
 
+    def posterior_std(self, features: dict[str, float], feature_names: list[str]) -> float:
+        """Standard deviation of the posterior-predictive probability.
+
+        A scalar uncertainty width over the same posterior draws that
+        ``predict_single`` averages — the natural input to uncertainty-aware
+        position sizing (wider posterior → smaller bet). Complements
+        ``credible_interval`` for callers that want a single number rather than
+        an interval; relate them via ``std ≈ (upper - lower) / (2 · z)``.
+
+        Parameters
+        ----------
+        features:
+            Feature name → value mapping for this observation.
+        feature_names:
+            Ordered feature names (may be a superset of model features).
+
+        Returns
+        -------
+        Non-negative posterior std of the probability in [0, 1].
+        """
+        if not self.is_fitted:
+            raise ValueError("BayesianExpert has not been loaded")
+        X = self._build_feature_vector(features)
+        logits = self._compute_logits(X, features)
+        probs = _sigmoid(logits)
+        return float(np.std(probs))
+
     def credible_interval_live(
         self,
         features: dict[str, float],

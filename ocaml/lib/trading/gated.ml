@@ -1,0 +1,96 @@
+open! Core
+open Sibyl_contract.Instrument
+
+(* Stage markers — uninhabited phantom types. Their only role is to index
+   [t]; they carry no runtime representation. *)
+type unchecked
+type 'a greeks_checked
+type 'a poslimit_checked
+type 'a vpin_scaled
+type 'a dq_checked
+type 'a cvar_checked
+
+(* The phantom parameter ['stage] does not appear in the fields, so a record
+   built with [recast] inhabits any stage the surrounding type annotation
+   demands. [recast] is private to this module (absent from the .mli), so
+   external code cannot use it to skip a stage. *)
+type 'stage t =
+  { signal : Strategy_intf.signal
+  ; quantity : int
+  ; scale : float
+  }
+
+let recast (o : _ t) : _ t =
+  { signal = o.signal; quantity = o.quantity; scale = o.scale }
+
+let of_signal (signal : Strategy_intf.signal) ~base_scale : unchecked t =
+  { signal; quantity = signal.quantity; scale = base_scale }
+
+let greeks (o : 'a t) (portfolio_greeks : Sibyl_contract.Greeks.t)
+    (limits : Sibyl_risk.Greeks_risk.limits) : ('a greeks_checked t, string) result =
+  match Sibyl_risk.Greeks_risk.check_greeks portfolio_greeks limits with
+  | [] -> Ok (recast o)
+  | violations ->
+    let detail =
+      String.concat ~sep:", "
+        (List.map violations ~f:(fun v ->
+           Sexp.to_string_hum (Sibyl_risk.Greeks_risk.sexp_of_violation v)))
+    in
+    Error (sprintf "risk violation for %s: %s" o.signal.reason detail)
+
+let position_limits (o : 'a greeks_checked t)
+    (result : Sibyl_risk.Position_limits.check_result option)
+    : ('a poslimit_checked t, string) result =
+  match result with
+  | None -> Ok (recast o)
+  | Some r ->
+    if r.approved then Ok { (recast o) with quantity = r.allowed_quantity }
+    else Error (sprintf "position limit (%s): %s" r.layer r.reason)
+
+let scale_vpin (o : 'a poslimit_checked t) ~scale : 'a vpin_scaled t =
+  let quantity =
+    if Float.( < ) scale 1.0
+    then Int.max 1 (Float.to_int (Float.round_nearest (Float.of_int o.quantity *. scale)))
+    else o.quantity
+  in
+  { (recast o) with quantity }
+
+let data_quality (o : 'a vpin_scaled t)
+    (gate : Sibyl_risk.Data_quality_gate.t option)
+    ~(orderbook : orderbook option) : ('a dq_checked t, string) result =
+  match gate with
+  | None -> Ok (recast o)
+  | Some dq ->
+    (match orderbook with
+     (* No orderbook for this instrument: legacy passed at scale 1.0. *)
+     | None -> Ok (recast o)
+     | Some ob ->
+       (* signal_age_s / confidence are fixed at the legacy call-site values. *)
+       let r =
+         Sibyl_risk.Data_quality_gate.check dq ~orderbook:ob ~signal_age_s:0.0 ~confidence:1.0
+       in
+       if r.approved then Ok { (recast o) with scale = o.scale *. r.scale }
+       else Error (sprintf "data_quality: %s" r.reason))
+
+let cvar (o : 'a dq_checked t) (gate : Sibyl_risk.Cvar_gate.t option)
+    : ('a cvar_checked t, string) result =
+  match gate with
+  | None -> Ok (recast o)
+  | Some cg ->
+    let r = Sibyl_risk.Cvar_gate.check cg in
+    if r.approved then Ok { (recast o) with scale = o.scale *. r.scale }
+    else Error (sprintf "cvar: %s" r.reason)
+
+let final_quantity (o : _ cvar_checked t) : int =
+  Int.max 1 (Float.to_int (Float.round_nearest (Float.of_int o.quantity *. o.scale)))
+
+let to_order (o : _ cvar_checked t) : order =
+  { id = ""
+  ; instrument = o.signal.instrument
+  ; side = o.signal.side
+  ; price_cents = o.signal.price_cents
+  ; quantity = final_quantity o
+  ; filled_quantity = 0
+  ; status = Pending
+  ; created_at = Time_ns.now ()
+  }

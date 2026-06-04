@@ -2,9 +2,10 @@
 
 Three thin FileBackedSource subclasses that consume pre-computed
 per-ticker scores from JSON artifacts produced by the OCaml derivatives
-engine (or, until those writers ship, by the `--stub` path of the
-`sibyl score-ocaml-*` CLIs). The adapters don't care *how* the artifact
-was made, only that its shape matches FileBackedSource's contract.
+engine (the writers ship and run on gmk via the sibyl-dx-festina-writer
+timer; the `--stub` path of the `sibyl score-ocaml-*` CLIs is for off-LAN
+dev). The adapters don't care *how* the artifact was made, only that its
+shape matches FileBackedSource's contract.
 
 The three sources cover orthogonal slices of the OCaml engine:
 
@@ -17,21 +18,20 @@ The three sources cover orthogonal slices of the OCaml engine:
                        vol differential. Decays on a days-to-weeks
                        horizon as new realized data arrives daily but
                        the IV surface re-fits more slowly. (halflife = 14d)
-    stress_headroom  — Heston / Rough Heston tail-risk headroom: how
-                       much downside is the surface pricing in
-                       relative to historical baselines. Rapid decay
-                       because tail-risk perception moves on a days
-                       horizon around catalysts. (halflife = 7d)
+    stress_headroom  — Bates jump-diffusion tail-risk headroom (SVI
+                       left-wing proxy as fallback): how much downside is
+                       the surface pricing in relative to historical
+                       baselines. Rapid decay because tail-risk perception
+                       moves on a days horizon around catalysts. (halflife = 7d)
 
 All three emit readings as signed [-1, +1] magnitudes (default
-FileBackedSource normalization). The OCaml-side scoring pipeline (when
-its IPC writers ship) emits raw per-ticker scalar values; the adapter
-min-max normalizes cross-sectionally.
+FileBackedSource normalization). The OCaml-side scoring pipeline emits raw
+per-ticker scalar values; the adapter min-max normalizes cross-sectionally.
 
-This module exists primarily to repair a broken import in
-`sibyl.domains.equities.festina.__init__` — the package previously
-declared OCaml source classes in `__all__` without providing them,
-crashing any import of the festina equities subpackage.
+These sources carry non-zero weight in the Festina DEFAULT_WEIGHTS
+(vol_term 0.05, vrp 0.05, stress_headroom 0.10 = 20% of the composite) —
+they are live inputs, not placeholders, though gmk currently routes the
+scored output to a shadow soak (FESTINA_OCAML_MODE) pending sign-off.
 """
 
 from __future__ import annotations

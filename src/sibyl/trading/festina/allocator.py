@@ -79,6 +79,18 @@ class AllocatorConfig:
             is subtracted.
         prior_weights: Current portfolio weights for turnover calc.
             Default empty (assumes flat starting point — first allocation).
+        uncertainty_penalty_lambda: Coefficient λ ≥ 0 on prediction uncertainty.
+            Each name's effective conviction is shrunk to
+            `composite / (1 + λ · uncertainty)` before exclusion gating and
+            optimization, so a less-certain name gets less capital. Default 0.0
+            ships the feature DARK — at λ=0 the shrink factor is exactly 1.0 and
+            allocations are byte-identical to the uncertainty-unaware allocator.
+            Uncertainty can only reduce a name's effective *conviction* (the factor
+            is in (0, 1]), i.e. its relative priority in the fill — NOT necessarily
+            its final weight: total gross and per-name caps are unchanged, so the
+            freed budget is redistributed to more-certain names (a different name's
+            weight can grow). It reallocates a fixed risk budget, it does not
+            monotonically de-risk. Flip λ on only after walk-forward IC validation.
     """
 
     max_position: float = 0.05
@@ -88,6 +100,7 @@ class AllocatorConfig:
     sector_caps: dict[str, float] = field(default_factory=dict)
     turnover_penalty: float = 0.0
     prior_weights: dict[str, float] = field(default_factory=dict)
+    uncertainty_penalty_lambda: float = 0.0
 
     def __post_init__(self) -> None:
         if not 0 < self.max_position <= 1:
@@ -98,6 +111,10 @@ class AllocatorConfig:
             raise ValueError(f"max_positions must be positive or None, got {self.max_positions}")
         if self.turnover_penalty < 0:
             raise ValueError(f"turnover_penalty must be >= 0, got {self.turnover_penalty}")
+        if self.uncertainty_penalty_lambda < 0:
+            raise ValueError(
+                f"uncertainty_penalty_lambda must be >= 0, got {self.uncertainty_penalty_lambda}"
+            )
         for sector, cap in self.sector_caps.items():
             if not 0 < cap <= 1:
                 raise ValueError(f"sector_caps[{sector!r}] must be in (0, 1], got {cap}")
@@ -156,9 +173,12 @@ class ConvictionAllocator:
         """Compute target weights from conviction scores.
 
         Args:
-            scores: Ticker → ConvictionScore. Only the `composite` field
-                is used (positive = bullish; non-positive scores are
-                excluded since this is a long-only allocator).
+            scores: Ticker → ConvictionScore. The `composite` field drives
+                sizing (positive = bullish; non-positive scores are excluded
+                since this is a long-only allocator). The `uncertainty` field
+                shrinks each name's effective conviction when
+                `config.uncertainty_penalty_lambda > 0` (default 0 = ignored);
+                see `_effective_composite`.
             sector_map: Optional ticker → sector. Only consulted if
                 `config.sector_caps` is non-empty. Tickers missing from
                 the map go into the "_unmapped" sector.
@@ -174,7 +194,7 @@ class ConvictionAllocator:
         if self.config.max_positions is not None and len(candidates) > self.config.max_positions:
             sorted_candidates = sorted(
                 candidates.items(),
-                key=lambda kv: kv[1].composite,
+                key=lambda kv: self._effective_composite(kv[1]),
                 reverse=True,
             )
             keep = dict(sorted_candidates[: self.config.max_positions])
@@ -187,7 +207,9 @@ class ConvictionAllocator:
             return self._empty_result(excluded)
 
         tickers = sorted(candidates)
-        composites = np.array([candidates[t].composite for t in tickers], dtype=float)
+        composites = np.array(
+            [self._effective_composite(candidates[t]) for t in tickers], dtype=float
+        )
         prior = np.array(
             [self.config.prior_weights.get(t, 0.0) for t in tickers],
             dtype=float,
@@ -213,7 +235,7 @@ class ConvictionAllocator:
         sector_exposures = _sector_exposures(weights, sector_map)
         turnover = _turnover(weights, self.config.prior_weights)
         objective_value = float(
-            sum(scores[t].composite * w for t, w in weights.items())
+            sum(self._effective_composite(scores[t]) * w for t, w in weights.items())
             - self.config.turnover_penalty * turnover
         )
 
@@ -226,13 +248,31 @@ class ConvictionAllocator:
             solver_status=status,
         )
 
+    def _effective_composite(self, score: ConvictionScore) -> float:
+        """Conviction shrunk by prediction uncertainty.
+
+        Returns ``composite / (1 + λ · uncertainty)``. With λ=0 (the default)
+        this is ``composite`` unchanged, so the allocator is byte-identical to
+        its uncertainty-unaware form. Because uncertainty is a non-negative
+        width and λ ≥ 0, the factor is in (0, 1] — a name can only be sized
+        DOWN by being less certain, never up. Applied consistently to the
+        exclusion gate, the max-positions cut, the optimizer objective, and the
+        reported objective value so the whole allocation shares one notion of
+        effective conviction.
+        """
+        lam = self.config.uncertainty_penalty_lambda
+        if lam <= 0.0:
+            return score.composite
+        return score.composite / (1.0 + lam * max(0.0, score.uncertainty))
+
     def _initial_exclusions(self, scores: dict[str, ConvictionScore]) -> dict[str, str]:
         out: dict[str, str] = {}
         for ticker, score in scores.items():
-            if score.composite <= 0:
+            eff = self._effective_composite(score)
+            if eff <= 0:
                 # Long-only: a non-positive score has no place in the portfolio.
                 out[ticker] = "non_positive_score"
-            elif score.composite < self.config.min_conviction:
+            elif eff < self.config.min_conviction:
                 out[ticker] = "below_min_conviction"
         return out
 
