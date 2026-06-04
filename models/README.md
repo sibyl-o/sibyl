@@ -1,6 +1,6 @@
 # Model Registry
 
-Local model registry for Sibyl's prediction models. 134 registered models across 7 domains, backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking. **Retention policy:** see [`CLEANUP_POLICY.md`](CLEANUP_POLICY.md) for per-status retention rules and the `_archive/` convention.
+Local model artifacts for Sibyl's prediction models — 57 version directories on disk. The registry is **PostgreSQL-backed (ADR-011 cutover)**; `registry.json` is gitignored and no longer the source of truth (regenerate on demand via `sibyl model export-json`). Tracks full metrics, features, and lineage across 7 domains. **Retention policy:** see [`CLEANUP_POLICY.md`](CLEANUP_POLICY.md) for per-status retention rules and the `_archive/` convention.
 
 ## Status at a Glance
 
@@ -308,7 +308,7 @@ Each model version is a directory containing JSON artifacts:
 
 ```
   models/
-  ├── registry.json              ← Master catalog (134 models)
+  ├── registry.json              ← gitignored local cache; PG is the catalog SoT (ADR-011)
   │
   ├── crypto_v11/                ← Production crypto model
   │   ├── model.json             ← XGBoost model (JSON dump)
