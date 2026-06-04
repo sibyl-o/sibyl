@@ -247,3 +247,63 @@ cycle_seconds = 60
         )
         with pytest.raises(ValueError, match="no \\[\\[predictors\\]\\] entries"):
             NFLCohortShadowDaemonConfig.from_toml(config_path)
+
+
+class TestBuildPredictorsSkipsMissing:
+    """build_predictors must not abort the whole cohort when ONE member's
+    model dir is missing (gmk 2026-06-04: config listed ``nfl_bayesian`` but
+    only ``nfl_bayesian_v1`` was on disk → FileNotFoundError aborted all three
+    predictors → daemon exit-0 → Restart= storm → start-limit-hit).
+    """
+
+    def _config(self, models_root: Path) -> NFLCohortShadowDaemonConfig:
+        return NFLCohortShadowDaemonConfig(
+            cohort_version="v1",
+            models_root=models_root,
+            decisions_path=models_root / "decisions.jsonl",
+            cycle_seconds=1800,
+            predictors=(
+                {"model_id": "nfl_v3", "model_kind": "xgboost_binary"},
+                {"model_id": "nfl_bayesian", "model_kind": "bayesian"},
+                {"model_id": "nfl_v4", "model_kind": "xgboost_binary"},
+            ),
+        )
+
+    def test_missing_member_skipped_survivors_returned(self, tmp_path: Path) -> None:
+        from types import SimpleNamespace
+
+        cfg = self._config(tmp_path)
+
+        def fake_ctor(*, model_id: str, **_kw: Any) -> Any:
+            if model_id == "nfl_bayesian":
+                raise FileNotFoundError(f"model dir not found: {tmp_path / model_id}")
+            return SimpleNamespace(model_id=model_id)
+
+        with patch(
+            "sibyl.domains.shared.tabular_single_expert.TabularSingleExpertPredictor",
+            side_effect=fake_ctor,
+        ):
+            preds = NFLCohortShadowDaemon.build_predictors(cfg)
+
+        assert [p.model_id for p in preds] == ["nfl_v3", "nfl_v4"]
+
+    def test_all_missing_returns_empty(self, tmp_path: Path) -> None:
+        cfg = self._config(tmp_path)
+        with patch(
+            "sibyl.domains.shared.tabular_single_expert.TabularSingleExpertPredictor",
+            side_effect=FileNotFoundError("nope"),
+        ):
+            preds = NFLCohortShadowDaemon.build_predictors(cfg)
+        assert preds == []
+
+    def test_config_error_still_propagates(self, tmp_path: Path) -> None:
+        """A genuine config bug (unknown kind) must NOT be silently skipped —
+        only missing-model (FileNotFoundError) is recoverable.
+        """
+        cfg = self._config(tmp_path)
+        with patch(
+            "sibyl.domains.shared.tabular_single_expert.TabularSingleExpertPredictor",
+            side_effect=KeyError("unknown model_kind"),
+        ):
+            with pytest.raises(KeyError):
+                NFLCohortShadowDaemon.build_predictors(cfg)

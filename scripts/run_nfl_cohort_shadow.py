@@ -9,9 +9,11 @@ Usage::
 
     python scripts/run_nfl_cohort_shadow.py --config /etc/sibyl/paper-nfl-cohort.toml
 
-Idle on missing config — exits 0 with a logged message so the unit's
-Restart=always doesn't burn restart credits while operator stages the
-config file.
+Idle on missing config / missing models — exits 0 with a logged
+message. The systemd unit is ``Restart=on-failure`` (NOT
+``Restart=always``) precisely so a clean exit-0 idle does NOT trigger a
+restart while the operator stages the config / trains the models. Pair
+the two: exit-0-idle only avoids a restart storm under ``on-failure``.
 """
 
 from __future__ import annotations
@@ -68,15 +70,26 @@ def main(argv: list[str] | None = None) -> int:
         logger.exception("failed to load cohort config from %s", args.config)
         return 2
 
-    # Build predictors first — fail-fast if a model artifact is missing
-    # (operator runbook: run the trainer or seed_nfl_cohort.py first).
-    try:
-        predictors = NFLCohortShadowDaemon.build_predictors(
-            config,
-            bayesian_loader_cls=NFLBayesianExpert,
+    # Build predictors. build_predictors() skips members whose model
+    # artifact is missing (logs a warning) and returns the survivors, so
+    # one stale model_id no longer aborts the whole cohort. If EVERY
+    # member is missing we have nothing to run — log + exit 0 to idle.
+    # Exit 0 is safe only because the unit is Restart=on-failure (NOT
+    # Restart=always): a clean exit means "nothing staged yet", which
+    # must not burn restart credits into a start-limit-hit. (gmk
+    # 2026-06-04: the old return-0-under-Restart=always was a restart
+    # storm, the exact opposite of the docstring's stated intent.)
+    predictors = NFLCohortShadowDaemon.build_predictors(
+        config,
+        bayesian_loader_cls=NFLBayesianExpert,
+    )
+    if not predictors:
+        logger.warning(
+            "no cohort predictors loaded from %s — every member's model artifact "
+            "is missing. Idling (exit 0); run the nfl trainer / seed_nfl_cohort.py "
+            "or fix the model_ids in the config, then restart the unit.",
+            args.config,
         )
-    except FileNotFoundError as exc:
-        logger.warning("daemon load deferred: %s", exc)
         return 0
 
     runner = NFLCohortShadowRunner(

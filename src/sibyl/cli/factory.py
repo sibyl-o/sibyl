@@ -1641,6 +1641,49 @@ def _auto_generate_contracts(
     return contract_ids, contract_refresher
 
 
+def _ledger_baseline_rebase_target(
+    *,
+    paper: bool,
+    ledger_equity_cents: int,
+    kill_switch_snapshot: dict | None,
+    drawdown_snapshot: dict | None,
+    tolerance_cents: int | None = None,
+) -> int | None:
+    """Detect a checkpoint *baseline desync* and return the equity to rebase to.
+
+    Trip #324 (2026-06-04): a canonical-ledger fold
+    (``SIBYL_PAPER_LEDGER_CANONICAL=1``) — or any checkpoint write that
+    re-seeds the bankroll — can leave the kill-switch / drawdown snapshot
+    embedded in ``auxiliary_state`` on a *different equity scale* than the
+    reconciled ledger that ``from_checkpoint`` (+ ``reconcile_on_boot``)
+    produced. The snapshot's ``day_start`` / ``peak`` then describe ~$15.7k
+    while the ledger is ~$10k, so the first ``update_equity()`` computes a
+    phantom ~36% ``daily_loss`` (or drawdown) and trips on a bookkeeping
+    artifact, not a real loss. ``KillSwitch.restore_state``'s own validation
+    only guards ``peak < current`` and ``> 0`` — it cannot see this scale gap.
+
+    The detection signal is ``snapshot.current_equity`` vs the reconciled
+    ledger equity: at snapshot-write time ``current`` equalled the ledger, so
+    a post-fold divergence means the whole snapshot (peak/day_start) is stale.
+
+    Returns ``ledger_equity_cents`` when a rebase is warranted, else ``None``.
+    Paper-mode ONLY: a live trader's restored baselines must survive so a
+    genuine overnight loss still trips through ``update_equity``.
+    """
+    if not paper:
+        return None
+    snap_equity = int(
+        (kill_switch_snapshot or {}).get("current_equity_cents", 0)
+        or (drawdown_snapshot or {}).get("current_equity_cents", 0)
+    )
+    if ledger_equity_cents <= 0 or snap_equity <= 0:
+        return None
+    tol = tolerance_cents if tolerance_cents is not None else max(ledger_equity_cents // 100, 1)
+    if abs(snap_equity - ledger_equity_cents) > tol:
+        return ledger_equity_cents
+    return None
+
+
 def _restore_checkpoint(
     trader_config: LiveTraderConfig,
     pnl_tracker: PnLTracker,
@@ -1699,6 +1742,42 @@ def _restore_checkpoint(
                 "Restored drawdown monitor: peak=$%.2f, max_dd=%.1f%%",
                 aux["drawdown"].get("peak_equity_cents", 0) / 100,
                 aux["drawdown"].get("max_drawdown_pct", 0) * 100,
+            )
+
+        # Guard: paper-only checkpoint baseline-desync rebase (trip #324,
+        # 2026-06-04). When the reconciled ledger equity diverges from the
+        # restored kill-switch / drawdown snapshot scale (a canonical-ledger
+        # fold re-seeded the bankroll to $10k while the snapshot kept a stale
+        # $15.7k baseline), the first update_equity() manufactures a phantom
+        # daily_loss/drawdown trip. Rebase BOTH gates to the authoritative
+        # ledger equity so they measure real P&L, not a bookkeeping artifact.
+        rebase_to = _ledger_baseline_rebase_target(
+            paper=paper,
+            ledger_equity_cents=int(pnl_tracker.total_equity_cents),
+            kill_switch_snapshot=aux.get("kill_switch"),
+            drawdown_snapshot=aux.get("drawdown"),
+        )
+        if rebase_to is not None:
+            snap_equity = int(
+                (aux.get("kill_switch") or {}).get("current_equity_cents", 0)
+                or (aux.get("drawdown") or {}).get("current_equity_cents", 0)
+            )
+            logger.critical(
+                "Checkpoint baseline desync: snapshot equity $%.2f != reconciled "
+                "ledger equity $%.2f — rebasing kill-switch + drawdown baselines to "
+                "the ledger (prevents phantom daily_loss/drawdown trip on restore, "
+                "trip #324). Paper-mode only.",
+                snap_equity / 100,
+                rebase_to / 100,
+            )
+            risk_mgr.kill_switch.rebase_for_paper_reset(rebase_to)
+            drawdown_monitor.restore_state(
+                {
+                    "peak_equity_cents": rebase_to,
+                    "current_equity_cents": rebase_to,
+                    "max_drawdown_pct": 0.0,
+                    "last_day_equity": rebase_to,
+                }
             )
 
         # Restore tracked orders from checkpoint

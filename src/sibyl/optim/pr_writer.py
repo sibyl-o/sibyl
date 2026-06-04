@@ -166,9 +166,12 @@ def draft_pr_from_diff(
             _restore_head(head_before, None)
             return PRResult(None, branch, head_before, "checkout")
 
-        # 3. Apply the diff.
+        # 3. Apply the diff. --recount forgives wrong @@ hunk line-counts
+        # (a common LLM-diff corruption) by recomputing them from the body,
+        # so a patch that passed the caller's pre-validation `git apply
+        # --check --recount` also applies here instead of failing the parse.
         try:
-            _git("apply", "--3way", str(patch_path))
+            _git("apply", "--recount", "--3way", str(patch_path))
         except subprocess.CalledProcessError as exc:
             logger.warning("pr_writer: git apply failed: %s", exc)
             _restore_head(head_before, branch)

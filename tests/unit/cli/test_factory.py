@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from sibyl.cli.factory import (
+    _ledger_baseline_rebase_target,
     create_domain_plugin,
     create_live_trader,
     create_market_client,
@@ -1045,3 +1046,186 @@ class TestEconomicsSettlerRateCuts:
             assert cid not in settled_ids, (
                 f"{cid} unexpectedly settled — handler added without test update?"
             )
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Checkpoint baseline-desync guard (trip #324, 2026-06-04)
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestLedgerBaselineRebaseTarget:
+    """Pure detection of the checkpoint baseline desync.
+
+    A canonical-ledger fold re-seeds the paper bankroll to $10k while the
+    embedded kill-switch / drawdown snapshot keeps a stale $15.7k baseline;
+    the first update_equity() then manufactures a phantom ~36% daily_loss.
+    """
+
+    # Trip #324's exact numbers (cents).
+    _LEDGER = 1_000_000  # reconciled ledger equity ($10,000.00)
+    _STALE = 1_567_815  # kill-switch snapshot current ($15,678.15)
+
+    def test_detects_desync_returns_ledger_equity(self) -> None:
+        assert (
+            _ledger_baseline_rebase_target(
+                paper=True,
+                ledger_equity_cents=self._LEDGER,
+                kill_switch_snapshot={"current_equity_cents": self._STALE},
+                drawdown_snapshot={"current_equity_cents": self._LEDGER},
+            )
+            == self._LEDGER
+        )
+
+    def test_consistent_snapshot_is_noop(self) -> None:
+        assert (
+            _ledger_baseline_rebase_target(
+                paper=True,
+                ledger_equity_cents=self._LEDGER,
+                kill_switch_snapshot={"current_equity_cents": self._LEDGER},
+                drawdown_snapshot={"current_equity_cents": self._LEDGER},
+            )
+            is None
+        )
+
+    def test_live_mode_never_rebases(self) -> None:
+        # A real overnight loss must still trip through update_equity.
+        assert (
+            _ledger_baseline_rebase_target(
+                paper=False,
+                ledger_equity_cents=self._LEDGER,
+                kill_switch_snapshot={"current_equity_cents": self._STALE},
+                drawdown_snapshot=None,
+            )
+            is None
+        )
+
+    def test_within_tolerance_is_noop(self) -> None:
+        # A 0.5% drift (e.g. a fee or a single fill between writes) is real
+        # P&L, not a scale desync — leave it alone (tolerance is 1% default).
+        assert (
+            _ledger_baseline_rebase_target(
+                paper=True,
+                ledger_equity_cents=1_000_000,
+                kill_switch_snapshot={"current_equity_cents": 1_005_000},
+                drawdown_snapshot=None,
+            )
+            is None
+        )
+
+    def test_zero_or_missing_equity_is_noop(self) -> None:
+        assert (
+            _ledger_baseline_rebase_target(
+                paper=True,
+                ledger_equity_cents=0,
+                kill_switch_snapshot={"current_equity_cents": self._STALE},
+                drawdown_snapshot=None,
+            )
+            is None
+        )
+        assert (
+            _ledger_baseline_rebase_target(
+                paper=True,
+                ledger_equity_cents=self._LEDGER,
+                kill_switch_snapshot=None,
+                drawdown_snapshot=None,
+            )
+            is None
+        )
+
+    def test_falls_back_to_drawdown_snapshot(self) -> None:
+        # No kill-switch snapshot, but the drawdown snapshot's current is
+        # stale relative to the ledger → still detected.
+        assert (
+            _ledger_baseline_rebase_target(
+                paper=True,
+                ledger_equity_cents=self._LEDGER,
+                kill_switch_snapshot=None,
+                drawdown_snapshot={"current_equity_cents": self._STALE},
+            )
+            == self._LEDGER
+        )
+
+
+class TestRebaseClearsPhantomTrip:
+    """End-to-end on real KillSwitch + DrawdownMonitor: rebasing to the
+    reconciled ledger equity prevents the phantom daily_loss trip that
+    fired as economics kill-switch event #324.
+    """
+
+    def test_stale_baseline_trips_without_rebase(self) -> None:
+        from sibyl.risk.kill_switch import KillSwitch, KillSwitchConfig
+
+        ks = KillSwitch(
+            initial_equity_cents=1_574_265,
+            config=KillSwitchConfig(max_daily_loss_pct=0.05),
+        )
+        # Restore the stale ($15.7k-scale) snapshot from the checkpoint.
+        ks.restore_state(
+            {
+                "triggered": False,
+                "peak_equity_cents": 1_577_165,
+                "current_equity_cents": 1_567_815,
+                "day_start_equity_cents": 1_574_265,
+                "current_day": "2026-06-04",
+            }
+        )
+        # Ledger folded to $10k → first equity update manufactures the trip.
+        event = ks.update_equity(1_000_000, positions_open=0, orders_open=0)
+        assert event is not None
+        assert event.reason == "daily_loss"
+
+    def test_rebase_then_no_trip(self) -> None:
+        from sibyl.risk.drawdown_monitor import DrawdownMonitor
+        from sibyl.risk.kill_switch import KillSwitch, KillSwitchConfig
+
+        ks = KillSwitch(
+            initial_equity_cents=1_574_265,
+            config=KillSwitchConfig(max_daily_loss_pct=0.05),
+        )
+        ks.restore_state(
+            {
+                "triggered": False,
+                "peak_equity_cents": 1_577_165,
+                "current_equity_cents": 1_567_815,
+                "day_start_equity_cents": 1_574_265,
+                "current_day": "2026-06-04",
+            }
+        )
+        dd = DrawdownMonitor(initial_equity_cents=1_574_265)
+        dd.restore_state(
+            {
+                "peak_equity_cents": 1_577_165,
+                "current_equity_cents": 1_000_000,
+                "max_drawdown_pct": 0.36595,
+                "last_day_equity": 1_574_265,
+            }
+        )
+
+        target = _ledger_baseline_rebase_target(
+            paper=True,
+            ledger_equity_cents=1_000_000,
+            kill_switch_snapshot={"current_equity_cents": 1_567_815},
+            drawdown_snapshot={"current_equity_cents": 1_000_000},
+        )
+        assert target == 1_000_000
+
+        # Apply the rebase exactly as _restore_checkpoint does.
+        ks.rebase_for_paper_reset(target)
+        dd.restore_state(
+            {
+                "peak_equity_cents": target,
+                "current_equity_cents": target,
+                "max_drawdown_pct": 0.0,
+                "last_day_equity": target,
+            }
+        )
+
+        # No phantom trip now — equity matches the rebased day-start.
+        event = ks.update_equity(1_000_000, positions_open=0, orders_open=0)
+        assert event is None
+        status = ks.status()
+        assert status["day_start_equity_cents"] == 1_000_000
+        assert status["peak_equity_cents"] == 1_000_000
+        # Drawdown peak collapsed to the ledger — no phantom 36% drawdown.
+        assert dd.peak_equity_cents == 1_000_000
+        assert dd.max_drawdown_pct == 0.0
