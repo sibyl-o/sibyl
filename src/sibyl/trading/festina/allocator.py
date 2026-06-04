@@ -85,8 +85,12 @@ class AllocatorConfig:
             optimization, so a less-certain name gets less capital. Default 0.0
             ships the feature DARK — at λ=0 the shrink factor is exactly 1.0 and
             allocations are byte-identical to the uncertainty-unaware allocator.
-            Uncertainty can only ever reduce a position (the factor is in
-            (0, 1]); flip λ on only after walk-forward IC validation.
+            Uncertainty can only reduce a name's effective *conviction* (the factor
+            is in (0, 1]), i.e. its relative priority in the fill — NOT necessarily
+            its final weight: total gross and per-name caps are unchanged, so the
+            freed budget is redistributed to more-certain names (a different name's
+            weight can grow). It reallocates a fixed risk budget, it does not
+            monotonically de-risk. Flip λ on only after walk-forward IC validation.
     """
 
     max_position: float = 0.05
