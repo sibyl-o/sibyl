@@ -31,6 +31,12 @@ def client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("SIBYL_AUTH_DISABLED", "1")
     monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
     monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
+    # The macro panel now also sources the static shared FOMC/CPI/Jobs/GDP
+    # calendar — empty them by default so the operator-JSON-overlay tests are
+    # deterministic (a real release falling within 24h of the test run would
+    # otherwise change item counts). test_macro_from_shared_calendar re-patches.
+    for name in ("FOMC_DATES", "CPI_DATES", "JOBS_DATES", "GDP_DATES"):
+        monkeypatch.setattr(f"sibyl.domains.shared.calendar.{name}", [], raising=False)
 
     from sibyl.monitoring.auth import reload_keys
 
@@ -116,18 +122,33 @@ def test_macro_within_24h(client, project_root: Path) -> None:
     assert macro["items"][0]["event"] == "FOMC decision"
 
 
-def test_macro_missing_reported_as_status(client) -> None:
+def test_macro_no_overlay_is_ok_and_empty(client) -> None:
+    # No operator JSON + calendar patched empty → status "ok" (the panel always
+    # sources the shared calendar now), items empty. (Was "missing".)
     resp = client.get("/api/portal/calendar/24h")
     body = resp.json()
-    assert body["macro"]["status"] == "missing"
+    assert body["macro"]["status"] == "ok"
     assert body["macro"]["items"] == []
 
 
-def test_macro_corrupt_reports_status(client, project_root: Path) -> None:
+def test_macro_corrupt_overlay_ignored(client, project_root: Path) -> None:
+    # A corrupt operator overlay is logged + skipped, not surfaced — the shared
+    # calendar still drives the panel (here patched empty → items []).
     (project_root / "data" / "macro_calendar.json").write_text("not json")
     resp = client.get("/api/portal/calendar/24h")
     body = resp.json()
-    assert body["macro"]["status"] == "corrupt"
+    assert body["macro"]["status"] == "ok"
+    assert body["macro"]["items"] == []
+
+
+def test_macro_from_shared_calendar(client, monkeypatch) -> None:
+    # A FOMC date within the 24h window surfaces from the shared calendar with
+    # no operator JSON at all.
+    soon = datetime.now(UTC) + timedelta(hours=8)
+    monkeypatch.setattr("sibyl.domains.shared.calendar.FOMC_DATES", [soon])
+    macro = client.get("/api/portal/calendar/24h").json()["macro"]
+    assert macro["status"] == "ok"
+    assert any("FOMC" in it["event"] for it in macro["items"])
 
 
 def test_macro_supports_top_level_list_shape(client, project_root: Path) -> None:

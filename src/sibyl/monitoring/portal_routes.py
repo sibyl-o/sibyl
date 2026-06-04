@@ -4810,14 +4810,45 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             ) as exc:
                 timers = {"status": "error", "detail": str(exc), "items": []}
 
-        # ── macro events from data/macro_calendar.json (operator-curated).
-        macro: dict[str, Any] = {"status": "missing", "items": []}
+        # ── macro events: the shared FOMC/CPI/Jobs/GDP release calendar (static
+        # dated releases — sibyl.domains.shared.calendar) PLUS any operator-curated
+        # data/macro_calendar.json overlay. Previously read ONLY the operator JSON,
+        # which doesn't exist on gmk → the macro panel was permanently empty even
+        # with a FOMC decision tomorrow.
+        upcoming_macro: list[dict[str, Any]] = []
+        try:
+            from sibyl.domains.shared.calendar import (
+                CPI_DATES,
+                FOMC_DATES,
+                GDP_DATES,
+                JOBS_DATES,
+            )
+
+            for label, dates in (
+                ("FOMC rate decision", FOMC_DATES),
+                ("CPI release", CPI_DATES),
+                ("Jobs report", JOBS_DATES),
+                ("GDP release", GDP_DATES),
+            ):
+                for d in dates:
+                    dt = d if d.tzinfo is not None else d.replace(tzinfo=UTC)
+                    if now <= dt <= cutoff:
+                        upcoming_macro.append(
+                            {
+                                "event": label,
+                                "domain": "economics",
+                                "at": dt.isoformat(),
+                                "hours_until": round((dt - now).total_seconds() / 3600.0, 1),
+                            }
+                        )
+        except Exception as exc:  # noqa: BLE001 — calendar is best-effort
+            logger.debug("calendar/24h: shared macro calendar unavailable: %s", exc)
+
         macro_path = data_dir / "macro_calendar.json"
         if macro_path.is_file():
             try:
                 raw = json.loads(macro_path.read_text())
                 events = raw if isinstance(raw, list) else raw.get("events", [])
-                upcoming_macro: list[dict[str, Any]] = []
                 for e in events:
                     if not isinstance(e, dict):
                         continue
@@ -4840,10 +4871,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                             "hours_until": round((at_dt - now).total_seconds() / 3600.0, 1),
                         }
                     )
-                upcoming_macro.sort(key=lambda x: x["at"])
-                macro = {"status": "ok", "items": upcoming_macro}
             except (OSError, json.JSONDecodeError) as exc:
-                macro = {"status": "corrupt", "detail": str(exc), "items": []}
+                logger.debug("calendar/24h: operator macro overlay unreadable: %s", exc)
+        upcoming_macro.sort(key=lambda x: x["at"])
+        macro: dict[str, Any] = {"status": "ok", "items": upcoming_macro}
 
         return {
             "generated_at": now.isoformat(),
