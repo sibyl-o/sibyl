@@ -262,14 +262,25 @@ def _handle_transient(
 def _maybe_request_pr_approval(
     task: DispatchTask, pr_url: str, *, reason: str, green: bool
 ) -> None:
-    """Enqueue a ``PR`` chat-action so the operator can tap ✅ Merge / ❌ Close
-    in Telegram. Fail-soft: a chat_ops/DB hiccup must never fail the task —
-    the PR is already open, the worst case is no ping (the PR waits for a
-    manual look)."""
+    """Enqueue a ``PR`` chat-action (audit) and send a one-way Telegram
+    notification so the operator can approve it through OpenClaw.
+
+    Why one-way + a command (not inline buttons): OpenClaw's gateway owns
+    Telegram ``getUpdates`` on the shared bot, and Telegram permits only one
+    ``getUpdates`` consumer per token — so we can't run our own callback
+    poller. Instead the operator replies the printed
+    ``sibyl chatops resolve <id> --confirm/--deny`` line to the bot;
+    OpenClaw's Claude agent (coding profile, in this repo) runs it; the
+    ``sibyl chatops consume`` minute-cron then merges/closes. ``sendMessage``
+    is fine — only ``getUpdates`` conflicts.
+
+    Fail-soft throughout: the PR is already open, so the worst case is no
+    ping (it waits for a manual look) — never fail the task on a notify hiccup.
+    """
     try:
         from sibyl.chat_ops.actions import ChatActions
 
-        ChatActions().request(
+        action_id = ChatActions().request(
             "PR",
             {
                 "pr_url": pr_url,
@@ -281,13 +292,39 @@ def _maybe_request_pr_approval(
             requested_by="auto-dev",
             expires_in_seconds=PR_APPROVAL_EXPIRY_S,
         )
-        logger.info(
-            "dispatch %d: requested Telegram PR approval (reason=%s)", task.dispatch_id, reason
-        )
-    except Exception:  # noqa: BLE001 — never fail the task on a notify hiccup
+    except Exception:  # noqa: BLE001 — never fail the task on a chat_ops hiccup
         logger.warning(
             "dispatch %d: could not enqueue PR approval", task.dispatch_id, exc_info=True
         )
+        return
+
+    try:
+        from sibyl.chat_ops.telegram_sender import send_telegram_text
+
+        gate = "✅ green" if green else "❌ RED"
+        msg = (
+            f"🔵 autodev PR needs review (gate {gate}, {reason})\n"
+            f"dispatch {task.dispatch_id}: {_truncate(task.subtask_brief, 100)}\n"
+            f"{pr_url}\n\n"
+            f"Merge → reply:\n  sibyl chatops resolve {action_id} --confirm\n"
+            f"Close → reply:\n  sibyl chatops resolve {action_id} --deny"
+        )
+        # parse_mode=None keeps the resolve command copy-pasteable (no
+        # Markdown escaping of the URL / flags).
+        res = send_telegram_text(msg, parse_mode=None)
+        if not res.ok:
+            logger.warning(
+                "dispatch %d: PR approval notify failed: %s", task.dispatch_id, res.error
+            )
+    except Exception:  # noqa: BLE001
+        logger.warning("dispatch %d: PR approval notify raised", task.dispatch_id, exc_info=True)
+
+    logger.info(
+        "dispatch %d: PR approval enqueued (action %d, reason=%s)",
+        task.dispatch_id,
+        action_id,
+        reason,
+    )
 
 
 # ---------------------------------------------------------------------------
