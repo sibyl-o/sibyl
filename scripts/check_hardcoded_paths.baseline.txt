@@ -1,0 +1,23 @@
+# Baseline of grandfathered hardcoded absolute-path literals in
+# src/sibyl/**. Each entry is a ``/home/sibyl`` or ``/Users/`` path
+# that predates the AD-17 guard. New literals fail CI; fix them by
+# anchoring on REPO_ROOT, an env var, or Path.home().
+# Each entry: ``<repo-relative-path>::<path-literal>``.
+# Regenerate after a cleanup: scripts/check_hardcoded_paths.py --write-baseline
+src/sibyl/auditing/checks/config.py::/home/sibyl/
+src/sibyl/auditing/checks/config.py::/home/sibyl/.openclaw/openclaw.json
+src/sibyl/auditing/checks/runtime.py::/home/sibyl/claude-routines/logs
+src/sibyl/cli/status_cli.py::/home/sibyl/claude-routines/logs
+src/sibyl/learning/claude_print_invoker.py::/home/sibyl/.local/bin/claude
+src/sibyl/learning/kill_switch_investigator.py::/home/sibyl/sibyl
+src/sibyl/learning/kill_switch_investigator.py::/home/sibyl/sibyl/scripts/lib/telegram_notify.sh
+src/sibyl/learning/lessons_vector.py::/home/sibyl/sibyl/data/lessons_vector.lance
+src/sibyl/learning/playbook_vector.py::/home/sibyl/sibyl/data/playbooks_vector.lance
+src/sibyl/learning/trajectory_index.py::/home/sibyl/sibyl/data/trajectories_vector.lance
+src/sibyl/mcp/server.py::/home/sibyl/sibyl/.venv/bin/sibyl-mcp
+src/sibyl/mcp/server.py::/home/sibyl/sibyl/data/signal_registry.json
+src/sibyl/monitoring/portal_routes.py::/home/sibyl/claude-routines/logs
+src/sibyl/monitoring/portal_routes.py::/home/sibyl/gh-runner/_diag
+src/sibyl/monitoring/portal_routes.py::/home/sibyl/gh-runner/_diag/
+src/sibyl/monitoring/portal_routes.py::/home/sibyl/gh-runner/_diag/.
+src/sibyl/trading/funding_orchestrator.py::/home/sibyl/sibyl/.venv/bin/sibyl
