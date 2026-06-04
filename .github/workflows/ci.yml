@@ -227,6 +227,22 @@ jobs:
       # so there's no 8-way GPU-init race. The dedicated test-deep job keeps the
       # GPU. (CI audit 2026-06-04.)
       SIBYL_DEVICE: cpu
+      # The warm R worker (sibyl.ipc.r_bridge) is a best-effort accelerator for
+      # CVaR-EVT / GARCH / copula / cointegration — every caller falls back to
+      # NumPy/scipy when it's absent. By default the worker spawns under the
+      # project .Rprofile, which activates renv and ISOLATES .libPaths() to the
+      # gitignored renv/library/ — wiped on every `actions/checkout` (clean:true).
+      # On a wiped runner the worker (a) re-bootstraps renv per spawn and (b) dies
+      # at its startup `library(jsonlite)`/`library(evd)`; r_bridge then re-spawns
+      # 3x, and the cumulative bootstrap cost blows the 60s test-timeout (the R
+      # worker's correctness path is fine — scipy fallback — this is purely a SPEED
+      # failure). Disabling the renv autoloader makes the worker resolve jsonlite/
+      # evd/urca from the runner's USER R library (confirmed present) — fast start,
+      # no bootstrap, no isolation. rugarch/copula aren't in the user lib so those
+      # stay on graceful fallback, exactly as they already were. Production is
+      # unaffected (gmk services don't set this; they keep renv for the renv-lib
+      # rugarch/copula). Full root cause + alternatives: issue #758.
+      RENV_CONFIG_AUTOLOADER_ENABLED: 'FALSE'
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:

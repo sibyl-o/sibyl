@@ -117,3 +117,11 @@ pre-push: check
 # the matching local claude/* branches (origin copies preserved).
 session-gc *ARGS:
     ./scripts/gc-claude-sessions.sh {{ARGS}}
+
+# Examples:
+#   just safe-merge          # gate + squash-merge current branch's PR
+#   just safe-merge 678      # gate + squash-merge PR #678
+#   just safe-merge 678 --force        # override the gate
+# Merge a PR only if its required checks are green (integration=advisory). See docs/runbooks/safe-merge.md.
+safe-merge *ARGS:
+    ./scripts/safe-merge.sh {{ARGS}}

@@ -13,9 +13,11 @@ EnvironmentFile=/etc/sibyl/env
 # Opt-in: default 0 so a stray daemon-reload can't start draining/merging.
 # Flipped on the host via a drop-in (systemctl --user edit), not committed.
 Environment=SIBYL_DISPATCH_WORKER=0
-# Complement-mode auto-merge: safe-path + green PRs squash-merge silently;
-# anything else opens a PR + pings the operator (Telegram via OpenClaw).
-Environment=SIBYL_AUTODEV_AUTOMERGE=1
+# PR-only policy (2026-06-04): autodev opens a green-and-ready PR and ALWAYS
+# leaves it for human review/merge (+ a Telegram tap-to-approve ping) — no
+# unattended auto-merge. Flip to =1 to re-enable complement-mode safe-path
+# auto-merge (safe-path + green PRs squash-merge silently).
+Environment=SIBYL_AUTODEV_AUTOMERGE=0
 Environment=PATH=/home/sibyl/.nvm/versions/node/v24.15.0/bin:/home/sibyl/sibyl/.venv/bin:/home/sibyl/.local/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/dispatch_listener.py
