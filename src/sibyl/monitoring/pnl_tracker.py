@@ -127,6 +127,11 @@ class PnLTracker:
         # Unrealized P&L (updated externally via update_positions)
         self._unrealized_pnl_cents = 0
 
+        # Per-position last mark (per-unit, cents), captured during
+        # mark-to-market so save_checkpoint can persist it → the positions
+        # ledger shows market VALUE, not just cost basis (paper-MTM gap).
+        self._position_marks: dict[str, int] = {}
+
         # Daily tracking
         self._day_start_equity_cents = initial_equity_cents
 
@@ -311,6 +316,10 @@ class PnLTracker:
                 )
                 continue
             is_equity = pos.side in (Side.BUY, Side.SELL)
+            # Per-unit mark for the ledger: YES/equity mark at the quoted price;
+            # a NO contract is worth (100 − YES). Persisted by save_checkpoint so
+            # the Positions page can show market value, not just cost basis.
+            self._position_marks[cid] = (100 - price) if pos.side == Side.NO else price
             for entry_price, lot_qty in pos.fills_fifo:
                 if is_equity:
                     if pos.side == Side.BUY:
@@ -666,6 +675,9 @@ class PnLTracker:
                     "side": pos.side.value,
                     "quantity": pos.quantity,
                     "fills_fifo": list(pos.fills_fifo),
+                    # Last mark-to-market price (per-unit cents), if priced this
+                    # session. None when never marked → ledger leaves it unmarked.
+                    "mark_cents": self._position_marks.get(cid),
                 }
 
         # Append equity snapshot for Sharpe/Sortino calculation
