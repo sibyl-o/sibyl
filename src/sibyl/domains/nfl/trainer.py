@@ -186,6 +186,14 @@ class NFLModelTrainer:
             return pd.DataFrame()
 
         result = pd.DataFrame(all_features).set_index("game_id")
+        # `all_features` is appended in as_completed() (thread-completion) order,
+        # which is nondeterministic. Restore the original games_df submission
+        # order so the downstream temporal split + early-stopping carve-out slice
+        # are deterministic — otherwise X_train can land a single class and the
+        # trainer raises "y_train has 1 unique classes" (a recurring CI flake).
+        result = result.reindex(
+            [gid for gid in games_df["game_id"] if gid in result.index]
+        )
 
         # Path 1D: inject FeatureStore-adopted candidates so retrains
         # can pick up auto-promoted DSL features (Wedge 3A loop closure).

@@ -34,7 +34,12 @@ concurrency:
   # so the old literal `ci-` prefix produced the redundant group
   # "ci-CI-refs/heads/main". Dropped.
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Cancel superseded PR runs, but NEVER main pushes: the autonomous dev loop
+  # pushes to main in bursts, and cancel-in-progress was cancelling each main
+  # commit's CI as the next landed — every main commit must run to completion so
+  # the run history is a real audit trail (and the dashboard MAIN tile isn't a
+  # false-red "cancelled"). 2026-06-04.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Caching strategy (Phase L.24, consolidated 2026-05-29):
 #   - The UV_CACHE_DIR + setup-uv + ``.venv`` cache + cache-hit-gated

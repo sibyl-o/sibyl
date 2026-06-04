@@ -741,20 +741,30 @@ def _compute_dispatcher_split(runs: list[dict[str, Any]], now_epoch: float) -> d
     on /cicd shows only the ``real`` count; the subtitle surfaces
     ``dispatcher`` so operators can see (but not be mislead by) the
     feedback-loop volume.
+
+    Only ``failure``/``timed_out`` count as failures. ``cancelled`` is the
+    autonomous-dev-loop's concurrency auto-cancel (a newer push superseded the
+    run) — working-as-designed, not a failure — and is surfaced separately so it
+    doesn't inflate the headline (the "65% failure" false-red).
     """
     cutoff = now_epoch - 24 * 3600
     real = 0
     dispatcher = 0
+    cancelled = 0
     for r in runs:
         if (_parse_iso(r.get("createdAt")) or 0) < cutoff:
             continue
-        if r.get("conclusion") not in ("failure", "cancelled", "timed_out"):
+        concl = r.get("conclusion")
+        if concl == "cancelled":
+            cancelled += 1
+            continue
+        if concl not in ("failure", "timed_out"):
             continue
         if (r.get("workflowName") or r.get("name") or "") in DISPATCHER_WORKFLOWS:
             dispatcher += 1
         else:
             real += 1
-    return {"real": real, "dispatcher": dispatcher}
+    return {"real": real, "dispatcher": dispatcher, "cancelled": cancelled}
 
 
 def _compute_cost_estimate(runs: list[dict[str, Any]]) -> dict[str, float | int]:
@@ -1157,10 +1167,18 @@ async def _read_cicd_payload(project_root: Path | None = None) -> dict[str, Any]
                     "duration_p95_ms": _p95(completed_durations),
                     "runs_24h": len(last24),
                     "success_24h": ok24,
+                    # Real failures only. `cancelled` is almost always a
+                    # concurrency auto-cancel (a newer push superseded the run) —
+                    # working-as-designed, NOT a failure. Counting it as fail made
+                    # the dashboard read ~65% (11/17) when the true failure rate
+                    # was a few percent. Surface cancellations separately.
                     "fail_24h": sum(
                         1
                         for r in last24
-                        if r.get("conclusion") in ("failure", "cancelled", "timed_out")
+                        if r.get("conclusion") in ("failure", "timed_out")
+                    ),
+                    "cancelled_24h": sum(
+                        1 for r in last24 if r.get("conclusion") == "cancelled"
                     ),
                 }
             )
