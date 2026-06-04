@@ -59,7 +59,7 @@ prefect = ["prefect>=3.7.3", "pydocket>=0.21.1"]
 # also run under Prefect 3.x for forward compatibility.
 orchestration = ["prefect>=3.7.3", "pydocket>=0.21.1"]
 duckdb = ["duckdb>=1.5.3"]
-mlb = ["pybaseball>=2.2"]
+mlb = ["pybaseball>=2.2.7"]
 crypto-ml = ["hmmlearn>=0.3.3", "lightgbm>=4.6.0", "catboost>=1.2.10", "shap>=0.52.0"]
 deep = [
     # CVE-2026-24747 (CVSS 9.8 torch.load() pickle bypass) is patched in
