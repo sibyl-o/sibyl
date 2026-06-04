@@ -282,15 +282,44 @@ def compute_sleep(
     return float(ladder[idx]) + jitter
 
 
+_DEFAULT_AUTODEV_EFFORT = "max"
+
+
+def resolve_effort() -> str | None:
+    """Reasoning-effort level for auto-dev turns, passed to ``claude --effort``.
+
+    Defaults to ``max`` — the deepest reasoning tier, which the docs note has
+    *no constraint on token spending*. That's acceptable here because the
+    TODOS.md queue bounds how many tasks ever run, so the per-task spend is
+    the operator's deliberate choice, not an unbounded loop.
+
+    Override per host with ``SIBYL_AUTODEV_EFFORT``: set ``high``/``xhigh`` to
+    dial back, or ``auto`` (also ``default``/``none``/empty) to fall back to
+    the model + settings default and emit no ``--effort`` flag at all.
+    """
+    raw = os.environ.get("SIBYL_AUTODEV_EFFORT", _DEFAULT_AUTODEV_EFFORT).strip()
+    if not raw or raw.lower() in {"auto", "default", "none"}:
+        return None
+    return raw
+
+
 def build_cmd(
     brief: str,
     *,
     resume: bool,
     claude_bin: str,
     output_format: str = "json",
+    effort: str | None = None,
 ) -> list[str]:
     """Construct the headless claude argv. ``resume`` continues the most
-    recent conversation in ``cwd`` so iterate-to-green keeps context."""
+    recent conversation in ``cwd`` so iterate-to-green keeps context.
+
+    ``effort`` (``low``/``medium``/``high``/``xhigh``/``max``) sets the
+    reasoning-effort tier for the turn via ``--effort``; ``None`` omits the
+    flag and leaves the model + settings default in place. Each headless
+    ``claude -p`` call is its own one-shot session, so the level applies in
+    full to that task (the "max is session-only" interactive caveat is moot).
+    """
     cmd = [claude_bin]
     if resume:
         cmd.append("--continue")
@@ -301,6 +330,8 @@ def build_cmd(
         output_format,
         "--dangerously-skip-permissions",
     ]
+    if effort:
+        cmd += ["--effort", effort]
     return cmd
 
 
@@ -362,7 +393,7 @@ def run_claude_resilient(
     jitter_fn = jitter_fn or (lambda: random.uniform(0, _MAX_JITTER_S))  # noqa: S311
 
     claude_bin = resolve_claude_bin()
-    cmd = build_cmd(brief, resume=resume, claude_bin=claude_bin)
+    cmd = build_cmd(brief, resume=resume, claude_bin=claude_bin, effort=resolve_effort())
 
     waited = 0.0
     attempt = 0
