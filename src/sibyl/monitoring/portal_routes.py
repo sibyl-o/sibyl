@@ -6500,7 +6500,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             )
             for t in ops_tickets[:5]:
                 payload = t.payload or {}
-                unit = payload.get("unit") or "unknown"
+                unit = payload.get("unit")
+                if not unit:
+                    # No unit → "unknown failed (failed)" with a dead restart
+                    # action; skip rather than surface an unactionable topbar item.
+                    continue
                 cause = payload.get("cause_hint") or payload.get("sub_state") or "failed"
                 items.append(
                     {
