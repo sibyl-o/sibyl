@@ -482,7 +482,11 @@ class TestDashboardReadsState:
             INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
-        (data_dir / "paper_equities_state.json").write_text(json.dumps(state))
+        # #745 retired the bare paper_equities_state.json as a dashboard source
+        # (PR #683 repointed the equities book to the horizon cohorts). The
+        # dashboard's read_paper_states() now reads paper_equities_<H>_state.json
+        # (glob), so seed a cohort file or the dashboard reads zero equities.
+        (data_dir / "paper_equities_250d_state.json").write_text(json.dumps(state))
 
         reader = DashboardDataReader(project_root=tmp_path)
         states = reader.read_paper_states()
@@ -516,7 +520,11 @@ class TestDashboardReadsState:
             INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
-        (data_dir / "paper_equities_state.json").write_text(json.dumps(state))
+        # #745 retired the bare paper_equities_state.json as a dashboard source
+        # (PR #683 repointed the equities book to the horizon cohorts). The
+        # dashboard's read_paper_states() now reads paper_equities_<H>_state.json
+        # (glob), so seed a cohort file or the dashboard reads zero equities.
+        (data_dir / "paper_equities_250d_state.json").write_text(json.dumps(state))
 
         reader = DashboardDataReader(project_root=tmp_path)
         states = reader.read_paper_states()
@@ -536,7 +544,11 @@ class TestDashboardReadsState:
             INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
-        (data_dir / "paper_equities_state.json").write_text(json.dumps(state))
+        # #745 retired the bare paper_equities_state.json as a dashboard source
+        # (PR #683 repointed the equities book to the horizon cohorts). The
+        # dashboard's read_paper_states() now reads paper_equities_<H>_state.json
+        # (glob), so seed a cohort file or the dashboard reads zero equities.
+        (data_dir / "paper_equities_250d_state.json").write_text(json.dumps(state))
 
         reader = DashboardDataReader(project_root=tmp_path)
         states = reader.read_paper_states()
@@ -557,7 +569,11 @@ class TestDashboardReadsState:
             INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
-        (data_dir / "paper_equities_state.json").write_text(json.dumps(state))
+        # #745 retired the bare paper_equities_state.json as a dashboard source
+        # (PR #683 repointed the equities book to the horizon cohorts). The
+        # dashboard's read_paper_states() now reads paper_equities_<H>_state.json
+        # (glob), so seed a cohort file or the dashboard reads zero equities.
+        (data_dir / "paper_equities_250d_state.json").write_text(json.dumps(state))
 
         reader = DashboardDataReader(project_root=tmp_path)
         states = reader.read_paper_states()
@@ -579,7 +595,11 @@ class TestDashboardReadsState:
             INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
-        (data_dir / "paper_equities_state.json").write_text(json.dumps(state))
+        # #745 retired the bare paper_equities_state.json as a dashboard source
+        # (PR #683 repointed the equities book to the horizon cohorts). The
+        # dashboard's read_paper_states() now reads paper_equities_<H>_state.json
+        # (glob), so seed a cohort file or the dashboard reads zero equities.
+        (data_dir / "paper_equities_250d_state.json").write_text(json.dumps(state))
 
         reader = DashboardDataReader(project_root=tmp_path)
         states = reader.read_paper_states()
@@ -634,7 +654,11 @@ class TestDashboardAPISchemas:
             INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
-        (data_dir / "paper_equities_state.json").write_text(json.dumps(state))
+        # #745 retired the bare paper_equities_state.json as a dashboard source
+        # (PR #683 repointed the equities book to the horizon cohorts). The
+        # dashboard's read_paper_states() now reads paper_equities_<H>_state.json
+        # (glob), so seed a cohort file or the dashboard reads zero equities.
+        (data_dir / "paper_equities_250d_state.json").write_text(json.dumps(state))
 
         # Create a minimal model registry (dict format: {model_id: entry})
         models_dir = tmp_path / "models"
