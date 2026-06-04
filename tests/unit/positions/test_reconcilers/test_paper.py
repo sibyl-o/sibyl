@@ -63,6 +63,8 @@ def fake_ledger() -> MagicMock:
     led = MagicMock()
     led.upsert.return_value = 0
     led.apply_broker_truth.return_value = True
+    # Default: no pre-existing ledger rows → orphan-close pass is a no-op.
+    led.snapshot.return_value = []
     return led
 
 
@@ -154,6 +156,67 @@ class TestReconcile:
         # (positions stay unmarked, ledger renders "—" for value).
         PaperStateReconciler(data_dir=state_dir, ledger=fake_ledger).reconcile()
         assert fake_ledger.apply_mark.call_count == 0
+
+    def test_orphan_ledger_rows_are_zeroed(
+        self, tmp_path: Path, fake_ledger: MagicMock
+    ) -> None:
+        # The crypto state file self-prunes: an expired bracket vanishes from the
+        # file rather than being written as a quantity:0 close, so its ledger row
+        # would freeze open forever. The reconciler must zero any open ledger row
+        # the file no longer reports (the 96 expired KXBTC-26JUN0407 brackets bug).
+        from types import SimpleNamespace
+
+        # File reports only the live bracket B.
+        (tmp_path / "paper_crypto_state.json").write_text(
+            json.dumps(
+                {
+                    "positions": {
+                        "KXBTC-26JUN0416-B63750": {
+                            "side": "yes",
+                            "quantity": 100,
+                            "fills_fifo": [[47, 100]],
+                        }
+                    }
+                }
+            )
+        )
+        # Ledger still has an expired orphan A plus the live B. The orphan pass
+        # only reads .contract_id/.side, so a lightweight stub suffices.
+        a = SimpleNamespace(contract_id="KXBTC-26JUN0407-B62150", side="NO")  # orphan
+        b = SimpleNamespace(contract_id="KXBTC-26JUN0416-B63750", side="YES")  # present
+        fake_ledger.snapshot.return_value = [a, b]
+
+        result = PaperStateReconciler(data_dir=tmp_path, ledger=fake_ledger).reconcile()
+
+        assert result.rows_orphaned == 1
+        # The orphan A was upserted to local_qty=0 and broker-truthed to 0.
+        zero_upserts = [
+            c for c in fake_ledger.upsert.call_args_list
+            if c.kwargs.get("contract_id") == "KXBTC-26JUN0407-B62150"
+        ]
+        assert len(zero_upserts) == 1
+        assert zero_upserts[0].kwargs["local_qty"] == 0
+        zero_broker = [
+            c for c in fake_ledger.apply_broker_truth.call_args_list
+            if c.kwargs.get("contract_id") == "KXBTC-26JUN0407-B62150"
+        ]
+        assert len(zero_broker) == 1
+        assert zero_broker[0].kwargs["broker_qty"] == 0
+
+    def test_missing_file_does_not_orphan_close(
+        self, tmp_path: Path, fake_ledger: MagicMock
+    ) -> None:
+        # A transiently-missing state file must be a no-op, never a mass-close —
+        # even if the ledger has open rows for that account.
+        from types import SimpleNamespace
+
+        fake_ledger.snapshot.return_value = [
+            SimpleNamespace(contract_id="KXBTC-26JUN0416-B63750", side="YES")
+        ]
+        # No paper_*_state.json files at all in tmp_path.
+        result = PaperStateReconciler(data_dir=tmp_path, ledger=fake_ledger).reconcile()
+        assert result.rows_orphaned == 0
+        fake_ledger.upsert.assert_not_called()
 
 
 class TestMarkToMarket:

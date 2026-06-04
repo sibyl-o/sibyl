@@ -220,5 +220,47 @@ class PaperStateReconciler(Reconciler):
                     logger.warning("paper-state: %s", msg)
                     result.errors.append(msg)
 
+            # Orphan-close pass: the paper state file self-prunes — a position
+            # that settled/expired or rolled to the next intraday event is
+            # simply ABSENT from the file (PnLTracker.save_checkpoint only
+            # serializes quantity>0), never written as a quantity:0 close. Before
+            # this pass the reconciler only ever upserted positions PRESENT in
+            # the file, so a vanished position's ledger row froze forever at
+            # local_qty>0 / broker_qty>0 / mark=NULL — exactly the 96 expired
+            # KXBTC-26JUN0407 brackets that drove the stale "8.5h ago" red badge
+            # and "—" value on the Positions page. Zero BOTH qtys so
+            # snapshot(open_only=True) drops the row.
+            #
+            # Guarded by the `if not path.is_file(): continue` skip above: a
+            # transiently-missing state file is a no-op, never a mass-close.
+            seen = {(p.contract_id, p.side) for p in positions}
+            try:
+                for pos in self._ledger.snapshot(account=account, open_only=True):
+                    if (pos.contract_id, pos.side) in seen:
+                        continue
+                    self._ledger.upsert(
+                        domain=domain,
+                        account=account,
+                        broker=broker,
+                        contract_id=pos.contract_id,
+                        side=pos.side,
+                        local_qty=0,
+                        local_basis_cents=0,
+                        source=self.name,
+                    )
+                    self._ledger.apply_broker_truth(
+                        account=account,
+                        contract_id=pos.contract_id,
+                        side=pos.side,
+                        broker_qty=0,
+                        broker_basis_cents=0,
+                        ts=broker_ts,
+                    )
+                    result.rows_orphaned += 1
+            except Exception as exc:  # noqa: BLE001
+                msg = f"{account}: orphan-close pass failed: {exc}"
+                logger.warning("paper-state: %s", msg)
+                result.errors.append(msg)
+
         result.finished_at = datetime.now(UTC)
         return result
