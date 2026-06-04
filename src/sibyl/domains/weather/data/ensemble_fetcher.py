@@ -175,12 +175,11 @@ class EnsembleFetcher:
             result.temp_high_mean = _mean(highs)
             result.temp_high_std = _std(highs)
             sorted_h = sorted(highs)
-            n = len(sorted_h)
-            result.temp_high_p10 = sorted_h[max(0, int(n * 0.1))]
-            result.temp_high_p25 = sorted_h[max(0, int(n * 0.25))]
-            result.temp_high_p50 = sorted_h[n // 2]
-            result.temp_high_p75 = sorted_h[min(n - 1, int(n * 0.75))]
-            result.temp_high_p90 = sorted_h[min(n - 1, int(n * 0.9))]
+            result.temp_high_p10 = _percentile(sorted_h, 0.10)
+            result.temp_high_p25 = _percentile(sorted_h, 0.25)
+            result.temp_high_p50 = _percentile(sorted_h, 0.50)
+            result.temp_high_p75 = _percentile(sorted_h, 0.75)
+            result.temp_high_p90 = _percentile(sorted_h, 0.90)
             result.temp_high_skew = _skewness(highs)
 
         # Temperature low
@@ -245,6 +244,27 @@ class EnsembleFetcher:
 
 def _mean(values: list[float]) -> float:
     return sum(values) / len(values) if values else 0.0
+
+
+def _percentile(sorted_values: list[float], q: float) -> float:
+    """Linear-interpolated percentile of an already-sorted list.
+
+    q is a fraction in [0, 1]. Avoids the int(n*q) truncation bias (e.g.
+    n=31, q=0.10 -> index 3 = ~12.9th pctile) by interpolating between the
+    two bracketing order statistics.
+    """
+    n = len(sorted_values)
+    if n == 0:
+        return 0.0
+    if n == 1:
+        return sorted_values[0]
+    rank = q * (n - 1)
+    lo = int(math.floor(rank))
+    hi = int(math.ceil(rank))
+    if lo == hi:
+        return sorted_values[lo]
+    frac = rank - lo
+    return sorted_values[lo] * (1 - frac) + sorted_values[hi] * frac
 
 
 def _std(values: list[float]) -> float:
