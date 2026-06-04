@@ -388,3 +388,26 @@ class TestTokenChatResolution:
         )
         assert ts._resolve_token(None) is None
         assert ts._openclaw_telegram() == {}
+
+    def test_openclaw_fallback_neutralized_by_default(self) -> None:
+        """Regression — 2026-06-03 red main (PR #674).
+
+        The self-hosted CI runners carry a real ``~/.openclaw/openclaw.json``.
+        A guard test that only ``delenv("TELEGRAM_BOT_TOKEN")`` then asserts a
+        "missing token" error used to fall through to that file, resolve a live
+        token, skip the guard, and dispatch a real POST — which ``--disable-socket``
+        turned into a SocketBlockedError. The root conftest autouse scrubber now
+        repoints ``_OPENCLAW_CONFIG`` at a guaranteed-absent path so "no env
+        token" genuinely means "no token". This test does NOT touch the attr —
+        it asserts the *ambient* (fixture-provided) state, so it fails on any
+        machine where the fallback is reachable.
+        """
+        import os
+
+        from sibyl.chat_ops import telegram_sender as ts
+
+        assert not os.path.exists(ts._OPENCLAW_CONFIG)
+        # env scrubber removed TELEGRAM_*; file fallback is neutralized → no leak.
+        assert ts._openclaw_telegram() == {}
+        assert ts._resolve_token(None) is None
+        assert ts._resolve_chat_id(None) is None

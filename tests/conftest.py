@@ -10,6 +10,7 @@ Override with: SIBYL_TEST_MODE=0 uv run pytest ... -n0
 """
 
 import os
+import sys
 
 import pytest
 
@@ -72,8 +73,26 @@ _EXTERNAL_CREDENTIAL_ENV_VARS = frozenset(
         "SLACK_WEBHOOK_URL",
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_USER_ID",
+        "SIBYL_TELEGRAM_USER_ID",  # telegram_sender._resolve_chat_id reads this too
     }
 )
+
+
+# File-based credential fallbacks bypass the env scrub above. A resolver that,
+# on a cache miss, falls back to reading a config file (e.g.
+# ``telegram_sender._resolve_token`` → ``~/.openclaw/openclaw.json``, PR #674)
+# re-imports the very credential we just deleted from the env — because that
+# file is present on the self-hosted runners even when the env var is not. The
+# 2026-06-03 red-main: ``test_returns_error_when_token_missing`` deleted
+# ``TELEGRAM_BOT_TOKEN``, the resolver then read the runner's real OpenClaw
+# token, the "missing token" guard never tripped, and the code dispatched a live
+# POST to api.telegram.org → ``--disable-socket`` blocked it → SocketBlockedError.
+#
+# Point any such fallback at a path that cannot exist so "no env var" genuinely
+# means "no credential". Keyed by import path → attribute so a module is only
+# touched when a test actually imported it (no eager imports, no coupling).
+_FILE_CREDENTIAL_FALLBACK_ATTRS = (("sibyl.chat_ops.telegram_sender", "_OPENCLAW_CONFIG"),)
+_NONEXISTENT_CONFIG = "/nonexistent/sibyl-test/file-credential-fallback.json"
 
 
 @pytest.fixture(autouse=True)
@@ -92,6 +111,14 @@ def _scrub_external_credentials(request, monkeypatch):
         return
     for var in _EXTERNAL_CREDENTIAL_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
+    # Seal file-based credential fallbacks too (see _FILE_CREDENTIAL_FALLBACK_ATTRS).
+    # Only modules a test already imported are in sys.modules; we never import them
+    # here. A test that wants to exercise the fallback monkeypatches the same attr
+    # in its body, which runs after this fixture and so wins.
+    for mod_path, attr in _FILE_CREDENTIAL_FALLBACK_ATTRS:
+        mod = sys.modules.get(mod_path)
+        if mod is not None and hasattr(mod, attr):
+            monkeypatch.setattr(mod, attr, _NONEXISTENT_CONFIG, raising=False)
 
 
 def pytest_collection_modifyitems(config, items):
