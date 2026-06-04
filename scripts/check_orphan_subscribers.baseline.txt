@@ -1,0 +1,12 @@
+# Orphaned SettlementBus subscribers — built but never constructed/
+# subscribed in src/. Each is known debt pending an operator decision
+# (wire it, or remove it). Regenerate after changes with:
+#   scripts/check_orphan_subscribers.py --write-baseline
+src/sibyl/domains/equities/streaming_residual.py::EquitiesStreamingSubscriber
+src/sibyl/domains/weather/pair_trader.py::CrossCityPairTrader
+src/sibyl/domains/weather/tail_harvester.py::EnsembleTailHarvester
+src/sibyl/execution/leader_correlation.py::LeaderCorrelationTracker
+src/sibyl/execution/leader_settlement_tracker.py::LeaderSettlementTracker
+src/sibyl/learning/lessons_settlement_writeback.py::LessonsWritebackSubscriber
+src/sibyl/learning/trade_reviewer.py::ClaudeTradeReviewer
+src/sibyl/monitoring/model_performance.py::ModelPerformanceMonitor
