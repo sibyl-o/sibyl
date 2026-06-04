@@ -54,6 +54,51 @@ if [[ -z "$command_str" ]]; then
     exit 0
 fi
 
+# ── Rule 0: never remove the worktree you're standing in ──────────────
+# `git worktree remove <path>` of the directory that contains this shell's
+# cwd (or $CLAUDE_PROJECT_DIR) deletes the ground under the live session:
+# Stop hooks + new shells then fail with `posix_spawn '/bin/sh'` ENOENT —
+# that's the MISSING cwd, not a missing shell (2026-06-04 incident). Run
+# cleanup from a directory OUTSIDE the target (the main checkout), or use
+# scripts/worktree-gc.sh which excludes the current worktree by design.
+if [[ "$command_str" =~ worktree[[:space:]]+remove ]] && [[ "$command_str" == *git* ]]; then
+    _seg=${command_str#*worktree remove}
+    _seg=${_seg%%&&*}; _seg=${_seg%%;*}; _seg=${_seg%%|*}
+    _wt_target=""
+    for _tok in $_seg; do
+        case "$_tok" in
+            -*) continue ;;          # skip flags (--force etc.)
+            *) _wt_target=$_tok; break ;;
+        esac
+    done
+    if [[ -n "$_wt_target" ]]; then
+        _target_abs=$(cd "$_wt_target" 2>/dev/null && pwd -P || true)
+        _here=$(pwd -P 2>/dev/null || true)
+        _proj=$(cd "${CLAUDE_PROJECT_DIR:-/nonexistent}" 2>/dev/null && pwd -P || true)
+        for _inside in "$_here" "$_proj"; do
+            if [[ -n "$_target_abs" && -n "$_inside" ]] && \
+               [[ "$_inside" == "$_target_abs" || "$_inside" == "$_target_abs"/* ]]; then
+                echo "" >&2
+                echo "═══════════════════════════════════════════════════════════════" >&2
+                echo "  SESSION PRE-TOOL BLOCK: refusing to remove the worktree you're in" >&2
+                echo "═══════════════════════════════════════════════════════════════" >&2
+                echo "  Target worktree:  $_target_abs" >&2
+                echo "  Your cwd / project dir is INSIDE it. Removing it deletes the" >&2
+                echo "  ground under this session — Stop hooks + shells then fail with" >&2
+                echo "  posix_spawn '/bin/sh' ENOENT (the missing cwd, not the shell)." >&2
+                echo "" >&2
+                echo "  Fix: run the removal from OUTSIDE the target, e.g. from the main" >&2
+                echo "  checkout (git -C <main> worktree remove …), or:" >&2
+                echo "    scripts/worktree-gc.sh --apply   # skips the current worktree" >&2
+                echo "" >&2
+                echo "  Bypass: SIBYL_SESSION_GUARD_DISABLE=1" >&2
+                echo "═══════════════════════════════════════════════════════════════" >&2
+                exit 2
+            fi
+        done
+    fi
+fi
+
 # Per-command escape hatch for deliberate main-checkout git: honor either an
 # exported env var or an inline `SIBYL_ALLOW_MAIN_GIT=1 git …` prefix (the
 # inline form only lands in the child shell's env, not this hook's, so match
