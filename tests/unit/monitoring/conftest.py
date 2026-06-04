@@ -1,4 +1,4 @@
-"""Monitoring test fixtures — defends against `auth._key_table` pollution.
+"""Monitoring test fixtures — defends against dashboard-auth pollution.
 
 `sibyl.monitoring.auth` caches API keys in a module-level `_key_table`
 dict, populated at import time from `SIBYL_DASHBOARD_*_KEY` env vars.
@@ -10,15 +10,88 @@ worker. The next test that hits a TestClient + endpoint guarded by
 
 This was the recurring CI flake on `test_portal_grafana_proxy.py`
 (audit TODO #26): worked locally, failed sporadically in CI under
-parallel-runner load. The autouse fixture below resets `_key_table` to
-empty before every monitoring test, so even if a prior test leaked
+parallel-runner load. The teardown fixture below resets `_key_table` to
+empty after every monitoring test, so even if a prior test leaked
 state, the next one starts clean — auth defaults to open (allowed by
 the `SIBYL_AUTH_DISABLED=1` set in the root conftest).
+
+The companion *setup*-time fixture scrubs the dashboard-auth env vars
+themselves. The portal app has TWO auth layers (see the `ops_dashboard.py`
+W7 F3 note): the Bearer middleware reads `SIBYL_DASHBOARD_TOKEN` directly
+from `os.environ` at `create_app()` time, and the role check reads
+`SIBYL_DASHBOARD_*_KEY` via `reload_keys()`. The portal tests opt out
+with `SIBYL_DASHBOARD_AUTH=off` + `SIBYL_AUTH_DISABLED=1`, but those
+opt-outs only fire when the corresponding secret is *absent*. A developer
+shell (or self-hosted runner) that exports a real `SIBYL_DASHBOARD_TOKEN`
+/ `*_KEY` therefore re-arms both layers and the whole monitoring suite
+401s — green in CI (vars unset), red locally. Deleting them at setup
+makes the suite hermetic; a test that needs auth sets its own vars via
+`monkeypatch.setenv` (which runs afterward and wins), exactly like the
+root conftest's external-credential scrub.
 """
 
 from __future__ import annotations
 
 import pytest
+
+# Both dashboard-auth layers' env vars: the Bearer middleware token plus
+# every role-keyed secret consumed by `auth._load_key_table()`.
+_DASHBOARD_AUTH_ENV_VARS = (
+    "SIBYL_DASHBOARD_TOKEN",
+    "SIBYL_DASHBOARD_ADMIN_KEY",
+    "SIBYL_DASHBOARD_OPENCLAW_KEY",
+    "SIBYL_DASHBOARD_ANALYST_KEY",
+    "SIBYL_DASHBOARD_BROTHER_KEY",
+    "SIBYL_DASHBOARD_PUBLIC_KEY",
+)
+
+# A localhost port nothing listens on — pointing the DB config here makes any
+# stray unit-test PG access fail fast with ECONNREFUSED, the same outcome CI
+# sees (no devdb). psycopg uses libpq (C sockets), so `--disable-socket` does
+# NOT block it; without this redirect a developer box with the docker PG up
+# bleeds real `sibyl_events` rows into supposedly-hermetic unit tests (e.g.
+# `decision_support._fetch_latest_trips_from_pg` returning a live trip reason
+# instead of the no-PG fallback). Best-effort PG callers degrade gracefully;
+# tests that want a DB inject a mock/fake (which wins over this redirect).
+_UNREACHABLE_DB_PORT = "59999"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_monitoring_env(monkeypatch: pytest.MonkeyPatch):
+    """Make every monitoring unit test hermetic w.r.t. the ambient host.
+
+    Runs at setup (before the test body and before the test's own
+    `client` fixture), so the opt-outs/defaults the portal tests rely on
+    actually fire. A test that wants the authenticated path, a specific
+    registry backend, or a live/mocked DB re-sets the relevant var or
+    injects a fake in its body, which runs afterward and wins — exactly
+    like the root conftest's external-credential scrub.
+
+    Three sources of host bleed are neutralized:
+
+    1. **Dashboard auth** — clear both auth layers' secrets (Bearer token +
+       role keys) and rebuild the in-memory key table empty, so
+       `SIBYL_DASHBOARD_AUTH=off` + `SIBYL_AUTH_DISABLED=1` actually open
+       access instead of 401-ing under a developer's exported keys.
+    2. **Model registry** — drop `SIBYL_REGISTRY_BACKEND` so `ModelRegistry`
+       falls back to its JSON default and reads test-seeded
+       `models/registry.json` rather than the host's PostgreSQL registry.
+    3. **PostgreSQL** — point `DB_HOST`/`DB_PORT` at a closed local port so
+       best-effort PG reads hit ECONNREFUSED and take their no-PG path.
+    """
+    for var in _DASHBOARD_AUTH_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.delenv("SIBYL_REGISTRY_BACKEND", raising=False)
+    monkeypatch.setenv("DB_HOST", "127.0.0.1")
+    monkeypatch.setenv("DB_PORT", _UNREACHABLE_DB_PORT)
+    try:
+        from sibyl.monitoring import auth as _auth
+
+        _auth.reload_keys()
+    except Exception:
+        # Defensive — auth module may not import in minimal monitoring
+        # tests; never let scrubbing fail a test at setup.
+        pass
 
 
 @pytest.fixture(autouse=True)
