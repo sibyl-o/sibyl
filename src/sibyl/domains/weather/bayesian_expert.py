@@ -77,6 +77,10 @@ class WeatherBayesianExpert(BayesianExpert):
         Observation noise standard deviation for the conjugate update.
     """
 
+    # Artifact directory this expert was loaded from (set by ``load``), so online
+    # updates can persist evolved bias posteriors back. Read via ``model_dir``.
+    _loaded_from: Path | None = None
+
     def __init__(
         self,
         *,
@@ -110,6 +114,15 @@ class WeatherBayesianExpert(BayesianExpert):
     @season.setter
     def season(self, value: str) -> None:
         self._season = value.lower() if value else ""
+
+    @property
+    def model_dir(self) -> Path | None:
+        """Directory this expert was loaded from, or None if built in-memory.
+
+        Used by the online-update subscriber to persist the evolved
+        (city, season) bias posteriors back to the same artifact.
+        """
+        return getattr(self, "_loaded_from", None)
 
     @property
     def bias_mean(self) -> float:
@@ -382,6 +395,9 @@ class WeatherBayesianExpert(BayesianExpert):
             bias_posteriors=bias_posteriors,
             sigma_obs=sigma_obs,
         )
+        # Remember the load directory so online bias updates can persist the
+        # evolved (city, season) posteriors back to the same artifact.
+        expert._loaded_from = p
 
         logger.info(
             "WeatherBayesianExpert loaded from %s (%d draws, %d features, "

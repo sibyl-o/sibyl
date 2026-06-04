@@ -175,6 +175,37 @@ def create_settlement_subscribers(
                 exc_info=True,
             )
 
+    # Weather Bayesian (city, season) bias online updates. Needs plugin (parser)
+    # + model (forecast-temp cache) like economics; the realized temp is fetched
+    # from NWS at settle time. Off the hot path, fail-soft, persists the evolved
+    # bias posteriors so seasonal learning survives a restart.
+    if "weather" in domain_names:
+        try:
+            from sibyl.domains.weather.bayesian_update_subscriber import (
+                WeatherBayesianUpdateSubscriber,
+            )
+
+            wx_registry = registry or DomainRegistry()
+            wx_plugin = wx_registry._plugins.get("weather")
+            if wx_plugin is not None:
+                wx_model = wx_plugin.get_model()
+                wx_expert = getattr(wx_model, "_bayesian_expert", None)
+                if wx_expert is not None:
+                    wx_sub = WeatherBayesianUpdateSubscriber(
+                        plugin=wx_plugin,
+                        model=wx_model,
+                        expert=wx_expert,
+                        save_dir=getattr(wx_expert, "model_dir", None),
+                        save_every=10,
+                    )
+                    bus.subscribe(wx_sub)
+                    subscribers.append(wx_sub)
+        except Exception:
+            logger.debug(
+                "Weather Bayesian update subscriber not wired",
+                exc_info=True,
+            )
+
     # ADR-013 A2: SHADOW-gated MTM producer for the futures book — appends the
     # daily variation margin to the paper ledger so the fold covers the one book
     # that realizes via mark-to-market, not FIFO open/close fills. No-op unless
