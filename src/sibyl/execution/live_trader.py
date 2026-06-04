@@ -37,6 +37,7 @@ import logging
 import signal as _signal
 import time
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -70,6 +71,23 @@ from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import TradingStrategy
 
 logger = logging.getLogger(__name__)
+
+
+def _merge_retained_position_ids(new_ids: list[str], position_ids: Iterable[str]) -> list[str]:
+    """Append open-position contract IDs that a fresh refresh dropped.
+
+    Keeps the refresher's ordering for ``new_ids``, then appends any
+    ``position_ids`` not already present, in sorted order so the result is
+    deterministic. Always returns a NEW list (never mutates/aliases
+    ``new_ids``); when nothing is missing the result equals ``list(new_ids)``.
+
+    Extracted from :meth:`LiveTrader._contract_refresh_loop` so the
+    retention logic is unit-testable without racing the async loop +
+    ``asyncio.to_thread`` against a wall-clock sleep (the source of the
+    TestPositionRetention CI flakes).
+    """
+    missing = set(position_ids) - set(new_ids)
+    return new_ids + sorted(missing)
 
 
 @dataclass
@@ -2442,16 +2460,18 @@ class LiveTrader:
                         fast_retry_remaining = self._EMPTY_REFRESH_FAST_RETRY_MAX
                         old_count = len(self._config.contract_ids)
                         # Retain contract IDs for open positions so they
-                        # continue to get price updates and exit checks
+                        # continue to get price updates and exit checks.
+                        # Pure merge extracted to _merge_retained_position_ids
+                        # (unit-tested directly; see TestPositionRetention).
                         position_ids = self._pnl_tracker.open_position_ids
-                        new_set = set(new_ids)
-                        missing = position_ids - new_set
-                        if missing:
-                            new_ids = new_ids + sorted(missing)
+                        merged = _merge_retained_position_ids(new_ids, position_ids)
+                        retained = len(merged) - len(new_ids)
+                        if retained:
                             logger.info(
                                 "Retaining %d position contracts after refresh",
-                                len(missing),
+                                retained,
                             )
+                        new_ids = merged
                         self._config.contract_ids = new_ids
                         logger.info(
                             "Contract refresh: %d → %d contracts",
