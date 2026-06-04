@@ -26,7 +26,9 @@ class TestPaperCryptoConfig:
 
     @pytest.fixture()
     def paper_config(self) -> SibylConfig:
-        config_path = CONFIG_DIR / "paper_crypto_v12.toml"
+        # paper_crypto_v12.toml was retired to configs/.archive/; it remains the
+        # source of truth for this crypto config-wiring guard.
+        config_path = CONFIG_DIR / ".archive" / "paper_crypto_v12.toml"
         if not config_path.exists():
             pytest.skip(f"Config file not found: {config_path}")
         return load_config(config_path)

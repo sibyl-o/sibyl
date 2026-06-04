@@ -6,7 +6,8 @@
 # Walks up the tree if the immediate dir doesn't exist as a test dir.
 #
 # Skips integration tests (-m 'not integration') to keep this fast.
-# Exits 0 with a notice if no mapping fires — pre-push remains green.
+# Exits 0 with a notice if no mapping fires OR the scoped dirs hold only
+# integration tests (pytest exit 5, no tests collected) — pre-push stays green.
 #
 # Usage:
 #   scripts/pytest_changed.sh
@@ -74,4 +75,17 @@ fi
 mapfile -t unique_dirs < <(printf '%s\n' "${test_dirs[@]}" | sort -u)
 
 echo "  pytest_changed: ${#unique_dirs[@]} dir(s) — ${unique_dirs[*]}"
-exec uv run pytest "${unique_dirs[@]}" -q -m 'not integration'
+
+# pytest exit code 5 == "no tests collected" — happens when a scoped dir holds
+# only integration tests (filtered out by -m 'not integration'). Treat it as a
+# no-op pass, matching the "pre-push stays green when there's nothing to run"
+# intent documented above.
+set +e
+uv run pytest "${unique_dirs[@]}" -q -m 'not integration'
+rc=$?
+set -e
+if [[ $rc -eq 5 ]]; then
+    echo "  pytest_changed: no non-integration tests in ${unique_dirs[*]} — skipping"
+    exit 0
+fi
+exit "$rc"
