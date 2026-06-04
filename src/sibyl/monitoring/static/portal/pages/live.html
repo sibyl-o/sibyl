@@ -197,8 +197,11 @@
       ]);
       const incidents = haltsResp.halts || [];
       // Drop clean exits (exit-0 oneshots that hit a start-limit are not real
-      // failures). Split the rest into genuine services vs batch/oneshot noise.
-      const BATCH = /train|backtest|sweep|digest|review|backup|ingest|rebuild|brief|sync|sanity|cohort|materialize|metrics|memory|oracle|probe/i;
+      // failures). Split the rest: genuinely-down services vs scheduled/oneshot
+      // jobs AND check-gates. soak/freshness-alert/sanity/reset are gates that
+      // exit non-zero to SIGNAL a condition (book drift, stale data, not-ready) —
+      // not crashes — so they belong in batch, not red "service failures".
+      const BATCH = /train|backtest|sweep|digest|review|backup|ingest|rebuild|brief|sync|sanity|cohort|materialize|metrics|memory|oracle|probe|soak|freshness|alert|reset/i;
       const failed = (unitsResp.units || []).filter(u => u.exit_code !== 0);
       const services = failed.filter(u => !BATCH.test(u.unit || ""));
       const batch = failed.filter(u => BATCH.test(u.unit || ""));
@@ -240,6 +243,9 @@
         blocks.push(`<div style="font-size:11px;color:#888;margin:6px 0 4px">🟠 SERVICE FAILURES</div>`);
         for (const u of services) {
           const exit = u.exit_code != null ? ` · exit ${u.exit_code}` : "";
+          // The dashboard can't stream journal from the browser — give the
+          // operator the exact command to see WHY it failed (copy-paste).
+          const jctl = `journalctl ${u.scope === "user" ? "--user " : ""}-u ${u.unit} --no-pager -n 50`;
           blocks.push(`
             <div style="border-left:3px solid #d4a843;padding:5px 8px;margin-bottom:3px;font-size:12px">
               <div style="display:flex;align-items:center;gap:8px">
@@ -248,6 +254,7 @@
                 <span style="flex:1">${App.escapeHtml(u.description || "—")}</span>
                 <span class="muted" style="font-size:11px">${App.escapeHtml(u.result || "failed")}${exit} · ${fmtAge(u.age_s)} ago</span>
               </div>
+              <div style="font-size:10px;color:#888;margin-top:2px"><code>${App.escapeHtml(jctl)}</code></div>
             </div>`);
         }
       }
@@ -261,6 +268,7 @@
               ${batch.map(u => `<div style="font-size:11px;padding:3px 8px;color:#999;border-left:2px solid #555">
                 <strong>${App.escapeHtml(u.unit)}</strong>
                 <span class="muted">· ${App.escapeHtml(u.result || "failed")}${u.exit_code != null ? " exit " + u.exit_code : ""} · ${fmtAge(u.age_s)} ago</span>
+                <div style="font-size:10px;color:#777;margin-top:1px"><code>${App.escapeHtml(`journalctl ${u.scope === "user" ? "--user " : ""}-u ${u.unit} --no-pager -n 50`)}</code></div>
               </div>`).join("")}
             </div>
           </details>`);
