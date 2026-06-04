@@ -14,6 +14,11 @@ Environment=SIBYL_DISPATCH_WORKER=0
 # silently; everything else (non-safe diff / red gate) opens a PR and pings
 # the operator (Telegram via OpenClaw). Only acts when the worker is enabled.
 Environment=SIBYL_AUTODEV_AUTOMERGE=1
+# Reasoning-effort tier for each headless claude turn (claude_resilient.py).
+# "max" = deepest reasoning, no token-spend cap — affordable here because the
+# dispatch queue (TODOS.md) bounds how many tasks ever run. Dial back with
+# "xhigh"/"high", or "auto" to fall back to the model+settings default.
+Environment=SIBYL_AUTODEV_EFFORT=max
 Environment=PATH=/home/sibyl/.nvm/versions/node/v24.15.0/bin:/home/sibyl/sibyl/.venv/bin:/home/sibyl/.local/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/dispatch_worker.py --max-tasks 1
