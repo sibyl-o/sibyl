@@ -68,6 +68,39 @@ def test_day_pnl_intraday_start() -> None:
     assert nav.paper_day_pnl_cents(states, now=now) == 750
 
 
+def test_day_pnl_per_book_sums_to_total() -> None:
+    # The paper-trading endpoint computes each row's Day P&L as
+    # paper_day_pnl_cents([s]) and sums them; that must equal the canonical
+    # whole-list total so the per-book column and the summary headline agree
+    # (and both agree with the Live page, which calls paper_day_pnl_cents(states)).
+    now = datetime(2026, 6, 2, 18, 0, tzinfo=UTC)
+    day_start = datetime(2026, 6, 2, 4, 0, tzinfo=UTC)
+    states = [
+        {
+            "equity_cents": 101000,
+            "pnl_history": [
+                {"ts": _ts(day_start - timedelta(hours=1)), "equity_cents": 100000},
+            ],
+        },
+        {
+            "equity_cents": 99250,
+            "pnl_history": [
+                {"ts": _ts(day_start - timedelta(hours=2)), "equity_cents": 100000},
+            ],
+        },
+        # A stale book contributes 0 to both the per-book sum and the total.
+        {
+            "equity_cents": 200000,
+            "pnl_history": [
+                {"ts": _ts(datetime(2026, 5, 29, tzinfo=UTC)), "equity_cents": 100000},
+            ],
+        },
+    ]
+    per_book = sum(nav.paper_day_pnl_cents([s], now=now) for s in states)
+    total = nav.paper_day_pnl_cents(states, now=now)
+    assert per_book == total == 250  # +1000 - 750 + 0
+
+
 # ── reconstruct_curve ───────────────────────────────────────────────────────
 
 

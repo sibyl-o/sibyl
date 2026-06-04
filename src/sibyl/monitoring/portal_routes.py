@@ -2961,13 +2961,20 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             import time as _t
 
             from sibyl.monitoring.pnl_history import pnl_window_cents
+            from sibyl.positions import nav as navmod
 
             now_s = _t.time()
 
             def _pnl_window(seconds: int, history: list[Any] = pnl_history) -> int:
                 return pnl_window_cents(history, equity, seconds, now_s)
 
-            day_pnl = _pnl_window(24 * 3600)
+            # Day P&L uses the canonical NY-midnight-anchored computation (the
+            # single SoT the Live page + portal.js also use), NOT a rolling-24h
+            # window — pre-fix the three pages each used a different convention
+            # so the headline disagreed ($331 / $342 / $346) (ADR-013). Per-book
+            # paper_day_pnl_cents([s]) sums to paper_day_pnl_cents(states), so
+            # rows and the summary total stay internally consistent too.
+            day_pnl = navmod.paper_day_pnl_cents([s])
             wk_pnl = _pnl_window(7 * 24 * 3600)
             mo_pnl = _pnl_window(30 * 24 * 3600)
 
