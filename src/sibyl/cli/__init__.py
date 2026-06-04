@@ -1108,7 +1108,12 @@ def flow(
     assets: str = typer.Option("BTC,ETH", help="Comma-separated assets"),
     start: str = typer.Option("2020-01-01", help="Start date (YYYY-MM-DD)"),
     val_year: int = typer.Option(2025, help="Validation year (for train flow)"),
-    output: str = typer.Option("models/crypto_v6", help="Output dir (for train flow)"),
+    output: str | None = typer.Option(
+        None,
+        help="Output dir for the freshly trained model — REQUIRED for crypto-train "
+        "(e.g. models/crypto_v17). No default: it would overwrite a deprecated or "
+        "live production model dir.",
+    ),
     data_dir: str = typer.Option("data/crypto", help="Data directory"),
     staleness_days: int = typer.Option(7, help="Model staleness threshold (for daily flow)"),
     model_dir: str = typer.Option("models/crypto_latest", help="Model dir (for daily flow)"),

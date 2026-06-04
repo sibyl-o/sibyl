@@ -683,7 +683,7 @@ sibyl research benchmark adaptive-kelly brier=0.18 auc=0.72
 
 ```bash
 sibyl flow crypto-data --assets BTC,ETH
-sibyl flow crypto-train --val-year 2025
+sibyl flow crypto-train --val-year 2025 --output models/crypto_v17
 sibyl flow crypto-daily
 sibyl report --checkpoint data/paper_state.json
 sibyl soak --config configs/paper_crypto.toml --duration-hours 24

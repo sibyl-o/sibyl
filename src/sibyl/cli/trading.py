@@ -805,7 +805,7 @@ def flow_impl(
     assets: str,
     start: str,
     val_year: int,
-    output: str,
+    output: str | None,
     data_dir: str,
     staleness_days: int,
     model_dir: str,
@@ -834,6 +834,16 @@ def flow_impl(
             console.print(f"  {key}: [cyan]{value}[/] records")
 
     elif name == "crypto-train":
+        if not output:
+            console.print(
+                "[red]crypto-train requires --output[/] (e.g. [cyan]--output models/crypto_v17[/])."
+            )
+            console.print(
+                "[yellow]No default is provided on purpose: it would regenerate "
+                "a deprecated dir or overwrite the live production model.[/]"
+            )
+            raise typer.Exit(1)
+
         from sibyl.integrations.prefect_flows import crypto_train_flow
 
         console.print("[bold green]Sibyl Flow[/] -- crypto-train")
