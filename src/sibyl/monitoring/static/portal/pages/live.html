@@ -120,9 +120,11 @@
     // state quickly); refresh the money hero on the same cadence.
     if (App.pages.live._healthTimer) clearInterval(App.pages.live._healthTimer);
     App.pages.live._healthTimer = setInterval(() => { bootSystemHealth(); bootStats(); }, 30_000);
+    // Refresh recs on the same cadence — the recommendation_* WS events the page
+    // used to subscribe to are never published, so poll instead of listening dead.
+    if (App.pages.live._recsTimer) clearInterval(App.pages.live._recsTimer);
+    App.pages.live._recsTimer = setInterval(bootRecs, 30_000);
     App.on("kill_switch_change", () => { bootSystemHealth(); bootStats(); bootGates(); });
-    App.on("recommendation_decided", () => { bootRecs(); });
-    App.on("recommendation_pending", () => { bootRecs(); });
   };
 
   // ───────── money hero ─────────

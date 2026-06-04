@@ -61,6 +61,7 @@ class _ParsedPosition:
     qty: int
     basis_cents: int
     extras: dict[str, Any]
+    mark_cents: int | None = None  # per-unit MTM price from the paper book, if priced
 
 
 def _basis_from_fills(fills_fifo: list[Any]) -> int:
@@ -114,6 +115,8 @@ def _parse_state_file(path: Path) -> list[_ParsedPosition]:
         for k in ("entry_time", "model_prob_at_entry"):
             if k in entry:
                 extras[k] = entry[k]
+        raw_mark = entry.get("mark_cents")
+        mark = int(raw_mark) if isinstance(raw_mark, (int, float)) and raw_mark > 0 else None
         out.append(
             _ParsedPosition(
                 contract_id=contract_id,
@@ -121,6 +124,7 @@ def _parse_state_file(path: Path) -> list[_ParsedPosition]:
                 qty=qty,
                 basis_cents=basis,
                 extras=extras,
+                mark_cents=mark,
             )
         )
     return out
@@ -200,6 +204,18 @@ class PaperStateReconciler(Reconciler):
                         # apply_broker_truth saw no row — should never happen
                         # because we just upserted, but track it.
                         result.rows_inserted += 1
+                    # Mark-to-market: the paper book serializes its last mark per
+                    # position; carry it to the ledger so the Positions page shows
+                    # market value, not just cost basis. Fail-soft — an unpriced
+                    # position simply stays unmarked.
+                    if p.mark_cents is not None:
+                        self._ledger.apply_mark(
+                            account=account,
+                            contract_id=p.contract_id,
+                            side=p.side,
+                            mark_cents=p.mark_cents,
+                            ts=broker_ts,
+                        )
                 except Exception as exc:  # noqa: BLE001
                     msg = f"{account}:{p.contract_id}:{p.side} failed: {exc}"
                     logger.warning("paper-state: %s", msg)

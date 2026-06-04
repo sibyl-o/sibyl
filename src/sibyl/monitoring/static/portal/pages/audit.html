@@ -64,6 +64,10 @@
     const end = document.getElementById("audit-end").value.trim();
     const overrides = document.getElementById("audit-overrides").checked;
     if (et) params.set("event_type", et);
+    // MARKET_SNAPSHOT is ~99% of the trail and fills the 500-row limit before
+    // any compliance event (kills/overrides/rejects) surfaces. Exclude it by
+    // default unless the operator explicitly filters TO it or an event type.
+    else if (!overrides) params.set("exclude_event_type", "MARKET_SNAPSHOT");
     if (strat) params.set("strategy", strat);
     if (contract) params.set("contract", contract);
     if (start) params.set("start", start);

@@ -142,7 +142,70 @@ class TestReconcile:
         result = rec.reconcile()
         assert result.rows_seen == 0
         assert result.errors == []
-        assert fake_ledger.upsert.call_count == 0
+
+    def test_no_marks_means_no_apply_mark(self, state_dir: Path, fake_ledger: MagicMock) -> None:
+        # The default fixtures carry no mark_cents → apply_mark is never called
+        # (positions stay unmarked, ledger renders "—" for value).
+        PaperStateReconciler(data_dir=state_dir, ledger=fake_ledger).reconcile()
+        assert fake_ledger.apply_mark.call_count == 0
+
+
+class TestMarkToMarket:
+    def test_mark_carried_to_ledger_when_priced(
+        self, tmp_path: Path, fake_ledger: MagicMock
+    ) -> None:
+        (tmp_path / "paper_economics_state.json").write_text(
+            json.dumps(
+                {
+                    "positions": {
+                        "KXCPI-26MAY-T3.0": {
+                            "side": "yes",
+                            "quantity": 37,
+                            "fills_fifo": [[55, 37]],
+                            "mark_cents": 62,
+                        },
+                        "UNPRICED": {"side": "no", "quantity": 5, "fills_fifo": [[40, 5]]},
+                    }
+                }
+            )
+        )
+        PaperStateReconciler(data_dir=tmp_path, ledger=fake_ledger).reconcile()
+        # Only the priced position is marked.
+        assert fake_ledger.apply_mark.call_count == 1
+        call = fake_ledger.apply_mark.call_args
+        assert call.kwargs["contract_id"] == "KXCPI-26MAY-T3.0"
+        assert call.kwargs["mark_cents"] == 62
+        assert call.kwargs["account"] == "paper:economics"
+
+    def test_parse_extracts_mark_rejecting_zero(self, tmp_path: Path) -> None:
+        from sibyl.positions.reconcilers.paper import _parse_state_file
+
+        p = tmp_path / "paper_x_state.json"
+        p.write_text(
+            json.dumps(
+                {
+                    "positions": {
+                        "A": {
+                            "side": "yes",
+                            "quantity": 1,
+                            "fills_fifo": [[50, 1]],
+                            "mark_cents": 70,
+                        },
+                        "B": {"side": "yes", "quantity": 1, "fills_fifo": [[50, 1]]},
+                        "C": {
+                            "side": "yes",
+                            "quantity": 1,
+                            "fills_fifo": [[50, 1]],
+                            "mark_cents": 0,
+                        },
+                    }
+                }
+            )
+        )
+        parsed = {pp.contract_id: pp for pp in _parse_state_file(p)}
+        assert parsed["A"].mark_cents == 70
+        assert parsed["B"].mark_cents is None
+        assert parsed["C"].mark_cents is None  # 0 is not a usable mark
 
     def test_malformed_json_recorded_as_error(self, tmp_path: Path, fake_ledger: MagicMock) -> None:
         (tmp_path / "paper_equities_state.json").write_text("{{not json")

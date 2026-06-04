@@ -119,8 +119,12 @@
   function renderFresh() {
     const root = document.getElementById("freshness-grid");
     const filtered = domain === "all" ? allFreshness : allFreshness.filter(s => {
-      const name = (s.label || s.name || s.path || "").toLowerCase();
-      return name.includes(domain);
+      // Filter on the source PATH (data/<domain>/…), not the display label —
+      // "equities" never appears in labels like "Eq Prices"/"UW Dark Pool", so
+      // the old label-substring match returned nothing for the equities tab.
+      const path = (s.path || "").toLowerCase();
+      const label = (s.label || s.name || "").toLowerCase();
+      return path.includes("/" + domain + "/") || path.includes("/" + domain + "_") || label.includes(domain);
     });
     // Use server's per-source warn_threshold_s (75% of stale threshold)
     // not a hardcoded age > 1800. Without this, weekly-cadence sources

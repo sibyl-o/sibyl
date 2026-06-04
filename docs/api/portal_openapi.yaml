@@ -2833,6 +2833,11 @@ paths:
           schema:
             type: string
         - in: query
+          name: exclude_event_type
+          description: Drop this event type (e.g. MARKET_SNAPSHOT) so it can't flood the tail
+          schema:
+            type: string
+        - in: query
           name: start
           schema:
             type: string

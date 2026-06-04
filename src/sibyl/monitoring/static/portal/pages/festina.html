@@ -358,8 +358,8 @@
       grid.style.gap = "8px";
       grid.append(
         buildCell("VOL TERM", vt, "value", "ATM term-structure slope, OCaml"),
-        buildCell("VRP", vrp, "value", "sign-honest proxy — realized-vol feed pending"),
-        buildCell("STRESS HEADROOM", sh, "value", "sign-honest proxy — realized-vol feed pending"),
+        buildCell("VRP", vrp, "value", "realized − implied variance (OCaml SVI)"),
+        buildCell("STRESS HEADROOM", sh, "value", "realized-tail headroom (OCaml SVI)"),
       );
       mount.replaceChildren(grid);
       const sum = document.getElementById("festina-dx-outputs-summary");
