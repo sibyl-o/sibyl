@@ -177,3 +177,8 @@ data/unit_scope_audit.json
 
 # Runtime artifact (OperatorModel fitted profile) — regenerated on demand
 data/operator_model.json
+
+# Futures beta-hedge snapshot — only ever written by a real producer with an
+# explicit state_dir (none wired today). Was accidentally committed via a test
+# side-effect (#679) and shipped a fake "+$500M dollar beta" to the dashboard.
+data/equity_index_beta_hedge.json

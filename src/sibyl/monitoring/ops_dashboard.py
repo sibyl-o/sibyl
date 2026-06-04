@@ -59,8 +59,12 @@ _PAPER_STATE_REGISTRY: dict[str, tuple[str, str]] = {
     "paper_nfl_state.json": ("nfl", "NFL"),
     "paper_nhl_state.json": ("nhl", "NHL"),
     "paper_mlb_state.json": ("mlb", "MLB"),
-    "paper_equities_state.json": ("equities", "Equities"),
-    "paper_weather_fx_state.json": ("weather", "Weather FX"),
+    # NOTE: paper_equities_state.json + paper_weather_fx_state.json were
+    # retired 2026-06-04. The bare "equities" book is an orphan since PR #683
+    # repointed the value strategy to data/equities_value_ledger.json (the
+    # real 252d book lives there + in the equities_*d cohort files); and the
+    # weather_fx ForecastEx book's unit is inactive+disabled. Both files just
+    # froze at $1.0k / "no data" and surfaced as the dashboard's "2 STALE".
     "paper_vrp_state.json": ("vrp", "VRP Harvest"),
     # Futures (CME ES/MES/ZN/ZB/VX via TSMOM + beta overlay). Paper
     # trader was enabled 2026-05-24 with checkpoint_path wired in the
@@ -756,8 +760,13 @@ class DashboardDataReader:
                     "domain": entry.get("domain", ""),
                     "version": entry.get("version"),
                     "status": entry.get("status", ""),
+                    # ``tags`` exists on every ModelEntry (PG + JSON backends);
+                    # the ADR-005 dl_expert cohort carries tags=["dl_expert"].
+                    # Surface it so the Models page TYPE column isn't all "—".
+                    "tags": entry.get("tags") or [],
                     "model_type": entry.get("model_type")
-                    or entry.get("metadata", {}).get("model_type"),
+                    or entry.get("metadata", {}).get("model_type")
+                    or ("dl_expert" if "dl_expert" in (entry.get("tags") or []) else None),
                     "n_features": entry.get("n_features"),
                     "n_features_original": entry.get("n_features_original"),
                     # Classifier metrics

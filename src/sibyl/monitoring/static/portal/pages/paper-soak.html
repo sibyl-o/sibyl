@@ -1,5 +1,6 @@
 <div class="page-title">
-  Paper-Soak Progress · <span id="paper-soak-ready-count" class="badge">…</span> ready ·
+  Paper-Soak Progress · <span id="paper-soak-ready-count" class="badge">…</span> promotion-ready ·
+  <span id="paper-soak-insoak-count" class="badge">…</span> in soak ·
   <span id="paper-soak-waiting-count" class="badge">…</span> waiting ·
   <span class="muted">ADR-004 promotion gate · 60s refresh</span>
 </div>
@@ -87,19 +88,34 @@
             render: r => r.clock },
           { key: "events",        label: "Settlement (100)",
             render: r => r.events },
-          { key: "reconciliation", label: "Reconciliation" },
+          { key: "reconciliation", label: "Reconciliation",
+            // "unknown" = no ledger rows for the domain yet (honest), not a
+            // reconcile failure — render it as such so it isn't read as a defect.
+            render: r => r.reconciliation === "unknown"
+              ? `<span class="muted">no ledger data</span>`
+              : App.escapeHtml(r.reconciliation || "—") },
           { key: "approval",      label: "Approval" },
           { key: "blockers",      label: "Blockers" },
         ],
         rows,
       });
-      const readyCount = rows.filter(r => r.verdict === "READY" || r.verdict === "LIVE").length;
+      // "promotion-ready" = passed all four ADR-004 gates (verdict READY).
+      // "in soak" = a model is soaking but not yet through the gates (WAITING).
+      // Pre-fix the header counted in-soak domains as "ready" because
+      // registry status=production was misread as live routing.
+      const readyCount = rows.filter(r => r.verdict === "READY").length;
+      const inSoakCount = rows.filter(r => r.verdict === "WAITING" || r.verdict === "READY").length;
       const waitingCount = rows.filter(r => r.verdict === "WAITING").length;
       const rc = document.getElementById("paper-soak-ready-count");
+      const ic = document.getElementById("paper-soak-insoak-count");
       const wc = document.getElementById("paper-soak-waiting-count");
       if (rc) {
         rc.textContent = String(readyCount);
         rc.className = "badge " + (readyCount > 0 ? "good" : "muted");
+      }
+      if (ic) {
+        ic.textContent = String(inSoakCount);
+        ic.className = "badge " + (inSoakCount > 0 ? "info" : "muted");
       }
       if (wc) {
         wc.textContent = String(waitingCount);

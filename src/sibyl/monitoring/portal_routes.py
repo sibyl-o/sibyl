@@ -741,20 +741,30 @@ def _compute_dispatcher_split(runs: list[dict[str, Any]], now_epoch: float) -> d
     on /cicd shows only the ``real`` count; the subtitle surfaces
     ``dispatcher`` so operators can see (but not be mislead by) the
     feedback-loop volume.
+
+    Only ``failure``/``timed_out`` count as failures. ``cancelled`` is the
+    autonomous-dev-loop's concurrency auto-cancel (a newer push superseded the
+    run) — working-as-designed, not a failure — and is surfaced separately so it
+    doesn't inflate the headline (the "65% failure" false-red).
     """
     cutoff = now_epoch - 24 * 3600
     real = 0
     dispatcher = 0
+    cancelled = 0
     for r in runs:
         if (_parse_iso(r.get("createdAt")) or 0) < cutoff:
             continue
-        if r.get("conclusion") not in ("failure", "cancelled", "timed_out"):
+        concl = r.get("conclusion")
+        if concl == "cancelled":
+            cancelled += 1
+            continue
+        if concl not in ("failure", "timed_out"):
             continue
         if (r.get("workflowName") or r.get("name") or "") in DISPATCHER_WORKFLOWS:
             dispatcher += 1
         else:
             real += 1
-    return {"real": real, "dispatcher": dispatcher}
+    return {"real": real, "dispatcher": dispatcher, "cancelled": cancelled}
 
 
 def _compute_cost_estimate(runs: list[dict[str, Any]]) -> dict[str, float | int]:
@@ -1157,11 +1167,15 @@ async def _read_cicd_payload(project_root: Path | None = None) -> dict[str, Any]
                     "duration_p95_ms": _p95(completed_durations),
                     "runs_24h": len(last24),
                     "success_24h": ok24,
+                    # Real failures only. `cancelled` is almost always a
+                    # concurrency auto-cancel (a newer push superseded the run) —
+                    # working-as-designed, NOT a failure. Counting it as fail made
+                    # the dashboard read ~65% (11/17) when the true failure rate
+                    # was a few percent. Surface cancellations separately.
                     "fail_24h": sum(
-                        1
-                        for r in last24
-                        if r.get("conclusion") in ("failure", "cancelled", "timed_out")
+                        1 for r in last24 if r.get("conclusion") in ("failure", "timed_out")
                     ),
+                    "cancelled_24h": sum(1 for r in last24 if r.get("conclusion") == "cancelled"),
                 }
             )
         # Sort by 24h activity desc so the busiest workflows lead.
@@ -2961,13 +2975,20 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             import time as _t
 
             from sibyl.monitoring.pnl_history import pnl_window_cents
+            from sibyl.positions import nav as navmod
 
             now_s = _t.time()
 
             def _pnl_window(seconds: int, history: list[Any] = pnl_history) -> int:
                 return pnl_window_cents(history, equity, seconds, now_s)
 
-            day_pnl = _pnl_window(24 * 3600)
+            # Day P&L uses the canonical NY-midnight-anchored computation (the
+            # single SoT the Live page + portal.js also use), NOT a rolling-24h
+            # window — pre-fix the three pages each used a different convention
+            # so the headline disagreed ($331 / $342 / $346) (ADR-013). Per-book
+            # paper_day_pnl_cents([s]) sums to paper_day_pnl_cents(states), so
+            # rows and the summary total stay internally consistent too.
+            day_pnl = navmod.paper_day_pnl_cents([s])
             wk_pnl = _pnl_window(7 * 24 * 3600)
             mo_pnl = _pnl_window(30 * 24 * 3600)
 
@@ -5255,23 +5276,22 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         Sources the cohort paper traders' checkpoints
         ``data/paper_equities_<H>d_state.json`` for H in
         30/60/90/120/250 (per ``configs/paper_equities_<H>d.toml``
-        ``checkpoint_path``), plus the canonical primary book at
-        ``data/paper_equities_state.json``.
+        ``checkpoint_path``). The 250d cohort IS the long-horizon book.
 
         2026-05-29 audit: the previous probe used
         ``data/equities_h<H>/paper_state.json`` and horizons
         21/42/63/84/175 — paths no codepath ever writes — so the panel
         was structurally always empty. (Cohort files appear once the
-        ``sibyl-paper-equities-<H>d`` services run; until then only the
-        primary book populates.)
+        ``sibyl-paper-equities-<H>d`` services run.)
+        2026-06-04: dropped the bare ``paper_equities_state.json`` 252d
+        candidate — it's an orphan since PR #683 repointed the value
+        strategy to ``data/equities_value_ledger.json`` (it was the
+        dashboard's stale "Equities" zombie book).
         """
         data_dir = project_root / "data"
         horizons: list[dict[str, Any]] = []
-        # Canonical primary book (default checkpoint path) + the 30/60/90/120/250d
-        # cohort checkpoints the LiveTrader services actually write.
-        candidates = [
-            (252, data_dir / "paper_equities_state.json"),
-        ]
+        # The 30/60/90/120/250d cohort checkpoints the LiveTrader services write.
+        candidates: list[tuple[int, Path]] = []
         for h in (30, 60, 90, 120, 250):
             candidates.append((h, data_dir / f"paper_equities_{h}d_state.json"))
         seen: set[int] = set()

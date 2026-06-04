@@ -128,3 +128,42 @@ def test_feature_window_size_inferred_from_input_dim(tmp_path) -> None:
     assert feats.shape == (8,)
     assert feats[3] == 3 / 5  # hedge_ratio = current / max_hedge_contracts
     assert np.all(feats[4:6] == 0.0)  # gamma, vega = 0 for the linear book
+
+
+def test_default_config_never_writes_snapshot_into_repo(tmp_path, monkeypatch) -> None:
+    """Regression for the +$500M-dashboard-fixture bug (#679 / PR #734 follow-up).
+
+    The previous state_dir default of "data" meant a test that built this config
+    without overriding it wrote data/equity_index_beta_hedge.json into the repo —
+    one such artifact was committed and shipped a fake $500M dollar beta live.
+    With state_dir defaulting to None the write must be a no-op. Run from a temp
+    cwd so a stray "data/" write would be detectable here, not in the repo.
+    """
+    monkeypatch.chdir(tmp_path)
+    sig = _strategy().generate_hedge_signal(_big_book(), 0, latest_index_price_cents=_PRICE)
+    assert sig is not None  # signal still computed (clamped -5)
+    assert not (tmp_path / "data" / "equity_index_beta_hedge.json").exists()
+    # No snapshot file anywhere under the temp cwd.
+    assert not list(tmp_path.rglob("equity_index_beta_hedge.json"))
+
+
+def test_realistic_book_dollar_beta_is_sane_not_500m() -> None:
+    """A ~$125k long-only equity book yields ~$125k dollar beta and an ORGANIC
+    -5 MES hedge — not the synthetic 1M-share fixture's $500M / clamp artifact.
+
+    250 shares @ $500 = $125k = 12_500_000 cents. beta 1.0. At index 5300
+    (530_000 cents) one MES = 530_000 * 5 = 2_650_000 cents notional, so
+    raw_target = -1.25e7 / 2.65e6 = -4.72 → rounds to -5 WITHOUT hitting the
+    max_hedge_contracts=5 clamp (|raw| < 5).
+    """
+    book = [
+        Position(
+            contract_id="AAPL", side=Side.BUY, quantity=250, avg_entry_cents=50_000, multiplier=1
+        )
+    ]
+    strat = _strategy()
+    dollar_beta_cents = strat._compute_book_dollar_beta(book)
+    assert dollar_beta_cents == 12_500_000  # ~$125k, NOT 5e10 ($500M)
+    sig = strat.generate_hedge_signal(book, 0, latest_index_price_cents=530_000)
+    assert sig is not None
+    assert sig.quantity == 5  # organic, lands at -5 without clamping

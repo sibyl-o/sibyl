@@ -86,9 +86,12 @@
       delta: pnl30d == null ? "not tracked" : "",
     });
     W.StatCard.render(strip.querySelector("[data-stat=strategies-pnl-90d]"), {
-      // The "90d" key is actually all-time realized for paper books — label it
-      // honestly rather than implying a 90-day window.
+      // The "90d" key is actually all-time REALIZED-ONLY P&L for paper books —
+      // a different axis than the Live/Positions "Day P&L" (which is a
+      // realized+unrealized equity delta over one NY-day). They legitimately
+      // differ; the "realized only" delta keeps them from being read as equal.
       title: "PNL all-time", value: pnlVal(pnl90d), valueClass: pnlClass(pnl90d),
+      delta: pnl90d == null ? "" : "realized only",
     });
   }
 

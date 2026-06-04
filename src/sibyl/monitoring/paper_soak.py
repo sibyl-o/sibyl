@@ -135,13 +135,17 @@ def _soak_start_from_registry(domain: str, registry: Any) -> tuple[datetime | No
         return None, False
 
     soak_entries: list[Any] = []
+    # is_live stays False: a registry status of 'production' means the model is
+    # the production MODEL (lifecycle), NOT that the DOMAIN is live-routed. Per
+    # ADR-004 §7 a domain only goes live on an operator /promote_from_shadow
+    # (a resolved PROMOTION_APPROVAL chat_action). Treating status=='production'
+    # as live made every in-soak domain render verdict=LIVE at a 25/28 clock —
+    # impossible (mid-soak AND live). No live-routing signal is wired yet, so all
+    # in-soak domains are correctly gated WAITING until the four gates pass.
     is_live = False
     for entry in entries:
         status = getattr(entry, "status", None)
-        if status == "production":
-            is_live = True
-            soak_entries.append(entry)
-        elif status == "shadow_production":
+        if status in ("production", "shadow_production"):
             soak_entries.append(entry)
 
     if not soak_entries:

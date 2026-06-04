@@ -162,6 +162,46 @@ def compute_edges(
     return edge_market, edge_ref, ev
 
 
+# Binary game event types where both contracts (one per outcome) settle the same
+# event — NO on A == YES on B. The scanners intentionally emit BOTH sides; the
+# dashboard must collapse them to one (highest-edge) so it doesn't present the
+# Kalshi correlated-bet trap (.claude/rules/kalshi-betting.md). Multi-outcome
+# types (futures with 8+ teams, fomc strikes) are NOT deduped — different
+# strikes are genuinely independent.
+_BINARY_GAME_EVENT_TYPES = frozenset({"moneyline", "win", "puck_line", "spread", "total"})
+
+
+def _opp_edge(o: EventOpportunity) -> float:
+    """Best available edge for ranking — reference (consensus) first, then model."""
+    if o.edge_vs_reference_cents is not None:
+        return o.edge_vs_reference_cents
+    if o.edge_vs_market_cents is not None:
+        return o.edge_vs_market_cents
+    return float("-inf")
+
+
+def dedupe_event_opportunities(
+    opps: list[EventOpportunity],
+) -> list[EventOpportunity]:
+    """Collapse both sides of each binary game to the single highest-edge side.
+
+    Keyed on ``(event_type, event_id, line)`` so the two outcomes of one game/
+    total (which share an event_id and settle identically) become one row, while
+    distinct strikes/lines and multi-outcome futures pass through untouched.
+    """
+    best: dict[tuple[Any, ...], EventOpportunity] = {}
+    passthrough: list[EventOpportunity] = []
+    for o in opps:
+        if o.event_type not in _BINARY_GAME_EVENT_TYPES:
+            passthrough.append(o)
+            continue
+        key = (o.event_type, o.event_id, o.extras.get("line"))
+        cur = best.get(key)
+        if cur is None or _opp_edge(o) > _opp_edge(cur):
+            best[key] = o
+    return passthrough + list(best.values())
+
+
 class OpportunityScanner(Protocol):
     """Per-domain scanner that produces a list of opportunities.
 

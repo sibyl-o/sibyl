@@ -71,9 +71,15 @@ class EquityIndexBetaHedgeConfig(StrategyConfig):
     enabled: bool = True
     # Audit 2026-05-25 §3f follow-up: directory for the
     # equity_index_beta_hedge.json snapshot the /api/portal/futures
-    # widget reads. Default is `data/` so paper-mode runs land
-    # alongside other strategy state.
-    state_dir: str = "data"
+    # widget reads. Default is None ("don't write a snapshot unless a
+    # real producer explicitly opts in"). The previous default of "data"
+    # — a process-cwd-relative path — meant every unit test that built
+    # this config without overriding state_dir wrote a snapshot into the
+    # repo's data/ dir; one such artifact got committed (#679) and shipped
+    # a fake "+$500M dollar beta" to the live dashboard. No production
+    # caller wires this strategy today, so None keeps the panel honestly
+    # "writer not wired" until one does (and sets an explicit absolute dir).
+    state_dir: str | None = None
 
     # ── Learned-policy modulation (ADR-012, gated) ──────────────────────
     # When ``policy_path`` is set AND the file exists (i.e. the deploy gate has
@@ -258,7 +264,13 @@ class EquityIndexBetaHedge(TradingStrategy):
         write visible to a concurrent dashboard read. Failures are
         swallowed (logged at debug) so live trading is never blocked
         by a stale FS / disk-full / etc.
+
+        No-op when ``state_dir`` is None (the default): the snapshot only
+        lands when a real producer explicitly configures a directory, so
+        tests and un-wired runs never pollute the repo's data/ dir.
         """
+        if self._cfg.state_dir is None:
+            return
         try:
             payload = {
                 "computed_at": datetime.now(UTC).isoformat(),

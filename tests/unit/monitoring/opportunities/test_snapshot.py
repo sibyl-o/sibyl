@@ -40,11 +40,14 @@ class _StubScanner:
         return self._opps
 
 
-def _make_opp(contract_id="X-1", model_prob=0.50, ref_prob=None):
+def _make_opp(contract_id="X-1", model_prob=0.50, ref_prob=None, event_id=None):
     return EventOpportunity(
         domain="nhl",
         contract_id=contract_id,
-        event_id="EV1",
+        # Distinct event per contract by default so the binary-pair dedup in
+        # compute_snapshot doesn't collapse unrelated stub opps; a test wanting
+        # to exercise dedup passes a shared event_id explicitly.
+        event_id=event_id or contract_id,
         event_type="moneyline",
         title="A @ B",
         starts_at=datetime(2026, 5, 10, 23, 0, tzinfo=UTC),

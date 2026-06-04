@@ -204,8 +204,15 @@
       const consumed = resolved.filter(a => a.status === "consumed").length;
       const autoPct = resolved.length > 0 ? (consumed / resolved.length * 100).toFixed(0) : "—";
 
-      // Halts in last 24h
-      const halts = recent.filter(a => a.kind === "HALT").length;
+      // Halts in last 24h — the "recent" list is the most-recent-N rows with NO
+      // time filter, so counting HALTs over it reported ALL-TIME halts under a
+      // "24h" label (80 vs the real ~9). Filter by requested_at < 24h ago.
+      const _since24h = Date.now() - 24 * 3600 * 1000;
+      const _within24h = a => {
+        const t = Date.parse(a.requested_at || a.created_at || "");
+        return !isNaN(t) && t >= _since24h;
+      };
+      const halts = recent.filter(a => a.kind === "HALT" && _within24h(a)).length;
 
       // Intake volume (voice + photo, last 7d)
       const voice = (voiceResp.items || []).length;
@@ -337,10 +344,18 @@
     try {
       const data = await App.fetchJSON("/api/portal/chatops/actions?status=recent&limit=200");
       const counts = {};
-      (data.actions || []).forEach(a => {
-        const key = `${a.kind}:${a.status}`;
-        counts[key] = (counts[key] || 0) + 1;
-      });
+      // "LAST 24H BY KIND" must actually be 24h — the recent list has no time
+      // filter, so an unfiltered count reported all-time rows under a 24h label.
+      const since24h = Date.now() - 24 * 3600 * 1000;
+      (data.actions || [])
+        .filter(a => {
+          const t = Date.parse(a.requested_at || a.created_at || "");
+          return !isNaN(t) && t >= since24h;
+        })
+        .forEach(a => {
+          const key = `${a.kind}:${a.status}`;
+          counts[key] = (counts[key] || 0) + 1;
+        });
       const kinds = ["HALT", "GATE", "TRADE", "PROMOTE", "DEPRECATE"];
       const statuses = ["pending", "confirmed", "denied", "expired", "consumed"];
       let html = `<table class="dense"><thead><tr><th>Kind</th>`;

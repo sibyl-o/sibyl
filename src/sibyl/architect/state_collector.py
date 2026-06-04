@@ -29,9 +29,9 @@ _PAPER_STATE_PATTERNS: dict[str, str] = {
     "paper_nfl_state.json": "nfl",
     "paper_nhl_state.json": "nhl",
     "paper_mlb_state.json": "mlb",
-    "paper_weather_fx_state.json": "weather",
+    # paper_weather_fx_state.json + paper_equities_state.json retired 2026-06-04
+    # (orphan zombie books — see ops_dashboard._PAPER_STATE_REGISTRY note).
     "paper_weather_state.json": "weather",
-    "paper_equities_state.json": "equities",
     "paper_vrp_state.json": "crypto",
 }
 

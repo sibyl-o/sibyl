@@ -155,6 +155,8 @@ class TestReadPaperStates:
         books were invisible on every surface.
         """
         data = project_root / "data"
+        # The bare paper_equities_state.json was retired 2026-06-04 (orphan zombie
+        # book) — it must NOT be discovered even though it's on disk.
         _write_paper_state(data, 0, filename="paper_equities_state.json", realized_pnl_cents=10_000)
         _write_paper_state(
             data, 0, filename="paper_equities_250d_state.json", realized_pnl_cents=25_000
@@ -164,16 +166,14 @@ class TestReadPaperStates:
         )
         states = reader.read_paper_states()
         eq_rows = {s["file"]: s for s in states if s.get("domain") == "equities"}
-        # All three discovered, none double-counted.
+        # Only the horizon cohort books are discovered; the bare orphan is gone.
         assert set(eq_rows) == {
-            "paper_equities_state.json",
             "paper_equities_250d_state.json",
             "paper_equities_120d_state.json",
         }
         assert eq_rows["paper_equities_250d_state.json"]["label"] == "Equities 250d"
         assert eq_rows["paper_equities_120d_state.json"]["label"] == "Equities 120d"
-        # The bare canonical file keeps its registry label.
-        assert eq_rows["paper_equities_state.json"]["label"] == "Equities"
+        assert "paper_equities_state.json" not in eq_rows  # retired orphan
 
     def test_win_rate_uses_closing_trades_denominator(
         self, reader: DashboardDataReader, project_root: Path
@@ -187,13 +187,13 @@ class TestReadPaperStates:
         _write_paper_state(
             project_root / "data",
             0,
-            filename="paper_equities_state.json",
+            filename="paper_equities_250d_state.json",
             trade_count=100,
             winning_trades=2,
             closing_trades=4,
         )
         states = reader.read_paper_states()
-        eq = next(s for s in states if s["file"] == "paper_equities_state.json")
+        eq = next(s for s in states if s["file"] == "paper_equities_250d_state.json")
         assert eq["win_rate"] == 50.0  # 2/4, not 2/100
 
 
@@ -417,6 +417,33 @@ class TestReadModelRegistry:
         reader._pg_registry_cache = None
         models = reader.read_model_registry()
         assert {m["model_id"] for m in models} == {"json_fallback"}  # graceful JSON fallback
+
+    def test_parse_surfaces_tags_and_derives_dl_expert_type(self):
+        # Models page TYPE column was all "—" because the row dict never carried
+        # tags and model_type was almost always absent. dl_expert-tagged models
+        # must surface tags=["dl_expert"] and model_type="dl_expert".
+        rows = DashboardDataReader._parse_model_registry_dict(
+            {
+                "crypto_wavenet_v17": {
+                    "domain": "crypto",
+                    "status": "experimental",
+                    "tags": ["dl_expert"],
+                    "metrics": {},
+                },
+                "equities_v7": {
+                    "domain": "equities",
+                    "status": "production",
+                    "metrics": {"rank_ic": 0.139},
+                },
+            }
+        )
+        by_id = {r["model_id"]: r for r in rows}
+        assert by_id["crypto_wavenet_v17"]["tags"] == ["dl_expert"]
+        assert by_id["crypto_wavenet_v17"]["model_type"] == "dl_expert"
+        # Non-DL ranker: no tags, model_type stays None (frontend derives "ranker"
+        # from rank_ic), and tags is an empty list (never missing).
+        assert by_id["equities_v7"]["tags"] == []
+        assert by_id["equities_v7"]["model_type"] is None
 
 
 # ============================================================
@@ -1183,7 +1210,11 @@ class TestUniversalDiscovery:
         assert mm[0]["total_fills"] == 4
         assert mm[0]["spread_captured_cents"] == 30
 
-    def test_weather_fx_extras(self, reader: DashboardDataReader, project_root: Path):
+    def test_retired_weather_fx_book_not_discovered(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        # paper_weather_fx_state.json was retired 2026-06-04 (orphan zombie book,
+        # unit inactive+disabled). Even on disk it must not surface as a book.
         _write_paper_state(
             project_root / "data",
             0,
@@ -1193,10 +1224,26 @@ class TestUniversalDiscovery:
             last_scan="2026-03-01T12:00:00Z",
         )
         states = reader.read_paper_states()
-        wx = [s for s in states if s["label"] == "Weather FX"]
-        assert len(wx) == 1
-        assert wx[0]["signals_generated"] == 481
-        assert wx[0]["contracts_scanned"] == 483
+        assert not [s for s in states if s["label"] == "Weather FX"]
+
+    def test_signal_only_extras_parsed_for_live_book(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        # signals_generated / contracts_scanned extras still parse for a
+        # still-registered signal-style book (VRP Harvest).
+        _write_paper_state(
+            project_root / "data",
+            0,
+            filename="paper_vrp_state.json",
+            signals_generated=481,
+            contracts_scanned=483,
+            last_scan="2026-03-01T12:00:00Z",
+        )
+        states = reader.read_paper_states()
+        vrp = [s for s in states if s["label"] == "VRP Harvest"]
+        assert len(vrp) == 1
+        assert vrp[0]["signals_generated"] == 481
+        assert vrp[0]["contracts_scanned"] == 483
 
 
 # ============================================================

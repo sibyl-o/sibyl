@@ -11,16 +11,16 @@ own local writes.
 Files scanned: ``data/paper_<domain>_state.json``.
 Domains we recognize as canonical (filename → domain):
 
-    paper_equities_state.json   → equities (broker=alpaca via paper)
     paper_crypto_state.json     → crypto   (broker=kalshi)
     paper_economics_state.json  → economics (broker=kalshi)
     paper_nhl_state.json        → nhl      (broker=kalshi)
     paper_mlb_state.json        → mlb      (broker=kalshi)
     paper_vrp_state.json        → vrp      (broker=paper)
-    paper_weather_fx_state.json → weather  (broker=kalshi)
 
 Other paper_*_state.json files (copy_trader, harvester, mm_economics)
 are skipped — they're either dormant or auxiliary.
+paper_equities_state.json + paper_weather_fx_state.json retired 2026-06-04
+(orphan zombie books — see ops_dashboard._PAPER_STATE_REGISTRY note).
 """
 
 from __future__ import annotations
@@ -42,13 +42,12 @@ logger = logging.getLogger(__name__)
 # behind this paper account" so dashboards can show e.g. "paper:equities
 # (paper-of-alpaca)".
 _DOMAIN_MAP: dict[str, tuple[str, str]] = {
-    "paper_equities_state": ("equities", "paper"),
     "paper_crypto_state": ("crypto", "paper"),
     "paper_economics_state": ("economics", "paper"),
     "paper_nhl_state": ("nhl", "paper"),
     "paper_mlb_state": ("mlb", "paper"),
     "paper_vrp_state": ("vrp", "paper"),
-    "paper_weather_fx_state": ("weather", "paper"),
+    # paper_equities_state + paper_weather_fx_state retired 2026-06-04 (orphans).
 }
 
 
@@ -220,6 +219,48 @@ class PaperStateReconciler(Reconciler):
                     msg = f"{account}:{p.contract_id}:{p.side} failed: {exc}"
                     logger.warning("paper-state: %s", msg)
                     result.errors.append(msg)
+
+            # Orphan-close pass: the paper state file self-prunes — a position
+            # that settled/expired or rolled to the next intraday event is
+            # simply ABSENT from the file (PnLTracker.save_checkpoint only
+            # serializes quantity>0), never written as a quantity:0 close. Before
+            # this pass the reconciler only ever upserted positions PRESENT in
+            # the file, so a vanished position's ledger row froze forever at
+            # local_qty>0 / broker_qty>0 / mark=NULL — exactly the 96 expired
+            # KXBTC-26JUN0407 brackets that drove the stale "8.5h ago" red badge
+            # and "—" value on the Positions page. Zero BOTH qtys so
+            # snapshot(open_only=True) drops the row.
+            #
+            # Guarded by the `if not path.is_file(): continue` skip above: a
+            # transiently-missing state file is a no-op, never a mass-close.
+            seen = {(p.contract_id, p.side) for p in positions}
+            try:
+                for pos in self._ledger.snapshot(account=account, open_only=True):
+                    if (pos.contract_id, pos.side) in seen:
+                        continue
+                    self._ledger.upsert(
+                        domain=domain,
+                        account=account,
+                        broker=broker,
+                        contract_id=pos.contract_id,
+                        side=pos.side,
+                        local_qty=0,
+                        local_basis_cents=0,
+                        source=self.name,
+                    )
+                    self._ledger.apply_broker_truth(
+                        account=account,
+                        contract_id=pos.contract_id,
+                        side=pos.side,
+                        broker_qty=0,
+                        broker_basis_cents=0,
+                        ts=broker_ts,
+                    )
+                    result.rows_orphaned += 1
+            except Exception as exc:  # noqa: BLE001
+                msg = f"{account}: orphan-close pass failed: {exc}"
+                logger.warning("paper-state: %s", msg)
+                result.errors.append(msg)
 
         result.finished_at = datetime.now(UTC)
         return result

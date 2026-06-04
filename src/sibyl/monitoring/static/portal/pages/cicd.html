@@ -188,8 +188,10 @@
     if (!mount) return;
     mount.replaceChildren();
     const runs = (p && p.recent_runs) || [];
+    // Repeat-offender = a workflow that actually FAILS. `cancelled` is a
+    // concurrency auto-cancel (working-as-designed), not something to fix.
     const failedRuns = runs.filter(r =>
-      r.conclusion === "failure" || r.conclusion === "cancelled" || r.conclusion === "timed_out"
+      r.conclusion === "failure" || r.conclusion === "timed_out"
     );
     if (failedRuns.length === 0) {
       const msg = document.createElement("div");
@@ -368,7 +370,9 @@
     const ghListFailed = errors.some(e => /^gh run list:/.test(e));
     const day = Date.now() - 24 * 3600 * 1000;
     const last24 = runs.filter(r => new Date(r.createdAt).getTime() >= day);
-    const fail24 = last24.filter(r => r.conclusion === "failure" || r.conclusion === "cancelled" || r.conclusion === "timed_out");
+    // `cancelled` is a concurrency auto-cancel (working-as-designed), NOT a
+    // failure — counting it red inflated the rate (the false "65% failure").
+    const fail24 = last24.filter(r => r.conclusion === "failure" || r.conclusion === "timed_out");
     // Server-side rollups (Tier-1 audit).
     const dispatcherSplit = (p && p.dispatcher_split) || { real: null, dispatcher: 0 };
     const queueStats = (p && p.queue_stats) || null;
@@ -378,9 +382,13 @@
     // main as the headline. The previous page surfaced "skipped" when
     // the freshest run was a Dependabot ignore, leaving the operator
     // unsure whether CI was actually broken.
+    // Skip "skipped" (Dependabot ignores) AND "cancelled" (a newer push
+    // superseded the run via concurrency auto-cancel) — neither is a real CI
+    // verdict, and surfacing a cancelled run as the headline read as a false red.
     const mainCandidate = runs.find(r =>
       r.headBranch === "main" &&
       r.conclusion !== "skipped" &&
+      r.conclusion !== "cancelled" &&
       (r.status === "completed" || r.status === "in_progress"));
     let greenValue, greenCls, greenSub;
     if (ghListFailed) {

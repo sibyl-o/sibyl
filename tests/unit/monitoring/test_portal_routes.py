@@ -1459,7 +1459,11 @@ class TestCICDDispatcherSplit:
     def test_empty_returns_zeros(self):
         from sibyl.monitoring.portal_routes import _compute_dispatcher_split
 
-        assert _compute_dispatcher_split([], self._now()) == {"real": 0, "dispatcher": 0}
+        assert _compute_dispatcher_split([], self._now()) == {
+            "real": 0,
+            "dispatcher": 0,
+            "cancelled": 0,
+        }
 
     def test_splits_by_workflow_name(self):
         from sibyl.monitoring.portal_routes import _compute_dispatcher_split
@@ -1476,9 +1480,13 @@ class TestCICDDispatcherSplit:
             {"workflowName": "Notify red main", "conclusion": "failure", "createdAt": recent},
             # Non-failures shouldn't count regardless of workflow.
             {"workflowName": "CI Fail Dispatcher", "conclusion": "skipped", "createdAt": recent},
+            # Cancelled = concurrency auto-cancel: NOT a real/dispatcher failure,
+            # counted separately so it doesn't inflate the headline.
+            {"workflowName": "CI", "conclusion": "cancelled", "createdAt": recent},
+            {"workflowName": "Test", "conclusion": "cancelled", "createdAt": recent},
         ]
         result = _compute_dispatcher_split(runs, now)
-        assert result == {"real": 2, "dispatcher": 2}
+        assert result == {"real": 2, "dispatcher": 2, "cancelled": 2}
 
     def test_excludes_runs_older_than_24h(self):
         from sibyl.monitoring.portal_routes import _compute_dispatcher_split
@@ -1490,7 +1498,11 @@ class TestCICDDispatcherSplit:
         runs = [
             {"workflowName": "CI", "conclusion": "failure", "createdAt": old},
         ]
-        assert _compute_dispatcher_split(runs, now) == {"real": 0, "dispatcher": 0}
+        assert _compute_dispatcher_split(runs, now) == {
+            "real": 0,
+            "dispatcher": 0,
+            "cancelled": 0,
+        }
 
     def test_falls_back_to_name_when_workflowName_absent(self):
         """gh's --json sometimes only emits `name`, not `workflowName`."""
@@ -1501,7 +1513,11 @@ class TestCICDDispatcherSplit:
 
         recent = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         runs = [{"name": "CI Fail Dispatcher", "conclusion": "failure", "createdAt": recent}]
-        assert _compute_dispatcher_split(runs, now) == {"real": 0, "dispatcher": 1}
+        assert _compute_dispatcher_split(runs, now) == {
+            "real": 0,
+            "dispatcher": 1,
+            "cancelled": 0,
+        }
 
 
 class TestCICDHourlyBuckets:
@@ -1968,18 +1984,20 @@ class TestEquitiesHorizons:
         }
         (project_root / "data" / name).write_text(json.dumps(blob))
 
-    def test_reads_primary_and_cohort_paths(self, client, project_root):
+    def test_reads_cohort_paths(self, client, project_root):
+        # The bare paper_equities_state.json (252d) was retired 2026-06-04 as an
+        # orphan; the long-horizon book is the 250d cohort file.
         self._write_state(project_root, "paper_equities_state.json", 1_050_000, 9)
         self._write_state(project_root, "paper_equities_30d_state.json", 1_010_000, 3)
         self._write_state(project_root, "paper_equities_250d_state.json", 1_040_000, 7)
         body = client.get("/api/portal/equities-horizons").json()
         horizons = {h["horizon_days"]: h for h in body["horizons"]}
-        assert set(horizons) == {252, 30, 250}
-        assert horizons[252]["equity_cents"] == 1_050_000
-        assert horizons[252]["open_positions"] == 9
+        assert set(horizons) == {30, 250}  # bare orphan no longer surfaced
+        assert horizons[250]["equity_cents"] == 1_040_000
+        assert horizons[250]["open_positions"] == 7
         assert horizons[30]["equity_cents"] == 1_010_000
         # Sorted ascending by horizon
-        assert [h["horizon_days"] for h in body["horizons"]] == [30, 250, 252]
+        assert [h["horizon_days"] for h in body["horizons"]] == [30, 250]
 
     def test_ignores_legacy_paths(self, client, project_root):
         # The old (never-written) layout must NOT be picked up.

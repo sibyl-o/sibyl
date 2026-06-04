@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -244,6 +245,14 @@ class StreamingBlendGate:
         self.state.paused_at = datetime.now(UTC).isoformat()
         self.state.paused_reason = reason
         logger.warning("blend_gate[%s]: PAUSED — %s", self.domain, reason)
+
+        # Skip the chat_actions write under test mode. Unit tests that exercise
+        # the gate-trip path (test_streaming_blend / test_streaming_residual)
+        # instantiate a real ChatActions() here, and on the gmk CI runners
+        # (which load the prod .env) that wrote a phantom HALT row to the live DB
+        # every run — the source of the dashboard's inflated "HALTS 24h" count.
+        if os.environ.get("SIBYL_TEST_MODE") == "1":
+            return
 
         # Best-effort operator notification via chat_actions. Don't
         # break the gate if ChatActions table is gone or unavailable.

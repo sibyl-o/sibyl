@@ -20,7 +20,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .base import DomainStatus, EventOpportunity, OpportunityScanner, OpportunityStatus
+from .base import (
+    DomainStatus,
+    EventOpportunity,
+    OpportunityScanner,
+    OpportunityStatus,
+    dedupe_event_opportunities,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +101,10 @@ async def _scan_one(scanner: OpportunityScanner) -> DomainSnapshot:
     # are low-signal; the scanner can override by returning anyway.
     try:
         opps = await scanner.scan()
-        op_dicts = [_opportunity_to_dict(o) for o in opps]
+        # Scanners intentionally emit both sides of each binary game (NO on A ==
+        # YES on B); collapse them to the single highest-edge side so the Sports
+        # page doesn't present the Kalshi correlated-bet trap.
+        op_dicts = [_opportunity_to_dict(o) for o in dedupe_event_opportunities(opps)]
     except Exception as exc:
         logger.warning("opportunities.%s scan() raised: %s", domain, exc)
         err = str(exc)

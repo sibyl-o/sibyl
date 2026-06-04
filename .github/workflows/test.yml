@@ -21,11 +21,14 @@ on:
 permissions:
   contents: read
 
-# Cancel in-flight runs on the same branch when a new commit lands.
+# Cancel in-flight runs on the same branch when a new commit lands —
+# except on main, where every commit's tests must run to completion (the
+# autonomous dev loop bursts pushes; auto-cancel was the dashboard's false-red
+# "cancelled" main runs). 2026-06-04.
 concurrency:
   # DRY-11 (audit 2026-05-29): github.workflow already expands to "Test".
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   lint:
