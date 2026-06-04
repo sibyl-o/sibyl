@@ -6,7 +6,13 @@ import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
-from sibyl.monitoring.alert_manager import Alert, AlertConfig, AlertLevel, AlertManager
+from sibyl.monitoring.alert_manager import (
+    Alert,
+    AlertConfig,
+    AlertLevel,
+    AlertManager,
+    _default_log_dir,
+)
 
 # ============================================================
 # Initialization
@@ -571,3 +577,36 @@ class TestTelegram:
         assert "Kill Switch" in text
         assert "daily_loss" in text
         assert "host=" in text
+
+
+class TestDefaultLogDir:
+    """The alerts log dir must resolve to data/logs, never the bare cwd.
+
+    Regression (2026-06-04): the fallback was ``Path.cwd()``, so an
+    AlertManager run without a configured ``log_dir`` scattered
+    ``critical_alerts.jsonl`` / ``failed_alerts.jsonl`` into the repo root.
+    """
+
+    def test_uses_sibyl_data_dir_when_set(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
+        assert _default_log_dir() == tmp_path / "logs"
+
+    def test_falls_back_to_repo_data_logs_not_cwd(self, monkeypatch, tmp_path):
+        # No SIBYL_DATA_DIR + a scratch cwd → must resolve to the repo's
+        # data/logs (walk-up to pyproject.toml), NOT the cwd.
+        monkeypatch.delenv("SIBYL_DATA_DIR", raising=False)
+        monkeypatch.chdir(tmp_path)
+        resolved = _default_log_dir()
+        assert resolved.name == "logs"
+        assert resolved.parent.name == "data"
+        assert resolved != tmp_path / "data" / "logs"
+
+    def test_unconfigured_manager_does_not_write_to_cwd(self, monkeypatch, tmp_path):
+        # An AlertManager with no log_dir, run from a scratch cwd, must NOT
+        # drop the jsonl into that cwd — it goes to <data>/logs.
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.chdir(tmp_path)
+        mgr = AlertManager(AlertConfig())
+        mgr._write_failed_alert({"title": "x", "reason": "test"})
+        assert not (tmp_path / "failed_alerts.jsonl").exists()
+        assert (tmp_path / "data" / "logs" / "failed_alerts.jsonl").exists()
