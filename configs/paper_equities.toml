@@ -39,7 +39,9 @@ top_n = 20
 max_holding_days = 252
 round_trip_cost_bps = 5.0
 bankroll_dollars = 25000.0
-state_path = "data/paper_equities_state.json"
+# Distinct from any LiveTrader checkpoint_path — the strategy owns this ledger
+# exclusively (a shared path lets the PnLTracker checkpoint clobber it).
+state_path = "data/equities_value_ledger.json"
 
 [monitoring]
 log_trades = true

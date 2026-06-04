@@ -27,7 +27,7 @@ top_n = 20
 max_holding_days = 60
 round_trip_cost_bps = 5.0
 bankroll_dollars = 25000.0
-state_path = "data/paper_equities_60d_state.json"
+state_path = "data/equities_value_60d_ledger.json"  # distinct from checkpoint_path
 
 [monitoring]
 log_trades = true
