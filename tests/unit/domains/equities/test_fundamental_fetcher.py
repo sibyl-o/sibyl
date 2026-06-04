@@ -320,6 +320,28 @@ class TestFetchFinancialScore:
         assert result["piotroskiScore"] == 7.0
         assert result["interestCoverage"] == 12.3
         assert "otherField" not in result
+        # Lock the corrected /stable endpoint — /score 404s and silently
+        # zeroed the quality gate (2026-06-04 fix).
+        endpoint = fetcher._client.get.call_args.args[0]
+        assert endpoint == "/financial-scores"
+
+    @pytest.mark.asyncio
+    async def test_http_error_does_not_log_apikey(self, fetcher, caplog) -> None:
+        # The key rides in the request URL (?apikey=...). On HTTP errors we must
+        # log the status, never the raw exception (whose str() embeds the URL).
+        import logging
+
+        import httpx
+
+        req = httpx.Request("GET", "https://fmp/financial-scores?apikey=SECRETKEY&symbol=AAPL")
+        resp = httpx.Response(404, request=req)
+        fetcher._client.get = AsyncMock(
+            side_effect=httpx.HTTPStatusError("404", request=req, response=resp),
+        )
+        with caplog.at_level(logging.WARNING):
+            result = await fetcher.fetch_financial_score("AAPL")
+        assert result == {}
+        assert "SECRETKEY" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_empty_response(self, fetcher: FundamentalFetcher) -> None:

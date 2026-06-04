@@ -57,8 +57,13 @@ class FundamentalFetcher:
             resp.raise_for_status()
             result: list | dict = resp.json()
             return result
-        except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
-            logger.warning("FMP fetch failed for %s: %s", endpoint, exc)
+        except httpx.HTTPStatusError as exc:
+            # Log status only — the exception's str() embeds the full request URL,
+            # which carries ?apikey=<secret>. Never log the raw exc here.
+            logger.warning("FMP fetch failed for %s: HTTP %s", endpoint, exc.response.status_code)
+            return []
+        except (httpx.ConnectError, httpx.TimeoutException) as exc:
+            logger.warning("FMP fetch failed for %s: %s", endpoint, type(exc).__name__)
             return []
 
     async def fetch_income_statement(
@@ -209,16 +214,21 @@ class FundamentalFetcher:
         return []
 
     async def fetch_financial_score(self, ticker: str) -> dict:
-        """Fetch financial scores (Altman Z, Piotroski F, interest coverage).
+        """Fetch financial scores (Altman Z, Piotroski F).
 
-        Uses FMP ``/score`` endpoint (Premium tier).
+        Uses FMP ``/stable/financial-scores`` (verified available on the current
+        key, 2026-06-04). The legacy ``/score`` path 404s on the /stable API —
+        that wrong endpoint silently returned {} for every ticker, leaving the
+        equities Piotroski/Altman quality gate with zero data (a no-op).
+        ``interestCoverage`` is not in the /financial-scores payload; it's
+        skipped gracefully when absent.
 
         Returns:
-            Dict with keys: altmanZScore, piotroskiScore, interestCoverage.
-            Empty dict if not found.
+            Dict with keys: altmanZScore, piotroskiScore (+ interestCoverage if
+            present). Empty dict if not found.
         """
         ticker = ticker.upper()
-        raw = await self._get("/score", {"symbol": ticker})
+        raw = await self._get("/financial-scores", {"symbol": ticker})
         if isinstance(raw, list) and raw:
             latest = raw[0]
             result: dict = {}
