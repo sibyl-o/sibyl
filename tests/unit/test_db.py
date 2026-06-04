@@ -22,9 +22,10 @@ from sibyl.db import (
 class TestSibylDatabaseConfig:
     def test_defaults(self):
         cfg = SibylDatabaseConfig()
-        # "localhost" is normalized to the IPv4 loopback to avoid the dual-stack
-        # ::1 connect-timeout hang (see test_localhost_normalized_to_ipv4).
-        assert cfg.host == "127.0.0.1"
+        # config.host keeps the plain value (to_url / alembic rely on it); the
+        # IPv4-first rewrite happens only in the connection DSN (see
+        # test_dsn_localhost_is_ipv4_first).
+        assert cfg.host == "localhost"
         assert cfg.port == 5432
         assert cfg.dbname == "sibyl"
         assert cfg.user == "sibyl"
@@ -34,15 +35,18 @@ class TestSibylDatabaseConfig:
         # alone holds ~9 connections (5-pool + listeners + festina).
         assert cfg.max_connections == 16
 
-    def test_localhost_normalized_to_ipv4(self):
-        # localhost / ::1 → 127.0.0.1 on every construction path. Avoids the
-        # dual-stack ::1 connect-timeout cascade that made pre-push flaky.
-        assert SibylDatabaseConfig(host="localhost").host == "127.0.0.1"
-        assert SibylDatabaseConfig(host="::1").host == "127.0.0.1"
-        assert SibylDatabaseConfig.from_dict({"host": "localhost"}).host == "127.0.0.1"
-        # A real hostname/IP passes through untouched.
-        assert SibylDatabaseConfig(host="db.prod").host == "db.prod"
-        assert SibylDatabaseConfig(host="10.0.0.5").host == "10.0.0.5"
+    def test_dsn_localhost_is_ipv4_first(self):
+        # localhost/::1 → IPv4-first multi-host in the DSN so libpq tries
+        # 127.0.0.1 before ::1 (kills the macOS dual-stack ::1 hang) while still
+        # falling back to ::1 (the gmk CI runner's Postgres is IPv6-bound).
+        # config.host stays plain (to_url/alembic).
+        for host in ("localhost", "::1"):
+            db = SibylDatabase(SibylDatabaseConfig(host=host))
+            assert "host=127.0.0.1,::1" in db.dsn
+            assert db.config.host == host  # unchanged
+        assert db.config.to_url().startswith("postgresql://")  # no comma in URL
+        # A real hostname passes through to the DSN untouched.
+        assert "host=db.prod" in SibylDatabase(SibylDatabaseConfig(host="db.prod")).dsn
 
     def test_from_dict(self):
         cfg = SibylDatabaseConfig.from_dict(

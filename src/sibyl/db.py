@@ -74,20 +74,22 @@ def _load_dotenv() -> dict[str, str]:
     return vals
 
 
-def _normalize_db_host(host: str) -> str:
-    """Force IPv4 loopback for localhost.
+def _connect_host(host: str) -> str:
+    """Resolve a connection host, IPv4-first, for the libpq ``host`` keyword.
 
-    ``localhost`` is dual-stack: libpq resolves it to IPv6 ``::1`` first and only
-    falls back to ``127.0.0.1`` after the connect *times out*. When Postgres (or a
-    Docker port-forward, as in local dev) answers only on IPv4, every connection
-    eats up to ``connect_timeout`` seconds on the dead ``::1`` attempt — invisible
-    in isolation (~33ms vs ~5ms) but under parallel test load (xdist ``-n 4``) it
-    balloons into the ``connection to server at "localhost" (::1) ... timeout
-    expired`` cascades that made ``just pre-push`` flaky for months. Pin the IPv4
-    loopback so there is no dead IPv6 attempt. (gmk prod already sets
-    ``DB_HOST=127.0.0.1`` for exactly this reason.)
+    Plain ``localhost`` is dual-stack and libpq picks the order from
+    ``getaddrinfo`` — IPv6 ``::1`` first on macOS. When the dev Postgres (or its
+    Docker port-forward) is IPv4-only, that dead ``::1`` attempt eats up to
+    ``connect_timeout`` seconds before falling back: ~33ms vs ~5ms in isolation,
+    but under ``pytest -n 4`` it cascaded into the ``localhost (::1) ... timeout
+    expired`` failures that flaked pre-push for months. We can't just pin
+    ``127.0.0.1`` — the gmk self-hosted CI runners' Postgres service is
+    IPv6-bound and refuses ``127.0.0.1``. So emit BOTH, IPv4 first: libpq tries
+    ``127.0.0.1`` (connects fast on dev, refuses fast on CI) then ``::1`` — quick
+    in either environment. Applied only in the connection DSN, so ``config.host``
+    (and ``to_url``, used by alembic) keep the plain value.
     """
-    return "127.0.0.1" if host in ("localhost", "::1") else host
+    return "127.0.0.1,::1" if host in ("localhost", "::1") else host
 
 
 @dataclass
@@ -105,11 +107,6 @@ class SibylDatabaseConfig:
     # comfortable headroom; per-process callers (CLI, paper traders,
     # ingestion jobs) override via DB_MAX_CONNECTIONS env var.
     max_connections: int = 16
-
-    def __post_init__(self) -> None:
-        # Normalize on every construction path (default, from_dict, from_env) so
-        # no caller can reintroduce the dual-stack ``localhost`` hang.
-        self.host = _normalize_db_host(self.host)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SibylDatabaseConfig:
@@ -163,7 +160,8 @@ class SibylDatabase:
     @property
     def dsn(self) -> str:
         c = self.config
-        return f"host={c.host} port={c.port} dbname={c.dbname} user={c.user} connect_timeout=10"
+        host = _connect_host(c.host)  # IPv4-first for localhost; see _connect_host
+        return f"host={host} port={c.port} dbname={c.dbname} user={c.user} connect_timeout=10"
 
     def _get_pool(self) -> psycopg2.pool.ThreadedConnectionPool:
         if self._pool is None:
