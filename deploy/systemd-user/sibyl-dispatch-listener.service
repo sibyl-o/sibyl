@@ -1,0 +1,34 @@
+[Unit]
+Description=Sibyl dispatch driver (event-driven: LISTEN dispatch_tasks_changed → drain)
+# Replaces the polling sibyl-dispatch-worker.timer — run ONE driver, not
+# both (two drainers → concurrent claude turns → lost serialization). This
+# blocks on PG LISTEN (near-zero idle), wakes on enqueue, drains the queue
+# serially, with a slow fallback poll for missed notifications.
+After=network-online.target sibyl-dashboard.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/sibyl/env
+# Opt-in: default 0 so a stray daemon-reload can't start draining/merging.
+# Flipped on the host via a drop-in (systemctl --user edit), not committed.
+Environment=SIBYL_DISPATCH_WORKER=0
+# Complement-mode auto-merge: safe-path + green PRs squash-merge silently;
+# anything else opens a PR + pings the operator (Telegram via OpenClaw).
+Environment=SIBYL_AUTODEV_AUTOMERGE=1
+Environment=PATH=/home/sibyl/.nvm/versions/node/v24.15.0/bin:/home/sibyl/sibyl/.venv/bin:/home/sibyl/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/dispatch_listener.py
+Restart=always
+RestartSec=10
+# exit 3 = opt-in not flipped (expected when disabled) — don't flap-restart.
+RestartPreventExitStatus=3
+# Gentle on the trading box: lowest CPU/IO priority + a hard memory cap so
+# the dev loop always yields to live trading and can't OOM the host.
+Nice=15
+CPUWeight=20
+IOSchedulingClass=idle
+MemoryMax=4G
+
+[Install]
+WantedBy=default.target
