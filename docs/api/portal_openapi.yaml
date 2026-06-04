@@ -1863,6 +1863,12 @@ paths:
           schema:
             type: boolean
             default: false
+        - in: query
+          name: event
+          description: Restrict to event types (comma-separable), e.g. 'fill' for the Live tape
+          required: false
+          schema:
+            type: string
       responses:
         '200':
           description: ok

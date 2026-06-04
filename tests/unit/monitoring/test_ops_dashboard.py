@@ -288,6 +288,32 @@ class TestReadTradeLog:
         fills = [t for t in reader.read_trade_log() if t.get("event") == "fill"]
         assert len(fills) == 3
 
+    def test_events_filter_returns_only_fills_even_when_buried(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        # The Live tape queries events={"fill"}: a few fills behind a wall of
+        # recent signal rows must still surface (when a book is halted the most
+        # recent events are all signal/order, so an unfiltered top-N has no fills).
+        events = [
+            {
+                "timestamp": f"2026-02-28T00:00:0{i}+00:00",
+                "event": "fill",
+                "data": {"contract_id": f"F{i}", "price_cents": 50, "side": "yes"},
+            }
+            for i in range(3)
+        ] + [
+            {
+                "timestamp": f"2026-02-28T01:{i // 60:02d}:{i % 60:02d}+00:00",
+                "event": "signal",
+                "data": {},
+            }
+            for i in range(800)
+        ]
+        _write_trades_jsonl(project_root / "logs" / "trading", events)
+        only_fills = reader.read_trade_log(limit=30, events={"fill"})
+        assert len(only_fills) == 3
+        assert all(t["event"] == "fill" for t in only_fills)
+
     def test_weather_v2_dir_globbed(self, reader: DashboardDataReader, project_root: Path):
         # trading_weather_v2 must be picked up — the old glob `trading_v*` missed
         # it (it starts `trading_w…`); the fix globs `trading_*`.
