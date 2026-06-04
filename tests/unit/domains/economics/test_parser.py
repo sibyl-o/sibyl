@@ -60,6 +60,27 @@ class TestParseCPI:
         assert meta.extra["threshold"] == 2.0
         assert meta.extra["direction"] == "below"
 
+    def test_payrolls_threshold_scaled_to_thousands(self, parser):
+        # Kalshi encodes the NFP strike in raw jobs (T20000 = 20,000); the model
+        # predicts NFP in thousands (~150 = 150K). The parser must scale raw→K so
+        # P(150 > 20) is sane (~99%) instead of P(150 > 20000) ≈ 0 (the phantom
+        # 50-60¢ KXPAYROLLS edge bug).
+        meta = parser.parse("KXPAYROLLS-26NOV-T20000")
+        assert meta is not None
+        assert meta.extra["threshold"] == 20.0  # 20000 raw jobs / 1000
+        assert meta.extra["direction"] == "above"
+
+    def test_payrolls_zero_threshold(self, parser):
+        meta = parser.parse("KXPAYROLLS-26NOV-T0")
+        assert meta is not None
+        assert meta.extra["threshold"] == 0.0
+
+    def test_cpi_threshold_not_scaled(self, parser):
+        # Only PAYROLLS is in raw jobs; CPI strikes are already percent and must
+        # NOT be divided by 1000.
+        meta = parser.parse("KXCPI-26FEB-T3.5")
+        assert meta.extra["threshold"] == 3.5
+
     def test_cpi_all_months(self, parser):
         months = [
             "JAN",
@@ -141,7 +162,9 @@ class TestParsePayrolls:
         assert meta.extra["month"] == 2
 
     def test_payrolls_with_threshold(self, parser):
-        meta = parser.parse("KXPAYROLLS-26MAR-T200")
+        # Real Kalshi strikes encode raw jobs (T200000 = 200,000); the parser
+        # scales to the model's K-units (200K → 200).
+        meta = parser.parse("KXPAYROLLS-26MAR-T200000")
         assert meta is not None
         assert meta.extra["threshold"] == 200.0
         assert meta.extra["direction"] == "above"

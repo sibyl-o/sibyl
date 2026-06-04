@@ -217,7 +217,15 @@ class EconomicsContractParser(ContractParser):
             year = 2000 + int(m.group(1))
             month = _MONTH_MAP[m.group(2)]
             direction = m.group(3)
-            threshold = float(m.group(4)) if m.group(4) else None
+            # Kalshi encodes the NFP strike in RAW jobs (e.g. T20000 = 20,000
+            # jobs), but the economics distribution model predicts NFP in
+            # THOUSANDS (~150 = 150K jobs). Pre-fix the raw 20000 threshold was
+            # compared against a ~150 distribution, so P(150 > 20000) ≈ 0 — the
+            # live model_prob for KXPAYROLLS-*-T20000 was 2% (it should be ~99%),
+            # producing phantom 50-60¢ "edges" the lessons flywheel flagged as
+            # "systematic KXPAYROLLS miscalibration". Scale raw jobs → K-units.
+            # (PAYROLLS only — CPI/GDP/PCE strikes are already in percent.)
+            threshold = (float(m.group(4)) / 1000.0) if m.group(4) else None
             return self._make_metadata(
                 contract_id,
                 "PAYROLLS",

@@ -177,6 +177,10 @@ class TestRecord:
 class TestChatActionsNotification:
     def test_pause_attempts_chat_action_record(self, tmp_path: Path, monkeypatch):
         """When the gate trips, it tries to record a HALT chat-action."""
+        # The gate skips the chat write under SIBYL_TEST_MODE (so CI runs don't
+        # leak HALT rows to prod PG). This test injects a SAFE fake to verify the
+        # notification path, so it opts out of the skip.
+        monkeypatch.setenv("SIBYL_TEST_MODE", "0")
         recorded = []
 
         class _FakeChatActions:
@@ -204,6 +208,9 @@ class TestChatActionsNotification:
 
     def test_chat_actions_failure_does_not_break_pause(self, tmp_path: Path, monkeypatch):
         """If ChatActions raises, the gate still pauses correctly."""
+        # Opt out of the SIBYL_TEST_MODE skip so we actually exercise the
+        # write path and prove a raising ChatActions doesn't break the gate.
+        monkeypatch.setenv("SIBYL_TEST_MODE", "0")
 
         class _RaisingChatActions:
             def record_auto_executed(self, **kwargs):
