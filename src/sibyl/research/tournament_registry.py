@@ -68,15 +68,30 @@ ScorerAdapter = Callable[[dict[str, Any], str], RoundResult]
 
 
 def _equities_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
-    """Equities adapter: walk-forward IC via score_round_for_challenger."""
+    """Equities adapter: walk-forward IC via score_round_for_challenger.
+
+    The round runs with ``as_of=now``, but the realized horizon return is
+    ``price[as_of + horizon_days] / price[as_of] - 1`` — so the scoring date must
+    sit at least ``horizon_days`` in the PAST, else every ticker has no forward
+    price and is skipped (``n_obs=0``, ``ic=None``). Anchor the scoring date
+    ``horizon_days`` back (+7d buffer for the latest-close lookup / weekends).
+    A caller may pin ``payload["score_as_of"]`` to replay a specific fold.
+    """
+    import pandas as pd
+
     challenger_name = str(payload.get("challenger_name") or "")
     parent = str(payload.get("parent_model_id") or "equities_v7")
     model_dir = str(payload.get("model_dir") or f"models/{parent}")
     horizon_days = int(payload.get("horizon_days") or 252)
+    pinned = payload.get("score_as_of")
+    if pinned:
+        score_as_of = str(pinned)
+    else:
+        score_as_of = (pd.Timestamp(as_of) - pd.Timedelta(days=horizon_days + 7)).date().isoformat()
     return score_round_for_challenger(
         challenger_name=challenger_name,
         model_dir=model_dir,
-        as_of=as_of,
+        as_of=score_as_of,
         horizon_days=horizon_days,
         cohort_label=str(payload.get("cohort_label") or ""),
     )
