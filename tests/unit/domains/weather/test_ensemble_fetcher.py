@@ -10,6 +10,7 @@ from sibyl.domains.weather.data.ensemble_fetcher import (
     EnsembleFetcher,
     EnsembleForecast,
     _mean,
+    _percentile,
     _skewness,
     _std,
 )
@@ -92,6 +93,34 @@ class TestStatisticsHelpers:
 
     def test_skewness_too_few(self) -> None:
         assert _skewness([1.0, 2.0]) == 0.0
+
+    def test_percentile_endpoints(self) -> None:
+        vals = list(range(11))  # 0..10, already sorted
+        assert _percentile(vals, 0.0) == 0.0
+        assert _percentile(vals, 1.0) == 10.0
+        assert _percentile(vals, 0.5) == 5.0  # exact median
+
+    def test_percentile_linear_interpolation(self) -> None:
+        # 0..10 (n=11): q=0.25 -> rank 2.5 -> halfway between idx2(2) and idx3(3)
+        assert _percentile(list(range(11)), 0.25) == pytest.approx(2.5)
+        # q=0.10 -> rank 1.0 -> exactly idx1 = 1.0 (the old int(11*0.1)=1 agreed
+        # here, but the bias shows on non-integer ranks like q=0.25 above).
+        assert _percentile(list(range(11)), 0.10) == pytest.approx(1.0)
+
+    def test_percentile_fixes_truncation_bias(self) -> None:
+        # 31 sorted values 0..30 (typical GFS-ensemble member count). The old
+        # code used sorted_h[int(31*0.1)] = sorted_h[3] = 3.0 (~the 12.9th pctile).
+        # Linear interp gives rank 0.10*(31-1)=3.0 -> 3.0 here, but for p90 the
+        # old min(n-1,int(31*0.9))=27 = 27.0 vs interp 0.9*30=27.0 -> agree;
+        # the divergence is sharpest at p25: old int(31*0.25)=7 -> 7.0 vs
+        # interp 0.25*30=7.5 -> 7.5.
+        vals = [float(i) for i in range(31)]
+        assert _percentile(vals, 0.25) == pytest.approx(7.5)
+        assert _percentile(vals, 0.75) == pytest.approx(22.5)
+
+    def test_percentile_empty_and_single(self) -> None:
+        assert _percentile([], 0.5) == 0.0
+        assert _percentile([42.0], 0.9) == 42.0
 
 
 # -------------------------------------------------------------------
