@@ -49,6 +49,7 @@ def _common_patches(tmp_path, *, claude_result, gate=(0, ""), changed=None):
     return (
         patch("sibyl.dispatch.worker._require_binary"),
         patch("sibyl.dispatch.worker._make_worktree", return_value=tmp_path / "wt"),
+        patch("sibyl.dispatch.worker._cleanup_worktree"),
         patch("sibyl.dispatch.worker.run_claude_resilient", return_value=claude_result),
         patch("sibyl.dispatch.worker._has_branch_changes", return_value=bool(changed)),
         patch("sibyl.dispatch.worker._run_gate", return_value=gate),
@@ -320,3 +321,23 @@ def test_maybe_request_pr_approval_failsoft_on_enqueue_error(monkeypatch) -> Non
     worker._maybe_request_pr_approval(
         _task(), "https://github.com/raold/sibyl/pull/1", reason="x", green=True
     )
+
+
+def test_worktree_cleanup_runs_even_on_no_changes(mock_queue, tmp_path) -> None:
+    """The worktree must be removed on every outcome (here: no-changes)."""
+    from contextlib import ExitStack
+
+    mock_queue.claim_next.return_value = _task()
+    with ExitStack() as es:
+        es.enter_context(patch("sibyl.dispatch.worker._require_binary"))
+        es.enter_context(
+            patch("sibyl.dispatch.worker._make_worktree", return_value=tmp_path / "wt")
+        )
+        es.enter_context(
+            patch("sibyl.dispatch.worker.run_claude_resilient", return_value=_claude("ok"))
+        )
+        es.enter_context(patch("sibyl.dispatch.worker._has_branch_changes", return_value=False))
+        cleanup = es.enter_context(patch("sibyl.dispatch.worker._cleanup_worktree"))
+        result = run_once(repo_root=tmp_path)
+    assert result.status == "no_changes"
+    cleanup.assert_called_once()
