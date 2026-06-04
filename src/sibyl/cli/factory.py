@@ -592,6 +592,34 @@ def create_strategy(
     Raises:
         ValueError: Unknown strategy name.
     """
+    # Equities holding-horizon soak: when [strategy.equities_value].enabled, the
+    # equities paper trader uses the cross-sectional value-rebalance strategy
+    # instead of the prediction-market DirectionalStrategy (which discards
+    # dollar-priced stocks). Gated on the flag so only the equities configs that
+    # set it are affected — every other domain's config leaves it False. The
+    # strategy keeps its own isolated dollar ledger and emits no broker orders.
+    if config.strategies.equities_value.enabled:
+        from sibyl.trading.equities_value import (
+            EquitiesValueConfig,
+            EquitiesValueRebalanceStrategy,
+        )
+
+        evc = config.strategies.equities_value
+        return EquitiesValueRebalanceStrategy(
+            EquitiesValueConfig(
+                model_dir=evc.model_dir,
+                top_n=evc.top_n,
+                max_holding_days=evc.max_holding_days,
+                min_piotroski=evc.min_piotroski,
+                min_altman_z=evc.min_altman_z,
+                max_sector_pct=evc.max_sector_pct,
+                include_adrs=evc.include_adrs,
+                bankroll_dollars=evc.bankroll_dollars,
+                round_trip_cost_bps=evc.round_trip_cost_bps,
+                state_path=evc.state_path,
+            )
+        )
+
     if name == "directional":
         from sibyl.execution.trade_executor import (
             KALSHI_COSTS,

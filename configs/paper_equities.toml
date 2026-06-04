@@ -21,13 +21,25 @@ enforce_feature_health = true
 enforce_kill_switch = true
 enforce_position_limits = true
 
+# DirectionalStrategy is a prediction-market (1-99¢) tool — it discards
+# dollar-priced stocks and treats v7's unbounded rank score as a probability.
+# Equities use the cross-sectional value-rebalance strategy instead.
 [strategy.directional]
+enabled = false
+
+# Per-cycle equities holding-horizon soak. Scores the v7 universe each cycle,
+# holds the top-N, force-exits at max_holding_days, on an ISOLATED dollar ledger
+# (state_path) — places no broker orders, so it never conflicts with Festina's
+# shared Alpaca book. This is the 252d backbone; -30/-60/-90/-120/-250d variants
+# differ ONLY by max_holding_days.
+[strategy.equities_value]
 enabled = true
-min_edge_cents = 0             # Cross-sectional ranking, not edge-based
-max_contracts_per_signal = 1
-kelly_fraction_cap = 0.10      # Max 10% per position
-use_meta_labeling = false
-round_trip_cost_cents = 0      # Equities: no per-contract cost (commissions handled separately)
+model_dir = "models/equities_v7"
+top_n = 20
+max_holding_days = 252
+round_trip_cost_bps = 5.0
+bankroll_dollars = 25000.0
+state_path = "data/paper_equities_state.json"
 
 [monitoring]
 log_trades = true
@@ -41,7 +53,11 @@ data_dir = "data/equities"
 [trader]
 mode = "paper"
 domain = "equities"
-exchange = "alpaca"
+# "paper" → in-process empty PaperMarketClient (isolation). NOT "alpaca": in paper
+# mode that returns the REAL shared Alpaca paper account (Festina's book), whose
+# positions would otherwise show as reconciliation drift here. The strategy keeps
+# its own dollar ledger; the client is vestigial (no orders placed).
+exchange = "paper"
 poll_interval_seconds = 86400.0  # Daily check (value = slow rebalance)
 paper_spread_cents = 2  # Tight spread for equities
 paper_slippage_cents = 0

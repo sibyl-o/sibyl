@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 
@@ -326,3 +327,137 @@ class ValuePortfolioBuilder:
             )
 
         return warnings
+
+
+@dataclass
+class ScoreResult:
+    """Cross-sectional model scores over the universe + quality/sector context.
+
+    The shared output of :func:`score_universe`, consumed by both the ``rank``
+    CLI and the live :class:`EquitiesValueRebalanceStrategy`. Feeding these into
+    ``ValuePortfolioBuilder.build`` yields the target portfolio.
+    """
+
+    scores: dict[str, float]  # ticker -> model score (higher = better)
+    quality_data: dict[str, dict]  # ticker -> {piotroski_f, altman_z, ...}
+    sector_map: dict[str, str]  # ticker -> GICS sector
+    latest_close: dict[str, float]  # ticker -> most recent close (dollars), for MTM
+
+
+def score_universe(
+    model_dir: str,
+    *,
+    include_adrs: bool = False,
+    store: Any = None,
+    universe: Any = None,
+    extractor: Any = None,
+) -> ScoreResult:
+    """Load a v7-style equities model and score the whole universe.
+
+    The cross-sectional scoring core for the per-cycle rebalance strategy. It
+    mirrors ``cli.equities_cli.rank_impl``'s scoring loop (load model → per-ticker
+    extract → predict → collect quality/sector); LambdaRank is cross-sectional, so
+    a name's score is only meaningful when the full universe is scored together,
+    which this does in one batch. (rank_impl keeps its own inline copy for the CLI
+    table; keep the two loops in sync if either changes.)
+
+    Returns a :class:`ScoreResult`. Raises ``FileNotFoundError`` if the model
+    artifacts are missing (callers decide whether to fall back). Tickers with
+    insufficient price history or extraction errors are skipped, not fatal.
+    """
+    import json
+    from pathlib import Path
+
+    import pandas as pd
+
+    from sibyl.domains.equities.data.store import EquityDataStore
+    from sibyl.domains.equities.data.universe import EquityUniverse
+    from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+
+    model_path = Path(model_dir)
+    model_file = model_path / "model.json"
+    feature_names_path = model_path / "feature_names.json"
+    if not model_file.exists() or not feature_names_path.exists():
+        raise FileNotFoundError(f"equities model artifacts missing in {model_dir}")
+
+    metadata_path = model_path / "metadata.json"
+    model_type = "xgboost"
+    if metadata_path.exists():
+        with open(metadata_path) as f:
+            model_type = json.load(f).get("model_type", "xgboost")
+
+    if model_type == "lambdarank":
+        import lightgbm as lgb
+
+        model = lgb.Booster(model_file=str(model_file))
+    else:
+        import xgboost as xgb
+
+        model = xgb.XGBRegressor()
+        model.load_model(str(model_file))
+
+    with open(feature_names_path) as f:
+        feature_names = json.load(f)
+
+    store = store or EquityDataStore()
+    universe = universe or EquityUniverse(include_adrs=include_adrs)
+    extractor = extractor or EquitiesFeatureExtractor()
+    tickers = universe.get_tickers()
+    sector_map = dict(getattr(universe, "sector_map", {}))
+
+    scores: dict[str, float] = {}
+    quality_data: dict[str, dict] = {}
+    latest_close: dict[str, float] = {}
+
+    for ticker in tickers:
+        prices = store.load_prices(ticker)
+        if prices.empty or len(prices) < 30:
+            continue
+        try:
+            latest_close[ticker] = float(prices["close"].iloc[-1])
+        except Exception:  # noqa: BLE001 — malformed price frame, skip MTM
+            continue
+
+        fundamentals = store.load_fundamentals(ticker)
+        fund_dict = None
+        fund_history = None
+        if not fundamentals.empty:
+            fund_sorted = fundamentals.sort_values("date")
+            fund_dict = fund_sorted.iloc[-1].to_dict()
+            if len(fund_sorted) >= 2:
+                fund_history = fund_sorted.to_dict("records")
+
+        try:
+            features = extractor.extract(
+                prices=prices,
+                fundamentals=fund_dict,
+                fundamentals_history=fund_history,
+            )
+            feature_vec = pd.DataFrame(
+                [{fn: features.get(fn, float("nan")) for fn in feature_names}]
+            )
+            scores[ticker] = float(model.predict(feature_vec)[0])
+        except Exception:  # noqa: BLE001 — per-ticker extraction/predict failures are non-fatal
+            continue
+
+        qd: dict[str, object] = {}
+        if fund_dict:
+            for k in ("pe", "roic", "fcf_yield"):
+                v = fund_dict.get(k)
+                if v is not None:
+                    qd[k] = v
+        fs_df = store.load_financial_scores(ticker)
+        if not fs_df.empty:
+            latest = fs_df.sort_values("date").iloc[-1]
+            for src, dst in (("piotroski_f", "piotroski_f"), ("altman_z", "altman_z")):
+                v = latest.get(src)
+                if v is not None:
+                    qd[dst] = v
+        quality_data[ticker] = qd
+
+    return ScoreResult(
+        scores=scores,
+        quality_data=quality_data,
+        sector_map=sector_map,
+        latest_close=latest_close,
+    )

@@ -43,6 +43,7 @@ from sibyl.config.schema import (
     DomainConfig,
     DXBridgeConfig,
     EnsembleStrategyConfig,
+    EquitiesValueStrategyConfig,
     ExecutionMLConfig,
     ExecutionQualityConfig,
     ExecutionTimingConfig,
@@ -352,6 +353,11 @@ def _build_config(raw: dict[str, Any], *, strict: bool = False) -> SibylConfig:
         ),
         futures=_build_dataclass(
             FuturesStrategyConfig, strat_raw.get("futures", {}), strict=strict
+        ),
+        equities_value=_build_dataclass(
+            EquitiesValueStrategyConfig,
+            strat_raw.get("equities_value", {}),
+            strict=strict,
         ),
     )
 
