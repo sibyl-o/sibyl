@@ -1075,7 +1075,7 @@ def create_strategy(
         def _precip():
             return PrecipTimingScanner(config=PrecipTimingConfig(), registry=registry)
 
-        builders = {
+        builders: dict[str, Callable[[], TradingStrategy]] = {
             "cycle_sniper": _cycle_sniper,
             "hrrr_override": _hrrr,
             "tail_harvester": _tail,
@@ -2264,8 +2264,10 @@ def create_live_trader(
     # Weather feeder wrap: drive WeatherForecastService.refresh() each cycle.
     # Controlled by config.strategies.weather.use_forecast_feeder (default True).
     if domain == "weather" and config.strategies.weather.use_forecast_feeder:
+        from sibyl.domains.weather.plugin import WeatherDomainPlugin
+
         plugin = registry.get_plugin_by_name("weather")
-        fsvc = plugin.get_forecast_service() if plugin else None
+        fsvc = plugin.get_forecast_service() if isinstance(plugin, WeatherDomainPlugin) else None
         if fsvc is not None:
             from sibyl.domains.weather.forecast_feeder import WeatherForecastFeeder
             from sibyl.domains.weather.strategy_wrapper import WeatherStrategyWrapper
