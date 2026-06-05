@@ -1,413 +1,319 @@
 # Model Registry
 
-Local model artifacts for Sibyl's prediction models — 57 version directories on disk. The registry is **PostgreSQL-backed (ADR-011 cutover)**; `registry.json` is gitignored and no longer the source of truth (regenerate on demand via `sibyl model export-json`). Tracks full metrics, features, and lineage across 7 domains. **Retention policy:** see [`CLEANUP_POLICY.md`](CLEANUP_POLICY.md) for per-status retention rules and the `_archive/` convention.
+Local model artifacts for Sibyl's prediction models — **54 directories on disk** (53 model-version dirs + the `put_write_backtest/` results dir) across 7 domains. The registry catalog is **PostgreSQL-backed (ADR-011 cutover)**; `registry.json` is gitignored and is *not* the source of truth — regenerate it on demand with `sibyl model export-json`. PG retains `deprecated` entries even after their artifact directories are archived, so the registry's entry count is larger than the on-disk dir count.
 
-## Status at a Glance
+**Retention policy:** see [`CLEANUP_POLICY.md`](CLEANUP_POLICY.md) for the per-status taxonomy and the `_archive/` convention (`_archive/` is gitignored per-box cold storage as of 2026-06-04).
 
-```
-   6 Production         ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   4%
-   1 Shadow-Production  █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   1%   (equities_v8_use_meta_features soak vs v7; v8c demoted)
-   6 Candidate          ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   4%   (equities v9 candidates auto-promoted on ratio≥1.05 vs v7)
-  70 Experimental       ███████████████████░░░░░░░░░░░░░░░░░░  52%
-  51 Deprecated         ██████████████░░░░░░░░░░░░░░░░░░░░░░░░  38%
-  ─────────────────────────────────────────────────────────────
- 134 Total Models       7 domains
-```
+> **How to read this file.** *Status* (production / shadow / candidate / experimental / deprecated) is owned by the PG registry; the canonical production/shadow set below is taken from `CLAUDE.md`. *Metrics* (IC, AUC, features, …) are read directly from each model dir's committed JSON artifacts (`metrics.json` / `metadata.json`). A dev-box checkout has an empty local registry, so trust the artifact files for numbers and PG (`sibyl model list` on gmk) for live status.
 
-## Production Models
+## Production Roster — one per domain
 
-| | Crypto v16b | NFL v3 | Economics Bayesian v3 | Equities v7 |
-|---|---|---|---|---|
-| **Status** | Production | Production | Production | Production |
-| **Accuracy/IC** | 84.49% | 61.76% | -- | IC=0.139 |
-| **AUC/IR** | 0.934 | 0.661 | -- | IR=1.056 |
-| **PBO** | 0.863 | -- | -- | -- |
-| **Features** | 53 | 418 | 15 (FRED) | 97 (from 497) |
+| Domain | Model | Key metric | Secondary | Features | Validation |
+|--------|-------|-----------|-----------|:--------:|------------|
+| Crypto | **crypto_v16b** | Acc **84.49%** | AUC 0.934 · Brier 0.110 · PBO 0.863 | 53 (of 104) | 2026 (n_val 4,780) |
+| Equities | **equities_v7** | Rank IC **0.139** | IR 1.056 · Hit 89.9% · 252d LambdaRank | 97 (of 497) | 148 walk-fwd periods |
+| NFL | **nfl_v3** | Win acc **61.76%** | AUC 0.661 · Brier 0.229 · spread/total MAE 10.49/10.89 | 418 | 2025 (n_val 272) |
+| MLB | **mlb_v2** ⚠️ | Win acc **56.12%** | AUC 0.564 · spread/total MAE 3.53/3.52 | 80 | 2025 |
+| NHL | **nhl_v1** | Win acc **59.85%** | AUC 0.630 · spread/total MAE 2.14/1.91 (+ NHLFuturesModel) | 54 (of 89) | 2025 (n_val 1,319) |
+| Weather | **weather_v2** | Acc **92.99%** | AUC 0.967 · Brier 0.066 (bias-corrected GFS-Ensemble) | 34 (of 58) | val_fraction 0.2 |
+| Economics | **economics_bayesian_v3** | Rhat **1.003** | ESS 2,317 · 0 divergences · 6,000 draws | 15 (+ per-indicator CPI/GDP/PAYROLLS) | MCMC |
 
-### Production Candidate: Equities v8c (residualized alpha)
+> ⚠️ **MLB production discrepancy:** `CLAUDE.md` (stats line) names **mlb_v2** as production — it is the best XGBoost variant (highest win acc/AUC, lowest MAE). `CLEANUP_POLICY.md` still names **mlb_v1**. Reconcile against gmk's live PG registry (`sibyl model list`) before trusting either; this README follows CLAUDE.md.
 
-| Metric | v7 (prod) | v8c (candidate) | Delta |
-|--------|-----------|-----------------|-------|
-| IC | 0.139 | 0.112 | -0.027 |
-| IC IR | 1.056 | 1.106 | **+4.7%** |
-| Hit Rate | 87.2% | 89.2% | **+2.0%** |
-| Monotonicity | 0.80 | 0.90 | **+12.5%** |
-| PBO | -- | 0.0 | Pass |
-| Features | 97 | 102 | +5 |
-| **Assets** | BTC, ETH | -- | -- |
-| **Training set** | ~160K samples | 1,349 games | 310 weekly rows |
-| **Validation** | 2025 | 272 (2025 season) | -- |
-| **Sub-models** | 1 (binary classifier) | 3 (win_prob, spread, total) | 2-regime HMM |
-| **Calibration** | Platt + Beta + Venn-ABERS | -- | -- |
-| **Ensemble** | XGBoost x5 | 5-seed XGB | -- |
-| **Stacking** | DirichletStacker (up to 12 experts) | -- | -- |
-| **PBO** | 0.838 | -- | -- |
-| **MCMC** | -- | -- | Rhat 1.004, ESS 1757, 0 divergences |
-| **Description** | +LLM signals, iTransformer, HMM passthrough, Boruta pruning | 3 sub-models, 418 features | Improved MCMC + per-indicator CPI K=1 model |
+### Shadow & Candidates (Equities)
 
-## Version Evolution
+The autonomous learning loop (ADR-005) auto-promotes experimental → candidate → shadow without operator action; only **shadow → live capital** requires `/promote_from_shadow` sign-off.
 
-### Crypto Model Lineage
+| Model | Status | IC | IR | Notes |
+|-------|--------|:--:|:--:|-------|
+| **equities_v8_use_meta_features** | shadow_production | 0.158 | 1.221 | Meta-features variant, PBO 0.0; soaking vs v7. **Artifacts live on gmk** (not in this checkout). The earlier `v8c` residualized variant was **demoted**. |
+| equities_v9_20260428 | candidate | 0.151 | 0.878 | Auto-promoted on IC-ratio ≥ 1.05 vs v7. Awaiting full 6-metric gate. |
+| equities_v9_20260510_fmpfix | candidate | 0.207 | 1.44 | Post-FMP-fix (542-feature panel → 78); reports hit-rate 0.987 — **treat as experimental** until the gate validates the suspiciously high hit-rate. |
+
+The full promotion gate (IC, IR, hit, corr-vs-v7, DSR, PBO) is required before any candidate/shadow can route live capital. v7 stays frozen as the comparison baseline.
+
+## Version Lineage
+
+### Crypto — XGBoost directional/outcome classifiers (BTC/ETH)
 
 ```mermaid
 graph LR
-    v1["v1\n28 features\n78.4% acc"]:::dep --> v2["v2\n38 features\n79.6% acc"]:::dep
-    v2 --> v3["v3\n51 features\n79.9% acc"]:::dep
-    v3 --> v4["v4\n53 features\n79.4% acc\n(regressed)"]:::dead
-    v3 --> v5["v5\n33 features\n80.8% acc\n(pruned)"]:::dep
-    v5 --> v6["v6\n36 features\n80.8% acc"]:::dep
-    v6 --> v7["v7\n44 features\n76.7% acc\n(A/B testing)"]:::exp
-    v6 --> v8["v8\n50 features\n74.8% acc\n(CUSUM enabled)"]:::exp
-    v8 --> v9["v9\n51 features\n77.5% acc"]:::exp
-    v9 --> v9r["v9_rmoe\n51 features\n77.5% acc\n(regime-MOE)"]:::dep
-    v9 --> v10["v10\n32 features\n77.0% acc\n(Phase 1-6, 118→32)"]:::exp
-    v10 --> v11["v11\n31 features\n87.5% acc"]:::prod
-    v11 --> v12["v12\n32 features\n76.2% acc\n(all 6 DL artifacts)"]:::exp
-    v11 --> v13["v13\n60 features\n76.4% acc\n(7-expert stacker)"]:::exp
-    v11 --> v14["v14\n32 features\n84.5% acc\n(edge_residual)"]:::exp
+    v1["v1\n73 ft · 0.529 AUC\n(directional baseline)"]:::dep --> v2["v2\n38 ft · 0.883"]:::dep
+    v2 --> v3["v3\n51 ft · 0.885"]:::dep --> v5["v5\n33 ft · 0.892"]:::dep --> v6["v6\n36 ft · 0.893"]:::dep
+    v6 --> v7["v7\n44 ft · 0.890\nPBO 0.857"]:::dep --> v9["v9\n51 ft\n+CUSUM"]:::dep --> v10["v10\n32 ft\n118→32 Boruta"]:::dep
+    v10 --> v11["v11\n31 ft · 0.963*\n(small n_val)"]:::exp
+    v10 --> v12["v12\n6 DL experts"]:::exp
+    v10 --> v13["v13\n60 ft · stacker"]:::exp
+    v11 --> v15["v15\noutcome target\n+on-chain/TVL"]:::exp
+    v15 --> v16["v16\n64 ft · PBO 0.924\n(overfit)"]:::exp
+    v16 --> v16b["v16b\n53 ft · 0.934\nPBO 0.863"]:::prod
+    v15 --> v17["v17\n65 ft · 90d decay"]:::exp
 
     classDef prod fill:#2d6a4f,stroke:#1b4332,color:#d8f3dc
     classDef exp fill:#92400e,stroke:#78350f,color:#fde68a
     classDef dep fill:#374151,stroke:#4b5563,color:#9ca3af
-    classDef dead fill:#7f1d1d,stroke:#991b1b,color:#fca5a5
 ```
 
-```
-  v1 ──▶ v2 ──▶ v3 ──▶ v4 (dead end: Fear & Greed was noisy)
-                  │
-                  └──▶ v5 ──▶ v6 ──▶ v7 [DEPRECATED]
-                       (pruned)       ──▶ v8 ──▶ v9 ──▶ v9_rmoe [DEPRECATED]
-                                                  │    (uniqueness+denoise)
-                                                  └──▶ v10 ──▶ v11 [PRODUCTION]
-                                                       (118→32)   (129→31, 87.5% acc, 0.963 AUC)
-                                                                   ├──▶ v12 [EXPERIMENTAL]
-                                                                   ├──▶ v13 [EXPERIMENTAL]
-                                                                   └──▶ v14 [EXPERIMENTAL]
-```
+| Version | Target | Feat (sel/orig) | Val yr | Acc | AUC | Brier | PBO | Status | What changed |
+|---------|--------|:---------------:|:------:|:----:|:----:|:-----:|:----:|--------|--------------|
+| v1 | directional | 73 / 194 | 2025 | 69.2% | 0.529 | 0.231 | — | dep | OHLCV + microstructure + macro baseline |
+| v2 | directional | 38 | 2025 | 79.6% | 0.883 | 0.144 | — | dep | + derivatives / IV / funding |
+| v3 | directional | 51 | 2025 | 79.9% | 0.885 | 0.143 | — | dep | + VRP regime, contrarian, smart-money |
+| v5 | directional | 33 / 53 | 2025 | 80.8% | 0.892 | 0.134 | — | dep | tuned (depth 5, gamma 0.5) + pruned |
+| v6 | directional | 36 / 56 | 2025 | 80.8% | 0.893 | 0.133 | — | dep | + IBS, return-skew, SMA cross |
+| v7 | directional | 44 / 80 | 2025 | 76.7% | 0.890 | 0.159 | 0.857 | dep | + Fear&Greed, Deribit IV term; first multi-seed ensemble + stackers |
+| v9 | directional | 51 / 93 | 2025 | 77.5% | 0.878 | 0.152 | 0.800 | dep | + entropy + CUSUM break-detection |
+| v10 | directional | 32 / 118 | 2025 | 77.0% | 0.883 | 0.154 | 0.867 | dep | aggressive Boruta (118 → 32) |
+| v11 | directional | 31 / 129 | 2026* | 87.5% | 0.963 | 0.106 | 0.838 | exp | + LLM signals, iTransformer, HMM passthrough · *small n_val 3,980* |
+| v12 | directional | 32 / 129 | 2025 | 76.2% | 0.879 | 0.156 | 0.810 | exp | full 6-NN DL-expert cohort (TFT/PatchTST/Mamba/iTransformer/ChronosLite/RegimeMoE) |
+| v13 | directional | 60 / 129 | 2025 | 76.4% | 0.883 | 0.156 | — | exp | wider feature set + 5-key Dirichlet stacker |
+| v15 | outcome | 73 / 198 | 2025 | 74.1% | 0.845 | 0.177 | — | exp | target → **outcome**; + on-chain / stablecoin-TVL |
+| v15b | edge_residual | 39 / 101 | 2025 | 78.3% | 0.889 | 0.156 | 0.000 | exp | regressor variant (RMSE 0.396) + pretrained encoder |
+| v16 | outcome | 64 / 104 | 2026* | 88.0% | 0.948 | 0.098 | 0.924 | exp | + fed_funds_rate · **PBO 0.924 = overfit**, small n_val |
+| **v16b** | outcome | **53 / 104** | **2026** | **84.49%** | **0.934** | **0.110** | **0.863** | **PROD** | trimmed v16 (53 ft, lower PBO); 180-day decay |
+| v17 | outcome | 65 / 204 | 2025 | 73.3% | 0.874 | 0.181 | — | exp | broad 204-panel, 90-day decay, large n_val 33,980 |
+| 20260504_1200 / _1900 | outcome | 61 / 209 | 2026 | 84.8% | 0.969 | 0.099 | — | exp | timestamped cohort snapshots (identical pair) + funding features |
 
-| Version | Features | Accuracy | AUC | Brier | What Changed |
-|---------|:--------:|:--------:|:---:|:-----:|--------------|
-| v1 | 28 | 78.43% | 0.872 | 0.152 | OHLCV-only baseline |
-| v2 | 38 | 79.64% | 0.883 | 0.144 | + derivatives, IV, macro |
-| v3 | 51 | 79.91% | 0.885 | 0.143 | + VRP, calendar, S/R, contrarian |
-| v4 | 53 | 79.37% | 0.883 | 0.145 | + Fear & Greed (regressed) |
-| v5 | 33 | 80.78% | 0.892 | 0.134 | Tuned + pruned (depth=5, gamma=0.5) |
-| **v6** | **36** | **80.78%** | **0.893** | **0.133** | + IBS, skewness, SMA cross |
-| v7 | 44 | 76.66% | 0.890 | 0.159 | + on-chain/DeFi/options data, diverse ensemble, PBO=0.857 |
-| v8 | 50 | 74.77% | 0.872 | -- | + CUSUM structural break features, PBO=0.762 |
-| v9 | 51 | 77.47% | 0.879 | 0.152 | + sample uniqueness + denoise + tune, PBO=0.800 |
-| v9_rmoe | 51 | 77.45% | 0.878 | 0.153 | + regime-MOE + regime conformal, PBO=0.829 |
-| v10 | 32 | 76.97% | 0.883 | 0.154 | Phase 1-6 features (118 original), aggressive Boruta pruning, PBO=0.867 |
-| **v11** | **31** | **87.45%** | **0.963** | **0.106** | +LLM signals, iTransformer, HMM passthrough, momentum fix (129→31 Boruta), PBO=0.838 |
-| v12 | 32 | 76.21% | 0.879 | -- | All 6 DL expert artifacts, PBO=0.810 |
-| v13 | 60 | 76.39% | 0.883 | -- | 7-expert stacker, less aggressive pruning |
-| v14 | 32 | 84.49% | 0.941 | 0.104 | Edge residual mode (XGBRegressor), consensus selection (82→32), PBO=0.000, RMSE=0.323 |
+> **Validation caveat:** the 2026-val dirs (v11, v16, v16b, the 0504 snapshots) use small 2026 holdout slices (n_val ≈ 4–6.7K) while the 2025-val dirs use ~33K. AUC is **not** apples-to-apples across the val-year switch, which is why v16b (PBO 0.863, 53 ft) was promoted over the higher-accuracy-but-PBO-0.924 v16.
 
-### NFL Model Lineage
-
-```mermaid
-graph LR
-    v3["v3\n418 features\n61.8% acc"]:::prod
-    v4["v4\n92 features\n62.5% acc\n(underperformed)"]:::exp
-
-    classDef prod fill:#2d6a4f,stroke:#1b4332,color:#d8f3dc
-    classDef exp fill:#92400e,stroke:#78350f,color:#fde68a
-```
-
-| Version | Features | Win Acc | Win AUC | Brier | Spread MAE | Total MAE | Status |
-|---------|:--------:|:-------:|:-------:|:-----:|:----------:|:---------:|--------|
-| **v3** | **418** | **61.76%** | **0.661** | **0.229** | **10.49** | **10.89** | Production |
-| v4 | 92 | 62.50% | 0.677 | 0.225 | 10.33 | 10.99 | Experimental |
-
-### MLB Model Lineage
-
-| Version | Features | Win Acc | Win AUC | Brier | Status |
-|---------|:--------:|:-------:|:-------:|:-----:|--------|
-| v1 | 44 | 52.93% | 0.534 | 0.251 | Experimental |
-| **v2** | **80** | **56.12%** | **0.564** | **0.246** | **Experimental** |
-
-### NHL Model Lineage
-
-| Version | Features | Win Acc | Win AUC | Brier | Status |
-|---------|:--------:|:-------:|:-------:|:-----:|--------|
-| **v1** | **54** | **58.82%** | **0.646** | **0.237** | **Experimental** |
-
-### Weather Model Lineage
-
-| Version | Features | Description | Status |
-|---------|:--------:|-------------|--------|
-| **v2** | **34** | Bias-corrected GFS + XGBoost, 4-season bias, logistic snow gate, PAVA monotonicity, GFS ensemble | Experimental |
-
-### Equities Model Lineage
+### Equities — LightGBM/XGBoost LambdaRank cross-sectional ranker
 
 ```
-  v0 (placeholder) ──▶ v1 ──▶ v2 ──▶ v3 ──▶ v4 (90d target)
-                                       │
-                                       └──▶ v5 ──▶ v6 ──▶ v7 (cross-sectional rank)
-                                                           ├──▶ v7_5d, v7_63d (horizon variants)
-                                                           ├──▶ v7a_short, v7b_aggressive (param variants)
-                                                           └──▶ v7_final ──▶ v8_5d, v8_10d, v8_21d
-                                                                             └──▶ v9 ──▶ v10a_binary
-                                                                                       ──▶ v10b_short
-                                                                                       ──▶ v10c_reg
+  v1 (126d rank, neg IC) ─ v3/v4 (binary outperformance, near-chance)
+                            │
+  v5a ─ v5b ─ v6 ─ v7  ◀── 252d LambdaRank line: this is where the edge lives
+   │     (IC 0.139, FROZEN PRODUCTION)
+   ├─ v7a_short / v7_5d / v7_63d   (short horizons: no edge)
+   ├─ v8 / v8b / v8c / v8d         (alpha-lever ablations — stacked levers DEGRADE)
+   ├─ v8h                          (v7 + 5 DL experts, ADR-005; no metrics yet)
+   └─ v9_20260428 / v9_…_fmpfix    (candidates, auto-promoted on IC-ratio ≥ 1.05)
 ```
 
-| Version | Target | Features | Key Metric | Status |
-|---------|--------|:--------:|------------|--------|
-| v0 | -- | 108 | -- (placeholder, no artifacts) | Deprecated |
-| v1 | outperformance_30d | 40 | AUC 0.490 | Experimental |
-| v2 | outperformance_30d | 63 | AUC 0.477 | Experimental |
-| v3 | outperformance_30d | 71 | AUC 0.467 | Experimental |
-| v4 | outperformance_90d | 63 | AUC 0.494 | Experimental |
-| v5 | cross_sectional_rank_21d | 24 | IC -0.018 | Experimental |
-| v6 | cross_sectional_rank_21d | 27 | IC -0.002 | Experimental |
-| v7 | cross_sectional_rank_21d | 26 | IC -0.054 | Experimental |
-| v7_final | cross_sectional_rank_21d | 24 | IC 0.053 | Experimental |
-| v7a_short | cross_sectional_rank_21d | 24 | IC 0.053 | Experimental |
-| v7b_aggressive | cross_sectional_rank_21d | 24 | IC 0.027 | Experimental |
-| v7_5d | cross_sectional_rank_5d | 42 | IC 0.001 | Experimental |
-| v7_63d | cross_sectional_rank_63d | 32 | IC -0.001 | Experimental |
-| v8_5d | cross_sectional_rank_5d | 46 | IC 0.020 | Experimental |
-| v8_10d | cross_sectional_rank_10d | 46 | IC 0.005 | Experimental |
-| v8_21d | cross_sectional_rank_21d | 23 | IC 0.026 | Experimental |
-| v9 | cross_sectional_rank_21d | 32 | IC 0.018 | Experimental |
-| v10a_binary | outperformance_21d | 28 | AUC 0.492 | Experimental |
-| v10b_short | outperformance_21d | 22 | AUC 0.508 | Experimental |
-| v10c_reg | cross_sectional_rank_21d | 32 | IC 0.005 | Experimental |
+| Version | Target | Feat | IC | IR | Hit | Status | Notes |
+|---------|--------|:----:|:---:|:---:|:---:|--------|-------|
+| v1 | rank_126d | 46 | −0.045 | −0.26 | 0.588 | exp | first ranker, did not generalize |
+| v3 | outperf_30d | 131 | — (AUC 0.467) | — | — | exp | binary classifier, near-chance |
+| v4 | outperf_90d | 63 | — (AUC 0.494) | — | — | exp | binary classifier, near-chance |
+| v5a | rank_252d | 102 | 0.110 | 0.847 | 0.872 | exp | first 252d LambdaRank |
+| v5b | rank_252d | 97 | 0.139 | 1.056 | 0.899 | exp | first to reach canonical IC=0.139 |
+| v6 | rank_252d | 97 | 0.139 | 1.056 | 0.899 | exp | re-train on 496-panel, identical metrics |
+| **v7** | rank_252d | **97** | **0.139** | **1.056** | **0.899** | **PROD** | **FROZEN** canonical (497-panel → 97 Boruta) |
+| v7a_short | rank_21d | 24 | 0.053 | 0.300 | 0.587 | exp | 21d horizon, modest |
+| v7_5d | rank_5d | 42 | 0.001 | 0.004 | 0.534 | exp | no edge at 5d |
+| v7_63d | rank_63d | 32 | −0.001 | −0.005 | 0.476 | exp | no edge at 63d |
+| v8 | rank_126d | 49 | −0.001 | −0.006 | 0.559 | exp | all 3 alpha levers ON → degrades (PBO 0.0) |
+| v8b | rank_252d | 102 | 0.110 | 0.847 | 0.872 | exp | levers-OFF control (= v5a) |
+| v8c | rank_252d | 102 | 0.112 | 1.106 | 0.892 | exp | residualize-only; **was shadow, DEMOTED** |
+| v8d | rank_252d | 102 | 0.104 | 0.881 | 0.757 | exp | residualize + rank_normalize (worse) |
+| v8h | — | 97 | (v7 clone) | — | — | exp | v7 + 5 DL experts (EquitiesDLStacker); no metrics until DL retrain timer runs |
+| v9 | rank_21d | 32 | 0.018 | 0.123 | 0.560 | exp | 21d horizon, weak |
+| v9_20260428 | rank_252d | 99 | 0.151 | 0.878 | 0.792 | **candidate** | auto-promoted (IC-ratio ≥ 1.05) |
+| v9_…_fmpfix | rank_252d | 78 | 0.207 | 1.44 | 0.987 | **candidate** | post-FMP-fix, 542-panel → 78; hit 0.987 suspicious |
+| v8_levers_2026-05-02 | (forensic) | — | 0.109 | 0.804 | 0.831 | auto_reject | 3-lever forensic stub; `gate_reason: IC-ratio 0.787 < 0.95`. See `docs/audits/equities_v8_levers_forensic.md` |
 
-> **Key insight**: equities prediction remains near-random across all formulations (AUC ~0.50, IC ~0.00). The v7_final and v8_21d cross-sectional rank models show the most promise (IC 0.053 and 0.026) but are not actionable. The efficient market hypothesis remains a formidable adversary for short-horizon outperformance targets.
+> **Key insight (updated):** the **252d cross-sectional rank** horizon is where the equity edge lives (IC 0.139, IR 1.056). Short horizons (5d/21d/63d) and binary outperformance targets remain near-random — the EMH only "wins everywhere" for the pre-v5 short-horizon/binary formulations. The v7 feature importance is **flat** (no feature > 3%) and dominated by fundamental quality + Gu-Kelly-Xiu (`gkx_*`) features, confirming the gkx-alpha serving bug is fixed.
+>
+> **Alpha-lever finding:** `residualize_target` + `rank_normalize` + `use_meta_features` stacked together **degrade** vs v7 (v8: IC −0.001). Keep defaults `False`; ablate one lever at a time. The full grid is in `equities_v8_ablation.json` (v8b–v8g).
 
-### Economics Model Lineage
-
-| Version | Features | Description | Status |
-|---------|:--------:|-------------|--------|
-| Bayesian v1 | 17 | 2-regime HMM Stan, 4000 draws, Rhat 1.003 | Deprecated |
-| Bayesian v2 | 15 | Distributional model, constant sigma, Rhat 1.008 | Deprecated |
-| **Bayesian v3** | **15** | Improved MCMC (6000 draws, treedepth=14, adapt_delta=0.97), Rhat 1.004, ESS 1757, per-indicator CPI K=1 model | **Production** |
-
-## Metrics Progression
-
-### Crypto Accuracy & AUC Over Versions
-
-```mermaid
-xychart-beta
-    title "Crypto Model Metrics by Version"
-    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14"]
-    y-axis "Score" 0.7 --> 1.0
-    line "AUC" [0.872, 0.883, 0.885, 0.883, 0.892, 0.893, 0.890, 0.872, 0.879, 0.883, 0.963, 0.879, 0.883, 0.941]
-    line "Accuracy" [0.784, 0.796, 0.799, 0.794, 0.808, 0.808, 0.767, 0.748, 0.775, 0.770, 0.875, 0.762, 0.764]
-```
-
-### Crypto Brier Score (Lower is Better)
-
-```mermaid
-xychart-beta
-    title "Crypto Brier Score by Version"
-    x-axis ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14"]
-    y-axis "Brier" 0.10 --> 0.17
-    line "Brier" [0.152, 0.144, 0.143, 0.145, 0.134, 0.133, 0.159, 0.163, 0.152, 0.154, 0.106, 0.155, 0.155, 0.104]
-```
-
-### Feature Count vs Accuracy
-
-```mermaid
-xychart-beta
-    title "Feature Count vs Accuracy (Crypto)"
-    x-axis ["v1 (28)", "v2 (38)", "v3 (51)", "v4 (53)", "v5 (33)", "v6 (36)"]
-    y-axis "Accuracy" 0.78 --> 0.82
-    line "Accuracy" [0.784, 0.796, 0.799, 0.794, 0.808, 0.808]
-```
-
-## Feature Importance (Production Models)
-
-### Crypto v11 — Top 15 Features (by Boruta selection)
+### NFL · MLB · NHL · Weather · Economics
 
 ```
-  Feature                  Importance
-  ─────────────────────────────────────────────────────
-  moneyness                ████████████████████████████████████  34.9%
-  norm_distance            ██████████████████                   17.4%
-  month_sin                ████                                  3.5%
-  yield_curve              ███                                   2.4%
-  vol_of_vol               ██                                    2.2%
-  days_to_cpi              ██                                    2.0%
-  days_to_fomc             ██                                    2.0%
-  rsi_14                   ██                                    2.0%
-  dxy                      ██                                    1.9%
-  tte_days                 ██                                    1.8%
-  ret_14d                  ██                                    1.8%
-  ret_90d                  ██                                    1.7%
-  drawdown_from_ath        ██                                    1.6%
-  donchian_position        ██                                    1.6%
-  vol_ratio_7d             ██                                    1.5%
+NFL:   v3 (PROD, 418 ft) ── v4 (exp, 92 ft — pruned, slightly higher acc)
+MLB:   v1 (53 ft) ── v2 (PROD per CLAUDE.md, 80 ft, best) ── v3 (exp, 79 ft, 4-season, regressed)
+NHL:   v1 (PROD, 54 ft) ── v2 (exp, 54 ft, + 2026 season)
+Weather: v2 (PROD, 34 ft)
+Economics: bayesian_v1 (dep) ── bayesian_v2 (dep) ── bayesian_v3 (PROD)
 ```
 
-### Crypto v11 — Feature Groups
+| Domain · Version | Feat | Primary metric | Secondary | Status |
+|------------------|:----:|----------------|-----------|--------|
+| **nfl_v3** | 418 | Win acc 61.76% / AUC 0.661 | Brier 0.229 · spread/total MAE 10.49/10.89 · trained 2020–2025 | **PROD** |
+| nfl_v4 | 92 | Win acc 62.50% / AUC 0.677 | Brier 0.225 · 326 ft pruned; not promoted | exp |
+| mlb_v1 | 53 | Win acc 53.09% / AUC 0.532 | spread/total MAE 3.58/3.57 · trained 2023–2025 | exp ⚠️ |
+| **mlb_v2** | 80 | Win acc 56.12% / AUC 0.564 | spread/total MAE 3.53/3.52 · best variant | **PROD** ⚠️ |
+| mlb_v3 | 79 | Win acc 51.24% / AUC 0.523 | 4-season train (2022–2025); regressed | exp |
+| **nhl_v1** | 54 | Win acc 59.85% / AUC 0.630 | spread/total MAE 2.14/1.91 · + NHLFuturesModel | **PROD** |
+| nhl_v2 | 54 | Win acc 57.05% / AUC 0.616 | + 2026 season; lower win acc, higher Brier | exp |
+| **weather_v2** | 34 | Acc 92.99% / AUC 0.967 | Brier 0.066 · bias-corrected GFS-Ensemble + XGBoost | **PROD** |
+| economics_bayesian_v1 | 17 | Rhat 1.003 / ESS 1,438 | point-estimate 2-regime HMM, 4,000 draws | dep |
+| economics_bayesian_v2 | 15 | Rhat 1.008 / ESS 720 | distributional, constant-sigma, 4,000 draws | dep |
+| **economics_bayesian_v3** | 15 | Rhat 1.003 / ESS 2,317 | distributional, 6,000 draws + per-indicator CPI/GDP/PAYROLLS sub-posteriors | **PROD** |
 
-```mermaid
-pie title Feature Importance by Group (Crypto v6)
-    "Contract Structure (moneyness, distance, tte)" : 54.1
-    "Momentum (returns, RSI, trend, drawdown)" : 10.5
-    "Calendar (FOMC, CPI, month, day-of-week)" : 9.7
-    "Volatility (vol, vol-of-vol, Parkinson)" : 8.5
-    "Macro (yield curve, DXY, VIX)" : 7.1
-    "Microstructure (IBS, skew, SMA, S/R)" : 6.6
-    "Volume (relative)" : 0.9
+### Bayesian posteriors (R/Stan — retained permanently)
+
+These encode irreproducible Stan/brms posterior draws and are kept forever per CLEANUP_POLICY.md / ADR-002. They act as priors blended into the domain XGBoost models, not standalone scorers. (The economics models above *are* themselves Bayesian — these are the additional per-domain priors.)
+
+| Dir | Engine | Draws | Fixed effects | Diagnostics |
+|-----|--------|:-----:|---------------|-------------|
+| nfl_bayesian_v1 | brms hierarchical | 12,000 | spread_diff, rest_days, injury_load (+ team RE) | Rhat 1.002 · loo_elpd −1359.8 |
+| mlb_bayesian_v1 | cmdstanr hierarchical | 8,000 | 8 feature diffs (starter ERA/WHIP/KBB, OPS, bullpen, …) (+ team/starter RE) | Rhat 1.003 · ESS 1,685 · 0 div |
+| nhl_bayesian_v1 | brms hierarchical | 4,000 | 24 ft (+ team/goalie RE) | Rhat 1.008 · ESS 875 · 0 div |
+| weather_bayesian_v1 | brms bias-correction | 12,000 | forecast_temp (+ city/season/city:season RE, 15 cities) | Rhat 1.001 · loo_elpd −2103.4 |
+| equities_bayesian_v1 | Stan regime-switch | 4,000 | 12 macro ft (VIX, yields, credit-spread) → risk_on/risk_off | Rhat 1.008 · ESS 815 · 0 div |
+
+## Feature Importance (production models)
+
+### crypto_v16b — top 12 (by XGBoost gain)
+
+```
+  moneyness               ████████████████████████████  27.0%
+  norm_distance           ████████████████              15.4%
+  fed_funds_rate          ███                            2.6%
+  yield_10y               ██                             1.9%
+  stablecoin_tvl_ratio    ██                             1.9%
+  ret_14d                 ██                             1.7%
+  month_cos               ██                             1.7%
+  micro_trade_imbalance   ██                             1.7%
+  donchian_position       ██                             1.7%
+  vol_of_vol              ██                             1.6%
+  return_skewness         ██                             1.6%
+  norm_momentum           ██                             1.6%
 ```
 
-### NFL v3 — Top 10 Features
+Contract structure (`moneyness` + `norm_distance`) carries ~42% of gain; the rest is a flat spread of macro (Fed funds, 10y yield, stablecoin TVL), momentum, calendar, and microstructure.
+
+### equities_v7 — top 12 (flat distribution, no feature > 3%)
 
 ```
-  Feature                        Importance
-  ──────────────────────────────────────────────────────
-  consensus_spread               ████                     3.5%
-  opening_consensus              ██                       2.3%
-  home_off_rush_yds_per_game     ██                       2.2%
-  away_off_first_down_rate       ██                       1.7%
-  opp_adj_rush_efficiency        ██                       1.7%
-  res_nfelo_epa_weight_diff      █                        1.5%
-  opp_adj_late_down_pass_epa     █                        1.4%
-  injury_advantage               █                        1.4%
-  sov_away                       █                        1.4%
-  home_off_scoring_drives_pct    █                        1.3%
+  gross_margin_stability  ███  2.6%      gkx_coskewness        ██  2.0%
+  gkx_skewness            ███  2.4%      sr_gross_margin       ██  2.0%
+  roic_stability          ██   2.2%      gkx_vol_of_vol        ██  2.0%
+  gkx_max_drawdown        ██   2.2%      gkx_max_daily_return  ██  1.8%
+  gross_margin            ██   2.1%      capital_turnover_trend██  1.8%
 ```
 
-> NFL v3 has 418 features with a flat importance distribution — no single feature dominates, reflecting the multivariate nature of NFL prediction. The nfl_v4 experiment pruned to 92 features with slightly better accuracy (62.5% vs 61.8%) and AUC (0.677 vs 0.661).
+Dominated by **fundamental quality** (gross-margin / ROIC stability) and **Gu-Kelly-Xiu (`gkx_*`)** higher-moment features — exactly the cross-sectional signal a 252d LambdaRank should learn.
+
+### nfl_v3 — top features (flat 418-feature distribution)
+
+```
+  consensus_spread             ████  3.5%
+  opening_consensus            ██    2.3%
+  home_off_rush_yds_per_game   ██    2.2%
+  away_off_first_down_rate     ██    1.7%
+  opp_adj_rush_efficiency      ██    1.7%
+```
+
+No single feature dominates — reflecting the multivariate nature of NFL outcomes. nfl_v4 prunes to 92 features for marginally higher accuracy (62.5% vs 61.8%).
 
 ## Model Lifecycle
 
 ```mermaid
 stateDiagram-v2
     [*] --> experimental : sibyl train
-    experimental --> staging : sibyl model promote --to-status staging
-    staging --> production : sibyl model promote --to-status production
-    production --> deprecated : new model promoted
-    experimental --> deprecated : underperformed
-    staging --> deprecated : failed validation
+    experimental --> candidate : auto-promote (metric gate, ADR-005)
+    candidate --> shadow_production : paper soak passes
+    shadow_production --> production : /promote_from_shadow (operator sign-off)
+    production --> deprecated : superseded
+    experimental --> deprecated : underperformed / archived (keep last 5/domain)
+    candidate --> experimental : gate rejects
+    experimental --> failed : training crashed
 
     note right of production
-        Only 1 production model
-        per domain at a time.
-        Promoting auto-demotes
-        the current production.
+        1 production model per domain.
+        Promotion auto-demotes the
+        incumbent. paper→shadow is
+        autonomous; shadow→live
+        capital needs operator approval.
     end note
 ```
 
-```
-  Status Definitions:
-  ───────────────────────────────────────────────────────
-  production    Active in live/paper trading pipelines
-  staging       Validated, pending promotion
-  experimental  Under evaluation, may not be viable
-  deprecated    Superseded by a newer version
-```
+| Status | Meaning | Retention |
+|--------|---------|-----------|
+| `production` | Routing live/paper orders | Permanent (no archive without ADR) |
+| `shadow_production` | Parallel soak vs prod | Permanent until promoted/rejected |
+| `candidate` | Auto-promoted on metric gate; awaiting 6-metric review | Until decision (<30 days) |
+| `experimental` | Active research | Keep last 5/domain by date; archive older |
+| `deprecated` | Superseded | Archive dir after 90 days (registry entry kept) |
+| `failed` | Crashed / catastrophic | Delete dir after 30 days (entry kept) |
 
 ## Directory Structure
 
-Each model version is a directory containing JSON artifacts:
+Each model version is a directory of JSON artifacts. Layout varies by model type (single-head XGBoost vs multi-head sports vs Bayesian posterior):
 
 ```
-  models/
-  ├── registry.json              ← gitignored local cache; PG is the catalog SoT (ADR-011)
-  │
-  ├── crypto_v11/                ← Production crypto model
-  │   ├── model.json             ← XGBoost model (JSON dump)
-  │   ├── features.json          ← Ordered feature name list (31 features)
-  │   ├── metrics.json           ← Accuracy, AUC, Brier, sample counts
-  │   ├── platt.json             ← Platt calibration coefficients
-  │   └── feature_importance.json← Per-feature gain importance
-  │
-  ├── nfl_v3/                    ← Production NFL model
-  │   ├── win_prob_model.json    ← Win probability XGBoost
-  │   ├── spread_model.json      ← Spread prediction XGBoost
-  │   ├── total_model.json       ← Total points XGBoost
-  │   ├── feature_names.json     ← 418 feature names
-  │   └── metadata.json          ← Training config + metrics
-  │
-  ├── crypto_v1/ ... crypto_v10/ ← Deprecated/experimental crypto versions
-  ├── crypto_v12/, crypto_v13/, crypto_v14/ ← Experimental crypto versions
-  ├── economics_bayesian_v1/     ← Deprecated: original 2-regime HMM
-  ├── economics_bayesian_v2/     ← Deprecated: distributional model
-  ├── economics_bayesian_v3/     ← Production: improved MCMC + CPI model
-  ├── equities_v1/ ... equities_v6/ ← Experimental outperformance models
-  ├── equities_v7*/              ← Cross-sectional rank variants (5 variants)
-  ├── equities_v8*/              ← Horizon sweep variants (5d/10d/21d)
-  ├── equities_v9/               ← Cross-sectional rank, 2yr train window
-  ├── equities_v10*/             ← Binary/short/regression variants
-  ├── sector_etf_v1/             ← Sector rotation ETF model
-  ├── mlb_v1/, mlb_v2/           ← Experimental MLB versions
-  ├── nhl_v1/                    ← Experimental NHL version
-  ├── weather_v2/                ← Experimental weather version
-  └── nfl_v4/                    ← Experimental NFL version
+models/
+├── CLEANUP_POLICY.md            ← retention contract (enforced via cleanup_models.py)
+├── registry.json                ← gitignored; PG is the catalog SoT (ADR-011)
+│
+├── crypto_v16b/                 ← PRODUCTION crypto (53 ft)
+│   ├── model.json               ← XGBoost dump          ├── platt.json / beta_cal.json
+│   ├── features.json            ← ordered feature list   ├── venn_abers.json
+│   ├── metrics.json             ← acc/AUC/Brier/PBO      ├── hmm_regime.json
+│   ├── model_config.json        ← target_mode, filters   ├── conformal.json
+│   └── feature_importance.json                           └── psi_reference.npz
+│
+├── nfl_v3/  mlb_v2/  nhl_v1/    ← multi-head sports models
+│   ├── win_prob_model.json  spread_model.json  total_model.json
+│   ├── feature_names.json   metadata.json
+│   └── beta_cal.json / venn_abers.json
+│
+├── weather_v2/                  ← xgb_model.json + bias_corrections.json + precip_params.json
+├── equities_v7/                 ← model.json + feature_names.json + metadata.json (LambdaRank)
+├── *_bayesian_v*/bayesian/      ← posterior.json (+ per_indicator/ for economics_v3)
+│
+├── crypto_v1 … v17,             ← experimental/deprecated crypto (DL-expert subdirs in v11–v13)
+│   crypto_20260504_{1200,1900}/    timestamped cohort snapshots
+├── equities_v1 … v9_*,          ← rankers, horizon sweeps, alpha-lever ablations
+│   equities_v8_levers_2026-05-02/  forensic stub
+├── nfl_v4/  mlb_v1,v3/  nhl_v2/  ← experimental challengers
+│
+├── ppo_tuner_v9.zip             ← PPO RL execution-agent tuner checkpoint (SB3)
+├── equities_v8_ablation.json    ← v8 alpha-lever ablation grid (v8b–v8g)
+└── put_write_backtest/          ← cash-secured put-write backtest results (NOT a registered model)
 ```
 
-### Production Enhancements (not in model dir)
+### Production runtime augmentation (not in the model dir)
 
-Production models are augmented at load time with components stored alongside or computed online:
+Production models are enriched at load time by the model factory:
 
 ```
-  Model Artifacts (on disk)         Runtime Augmentation (factory)
-  ─────────────────────────         ──────────────────────────────
-  model.json (XGBoost)         +    5-seed ensemble (seeds 42-46)
-  platt.json (calibration)     +    BetaCalibrator (Kull 2017)
-  features.json                +    Venn-ABERS intervals
-                               +    DirichletStacker (ML+BS weights)
-                               +    CatBoostMetaStacker (8 meta-features)
-                               +    MetaLabeler (profitability gate)
-                               +    BorutaSHAPSelector (optional)
+  On-disk artifact              Runtime augmentation
+  ──────────────────            ─────────────────────────────────
+  model.json (XGBoost)     +    5-seed ensemble (seeds 42–46)
+  platt.json               +    BetaCalibrator (Kull 2017) + Venn-ABERS intervals
+  hmm_regime.json          +    HMM regime passthrough
+  conformal.json           +    conformal prediction intervals
+                           ·    DirichletStacker is built but DISABLED in crypto prod
+                                (ADR-005: re-enable gated on ≥5 diverse DL experts)
 ```
 
-## Hyperparameters
+## crypto_v16b config & training
 
-### Crypto v11
+`model_config.json` knobs (hyperparameters live inside `model.json`):
 
-| Parameter | Value | Notes |
-|-----------|-------|-------|
-| `max_depth` | 5 | Shallow trees for generalization |
-| `gamma` | 0.5 | Pruning threshold |
-| `min_child_weight` | 10 | Conservative leaf splits |
-| `n_features` | 31 | Boruta-pruned from 129 original |
-| `val_year` | 2025 | Temporal holdout |
-| `stacker` | DirichletStacker (up to 12) | ML, BS, Options, TabPFN, TFT, ChronosLite, PatchTST, Mamba, iTransformer, KAN, WaveNet, Bayesian |
-
-### NFL v3
-
-| Parameter | Value | Notes |
-|-----------|-------|-------|
-| `max_depth` | 6 | Deeper trees (richer feature space) |
-| `learning_rate` | 0.1 | Standard |
-| `n_estimators` | 500 | With early stopping |
-| `subsample` | 0.8 | Row sampling |
-| `colsample_bytree` | 0.8 | Feature sampling |
-| `reg_alpha` | 0.1 | L1 regularization |
-| `reg_lambda` | 1.0 | L2 regularization |
+| Knob | Value |
+|------|-------|
+| `target_mode` | `outcome` (Kalshi bracket settlement, not raw direction) |
+| `nan_filter` | `true` (drop sparse-coverage features) |
+| `use_regressor` / `use_consensus` / `use_permutation` | `false` |
+| Feature selection | Boruta 104 → 53 |
+| Decay half-life | 180 days |
+| Training | n_train 155,200 · n_val 4,780 (2026) · best_iteration 199 |
 
 ## CLI Access
 
 ```bash
-sibyl model list                               # List all registered models
-sibyl model show crypto_v6                     # Full details + metrics
-sibyl model compare crypto_v5 crypto_v6        # Side-by-side comparison
-sibyl model promote crypto_v7 --to-status production   # Promote (auto-demotes old)
-sibyl model scan --models-dir models           # Discover unregistered models
+sibyl model list                                    # List all registered models (PG/JSON)
+sibyl model show equities_v7                         # Full details + metrics + lineage
+sibyl model compare crypto_v16 crypto_v16b           # Side-by-side metric comparison
+sibyl model feature-count crypto_v16b                # Feature count + names (or diff two models)
+sibyl model promote equities_v9_20260428 --to-status candidate   # Promote (auto-demotes incumbent on --to-status production)
+sibyl model tag equities_v8h --add dl_expert         # Free-form tags (e.g. ADR-005 dl_expert gate)
+sibyl model scan --models-dir models                 # Discover & register unregistered dirs
+sibyl model export-json                              # Regenerate gitignored registry.json from PG (ADR-011)
 ```
 
 ## Training New Models
 
+`sibyl train <domain>` is the unified entry point (`domain` ∈ nfl, crypto, mlb, nhl, weather, equities, economics):
+
 ```bash
-# Crypto
-sibyl train crypto --data-dir data/crypto --val-season 2025
-sibyl train crypto --tune --mlflow --experiment my-exp
-
-# NFL
-sibyl train nfl --seasons 2022,2023,2024 --val-season 2025
-
-# MLB
-sibyl train mlb --seasons 2022,2023,2024 --val-season 2025
-
-# NHL
-sibyl train nhl --seasons 2022,2023,2024 --val-season 2025
-
-# Weather
-sibyl train weather --data-dir data/weather
+sibyl train crypto    --data-dir data/crypto --val-window-days 90   # rolling val (overrides --val-season)
+sibyl train crypto    --tune --mlflow --experiment my-exp           # hyperparam search + tracking
+sibyl train equities  --val-season 2025                             # 252d LambdaRank ranker
+sibyl train nfl       --seasons 2020,2021,2022,2023,2024 --val-season 2025
+sibyl train mlb       --seasons 2023,2024,2025 --val-season 2025
+sibyl train nhl       --seasons 2023,2024,2025 --val-season 2025
+sibyl train weather   --data-dir data/weather
 ```
