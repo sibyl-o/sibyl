@@ -29,7 +29,7 @@ If the user hasn't yet decided merge-vs-PR-vs-keep, run `/finishing-a-developmen
 | `scripts/new-claude-session.sh <tag>` (the `sibyl <tag>` alias) | `../sibyl-<tag>` | `claude/<tag>-DATE` | yes | **`end-claude-session.sh <tag>`** (this command) |
 | Harness `EnterWorktree` / `sibyl` bare alias | `.claude/worktrees/<name>` | `worktree-<name>` | no | **`ExitWorktree` with `action: "remove"`** (+ `just session-gc` if a stale entry lingers) |
 
-`end-claude-session.sh` only knows about the `../sibyl-<tag>` layout (it computes `worktree_dir="$parent/${repo}-${tag}"`). For a `.claude/worktrees/<name>` worktree, use `ExitWorktree` — the script will report "worktree dir not present" and only clean the registry.
+`end-claude-session.sh` only knows about the `../sibyl-<tag>` layout (it computes `worktree_dir="$parent_dir/${repo_name}-${tag}"`). For a `.claude/worktrees/<name>` worktree, use `ExitWorktree` — the script will report "worktree dir not present" and only clean the registry.
 
 ## Steps
 
