@@ -550,8 +550,9 @@ class LiveTrader:
         its own contract's domain. Mirrors the copy-book precedent
         (``copy_trader`` → ``copy``).
         """
-        if self._config.ledger_domain:
-            return self._config.ledger_domain
+        explicit = getattr(self._config, "ledger_domain", "")
+        if explicit:
+            return explicit
         # Multi-domain traders must resolve per-contract — a fixed process
         # domain would mis-tag the other domains' fills.
         registry = self._domain_registry
@@ -559,7 +560,7 @@ class LiveTrader:
             plugins = getattr(registry, "_plugins", None)
             if isinstance(plugins, dict) and len(plugins) > 1:
                 return None
-        ckpt = self._config.checkpoint_path
+        ckpt = getattr(self._config, "checkpoint_path", "")
         if not ckpt:
             return None
         stem = Path(ckpt).name

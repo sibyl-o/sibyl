@@ -30,6 +30,10 @@ _ALLOWED_PRODUCERS = {
     "src/sibyl/learning/paper_ledger_mtm.py",  # A2: futures daily-MTM 'mtm' producer
     "scripts/paper_vrp.py",  # PR-C: VRP residual-book 'adjustment' producer
     "scripts/paper_mm_kalshi.py",  # PR-C: economics/crypto MM residual 'adjustment' producer
+    # #771 follow-up: headless equities-value cohort ledger emits realized-close
+    # 'adjustment' events under a distinct equities_value_* domain so the soak
+    # validates the cohort's actual trading (not the near-empty PnLTracker).
+    "src/sibyl/trading/equities_value.py",
     # The module that DEFINES append_event is not itself a producer, but the
     # grep matches its def/usage — allow it.
     "src/sibyl/learning/paper_ledger.py",
