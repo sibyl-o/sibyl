@@ -32,8 +32,8 @@ Clone of `configs/paper_futures.toml` with:
 - `[trader] domain = "futures"`, `checkpoint_path = "data/paper_futures_commodity_state.json"`, monthly `poll_interval_seconds`.
 - `[trader] contract_ids` — front-month IDs for the 8 roots, **derived programmatically** at plan time via `f"{root}{FuturesContractRegistry().front_month(root, as_of=date.today()).contract_month}"` (this is exactly what `TSMOMStrategy` emits, so registration matches). Verified output as of 2026-06-05: `CLN26, NGN26, GCM26, SIN26, HGN26, ZCN26, ZSN26, 6EM26` (note the mixed month codes — commodities have non-quarterly active-month cycles, so they are NOT all `*M26`). Pinned with the same "update on roll" comment as the index book (PaperMarketClient requires explicit registration).
 
-### B2 — New service `deploy/systemd/sibyl-paper-futures-commodity.service`
-Mirror of `deploy/systemd/sibyl-paper-futures.service` with `--config configs/paper_futures_commodity.toml` and `SyslogIdentifier=sibyl-paper-futures-commodity`. No OCaml change; reuses the existing `sibyl-futures-continuous.service` parquet feed (already builds all 35 roots daily). Same scope/user as the index sibling.
+### B2 — New service `deploy/systemd-user/sibyl-paper-futures-commodity.service`
+Mirror of `deploy/systemd-user/sibyl-paper-futures.service` (**user-scope**, like every `sibyl-paper-*` trader — auto-synced by `scripts/sync_user_units.sh` on `git pull`, no sudo) with `--config configs/paper_futures_commodity.toml` and `SyslogIdentifier=sibyl-paper-futures-commodity`. No OCaml change; reuses the existing `sibyl-futures-continuous.service` parquet feed (already builds all 35 roots daily).
 
 ### B3 — Dashboard registration
 Add `data/paper_futures_commodity_state.json` to the paper-state registry in `src/sibyl/monitoring/ops_dashboard.py` (the index book is discovered by file presence + `_PAPER_STATE_REGISTRY`) so the sleeve appears as its own book on the dashboard. (Plan verifies whether auto-discovery already covers it; if so, this step is a no-op.)

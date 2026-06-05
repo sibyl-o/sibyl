@@ -386,7 +386,7 @@ Expected: all green. Fix failures, push, re-watch.
 
 ## Task 5: Deploy to gmk (paper) — run only with explicit operator go-ahead
 
-> System-scope unit + uses sudo. Do NOT run until Task 4 is green AND the operator confirms.
+> **User-scope unit (no sudo)** — `sibyl-paper-futures-commodity.service` lives in `deploy/systemd-user/` like every other `sibyl-paper-*` trader, so it installs via `scripts/sync_user_units.sh` + `systemctl --user`, not `sudo`. Do NOT run until Task 4 is green AND the operator confirms.
 
 - [ ] **Step 1: Sync repo + regenerate contract_ids if rolled**
 
@@ -411,16 +411,17 @@ ssh gmk 'cd /home/sibyl/sibyl && export PATH=$HOME/.local/bin:$PATH && ls data/f
 ```
 Expected: 8 `<ROOT>_continuous.parquet` present (the daily `sibyl-futures-continuous.service` builds all 35; build on demand if missing).
 
-- [ ] **Step 3: Install + enable the unit (system scope, sudo)**
+- [ ] **Step 3: Install + enable the unit (user scope, no sudo)**
 
 ```bash
-ssh gmk 'sudo cp /home/sibyl/sibyl/deploy/systemd/sibyl-paper-futures-commodity.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now sibyl-paper-futures-commodity.service'
+ssh gmk 'cd /home/sibyl/sibyl && export PATH=$HOME/.local/bin:$PATH && bash scripts/sync_user_units.sh && systemctl --user daemon-reload && systemctl --user enable --now sibyl-paper-futures-commodity.service'
 ```
+(`sync_user_units.sh` copies `deploy/systemd-user/*` → `~/.config/systemd/user/`. A plain `git pull` does NOT auto-restart it, so the explicit enable+start is needed the first time.)
 
 - [ ] **Step 4: Smoke — confirm it ticks and report per-root contract counts**
 
 ```bash
-ssh gmk 'journalctl -u sibyl-paper-futures-commodity.service -n 60 --no-pager'
+ssh gmk 'journalctl --user -u sibyl-paper-futures-commodity.service -n 60 --no-pager'
 ```
 Expected: config parsed, no "Contract … not registered" (if seen, a roll happened — fix Step 1's contract_ids and restart), TSMOM cycle runs. Report how many of the 8 roots take a position. ~6–7 expected at 7% vol; **silver at 0 is fine** (sizing note). If a root with a clear signal is blocked by `max_total_exposure_pct`/`max_position_pct` (the guardrail, not the vol budget), loosen the guardrail and restart.
 
