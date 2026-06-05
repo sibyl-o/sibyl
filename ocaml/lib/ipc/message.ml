@@ -58,6 +58,54 @@ type signal_queue =
   }
 [@@deriving yojson]
 
+(** Option execution intent — OCaml is the brain (writes
+    order_intent_<intent_id>.json, never calls a broker), Python is the hands
+    (validates ADR-002/014 + the risk ladder, executes, writes an [option_ack]).
+    Mirrors the Python [OptionIntent] in src/sibyl/ipc/message.py 1:1; a
+    cross-language parity test pins the two together. [limit_price_cents] is the
+    OCaml mid — intents are limit orders with a short TTL, never market. *)
+type option_intent_leg =
+  { symbol : string          (** OCC symbol, e.g. "AAPL250620C00150000" *)
+  ; underlying : string
+  ; option_type : string     (** "call" / "put" *)
+  ; strike_cents : int
+  ; expiry : string          (** ISO date *)
+  ; side : string            (** "BUY" / "SELL" *)
+  ; quantity : int           (** contracts *)
+  ; limit_price_cents : int
+  }
+[@@deriving yojson]
+
+type option_intent =
+  { schema_version : int
+  ; intent_id : string         (** uuid — the order_intent_<intent_id>.json key *)
+  ; idempotency_key : string   (** stable across retries → exactly-once *)
+  ; leg_group_id : string      (** ties legs into one net-Greeks exposure unit *)
+  ; legs : option_intent_leg list
+  ; book_sequence : int        (** BookState.sequence the intent was computed on *)
+  ; spot_at_calc_cents : int   (** underlying spot at calc → stale-spot abort *)
+  ; valid_until_ts : string    (** ISO — reject if now > valid_until (TTL) *)
+  ; created_at : string
+  ; source : string            (** which OCaml strategy emitted it *)
+  ; correlation_id : string option [@yojson.option]
+  }
+[@@deriving yojson]
+
+(** Python → OCaml acknowledgement of an [option_intent]. [status] ∈
+    {accepted, rejected, filled, partial, expired}; [reason] explains a
+    rejection/abort ("" on success) — Intent-Ack never silently drops. *)
+type option_ack =
+  { schema_version : int
+  ; intent_id : string         (** echoes the intent *)
+  ; status : string
+  ; broker_order_ids : string list
+  ; filled_quantity : int      (** contracts filled across all legs *)
+  ; reason : string
+  ; acked_at : string
+  ; correlation_id : string option [@yojson.option]
+  }
+[@@deriving yojson]
+
 (** Halt sentinel — either system can write to halt both. *)
 type halt_state =
   { halted : bool
