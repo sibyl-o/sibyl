@@ -1,0 +1,20 @@
+[Unit]
+Description=Sibyl commodity/FX futures paper sleeve (TSMOM — ADR-003 Phase-5 preview)
+After=network-online.target
+Wants=network-online.target
+
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl (postmortem 2026-05-13 #14)"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --paper --config configs/paper_futures_commodity.toml --strategy futures --domain futures --exchange ibkr --yes
+Restart=always
+RestartSec=30
+SyslogIdentifier=sibyl-paper-futures-commodity
+
+[Install]
+WantedBy=default.target

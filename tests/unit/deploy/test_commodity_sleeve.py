@@ -57,3 +57,15 @@ def test_contract_ids_cover_roots_in_tsmom_format():
         assert year.isdigit(), f"{cid}: bad year {year!r}"
         seen.add(root)
     assert seen == roots, f"missing contract_ids for roots: {roots - seen}"
+
+
+UNIT = REPO_ROOT / "deploy" / "systemd" / "sibyl-paper-futures-commodity.service"
+
+
+def test_service_runs_the_sleeve_config():
+    unit = UNIT.read_text()
+    assert "--config configs/paper_futures_commodity.toml" in unit
+    assert "--strategy futures" in unit
+    assert "--domain futures" in unit
+    assert "SyslogIdentifier=sibyl-paper-futures-commodity" in unit
+    assert "WantedBy=default.target" in unit
