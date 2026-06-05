@@ -486,7 +486,7 @@ class WeatherPredictionModel(PredictionModel):
             ens_std = getattr(ensemble, "temp_high_std", None)
             if contract_type == "daily_low":
                 ens_std = getattr(ensemble, "temp_low_std", None)
-            if ens_std is not None and ens_std > 0:
+            if ens_std is not None and math.isfinite(ens_std) and ens_std > 0:
                 sigma = max(ens_std, 1.5)  # Floor at 1.5°F
 
         # Compute probability
