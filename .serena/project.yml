@@ -120,7 +120,7 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   under /api/portal/chatops/* + Bloomberg- density chatops.html (4-pane, /ws/live
   live updates) + migration 010 PG LISTEN/NOTIFY for cross-process state-change fan-out.
   Also: 7 SQL schemas, 6 Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout,
-  1058 source files, 1290 test files (~22K unit + integration), ~342K src
+  1062 source files, 1301 test files (~22K unit + integration), ~343K src
   LOC, 36 alembic migrations, 396 deploy units (220 system-scope + 176 user-scope). Self-improving flywheel + cross-side lessons store live as of 2026-04-26:
   PG-backed lessons table (migration 011), AnomalyToTicketSubscriber, tournament
   auto-promote on strict gates, weekly_lessons_synthesis (Sun 12:00 UTC) closes the

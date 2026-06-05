@@ -1642,3 +1642,38 @@ New artifacts:
 No new migration: the trigger from migration 003 already emits `NOTIFY
 sibyl_kill_switch` for every `kill_switch/*` row written by
 `PgEventBus.publish_kill_switch`.
+
+## Session 2026-06-05 — ADR-013 paper-ledger soak: red → green + recurrence emitters
+
+Closed the failing `sibyl-paper-ledger-soak.service` (the last red gate before the GA 1.0
+soak) end-to-end, then wired the recurrence emitters. All four PRs merged on `main`.
+(The 2026-06-01 → 06-04 sessions are logged in the home auto-memory `MEMORY.md`, not here.)
+
+- **Reseed tool (#772 `c6cdfc4b`)** — `paper_ledger.reseed_events` (atomic clear + re-INSERT)
+  + `scripts/paper_ledger_reseed.py` with a pure fold-verify gate (refuses to write any book
+  whose seed does not fold back to its checkpoint). A per-book forensic proved the canonical
+  checkpoints are internally consistent — only the SHADOW event log had drifted (the two
+  earlier "fee model" / "inconsistent tracker" hypotheses were both wrong). Re-baselined 14
+  books on gmk (Δ=0). The remaining soak red was a SEPARATE equities broker-leg transient
+  (06-04 `internal_empty` mid-reinit), fixed by re-running the daily reconciler.
+- **Boot self-heal F1 (#780 `efbd2256`)** — `factory._shadow_reseed_on_boot`: `from_checkpoint`
+  restores open lots without emitting fills, so restored positions can drift; at boot,
+  re-baseline the log to the checkpoint when it has drifted (verify-gated, fail-soft, no-op
+  when matching). Surfaced + reverted a premature gmk `SIBYL_PAPER_LEDGER_CANONICAL=1` (set
+  before any clean soak — confirmed operator mistake; `reconcile_on_boot`'s guard had
+  prevented a checkpoint clobber); restarted all 17 paper daemons → SHADOW phase, soak exit 0.
+- **reconcile_on_boot fix (#781 `cbdb5f1b`)** — it folded `trader_config.domain` (structurally
+  unpopulated → `unknown`) instead of the checkpoint stem; shared `factory._ledger_book_id`
+  (stem → book id, live fallback via a restored-position ticker resolver) now used by both
+  `reconcile_on_boot` and F1. Dormant in prod (CANONICAL off), correct for the eventual cutover.
+- **Cohort emitters F2/F3 (#782 `0e4cdbb9`)** — the 5 `EquitiesValueRebalanceStrategy` cohorts
+  emitted ZERO events (dollar/NAV book, returns `[]`). Wired as RESIDUAL books: emit
+  `adjustment(equities_<H>d)` per close + publish a `realized_pnl_cents` residual snapshot at
+  the soak key; cohort TOMLs redirect `checkpoint_path` off the soak path (sole writer).
+  Migrated gmk (deploy → restart 5 cohorts → write residual snapshots → reseed) → soak exit 0,
+  all 6 equities books Δreal=0, cohort `MESM26` cleared.
+- **Overlap with the parallel #777 session (OPEN):** the phantom `MESM26` futures lot from the
+  TSMOM overlay still sits in the NON-cohort checkpoints (crypto/mlb/economics/nhl/futures) — the
+  soak is green but the contaminant persists, and #772/#780 reseed/self-heal propagate it. PR
+  #777 (MES→futures resolver + foreign-contract guard + `repair_mesm26_contamination.py`, the F4
+  work) is the containment fix; clean those checkpoints BEFORE any restart or F1 re-bakes MES.
