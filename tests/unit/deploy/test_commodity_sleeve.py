@@ -35,10 +35,26 @@ def test_conservative_risk_posture():
     assert fut["target_vol_annualized"] == 0.07  # the real risk control
     assert fut["base_capital_cents"] == 50_000_000  # $500k
     assert risk["bankroll_cents"] == 50_000_000
-    assert risk["max_position_pct"] == 0.50  # leverage guardrail
-    assert risk["max_total_exposure_pct"] == 2.0  # leverage guardrail
+    assert risk["max_position_pct"] == 0.50  # aggregate brake (vol target is the real control)
+    assert risk["max_total_exposure_pct"] == 1.0  # framework caps exposure at (0, 1]
     assert fut["series_source"] == "parquet"
     assert fut["beta_hedge_enabled"] is False
+
+
+def test_risk_values_pass_position_limit_validator():
+    """The trader constructs a LimitConfig at startup (factory maps
+    max_total_exposure_pct -> LimitConfig.max_exposure_pct), whose __post_init__
+    enforces (0, 1]. tomllib-loading the config does NOT exercise that validator,
+    so this constructs it to catch an out-of-range cap (the 2.0 that crash-looped
+    the service on first deploy)."""
+    from sibyl.risk.position_limits import LimitConfig
+
+    risk = _cfg()["risk"]
+    # Must not raise ValueError("max_exposure_pct must be in (0, 1] …"):
+    LimitConfig(
+        max_position_pct=risk["max_position_pct"],
+        max_exposure_pct=risk["max_total_exposure_pct"],
+    )
 
 
 def test_contract_ids_cover_roots_in_tsmom_format():
