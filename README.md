@@ -18,7 +18,7 @@
 
 Sibyl is a domain-agnostic prediction market and equity trading system supporting seven domains via a plugin architecture and six exchanges (Kalshi, Public.com, IBKR, Alpaca, Kraken, Polymarket) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing, Greeks, and vol-arb strategies via file-based IPC.
 
-The canonical primary production strategy is **Equities v7** — a LightGBM LambdaRank cross-sectional ranker (252d horizon, Rank IC=0.139, IR=1.056) operated under the **Festina** discipline (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate). Six non-equity domains run autonomous paper-trading flywheels and may promote to live routing via the per-domain ADR-004 gate. Current release is **v0.4.0** (2026-05-16); **v1.0 GA is in progress**, gated on the twelve mechanical criteria in [`docs/adr/006-v1.0-ga-readiness.md`](docs/adr/006-v1.0-ga-readiness.md) (mostly soak-gated — 30 days incident-free). See [`docs/adr/`](docs/adr/) for the strategic ADRs (002 Festina · 003 futures overlay · 004 multi-domain fan-out · 005 autonomous learning loop · 006 GA readiness · 007–010 OCaml kernel + cross-language parity).
+The canonical primary production strategy is **Equities v7** — a LightGBM LambdaRank cross-sectional ranker (252d horizon, Rank IC=0.139, IR=1.056) operated under the **Festina** discipline (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate). Six non-equity domains run autonomous paper-trading flywheels and may promote to live routing via the per-domain ADR-004 gate. A parallel **derivatives & hedging** layer (Phase 3 / WS-D) runs a canonical position book (`src/sibyl/ipc/book_state.py`), an Intent-Ack option-execution engine (OCaml computes order intents, Python validates + executes), and a multi-leg net-Greeks risk check — all paper-first behind fail-closed gates. Current release is **v0.4.0** (2026-05-16); **v1.0 GA is in progress**, gated on the twelve mechanical criteria in [`docs/adr/006-v1.0-ga-readiness.md`](docs/adr/006-v1.0-ga-readiness.md) (mostly soak-gated — 30 days incident-free). See [`docs/adr/`](docs/adr/) for the strategic ADRs (002 Festina · 003 futures overlay · 004 multi-domain fan-out · 005 autonomous learning loop · 006 GA readiness · 007–010 OCaml kernel + cross-language parity · 011 registry→PG cutover · 012 deep-hedger unfreeze + addendum · 013 canonical paper ledger).
 
 ### System Overview
 
@@ -567,13 +567,13 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | 1037 files, ~332K LOC |
+| Python source | 1069 files, ~345K LOC |
 | R scripts | 43 files |
 | SQL/Stan | 7 SQL + 6 Stan |
-| OCaml source | 214 files lib+test (~16K + ~18.5K LOC) |
-| Unit tests | 19,902 Python + ~1153 OCaml |
+| OCaml source | 224 files lib+test (~16K + ~18.5K LOC) |
+| Unit tests | ~22K Python + ~1160 OCaml |
 | Integration tests | 613 |
-| Alembic migrations | 28 |
+| Alembic migrations | 36 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
 | Research items | 408 (across 22 categories) |
 | Trained models | 134 registered (6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v1 + NHL v1 + Weather v2; 1 shadow: Equities v8c soaking against v7 since 2026-04-23). Retention policy: `models/CLEANUP_POLICY.md` |

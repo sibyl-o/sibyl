@@ -1,0 +1,38 @@
+# Research
+
+Tracks ML research/enhancement items, discovers new sources (arXiv, web, SEC
+EDGAR), and runs the autonomous learning flywheel: anomaly → research-queue ticket
+→ challenger tournament → leaderboard. Also hosts SEC-filing analysis and a
+file-backed RAG index over Sibyl's decision history.
+
+## Components
+
+| Module | Purpose |
+|--------|---------|
+| `registry.py` | `ResearchRegistry` + `ResearchEntry` — the research-item store (JSON or PG, same `SIBYL_REGISTRY_BACKEND` selection as `models.registry`). |
+| `scout.py` | `ResearchScout` — scans configured sources (ArXiv/Reddit/web) on a schedule, emits a pending-items file for human review (does not auto-ingest). `SourceConfig` / `ScoutResult`. |
+| `queue.py` | `ResearchQueue` + `Ticket` — PG-backed (`research_queue`, migration 008) work queue. Producers drop tickets, workers claim via `SELECT ... FOR UPDATE SKIP LOCKED`. PG-only, no JSON fallback. |
+| `tournament.py` | Equity challenger tournament — N variants compete on weekly walk-forward IC + DSR + cohort stats; drains `TOURNAMENT_RUN` tickets and writes a leaderboard. |
+| `tournament_registry.py` | Domain → `Tournament` instance + scorer lookup (`get_tournament` / `get_scorer`) so round/rank scripts stay domain-agnostic. |
+| `digest.py` | Parse/convert/dedupe structured markdown digests into `ResearchEntry` dicts for the ingest workflow. |
+| `digest_renderer.py` | Render the daily research-loop digest (ticket counts, outcomes, leaderboard, shadow/prod status) as Telegram-ready Markdown. Read-only. |
+| `service_failure_digest.py` | Enqueue one `OPS_TICKET` per failing/stuck Sibyl systemd unit (idempotent by unit name). |
+| `explain_consumer.py` | Consumes `EXPLAIN` tickets — root-causes settlement losses / regime changes with lessons-LanceDB context via Claude. |
+| `promote_consumer.py` | Applies confirmed PROMOTE chat-actions to the model registry (`registry.promote()`); DENIED actions ack with no change. |
+| `sec_scout.py` | `SECScout` nightly orchestrator (primary 23:00 ET pass + 04:00 ET catch-up) over the EDGAR watchlist. |
+| `edgar_client.py` | Rate-limited (10 req/s) SEC EDGAR HTTP client with the required `User-Agent`. `EdgarClient` / `TokenBucketRateLimiter`. |
+| `filing_parser.py` | Extract structured text from 8-K / 10-K / 10-Q / 13D / 13G / Form 4 filings. |
+| `lazy_prices.py` | Lazy Prices alpha (Cohen-Malloy-Nguyen 2018) — text-divergence score over Risk Factors + MD&A across consecutive filings. |
+| `rag_corpus_builder.py` | Build the cross-domain RAG corpus from the registry, git log, audit trail, and weekly LLM letters (tolerant of missing sources). |
+| `rag_index.py` | File-backed semantic search index (Ollama `nomic-embed-text` embeddings, pickle storage) over Sibyl decision history. |
+| `photo_intake.py` | OCR a photographed printout/whiteboard/chart and drop a HYPOTHESIS ticket or save extracted markdown. |
+| `voice_intake.py` | Transcribe + classify a Telegram voice note (one `claude --print` call) and dispatch the matching research-queue ticket. |
+| `browser_scrapers/` | Auto-loaded browser-based source scrapers (`base.py` ABC + e.g. `sec_8k_recent.py`). |
+
+## Notes
+
+- `registry.py` follows `models.registry`'s `SIBYL_REGISTRY_BACKEND` (json/pg)
+  selection; `queue.py` is intentionally PG-only (operational state).
+- Tournament promotion eligibility (IC > v7 + 0.01 sustained ≥4 weeks, PBO < 0.10,
+  adversarial AUC < 0.65, human `/promote` sign-off) is evaluated in the calling
+  routine, not in `tournament.py` itself.
