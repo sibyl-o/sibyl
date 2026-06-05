@@ -52,6 +52,71 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logger = logging.getLogger(__name__)
 
 
+def build_seed_events(
+    state_path: Path,
+    domain: str,
+    occurred_at: datetime,
+    *,
+    account: str = "paper",
+) -> tuple[list[Any], dict[str, Any]]:
+    """Build the events that reproduce a book's checkpoint — PURE (reads the
+    state file only; no DB, no writes). Shared by the empty-log seed
+    (:func:`seed_one_book`) and the drifted-log reseed
+    (``paper_ledger_reseed.py``) so both emit IDENTICAL events.
+
+    Returns ``(events, meta)``. ``meta['action']`` is ``build`` (success),
+    ``error`` (unreadable/corrupt), or ``skip`` (unrecognised shape). On a
+    tracker checkpoint ``meta['tracker']`` is the loaded :class:`PnLTracker`
+    (for the caller's fold-verify); on a realized residual ``meta['realized_cents']``
+    is set; ``meta['genesis']`` is True for a zero-state book.
+    """
+    from sibyl.learning.paper_ledger import (
+        seed_events_from_tracker,
+        seed_genesis_marker,
+        seed_realized_baseline,
+    )
+    from sibyl.monitoring.pnl_tracker import PnLTracker
+
+    meta: dict[str, Any] = {"action": "build"}
+    try:
+        raw = json.loads(state_path.read_text())
+    except Exception as exc:  # noqa: BLE001 — a corrupt file shouldn't abort the sweep
+        return [], {"action": "error", "reason": f"read: {exc}"}
+
+    # Residual snapshot (equities Alpaca, copy) persists only a realized total —
+    # NO cash_cents/fills — so seed just the realized baseline. Detection mirrors
+    # paper_ledger_soak._soak_one_book.
+    is_tracker_ckpt = (
+        isinstance(raw, dict) and "cash_cents" in raw and "day_start_equity_cents" in raw
+    )
+    if not is_tracker_ckpt and isinstance(raw, dict) and "realized_pnl_cents" in raw:
+        realized = int(raw.get("realized_pnl_cents") or 0)
+        events: list[Any] = seed_realized_baseline(domain, realized, occurred_at, account=account)
+        meta["kind"] = "residual"
+        meta["realized_cents"] = realized
+    elif is_tracker_ckpt:
+        try:
+            tracker = PnLTracker.from_checkpoint(state_path)
+        except Exception as exc:  # noqa: BLE001 — a corrupt book shouldn't abort the sweep
+            return [], {"action": "error", "reason": f"load: {exc}"}
+        events = seed_events_from_tracker(domain, tracker, occurred_at, account=account)
+        meta["kind"] = "tracker"
+        meta["tracker"] = tracker
+    else:
+        return [], {
+            "action": "skip",
+            "reason": "neither a tracker checkpoint nor a realized residual",
+        }
+
+    # A real book at zero-state (no open positions, no realized) seeds nothing —
+    # its log would stay empty and fail the --require-all gate. Emit one genesis
+    # marker so the log is non-empty and folds to the zero-state exactly.
+    if not events:
+        events = seed_genesis_marker(domain, occurred_at, account=account)
+        meta["genesis"] = True
+    return events, meta
+
+
 def seed_one_book(
     state_path: Path,
     domain: str,
@@ -67,14 +132,7 @@ def seed_one_book(
     ``skipped`` / ``error``. A non-empty log is skipped (already current or
     would double-count); a 0-realized empty book seeds 0 events (clean no-op).
     """
-    from sibyl.learning.paper_ledger import (
-        append_event,
-        load_events,
-        seed_events_from_tracker,
-        seed_genesis_marker,
-        seed_realized_baseline,
-    )
-    from sibyl.monitoring.pnl_tracker import PnLTracker
+    from sibyl.learning.paper_ledger import append_event, load_events
 
     result: dict[str, Any] = {
         "book": state_path.name,
@@ -92,40 +150,12 @@ def seed_one_book(
         result["reason"] = f"log already has {len(existing)} events"
         return result
 
-    try:
-        raw = json.loads(state_path.read_text())
-    except Exception as exc:  # noqa: BLE001 — a corrupt file shouldn't abort the sweep
-        result["action"] = "error"
-        result["reason"] = f"read: {exc}"
+    events, meta = build_seed_events(state_path, domain, occurred_at, account=account)
+    if meta["action"] != "build":
+        result["action"] = "error" if meta["action"] == "error" else "skipped"
+        result["reason"] = meta.get("reason", "")
         return result
-
-    # Residual snapshot (equities Alpaca, copy) persists only a realized total —
-    # NO cash_cents/fills — so seed just the realized baseline. Detection mirrors
-    # paper_ledger_soak._soak_one_book.
-    is_tracker_ckpt = (
-        isinstance(raw, dict) and "cash_cents" in raw and "day_start_equity_cents" in raw
-    )
-    if not is_tracker_ckpt and isinstance(raw, dict) and "realized_pnl_cents" in raw:
-        events = seed_realized_baseline(
-            domain, int(raw.get("realized_pnl_cents") or 0), occurred_at, account=account
-        )
-    elif is_tracker_ckpt:
-        try:
-            tracker = PnLTracker.from_checkpoint(state_path)
-        except Exception as exc:  # noqa: BLE001 — a corrupt book shouldn't abort the sweep
-            result["action"] = "error"
-            result["reason"] = f"load: {exc}"
-            return result
-        events = seed_events_from_tracker(domain, tracker, occurred_at, account=account)
-    else:
-        result["reason"] = "neither a tracker checkpoint nor a realized residual"
-        return result
-
-    # A real book at zero-state (no open positions, no realized) seeds nothing —
-    # its log would stay empty and fail the --require-all gate. Emit one genesis
-    # marker so the log is non-empty and folds to the zero-state exactly.
-    if not events:
-        events = seed_genesis_marker(domain, occurred_at, account=account)
+    if meta.get("genesis"):
         result["genesis"] = True
 
     result["action"] = "seeded" if not dry_run else "dry-run"
