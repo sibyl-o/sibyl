@@ -1,11 +1,14 @@
 # Festina OCaml weight-soak runbook (O1 / ADR-002 W2)
 
-The Festina composite ships with the three OCaml-DX-derived sources
-(`vol_term`, `vrp`, `stress_headroom`) at weight `0.0` in
-`DEFAULT_WEIGHTS`. The OCaml IPC writers (PR #160 / #162 / #167 / #171)
-emit fresh artifacts daily, but the composite ignores them by
-construction. This runbook walks the **operator-side activation** that
-turns that de-facto shadow into a measurable soak.
+The three OCaml-DX-derived sources (`vol_term`, `vrp`, `stress_headroom`)
+now carry **non-zero** weight in `DEFAULT_WEIGHTS` (0.05 / 0.05 / 0.10 =
+20% of the composite, post-PR #660 — the earlier `0.0` placeholder is
+gone). The OCaml IPC writers (PR #160 / #162 / #167 / #171) emit fresh
+artifacts daily. What gates their *live* contribution is the
+`FESTINA_OCAML_MODE` env switch on gmk, NOT the weights: this runbook is
+the **measurement instrument** (shadow mode), and
+`festina_ocaml_live_flip.md` is the **cutover** (the `--shadow → --live`
+flip, O1-OP-1).
 
 ## Overview
 

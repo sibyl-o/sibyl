@@ -95,6 +95,9 @@ class MLBPredictionModel(PredictionModel):
         # old 0.4 default) can only hurt. Re-enable by passing a positive blend
         # once a posterior trained on real pitcher ids ships.
         self._bayesian_blend = bayesian_blend
+        # Set True by the load-time guard when the loaded posterior has synthetic
+        # pitcher ids (test-mode artifact) and the blend was force-disabled.
+        self._bayesian_blend_synthetic_disabled = False
         self._win_prob_model: Any = None
         self._spread_model: Any = None
         self._total_model: Any = None
@@ -204,10 +207,32 @@ class MLBPredictionModel(PredictionModel):
             bayesian_dir = find_bayesian_artifact(model_path, sibling_dirs=("mlb_bayesian_v1",))
             if bayesian_dir is not None:
                 try:
-                    from sibyl.domains.mlb.bayesian_expert import MLBBayesianExpert
+                    from sibyl.domains.mlb.bayesian_expert import (
+                        MLBBayesianExpert,
+                        has_synthetic_pitcher_re,
+                    )
 
                     self._bayesian_expert = MLBBayesianExpert.load(bayesian_dir)
                     logger.info("MLB Bayesian expert loaded from %s", bayesian_dir)
+                    # Guard: a posterior trained in train_mlb.R --test mode carries
+                    # synthetic pitcher ids (500001..500060) that never match real
+                    # MLBAM ids, so its starter RE — the largest variance component
+                    # — is dead at inference. Force the blend OFF (overriding any
+                    # operator setting) so the degraded artifact cannot silently
+                    # corrupt predictions; a real-data retrain auto-re-enables it.
+                    if has_synthetic_pitcher_re(self._bayesian_expert):
+                        self._bayesian_blend_synthetic_disabled = True
+                        if self._bayesian_blend > 0.0:
+                            logger.warning(
+                                "MLB Bayesian posterior at %s has SYNTHETIC pitcher ids "
+                                "(test-mode artifact) — forcing bayesian_blend %.2f -> 0.0. "
+                                "Retrain with `Rscript src/sibyl/domains/mlb/bayesian/train_mlb.R "
+                                "--output %s` (omit --test; needs boxscore tables) to re-enable.",
+                                bayesian_dir,
+                                self._bayesian_blend,
+                                bayesian_dir,
+                            )
+                        self._bayesian_blend = 0.0
                 except Exception:
                     logger.warning(
                         "Failed to load MLB Bayesian expert from %s",

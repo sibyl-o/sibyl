@@ -340,3 +340,38 @@ def adapt_extractor_features(features: dict[str, Any]) -> dict[str, float]:
             adapted[re_key] = features[re_key]  # type: ignore[assignment]
 
     return adapted
+
+
+# Synthetic pitcher-id band produced by train_mlb.R's --test (smoke-test) mode
+# (`pitchers <- as.character(500001:500060)`). A posterior whose starter random
+# effects are keyed in this band was trained on synthetic data and its pitcher
+# RE — the model's largest variance component — is DEAD at inference, because
+# live MLBAM ids (e.g. "543037") never match these keys. See the
+# project memory + train_mlb.R for the full root-cause.
+_SYNTHETIC_PITCHER_ID_LO = 500001
+_SYNTHETIC_PITCHER_ID_HI = 500060
+
+
+def has_synthetic_pitcher_re(expert: MLBBayesianExpert) -> bool:
+    """True if the expert's starter random effects use synthetic test-mode ids.
+
+    Detects the dead-pitcher-RE failure mode: a non-empty starter RE whose keys
+    are ALL integers in the ``[500001, 500060]`` synthetic band. Such an artifact
+    was trained in ``train_mlb.R --test`` (synthetic data) and must not be blended
+    in — its pitcher effect cannot fire against real MLBAM ids. A real retrain
+    (omit ``--test``, requires populated boxscore tables) writes real-id keys and
+    flips this back to False.
+    """
+    starter_keys: list[str] = []
+    for group in ("starter_home", "starter_away"):
+        starter_keys.extend(expert._random_effects.get(group, {}).keys())
+    if not starter_keys:
+        return False
+    for key in starter_keys:
+        try:
+            as_int = int(key)
+        except (TypeError, ValueError):
+            return False  # a non-integer key means real-ish ids; not the synthetic band
+        if not (_SYNTHETIC_PITCHER_ID_LO <= as_int <= _SYNTHETIC_PITCHER_ID_HI):
+            return False
+    return True

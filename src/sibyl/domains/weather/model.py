@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 from pathlib import Path
 from typing import Any
 
@@ -209,6 +210,14 @@ class WeatherPredictionModel(PredictionModel):
         self._unreliable = unreliable_cities or DEFAULT_UNRELIABLE_CITIES
         self._min_confidence = min_model_confidence
         self._bayesian_expert: Any = None
+        # Predict-time feature cache so the settlement subscriber can recover the
+        # forecast temperature it used (the `predicted` arg to the conjugate bias
+        # update). Keyed by contract_id → (monotonic_ts, features). TTL is wide
+        # because weather contracts settle ~1-2 days out. Mirrors the economics
+        # model's cache. In-memory only — a restart drops it (subscriber no-ops
+        # on cache miss, by design).
+        self._prediction_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._cache_ttl_seconds: float = 72 * 3600.0
 
         # XGBoost ensemble (loaded from model_dir if present)
         self._xgb_model: Any = None
@@ -360,6 +369,26 @@ class WeatherPredictionModel(PredictionModel):
             pass
         return (self._xgb_weight, self._cdf_weight)
 
+    def cache_features(self, contract_id: str, features: dict[str, Any]) -> None:
+        """Cache predict-time features for later settlement-time recovery.
+
+        Stores the forecast temperature (and contract_type/city/season) so the
+        WeatherBayesianUpdateSubscriber can recover the `predicted` value for the
+        conjugate bias update when the contract settles. Monotonic-clock stamped.
+        """
+        self._prediction_cache[contract_id] = (time.monotonic(), dict(features))
+
+    def get_cached_features(self, contract_id: str) -> dict[str, Any] | None:
+        """Return cached predict-time features, or None if absent/expired."""
+        entry = self._prediction_cache.get(contract_id)
+        if entry is None:
+            return None
+        ts, features = entry
+        if time.monotonic() - ts > self._cache_ttl_seconds:
+            del self._prediction_cache[contract_id]
+            return None
+        return features
+
     def predict_full(
         self,
         contract_id: str,
@@ -426,6 +455,20 @@ class WeatherPredictionModel(PredictionModel):
 
         if forecast_temp is None:
             return self._no_prediction("no_forecast_data")
+
+        # Cache the forecast temp for the settlement-time bias update (only the
+        # temperature contract types have a meaningful residual).
+        from sibyl.domains.weather.data.bias_correction import _get_season
+
+        self.cache_features(
+            contract_id,
+            {
+                "forecast_temp": float(forecast_temp),
+                "contract_type": contract_type,
+                "city": city,
+                "season": _get_season(str(target_date)),
+            },
+        )
 
         # Apply bias correction
         corrected_temp, sigma = self._bias.correct(
