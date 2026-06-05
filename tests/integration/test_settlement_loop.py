@@ -483,7 +483,7 @@ class TestPerDomainSettlerEmitsEvent:
         monkeypatch.setattr(pqsf, "build_parquet_series_fetcher", _fake_builder, raising=True)
 
         signal_registry = {
-            "MES26H": {
+            "MESH26": {
                 "side": "buy",
                 "price_cents": 500000,
                 "registered_at": "",
@@ -493,7 +493,7 @@ class TestPerDomainSettlerEmitsEvent:
         bus = SettlementBus()
         captured: list = []
         bus.subscribe(type("L", (), {"on_settlement": lambda self, e: captured.append(e)})())
-        n = self._publish_for_settler(bus, settle({"MES26H"}), "futures")
+        n = self._publish_for_settler(bus, settle({"MESH26"}), "futures")
         assert n == 1
         assert captured and captured[0].domain == "futures"
         assert captured[0].outcome is True
