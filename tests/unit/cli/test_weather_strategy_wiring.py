@@ -41,20 +41,17 @@ def test_dashboard_registers_weather_ensemble():
     assert entry is not None and entry[0] == "weather"
 
 
-def test_valid_strategies_contains_weather_names():
-    """CLI validator must accept the 6 weather strategy names (else
-    `sibyl run --strategy weather_ensemble` is rejected before the factory)."""
+def test_valid_strategies_contains_weather_ensemble():
+    """CLI validator must accept the weather ensemble name (else
+    `sibyl run --strategy weather_ensemble` is rejected before the factory).
+
+    Full 6-name coverage is canonical in
+    test_run_validation.py::test_strategies_include_all_seventeen; this is a
+    single representative guard so the wiring suite fails loudly if the
+    ensemble name is dropped from the validator."""
     from sibyl.cli import VALID_STRATEGIES
 
-    for name in (
-        "weather_ensemble",
-        "cycle_sniper",
-        "hrrr_override",
-        "tail_harvester",
-        "pair_trader",
-        "precip_timing",
-    ):
-        assert name in VALID_STRATEGIES
+    assert "weather_ensemble" in VALID_STRATEGIES
 
 
 class _StubForecastSvc:

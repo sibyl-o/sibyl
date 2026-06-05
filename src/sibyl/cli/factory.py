@@ -2263,9 +2263,7 @@ def create_live_trader(
 
     # Weather feeder wrap: drive WeatherForecastService.refresh() each cycle.
     # Controlled by config.strategies.weather.use_forecast_feeder (default True).
-    if domain == "weather" and getattr(
-        getattr(config.strategies, "weather", None), "use_forecast_feeder", True
-    ):
+    if domain == "weather" and config.strategies.weather.use_forecast_feeder:
         plugin = registry.get_plugin_by_name("weather")
         fsvc = plugin.get_forecast_service() if plugin else None
         if fsvc is not None:
