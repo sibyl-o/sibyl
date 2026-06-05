@@ -17,7 +17,6 @@ import asyncio
 import json
 import logging
 import os
-import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -34,7 +33,23 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 def get_portfolio_tickers() -> list[str]:
     """Read tickers from equities state + defaults."""
-    tickers = ["SPY", "QQQ", "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA"]
+    # Earnings-straddle universe (superset of configs/paper_alpaca_earnings_straddle.toml
+    # `instruments`). SPY/QQQ stay for other consumers; they simply never match an
+    # earnings date.
+    tickers = [
+        "SPY",
+        "QQQ",
+        "AAPL",
+        "MSFT",
+        "NVDA",
+        "GOOGL",
+        "AMZN",
+        "META",
+        "TSLA",
+        "AMD",
+        "NFLX",
+        "CRM",
+    ]
     state_path = PROJECT_ROOT / "data" / "paper_equities_state.json"
     if state_path.exists():
         try:
@@ -42,7 +57,7 @@ def get_portfolio_tickers() -> list[str]:
             for t in state.get("positions", {}).keys():
                 if t not in tickers:
                     tickers.append(t)
-        except Exception:
+        except Exception:  # noqa: BLE001
             pass
     return tickers
 
@@ -60,7 +75,7 @@ async def fetch_earnings(tickers: list[str]) -> list[dict[str, Any]]:
     async with httpx.AsyncClient(timeout=15.0) as client:
         try:
             resp = await client.get(
-                f"https://financialmodelingprep.com/api/v3/earning_calendar",
+                "https://financialmodelingprep.com/api/v3/earning_calendar",
                 params={"from": today, "to": future, "apikey": api_key},
             )
             resp.raise_for_status()
@@ -72,15 +87,17 @@ async def fetch_earnings(tickers: list[str]) -> list[dict[str, Any]]:
             for entry in data:
                 symbol = entry.get("symbol", "").upper()
                 if symbol in ticker_set:
-                    results.append({
-                        "ticker": symbol,
-                        "date": entry.get("date", ""),
-                        "time": entry.get("time", "bmo"),  # bmo = before market open, amc = after market close
-                        "eps_estimate": entry.get("epsEstimated"),
-                        "revenue_estimate": entry.get("revenueEstimated"),
-                    })
+                    results.append(
+                        {
+                            "ticker": symbol,
+                            "date": entry.get("date", ""),
+                            "time": entry.get("time", "bmo"),  # bmo=pre-open, amc=post-close
+                            "eps_estimate": entry.get("epsEstimated"),
+                            "revenue_estimate": entry.get("revenueEstimated"),
+                        }
+                    )
             return results
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning("FMP earnings fetch failed: %s", e)
             return []
 
@@ -105,7 +122,7 @@ async def _fetch_earnings_alpaca(tickers: list[str]) -> list[dict[str, Any]]:
         for ticker in tickers[:20]:  # limit API calls
             try:
                 resp = await client.get(
-                    f"https://data.alpaca.markets/v1beta1/corporate-actions",
+                    "https://data.alpaca.markets/v1beta1/corporate-actions",
                     headers=headers,
                     params={
                         "symbols": ticker,
@@ -115,10 +132,10 @@ async def _fetch_earnings_alpaca(tickers: list[str]) -> list[dict[str, Any]]:
                     },
                 )
                 if resp.status_code == 200:
-                    data = resp.json()
-                    # Alpaca's corporate actions don't include earnings dates directly
-                    # This is a placeholder — real earnings data needs FMP or similar
-            except Exception:
+                    # Alpaca corporate actions don't carry earnings dates — FMP
+                    # is the correct source. Intentionally empty (stub).
+                    pass
+            except Exception:  # noqa: BLE001
                 pass
             await asyncio.sleep(0.1)
 
@@ -153,6 +170,7 @@ def main() -> None:
     if args.once:
         asyncio.run(write_calendar())
     else:
+
         async def loop():
             while True:
                 try:
@@ -160,6 +178,7 @@ def main() -> None:
                 except Exception:
                     logger.error("Calendar fetch failed", exc_info=True)
                 await asyncio.sleep(args.interval)
+
         asyncio.run(loop())
 
 

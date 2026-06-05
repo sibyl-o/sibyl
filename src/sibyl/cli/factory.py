@@ -1768,6 +1768,132 @@ def _ledger_baseline_rebase_target(
     return None
 
 
+def _ledger_book_id(
+    trader_config: LiveTraderConfig, pnl_tracker: PnLTracker | None = None
+) -> str | None:
+    """The book id the ADR-013 ledger soak folds this trader's checkpoint under.
+
+    The soak keys paper books by checkpoint-filename stem
+    (``paper_<book>_state.json`` → ``<book>``, mirroring
+    ``scripts/paper_ledger_soak._domain_from_state_filename``), and the
+    fill/settlement producers tag events with the contract-resolved domain —
+    which EQUALS that stem for single-domain books (crypto/nhl/…) and is the
+    cohort label (``equities_250d``) for the horizon books. So any boot-time
+    ledger logic MUST key off this, NOT ``trader_config.domain`` — that field is
+    structurally unpopulated (``--domain`` sets the prediction domain, not the
+    config attribute), so it resolves to ``"unknown"`` and folds the wrong
+    bucket (the bug behind ``reconcile_on_boot`` reconciling ``unknown`` instead
+    of ``crypto``).
+
+    Returns the stem for ``paper_<book>_state.json``. For other checkpoint names
+    (e.g. ``live_state.json``, whose stem ``live`` is not the book id) it
+    resolves from a restored open position's ticker when a tracker is supplied —
+    the same static resolver the producers fall back to — so a live book folds
+    its real domain. Returns ``None`` when neither path yields an id.
+    """
+    cp = getattr(trader_config, "checkpoint_path", "") or ""
+    if cp:
+        name = Path(cp).name
+        if name.startswith("paper_") and name.endswith("_state.json"):
+            book = name.removeprefix("paper_").removesuffix("_state.json")
+            if book:
+                return book
+    if pnl_tracker is not None:
+        try:
+            from sibyl.learning.ticker_domain_resolver import resolve_domain_from_ticker
+
+            for cid in pnl_tracker._positions:  # noqa: SLF001 — same-package internals
+                resolved = resolve_domain_from_ticker(cid)
+                if resolved:
+                    return resolved
+        except Exception:
+            logger.debug("ledger book-id position resolution failed", exc_info=True)
+    return None
+
+
+def _shadow_reseed_on_boot(
+    trader_config: LiveTraderConfig,
+    pnl_tracker: PnLTracker,
+    *,
+    tolerance_cents: int = 5,
+    db: object | None = None,
+) -> None:
+    """ADR-013 boot-time shadow self-heal (re-drift backstop).
+
+    ``PnLTracker.from_checkpoint`` repopulates open positions by assigning
+    ``_positions[cid]`` directly — it never calls ``record_fill``, so the fill
+    producer (``LiveTrader._shadow_ledger_fill``) does NOT fire for restored
+    lots. A restored position can therefore have no opening ``fill`` in the
+    shadow event log; when it later settles, the fold's settlement branch is a
+    no-op (no open lot to close) and BOTH cash and realized diverge — the
+    'open-in-log / closed-in-checkpoint' drift the 2026-06-05 forensic found.
+    The same window opens after any transient ``append_event`` failure (PG
+    briefly unavailable ⇒ a fill is dropped fail-soft).
+
+    On boot, if the shadow log no longer folds back to this checkpoint,
+    re-baseline it from the checkpoint (the canonical truth) so drift cannot
+    accumulate across restarts. Verify-before-write: the re-seed must fold back
+    to the checkpoint within ``tolerance_cents`` or the log is left untouched.
+    Shadow-only, fail-soft, idempotent — a clean restart whose fold already
+    matches is a no-op. The book id is the checkpoint-filename stem (exactly the
+    soak's key, ``paper_<book>_state.json`` → ``<book>``); other checkpoint names
+    (e.g. ``live_state.json``) are skipped. Reuses the same atomic
+    ``reseed_events`` + verify the operator reseed tool uses.
+    """
+    try:
+        from datetime import UTC, datetime
+
+        from sibyl.learning.paper_ledger import (
+            fold_to_tracker,
+            load_events,
+            reseed_events,
+            seed_events_from_tracker,
+        )
+
+        # Paper-book self-heal keys off the checkpoint stem (the soak's key);
+        # non-paper checkpoints (e.g. live_state.json) are out of scope here.
+        book = _ledger_book_id(trader_config)
+        if book is None:
+            return
+        account = "live" if getattr(trader_config, "mode", "") == "live" else "paper"
+        initial = pnl_tracker._initial_equity_cents  # noqa: SLF001 — same-package internals
+        existing = load_events(book, account=account, db=db)
+        folded = fold_to_tracker(existing, initial)
+        cash_delta = folded._cash_cents - pnl_tracker._cash_cents  # noqa: SLF001
+        real_delta = folded.realized_pnl_cents - pnl_tracker.realized_pnl_cents
+        if abs(cash_delta) <= tolerance_cents and abs(real_delta) <= tolerance_cents:
+            return  # the log already reproduces the checkpoint — nothing to heal
+
+        events = seed_events_from_tracker(book, pnl_tracker, datetime.now(UTC), account=account)
+        check = fold_to_tracker(events, initial)
+        if (
+            abs(check._cash_cents - pnl_tracker._cash_cents) > tolerance_cents  # noqa: SLF001
+            or abs(check.realized_pnl_cents - pnl_tracker.realized_pnl_cents) > tolerance_cents
+        ):
+            logger.warning(
+                "ADR-013 shadow self-heal: a re-seed of %s does not fold back to its "
+                "checkpoint (Δcash=%dc Δreal=%dc) — leaving the log untouched (the "
+                "checkpoint may itself be inconsistent).",
+                book,
+                check._cash_cents - pnl_tracker._cash_cents,  # noqa: SLF001
+                check.realized_pnl_cents - pnl_tracker.realized_pnl_cents,
+            )
+            return
+        n = reseed_events(book, events, account=account, db=db)
+        logger.warning(
+            "ADR-013 shadow log drifted from the checkpoint at boot (book=%s, "
+            "Δcash=%dc Δreal=%dc) — re-baselined the shadow log to %d seed events. "
+            "This heals the from_checkpoint restore gap; investigate the live emitter "
+            "coverage if it recurs every boot.",
+            book,
+            cash_delta,
+            real_delta,
+            n,
+        )
+    except Exception:  # pragma: no cover — the boot path must never break on the shadow leg
+        logger.debug("ADR-013 shadow self-heal on boot failed (fail-soft)", exc_info=True)
+
+
 def _restore_checkpoint(
     trader_config: LiveTraderConfig,
     pnl_tracker: PnLTracker,
@@ -1801,11 +1927,31 @@ def _restore_checkpoint(
         if os.environ.get("SIBYL_PAPER_LEDGER_CANONICAL") == "1":
             from sibyl.learning.paper_ledger import reconcile_on_boot
 
-            _domain = getattr(trader_config, "domain", "") or "unknown"
+            # Fold the SAME bucket the producers tag + the soak folds — the
+            # checkpoint-stem book id (paper_crypto_state.json → "crypto"), not
+            # trader_config.domain. That attribute is structurally unpopulated
+            # (--domain sets the prediction domain, not the config field) → it
+            # resolved to "unknown", so reconcile_on_boot folded the empty/stale
+            # "unknown" bucket instead of the trader's real events and never
+            # actually reconciled. Falls back to a restored position's resolved
+            # domain (live books, whose stem isn't the book id), then the config.
+            _domain = (
+                _ledger_book_id(trader_config, pnl_tracker)
+                or getattr(trader_config, "domain", "")
+                or "unknown"
+            )
             # Fold the account this trader actually produces into (A1): a live
             # trader must reconcile against live events, not the paper book.
             _account = "live" if getattr(trader_config, "mode", "") == "live" else "paper"
             pnl_tracker = reconcile_on_boot(_domain, pnl_tracker, account=_account)
+        elif os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") == "1":
+            # Shadow phase (default): re-baseline the append-only log to this
+            # checkpoint when it has drifted (from_checkpoint restores open lots
+            # without emitting fills, so the log can lose their opening rows).
+            # This is the INVERSE of the CANONICAL cutover above (which makes the
+            # log authoritative), so the two are mutually exclusive. Fail-soft,
+            # verify-gated, no-op when the fold already matches.
+            _shadow_reseed_on_boot(trader_config, pnl_tracker)
 
         # Restore KillSwitch state from checkpoint (prevents the killer
         # bug where peak equity resets to bankroll on crash-restart,

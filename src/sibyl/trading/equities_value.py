@@ -67,6 +67,12 @@ class _Ledger:
     nav_history: list[dict[str, Any]] = field(
         default_factory=list
     )  # [{date, nav, cash, n_holdings}]
+    # Accumulated REALIZED P&L in integer cents (closed-lot gains/losses net of
+    # the sell-side transaction cost). Tracked so the cohort book can publish an
+    # ADR-013 residual snapshot + emit matching 'adjustment' ledger events — see
+    # _emit_realized / _write_residual_snapshot. Σ(emitted adjustments) is kept
+    # exactly equal to this field, so fold_realized_matches reconciles to 0.
+    realized_cents: int = 0
 
 
 class EquitiesValueRebalanceStrategy(TradingStrategy):
@@ -102,6 +108,7 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
                     cash=float(raw.get("cash", self._ev.bankroll_dollars)),
                     holdings=dict(raw.get("holdings", {})),
                     nav_history=list(raw.get("nav_history", [])),
+                    realized_cents=int(raw.get("realized_cents", 0)),
                 )
             except (json.JSONDecodeError, OSError, ValueError):
                 logger.warning("equities_value: unreadable ledger %s — starting fresh", path)
@@ -119,6 +126,7 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
                     "cash": self._ledger.cash,
                     "holdings": self._ledger.holdings,
                     "nav_history": self._ledger.nav_history[-512:],  # bound growth
+                    "realized_cents": self._ledger.realized_cents,
                     "max_holding_days": self._ev.max_holding_days,
                     "model_dir": self._ev.model_dir,
                 },
@@ -128,18 +136,118 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
         tmp.replace(path)  # atomic
 
     # ------------------------------------------------------------------ #
+    #  ADR-013 shadow ledger: residual 'adjustment' producer             #
+    # ------------------------------------------------------------------ #
+    #
+    # The cohort book is a dollar/NAV book with fractional shares — it does NOT
+    # map to the integer-cents PnLTracker fill fold the LiveTrader books use.
+    # So, like the base equities Alpaca book, it is a RESIDUAL book: it emits an
+    # 'adjustment' event carrying the realized delta on every close/trim, and
+    # publishes a residual snapshot (``realized_pnl_cents`` only, NO cash_cents)
+    # at the soak's key path. The soak then folds realized-only
+    # (fold_realized_matches) and Σ(adjustments) == snapshot realized by
+    # construction. Tag is the cohort domain (``equities_<H>d``) so it lands in
+    # the same bucket the soak folds — _resolve_ledger_domain (contract-based)
+    # cannot produce a horizon suffix, so this producer owns its tag.
+
+    @property
+    def _ledger_domain(self) -> str:
+        return f"equities_{self._ev.max_holding_days}d"
+
+    def _residual_snapshot_path(self) -> Path | None:
+        """The ADR-013 soak key for this cohort book —
+        ``data/paper_equities_<H>d_state.json`` next to the strategy's dollar
+        ledger. ``None`` when no state_path is configured."""
+        if not self._ev.state_path:
+            return None
+        return (
+            Path(self._ev.state_path).parent
+            / f"paper_equities_{self._ev.max_holding_days}d_state.json"
+        )
+
+    def _emit_realized(self, ticker: str, realized_cents: int, occurred: datetime) -> None:
+        """Append a residual 'adjustment' event for a closed/trimmed lot's
+        realized P&L. Shadow-only (gated on SIBYL_PAPER_LEDGER_SHADOW=1) and
+        fail-soft — the shadow leg must never break the rebalance. Idempotency
+        keys on (ticker, cycle timestamp): a ticker closes at most once per
+        cycle, so re-running a cycle is a no-op."""
+        import os
+
+        if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+            return
+        try:
+            from sibyl.learning.paper_ledger import LedgerEvent, append_event, idempotency_key
+
+            append_event(
+                LedgerEvent(
+                    domain=self._ledger_domain,
+                    account="paper",
+                    event_type="adjustment",
+                    contract_id=ticker,
+                    side="",
+                    quantity=0,
+                    price_cents=0,
+                    realized_pnl_cents=realized_cents,
+                    occurred_at=occurred,
+                    idempotency_key=idempotency_key("adjustment", ticker, occurred),
+                )
+            )
+        except Exception:  # pragma: no cover — shadow path must never break trading
+            logger.debug("equities_value: shadow adjustment append failed", exc_info=True)
+
+    def _write_residual_snapshot(self) -> None:
+        """Publish the ADR-013 residual snapshot the soak folds against:
+        ``realized_pnl_cents`` only (NO cash_cents/day_start_equity_cents, so the
+        soak classifies it residual and uses the realized-only fold). Atomic,
+        fail-soft. This is the cohort book's soak key — the LiveTrader's frozen
+        PnLTracker checkpoint is redirected off this path (see the cohort TOMLs)
+        so there is exactly one writer."""
+        path = self._residual_snapshot_path()
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = Path(f"{path}.tmp")
+            tmp.write_text(
+                json.dumps(
+                    {
+                        "realized_pnl_cents": self._ledger.realized_cents,
+                        "max_holding_days": self._ev.max_holding_days,
+                        "ts": datetime.now(UTC).isoformat(),
+                        "source": "equities_value_residual",
+                    },
+                    indent=2,
+                )
+            )
+            tmp.replace(path)
+        except OSError:
+            logger.debug("equities_value: residual snapshot write failed", exc_info=True)
+
+    # ------------------------------------------------------------------ #
     #  Trading helpers                                                    #
     # ------------------------------------------------------------------ #
 
     def _cost(self, notional: float) -> float:
         return abs(notional) * (self._ev.round_trip_cost_bps / 10_000.0)
 
-    def _sell_all(self, ticker: str, price: float) -> None:
+    def _realized_cents(self, shares: float, price: float, entry_price: float) -> int:
+        """Realized P&L of closing ``shares`` at ``price`` in integer cents:
+        proceeds net of the sell-side transaction cost, minus the lots' cost
+        basis. Accumulated into ``_ledger.realized_cents`` and emitted verbatim
+        so Σ(adjustments) == the residual snapshot exactly."""
+        proceeds = shares * price
+        return round(((proceeds - self._cost(proceeds)) - shares * entry_price) * 100)
+
+    def _sell_all(self, ticker: str, price: float, occurred: datetime) -> None:
         lot = self._ledger.holdings.pop(ticker, None)
         if not lot:
             return
-        proceeds = lot["shares"] * price
+        shares = lot["shares"]
+        proceeds = shares * price
         self._ledger.cash += proceeds - self._cost(proceeds)
+        realized = self._realized_cents(shares, price, lot["entry_price"])
+        self._ledger.realized_cents += realized
+        self._emit_realized(ticker, realized, occurred)
 
     def _nav(self, marks: dict[str, float]) -> float:
         equity = self._ledger.cash
@@ -184,7 +292,8 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
             )
             return []
 
-        today = datetime.now(UTC).date()
+        occurred = datetime.now(UTC)  # one cycle timestamp → idempotency key per close
+        today = occurred.date()
 
         target = ValuePortfolioBuilder(
             ValuePortfolioConfig(
@@ -207,7 +316,7 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
             aged = self._age_days(lot.get("entry_date", ""), today) >= self._ev.max_holding_days
             if aged or ticker not in target_weights:
                 price = marks.get(ticker, lot["entry_price"])
-                self._sell_all(ticker, price)
+                self._sell_all(ticker, price, occurred)
                 exits += 1
 
         # 2) Rebalance to target dollar allocations on the post-exit NAV.
@@ -250,7 +359,7 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
                     }
                 buys += 1
             else:  # trim
-                self._sell_partial(ticker, -delta, price)
+                self._sell_partial(ticker, -delta, price, occurred)
                 sells += 1
 
         # 3) Record NAV and persist.
@@ -265,6 +374,7 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
             }
         )
         self._save_ledger()
+        self._write_residual_snapshot()  # ADR-013 soak key (realized-only residual)
         logger.info(
             "equities_value(%dd): NAV=$%.2f cash=$%.2f holdings=%d (exits=%d buys=%d trims=%d)",
             self._ev.max_holding_days,
@@ -277,13 +387,16 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
         )
         return []  # headless — all trading happens in the internal ledger
 
-    def _sell_partial(self, ticker: str, shares: float, price: float) -> None:
+    def _sell_partial(self, ticker: str, shares: float, price: float, occurred: datetime) -> None:
         lot = self._ledger.holdings.get(ticker)
         if not lot:
             return
         shares = min(shares, lot["shares"])
         proceeds = shares * price
         self._ledger.cash += proceeds - self._cost(proceeds)
+        realized = self._realized_cents(shares, price, lot["entry_price"])
+        self._ledger.realized_cents += realized
+        self._emit_realized(ticker, realized, occurred)
         lot["shares"] -= shares
         if lot["shares"] <= 1e-9:
             self._ledger.holdings.pop(ticker, None)

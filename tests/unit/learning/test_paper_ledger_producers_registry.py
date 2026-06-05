@@ -5,11 +5,13 @@ other money figure must be a projection of it. The revisit trigger says: "a new
 money-bearing store that is neither a log producer nor a labelled projection is
 a regression — add a CI test pinning 'no new independent money tally'."
 
-This is that test. It greps the tree for callers of ``paper_ledger.append_event``
-and asserts the set matches a known allowlist. A new producer is fine — but it
-must be added here deliberately (forcing the author to confirm it's a real
-ledger producer, not an accidental second tally), and removing one flags a
-regression of the canonical-source design.
+This is that test. It greps the tree for callers of the two canonical ledger
+WRITE primitives — ``paper_ledger.append_event`` (single-event producer) and
+``paper_ledger.reseed_events`` (atomic clear+re-seed, added with the operator
+reseed tool) — and asserts the set matches a known allowlist. A new writer is
+fine — but it must be added here deliberately (forcing the author to confirm
+it's a real ledger writer, not an accidental second tally), and removing one
+flags a regression of the canonical-source design.
 """
 
 from __future__ import annotations
@@ -30,16 +32,22 @@ _ALLOWED_PRODUCERS = {
     "src/sibyl/learning/paper_ledger_mtm.py",  # A2: futures daily-MTM 'mtm' producer
     "scripts/paper_vrp.py",  # PR-C: VRP residual-book 'adjustment' producer
     "scripts/paper_mm_kalshi.py",  # PR-C: economics/crypto MM residual 'adjustment' producer
-    # The module that DEFINES append_event is not itself a producer, but the
-    # grep matches its def/usage — allow it.
+    "src/sibyl/trading/equities_value.py",  # cohort value-rebalance residual 'adjustment' producer
+    # reseed_events writers (atomic clear+re-seed; re-baseline the SHADOW log to
+    # the canonical checkpoint — not a new money tally):
+    "scripts/paper_ledger_reseed.py",  # operator tool: re-baseline a drifted shadow log
+    "src/sibyl/cli/factory.py",  # boot-time shadow self-heal (_shadow_reseed_on_boot)
+    # The module that DEFINES append_event/reseed_events is not itself a
+    # producer, but the grep matches its def/usage — allow it.
     "src/sibyl/learning/paper_ledger.py",
 }
 
 
 def _files_calling_append_event() -> set[str]:
-    """All src/ + scripts/ files that reference append_event (excluding tests)."""
+    """All src/ + scripts/ files that WRITE the canonical ledger — i.e. reference
+    ``append_event`` or ``reseed_events`` (excluding tests)."""
     out = subprocess.run(
-        ["git", "grep", "-l", "append_event", "--", "src/", "scripts/"],
+        ["git", "grep", "-lE", "append_event|reseed_events", "--", "src/", "scripts/"],
         cwd=_REPO,
         capture_output=True,
         text=True,

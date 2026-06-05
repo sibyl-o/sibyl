@@ -38,7 +38,8 @@ class ModelServingServer:
     """gRPC server for model predictions.
 
     Manages loaded models and handles prediction requests.
-    Production use via systemd: see deploy/systemd/sibyl-model-server.service
+    This server has no __main__ entrypoint; see ``sibyl/serving/__init__.py``
+    for the scaffold status and completion requirements.
     """
 
     def __init__(

@@ -70,6 +70,8 @@ _PAPER_STATE_REGISTRY: dict[str, tuple[str, str]] = {
     # trader was enabled 2026-05-24 with checkpoint_path wired in the
     # same PR that registered front-month contracts (#378).
     "paper_futures_state.json": ("futures", "Futures"),
+    # Commodity/FX TSMOM sleeve (separate $500k book; PR #776).
+    "paper_futures_commodity_state.json": ("futures", "Futures (Commodity/FX)"),
     # Weather ensemble (5 directional strategies + forecast feeder).
     "paper_weather_ensemble_state.json": ("weather", "Weather (Ensemble)"),
 }
