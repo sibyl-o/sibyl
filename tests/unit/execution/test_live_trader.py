@@ -215,6 +215,87 @@ async def _wait_until(predicate, *, timeout: float = 3.0, interval: float = 0.00
 
 
 # ============================================================
+# Foreign-contract guard (ADR-013 cross-domain contamination)
+# ============================================================
+
+
+class _FakeRegistry:
+    """Minimal registry: get_plugin returns a sentinel for handled cids, else None."""
+
+    def __init__(self, handled: set[str]):
+        self._handled = handled
+
+    def get_plugin(self, contract_id: str):
+        return object() if contract_id in self._handled else None
+
+
+class TestForeignContractGuard:
+    async def test_handled_contract_not_blocked(self):
+        trader, _ = _make_trader()
+        trader._domain_registry = _FakeRegistry({"KXNFL-KC"})
+        assert trader._foreign_contract_blocked("KXNFL-KC") is False
+        assert trader._foreign_contracts_blocked == 0
+
+    async def test_foreign_contract_blocked(self):
+        trader, _ = _make_trader()
+        trader._domain_registry = _FakeRegistry({"KXNFL-KC"})  # no futures plugin
+        assert trader._foreign_contract_blocked("MESM26") is True
+        assert trader._foreign_contracts_blocked == 1
+
+    async def test_futures_trader_allows_mes(self):
+        # The futures book registers the futures plugin → MES is handled.
+        trader, _ = _make_trader()
+        trader._domain_registry = _FakeRegistry({"MESM26"})
+        assert trader._foreign_contract_blocked("MESM26") is False
+
+    async def test_no_registry_fails_open(self):
+        trader, _ = _make_trader()
+        trader._domain_registry = None
+        assert trader._foreign_contract_blocked("MESM26") is False
+
+    async def test_env_escape_disables_guard(self, monkeypatch):
+        trader, _ = _make_trader()
+        trader._domain_registry = _FakeRegistry({"KXNFL-KC"})
+        monkeypatch.setenv("SIBYL_DISABLE_FOREIGN_CONTRACT_GUARD", "1")
+        assert trader._foreign_contract_blocked("MESM26") is False
+
+
+# ============================================================
+# Structlog contextvar isolation (no contract_id bleed)
+# ============================================================
+
+
+class TestContextvarIsolation:
+    async def test_handle_market_data_clears_stale_context(self):
+        import structlog
+
+        trader, _ = _make_trader(contract_ids=["KXNFL-KC"])
+        structlog.contextvars.bind_contextvars(contract_id="STALE", leaked_key="x")
+        try:
+            await trader._handle_market_data(
+                "KXNFL-KC", _make_market_data(), _make_orderbook(), positions=[]
+            )
+            ctx = structlog.contextvars.get_contextvars()
+            assert ctx.get("contract_id") == "KXNFL-KC"  # rebound to the real cid
+            assert "leaked_key" not in ctx  # stale key cleared, did not bleed
+        finally:
+            structlog.contextvars.clear_contextvars()
+
+    async def test_process_cycle_signals_clears_stale_contract_id(self):
+        import structlog
+
+        trader, _ = _make_trader()
+        structlog.contextvars.bind_contextvars(contract_id="STALE")
+        try:
+            await trader._process_cycle_signals([], positions=[])
+            ctx = structlog.contextvars.get_contextvars()
+            # Cycle-level logs must not inherit a per-contract id from a prior loop.
+            assert "contract_id" not in ctx
+        finally:
+            structlog.contextvars.clear_contextvars()
+
+
+# ============================================================
 # Initialization
 # ============================================================
 

@@ -46,6 +46,26 @@ def _domain_from_state_filename(name: str) -> str:
     return name.removeprefix("paper_").removesuffix("_state.json")
 
 
+def _equities_value_ledgers(data_dir: Path) -> list[tuple[Path, str]]:
+    """Discover the headless equities-value cohort ledgers as residual books.
+
+    The ``EquitiesValueRebalanceStrategy`` books (``sibyl-paper-equities*``)
+    trade into an isolated dollar ledger ``data/equities_value*_ledger.json`` and
+    place NO broker orders, so the cohort's real realized P&L never reaches the
+    PnLTracker checkpoint the soak otherwise folds. These ledgers persist
+    ``realized_pnl_cents`` (ADR-013), so they fold through the existing
+    realized-residual path. Domain = filename minus ``_ledger.json``
+    (``equities_value_30d_ledger.json`` → ``equities_value_30d``; base →
+    ``equities_value``) — the SAME rule the strategy's shadow producer tags with,
+    and distinct from the ``equities_*`` PnLTracker books.
+    """
+    out: list[tuple[Path, str]] = []
+    for p in sorted(data_dir.glob("equities_value*_ledger.json")):
+        domain = p.name.removesuffix(".json").removesuffix("_ledger") or "equities_value"
+        out.append((p, domain))
+    return out
+
+
 # The copy-trade paper book writes outside data/ (gmk: /opt/sibyl/shared/state).
 # Overridable via SIBYL_COPY_STATE_PATH for tests / non-gmk hosts.
 def _copy_state_path() -> Path:
@@ -187,6 +207,7 @@ def run_soak(
     db: object | None = None,
     include_copy_book: bool = True,
     include_live_books: bool = True,
+    include_equities_value: bool = True,
     exclude: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Fold the shadow log per book and compare to the live tracker/snapshot.
@@ -211,6 +232,12 @@ def run_soak(
             continue
         domain = _domain_from_state_filename(state_path.name)
         results.append(_soak_one_book(state_path, domain, tolerance_cents=tolerance_cents, db=db))
+
+    if include_equities_value:
+        for ev_path, ev_domain in _equities_value_ledgers(data_dir):
+            results.append(
+                _soak_one_book(ev_path, ev_domain, tolerance_cents=tolerance_cents, db=db)
+            )
 
     if include_copy_book:
         copy_path = _copy_state_path()
