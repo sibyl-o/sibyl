@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
-from sibyl.cli.factory import _shadow_reseed_on_boot
+from sibyl.cli.factory import _ledger_book_id, _shadow_reseed_on_boot
 from sibyl.learning.paper_ledger import (
     append_event,
     fold_to_tracker,
@@ -181,3 +181,32 @@ def test_fail_soft_on_db_error(monkeypatch):
     """A broken DB must never propagate out of the boot path."""
     monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
     _shadow_reseed_on_boot(_cfg(), _tracker_with_open_lot(), db=_BrokenDB())  # no raise
+
+
+# ── _ledger_book_id: the soak-key resolver (fixes reconcile_on_boot's "unknown") ──
+
+
+def test_book_id_paper_stem():
+    """paper_<book>_state.json → <book> (NOT trader_config.domain → 'unknown')."""
+    assert _ledger_book_id(_cfg("data/paper_crypto_state.json")) == "crypto"
+
+
+def test_book_id_cohort_stem():
+    """Cohort horizon books resolve to their suffixed soak key."""
+    assert _ledger_book_id(_cfg("data/paper_equities_250d_state.json")) == "equities_250d"
+
+
+def test_book_id_live_resolves_from_position():
+    """A non-paper checkpoint (live_state.json) resolves from a restored
+    position's ticker (KXBTC → crypto), not the misleading 'live' stem."""
+    assert _ledger_book_id(_cfg("data/live_state.json"), _tracker_with_open_lot()) == "crypto"
+
+
+def test_book_id_live_no_positions_is_none():
+    """Non-paper checkpoint, no positions to resolve from → None (caller falls back)."""
+    empty = PnLTracker(initial_equity_cents=100_000)
+    assert _ledger_book_id(_cfg("data/live_state.json"), empty) is None
+
+
+def test_book_id_no_checkpoint_is_none():
+    assert _ledger_book_id(_cfg("")) is None
