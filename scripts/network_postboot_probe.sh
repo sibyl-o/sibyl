@@ -59,30 +59,39 @@ else
     append_result "routable_ipv4" "FAIL" "$(echo "$route_out" | head -1)"
 fi
 
-# ─── Check 2: tailscale online ───────────────────────────────────────
-# Use --json so we don't parse human-readable output. `Self.Online` is the
-# canonical flag.
-if command -v tailscale >/dev/null 2>&1; then
-    if ts_json=$(tailscale status --json 2>&1); then
-        if command -v jq >/dev/null 2>&1; then
-            online=$(echo "$ts_json" | jq -r '.Self.Online // false')
-            ip=$(echo "$ts_json" | jq -r '.Self.TailscaleIPs[0] // "none"')
-            if [ "$online" = "true" ]; then
-                append_result "tailscale" "PASS" "online ip=$ip"
-            else
-                append_result "tailscale" "FAIL" "Self.Online=$online ip=$ip"
-            fi
-        else
-            # No jq → degrade to substring check (less precise).
-            if echo "$ts_json" | grep -q '"Online":true'; then
-                append_result "tailscale" "PASS" "online (substring match, jq absent)"
-            else
-                append_result "tailscale" "FAIL" "Self.Online not true (substring)"
-            fi
-        fi
+# ─── Check 2: tailscale online (boot-race tolerant) ──────────────────
+# `Self.Online` is the canonical flag. At BOOT this probe runs After=
+# tailscaled.service, but the daemon being STARTED != tailscale being
+# CONNECTED — Self.Online flips true a few seconds later. A single check
+# would write a FAIL snapshot that then STICKS until the next probe run
+# (the 2026-06-04 stale-snapshot bug: post-boot-sanity read a 3-day-old
+# FAIL even though tailscale was up). So poll briefly for online before
+# recording. Override the wait with SIBYL_NETPROBE_TS_WAIT_S.
+ts_online() {
+    local j ip
+    j=$(tailscale status --json 2>&1) || { echo "ERR $j"; return 2; }
+    if command -v jq >/dev/null 2>&1; then
+        ip=$(echo "$j" | jq -r '.Self.TailscaleIPs[0] // "none"')
+        [ "$(echo "$j" | jq -r '.Self.Online // false')" = "true" ] && { echo "$ip"; return 0; }
     else
-        append_result "tailscale" "FAIL" "tailscale status failed: $(echo "$ts_json" | head -1)"
+        echo "$j" | grep -q '"Online":true' && { echo "substring"; return 0; }
     fi
+    echo "${ip:-?}"
+    return 1
+}
+if command -v tailscale >/dev/null 2>&1; then
+    _ts_deadline=$(( $(date +%s) + ${SIBYL_NETPROBE_TS_WAIT_S:-90} ))
+    while :; do
+        if _ts_out=$(ts_online); then
+            append_result "tailscale" "PASS" "online ip=$_ts_out"
+            break
+        fi
+        if [ "$(date +%s)" -ge "$_ts_deadline" ]; then
+            append_result "tailscale" "FAIL" "not online after ${SIBYL_NETPROBE_TS_WAIT_S:-90}s ($_ts_out)"
+            break
+        fi
+        sleep 5
+    done
 else
     # No tailscale binary at all — production gmk should have it.
     append_result "tailscale" "FAIL" "tailscale binary not installed"
