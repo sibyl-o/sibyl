@@ -39,3 +39,83 @@ def test_dashboard_registers_weather_ensemble():
 
     entry = _PAPER_STATE_REGISTRY.get("paper_weather_ensemble_state.json")
     assert entry is not None and entry[0] == "weather"
+
+
+def test_valid_strategies_contains_weather_names():
+    """CLI validator must accept the 6 weather strategy names (else
+    `sibyl run --strategy weather_ensemble` is rejected before the factory)."""
+    from sibyl.cli import VALID_STRATEGIES
+
+    for name in (
+        "weather_ensemble",
+        "cycle_sniper",
+        "hrrr_override",
+        "tail_harvester",
+        "pair_trader",
+        "precip_timing",
+    ):
+        assert name in VALID_STRATEGIES
+
+
+class _StubForecastSvc:
+    """Minimal stand-in so create_live_trader's wrap branch can fire without
+    real GFS/HRRR feeds. The wrapper only needs a non-None service +
+    optional ``_fetcher`` attribute."""
+
+    _fetcher = None
+
+
+def test_create_live_trader_wraps_weather_when_feeder_on(monkeypatch):
+    """Domain=weather + use_forecast_feeder=True + a forecast service present
+    => strategy is wrapped in WeatherStrategyWrapper.
+
+    Clean unit test: paper mode + paper exchange (no network). We monkeypatch
+    the plugin's forecast-service accessor because real GFS data is absent in
+    CI; the wrap *decision* is what we're verifying."""
+    from sibyl.cli.factory import create_live_trader
+    from sibyl.config.schema import SibylConfig
+    from sibyl.domains.weather.plugin import WeatherDomainPlugin
+    from sibyl.domains.weather.strategy_wrapper import WeatherStrategyWrapper
+
+    monkeypatch.setattr(
+        WeatherDomainPlugin, "get_forecast_service", lambda self: _StubForecastSvc()
+    )
+
+    cfg = SibylConfig()
+    assert cfg.strategies.weather.use_forecast_feeder is True
+    trader = create_live_trader(
+        cfg, strategy="weather_ensemble", domain="weather", exchange="paper", paper=True
+    )
+    assert isinstance(trader._strategy, WeatherStrategyWrapper)
+
+
+def test_create_live_trader_no_wrap_when_feeder_off(monkeypatch):
+    """Flag off => no wrap even with domain=weather and a service present."""
+    from sibyl.cli.factory import create_live_trader
+    from sibyl.config.schema import SibylConfig
+    from sibyl.domains.weather.plugin import WeatherDomainPlugin
+    from sibyl.domains.weather.strategy_wrapper import WeatherStrategyWrapper
+
+    monkeypatch.setattr(
+        WeatherDomainPlugin, "get_forecast_service", lambda self: _StubForecastSvc()
+    )
+
+    cfg = SibylConfig()
+    cfg.strategies.weather.use_forecast_feeder = False
+    trader = create_live_trader(
+        cfg, strategy="weather_ensemble", domain="weather", exchange="paper", paper=True
+    )
+    assert not isinstance(trader._strategy, WeatherStrategyWrapper)
+
+
+def test_create_live_trader_no_wrap_for_non_weather_domain():
+    """Non-weather domain => never wrapped, regardless of the feeder flag."""
+    from sibyl.cli.factory import create_live_trader
+    from sibyl.config.schema import SibylConfig
+    from sibyl.domains.weather.strategy_wrapper import WeatherStrategyWrapper
+
+    cfg = SibylConfig()
+    trader = create_live_trader(
+        cfg, strategy="directional", domain="nfl", exchange="paper", paper=True
+    )
+    assert not isinstance(trader._strategy, WeatherStrategyWrapper)
