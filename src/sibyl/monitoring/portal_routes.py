@@ -5072,6 +5072,56 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         out["signals_populated"] = bool(last_signal)
         return out
 
+    @router.get("/api/portal/pnl/by-sleeve")
+    async def api_portal_pnl_by_sleeve(
+        period: str = Query(default="all", pattern="^(all|daily)$"),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-sleeve PnL attribution (WS-FLY FLY-4).
+
+        Reads the canonical PnLAttributor artifact
+        (``data/pnl_attribution.json``) and rolls it up per book sleeve —
+        equities / futures / commodity / fx / options-overlay — via
+        :meth:`PnLAttributor.summarize_by_sleeve`. The N-book orchestrator
+        (FLY-4) allocates capital per sleeve; this is the matching
+        observability so each sleeve's realized edge/cost is visible
+        separately instead of buried in a book-total.
+
+        Honest-empty (``not_tracked``) when no producer has persisted the
+        artifact yet — the attributor is a library; a writer wires in as each
+        sleeve's executor tags trades with ``sleeve=...``.
+        """
+        from dataclasses import asdict
+
+        path = project_root / "data" / "pnl_attribution.json"
+        if not path.is_file():
+            return {
+                "status": "not_tracked",
+                "detail": (
+                    "No PnL attribution artifact yet (expected at "
+                    "data/pnl_attribution.json). Tag trades via "
+                    "PnLAttributor.attribute_trade(..., sleeve=...) and persist "
+                    "with .save() to enable this widget."
+                ),
+                "sleeves": {},
+            }
+        try:
+            from sibyl.monitoring.pnl_attribution import PnLAttributor
+
+            attr = PnLAttributor.load(path)
+            by_sleeve = attr.summarize_by_sleeve(period=period)
+        except Exception as exc:  # noqa: BLE001 — honest error, never 500 the page
+            logger.warning("pnl/by-sleeve: read failed: %s", exc)
+            return {"status": "error", "detail": str(exc), "sleeves": {}}
+
+        return {
+            "status": "ok" if by_sleeve else "no_data",
+            "period": period,
+            "sleeves": {
+                sleeve: [asdict(s) for s in summaries] for sleeve, summaries in by_sleeve.items()
+            },
+        }
+
     @router.get("/api/portal/rolling-ic")
     async def api_portal_rolling_ic(
         days: int = Query(default=365, ge=30, le=730),

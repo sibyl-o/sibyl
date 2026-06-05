@@ -57,6 +57,10 @@ class TradeAttribution:
     signal_time: float  # epoch seconds — needed for daily grouping
     fill_time: float  # epoch seconds — latency = fill_time - signal_time
     vrp_variance_edge_cents: float | None = None  # Ahmad-Wilmott variance edge (Item 1.4)
+    # WS-FLY FLY-4: which book sleeve this trade was allocated to
+    # (equities / futures / commodity / fx / options-overlay). Empty =
+    # unattributed (back-compat: old artifacts load with "").
+    sleeve: str = ""
 
 
 @dataclass(frozen=True)
@@ -107,10 +111,14 @@ class PnLAttributor:
         signal_time: float,
         fill_time: float,
         mid_at_fill_cents: int,
+        sleeve: str = "",
     ) -> TradeAttribution:
         """Decompose a single trade into edge and cost components.
 
-        All monetary values are in integer cents.
+        All monetary values are in integer cents. ``sleeve`` (WS-FLY FLY-4)
+        tags the trade's book sleeve (equities / futures / commodity / fx /
+        options-overlay) so :meth:`summarize_by_sleeve` can roll up per book;
+        defaulting empty keeps every existing caller unchanged.
         """
         predicted_cents = round(predicted_prob * 100)
 
@@ -130,6 +138,7 @@ class PnLAttributor:
             edge_captured_pct=None,
             signal_time=signal_time,
             fill_time=fill_time,
+            sleeve=sleeve,
         )
         self._trades.append(trade)
         return trade
@@ -170,6 +179,46 @@ class PnLAttributor:
             return [self._build_summary(key, trades) for key, trades in sorted(buckets.items())]
 
         return [self._build_summary("all", self._trades)]
+
+    def summarize_by_sleeve(self, *, period: str = "all") -> dict[str, list[AttributionSummary]]:
+        """Aggregate attributions grouped by book sleeve (WS-FLY FLY-4).
+
+        Mirrors :meth:`summarize` but partitions trades by their ``sleeve``
+        tag first, so the dashboard (``/api/portal/pnl/by-sleeve``) can show
+        per-book PnL attribution — equities vs futures vs commodity vs fx vs
+        options-overlay. Trades with no sleeve tag bucket under
+        ``"unattributed"`` (so the gap is visible, never silently merged).
+
+        Parameters
+        ----------
+        period : str
+            ``"all"`` for one summary per sleeve; ``"daily"`` to also group
+            each sleeve by UTC date of signal_time.
+
+        Returns
+        -------
+        dict[str, list[AttributionSummary]]
+            ``{sleeve: <same list summarize() would return for its trades>}``,
+            sorted by sleeve name. Empty dict if no trades recorded.
+        """
+        if not self._trades:
+            return {}
+
+        by_sleeve: dict[str, list[TradeAttribution]] = {}
+        for t in self._trades:
+            by_sleeve.setdefault(t.sleeve or "unattributed", []).append(t)
+
+        out: dict[str, list[AttributionSummary]] = {}
+        for sleeve, trades in sorted(by_sleeve.items()):
+            if period == "daily":
+                buckets: dict[str, list[TradeAttribution]] = {}
+                for t in trades:
+                    day = datetime.fromtimestamp(t.signal_time, tz=UTC).strftime("%Y-%m-%d")
+                    buckets.setdefault(day, []).append(t)
+                out[sleeve] = [self._build_summary(key, ts) for key, ts in sorted(buckets.items())]
+            else:
+                out[sleeve] = [self._build_summary(sleeve, trades)]
+        return out
 
     def _build_summary(
         self,

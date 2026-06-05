@@ -232,6 +232,43 @@ class TestAuditTrail:
 # ─────────────────────────────────────────────────────────────────────
 
 
+class TestPnlBySleeveEndpoint:
+    """WS-FLY FLY-4: /api/portal/pnl/by-sleeve."""
+
+    def test_not_tracked_when_artifact_absent(self, client):
+        r = client.get("/api/portal/pnl/by-sleeve")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["status"] == "not_tracked"
+        assert data["sleeves"] == {}
+
+    def test_rolls_up_per_sleeve_when_artifact_present(self, client, project_root):
+        from sibyl.monitoring.pnl_attribution import PnLAttributor
+
+        attr = PnLAttributor()
+        for cid, sleeve in (("ESM26", "futures"), ("CLN26", "commodity"), ("AAPL", "equities")):
+            attr.attribute_trade(
+                contract_id=cid,
+                side="buy",
+                predicted_prob=0.60,
+                market_price_cents=50,
+                fill_price_cents=52,
+                signal_time=1_000_000.0,
+                fill_time=1_000_001.0,
+                mid_at_fill_cents=51,
+                sleeve=sleeve,
+            )
+        attr.add_settlement("ESM26", 8)
+        attr.save(project_root / "data" / "pnl_attribution.json")
+
+        r = client.get("/api/portal/pnl/by-sleeve")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["status"] == "ok"
+        assert set(data["sleeves"]) == {"futures", "commodity", "equities"}
+        assert data["sleeves"]["futures"][0]["realized_pnl_total"] == 8
+
+
 class TestPortalDataEndpoints:
     def test_recommendations_endpoint_returns_shape(self, client):
         # The rec queue lives under the worktree's data/recommendations/
