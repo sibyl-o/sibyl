@@ -16,7 +16,7 @@ guarantees:
 | Status | Meaning | Retention |
 |---|---|---|
 | `production` | Currently routing live or paper orders | **Permanent** — never archive without ADR |
-| `shadow_production` | Running in parallel with prod for soak validation (e.g., Equities v8c) | **Permanent** until promoted or rejected |
+| `shadow_production` | Running in parallel with prod for soak validation (e.g., Equities v8_use_meta_features) | **Permanent** until promoted or rejected |
 | `candidate` | Auto-promoted from experimental on metric gate; awaiting full 6-metric review | Keep until decision (typically <30 days) |
 | `experimental` | Active research; metrics may not yet meet promotion gate | **Keep last 5 per domain** by training date; archive older |
 | `deprecated` | Superseded by a newer version, kept for reproducibility | **Archive after 90 days** (move directory to `models/_archive/`, retain registry entry) |
@@ -84,9 +84,10 @@ of the failure reason.
 
 These are NEVER archived without an ADR:
 
-- All `production` artifacts (currently 6: NFL v3, Crypto v16b,
-  Economics Bayesian v3, Equities v7, MLB v1, NHL v1, Weather v2)
-- All `shadow_production` artifacts (currently 1: Equities v8c)
+- All `production` artifacts (currently 7, one per domain: Crypto v16b,
+  Equities v7, NFL v3, MLB v2, NHL v1, Weather v2, Economics Bayesian v3)
+- All `shadow_production` artifacts (currently 1: Equities
+  v8_use_meta_features — the earlier v8c residualized variant was demoted)
 - Bayesian models with R/Stan dependencies (5 directories: nfl_bayesian_v1,
   nhl_bayesian_v1, mlb_bayesian_v1, weather_bayesian_v1, equities_bayesian_v1)
   — these encode irreproducible Stan posterior draws and are part of the
@@ -135,7 +136,7 @@ This policy gets executed when ANY of:
 - Anything with `version` matching a `Production deploy on gmk`
   systemd unit's ExecStart (grep before pruning)
 - Anything that's the comparison baseline for an active candidate
-  (e.g., v7 stays while v8c is in shadow)
+  (e.g., v7 stays while v8_use_meta_features is in shadow)
 
 ## Why we keep deprecated entries (not just delete them)
 
