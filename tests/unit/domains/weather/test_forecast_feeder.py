@@ -1,0 +1,79 @@
+"""WeatherForecastFeeder: refresh + snapshot/shift + duck-typed side-channels."""
+
+from __future__ import annotations
+
+import pytest
+
+
+class _FC:
+    def __init__(self, high):
+        self.forecast_high_f = high
+        self.forecast_low_f = None
+
+
+class _Svc:
+    """Fake WeatherForecastService: refresh() bumps highs by +2F."""
+
+    def __init__(self):
+        self._highs = {("NYC", "2026-06-10"): 80.0, ("CHI", "2026-06-10"): 70.0}
+        self.refresh_calls: list[list[str]] = []
+
+    def get_forecast(self, city, date):
+        h = self._highs.get((city, date))
+        return _FC(h) if h is not None else None
+
+    async def refresh(self, cities=None):
+        self.refresh_calls.append(list(cities or []))
+        for k in list(self._highs):
+            self._highs[k] += 2.0
+        return len(self._highs)
+
+
+class _Fetcher:
+    async def fetch_hourly_precip(self, city, date):
+        return [0.1, 0.2, 0.0]
+
+
+class _Child:
+    """Records every side-channel call; emits nothing."""
+
+    def __init__(self, *, supports):
+        self.recorded, self.shifts, self.precip = [], [], []
+        if "record" in supports:
+            self.record_forecast = lambda c, h: self.recorded.append((c, h))
+        if "shifts" in supports:
+            self.update_shifts = lambda s, d: self.shifts.append((dict(s), d))
+        if "precip" in supports:
+            self.set_hourly_precip = lambda c, d, h: self.precip.append((c, d, list(h)))
+
+
+@pytest.mark.asyncio
+async def test_feed_refreshes_and_dispatches_side_channels():
+    from sibyl.domains.weather.forecast_feeder import WeatherForecastFeeder
+
+    svc = _Svc()
+    feeder = WeatherForecastFeeder(svc, fetcher=_Fetcher())
+    child = _Child(supports={"record", "shifts", "precip"})
+    contracts = [("NYC", "2026-06-10", "high"), ("CHI", "2026-06-10", "precipitation")]
+
+    # First feed: no prior snapshot -> record_forecast fires, no shift yet.
+    await feeder.feed([child], cities={"NYC", "CHI"}, contracts=contracts)
+    assert svc.refresh_calls == [["CHI", "NYC"]]  # sorted cities
+    assert ("NYC", 82.0) in child.recorded  # post-refresh high
+    assert child.precip == [("CHI", "2026-06-10", [0.1, 0.2, 0.0])]  # precip-only
+
+    # Second feed: prior snapshot exists -> shift delta = +2F per city.
+    await feeder.feed([child], cities={"NYC", "CHI"}, contracts=contracts)
+    assert any(d == "2026-06-10" and s.get("NYC") == 2.0 for s, d in child.shifts)
+
+
+@pytest.mark.asyncio
+async def test_feed_skips_unsupported_children_and_missing_forecasts():
+    from sibyl.domains.weather.forecast_feeder import WeatherForecastFeeder
+
+    svc = _Svc()
+    feeder = WeatherForecastFeeder(svc, fetcher=_Fetcher())
+    plain = _Child(supports=set())  # no side-channels -> must not error
+    await feeder.feed([plain], cities={"NYC"}, contracts=[("NYC", "2026-06-10", "high")])
+    # unknown (city,date) -> no forecast -> no crash
+    await feeder.feed([plain], cities={"DEN"}, contracts=[("DEN", "2026-01-01", "high")])
