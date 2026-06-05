@@ -13,7 +13,10 @@ export PATH="$HOME/.local/bin:$PATH"
 STATE=/tmp/sibyl-alert-process-watchdog.state
 COOLDOWN_S=3600  # 1h — restart loops don't usually fix themselves quickly
 WINDOW="-1 hour"
+WINDOW_S=3600
 THRESHOLD=3
+DEPLOY_LOG=/home/sibyl/sibyl/data/deploy/restart-events.log
+DEPLOY_PAD=120  # ±s around each logged deploy treated as expected bounce
 NOW=$(date +%s)
 
 # shellcheck source=/home/sibyl/sibyl/scripts/lib/telegram_notify.sh
@@ -27,21 +30,45 @@ emit_alert() {
     fi
 }
 
-# Count "Started sibyl-X.service" events per service in the last hour.
-# `|| true` is critical here: with set -o pipefail + set -e, grep
-# returning 1 (no matches) propagates through the assignment and
-# aborts the script before the empty-restarts check below. Pre-fix
-# every fire silently exit-coded out, never wrote STATE, never
-# alerted (or, if it did alert via FAST=1 telegram, the cooldown
-# state file never got persisted).
-#
-# Field map for `<count> Started <unit>.service`: $1=count $2="Started"
-# $3=unit. Earlier code used $4 → empty alert body (no field 4 exists).
+# Load deploy timestamps from the last hour (+ pad) into a space-separated
+# string. Watchdog subtracts any restart event within ±DEPLOY_PAD of a
+# logged deploy as "expected bounce" (deploy-local.sh / restart_stale_daemons.sh
+# append one line per run). Real post-deploy flap beyond the window still counts.
+DEPLOY_TS=""
+if [ -r "$DEPLOY_LOG" ]; then
+    DEPLOY_TS=$(awk -v cutoff="$((NOW - WINDOW_S - DEPLOY_PAD))" \
+                  '$1 >= cutoff' "$DEPLOY_LOG" \
+                | tr '\n' ' ')
+fi
+
+# Count "Started sibyl-X.service" events per service in the last hour,
+# minus deploy-suppressed events. `-o short-unix` puts an epoch on $1 so
+# awk can filter by timestamp. `|| true` is critical: with set -o pipefail
+# + set -e, grep returning 1 (no matches) propagates and aborts the
+# script before the empty-restarts check below. Pre-fix every fire
+# silently exit-coded out, never wrote STATE, never alerted (or, if it
+# did alert via FAST=1 telegram, the cooldown state file never got
+# persisted).
 RESTARTS=$(
-    journalctl --user --since="$WINDOW" --no-pager 2>/dev/null \
-    | grep -oE 'Started sibyl-[a-z-]+\.service' \
-    | sort | uniq -c | sort -rn \
-    | awk -v t="$THRESHOLD" '$1 >= t {printf "%s (%d×)\n", $3, $1}'
+    journalctl --user --since="$WINDOW" --no-pager -o short-unix 2>/dev/null \
+    | grep -E 'Started sibyl-[a-z-]+\.service' \
+    | awk -v ts="$DEPLOY_TS" -v pad="$DEPLOY_PAD" -v t="$THRESHOLD" '
+        BEGIN { n = split(ts, dt, " ") }
+        {
+            ev_ts = int($1)
+            if (!match($0, /sibyl-[a-z-]+\.service/)) next
+            unit = substr($0, RSTART, RLENGTH)
+            for (i = 1; i <= n; i++) {
+                if (ev_ts >= dt[i] - pad && ev_ts <= dt[i] + pad) next
+            }
+            counts[unit]++
+        }
+        END {
+            for (u in counts) if (counts[u] >= t) printf "%d\t%s\n", counts[u], u
+        }
+      ' \
+    | sort -rn \
+    | awk '{printf "%s (%d×)\n", $2, $1}'
 ) || true
 
 if [ -z "$RESTARTS" ]; then

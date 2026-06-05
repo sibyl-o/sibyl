@@ -61,6 +61,7 @@ data/festina/
 # data/equities_v8_lever_ablation_*.json, or data/research/tournament_state_<domain>.json
 # here — those are tracked.
 data/audit/
+data/deploy/
 data/equities_v8c/
 data/equities_value_*ledger*.json
 data/book_allocation.json

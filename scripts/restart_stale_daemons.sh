@@ -105,6 +105,15 @@ if [ "${#units[@]}" -eq 0 ]; then
     exit 0
 fi
 
+# Watchdog suppression: log the deploy timestamp so
+# scripts/sibyl_alert_process_watchdog.sh can subtract expected bounces
+# (±120s window) from its flap count. Skip on dry-run so an exploratory
+# pass doesn't poison real-flap detection.
+if [ "$DRY_RUN" -ne 1 ]; then
+    mkdir -p /home/sibyl/sibyl/data/deploy
+    date +%s >> /home/sibyl/sibyl/data/deploy/restart-events.log
+fi
+
 restarted=()
 skipped=()
 for u in "${units[@]}"; do
