@@ -80,6 +80,18 @@ def _settlement_event_to_payload(event: Any) -> dict[str, Any]:
     }
 
 
+def _mtm_event_to_payload(event: Any) -> dict[str, Any]:
+    """Coerce a MarkToMarketEvent dataclass to the router's payload dict shape."""
+    return {
+        "instrument_id": getattr(event, "instrument_id", None),
+        "contract_id": getattr(event, "contract_id", None),
+        "daily_pnl_cents": getattr(event, "daily_pnl_cents", None),
+        "cumulative_pnl_cents": getattr(event, "cumulative_pnl_cents", None),
+        "quantity": getattr(event, "quantity", None),
+        "venue": getattr(event, "venue", None),
+    }
+
+
 class AnomalyToTicketSubscriber:
     """Anomaly bus subscriber that forwards qualifying events to the queue.
 
@@ -419,6 +431,25 @@ class AnomalyToTicketSubscriber:
 # ── Module singleton helpers ─────────────────────────────────────────
 
 _SUBSCRIBER: AnomalyToTicketSubscriber | None = None
+
+
+class MtmAnomalySubscriber(AnomalyToTicketSubscriber):
+    """Continuous-PnL flywheel consumer (WS-FLY, ADR-015): daily mark-to-market
+    losses → research tickets, on the SettlementBus MTM channel.
+
+    A SEPARATE instance from the settlement ``AnomalyToTicketSubscriber`` so it
+    keeps its OWN dedup window + rate-limit budget (a distinct default
+    ``state_path``): a high-frequency daily-MTM stream must never starve the
+    binary-domain settlement ticket budget. Routing uses the SEPARATE
+    ``MTM_DRAWDOWN_THRESHOLD_CENTS`` (never the settlement threshold). Register
+    via ``bus.subscribe_mtm`` (the MTM channel), not ``subscribe``.
+    """
+
+    _DEFAULT_STATE_PATH = "data/mtm_anomaly_subscriber_state.json"
+
+    def on_mark_to_market(self, event: Any) -> None:
+        """MTM bus calls this for each daily mark of a held instrument."""
+        self.handle("mtm_drawdown", _mtm_event_to_payload(event))
 
 
 def get_subscriber() -> AnomalyToTicketSubscriber | None:

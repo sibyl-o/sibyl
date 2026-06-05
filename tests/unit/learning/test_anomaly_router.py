@@ -358,6 +358,7 @@ class TestDispatcher:
                 "flash_crash",
                 "alpha_decay",
                 "regime_change",
+                "mtm_drawdown",  # WS-FLY continuous-PnL channel
             }
         )
 

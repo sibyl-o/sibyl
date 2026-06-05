@@ -51,6 +51,14 @@ ALPHA_DECAY_IC_DELTA_THRESHOLD = 0.05
 # Regime change: HMM/detector confidence in the new state.
 REGIME_CHANGE_CONFIDENCE_THRESHOLD = 0.7
 
+# Continuous-PnL (mark-to-market) drawdown: a single-day MTM loss worse than
+# this on ONE futures instrument → HYPOTHESIS. DELIBERATELY separate from
+# SETTLEMENT_LOSS_THRESHOLD_CENTS (WS-FLY / ADR-015): continuous strategies have
+# no binary outcome, a daily futures mark is a different scale, and the right
+# response is tuning/discovery (HYPOTHESIS), not a model-miss to EXPLAIN.
+# $50/day on a ~$100k paper book; tune from telemetry once the channel runs.
+MTM_DRAWDOWN_THRESHOLD_CENTS = 5000
+
 # Subscriber rate limit (used by the subscriber, lifted here so tests
 # can read the same constant).
 DEFAULT_DAILY_CAP = 50
@@ -229,6 +237,41 @@ def regime_change_route(
     )
 
 
+def mtm_drawdown_route(
+    payload: dict[str, Any], *, now: datetime | None = None
+) -> RouteDecision | None:
+    """Continuous-PnL daily mark-to-market loss → HYPOTHESIS (WS-FLY, ADR-015).
+
+    A single-day MTM loss worse than ``MTM_DRAWDOWN_THRESHOLD_CENTS`` on one
+    instrument. Keyed on ``instrument_id`` (a multi-leg portfolio carries one
+    cumulative_pnl per instrument, so dedup must not conflate ES with NQ).
+    Routes to HYPOTHESIS (discovery/tuning), not EXPLAIN: a continuous strategy
+    has no per-event directional call to explain. Sign-aware — only a *loss*
+    (negative ``daily_pnl_cents``) trips; a gain is never an anomaly.
+    """
+    daily = payload.get("daily_pnl_cents")
+    if not isinstance(daily, int | float):
+        return None
+    if daily >= -MTM_DRAWDOWN_THRESHOLD_CENTS:
+        return None
+    instrument_id = str(payload.get("instrument_id") or payload.get("contract_id") or "")
+    if not instrument_id:
+        return None
+    return RouteDecision(
+        kind="HYPOTHESIS",
+        payload={
+            "origin": "mtm_drawdown",
+            "instrument_id": instrument_id,
+            "contract_id": payload.get("contract_id"),
+            "daily_loss_cents": int(-daily),
+            "cumulative_pnl_cents": payload.get("cumulative_pnl_cents"),
+            "quantity": payload.get("quantity"),
+            "venue": payload.get("venue"),
+        },
+        dedup_key=f"mtm_drawdown:{instrument_id}:{_utc_date(now)}",
+    )
+
+
 # ── dispatcher ───────────────────────────────────────────────────────
 
 
@@ -238,6 +281,8 @@ _HANDLERS = {
     "flash_crash": flash_crash_route,
     "alpha_decay": alpha_decay_route,
     "regime_change": regime_change_route,
+    # WS-FLY continuous-PnL channel (separate threshold + dedup namespace).
+    "mtm_drawdown": mtm_drawdown_route,
 }
 
 
