@@ -67,6 +67,17 @@ if [ "$FORCE" -eq 0 ]; then
             log "  run ./scripts/deploy-local.sh (smoke → alembic upgrade heads → restart) instead."
             exit 0
         fi
+        # DEPS SAFETY: a pyproject.toml / uv.lock change means the daemons' venv
+        # is stale — restarting WITHOUT `uv sync` first just reloads the OLD deps
+        # (e.g. a security bump that silently never takes effect; observed
+        # 2026-06-04 when an idna CVE bump needed a manual uv sync after the
+        # hook had already restarted). The hook only restarts; defer to
+        # deploy-local.sh, which runs `uv sync` before restarting.
+        if printf '%s\n' "$changed" | grep -qE '^(pyproject\.toml|uv\.lock)$'; then
+            log "deps changed (pyproject/uv.lock) — NOT auto-restarting (venv would be stale)."
+            log "  run ./scripts/deploy-local.sh (uv sync → restart) instead."
+            exit 0
+        fi
         if [ -n "$changed" ] && ! printf '%s\n' "$changed" |
             grep -qE '^(src/sibyl/|scripts/|configs/|pyproject\.toml|uv\.lock)'; then
             log "no daemon-relevant code changed (docs/tests only) — nothing to restart"
