@@ -2,19 +2,29 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (as of 2026-05-31)
+## Summary Stats (as of 2026-06-05)
 
-- 1037 Python source + 43 R + 7 SQL + 6 Stan + 214 OCaml (lib+test) + 401 deploy units (233 system + 168 user, +sibyl-dx-kernel ADR-007 A2), ~332K LOC src
+- 1061 Python source + 42 R + 7 SQL + 6 Stan + 223 OCaml (lib+test) + 396 deploy units (220 system + 176 user), ~342K LOC src
 - ~21,500 unit tests + integration (PR-gated + nightly on main tip per COR-9)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors; bandit SAST gated (GAP-7)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities (+ futures plugin, ADR-003)
 - 7 exchanges + paper: Kalshi (live), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary), Bybit
 - Production models (6): NFL v3 (418 ft, 61.8% acc), Crypto v16b (53 ft, 84.49% acc, 0.934 AUC), Equities v7 (97 ft, IC=0.139, LightGBM LambdaRank), Economics Bayesian v3, MLB v2, NHL v1 (+ NHLFuturesModel), Weather v2; Shadow (1): Equities v8c (102 ft, IC=0.112)
-- 28 alembic migrations · Research registry: 408 items across 22 categories
+- 36 alembic migrations · Research registry: 408 items across 22 categories
 - 134 registered models (6 production + 1 shadow + experimental/deprecated)
 
 ## Per-Session Changelog
+
+### 2026-06-04 → 05 — Telegram-triage incident response → flaky-test de-flake → dead-code audit → autodev PR-only
+
+Started from three OpenClaw/Telegram signals (NFL cohort flapping, economics kill-switch trip #324, killswitch-investigator patch failure) and expanded into a flaky-test fix, a repo-wide dead-code audit, and a policy change to the autonomous-dev loop.
+
+- **Telegram triage (#714).** NFL cohort restart-storm = `Restart=always` + entrypoint `return 0` on a missing model (config pinned `nfl_bayesian`, disk had `nfl_bayesian_v1`) → fixed via `build_predictors` skip-missing + an idle-loop entrypoint (kept `Restart=always` per the §C3 postmortem; the anti-pattern was exit-0, not the Restart mode). Economics trip #324 = phantom `daily_loss` — a `SIBYL_PAPER_LEDGER_CANONICAL` fold re-seeded the paper book to $10k while the kill-switch snapshot kept a stale $15.7k baseline → new paper-only baseline-desync guard in `factory._restore_checkpoint` rebases both kill-switch + drawdown to the reconciled ledger equity. killswitch-investigator hardened with `git apply --recount` + blank-line normalize (its own #324 fix had died on a corrupt diff). gmk: nfl config fixed → cohort up (3 predictors); economics #324 cleared + verified not re-tripping.
+- **De-flake 15 timing-race tests (#735).** `test_live_trader.py` raced a background loop (`sleep(0.01)` + `asyncio.to_thread`) against a fixed `sleep(0.05)` → under CI `-n 2` load the loop never applied (`count("A")==0`). Extracted pure `_merge_retained_position_ids` + a `_wait_until` condition-wait helper; 15 tests de-flaked, behavior-preserving. Root-caused deterministically via a workflow (monkeypatch `to_thread` > window → fails every time).
+- **Dead-code audit (25-agent workflow → 153/193 confirmed dead) → Tier B archive (#738) + orphan-subscriber guard (#741).** New `scripts/check_orphan_subscribers.py` (AST-based, baselined, wired into workflow-lint) fails CI on any *new* `on_settlement` subscriber never constructed in src — the `ModelPerformanceMonitor` dead-weight shape; baselined 8 existing orphans. Report committed at `docs/audits/dead-code-audit-2026-06-04.md`. + AD-21/22 autodev TODOs.
+- **Alpaca config v6→v7 (#744).** The dormant, monitored `sibyl-equities-paper` fallback pinned deprecated `equities_v6`; repointed to production v7 (repo + gmk). Production is cleanly v7 — an audit-agent's "v6 running" claim was a live-state error (the service is `disabled`).
+- **Autodev → PR-only + labeled (#749).** Flipped `SIBYL_AUTODEV_AUTOMERGE=0` (all 3 driver envs; live on gmk) so the loop opens PRs for human review and never auto-merges; `_open_pr` now tags every PR with the `auto-dev` label (was unlabeled + authored under raold). Seeded AD-21/22 → #756/#764 landed PR-only, labeled, un-merged — policy proven end-to-end.
 
 ### 2026-06-03 → 04 — autonomous-dev hardening: event-driven dispatch, session footgun guards, stale-daemon restart
 
