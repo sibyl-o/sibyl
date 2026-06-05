@@ -239,17 +239,26 @@ compute_rolling_features <- function(games, game_pitching, game_batting, window 
 
 # --- Data loading from PostgreSQL ---
 load_mlb_data <- function(seasons) {
-  cat("Connecting to PostgreSQL (localhost:5544/devdb01)...\n")
+  # Connection from env (DB_HOST/DB_PORT/DB_NAME/DB_USER), matching the rest of
+  # the codebase. Defaults preserve the historical dev target (devdb01@5544) so
+  # local runs are unchanged; on gmk the .env points these at prod, which is
+  # where the boxscore tables live (the old hardcoded dev connection was why the
+  # shipped artifact had to be trained in --test mode).
+  db_host <- Sys.getenv("DB_HOST", "localhost")
+  db_port <- as.integer(Sys.getenv("DB_PORT", "5544"))
+  db_name <- Sys.getenv("DB_NAME", "devdb01")
+  db_user <- Sys.getenv("DB_USER", "dro")
   db_password <- Sys.getenv("DB_PASSWORD", "")
+  cat(sprintf("Connecting to PostgreSQL (%s:%d/%s)...\n", db_host, db_port, db_name))
   if (nchar(db_password) == 0) {
     stop("DB_PASSWORD environment variable not set")
   }
   con <- dbConnect(
     RPostgres::Postgres(),
-    host = "localhost",
-    port = 5544,
-    dbname = "devdb01",
-    user = "dro",
+    host = db_host,
+    port = db_port,
+    dbname = db_name,
+    user = db_user,
     password = db_password
   )
   on.exit(dbDisconnect(con), add = TRUE)
