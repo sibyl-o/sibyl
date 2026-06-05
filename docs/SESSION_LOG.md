@@ -16,6 +16,10 @@
 
 ## Per-Session Changelog
 
+### 2026-06-05 — Directory READMEs (12 new) + Project Organization rules in CLAUDE.md
+
+Answered "should every root directory have a README?" — **no** (threshold-based, not universal) — and codified the rule so the autonomous dev loop applies it consistently. Added a `## Project Organization` section to CLAUDE.md (file-placement map + the add-a-README threshold + README shape) and fixed the stale Documentation Sync registry (it claimed "20 files" while silently omitting `equities/`, `cli/`, `dispatch/`, `ipc/`, `positions/`, `autopilot/`; now an accurate ~44-file registry that points back at the threshold). Wrote 12 source-grounded subsystem READMEs — `tools/`, `migrations/` + `src/sibyl/{agents,architect,auditing,backtesting,chat_ops,config,mcp,optim,serving,supervisor}/` — via a two-phase workflow (write-from-source → adversarial verify-against-source), which caught and fixed 2 factual errors (the `agents` "all four expose `summary()`" over-claim; `auditing`'s spurious `_PATH` env-var suffixes + inverted Festina freshness ceilings) plus an `mcp` tool undercount (~30→42). All re-verified `accurate=true`.
+
 ### 2026-06-04 → 05 — Telegram-triage incident response → flaky-test de-flake → dead-code audit → autodev PR-only
 
 Started from three OpenClaw/Telegram signals (NFL cohort flapping, economics kill-switch trip #324, killswitch-investigator patch failure) and expanded into a flaky-test fix, a repo-wide dead-code audit, and a policy change to the autonomous-dev loop.

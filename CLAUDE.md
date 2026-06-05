@@ -301,6 +301,16 @@ Concurrent sessions share ONE git checkout by default (branch/stage/commit all g
 
 Full rationale, guard internals, escape-var detail, recovery patterns: **`docs/parallel-sessions.md`**.
 
+## Project Organization
+
+**Where files go** — new code lives under the `src/sibyl/<subsystem>` that owns the concern (see the Module Map). A new domain → `domains/<name>/` (follow "Domain Plugin Development"). Tests mirror source: `tests/unit/<subsystem>/`. One-off scripts → `scripts/`; reusable operator/MCP tooling → `tools/`. Alembic migrations → `migrations/versions/`. Generated artifacts (`reports/`, `data/`, `models/*.json`, `renv/`) are tool-owned — never hand-edit.
+
+**Directory READMEs are threshold-based, not universal.** Add a README when a directory is a *subsystem*: ≥3 collaborating modules, non-obvious architecture, operational thresholds/knobs, or an ABC + implementations. Do **not** add one for leaf / IO / data-fetcher dirs (`*/data`, `*/features`, `serving/proto`), thin wrappers, or single-purpose packages already covered by one Module Map row — those are documented by the Module Map + `docs/KEY_CLASSES.md`, not a duplicate stub. A README that would only restate its Module Map line should not exist. (~30 of `src/sibyl`'s ~100 dirs have one, by design.)
+
+**README shape** (match the existing ones): one-line purpose → component table (`| File | Purpose |`) → architecture / data-flow → operative thresholds & gotchas → "See also". Templates: `src/sibyl/monitoring/README.md`, `src/sibyl/risk/README.md`.
+
+**When you add a subsystem README, register it** in the Documentation Sync list below so `/sync` and the `Stop` hook keep it current. That list is the registry of load-bearing READMEs.
+
 ## Documentation Sync
 
 When making code changes, keep these in sync:
@@ -313,10 +323,9 @@ When making code changes, keep these in sync:
 - `README.md` — CLI commands, architecture description, usage examples
 - `research/README.md` — research registry summary — sync against `research/categories/*.json`
 - `models/README.md` — model registry summary — sync against `models/registry.json`
-- Directory READMEs (20 files) — component tables, architecture diagrams, thresholds:
-  - Infrastructure: `deploy/`, `configs/`, `tests/`, `scripts/`, `docs/`
-  - Core systems: `src/sibyl/risk/`, `learning/`, `trading/`, `execution/`, `monitoring/`
-  - Domains: `src/sibyl/domains/` (base), `nfl/`, `crypto/`, `mlb/`, `nhl/`, `weather/`, `economics/`, `shared/`
-  - Exchange: `src/sibyl/markets/`, `src/sibyl/exchanges/`
+- Directory READMEs (~44 files) — component tables, architecture diagrams, thresholds. This list is the registry of load-bearing READMEs (see "Project Organization" for the add-a-README threshold):
+  - Root infra: `configs/`, `data/`, `deploy/`, `docs/`, `migrations/`, `models/`, `ocaml/`, `research/`, `scripts/`, `skills/`, `tests/`, `tools/`
+  - Core systems: `src/sibyl/` → `risk/`, `learning/`, `trading/`, `execution/`, `monitoring/`, `markets/`, `exchanges/`, `ipc/`, `positions/`, `ocaml/`, `cli/`, `dispatch/`, `autopilot/`, `agents/`, `architect/`, `auditing/`, `backtesting/`, `chat_ops/`, `config/`, `mcp/`, `optim/`, `serving/`, `supervisor/`
+  - Domains: `src/sibyl/domains/` (base), `nfl/`, `crypto/`, `mlb/`, `nhl/`, `weather/`, `economics/`, `equities/`, `shared/`
 
 A `Stop` hook automatically reminds you to check at session end. Run `/sync` for a thorough manual audit.
