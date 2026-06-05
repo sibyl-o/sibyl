@@ -788,13 +788,13 @@ Implements docs/superpowers/specs/2026-06-04-workstream-c-weather-strategies-des
 
 ## Notable
 - Comprehensive scope: all 5 directional strategies. WeatherMM (MM bridge) + ThresholdArbScanner (adapter) excluded; the feeder's duck-typed dispatch leaves room for them.
-- The directional book's blindness is fixed too — flag-gated (use_forecast_feeder default true) so it's a deliberate switch; its paper P&L will change once its config flips on deploy.
+- The directional book's blindness is fixed too — wrapped automatically on deploy (use_forecast_feeder default true; documented per-config opt-out). Its paper P&L will change (it stops trading blind on static config — a fix, not a regression).
 
 ## Test Plan
 - [x] feeder/wrapper/city-codes/factory/config/dashboard unit tests (all mocked, no network)
 - [x] just pre-push green
 - [ ] CI green on PR
-- [ ] gmk smoke (paper): ensemble service ticks, refresh() fires, strategies emit; then flip the directional config flag and confirm live forecasts
+- [ ] gmk smoke (paper): ensemble service ticks, refresh() fires, strategies emit; the directional book (auto-wrapped, default true) now reads live forecasts
 EOF
 )"
 gh pr checks --watch
@@ -820,9 +820,9 @@ ssh gmk 'journalctl --user -u sibyl-paper-weather-ensemble.service -n 80 --no-pa
 ```
 Expected: per-cycle forecast refresh (Open-Meteo fetches in the log), no crashes, and ensemble activity. Report how many of the 5 strategies emit signals and whether any city fails to normalize (logged + skipped).
 
-- [ ] **Step 3: (deliberate) flip the directional book onto live forecasts**
+- [ ] **Step 3: confirm the directional book now reads live forecasts (auto-wrapped, default true)**
 
-Only when ready to change the directional soak: set `use_forecast_feeder = true` in `/etc/sibyl/paper_weather.toml`, `systemctl --user restart sibyl-paper-weather.service`, and confirm its context is no longer static (journal shows refresh fetches). This is the directional-book fix going live.
+On deploy the directional book (`sibyl-paper-weather.service`) is wrapped automatically (flag default true), so after `git pull` + restart it should call `refresh()` each cycle. Confirm: `journalctl --user -u sibyl-paper-weather.service -n 40 --no-pager` shows forecast fetches (no longer static config). To preserve the old static behavior instead, add `[strategy.weather] use_forecast_feeder = false` to `/etc/sibyl/paper_weather.toml` and restart.
 
 - [ ] **Step 4: Dashboard** — confirm `Weather (Ensemble)` book appears at `https://sibyl.oldham.io`.
 

@@ -47,7 +47,7 @@ Operator decisions (2026-06-04): **comprehensive** — all 5 directional strateg
 ### C4 — Config
 - New `[strategy.weather]` (or reuse existing) flag `use_forecast_feeder: bool` (schema + loader), **default true**. The wrap in C3 is gated on it.
 - New `configs/paper_weather_ensemble.toml`: `domain=weather`, `strategy=weather_ensemble`, `use_forecast_feeder=true`, paper, its own checkpoint `data/paper_weather_ensemble_state.json`, sensible bankroll (mirror the directional weather config).
-- The existing directional weather config (`/etc/sibyl/paper_weather.toml` on gmk; checked-in `configs/paper_weather_v2.toml`) flips `use_forecast_feeder=true` on next deploy — the deliberate switch that ends its blindness.
+- The existing directional book (`/etc/sibyl/paper_weather.toml` on gmk; checked-in `configs/paper_weather_v2.toml`) is wrapped **automatically on deploy** (flag default true) — ending its blindness with no per-config change. An explicit `[strategy.weather] use_forecast_feeder = false` opts out (documented in the affected configs).
 
 ### C5 — Service
 New `deploy/systemd-user/sibyl-paper-weather-ensemble.service` (user-scope, like every `sibyl-paper-*`), `sibyl run --paper --config /etc/sibyl/paper_weather_ensemble.toml --domain weather --yes`. Dashboard registry entry for `paper_weather_ensemble_state.json` → `("weather", "Weather (Ensemble)")` in `ops_dashboard.py`.
@@ -60,17 +60,17 @@ New `deploy/systemd-user/sibyl-paper-weather-ensemble.service` (user-scope, like
 
 ## Out of scope / Discovered
 - **`WeatherMM`** (a `MarketMaker` factory + `WeatherFairValueBridge` needing per-cycle `refresh_fair_value`) and **`ThresholdArbScanner`** (a scanner, not a `TradingStrategy` — needs an adapter). Excluded per operator decision; the feeder's duck-typed side-channel dispatch leaves room to add them later.
-- **Behavior change (intended):** wrapping the directional book ends its static-config blindness — its paper P&L/behavior will shift once `use_forecast_feeder=true` is deployed. Gated behind the flag so it's a deliberate switch, not a silent change.
+- **Behavior change (intended):** wrapping the directional book ends its static-config blindness — its paper P&L/behavior shifts once this deploys (flag default true). This is a fix, not a regression (it was trading blind on static config before). The opt-out (`use_forecast_feeder=false`) is documented in the affected configs for anyone who must preserve the old behavior.
 - `refresh()`'s internal date horizon (which target_dates it populates per city) is taken as-is; if a contract's date falls outside the refreshed horizon the feeder simply finds no forecast (fail-safe: no side-channel pushed, strategy returns []). Verified on the gmk smoke.
 
 ## Verification plan
 - **Unit:** the C6 suite (all mocked, no network). `ruff`/`mypy` clean. The 5 strategies' existing unit tests still pass (we don't modify them).
 - `sibyl config validate` accepts the new flag + config.
 - `just pre-push` green.
-- **gmk smoke (paper, user-scope, gated on go-ahead):** deploy the ensemble service; confirm `on_cycle_start` triggers a `refresh()` (journal shows forecast fetches), the 5 strategies receive their side-channels, and at least some emit signals into the ensemble (watch for `[ensemble]` activity). Separately flip the directional config's `use_forecast_feeder=true` and confirm it now reads live forecasts (context no longer static). Confirm both books appear on the dashboard.
+- **gmk smoke (paper, user-scope, gated on go-ahead):** deploy the ensemble service; confirm `on_cycle_start` triggers a `refresh()` (journal shows forecast fetches), the 5 strategies receive their side-channels, and at least some emit signals into the ensemble (watch for `[ensemble]` activity). The directional book is auto-wrapped on deploy (flag default true) — confirm it now reads live forecasts (context no longer static). Confirm both books appear on the dashboard.
 
 ## Rollback
 Per-book: `use_forecast_feeder=false` (instant revert to prior behavior — directional book returns to its old static-config state) + `systemctl --user disable --now sibyl-paper-weather-ensemble.service` + delete the new files + revert the dashboard line. The 5 strategy classes and the feeder are additive; nothing existing is deleted.
 
 ## Open questions
-None blocking. The exact `refresh()` date horizon + the precise factory wrap line are confirmed during implementation (the seam is `create_live_trader` post-`create_strategy`, gated on the flag). The directional-book flip is deliberately deferred to a config change so it doesn't perturb the soak until intended.
+None blocking. The exact `refresh()` date horizon + the precise factory wrap line are confirmed during implementation (the seam is `create_live_trader` post-`create_strategy`, gated on the flag). The directional book is wrapped by default on deploy (flag default true), fixing its blindness; a per-config `use_forecast_feeder=false` opts out if a static-config soak must be preserved.
