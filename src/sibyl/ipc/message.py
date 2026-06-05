@@ -42,6 +42,80 @@ class SignalQueue:
     correlation_id: str | None = None
 
 
+# ── Option execution intent / ack (Intent-Ack protocol) ──────
+# OCaml is the brain (writes order_intent_<intent_id>.json, never calls a
+# broker); Python is the hands (validates ADR-002/014 + the risk ladder,
+# executes, writes an OptionAck). The shared wire contract is defined ONCE here
+# and mirrored 1:1 in ocaml/lib/ipc/message.ml — a cross-language parity test
+# pins the two together so the OptionsSignal/MLSignal-style drift can't recur.
+# Schema-version registration in schema_versions.{py,ml} + the file IPC land
+# with the OCaml consumer that reads/writes these messages (Phase 3 next PR).
+
+
+@dataclass(frozen=True, slots=True)
+class OptionIntentLeg:
+    """One leg of a multi-leg option execution intent. All money integer cents.
+
+    ``limit_price_cents`` is the OCaml-computed mid — intents are submitted as
+    limit orders with a short TTL, never market (plan Phase 3 §3).
+    """
+
+    symbol: str  # OCC symbol, e.g. "AAPL250620C00150000"
+    underlying: str
+    option_type: str  # "call" / "put"
+    strike_cents: int
+    expiry: str  # ISO date
+    side: str  # "BUY" / "SELL"
+    quantity: int  # contracts
+    limit_price_cents: int
+
+
+@dataclass(frozen=True, slots=True)
+class OptionIntent:
+    """OCaml → Python option execution intent (Intent-Ack protocol).
+
+    Versioned, idempotent, and **book-anchored**: ``book_sequence`` is the
+    ``BookState.sequence`` the intent was computed against and
+    ``spot_at_calc_cents`` the underlying spot at that moment, so Python aborts
+    a **stale-spot** intent (``|spot_now − spot_at_calc| > ε``) or an expired one
+    (``now > valid_until_ts``) *before* any broker submit. ``idempotency_key``
+    makes a re-read of the same intent file exactly-once. ``leg_group_id`` ties
+    the legs into one net-Greeks exposure unit (the correlated-bet trap,
+    options edition).
+    """
+
+    schema_version: int
+    intent_id: str  # uuid — the order_intent_<intent_id>.json key
+    idempotency_key: str  # stable across retries → exactly-once execution
+    leg_group_id: str
+    legs: list[OptionIntentLeg]
+    book_sequence: int  # BookState.sequence the intent was computed against
+    spot_at_calc_cents: int  # underlying spot at calc → stale-spot abort
+    valid_until_ts: str  # ISO — reject if now > valid_until (TTL)
+    created_at: str  # ISO
+    source: str = ""  # which OCaml strategy emitted it
+    correlation_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OptionAck:
+    """Python → OCaml acknowledgement of an :class:`OptionIntent`.
+
+    ``status`` ∈ {accepted, rejected, filled, partial, expired}. ``reason`` is
+    the rejection/abort explanation ("" on success) — Intent-Ack never silently
+    drops an intent.
+    """
+
+    schema_version: int
+    intent_id: str  # echoes the intent
+    status: str
+    broker_order_ids: list[str]
+    filled_quantity: int  # contracts filled across all legs (0 if none)
+    reason: str
+    acked_at: str  # ISO
+    correlation_id: str | None = None
+
+
 # ── Position ledger (OCaml writes, Python reads) ─────────────
 
 
@@ -530,6 +604,55 @@ def signal_queue_from_json(data: dict) -> SignalQueue:
     return SignalQueue(
         signals=signals,
         updated_at=data["updated_at"],
+        correlation_id=data.get("correlation_id"),
+    )
+
+
+def option_intent_from_json(data: dict) -> OptionIntent:
+    """Parse an OptionIntent JSON dict (field-whitelisted, optional-tolerant).
+
+    Whitelists known fields on each leg + the intent so a forward OCaml writer
+    that adds a field doesn't TypeError here, and a missing optional
+    (``source``/``correlation_id``) parses cleanly.
+    """
+    legs = [
+        OptionIntentLeg(
+            symbol=leg["symbol"],
+            underlying=leg["underlying"],
+            option_type=leg["option_type"],
+            strike_cents=leg["strike_cents"],
+            expiry=leg["expiry"],
+            side=leg["side"],
+            quantity=leg["quantity"],
+            limit_price_cents=leg["limit_price_cents"],
+        )
+        for leg in data["legs"]
+    ]
+    return OptionIntent(
+        schema_version=data["schema_version"],
+        intent_id=data["intent_id"],
+        idempotency_key=data["idempotency_key"],
+        leg_group_id=data["leg_group_id"],
+        legs=legs,
+        book_sequence=data["book_sequence"],
+        spot_at_calc_cents=data["spot_at_calc_cents"],
+        valid_until_ts=data["valid_until_ts"],
+        created_at=data["created_at"],
+        source=data.get("source", ""),
+        correlation_id=data.get("correlation_id"),
+    )
+
+
+def option_ack_from_json(data: dict) -> OptionAck:
+    """Parse an OptionAck JSON dict (field-whitelisted, optional-tolerant)."""
+    return OptionAck(
+        schema_version=data["schema_version"],
+        intent_id=data["intent_id"],
+        status=data["status"],
+        broker_order_ids=list(data["broker_order_ids"]),
+        filled_quantity=data["filled_quantity"],
+        reason=data["reason"],
+        acked_at=data["acked_at"],
         correlation_id=data.get("correlation_id"),
     )
 
