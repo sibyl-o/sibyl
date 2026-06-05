@@ -35,6 +35,9 @@ is exclusively the OpenClaw operator-digest family.
 | `pnl` | Quick 3-line P&L snapshot | status |
 | `perf` | Per-domain model/strategy performance (IC, P&L%, kill-switch) | equities_performance, crypto_performance |
 | `recs` | Pending trade recommendations + recent fills | recommendations, recent_trades |
+| `models` | Registry: production vs canary/shadow per domain + headline metric | models |
+| `research` | Research registry coverage (implemented/proposed by category) | research_queue |
+| `greeks` | Options-book net greeks + assignment/roll flags | portfolio_greeks |
 | `freshness` | Data-pipeline staleness | data_freshness, ipc |
 | `halts` | Active halts + recovery checklist | risk_gates, get |
 | `lessons-today` | 24h lesson digest grouped by kind | recent_lessons, lessons_search |
