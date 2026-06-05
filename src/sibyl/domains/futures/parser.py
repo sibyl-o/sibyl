@@ -41,19 +41,47 @@ _MONTH_CODES = "FGHJKMNQUVXZ"
 # test_parser_plugin.py (fails CI on drift).
 _KNOWN_ROOTS: tuple[str, ...] = (
     # equity indices
-    "ES", "MES", "NQ", "MNQ", "RTY", "M2K", "YM", "MYM",
+    "ES",
+    "MES",
+    "NQ",
+    "MNQ",
+    "RTY",
+    "M2K",
+    "YM",
+    "MYM",
     # treasuries
-    "ZN", "ZB", "ZF", "ZT",
+    "ZN",
+    "ZB",
+    "ZF",
+    "ZT",
     # volatility
-    "VX", "VXM",
+    "VX",
+    "VXM",
     # energy
-    "CL", "NG", "HO", "RB", "BZ",
+    "CL",
+    "NG",
+    "HO",
+    "RB",
+    "BZ",
     # metals
-    "GC", "SI", "HG", "PA", "PL",
+    "GC",
+    "SI",
+    "HG",
+    "PA",
+    "PL",
     # grains / oilseeds
-    "ZC", "ZW", "ZS", "ZL", "ZM",
+    "ZC",
+    "ZW",
+    "ZS",
+    "ZL",
+    "ZM",
     # FX
-    "6A", "6B", "6C", "6E", "6J", "6S",
+    "6A",
+    "6B",
+    "6C",
+    "6E",
+    "6J",
+    "6S",
 )
 
 # Alternation must try longer roots first so a 2-char root that prefixes a
