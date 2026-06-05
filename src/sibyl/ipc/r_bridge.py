@@ -85,6 +85,16 @@ class RBridge:
         self._lock = threading.Lock()
         self._next_id = 0
         self._restart_limit = max(1, restart_limit)
+        # Fail-fast latch (#758). A worker that dies/hangs before EVER returning
+        # a result has a broken R env (missing startup deps, un-restored renv) —
+        # respawning it just pays the R-startup cost again and dies identically.
+        # ``_ever_ok`` flips True on the first successful exchange; until then a
+        # transport failure latches ``_unavailable`` so the whole process stops
+        # re-spawning a dead env (the 3x restart amplification is what blew the
+        # 60s test-timeout). A worker that crashes AFTER succeeding is treated as
+        # transient and still gets the full restart budget.
+        self._ever_ok = False
+        self._unavailable = False
 
     def _cmd(self) -> list[str]:
         args = [self._rscript]
@@ -122,6 +132,9 @@ class RBridge:
     ) -> Any:
         """Send one request, return the ``result`` value (or raise RWorkerError)."""
         with self._lock:
+            if self._unavailable:
+                # Latched dead-on-startup — don't spawn again (fail-fast, #758).
+                raise RWorkerError("R worker unavailable (failed to start earlier; not retrying)")
             last_exc: Exception | None = None
             for _ in range(self._restart_limit):
                 try:
@@ -157,15 +170,25 @@ class RBridge:
                         # Handler-level error — a real result, not a transport
                         # failure. Surface without restarting the worker.
                         raise RWorkerError(f"{method}: {resp['error']}")
+                    self._ever_ok = True
                     return resp.get("result")
                 except RWorkerError as exc:
                     if str(exc).startswith(f"{method}:"):
                         raise
                     last_exc = exc
                     self._kill_proc()
+                    if not self._ever_ok:
+                        self._unavailable = True
+                        break
                 except (BrokenPipeError, ValueError, json.JSONDecodeError, OSError) as exc:
                     last_exc = exc
                     self._kill_proc()
+                    if not self._ever_ok:
+                        self._unavailable = True
+                        break
+            if self._unavailable:
+                # First-ever exchange failed → broken R env, latched (#758).
+                raise RWorkerError(f"R worker failed to start, marking unavailable: {last_exc}")
             raise RWorkerError(
                 f"R worker failed after {self._restart_limit} attempt(s): {last_exc}"
             )
@@ -262,4 +285,10 @@ def get_rbridge() -> RBridge | None:
             except RWorkerUnavailable:
                 _rbridge_unavailable = True
                 return None
+        if _default_rbridge._unavailable:
+            # A request latched the worker dead-on-startup (#758). Promote it to
+            # the process-wide flag so re-fetching callers skip R entirely rather
+            # than holding a bridge that only raises.
+            _rbridge_unavailable = True
+            return None
         return _default_rbridge
