@@ -1,0 +1,220 @@
+"""Continuous-PnL tournament for futures / commodity strategies (WS-FLY, ADR-015).
+
+The 7 existing tournaments score *model prediction quality* — Spearman rank IC
+for equities, Brier-skill for the binary domains. Continuous-PnL strategies
+(futures TSMOM, commodity/FX, options overlays) have no per-event settlement to
+score; they have a daily-PnL stream. This module scores them on the
+**Probabilistic Sharpe Ratio (PSR)** — the Deflated Sharpe with the
+best-of-``n_trials`` selection-bias penalty (Bailey & López de Prado 2014) —
+reusing :func:`sibyl.research.tournament.deflated_sharpe_ratio` so the metric
+lands in the same ``ic`` column (∈[0,1], higher-is-better) and the existing
+leaderboard / promotion machinery works unchanged. PSR is preferred over a raw
+rolling Sharpe precisely because it discounts short-window luck and multiple
+testing.
+
+**Hedgers are scored separately** (:func:`score_round_for_hedger`): a hedge's
+objective is risk *reduction*, not return, so it is scored on
+CVaR-improvement-vs-analytical-baseline — a high absolute return is not the
+goal and would mis-rank a good hedge.
+
+Registered for the ``futures`` and ``commodity`` domains in
+``tournament_registry``. Auto-promotion stays paper→shadow only (ADR-005);
+continuous tournaments are deliberately kept out of any global
+auto-decommission until one observe cycle validates them.
+"""
+
+from __future__ import annotations
+
+import json
+import statistics
+from collections.abc import Sequence
+from pathlib import Path
+
+from sibyl.research.tournament import (
+    MAX_ACTIVE_CHALLENGERS,
+    RoundResult,
+    Tournament,
+    deflated_sharpe_ratio,
+)
+
+# PSR neutral point: 0.5 = "true Sharpe > 0 with 50% probability" (a coin-flip
+# edge). A challenger must clear baseline + delta to count as real signal.
+DEFAULT_BASELINE_PSR = 0.5
+DEFAULT_PROMOTION_PSR_DELTA = 0.05
+
+
+def per_period_sharpe(returns: Sequence[float]) -> float:
+    """Per-period (NOT annualized) Sharpe = mean/std of the return series.
+
+    ``deflated_sharpe_ratio`` expects a per-period Sharpe (its estimator
+    variance scales by 1/(n-1) in per-period units), so this is what feeds it.
+    Returns 0.0 for a degenerate (constant or <2-point) series.
+    """
+    if len(returns) < 2:
+        return 0.0
+    std = statistics.stdev(returns)
+    if std <= 0:
+        return 0.0
+    return statistics.fmean(returns) / std
+
+
+def probabilistic_sharpe_ratio(returns: Sequence[float], *, n_trials: int) -> float:
+    """PSR ∈[0,1] for a daily-return series, penalized for ``n_trials`` selection.
+
+    Carries the series' sample skew/kurtosis into the estimator variance so a
+    fat-tailed strategy is penalized vs a Gaussian one of the same Sharpe.
+    ``n_trials`` is the number of active challengers under test (the
+    multiple-testing count).
+    """
+    n = len(returns)
+    if n < 2:
+        return 0.0
+    mean = statistics.fmean(returns)
+    pstd = statistics.pstdev(returns)
+    if pstd <= 0:
+        return 0.0
+    z = [(r - mean) / pstd for r in returns]
+    skew = sum(v**3 for v in z) / n
+    kurt = sum(v**4 for v in z) / n
+    return deflated_sharpe_ratio(
+        per_period_sharpe(returns), n, max(n_trials, 1), skew=skew, kurtosis=kurt
+    )
+
+
+def _load_returns(returns_path: str | None) -> list[float]:
+    """Load a daily fractional-return series from a json/jsonl file.
+
+    Accepts either a json array of floats, or a jsonl with a ``return`` /
+    ``daily_return`` field per line. Missing/unreadable → empty (scorer then
+    returns ic=None, a no-signal round — never crashes the flywheel).
+    """
+    if not returns_path:
+        return []
+    path = Path(returns_path)
+    if not path.exists():
+        return []
+    try:
+        text = path.read_text()
+        stripped = text.lstrip()
+        if stripped.startswith("["):
+            return [float(x) for x in json.loads(text)]
+        out: list[float] = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            val = row.get("return", row.get("daily_return")) if isinstance(row, dict) else row
+            if val is not None:
+                out.append(float(val))
+        return out
+    except (json.JSONDecodeError, OSError, ValueError, TypeError):
+        return []
+
+
+def score_round_for_strategy_pnl(
+    *,
+    challenger_name: str,
+    as_of: str,
+    domain: str = "futures",
+    returns: Sequence[float] | None = None,
+    returns_path: str | None = None,
+    n_trials: int = 1,
+    cohort_label: str = "",
+) -> RoundResult:
+    """Score one round of a continuous-PnL strategy → ``RoundResult(ic=PSR)``.
+
+    ``returns`` may be passed directly (in-proc/test) or loaded from
+    ``returns_path``. PSR is placed in ``ic`` (higher-is-better) so the
+    leaderboard/promotion gate treats it exactly like the binary domains'
+    Brier-skill. ``pred_std`` carries the return-series volatility as the
+    degeneracy guard (a hollow zero-vol "strategy" is flagged, not promoted).
+    """
+    rets = list(returns) if returns is not None else _load_returns(returns_path)
+    psr = probabilistic_sharpe_ratio(rets, n_trials=n_trials) if len(rets) >= 2 else None
+    vol = statistics.pstdev(rets) if len(rets) >= 2 else None
+    return RoundResult(
+        challenger_name=challenger_name,
+        round_at=as_of,
+        ic=psr,
+        n_observations=len(rets),
+        n_tickers=1,  # one strategy = one "ticker" for the continuous case
+        cohort_label=cohort_label,
+        notes=f"PSR over {len(rets)} daily returns (n_trials={max(n_trials, 1)}, domain={domain})",
+        pred_std=vol,
+    )
+
+
+def score_round_for_hedger(
+    *,
+    challenger_name: str,
+    as_of: str,
+    baseline_cvar_cents: int,
+    hedged_cvar_cents: int,
+    cohort_label: str = "",
+) -> RoundResult:
+    """Hedger round → ``RoundResult`` scored on CVaR reduction vs the analytical
+    baseline (NOT return).
+
+    ``ic`` = fraction of tail risk removed = ``(baseline_cvar - hedged_cvar) /
+    |baseline_cvar|`` ∈ (-inf, 1]; positive means the hedge reduced CVaR. A
+    hedge that *increases* tail risk scores negative and is correctly demoted.
+    Kept distinct from :func:`score_round_for_strategy_pnl` because ranking a
+    hedge on absolute return mis-orders a good (cost-bearing) protector.
+    """
+    base = abs(baseline_cvar_cents)
+    ic = (baseline_cvar_cents - hedged_cvar_cents) / base if base > 0 else None
+    return RoundResult(
+        challenger_name=challenger_name,
+        round_at=as_of,
+        ic=ic,
+        n_observations=2,
+        n_tickers=1,
+        cohort_label=cohort_label,
+        notes=(
+            f"CVaR-reduction vs analytical baseline: {baseline_cvar_cents}c → {hedged_cvar_cents}c"
+        ),
+    )
+
+
+class StrategyTournament(Tournament):
+    """Continuous-PnL tournament — ``ic`` holds the PSR (∈[0,1], higher better).
+
+    Mirrors the binary-domain subclasses (set domain + baseline + deltas;
+    inherit the round/leaderboard/promotion machinery). The default baseline
+    is the PSR coin-flip point (0.5), so a challenger must demonstrate a
+    real, selection-bias-discounted edge to be shadow-eligible.
+    """
+
+    def __init__(
+        self,
+        *,
+        domain: str = "futures",
+        state_path: Path | str | None = None,
+        baseline_psr: float = DEFAULT_BASELINE_PSR,
+        promotion_psr_delta: float = DEFAULT_PROMOTION_PSR_DELTA,
+        promotion_streak_required: int = 4,
+        max_active: int = MAX_ACTIVE_CHALLENGERS,
+    ) -> None:
+        super().__init__(
+            domain=domain,
+            state_path=state_path,
+            baseline_ic=baseline_psr,  # PSR lives in the ic slot (higher-better)
+            promotion_ic_delta=promotion_psr_delta,
+            promotion_streak_required=promotion_streak_required,
+            max_active=max_active,
+        )
+
+
+class FuturesTournament(StrategyTournament):
+    """Futures TSMOM / beta-overlay continuous-PnL tournament."""
+
+    def __init__(self, *, state_path: Path | str | None = None, **kw: object) -> None:
+        super().__init__(domain="futures", state_path=state_path, **kw)  # type: ignore[arg-type]
+
+
+class CommodityTournament(StrategyTournament):
+    """Commodity / FX TSMOM continuous-PnL tournament (#776 sleeve)."""
+
+    def __init__(self, *, state_path: Path | str | None = None, **kw: object) -> None:
+        super().__init__(domain="commodity", state_path=state_path, **kw)  # type: ignore[arg-type]
