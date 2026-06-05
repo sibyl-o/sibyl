@@ -78,6 +78,11 @@ class SignalEnsembleStrategy(TradingStrategy):
         self._config = config or EnsembleConfig()
 
     @property
+    def strategies(self) -> list[TradingStrategy]:
+        """Child strategies (read-only) — used by WeatherStrategyWrapper to feed side-channels."""
+        return self._strategies
+
+    @property
     def name(self) -> str:
         return "signal_ensemble"
 

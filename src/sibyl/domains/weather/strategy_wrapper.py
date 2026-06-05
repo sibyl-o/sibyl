@@ -49,6 +49,12 @@ class WeatherStrategyWrapper(TradingStrategy):
             self._observed[contract_id] = (city, date, getattr(meta, "contract_type", "") or "")
 
     async def on_cycle_start(self, positions: list[Any] | None = None) -> None:
+        from datetime import UTC, datetime, timedelta
+
+        cutoff = (datetime.now(UTC).date() - timedelta(days=2)).isoformat()
+        self._observed = {
+            cid: (c, d, t) for cid, (c, d, t) in self._observed.items() if d >= cutoff
+        }
         contracts = list(self._observed.values())
         cities = {c for (c, _d, _t) in contracts}
         try:

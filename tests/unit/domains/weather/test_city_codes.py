@@ -29,3 +29,8 @@ def test_every_known_compact_code_resolves():
 
 def test_unknown_city_returns_none():
     assert normalize_city("ZZ") is None
+
+
+def test_none_and_empty_return_none():
+    assert normalize_city(None) is None
+    assert normalize_city("") is None

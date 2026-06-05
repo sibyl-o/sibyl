@@ -84,3 +84,35 @@ async def test_cold_start_no_observed_contracts_still_safe():
     w = WeatherStrategyWrapper(child, feeder, reg)
     await w.on_cycle_start(positions=None)  # no observed contracts yet
     assert feeder.calls and child.cycle_started  # does not crash
+
+
+@pytest.mark.asyncio
+async def test_unwraps_real_signal_ensemble_to_feed_children():
+    from sibyl.domains.weather.strategy_wrapper import WeatherStrategyWrapper
+    from sibyl.trading.signal_ensemble import SignalEnsembleStrategy
+    from sibyl.trading.strategy import TradingStrategy
+
+    class _Leaf(TradingStrategy):
+        def __init__(self, nm):
+            super().__init__()
+            self._nm = nm
+            self.recorded = []
+            self.record_forecast = lambda c, h: self.recorded.append((c, h))
+
+        @property
+        def name(self):
+            return self._nm
+
+        async def on_market_data(self, cid, md, ob=None, pos=None):
+            return []
+
+    leaves = [_Leaf("a"), _Leaf("b")]
+    ensemble = SignalEnsembleStrategy(leaves)
+    feeder, reg = _Feeder(), _Registry()
+    w = WeatherStrategyWrapper(ensemble, feeder, reg)
+    await w.on_market_data("KXHIGHNY-26JUN10-T79", object())
+    await w.on_cycle_start(positions=None)
+    # the feeder must receive the LEAVES, not the ensemble object
+    strategies = feeder.calls[0][0]
+    assert leaves[0] in strategies and leaves[1] in strategies
+    assert ensemble not in strategies
