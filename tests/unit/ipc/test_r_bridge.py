@@ -77,6 +77,8 @@ def test_request_skips_renv_banner_preamble(monkeypatch) -> None:
     br._lock = threading.Lock()
     br._restart_limit = 2
     br._next_id = 0
+    br._ever_ok = False
+    br._unavailable = False
     monkeypatch.setattr(br, "_ensure_proc", lambda: proc, raising=False)
     monkeypatch.setattr(br, "_kill_proc", lambda: None, raising=False)
     # select() reports stdout ready immediately.
@@ -150,6 +152,87 @@ def test_restart_on_crash(rb) -> None:
     rb._proc.kill()
     rb._proc.wait()
     assert rb.ping()["pong"] is True  # transparently restarted
+
+
+def _hermetic_bridge(readline_fn, restart_limit=3, ever_ok=False):
+    """Build an RBridge with no real R: a fake proc whose stdout.readline is
+    ``readline_fn``. Returns (bridge, spawn_counter) — spawn_counter['n'] counts
+    _ensure_proc calls so a test can assert how many times the worker was spawned.
+    """
+    import threading
+    from unittest.mock import MagicMock
+
+    spawns = {"n": 0}
+    proc = MagicMock()
+    proc.stdin = MagicMock()
+    proc.stdout = MagicMock()
+    proc.stdout.readline = readline_fn
+
+    br = r_bridge.RBridge.__new__(r_bridge.RBridge)
+    br._lock = threading.Lock()
+    br._restart_limit = restart_limit
+    br._next_id = 0
+    br._ever_ok = ever_ok
+    br._unavailable = False
+
+    def _ensure():
+        spawns["n"] += 1
+        return proc
+
+    br._ensure_proc = _ensure  # type: ignore[method-assign]
+    br._kill_proc = lambda: None  # type: ignore[method-assign]
+    return br, spawns, proc
+
+
+def test_startup_death_fails_fast_and_latches(monkeypatch) -> None:
+    """#758: a worker that dies before EVER succeeding must NOT burn the full
+    restart budget — one spawn, then latch unavailable. (The 3x re-spawn of a
+    dead R env is what amplified into the 60s test-timeout.)"""
+    br, spawns, proc = _hermetic_bridge(lambda: "")  # stdout closed immediately
+    monkeypatch.setattr(r_bridge.select, "select", lambda *a, **k: ([proc.stdout], [], []))
+
+    with pytest.raises(r_bridge.RWorkerError):
+        br.request("ping")
+    assert br._unavailable is True
+    assert spawns["n"] == 1, "fail-fast: exactly one spawn, not restart_limit"
+
+    # Subsequent calls short-circuit WITHOUT spawning again.
+    with pytest.raises(r_bridge.RWorkerError):
+        br.request("ping")
+    assert spawns["n"] == 1
+
+
+def test_death_after_success_still_retries(monkeypatch) -> None:
+    """A worker that crashes AFTER a successful exchange is treated as transient:
+    it keeps the full restart budget and does NOT latch (preserves
+    test_restart_on_crash semantics under the new fail-fast path)."""
+    state = {"calls": 0}
+
+    def readline():
+        state["calls"] += 1
+        # First spawn's read → dead; after respawn → valid JSON.
+        if state["calls"] == 1:
+            return ""
+        return '{"id": 1, "result": {"pong": true}}\n'
+
+    br, spawns, proc = _hermetic_bridge(readline, ever_ok=True)
+    monkeypatch.setattr(r_bridge.select, "select", lambda *a, **k: ([proc.stdout], [], []))
+
+    assert br.request("ping") == {"pong": True}
+    assert br._unavailable is False
+    assert spawns["n"] == 2, "retried once after the transient death"
+
+
+def test_get_rbridge_returns_none_after_worker_latches(monkeypatch) -> None:
+    """Once a request latches the singleton unavailable, get_rbridge() promotes it
+    to the process-wide flag and returns None so re-fetching callers skip R."""
+    br = r_bridge.RBridge.__new__(r_bridge.RBridge)
+    br._unavailable = True
+    monkeypatch.setattr(r_bridge, "_default_rbridge", br, raising=False)
+    monkeypatch.setattr(r_bridge, "_rbridge_unavailable", False, raising=False)
+
+    assert r_bridge.get_rbridge() is None
+    assert r_bridge._rbridge_unavailable is True  # promoted
 
 
 def test_get_rbridge_none_when_rscript_absent(monkeypatch) -> None:
