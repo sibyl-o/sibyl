@@ -46,9 +46,19 @@ class _FakeCursor:
         self._result: list[tuple] = []
 
     _COLS = [
-        "domain", "account", "event_type", "contract_id", "side", "quantity",
-        "price_cents", "fee_cents", "multiplier", "realized", "occurred_at",
-        "trace_id", "idem",
+        "domain",
+        "account",
+        "event_type",
+        "contract_id",
+        "side",
+        "quantity",
+        "price_cents",
+        "fee_cents",
+        "multiplier",
+        "realized",
+        "occurred_at",
+        "trace_id",
+        "idem",
     ]
 
     def execute(self, sql: str, params: tuple) -> None:
@@ -111,7 +121,12 @@ def _write_contaminated_checkpoint(path: Path) -> None:
                 "winning_trades": 0,
                 "positions": {
                     "KXNFL-KC": {"side": "yes", "quantity": 10, "fills_fifo": [[60, 10]]},
-                    "MESM26": {"side": "buy", "quantity": 2, "fills_fifo": [[50, 2]], "mark_cents": 50},
+                    "MESM26": {
+                        "side": "buy",
+                        "quantity": 2,
+                        "fills_fifo": [[50, 2]],
+                        "mark_cents": 50,
+                    },
                 },
             }
         )
@@ -170,7 +185,9 @@ def test_value_ledger_discovered_and_folds_clean(tmp_path: Path):
     # The strategy's dollar ledger: NOT a PnLTracker checkpoint, carries
     # realized_pnl_cents for the realized-residual fold.
     (data / "equities_value_30d_ledger.json").write_text(
-        json.dumps({"cash": 24800.0, "holdings": {}, "nav_history": [], "realized_pnl_cents": 10_000})
+        json.dumps(
+            {"cash": 24800.0, "holdings": {}, "nav_history": [], "realized_pnl_cents": 10_000}
+        )
     )
     # Matching shadow event under the distinct equities_value_30d domain.
     db = _FakeDB()
