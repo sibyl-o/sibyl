@@ -1,0 +1,40 @@
+# Sibyl -- Weather Ensemble Paper Book. Runs the 5 directional weather
+# strategies via SignalEnsemble, fed live forecasts by WeatherForecastFeeder.
+# Usage: uv run sibyl run --paper --config configs/paper_weather_ensemble.toml --domain weather
+
+paper_mode = true
+
+[strategy.weather]
+use_forecast_feeder = true
+
+[risk]
+bankroll_cents = 100_000             # $1,000 paper bankroll
+max_daily_loss_pct = 0.10
+max_drawdown_pct = 0.15
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.30
+max_position_pct = 0.05
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+enforce_vpin_gate = false
+
+[monitoring]
+log_trades = true
+log_dir = "logs/trading_weather_ensemble"
+
+[domains.weather]
+enabled = true
+model_dir = "models/weather_v2"
+cache_dir = "data/weather/forecast_cache"
+
+[trader]
+mode = "paper"
+domain = "weather"
+poll_interval_seconds = 300.0        # 5 min — weather markets are slow
+auto_generate_contracts = true
+contract_refresh_interval_seconds = 3600.0
+checkpoint_path = "data/paper_weather_ensemble_state.json"
+allocation_path = "data/allocation.json"
+empty_cycle_warn_threshold = 10
+paper_spread_cents = 6
