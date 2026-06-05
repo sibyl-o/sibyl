@@ -77,6 +77,30 @@ class TestWeatherTickers:
         assert resolve_domain_from_ticker("FX-KXHIGHNY-26MAY10-T79") == "weather"
 
 
+class TestFuturesRoots:
+    """ADR-013: bare CME futures roots (MESM26 → MES) resolve to ``futures``
+    via the canonical registry, so legit futures fills never tag ``unknown``."""
+
+    @pytest.mark.parametrize(
+        "ticker",
+        ["MESM26", "ESM26", "ZNM26", "ZBM26", "VXM26"],
+    )
+    def test_known_futures_roots_resolve_to_futures(self, ticker: str) -> None:
+        assert resolve_domain_from_ticker(ticker) == "futures"
+
+    def test_lowercase_futures_resolves(self) -> None:
+        assert resolve_domain_from_ticker("mesm26") == "futures"
+
+    def test_unknown_futures_like_root_returns_none(self) -> None:
+        # XYZ is not a registered family — must not be claimed as futures.
+        assert resolve_domain_from_ticker("XYZM26") is None
+
+    def test_kalshi_ticker_not_misread_as_futures(self) -> None:
+        # A Kalshi economics ticker must still resolve via the prefix path,
+        # not be mistaken for a futures root.
+        assert resolve_domain_from_ticker("KXFEDDECISION-26APR-H26") == "economics"
+
+
 class TestUnknownAndEdges:
     def test_unknown_prefix_returns_none(self) -> None:
         assert resolve_domain_from_ticker("UNKNOWN-12345") is None

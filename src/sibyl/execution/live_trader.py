@@ -126,6 +126,14 @@ class LiveTraderConfig:
     contract_ids: list[str] = field(default_factory=list)
     contract_refresh_interval_seconds: float = 0.0  # 0 = disabled
     checkpoint_path: str = ""  # Path for PnL state checkpoints
+    # ADR-013: the domain tag for this book's shadow paper-ledger events. When
+    # empty it is derived process-level from the ``checkpoint_path`` stem (e.g.
+    # ``data/paper_equities_250d_state.json`` → ``equities_250d``) so a single-
+    # domain book's fills, the seed, and the soak all agree on ONE domain —
+    # instead of per-contract resolution that tags fills with the plugin name
+    # (``equities``) while the soak folds the filename-derived ``equities_250d``.
+    # Set explicitly only to override the derived value (rare).
+    ledger_domain: str = ""
     empty_cycle_warn_threshold: int = 10  # Warn after N empty cycles
     allocation_path: str = ""  # Path to allocation.json for per-domain caps
     # H11: Max transient errors before escalating to kill switch
@@ -430,6 +438,7 @@ class LiveTrader:
         self._signals_generated = 0
         self._signals_approved = 0
         self._signals_blocked = 0
+        self._foreign_contracts_blocked = 0  # ADR-013 cross-domain guard
         self._api_errors = 0
 
     # ------------------------------------------------------------------
@@ -530,6 +539,85 @@ class LiveTrader:
                 )
         return domain or "unknown"
 
+    def _process_ledger_domain(self) -> str | None:
+        """Process-level ledger domain for a single-domain book (ADR-013).
+
+        Returns the explicit ``config.ledger_domain`` if set, else the
+        ``checkpoint_path`` filename stem (same rule the soak/seed use:
+        ``paper_<X>_state.json`` → ``<X>``). Returns None when neither is
+        available OR the trader is genuinely multi-domain (>1 registered
+        plugin) — those keep per-contract resolution so each fill is tagged by
+        its own contract's domain. Mirrors the copy-book precedent
+        (``copy_trader`` → ``copy``).
+        """
+        if self._config.ledger_domain:
+            return self._config.ledger_domain
+        # Multi-domain traders must resolve per-contract — a fixed process
+        # domain would mis-tag the other domains' fills.
+        registry = self._domain_registry
+        if registry is not None:
+            plugins = getattr(registry, "_plugins", None)
+            if isinstance(plugins, dict) and len(plugins) > 1:
+                return None
+        ckpt = self._config.checkpoint_path
+        if not ckpt:
+            return None
+        stem = Path(ckpt).name
+        if not stem.startswith("paper_") or not stem.endswith("_state.json"):
+            return None
+        return stem.removeprefix("paper_").removesuffix("_state.json")
+
+    def _foreign_contract_blocked(self, contract_id: str) -> bool:
+        """Block a signal whose contract belongs to no domain this trader handles.
+
+        ADR-013 contamination guard: a single-domain paper book must never trade
+        a contract from another domain (the MESM26 cross-domain bug — a futures
+        contract that landed in equities/mlb/… PnLTracker checkpoints). The
+        trader's ``_domain_registry`` IS its set of handleable domains, so a
+        contract no registered plugin can parse is foreign by construction —
+        drop it before it reaches the executor / PnLTracker.
+
+        Correct across books: the futures trader registers the futures plugin, so
+        ``get_plugin("MESM26")`` resolves → NOT blocked; an equities/mlb/… trader
+        has no futures plugin, so ``get_plugin`` is None → blocked. (Note: the
+        static ticker resolver maps MES → ``futures`` globally, so the registry —
+        not ``_resolve_ledger_domain`` — is the per-trader handleability signal.)
+
+        Fail-open when no registry is wired (can't determine foreignness — every
+        production trader wires one via ``create_live_trader``) and via the escape
+        hatch ``SIBYL_DISABLE_FOREIGN_CONTRACT_GUARD=1``.
+        """
+        import os
+
+        if os.environ.get("SIBYL_DISABLE_FOREIGN_CONTRACT_GUARD") == "1":
+            return False
+        registry = self._domain_registry
+        if registry is None:
+            return False  # fail-open: can't determine the trader's domain set
+        try:
+            handled = registry.get_plugin(contract_id) is not None
+        except Exception:
+            logger.debug("foreign-contract registry lookup raised for %s", contract_id)
+            return False  # fail-open on a registry error — never wedge a book
+        if handled:
+            return False
+        self._foreign_contracts_blocked += 1
+        logger.warning(
+            "Blocking foreign contract %s (no registered domain plugin handles it) — "
+            "not trading it on this book",
+            contract_id,
+        )
+        if self._alert_manager is not None:
+            try:
+                self._alert_manager.alert_risk_breach(
+                    "foreign_contract_guard",
+                    f"contract {contract_id} foreign to this book — blocked",
+                    contract_id,
+                )
+            except Exception:
+                logger.debug("foreign-contract alert failed", exc_info=True)
+        return True
+
     def _shadow_ledger_fill(self, order: Any, fill_price: int) -> None:
         """Append a fill to the shadow paper-ledger event log.
 
@@ -551,7 +639,10 @@ class LiveTrader:
                 idempotency_key,
             )
 
-            domain = self._resolve_ledger_domain(order.contract_id)
+            # Single-domain books tag with the process-level domain (= checkpoint
+            # stem) so fills/seed/soak agree; multi-domain books fall back to
+            # per-contract resolution.
+            domain = self._process_ledger_domain() or self._resolve_ledger_domain(order.contract_id)
             side = getattr(order.side, "value", str(order.side))
             occurred = datetime.now(UTC)
             append_event(
@@ -1042,6 +1133,11 @@ class LiveTrader:
                     if ks_event:
                         await self._handle_kill_switch(ks_event)
 
+        # Drop the last contract's bound log context so cycle-level logs below
+        # (mark-to-market, heartbeat, empty-cycle) don't inherit a stale
+        # contract_id (structlog contextvar leak fix).
+        structlog.contextvars.clear_contextvars()
+
         # Mark-to-market: update unrealized P&L from collected prices
         if self._market_prices:
             self._pnl_tracker.update_unrealized_from_market(self._market_prices)
@@ -1145,7 +1241,10 @@ class LiveTrader:
         deferral, cooldown cache) that depend on per-tick orderbook context and
         don't apply to weekly futures rebalance.
         """
+        # Clear first so a stale contract_id from the prior cycle's per-contract
+        # loop doesn't bleed into these cycle-level (portfolio rebalance) logs.
         trace_id = uuid.uuid4().hex[:12]
+        structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(
             trace_id=trace_id,
             cycle=self._cycles,
@@ -1218,6 +1317,8 @@ class LiveTrader:
                     self._signal_registry[signal.contract_id]["model_id"] = (
                         self._config.tournament_model_id
                     )
+                if self._foreign_contract_blocked(result.signal.contract_id):
+                    continue
                 if not self._trade_approval_check(result.signal):
                     continue
                 order = await self._executor.submit_signal(result.signal)
@@ -1273,8 +1374,13 @@ class LiveTrader:
         positions: list | None = None,
     ) -> None:
         """Signal pipeline for a single contract: strategy → risk → execute."""
-        # Bind trace context for this contract's pipeline
+        # Bind trace context for this contract's pipeline. Clear first so the
+        # PREVIOUS contract's contract_id can't bleed into this one's logs —
+        # bind_contextvars overwrites only the keys it's given, so without a
+        # clear a stale contract_id persists across iterations (the leak that
+        # produced tens of thousands of mislabeled "MESM26" journal lines).
         trace_id = uuid.uuid4().hex[:12]
+        structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(
             trace_id=trace_id,
             contract_id=contract_id,
@@ -1555,6 +1661,8 @@ class LiveTrader:
                             exc_info=True,
                         )
 
+                if self._foreign_contract_blocked(result.signal.contract_id):
+                    continue
                 if not self._trade_approval_check(result.signal):
                     continue
                 order = await self._executor.submit_signal(result.signal)
