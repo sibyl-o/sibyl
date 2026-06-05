@@ -47,6 +47,7 @@ __all__ = [
     "LedgerEvent",
     "idempotency_key",
     "append_event",
+    "reseed_events",
     "load_events",
     "fold_to_tracker",
     "fold_matches_tracker",
@@ -135,6 +136,68 @@ def append_event(event: LedgerEvent, *, db: object | None = None) -> bool:
     except Exception:
         logger.debug("paper_ledger append failed (shadow, fail-soft)", exc_info=True)
         return False
+
+
+def reseed_events(
+    domain: str,
+    events: list[LedgerEvent],
+    *,
+    account: str = "paper",
+    db: object | None = None,
+) -> int:
+    """Atomically replace a book's log: DELETE all ``(domain, account)`` rows
+    then INSERT ``events``, in ONE transaction. Returns rows inserted.
+
+    The empty-log seed path (:func:`seed_events_from_tracker` via
+    ``paper_ledger_seed.py``) deliberately refuses a NON-empty log to avoid
+    double-counting. A book whose shadow log has DRIFTED from its canonical
+    checkpoint (events missing/stale — the ADR-013 soak failure) can only be
+    re-baselined by clearing first; this is that operator primitive. Shadow-only
+    — it touches no canonical ``PnLTracker`` checkpoint and no trading path. The
+    caller MUST verify the events fold back to the checkpoint BEFORE calling
+    (see ``paper_ledger_reseed.py``); this function only performs the write.
+
+    Unlike :func:`append_event` this is NOT fail-soft: a DB error raises so the
+    operator sees a failed reseed (the transaction rolls back — no partial log).
+    """
+    if db is None:
+        from sibyl.db import get_db
+
+        db = get_db()
+    with db.transaction() as conn, conn.cursor() as cur:  # type: ignore[attr-defined]
+        cur.execute(
+            "DELETE FROM paper_ledger_events WHERE domain = %s AND account = %s",
+            (domain, account),
+        )
+        inserted = 0
+        for ev in events:
+            cur.execute(
+                """
+                INSERT INTO paper_ledger_events (
+                    domain, account, event_type, contract_id, side, quantity,
+                    price_cents, fee_cents, multiplier, realized_pnl_cents,
+                    occurred_at, trace_id, idempotency_key
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (domain, account, idempotency_key) DO NOTHING
+                """,
+                (
+                    ev.domain,
+                    ev.account,
+                    ev.event_type,
+                    ev.contract_id,
+                    ev.side,
+                    ev.quantity,
+                    ev.price_cents,
+                    ev.fee_cents,
+                    ev.multiplier,
+                    ev.realized_pnl_cents,
+                    ev.occurred_at,
+                    ev.trace_id,
+                    ev.idempotency_key,
+                ),
+            )
+            inserted += cur.rowcount or 0
+    return inserted
 
 
 def load_events(
