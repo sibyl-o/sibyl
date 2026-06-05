@@ -46,7 +46,9 @@ exchange = "paper"  # isolated PaperMarketClient — see configs/paper_equities.
 poll_interval_seconds = 86400.0
 paper_spread_cents = 2
 paper_slippage_cents = 0
-checkpoint_path = "data/paper_equities_90d_state.json"
+checkpoint_path = "data/equities_value_90d_checkpoint.json"  # LiveTrader PnLTracker only (vestigial: strategy returns []); the ADR-013
+# soak key data/paper_equities_90d_state.json is owned by EquitiesValueRebalanceStrategy's
+# residual snapshot (one writer). Redirected off the soak path to avoid a two-writer race.
 # Regenerate after training the 90d model:
 #   sibyl rank --model models/equities_v7_90d --top 20
 contract_ids = []

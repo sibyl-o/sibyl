@@ -32,6 +32,7 @@ _ALLOWED_PRODUCERS = {
     "src/sibyl/learning/paper_ledger_mtm.py",  # A2: futures daily-MTM 'mtm' producer
     "scripts/paper_vrp.py",  # PR-C: VRP residual-book 'adjustment' producer
     "scripts/paper_mm_kalshi.py",  # PR-C: economics/crypto MM residual 'adjustment' producer
+    "src/sibyl/trading/equities_value.py",  # cohort value-rebalance residual 'adjustment' producer
     # reseed_events writers (atomic clear+re-seed; re-baseline the SHADOW log to
     # the canonical checkpoint — not a new money tally):
     "scripts/paper_ledger_reseed.py",  # operator tool: re-baseline a drifted shadow log
