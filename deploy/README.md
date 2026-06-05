@@ -205,6 +205,24 @@ All bootstraps:
 | `sibyl-festina-run.timer` | timer | `Tue 09:00 ET` | Weekly Festina cadence |
 | `sibyl-festina-backfill.service` | oneshot | timer-triggered | 18-month autofit backfill + persist source-stats |
 | `sibyl-festina-backfill.timer` | timer | `Tue 02:00 ET` | Fires 7h ahead of festina-run so source-stats are fresh |
+| **Festina source producers** (enable ALL — see note below) | | | |
+| `sibyl-festina-v7-bootstrap.timer` | timer | `Mon 22:00 CT` | Equities v7 scores → `data/festina/equities_v7.json` |
+| `sibyl-festina-uw-scoring.timer` | timer | `daily 21:00` | UW insider/dark-pool/options-flow → `{insider,dark_pool,options_flow}.json` |
+| `sibyl-festina-ocaml-scoring.timer` | timer | `daily 21:30 CT` | OCaml vol-term/vrp/stress-headroom → `{vol_term,vrp,stress_headroom}.json` (when `FESTINA_OCAML_MODE` set) |
+| `sibyl-festina-accumulation.timer` | timer | `daily 02:30 UTC` | A/D institutional-flow → `accumulation.json` (#43.1) |
+| `sibyl-festina-analyst.timer` | timer | `daily 02:45 UTC` | Analyst revision-momentum → `analyst.json` (#43.2) |
+| `sibyl-festina-fundamentals.timer` | timer | `Sun 06:00 UTC` | FMP value/quality → `fundamentals.json` (#43.3) |
+
+> **Festina source producers must be enabled on gmk.** `sibyl-festina-run.service` reads one `data/festina/<source>.json` artifact per source in `DEFAULT_WEIGHTS` (10 sources). `sync_system_units.sh` installs the unit files but **never enables timers** — and only prints an `enable --now` hint for *newly-installed* timers, so a producer copied in an earlier sync but never enabled stays silently off. A missing artifact isn't fatal (the composite's `missing_source_policy='redistribute'` silently rescales that source's weight across the others) — so a dead producer degrades signal **without any error**. After a sync, enable the full set:
+>
+> ```bash
+> for u in v7-bootstrap uw-scoring ocaml-scoring accumulation analyst fundamentals; do
+>   sudo systemctl enable --now "sibyl-festina-$u.timer"
+> done
+> systemctl list-timers 'sibyl-festina-*'   # verify all six are scheduled
+> ```
+>
+> (accumulation/analyst/fundamentals were wired into `festina-run` in PR #726 — before that their 0.35 combined weight was redistributed away every run.)
 
 ### Trader Service Hardening
 

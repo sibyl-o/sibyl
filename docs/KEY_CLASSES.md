@@ -83,6 +83,9 @@
 - `NHLFuturesModel` — Stanley Cup / conference / division probabilities via Elo + 16-team playoff bracket Monte Carlo. Lazy-loads Elo from nhl_games table (5500+ game replay), sources bracket seeds from nhl_standings top-4-per-division. Routed via NHLPredictionModel.predict_full for KXNHL-26-* contract types. Produces calibrated probabilities (confidence scales with n_sims).
 - `PlayoffSimulator` / `PlayoffBracket` — 16-team NHL playoff MC. Per-game win prob via Elo with SERIES_HFA bias; closed-form best-of-7 P(win) = binomial sum. Default 10k sims. Kalshi-code normalizer (TBL→TB/LAK→LA/NJD→NJ/SJS→SJ) applied in Elo loader + bracket builder so contract IDs from the parser line up with simulation output keys.
 - `NFLBacktester` — walk-forward train/predict/evaluate with Kelly ROI and calibration
+- `NHLBacktester` (`domains/nhl/backtest.py`) — F11.nhl walk-forward win-probability backtester over postgres `nhl_games` (`game_type='R'`/`game_state='OFF'`); per-fold `NHLModelTrainer` + moneyline `predict_full` with leakage-safe context. Win-prob only (NHL schema has no odds). Used by autopilot `_run_nhl_walk_forward`.
+- `MLBBacktester` (`domains/mlb/backtest.py`) — F11.mlb analog over postgres `mlb_games` (`status='Final'`), `win` contract. Used by autopilot `_run_mlb_walk_forward`.
+- `WinProbReport` / `WinProbSeasonReport` / `WinProbPrediction` / `winprob_metrics` (`backtesting/winprob.py`) — shared win-probability result types for the NFL/NHL/MLB autopilot backtesters; `winprob_metrics` maps a report → canary gate `{hit_rate, ic(=Brier skill)}`, duck-typed so the NFL `BacktestReport` reuses it.
 - `CryptoPriceService` — rolling OHLCV cache for crypto spot data (parquet-backed)
 
 ## Weather Domain
