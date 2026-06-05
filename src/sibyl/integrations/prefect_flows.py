@@ -12,7 +12,7 @@ Usage:
 
     # Via CLI
     sibyl flow crypto-data --assets BTC,ETH
-    sibyl flow crypto-train --val-year 2025 --output models/crypto_v6
+    sibyl flow crypto-train --val-year 2025 --output models/crypto_v17
 
 Requires: uv pip install 'sibyl[prefect]'
 """
@@ -217,7 +217,7 @@ def crypto_data_flow(
 
 def crypto_train_flow(
     val_year: int = 2025,
-    output: str = "models/crypto_v6",
+    output: str | None = None,
     data_dir: str = "data/crypto",
     tune: bool = False,
     mlflow: bool = False,
@@ -226,7 +226,22 @@ def crypto_train_flow(
     """Fetch data → train model → evaluate → save.
 
     Can be called directly or scheduled via Prefect.
+
+    ``output`` is REQUIRED and intentionally has no default. A run writes a
+    freshly trained model into this directory, so any static default is a
+    write-trap: the former ``models/crypto_v6`` default silently regenerated a
+    deprecated dir, and defaulting to the live production dir
+    (``models/crypto_v16b``) would let a no-arg run clobber production with an
+    ungated, calibration-mismatched retrain. Name the target explicitly
+    (e.g. ``models/crypto_v17``).
     """
+    if not output:
+        raise ValueError(
+            "crypto_train_flow requires an explicit `output` directory "
+            "(e.g. 'models/crypto_v17'). Refusing to fall back to a default: "
+            "it would either regenerate a deprecated dir or overwrite a live "
+            "production model."
+        )
     task, flow = _get_decorators()
 
     @task(name="train-model")
