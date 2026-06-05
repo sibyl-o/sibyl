@@ -63,8 +63,6 @@ except ImportError:
         ("src/sibyl/serving/client.py", 100),
         ("src/sibyl/serving/proto/__init__.py", 0),
         ("src/sibyl/serving/proto/sibyl_serving.proto", 60),
-        # Deploy
-        ("deploy/systemd/sibyl-model-server.service", 10),
         # OCaml
         ("ocaml/lib/contract/combinator.ml", 150),
         ("ocaml/lib/pricing/exotic.ml", 300),
@@ -900,21 +898,6 @@ def test_ocaml_exotic_combinator_build_and_test() -> None:
 
 @pytest.mark.integration
 def test_systemd_service_file() -> None:
-    """sibyl-model-server.service has required systemd fields and GPU access."""
+    """sibyl-model-server.service was removed 2026-06-04 (dead crash-loop scaffold)."""
     service = ROOT / "deploy" / "systemd" / "sibyl-model-server.service"
-    assert service.exists()
-    content = service.read_text()
-
-    # Required systemd sections
-    assert "[Unit]" in content
-    assert "[Service]" in content
-    assert "[Install]" in content
-    assert "ExecStart" in content
-
-    # GPU group access
-    assert "video" in content, "Missing video group for GPU access"
-    assert "render" in content, "Missing render group for GPU access"
-
-    # ROCm device access
-    assert "/dev/kfd" in content, "Missing /dev/kfd (ROCm kernel device)"
-    assert "/dev/dri" in content, "Missing /dev/dri (DRM device)"
+    assert not service.exists(), "Unit removed; do not re-add without __main__ + protoc codegen"

@@ -1,4 +1,13 @@
-"""Model performance monitor — rolling accuracy and Brier score tracking.
+"""EXPERIMENTAL — NOT WIRED (2026-06-04).
+
+ModelPerformanceMonitor is a SettlementBus subscriber that is never
+``.subscribe()``-d. Its degradation/drift concern is already served by the live
+ADWIN/PSI/conformal + ``calibration_audit`` + ``DriftGate`` stack. Note its
+thresholds (min_accuracy 0.53, max_brier 0.22) are miscalibrated for the
+IC-scored Equities v7 cross-sectional ranker. Do NOT wire it in without
+re-verifying overlap with the live drift stack.
+
+Model performance monitor — rolling accuracy and Brier score tracking.
 
 Subscribes to the SettlementBus and tracks prediction quality over a
 rolling window. Writes CRITICAL alerts when performance degrades below

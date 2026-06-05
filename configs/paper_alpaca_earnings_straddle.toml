@@ -1,0 +1,44 @@
+# Sibyl-DX paper trading — Alpaca earnings-straddle variant.
+#
+# Sibling of paper_alpaca_iron_condor.toml. Uses the OCaml earnings_straddle
+# strategy: buy ATM straddles ~5 trading days before earnings, exit ~1 day
+# after. Long-vol / debit posture (opposite of the iron-condor income book).
+# Reads /tmp/sibyl-dx/earnings_calendar.json (sibyl-earnings-calendar.service)
+# plus the shared options chain/market-data IPC feeds.
+#
+# Same Alpaca paper credentials; shares /tmp/sibyl-dx but writes its own
+# checkpoint so per-strategy P&L is attributable on the dashboard.
+
+[exchange]
+exchange = "alpaca"
+paper_mode = true
+
+[general]
+mode = "paper"
+checkpoint_path = "data/dx_paper_alpaca_earnings_straddle_checkpoint.json"
+ipc_dir = "/tmp/sibyl-dx"
+# Single names that report earnings and have liquid weekly options.
+instruments = [
+    "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN",
+    "META", "TSLA", "AMD", "NFLX", "CRM",
+]
+
+[strategy]
+name = "earnings_straddle"
+
+[risk]
+initial_balance_cents = 5000000   # $50k slice (matches iron-condor)
+# Long-vol posture: positive gamma/vega are EXPECTED. The OCaml strategy caps
+# itself at max_positions = 5 (1 long call + 1 long put each); its aggregate
+# greeks scale ~gamma=n*0.8, vega=n*8, theta=n*-3 → at n=5: gamma~4, vega~40.
+# These caps are set with headroom above that so the strategy's own posture is
+# not rejected by the risk gate. (Verified on the gmk smoke run in Task 7.)
+max_abs_delta = 0.50
+max_abs_gamma = 6.0
+max_abs_vega = 80.0
+max_concentration = 10.0
+max_daily_loss_pct = 0.03
+max_drawdown_pct = 0.10
+max_consecutive_errors = 10
+max_position_pct = 8.0
+max_exposure_pct = 40.0

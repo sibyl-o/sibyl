@@ -126,7 +126,6 @@ on gmk. Enable only after confirming the context fits.
 | `sibyl-promtail.service` | Loki log shipping; needs Loki backend configured. |
 | `sibyl-forgejo-sync.timer` | gitops mirror; needs Forgejo server + env setup. |
 | `sibyl-duckdb.service` | DuckDB analytics server; opt-in for ad-hoc queries. |
-| `sibyl-model-server.service` | gRPC model serving daemon; opt-in. |
 | `sibyl-gh-metrics.timer`, `sibyl-gh-runner-log-rotate.timer` | CI infra; opt-in. |
 | `sibyl-options-proxy.service` | Options data proxy; check if redundant with `sibyl-options-chain`. |
 

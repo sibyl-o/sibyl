@@ -155,6 +155,16 @@ print('Models:', c.list_models())
 
 ## 9. Auto-Start (Optional)
 
+> **Deferred-scaffold note (2026-06-04):** `sibyl.serving` is currently an
+> incomplete scaffold — `server.py` has no `__main__` entrypoint and the
+> `proto/` stubs are not generated, so `python -m sibyl.serving.server` will not
+> run yet. The committed system-scope `deploy/systemd/sibyl-model-server.service`
+> was removed as a dead no-op. The unit below is a forward-looking template;
+> it becomes usable only once the serving path is completed (entrypoint +
+> `grpc_tools.protoc` codegen). See `src/sibyl/serving/__init__.py` for status.
+> This path is NOT deferred by ADR-005 (which defers PPO RL + deep-hedger NN
+> training only).
+
 Create `~/.config/systemd/user/sibyl-model-server.service` in WSL2:
 
 ```ini
