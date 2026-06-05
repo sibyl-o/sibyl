@@ -55,22 +55,53 @@ jobs:
           cache-suffix: dev-dashboard-db-ml
       - name: Export DB_PORT from service mapping
         run: echo "DB_PORT=${{ job.services.postgres.ports['5432'] }}" >> "$GITHUB_ENV"
-      - name: Wait for postgres
+      - name: Wait for postgres (real psycopg2 connect — matches alembic's driver)
+        # #751: `pg_isready` reported ready, then alembic got `Connection refused`
+        # ~2s later — on the self-hosted pool the service-container port publish
+        # flaps, and pg_isready's lighter probe doesn't catch it. Gate on the SAME
+        # path the app/alembic use: a real psycopg2 connect + `SELECT 1`. "Ready"
+        # then means "the thing alembic is about to do works", not "something
+        # answered a TCP knock".
         run: |
-          for i in $(seq 1 30); do
-            if pg_isready -h localhost -p "$DB_PORT" -U sibyl >/dev/null 2>&1; then
-              echo "postgres ready after ${i}s"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "postgres failed to become ready" >&2
-          exit 1
+          uv run python - <<'PY'
+          import os, sys, time
+          import psycopg2
+          last = None
+          for i in range(60):
+              try:
+                  conn = psycopg2.connect(
+                      host=os.environ["DB_HOST"],
+                      port=os.environ["DB_PORT"],
+                      user=os.environ["DB_USER"],
+                      password=os.environ["DB_PASSWORD"],
+                      dbname=os.environ["DB_NAME"],
+                      connect_timeout=3,
+                  )
+                  conn.cursor().execute("SELECT 1")
+                  conn.close()
+                  print(f"postgres accepted a real psycopg2 connection after {i}s")
+                  sys.exit(0)
+              except Exception as exc:  # noqa: BLE001
+                  last = exc
+                  time.sleep(1)
+          print(f"postgres never accepted a connection after 60s: {last}", file=sys.stderr)
+          sys.exit(1)
+          PY
       - name: Apply schema (alembic upgrade heads)
         # alembic.ini lives at migrations/alembic.ini (script_location=.),
         # resolved against cwd — cd into migrations/ first. `heads` (plural).
+        # Retry to absorb a transient port-publish flap during the run (#751).
         working-directory: migrations
-        run: uv run --project .. alembic upgrade heads
+        run: |
+          for attempt in 1 2 3; do
+            if uv run --project .. alembic upgrade heads; then
+              exit 0
+            fi
+            echo "alembic upgrade attempt ${attempt} failed; retrying in 3s…" >&2
+            sleep 3
+          done
+          echo "alembic upgrade failed after 3 attempts" >&2
+          exit 1
 
       - name: Apply NFL schema (games/rosters_weekly/plays/... — F8)
         run: uv run sibyl db nfl-init
