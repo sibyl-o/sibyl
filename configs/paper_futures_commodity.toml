@@ -19,9 +19,12 @@ bankroll_cents = 50_000_000      # $500,000 paper bankroll
 max_daily_loss_pct = 0.05
 max_drawdown_pct = 0.20
 max_consecutive_errors = 10
-# Futures leverage guardrails (NOT equity position caps). Full-size commodity
-# notional > capital is structural; the 7% vol target is the real risk control.
-max_total_exposure_pct = 2.0
+# Exposure caps. The framework's PositionLimits validator requires these in
+# (0, 1] (max_exposure_pct = fraction of bankroll), so 1.0 is the ceiling — the
+# 7% vol target is the real risk control; this is just the aggregate brake.
+# (Full-size commodity notional can exceed bankroll, so the 1.0 cap may bind on
+# a broad book — the gmk soak shows per-root counts; that's a tuning signal.)
+max_total_exposure_pct = 1.0
 max_position_pct = 0.50
 enforce_feature_health = false
 enforce_kill_switch = true
