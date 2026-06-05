@@ -69,3 +69,13 @@ def test_service_runs_the_sleeve_config():
     assert "--domain futures" in unit
     assert "SyslogIdentifier=sibyl-paper-futures-commodity" in unit
     assert "WantedBy=default.target" in unit
+
+
+def test_dashboard_registers_the_commodity_book():
+    from sibyl.monitoring.ops_dashboard import _PAPER_STATE_REGISTRY
+
+    entry = _PAPER_STATE_REGISTRY.get("paper_futures_commodity_state.json")
+    assert entry is not None, "commodity sleeve not registered for the dashboard"
+    domain, label = entry
+    assert domain == "futures"
+    assert "Commodity" in label or "commodity" in label
