@@ -218,6 +218,20 @@ def create_settlement_subscribers(
         bus.subscribe_mtm(mtm_producer)
         subscribers.append(mtm_producer)
 
+        # WS-FLY (ADR-015): daily mark-to-market losses → research tickets on a
+        # SEPARATE channel / threshold (MTM_DRAWDOWN_THRESHOLD_CENTS) / ticket
+        # budget from the binary-domain settlement loop. Brings continuous-PnL
+        # sleeves (futures, commodity, options overlays) into the flywheel.
+        try:
+            from sibyl.learning.anomaly_to_ticket import MtmAnomalySubscriber
+            from sibyl.research.queue import ResearchQueue
+
+            mtm_anomaly_sub = MtmAnomalySubscriber(queue=ResearchQueue())
+            bus.subscribe_mtm(mtm_anomaly_sub)
+            subscribers.append(mtm_anomaly_sub)
+        except Exception:
+            logger.debug("MtmAnomalySubscriber not wired", exc_info=True)
+
     # Calibration drift detector → feeds the DriftGate
     from sibyl.learning.drift_detector import CalibrationDriftDetector
 
