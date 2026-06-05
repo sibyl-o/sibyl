@@ -1,159 +1,192 @@
-Synchronize all project documentation, Serena memories, and file organization with the current codebase state.
+Synchronize all project documentation, memory systems, and file organization with the current codebase state.
 
 Usage: /sync
 
-This is a thorough 9-layer audit. For each layer, read the current source of truth, compare against the docs, and update anything stale. Report what changed and what was already current.
+A thorough audit across **stats → docs → memory/context → file organization**. For each
+layer, read the current source of truth, compare against the target, and update anything
+stale. Report what changed and what was already current.
+
+**Memory & context is this project's center of gravity, and Serena is the canonical store.**
+Layers 3–6 are the heart of `/sync`; treat them as load-bearing, not a formality.
+
+### Parallelization (run order)
+
+The **read-only, independent** layers — 1 (Stats), 7 (KEY_CLASSES), 8 (READMEs), 10 (File
+org) — can each be dispatched to a parallel subagent for speed. The **memory-WRITE** layers
+— 3 (Serena), 4 (MEMORY.md), 5 (SESSION_LOG), 6 (reconcile) — must run sequentially in the
+main session: they share state and concurrent writes corrupt it. Stats (Layer 1) feeds
+2/7/8, so run it (or pass its numbers) first.
 
 ---
 
 ## Layer 1: Codebase Stats
 
-Gather fresh counts to use as the source of truth for all subsequent layers.
+Fresh counts — the source of truth for the doc layers below.
 
 ```bash
-echo "=== Python src ===" && find src -name '*.py' | wc -l
+echo "=== Python src ==="   && find src -name '*.py' | wc -l
 echo "=== Python tests ===" && find tests -name '*.py' | wc -l
-echo "=== Test count ===" && uv run pytest --co -q 2>/dev/null | tail -1
-echo "=== OCaml ===" && find ocaml/lib ocaml/test -name '*.ml' 2>/dev/null | wc -l
-echo "=== R scripts ===" && find . -name '*.R' -not -path './.venv/*' -not -path './renv/*' | wc -l
-echo "=== SQL ===" && find . -name '*.sql' -not -path './.venv/*' | wc -l
-echo "=== Stan ===" && find . -name '*.stan' | wc -l
-echo "=== Src LOC ===" && find src -name '*.py' -exec cat {} + | wc -l
-echo "=== Test LOC ===" && find tests -name '*.py' -exec cat {} + | wc -l
+echo "=== Test count ==="   && uv run pytest --co -q 2>/dev/null | tail -1
+echo "=== OCaml ==="        && find ocaml/lib ocaml/test -name '*.ml' 2>/dev/null | wc -l
+echo "=== R scripts ==="    && find . -name '*.R' -not -path './.venv/*' -not -path './renv/*' | wc -l
+echo "=== SQL ==="          && find . -name '*.sql' -not -path './.venv/*' | wc -l
+echo "=== Stan ==="         && find . -name '*.stan' | wc -l
+echo "=== Src LOC ==="      && find src -name '*.py' -exec cat {} + | wc -l
 echo "=== Research items ===" && python3 -c "import json; d=json.load(open('research/index.json')); print(sum(len(json.load(open(f'research/categories/{v}'))) for v in d.values()))"
-echo "=== Models ===" && python3 -c "import json; print(len(json.load(open('models/registry.json'))))"
 echo "=== Deploy units ===" && find deploy -name '*.service' -o -name '*.timer' | wc -l
 ```
 
-Record these numbers — they feed into every layer below.
+- **Models**: do NOT parse `models/registry.json` — it is gitignored and regenerated under
+  the PG backend (ADR-011), so the file is absent locally and on gmk. Use the registry CLI:
+  `uv run sibyl model list` (reads the active `SIBYL_REGISTRY_BACKEND`).
+- Counts drift fast — treat them as a **snapshot**. Only rewrite a stat in a doc if it moved
+  materially; don't churn CLAUDE.md every sync over a ±1 file delta.
 
 ---
 
-## Layer 2: CLAUDE.md
+## Layer 2: CLAUDE.md  (+ keep this command in lockstep)
 
 Read `CLAUDE.md` and compare each section against the codebase:
 
-- **Module map table** — For each row, verify the module still exists and the description matches. Check for new modules in `src/sibyl/` not listed.
-- **Key ABCs & Hierarchies** — Verify class lists match actual implementations. Check for new strategy/exchange/domain subclasses.
-- **Exchange auth** — Verify env var names match each exchange's `auth.py`.
-- **Stats section** — Update file counts, LOC, test counts, model versions from Layer 1.
-- **Trained models** — Read `models/*/metadata.json` for each production model. Update accuracy, AUC, feature count.
-- **Dependencies** — Cross-check core/ML/DL/optional deps against `pyproject.toml`.
+- **Module map** — each row's module still exists + description matches; any new
+  `src/sibyl/` module not listed?
+- **Key ABCs & Hierarchies** — class lists match real subclasses (strategy/exchange/domain).
+- **Exchange auth** — env-var names match each exchange's `auth.py`.
+- **Stats** — file/LOC/test counts + model versions from Layer 1.
+- **Trained models** — read `models/*/metadata.json` for each production model; update
+  accuracy/IC/feature count.
+- **Dependencies** — cross-check core/ML/DL/optional vs `pyproject.toml`.
 
-Only update lines that are actually stale. Do not rewrite sections that are current.
+**Lockstep check (meta):** CLAUDE.md has a "Documentation Sync" list of targets to keep
+current. Diff it against this command's layers — if CLAUDE.md names a target `/sync` doesn't
+cover (or vice-versa), reconcile the two so the sync spec stays synced with itself.
 
----
-
-## Layer 3: Auto-Memory (MEMORY.md)
-
-Path: `~/.claude/projects/-Users-dro-rice-sibyl/memory/MEMORY.md`
-
-- Read each memory file referenced in the index
-- Verify facts are still accurate (model versions, test counts, system status)
-- Update or remove stale entries
-- Add new memories for significant changes made this session
-- Keep MEMORY.md index under 200 lines
+Only update lines that are actually stale.
 
 ---
 
-## Layer 4: Serena Memories
+## Layer 3: Serena memories  ⭐ canonical memory store
 
-Use `mcp__plugin_serena_serena__list_memories` to see all memories.
+Serena is the primary memory backbone (`.serena/memories/`, topic-organized:
+`core/ audit/ domains/ exchanges/ handoff/ plans/ systems/ _archive/`). Use the Serena MCP
+tools — `list_memories`, `read_memory`, `write_memory`, `edit_memory`, `rename_memory`.
 
-Check key memories for staleness:
-- `core/project_overview` (or `project_overview`) — file counts, test counts, model versions, exchange list
-- `handoff/session_handoff` (or `session_handoff`) — latest session summary
-- `core/domain_symbol_index` (or `domain_symbol_index`) — all 7 domains indexed?
+Check the load-bearing memories for staleness and update via `edit_memory`:
+- `core/project_overview` — file/test counts, model versions, exchange + domain list
+- `core/domain_symbol_index` — all 7 domains (nfl/crypto/economics/mlb/nhl/weather/equities) indexed?
+- `core/task_completion_checklist` — current test/lint/pre-push commands
+- `core/suggested_commands` — CLI groups + key scripts current
+- `handoff/session_handoff` — refreshed with THIS session's summary
 
 Actions:
-- Archive stale memories to `_archive/` topic using `rename_memory`
-- Update memories with outdated stats using `edit_memory`
-- Fill gaps — if a domain is missing from the symbol index, add it
-- Ensure `project.yml` has `ignored_memory_patterns: ["_archive/.*"]`
+- **Archive** stale/cold memories to the `_archive/` topic via `rename_memory` (don't delete
+  history — move it). Ensure `project.yml` has `ignored_memory_patterns: ["_archive/.*"]` so
+  archived memories don't reload into context.
+- **Fill gaps** — a domain missing from the symbol index, a new system without a memory.
+- **Write** a new memory for any significant change this session (correct topic folder).
 
 ---
 
-## Layer 5: docs/KEY_CLASSES.md
+## Layer 4: Auto-memory (MEMORY.md) + OFFLOAD protocol
 
-Read `docs/KEY_CLASSES.md` and verify the class catalog matches the codebase:
-- New classes added since last update?
-- Removed or renamed classes?
-- Focus on domains/modules that changed this session
+Path: `~/.claude/projects/-Users-dro-rice-sibyl/memory/MEMORY.md` (the cross-session index).
 
-Use `find_symbol` or `grep` for any class names that look suspicious.
+- Verify referenced memories are still accurate (model versions, test counts, status).
+- Add a memory + 1-line MEMORY.md pointer for significant changes this session.
 
----
-
-## Layer 6: docs/SESSION_LOG.md
-
-If work was done this session:
-- Append an entry with: date, summary of work, key commit hashes
-- Follow existing format (S-series or date-based)
-- Keep it concise — 3-5 bullet points per session
+**Offload protocol (the established convention — do NOT let MEMORY.md grow unbounded):**
+when MEMORY.md or a memory file is over-cap, move the **cold** detail to a read-on-demand
+store and leave a **1-line pointer** — never `@import` (it expands into context and saves
+zero tokens). Canonical cold store = Serena `handoff/_archive/<name>`; CLAUDE.md cold detail
+→ `docs/` + pointer. Pointer line format:
+`- [📦 Archived: <topic>](serena:handoff/_archive/<name>) — <one-line hook>`.
+Target: MEMORY.md index stays lean (~200 lines / well under cap).
 
 ---
 
-## Layer 7: README Files
+## Layer 5: docs/SESSION_LOG.md
 
-Check each README against its source of truth. Only update if stale.
+The canonical human-readable session changelog (~1600 lines, **detailed prose**, NOT terse
+bullets). To append correctly:
 
-| README | Source of Truth | What to Check |
-|--------|----------------|---------------|
-| `README.md` | Architecture + CLI | Exchange list, domain list, CLI examples |
-| `models/README.md` | `models/registry.json` | Model count, versions, production vs experimental |
-| `research/README.md` | `research/categories/*.json` | Item count, category count, status breakdown |
-| `configs/README.md` | `configs/*.toml` | Profile list, schema |
-| `scripts/README.md` | `scripts/` directory | Script inventory |
-| `tests/README.md` | `tests/` directory + pytest | Test counts, directory structure |
-| `deploy/README.md` | `deploy/` directory | Service count, unit list |
-
-For directory-level READMEs (`src/sibyl/*/README.md`), only spot-check directories that were modified this session.
-
----
-
-## Layer 8: Serena project.yml
-
-Read `.serena/project.yml` and verify:
-
-- **`languages`** — matches actual project languages. Note: SQL and Stan lack LSP support so they can't be added, but verify python/ocaml/r/bash/toml/yaml are present.
-- **`initial_prompt`** — stats match Layer 1 counts? Model versions current? Exchange list complete?
-- **`ignored_paths`** — patterns still relevant? Any new large file types to exclude?
-- **`ignored_memory_patterns`** — `["_archive/.*"]` configured to hide archived memories?
-
-Update only what's stale.
+1. **Read the last entry first** (`tail -40 docs/SESSION_LOG.md` + the last few `^#` headers)
+   to match the live format and to **dedupe** — if an entry for today/this work already
+   exists, extend it, don't add a second.
+2. **Gather git context** for an accurate entry:
+   ```bash
+   git log --oneline --merges origin/main~15..origin/main   # merged PRs since last sync
+   git log --oneline -15                                     # recent commits
+   ```
+3. **Append** an entry matching the existing header style
+   (`### <Title> — <YYYY-MM-DD> (PR #NNN)` or `## Session <date> — <title>`), with a short
+   prose summary + a `New artifacts:` list when files were added. **Record `#PR` numbers**
+   (this project tracks by PR), not just commit hashes. Keep it tight but complete.
 
 ---
 
-## Layer 9: File Organization Audit
+## Layer 6: Reconcile the OTHER memory systems
 
-Check for organizational issues:
+Beyond Serena + MEMORY.md + SESSION_LOG, this project scatters context across several stores.
+`/sync` must at least check them and flag overlap/redundancy against Serena (the canonical):
 
-### Root clutter
+| System | Path | Check |
+|--------|------|-------|
+| `remember` skill buffers | `.remember/` (now/today/recent/archive/core-memories) | stale "now"? roll today→recent→archive? |
+| Plan history | `.serena/memories/plans/` (+ `_index.md`) | `_index.md` lists the latest plans? |
+| Session handoffs | `.claude/handoff/<date>/` | any open handoff already landed → archive it? |
+
+For anything duplicated across systems, **consolidate toward Serena** rather than maintaining
+a 4th copy — note the redundancy in the report; don't silently fork context.
+
+---
+
+## Layer 7: docs/KEY_CLASSES.md
+
+Verify the class catalog matches the codebase — new/removed/renamed classes, focusing on
+modules touched this session. Use `find_symbol`/`grep` to confirm any suspicious class name.
+
+---
+
+## Layer 8: README Files
+
+Check each README against its source of truth; update only if stale.
+
+| README | Source of Truth | Check |
+|--------|----------------|-------|
+| `README.md` | Architecture + CLI | exchange/domain list, CLI examples |
+| `models/README.md` | `sibyl model list` (PG-safe) | model count, versions, prod vs experimental |
+| `research/README.md` | `research/categories/*.json` | item/category counts, status |
+| `configs/README.md` | `configs/*.toml` | profile list, schema |
+| `scripts/README.md` | `scripts/` | script inventory |
+| `tests/README.md` | `tests/` + pytest | counts, structure |
+| `deploy/README.md` | `deploy/` | service count, unit list |
+
+Directory-level `src/sibyl/*/README.md`: spot-check only directories modified this session.
+
+---
+
+## Layer 9: Serena project.yml
+
+Read `.serena/project.yml` and verify: `languages` (python/ocaml/r/bash/toml/yaml present;
+SQL/Stan have no LSP so can't be added), `initial_prompt` (stats/model versions/exchange list
+match Layer 1), `ignored_paths`, and `ignored_memory_patterns: ["_archive/.*"]`. Update only
+what's stale.
+
+---
+
+## Layer 10: File Organization + .claude tooling drift
+
+### Root clutter / misfiled audits / untracked scatter
 ```bash
-# Files at project root that might belong elsewhere
-ls *.jsonl 2>/dev/null   # Runtime logs → data/logs/
-ls *.log 2>/dev/null      # Log files → logs/
-```
-
-### Audit files in wrong location
-```bash
-# Audit reports should be in docs/audits/, not data/
-ls data/audit_*.md data/audit_findings_*.md 2>/dev/null
-```
-
-### Untracked file scatter
-```bash
-# Check for untracked files in unexpected locations
+ls *.jsonl *.log 2>/dev/null                      # runtime logs → data/logs/ or logs/
+ls data/audit_*.md data/audit_findings_*.md 2>/dev/null  # audits → docs/audits/
 git status --short | grep '??' | head -20
 ```
 
-### Convention compliance
+### Domain convention compliance
 ```bash
-# Every domain should have plugin.py, model.py, parser.py, __init__.py
 for d in src/sibyl/domains/*/; do
-  domain=$(basename "$d")
-  [ "$domain" = "shared" ] && continue
-  [ "$domain" = "__pycache__" ] && continue
+  domain=$(basename "$d"); case "$domain" in shared|__pycache__) continue;; esac
   for f in plugin.py model.py parser.py __init__.py; do
     [ ! -f "$d$f" ] && echo "MISSING: $d$f"
   done
@@ -162,35 +195,43 @@ done
 
 ### Gitignore gaps
 ```bash
-# Check for common patterns that should be ignored
-for pattern in "*.pyc" "__pycache__" ".env" ".DS_Store"; do
-  grep -q "$pattern" .gitignore && echo "OK: $pattern" || echo "MISSING: $pattern"
+for p in "*.pyc" "__pycache__" ".env" ".DS_Store"; do
+  grep -q "$p" .gitignore && echo "OK: $p" || echo "MISSING: $p"
 done
 ```
 
-### Report
-For each issue found, report: location, problem, suggested fix.
-Do NOT auto-fix file organization issues — report them for user approval.
+### .claude tooling drift (agents/commands/rules)
+The `.claude/{agents,commands,rules}/` artifacts reference scripts + CLI surfaces that get
+renamed over time. Flag drift:
+```bash
+# Scripts referenced by commands/agents that no longer exist
+grep -rhoE 'scripts/[A-Za-z0-9_./-]+\.(sh|py)' .claude/commands .claude/agents | sort -u \
+  | while read -r s; do [ -f "$s" ] || echo "STALE REF: $s"; done
+# Path-scoped rules whose globs no longer match any real dir
+grep -rhoE '"(src/sibyl/[^"*]+|deploy|tests)[^"]*"' .claude/rules | tr -d '"' | sort -u
+```
+Report (do NOT auto-fix file moves — propose them). Auto-fixing stale *script refs* in
+`.claude/` docs is fine.
 
 ---
 
 ## Output Summary
 
-After completing all 9 layers, provide a concise report:
-
 ```
 ## Sync Complete
 
 ### Updated
-- [list of docs/memories that were updated and what changed]
+- [docs/memories updated + what changed]
 
 ### Already Current
-- [list of docs/memories that needed no changes]
+- [targets that needed no changes]
 
-### File Organization Issues
-- [list of issues found with suggested fixes, if any]
+### Memory & Context
+- Serena: X memories current, Y archived→_archive, Z updated; gaps filled: [...]
+- MEMORY.md: lines [before→after]; offloaded: [...]
+- SESSION_LOG: entry appended for [date] (PRs #...) | already current
+- Other systems: .remember/ [state], plans/_index [state], handoff/ [state]; redundancies: [...]
 
-### Serena Health
-- Memories: X current, Y archived, Z updated this sync
-- Config: [any changes made to project.yml]
+### File Org / Tooling
+- [issues + suggested fixes]; .claude stale refs: [...]
 ```
