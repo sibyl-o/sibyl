@@ -190,10 +190,12 @@ class TestValidConstants:
         for e in ("kalshi", "polymarket", "alpaca", "kraken", "ibkr", "public", "paper"):
             assert e in VALID_EXCHANGES
 
-    def test_strategies_include_all_eleven(self):
-        # 10 prediction-market + 1 TSMOM futures (ADR-003 Phase 1).
-        # The original pin of 10 broke when "futures" was added.
-        assert len(VALID_STRATEGIES) == 11
+    def test_strategies_include_all_seventeen(self):
+        # 10 prediction-market + 1 TSMOM futures (ADR-003 Phase 1) +
+        # 6 weather (ensemble + 5 components). The original pin of 10 broke
+        # when "futures" was added; it broke again when the weather strategies
+        # landed. Membership matters more than the exact count.
+        assert len(VALID_STRATEGIES) == 17
         for s in (
             "directional",
             "market_maker",
@@ -206,5 +208,11 @@ class TestValidConstants:
             "microarb",
             "vrp_harvest",
             "futures",
+            "weather_ensemble",
+            "cycle_sniper",
+            "hrrr_override",
+            "tail_harvester",
+            "pair_trader",
+            "precip_timing",
         ):
             assert s in VALID_STRATEGIES

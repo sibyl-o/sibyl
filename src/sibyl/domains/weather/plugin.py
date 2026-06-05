@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from sibyl.domains.base import ContractMetadata, DomainPlugin, PredictionModel
+from sibyl.domains.weather.city_codes import normalize_city
 from sibyl.domains.weather.model import WeatherPredictionModel
 from sibyl.domains.weather.parser import WeatherContractParser
 
@@ -55,6 +56,10 @@ class WeatherDomainPlugin(DomainPlugin):
     def get_parser(self) -> WeatherContractParser:
         return self._parser
 
+    def get_forecast_service(self):
+        """The WeatherForecastService (or None) — used by the feeder."""
+        return self._forecast_service
+
     def get_prediction_context(self, metadata: ContractMetadata) -> dict[str, Any]:
         """Return weather-specific context for predict_full().
 
@@ -65,8 +70,12 @@ class WeatherDomainPlugin(DomainPlugin):
 
         # Try forecast service first (production path)
         if self._forecast_service is not None:
-            city = metadata.extra.get("city", "")
+            raw_city = metadata.extra.get("city", "")
             target_date = metadata.extra.get("target_date", "")
+            # Normalize raw Kalshi code (e.g. "NY") to CITY_COORDS key (e.g. "NYC")
+            # so service cache look-ups hit the right entry.  Unknown codes → None →
+            # fall through to static config below.
+            city = normalize_city(raw_city)
             if city and target_date:
                 forecast = self._forecast_service.get_forecast(city, target_date)
                 if forecast is not None:

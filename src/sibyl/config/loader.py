@@ -71,6 +71,7 @@ from sibyl.config.schema import (
     StreamingConfig,
     TournamentConfig,
     TraderConfig,
+    WeatherStrategyConfig,
 )
 from sibyl.llm_budget import LLMBudgetConfig
 from sibyl.trading.festina import FestinaConfig
@@ -358,6 +359,9 @@ def _build_config(raw: dict[str, Any], *, strict: bool = False) -> SibylConfig:
             EquitiesValueStrategyConfig,
             strat_raw.get("equities_value", {}),
             strict=strict,
+        ),
+        weather=_build_dataclass(
+            WeatherStrategyConfig, strat_raw.get("weather", {}), strict=strict
         ),
     )
 

@@ -1,0 +1,106 @@
+"""Wraps a weather strategy so the WeatherForecastFeeder runs each cycle.
+
+The same wrapper serves both books: the directional strategy (which only reads
+plugin context -> needs the refresh) and the ensemble (whose 5 children also
+need side-channels). Children are discovered by unwrapping `.strategies` when
+present (a SignalEnsembleStrategy), else `[child]`. The refresh city/date set
+is accumulated from observed on_market_data contracts (cold start: empty ->
+feeder no-ops the refresh safely).
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from sibyl.domains.weather.city_codes import normalize_city
+from sibyl.trading.strategy import TradingStrategy
+
+logger = logging.getLogger(__name__)
+
+
+class WeatherStrategyWrapper(TradingStrategy):
+    def __init__(self, child: TradingStrategy, feeder: Any, registry: Any) -> None:
+        super().__init__()
+        self._child = child
+        self._feeder = feeder
+        self._registry = registry
+        # cid -> (raw_city, norm_city, date, type)
+        self._observed: dict[str, tuple[str, str, str, str]] = {}
+
+    @property
+    def name(self) -> str:
+        return f"weather_fed:{getattr(self._child, 'name', 'child')}"
+
+    def _children(self) -> list[Any]:
+        subs = getattr(self._child, "strategies", None)
+        return list(subs) if subs else [self._child]
+
+    def _observe(self, contract_id: str) -> None:
+        if contract_id in self._observed:
+            return
+        plugin = self._registry.get_plugin_by_name("weather") if self._registry else None
+        parser = plugin.get_parser() if plugin else None
+        meta = parser.parse(contract_id) if parser else None
+        if meta is None:
+            return
+        raw = meta.extra.get("city", "")
+        norm = normalize_city(raw)
+        date = meta.extra.get("target_date")
+        if norm and date:
+            # Store both keys: raw for side-channel dispatch, norm for service look-ups.
+            self._observed[contract_id] = (
+                raw,
+                norm,
+                date,
+                getattr(meta, "contract_type", "") or "",
+            )
+
+    async def on_cycle_start(self, positions: list[Any] | None = None) -> None:
+        from datetime import UTC, datetime, timedelta
+
+        cutoff = (datetime.now(UTC).date() - timedelta(days=2)).isoformat()
+        self._observed = {
+            cid: (raw, norm, d, t)
+            for cid, (raw, norm, d, t) in self._observed.items()
+            if d >= cutoff
+        }
+        contracts = list(self._observed.values())  # [(raw, norm, date, type), ...]
+        # Cities set uses CITY_COORDS keys for the service refresh call.
+        cities = {norm for (_raw, norm, _d, _t) in contracts}
+        try:
+            await self._feeder.feed(self._children(), cities, contracts)
+        except Exception:  # noqa: BLE001 — feeder must never wedge the cycle
+            logger.exception("weather feeder.feed failed")
+        await self._child.on_cycle_start(positions)
+
+    async def on_market_data(
+        self,
+        contract_id: str,
+        market_data: Any,
+        orderbook: Any | None = None,
+        positions: Any | None = None,
+    ) -> list[Any]:
+        self._observe(contract_id)
+        return await self._child.on_market_data(contract_id, market_data, orderbook, positions)
+
+    async def generate_cycle_signals(
+        self,
+        positions: Any | None = None,
+        equity_cents: int | None = None,
+    ) -> list[Any]:
+        return await self._child.generate_cycle_signals(positions, equity_cents)
+
+    def update_bankroll(self, equity_cents: int) -> None:
+        self._child.update_bankroll(equity_cents)
+
+    async def on_fill(self, contract_id: str, side: str, price_cents: int, quantity: int) -> None:
+        await self._child.on_fill(contract_id, side, price_cents, quantity)
+
+    async def on_start(self) -> None:
+        await super().on_start()
+        await self._child.on_start()
+
+    async def on_stop(self) -> None:
+        await super().on_stop()
+        await self._child.on_stop()

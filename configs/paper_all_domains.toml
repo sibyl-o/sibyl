@@ -49,6 +49,11 @@ model_dir = "models/mlb_v2"
 enabled = true
 model_dir = "models/nhl_v1"
 
+# Weather strategies are wrapped with the live-forecast feeder by default
+# (WeatherForecastFeeder drives WeatherForecastService.refresh() each cycle).
+# To opt OUT (revert to static-config behavior), add:
+#   [strategy.weather]
+#   use_forecast_feeder = false
 [domains.weather]
 enabled = true
 model_dir = "models/weather_v1"

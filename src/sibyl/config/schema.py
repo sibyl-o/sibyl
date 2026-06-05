@@ -432,6 +432,19 @@ class MeanReversionStrategyConfig:
 
 
 @dataclass
+class WeatherStrategyConfig:
+    """Weather strategy parameters.
+
+    Maps to ``[strategy.weather]`` in TOML. Controls the
+    ``WeatherStrategyWrapper`` that drives ``WeatherForecastFeeder`` each
+    cycle. Enabled by default so both the directional and ensemble weather
+    books get live forecasts without requiring an explicit config change.
+    """
+
+    use_forecast_feeder: bool = True  # wrap weather strategies in WeatherStrategyWrapper
+
+
+@dataclass
 class FuturesStrategyConfig:
     """Futures-overlay strategy parameters (TSMOM + equity-index beta hedge).
 
@@ -517,6 +530,7 @@ class StrategyConfigs:
     equities_value: EquitiesValueStrategyConfig = field(
         default_factory=EquitiesValueStrategyConfig,
     )
+    weather: WeatherStrategyConfig = field(default_factory=WeatherStrategyConfig)
 
 
 @dataclass
