@@ -16,6 +16,17 @@
 
 ## Per-Session Changelog
 
+### 2026-06-05 — MESM26 cross-domain contamination: recurrence guard + cohort ledger fixes (follows #771/#772)
+
+Corrective follow-up to #771 (closed green by #772's log-reseed). #772 treated the `MESM26` lot as a legit "tiny open position" and reseeded each drifted shadow log to match its checkpoint — but `MESM26` is a CME S&P *future* sitting in 8 non-futures PnLTracker checkpoints (equities cohorts/mlb/nhl/weather/economics), priced at the 50¢ unknown-contract default, that **no strategy reachable by those books can emit** (`create_strategy` builds TSMOM only for `name=="futures"`; `EquityIndexBetaHedge`/`PortfolioOrchestrator` are unwired; `DirectionalStrategy.generate_cycle_signals` returns `[]`). It is cross-domain contamination, not a real trade — #772's reseed masked it.
+
+- **Foreign-contract guard** (`LiveTrader._foreign_contract_blocked`, both submit sites): drops any signal no registered domain plugin handles (futures trader registers the futures plugin → MES allowed; equities/mlb/… → MES blocked). Fail-open w/o a registry + `SIBYL_DISABLE_FOREIGN_CONTRACT_GUARD=1` escape. Prevents the contamination *class* regardless of source (the recurrence follow-up #771 left open).
+- **MES→futures ledger-domain** (`ticker_domain_resolver`): bare CME roots resolve via `FuturesContractRegistry.has_family` so legit futures fills tag `futures`, never `unknown`.
+- **Structlog `contract_id` leak fix** (`live_trader._handle_market_data`/`_process_cycle_signals`): clear contextvars before each bind so a stale `contract_id` can't bleed across log lines (the misleading "tens of thousands of MESM26 journal lines").
+- **Per-cohort ledger domain** (`LiveTraderConfig.ledger_domain`, derived from the checkpoint stem): single-domain books tag fills with the soak's filename domain (`equities_250d`), closing #771's `equities` vs `equities_250d` cohort-tag mismatch.
+- **Headless equities_value ledger mirror**: the cohort dollar ledger now accrues integer-cent realized + emits gated shadow adjustments under a distinct `equities_value_*` domain; soak/seed discover these as realized-residual books — so the soak validates each cohort's *actual* trading, not the near-empty PnLTracker.
+- **Cleanup tooling**: `scripts/repair_mesm26_contamination.py` (excise the lot, restore the `cash+open_cost−realized==initial` invariant, idempotent, backups, verify-on-reload) + `docs/runbooks/mesm26_contamination_cleanup.md` (pin source → resolve double-units → repair → delete rows → re-reseed via #772's tool → verify soak).
+
 ### 2026-06-04 → 05 — Telegram-triage incident response → flaky-test de-flake → dead-code audit → autodev PR-only
 
 Started from three OpenClaw/Telegram signals (NFL cohort flapping, economics kill-switch trip #324, killswitch-investigator patch failure) and expanded into a flaky-test fix, a repo-wide dead-code audit, and a policy change to the autonomous-dev loop.

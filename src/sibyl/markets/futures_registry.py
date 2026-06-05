@@ -294,6 +294,15 @@ class FuturesContractRegistry:
             )
         return self._families[root]
 
+    def has_family(self, root: str) -> bool:
+        """True if ``root`` is a registered futures family (e.g. ``"MES"``).
+
+        A cheap membership test for callers that only need to know whether a
+        symbol belongs to the futures domain (e.g. the ledger-domain resolver)
+        without the KeyError-raising :meth:`family` lookup.
+        """
+        return root in self._families
+
     def all_roots(self) -> list[str]:
         return sorted(self._families.keys())
 

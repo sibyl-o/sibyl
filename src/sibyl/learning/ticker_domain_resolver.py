@@ -36,7 +36,10 @@ migrating because the per-domain parser is still the source of truth.
 
 from __future__ import annotations
 
-from typing import Final
+from typing import TYPE_CHECKING, Final
+
+if TYPE_CHECKING:
+    from sibyl.markets.futures_registry import FuturesContractRegistry
 
 # Prefix → domain map. Order: longest prefix wins on tie (so KXFEDDECISION
 # beats KXFED if both were ever present). The current set has no
@@ -87,6 +90,40 @@ _PREFIXES_LONGEST_FIRST: Final[tuple[tuple[str, str], ...]] = tuple(
 )
 
 
+def _futures_root_is_known(contract_id: str) -> bool:
+    """True when ``contract_id`` is a futures contract (``{ROOT}{month}{yy}``).
+
+    Futures symbols are bare CME-style roots (``MESM26`` → root ``MES``), not a
+    Kalshi prefix, so they can't live in ``_PREFIX_DOMAIN`` without ambiguity
+    (a 2-char ``ES`` prefix would false-match unrelated tickers). Validate the
+    stripped root against the canonical ``FuturesContractRegistry`` instead.
+    Fail-soft: any import/parse error returns False so the caller falls through
+    to the prefix scan. The registry is cached on the module to avoid re-reading
+    ``configs/futures_specs.json`` on every resolve.
+    """
+    # Month code (1 char) + 2-digit year → strip the trailing 3 chars.
+    if len(contract_id) < 4:
+        return False
+    root = contract_id[:-3]
+    try:
+        return _futures_registry().has_family(root)
+    except Exception:
+        return False
+
+
+_FUTURES_REGISTRY: FuturesContractRegistry | None = None
+
+
+def _futures_registry() -> FuturesContractRegistry:
+    """Lazily construct + cache the futures registry (reads JSON once)."""
+    global _FUTURES_REGISTRY
+    if _FUTURES_REGISTRY is None:
+        from sibyl.markets.futures_registry import FuturesContractRegistry
+
+        _FUTURES_REGISTRY = FuturesContractRegistry()
+    return _FUTURES_REGISTRY
+
+
 def resolve_domain_from_ticker(contract_id: str) -> str | None:
     """Return the domain name for ``contract_id`` based on known prefixes.
 
@@ -111,6 +148,10 @@ def resolve_domain_from_ticker(contract_id: str) -> str | None:
     # Strip the ForecastEx prefix; weather contracts route via FX- on IBKR.
     if cid_upper.startswith("FX-"):
         cid_upper = cid_upper[3:]
+    # Futures roots (MESM26 → MES) are bare symbols, not Kalshi prefixes —
+    # resolve them against the canonical registry before the prefix scan.
+    if _futures_root_is_known(cid_upper):
+        return "futures"
     for prefix, domain in _PREFIXES_LONGEST_FIRST:
         if cid_upper.startswith(prefix):
             return domain

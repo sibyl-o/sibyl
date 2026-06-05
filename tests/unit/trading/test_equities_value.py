@@ -110,6 +110,102 @@ async def test_ledger_persists_and_reloads(tmp_path, monkeypatch):
     assert s2._ledger.nav_history  # NAV recorded
 
 
+async def test_realized_accrues_on_exit_and_persists(tmp_path, monkeypatch):
+    # OLD: 10 shares @ $50 entry, force-exited at $60 → +$100 realized = 10_000c.
+    strat = EquitiesValueRebalanceStrategy(_cfg(tmp_path, top_n=1, max_holding_days=30))
+    aged = (datetime.now(UTC).date() - timedelta(days=40)).isoformat()
+    strat._ledger.holdings["OLD"] = {"shares": 10.0, "entry_price": 50.0, "entry_date": aged}
+    strat._ledger.cash = 5_000.0
+    _patch_scores(
+        monkeypatch,
+        scores={"NEW": 1.0},
+        sectors={"NEW": "Tech"},
+        closes={"OLD": 60.0, "NEW": 100.0},
+    )
+    await strat.generate_cycle_signals()
+    assert strat._ledger.realized_cents == 10_000
+
+    # Persisted as realized_pnl_cents for the soak's realized-residual fold.
+    import json
+
+    raw = json.loads((tmp_path / "eq_state.json").read_text())
+    assert raw["realized_pnl_cents"] == 10_000
+
+    # Reload preserves the realized total.
+    s2 = EquitiesValueRebalanceStrategy(_cfg(tmp_path, top_n=1, max_holding_days=30))
+    assert s2._ledger.realized_cents == 10_000
+
+
+def test_ledger_domain_from_filename(tmp_path):
+    base = EquitiesValueRebalanceStrategy(
+        _cfg(tmp_path, state_path=str(tmp_path / "equities_value_ledger.json"))
+    )
+    assert base._ledger_domain() == "equities_value"
+    cohort = EquitiesValueRebalanceStrategy(
+        _cfg(tmp_path, state_path=str(tmp_path / "equities_value_30d_ledger.json"))
+    )
+    assert cohort._ledger_domain() == "equities_value_30d"
+
+
+async def test_shadow_producer_emits_under_value_domain(tmp_path, monkeypatch):
+    captured = []
+    import sibyl.learning.paper_ledger as pl
+
+    monkeypatch.setattr(pl, "append_event", lambda ev, **_kw: captured.append(ev) or True)
+    monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
+
+    strat = EquitiesValueRebalanceStrategy(
+        _cfg(
+            tmp_path,
+            top_n=1,
+            max_holding_days=30,
+            state_path=str(tmp_path / "equities_value_30d_ledger.json"),
+        )
+    )
+    aged = (datetime.now(UTC).date() - timedelta(days=40)).isoformat()
+    strat._ledger.holdings["OLD"] = {"shares": 10.0, "entry_price": 50.0, "entry_date": aged}
+    strat._ledger.cash = 5_000.0
+    _patch_scores(
+        monkeypatch,
+        scores={"NEW": 1.0},
+        sectors={"NEW": "Tech"},
+        closes={"OLD": 60.0, "NEW": 100.0},
+    )
+    await strat.generate_cycle_signals()
+
+    closes = [e for e in captured if e.contract_id == "__equities_value_close__"]
+    assert closes, "expected a shadow close adjustment"
+    ev = closes[0]
+    assert ev.domain == "equities_value_30d"
+    assert ev.event_type == "adjustment"
+    assert ev.realized_pnl_cents == 10_000
+    assert ev.idempotency_key == "eqv-close|equities_value_30d|1"
+    # The summed event deltas reproduce the persisted realized total.
+    assert sum(e.realized_pnl_cents for e in closes) == strat._ledger.realized_cents
+
+
+async def test_shadow_producer_silent_when_flag_off(tmp_path, monkeypatch):
+    captured = []
+    import sibyl.learning.paper_ledger as pl
+
+    monkeypatch.setattr(pl, "append_event", lambda ev, **_kw: captured.append(ev) or True)
+    monkeypatch.delenv("SIBYL_PAPER_LEDGER_SHADOW", raising=False)
+
+    strat = EquitiesValueRebalanceStrategy(_cfg(tmp_path, top_n=1, max_holding_days=30))
+    aged = (datetime.now(UTC).date() - timedelta(days=40)).isoformat()
+    strat._ledger.holdings["OLD"] = {"shares": 10.0, "entry_price": 50.0, "entry_date": aged}
+    strat._ledger.cash = 5_000.0
+    _patch_scores(
+        monkeypatch,
+        scores={"NEW": 1.0},
+        sectors={"NEW": "Tech"},
+        closes={"OLD": 60.0, "NEW": 100.0},
+    )
+    await strat.generate_cycle_signals()
+    assert strat._ledger.realized_cents == 10_000  # still accrues
+    assert captured == []  # but no shadow events when the flag is off
+
+
 async def test_missing_model_leaves_book_untouched(tmp_path, monkeypatch):
     strat = EquitiesValueRebalanceStrategy(_cfg(tmp_path))
     strat._ledger.holdings["X"] = {"shares": 5.0, "entry_price": 10.0, "entry_date": "2026-01-01"}

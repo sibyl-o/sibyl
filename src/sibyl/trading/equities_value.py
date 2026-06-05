@@ -67,6 +67,16 @@ class _Ledger:
     nav_history: list[dict[str, Any]] = field(
         default_factory=list
     )  # [{date, nav, cash, n_holdings}]
+    # ADR-013: cumulative closed-trade realized P&L in INTEGER cents. The soak
+    # validates this book as a realized-residual (like equities-Alpaca/copy) —
+    # the shadow ledger's adjustment events must sum to exactly this value, so
+    # it is accumulated as integer cents (per-close rounding) to avoid float
+    # drift between the events and the persisted total. Starts at 0 on a ledger
+    # written before instrumentation; only forward closes are captured.
+    realized_cents: int = 0
+    # Monotonic per-close counter → stable, collision-free idempotency keys for
+    # the shadow adjustment events (two closes of the same ticker on one day).
+    close_seq: int = 0
 
 
 class EquitiesValueRebalanceStrategy(TradingStrategy):
@@ -102,6 +112,8 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
                     cash=float(raw.get("cash", self._ev.bankroll_dollars)),
                     holdings=dict(raw.get("holdings", {})),
                     nav_history=list(raw.get("nav_history", [])),
+                    realized_cents=int(raw.get("realized_pnl_cents", 0)),
+                    close_seq=int(raw.get("close_seq", 0)),
                 )
             except (json.JSONDecodeError, OSError, ValueError):
                 logger.warning("equities_value: unreadable ledger %s — starting fresh", path)
@@ -121,6 +133,9 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
                     "nav_history": self._ledger.nav_history[-512:],  # bound growth
                     "max_holding_days": self._ev.max_holding_days,
                     "model_dir": self._ev.model_dir,
+                    # ADR-013 realized-residual: the soak folds this total.
+                    "realized_pnl_cents": int(self._ledger.realized_cents),
+                    "close_seq": int(self._ledger.close_seq),
                 },
                 indent=2,
             )
@@ -134,10 +149,77 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
     def _cost(self, notional: float) -> float:
         return abs(notional) * (self._ev.round_trip_cost_bps / 10_000.0)
 
+    def _ledger_domain(self) -> str:
+        """Domain tag for this cohort's shadow paper-ledger events.
+
+        Derived from the ledger filename (``equities_value_30d_ledger.json`` →
+        ``equities_value_30d``; base ``equities_value_ledger.json`` →
+        ``equities_value``) so the producer and the soak's discovery agree on
+        ONE rule. Deliberately distinct from the cohort's PnLTracker book domain
+        (``equities_30d``) to avoid idempotency-key collisions in the shared
+        ``paper_ledger_events`` table.
+        """
+        name = Path(self._ev.state_path).name if self._ev.state_path else "equities_value_ledger"
+        return name.removesuffix(".json").removesuffix("_ledger") or "equities_value"
+
+    def _accrue_realized(self, shares: float, price: float, entry_price: float) -> None:
+        """Accrue closed-trade realized P&L (integer cents) and shadow-log it.
+
+        Realized = proceeds − sell-side cost − cost basis, rounded to cents and
+        summed as an integer so the shadow adjustment events reproduce the
+        persisted ``realized_pnl_cents`` exactly (no float drift vs the soak
+        tolerance). The shadow event is gated on ``SIBYL_PAPER_LEDGER_SHADOW=1``
+        and fully fail-soft — it never affects the dollar ledger.
+        """
+        proceeds = shares * price
+        realized_dollars = proceeds - self._cost(proceeds) - shares * entry_price
+        delta_cents = round(realized_dollars * 100)
+        if delta_cents == 0:
+            return
+        self._ledger.realized_cents += int(delta_cents)
+        self._ledger.close_seq += 1
+        self._shadow_ledger_realized(int(delta_cents), self._ledger.close_seq)
+
+    def _shadow_ledger_realized(self, delta_cents: int, seq: int) -> None:
+        """Append one realized-delta ``adjustment`` to ``paper_ledger_events``.
+
+        Gated + fail-soft (ADR-013 shadow phase). The events' realized deltas
+        sum to the ledger's persisted ``realized_pnl_cents``, so the soak folds
+        this book through the existing realized-residual path — no new fold
+        logic — under the distinct ``equities_value_*`` domain.
+        """
+        import os
+        from datetime import UTC, datetime
+
+        if os.environ.get("SIBYL_PAPER_LEDGER_SHADOW") != "1":
+            return
+        try:
+            from sibyl.learning.paper_ledger import LedgerEvent, append_event
+
+            domain = self._ledger_domain()
+            occurred = datetime.now(UTC)
+            append_event(
+                LedgerEvent(
+                    domain=domain,
+                    account="paper",
+                    event_type="adjustment",
+                    contract_id="__equities_value_close__",
+                    side="",
+                    quantity=0,
+                    price_cents=0,
+                    realized_pnl_cents=int(delta_cents),
+                    occurred_at=occurred,
+                    idempotency_key=f"eqv-close|{domain}|{seq}",
+                )
+            )
+        except Exception:  # pragma: no cover — shadow path must never break trading
+            logger.debug("equities_value shadow ledger append failed", exc_info=True)
+
     def _sell_all(self, ticker: str, price: float) -> None:
         lot = self._ledger.holdings.pop(ticker, None)
         if not lot:
             return
+        self._accrue_realized(lot["shares"], price, lot["entry_price"])
         proceeds = lot["shares"] * price
         self._ledger.cash += proceeds - self._cost(proceeds)
 
@@ -282,6 +364,7 @@ class EquitiesValueRebalanceStrategy(TradingStrategy):
         if not lot:
             return
         shares = min(shares, lot["shares"])
+        self._accrue_realized(shares, price, lot["entry_price"])
         proceeds = shares * price
         self._ledger.cash += proceeds - self._cost(proceeds)
         lot["shares"] -= shares

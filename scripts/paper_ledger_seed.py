@@ -45,6 +45,7 @@ from paper_ledger_soak import (
     _copy_state_path,
     _data_dir,
     _domain_from_state_filename,
+    _equities_value_ledgers,
     _live_books,
 )
 
@@ -177,6 +178,7 @@ def run_seed(
     db: object | None = None,
     include_copy_book: bool = True,
     include_live_books: bool = True,
+    include_equities_value: bool = True,
 ) -> list[dict[str, Any]]:
     """Seed every empty book discovered the same way the soak discovers them."""
     data_dir = data_dir or _data_dir()
@@ -216,6 +218,10 @@ def run_seed(
         if state_path.name == "paper_copy_trader_state.json":
             continue
         _maybe(state_path, _domain_from_state_filename(state_path.name))
+
+    if include_equities_value:
+        for ev_path, ev_domain in _equities_value_ledgers(data_dir):
+            _maybe(ev_path, ev_domain)
 
     if include_copy_book:
         copy_path = _copy_state_path()
