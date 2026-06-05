@@ -41,6 +41,7 @@ from pathlib import Path
 
 import numpy as np
 
+from sibyl.ipc.book_state import BookState
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.markets.futures_registry import FuturesContractRegistry
 from sibyl.trading.signal import Signal
@@ -520,3 +521,62 @@ class EquityIndexBetaHedge(TradingStrategy):
         out[6] = 0.5  # regime — neutral default
         out[7] = 0.001  # spread proxy
         return out
+
+
+# ---------------------------------------------------------------------------
+# Canonical-book entry point (Phase 3 / WS-D, D1)
+# ---------------------------------------------------------------------------
+#
+# EquityIndexBetaHedge had no production caller — it needs an equity book to
+# hedge. These adapters source that book from the canonical book manager
+# (``sibyl.ipc.book_state``, PR #796) so the hedger runs from the one shared book
+# every other reader uses, instead of having positions threaded in by hand.
+
+
+def equity_positions_from_book(book: BookState) -> list[Position]:
+    """Project a :class:`BookState`'s equity legs to the hedger's ``Position``s.
+
+    Only ``kind == "equity"`` legs are taken (futures/options are the hedge
+    sleeve or a different domain — the hedger ignores ``multiplier != 1`` anyway).
+    Signed ``quantity`` → ``side`` + magnitude; the ticker for the beta lookup is
+    the book leg's ``underlying`` (falling back to the tail of ``instrument_id``,
+    e.g. ``equity:SPY`` → ``SPY``).
+    """
+    out: list[Position] = []
+    for bp in book.positions:
+        if bp.kind != "equity":
+            continue
+        ticker = bp.underlying or bp.instrument_id.rsplit(":", 1)[-1]
+        out.append(
+            Position(
+                contract_id=ticker,
+                side=Side.BUY if bp.quantity >= 0 else Side.SELL,
+                quantity=abs(bp.quantity),
+                avg_entry_cents=bp.avg_price_cents,
+                multiplier=bp.multiplier,
+                domain="equities",
+                asset_class="us_equity",
+            )
+        )
+    return out
+
+
+def hedge_signal_from_book(
+    hedger: EquityIndexBetaHedge,
+    book: BookState,
+    *,
+    latest_index_price_cents: int | None,
+    current_hedge_quantity: int = 0,
+) -> Signal | None:
+    """Compute the beta-hedge signal for the equity book read from *book*.
+
+    The production entry point for D1: read the canonical book → project its
+    equity legs → ``generate_hedge_signal``. Returns ``None`` when the book has
+    no long-equity exposure or the index price is unavailable (the hedger's own
+    neutral/insufficient-input guards).
+    """
+    return hedger.generate_hedge_signal(
+        equity_positions_from_book(book),
+        current_hedge_quantity=current_hedge_quantity,
+        latest_index_price_cents=latest_index_price_cents,
+    )

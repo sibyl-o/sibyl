@@ -44,6 +44,11 @@ type registry =
                                        instrument" warnings at startup.
                                        Closes Phase C6 of plan
                                        2026-05-18_v17-stack-comprehensive-fix-plan.md. *)
+  ; option_intent : int            (** OptionIntent (Phase 3 WS-D, PR #798):
+                                       OCaml→Python Intent-Ack execution
+                                       intent. v1 initial. *)
+  ; option_ack : int               (** OptionAck (Phase 3 WS-D, PR #798):
+                                       Python→OCaml execution ack. v1. *)
   ; written_at : string
   }
 [@@deriving yojson]
@@ -78,6 +83,8 @@ let current : registry =
   ; regime_ipc = 2
   ; vol_regime_ipc = 2
   ; instrument = 1  (* Phase C6 (2026-05-18): match Python's EXPECTED_VERSIONS *)
+  ; option_intent = 1  (* Phase 3 WS-D (2026-06-05): Intent-Ack wire contract, PR #798 *)
+  ; option_ack = 1
   ; written_at = ""  (* filled at write time *)
   }
 
