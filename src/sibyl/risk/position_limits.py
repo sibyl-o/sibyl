@@ -49,6 +49,12 @@ class LimitConfig:
     max_per_contract_pct: float = 0.20  # Max 20% per individual contract
     max_same_expiry_contracts: int = 3  # Max 3 contracts with same expiry date
 
+    # Futures gross-notional cap as a MULTIPLE of bankroll (leverage backstop).
+    # A multiple — NOT a (0,1] fraction — because one futures contract's
+    # dollar-delta notional routinely exceeds bankroll (1 ES ~= $250k). This is
+    # the per-position complement to MarginGate's portfolio-utilization view.
+    max_futures_gross_notional_mult: float = 3.0
+
     def __post_init__(self) -> None:
         for name in (
             "max_position_pct",
@@ -63,6 +69,12 @@ class LimitConfig:
         if not (0 <= self.min_bankroll_reserve_pct <= 1):
             raise ValueError(
                 f"min_bankroll_reserve_pct must be in [0, 1], got {self.min_bankroll_reserve_pct}"
+            )
+        # Leverage multiple, deliberately outside the (0, 1] band above.
+        if self.max_futures_gross_notional_mult <= 0:
+            raise ValueError(
+                "max_futures_gross_notional_mult must be > 0, "
+                f"got {self.max_futures_gross_notional_mult}"
             )
 
 
@@ -177,6 +189,12 @@ class PositionLimitChecker:
 
         # Layer 1: Single position size
         result = self._check_single_position(signal, positions)
+        if not result.approved:
+            self._publish_breach(signal, result)
+            return result
+
+        # Layer 1b: Futures gross-notional (multiplier-aware leverage backstop)
+        result = self._check_futures_notional(signal, positions)
         if not result.approved:
             self._publish_breach(signal, result)
             return result
@@ -343,6 +361,94 @@ class PositionLimitChecker:
             original_quantity=total_qty - existing_qty,
             reduced=True,
             layer="position_size",
+        )
+
+    def _futures_registry(self) -> Any:
+        """Lazy-cached FuturesContractRegistry (kept off the import path)."""
+        reg = getattr(self, "_fut_registry", None)
+        if reg is None:
+            from sibyl.markets.futures_registry import FuturesContractRegistry
+
+            reg = FuturesContractRegistry()
+            self._fut_registry = reg
+        return reg
+
+    def _futures_parser(self) -> Any:
+        parser = getattr(self, "_fut_parser", None)
+        if parser is None:
+            from sibyl.domains.futures.parser import FuturesContractParser
+
+            parser = FuturesContractParser()
+            self._fut_parser = parser
+        return parser
+
+    def _check_futures_notional(
+        self, signal: Signal, positions: list[Position]
+    ) -> LimitCheckResult:
+        """Layer 1b: cap futures gross dollar-delta notional at a leverage multiple.
+
+        The plain position-size layer uses ``price * qty``, which ignores the
+        contract multiplier and so under-counts a leveraged futures position by
+        the multiplier (1 ES ~= $250k, not ~$5k). This layer computes true
+        notional via ``FuturesContractRegistry.notional_cents`` and caps gross
+        exposure at ``max_futures_gross_notional_mult x bankroll``. Non-futures
+        signals — and families whose price scale can't represent notional
+        (e.g. 6J) — pass through unchanged.
+        """
+        meta = self._futures_parser().parse(signal.contract_id)
+        if meta is None:
+            return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
+
+        root = meta.extra.get("root")
+        try:
+            per_contract = self._futures_registry().notional_cents(root, signal.price_cents, 1)
+        except KeyError:
+            per_contract = None
+        if per_contract is None or per_contract <= 0:
+            # 6J / unsupported price scale, or non-positive price — can't size
+            # safely. This is a backstop, not the primary control, so let it
+            # through but flag the unsupported case.
+            if per_contract is None:
+                logger.warning(
+                    "Futures notional cap skipped for %s (root %s notional unsupported)",
+                    signal.contract_id,
+                    root,
+                )
+            return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
+
+        max_notional = int(self.bankroll_cents * self.config.max_futures_gross_notional_mult)
+        existing_qty = sum(
+            pos.quantity
+            for pos in positions
+            if pos.contract_id == signal.contract_id and pos.side == signal.side
+        )
+        total_notional = (existing_qty + signal.quantity) * per_contract
+
+        if total_notional <= max_notional:
+            return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
+
+        max_new_qty = max(0, (max_notional // per_contract) - existing_qty)
+        if max_new_qty <= 0:
+            return LimitCheckResult(
+                approved=False,
+                signal=signal,
+                original_quantity=signal.quantity,
+                reason=(
+                    f"Futures notional: {signal.contract_id} gross "
+                    f"${total_notional / 100:,.0f} exceeds cap ${max_notional / 100:,.0f} "
+                    f"({self.config.max_futures_gross_notional_mult:.1f}x bankroll)"
+                ),
+                layer="futures_notional",
+            )
+
+        original = signal.quantity
+        signal.quantity = max_new_qty
+        return LimitCheckResult(
+            approved=True,
+            signal=signal,
+            original_quantity=original,
+            reduced=True,
+            layer="futures_notional",
         )
 
     def _net_exposure(self, positions: list[Position]) -> int:

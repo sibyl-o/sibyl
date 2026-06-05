@@ -79,6 +79,9 @@ class FuturesFamilySpec:
     last_trading_day_rule: str
     quote_currency: Currency = Currency.USD
     margin_currency: Currency = Currency.USD
+    # False when the family's price scale can't represent notional reliably
+    # (e.g. 6J: JPY/USD ~0.0067 collapses under the builder's round(close*100)).
+    notional_supported: bool = True
     trading_hours: TradingHours | None = None
 
     def __post_init__(self) -> None:
@@ -282,6 +285,7 @@ class FuturesContractRegistry:
             last_trading_day_rule=rule,
             quote_currency=Currency(body.get("quote_currency", "USD")),
             margin_currency=Currency(body.get("margin_currency", "USD")),
+            notional_supported=bool(body.get("notional_supported", True)),
             trading_hours=hours,
         )
 
@@ -296,6 +300,20 @@ class FuturesContractRegistry:
 
     def all_roots(self) -> list[str]:
         return sorted(self._families.keys())
+
+    def notional_cents(self, root: str, price_cents: int, quantity: int = 1) -> int | None:
+        """Contract dollar-delta notional in cents = price_cents * multiplier_cents * qty.
+
+        Single source of truth for futures notional. The system previously had
+        none — ``price * qty`` everywhere ignored the contract multiplier, so a
+        1-lot ES read as ~$5k instead of ~$250k. Returns ``None`` when the
+        family's price scale can't represent notional reliably
+        (``notional_supported`` is False; see 6J).
+        """
+        fam = self.family(root)
+        if not fam.notional_supported:
+            return None
+        return int(price_cents) * int(fam.multiplier_cents) * int(quantity)
 
     def expiry_for(self, root: str, year: int, month_code: str) -> date:
         """Compute last-trading-day for a specific contract."""
