@@ -81,6 +81,13 @@ else
     (cd migrations && uv run --project .. alembic upgrade heads) || fail "alembic upgrade failed — fix the schema before restarting services"
 fi
 
+# Watchdog suppression: log this deploy's timestamp so
+# scripts/sibyl_alert_process_watchdog.sh can subtract expected bounces
+# from its flap count within a ±120s window. Real post-deploy flap
+# beyond that window still alerts.
+mkdir -p data/deploy
+date +%s >> data/deploy/restart-events.log
+
 # Step 3: Restart active paper trading services
 SERVICES=(sibyl-paper-crypto)
 
