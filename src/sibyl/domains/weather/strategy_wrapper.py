@@ -25,7 +25,8 @@ class WeatherStrategyWrapper(TradingStrategy):
         self._child = child
         self._feeder = feeder
         self._registry = registry
-        self._observed: dict[str, tuple[str, str, str]] = {}  # cid -> (city,date,type)
+        # cid -> (raw_city, norm_city, date, type)
+        self._observed: dict[str, tuple[str, str, str, str]] = {}
 
     @property
     def name(self) -> str:
@@ -43,20 +44,30 @@ class WeatherStrategyWrapper(TradingStrategy):
         meta = parser.parse(contract_id) if parser else None
         if meta is None:
             return
-        city = normalize_city(meta.extra.get("city"))
+        raw = meta.extra.get("city", "")
+        norm = normalize_city(raw)
         date = meta.extra.get("target_date")
-        if city and date:
-            self._observed[contract_id] = (city, date, getattr(meta, "contract_type", "") or "")
+        if norm and date:
+            # Store both keys: raw for side-channel dispatch, norm for service look-ups.
+            self._observed[contract_id] = (
+                raw,
+                norm,
+                date,
+                getattr(meta, "contract_type", "") or "",
+            )
 
     async def on_cycle_start(self, positions: list[Any] | None = None) -> None:
         from datetime import UTC, datetime, timedelta
 
         cutoff = (datetime.now(UTC).date() - timedelta(days=2)).isoformat()
         self._observed = {
-            cid: (c, d, t) for cid, (c, d, t) in self._observed.items() if d >= cutoff
+            cid: (raw, norm, d, t)
+            for cid, (raw, norm, d, t) in self._observed.items()
+            if d >= cutoff
         }
-        contracts = list(self._observed.values())
-        cities = {c for (c, _d, _t) in contracts}
+        contracts = list(self._observed.values())  # [(raw, norm, date, type), ...]
+        # Cities set uses CITY_COORDS keys for the service refresh call.
+        cities = {norm for (_raw, norm, _d, _t) in contracts}
         try:
             await self._feeder.feed(self._children(), cities, contracts)
         except Exception:  # noqa: BLE001 — feeder must never wedge the cycle

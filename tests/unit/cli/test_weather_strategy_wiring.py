@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 
 def test_create_strategy_builds_each_weather_strategy():
     from sibyl.cli.factory import create_strategy
@@ -52,6 +54,85 @@ def test_valid_strategies_contains_weather_ensemble():
     from sibyl.cli import VALID_STRATEGIES
 
     assert "weather_ensemble" in VALID_STRATEGIES
+
+
+@pytest.mark.asyncio
+async def test_weather_ensemble_pass_through_single_child_signal():
+    """A weather_ensemble with pass-through EnsembleConfig must emit a signal
+    when exactly ONE of the 5 children returns a signal (the other 4 return []).
+
+    Pass-through condition: min_agreement=0.0 (agreement > 0.0 passes) and
+    require_unanimous_edge=False.  This proves 1-of-N is enough."""
+    from sibyl.markets.base import MarketData
+    from sibyl.trading.signal import Signal
+    from sibyl.trading.signal_ensemble import EnsembleConfig, SignalEnsembleStrategy
+    from sibyl.trading.strategy import TradingStrategy
+
+    class _SignalChild(TradingStrategy):
+        """Always returns one signal."""
+
+        def __init__(self):
+            super().__init__()
+
+        @property
+        def name(self) -> str:
+            return "signal_child"
+
+        async def on_market_data(self, contract_id, market_data, orderbook=None, positions=None):
+            return [
+                Signal(
+                    contract_id=contract_id,
+                    side="YES",
+                    quantity=1,
+                    price_cents=45,
+                    edge_cents=5,
+                    model_prob=0.55,
+                    confidence=0.7,
+                    strategy="signal_child",
+                )
+            ]
+
+    class _SilentChild(TradingStrategy):
+        """Never returns a signal."""
+
+        def __init__(self, nm):
+            super().__init__()
+            self._nm = nm
+
+        @property
+        def name(self) -> str:
+            return self._nm
+
+        async def on_market_data(self, contract_id, market_data, orderbook=None, positions=None):
+            return []
+
+    # One signal child + 4 silent children (mimicking the 5-strategy weather ensemble)
+    children = [
+        _SignalChild(),
+        _SilentChild("s2"),
+        _SilentChild("s3"),
+        _SilentChild("s4"),
+        _SilentChild("s5"),
+    ]
+
+    # Pass-through config: any single child's signal clears the vote gate
+    ensemble = SignalEnsembleStrategy(
+        children,
+        config=EnsembleConfig(min_agreement=0.0, require_unanimous_edge=False),
+    )
+
+    md = MarketData(
+        contract_id="KXHIGH-26JAN15-NY-T45",
+        last_price_cents=45,
+        yes_bid_cents=44,
+        yes_ask_cents=46,
+        volume_24h=0,
+        open_interest=0,
+    )
+    signals = await ensemble.on_market_data("KXHIGH-26JAN15-NY-T45", md)
+
+    assert len(signals) == 1, f"Expected 1 signal with pass-through config, got {len(signals)}"
+    assert signals[0].contract_id == "KXHIGH-26JAN15-NY-T45"
 
 
 class _StubForecastSvc:

@@ -71,9 +71,10 @@ async def test_observes_contracts_then_feeds_before_delegating():
     assert child.cycle_started
     assert len(feeder.calls) == 1
     strategies, cities, contracts = feeder.calls[0]
-    assert "NYC" in cities  # normalized
+    assert "NYC" in cities  # normalized city set for refresh
     assert child.strategies[0] in strategies  # ensemble children unwrapped
-    assert ("NYC", "2026-06-10", "high") in contracts
+    # 4-tuple: (raw_city, norm_city, date, contract_type)
+    assert ("NY", "NYC", "2026-06-10", "high") in contracts
 
 
 @pytest.mark.asyncio
@@ -84,6 +85,32 @@ async def test_cold_start_no_observed_contracts_still_safe():
     w = WeatherStrategyWrapper(child, feeder, reg)
     await w.on_cycle_start(positions=None)  # no observed contracts yet
     assert feeder.calls and child.cycle_started  # does not crash
+
+
+@pytest.mark.asyncio
+async def test_wrapper_stores_raw_and_norm_city():
+    """_observe must store (raw, norm, date, type) 4-tuples so feeder can
+    distinguish which key to use for SERVICE ops vs side-channel dispatch."""
+    from sibyl.domains.weather.strategy_wrapper import WeatherStrategyWrapper
+
+    child, feeder, reg = _Child(), _Feeder(), _Registry()
+    w = WeatherStrategyWrapper(child, feeder, reg)
+
+    # _Parser returns city="NY" (raw Kalshi code)
+    await w.on_market_data("KXHIGHNY-26JUN10-T79", object())
+    await w.on_cycle_start(positions=None)
+
+    _strategies, cities, contracts = feeder.calls[0]
+    # cities set must use normalized code (for service refresh)
+    assert "NYC" in cities
+    assert "NY" not in cities
+    # contracts list must carry both raw and normalized codes
+    assert len(contracts) == 1
+    raw, norm, date, ctype = contracts[0]
+    assert raw == "NY", f"expected raw 'NY', got {raw!r}"
+    assert norm == "NYC", f"expected norm 'NYC', got {norm!r}"
+    assert date == "2026-06-10"
+    assert ctype == "high"
 
 
 @pytest.mark.asyncio

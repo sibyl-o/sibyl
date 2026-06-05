@@ -1083,9 +1083,18 @@ def create_strategy(
             "precip_timing": _precip,
         }
         if name == "weather_ensemble":
-            from sibyl.trading.signal_ensemble import SignalEnsembleStrategy
+            from sibyl.trading.signal_ensemble import EnsembleConfig, SignalEnsembleStrategy
 
-            return SignalEnsembleStrategy([b() for b in builders.values()])
+            # Pass-through config: 5 weather strategies are orthogonal (different
+            # signals / different contracts), so they rarely co-vote.  Setting
+            # min_agreement=0.0 means agreement > 0.0 clears the vote gate
+            # (see signal_ensemble.py line: `if agreement <= config.min_agreement: continue`),
+            # so a single child's signal passes through.  require_unanimous_edge=False
+            # allows signals without unanimous positive edge across children.
+            return SignalEnsembleStrategy(
+                [b() for b in builders.values()],
+                config=EnsembleConfig(min_agreement=0.0, require_unanimous_edge=False),
+            )
         return builders[name]()
 
     raise ValueError(

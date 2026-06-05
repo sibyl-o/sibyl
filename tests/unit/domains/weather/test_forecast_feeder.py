@@ -49,18 +49,23 @@ class _Child:
 
 @pytest.mark.asyncio
 async def test_feed_refreshes_and_dispatches_side_channels():
+    """Smoke: refresh fires, record_forecast fires (raw city), precip fires (raw city)."""
     from sibyl.domains.weather.forecast_feeder import WeatherForecastFeeder
 
     svc = _Svc()
     feeder = WeatherForecastFeeder(svc, fetcher=_Fetcher())
     child = _Child(supports={"record", "shifts", "precip"})
-    contracts = [("NYC", "2026-06-10", "high"), ("CHI", "2026-06-10", "precipitation")]
+    # 4-tuple: (raw_city, norm_city, date, contract_type)
+    contracts = [
+        ("NYC", "NYC", "2026-06-10", "high"),  # DEN/ATL/BOS/SEA/STL pass-through
+        ("CHI", "CHI", "2026-06-10", "precipitation"),  # same here (already canonical)
+    ]
 
     # First feed: no prior snapshot -> record_forecast fires, no shift yet.
     await feeder.feed([child], cities={"NYC", "CHI"}, contracts=contracts)
     assert svc.refresh_calls == [["CHI", "NYC"]]  # sorted cities
-    assert ("NYC", 82.0) in child.recorded  # post-refresh high
-    assert child.precip == [("CHI", "2026-06-10", [0.1, 0.2, 0.0])]  # precip-only
+    assert ("NYC", 82.0) in child.recorded  # post-refresh high, raw city
+    assert child.precip == [("CHI", "2026-06-10", [0.1, 0.2, 0.0])]  # precip-only, raw city
 
     # Second feed: prior snapshot exists -> shift delta = +2F per city.
     await feeder.feed([child], cities={"NYC", "CHI"}, contracts=contracts)
@@ -74,6 +79,69 @@ async def test_feed_skips_unsupported_children_and_missing_forecasts():
     svc = _Svc()
     feeder = WeatherForecastFeeder(svc, fetcher=_Fetcher())
     plain = _Child(supports=set())  # no side-channels -> must not error
-    await feeder.feed([plain], cities={"NYC"}, contracts=[("NYC", "2026-06-10", "high")])
+    await feeder.feed([plain], cities={"NYC"}, contracts=[("NY", "NYC", "2026-06-10", "high")])
     # unknown (city,date) -> no forecast -> no crash
-    await feeder.feed([plain], cities={"DEN"}, contracts=[("DEN", "2026-01-01", "high")])
+    await feeder.feed([plain], cities={"DEN"}, contracts=[("DEN", "DEN", "2026-01-01", "high")])
+
+
+@pytest.mark.asyncio
+async def test_feed_refresh_uses_norm_city_side_channels_use_raw():
+    """SERVICE ops use the NORMALIZED (CITY_COORDS) key; side-channel dispatches
+    use the RAW Kalshi code so strategies (which key by raw) get a cache hit."""
+    from sibyl.domains.weather.forecast_feeder import WeatherForecastFeeder
+
+    svc = _Svc()
+    feeder = WeatherForecastFeeder(svc, fetcher=_Fetcher())
+    child = _Child(supports={"record", "shifts", "precip"})
+
+    # "NY" is the raw Kalshi code; "NYC" is the CITY_COORDS key the service uses.
+    contracts = [
+        ("NY", "NYC", "2026-06-10", "high"),
+        ("CH", "CHI", "2026-06-10", "precipitation"),
+    ]
+    cities = {"NYC", "CHI"}  # norm set for refresh
+
+    await feeder.feed([child], cities=cities, contracts=contracts)
+
+    # refresh must be called with normalized keys
+    assert "NYC" in svc.refresh_calls[0]
+    assert "CHI" in svc.refresh_calls[0]
+
+    # record_forecast must use RAW code ("NY", "CH") not normalized
+    raw_cities_recorded = {r[0] for r in child.recorded}
+    assert "NY" in raw_cities_recorded, (
+        "record_forecast should be called with raw city 'NY', not normalized 'NYC'"
+    )
+    # normalized code must NOT appear in record_forecast calls
+    assert "NYC" not in raw_cities_recorded, (
+        "record_forecast must dispatch raw city, not CITY_COORDS key"
+    )
+
+    # set_hourly_precip must use RAW code for the city arg
+    precip_cities = {p[0] for p in child.precip}
+    assert "CH" in precip_cities, "set_hourly_precip should use raw city 'CH', not 'CHI'"
+    assert "CHI" not in precip_cities, (
+        "set_hourly_precip must dispatch raw city, not CITY_COORDS key"
+    )
+
+
+@pytest.mark.asyncio
+async def test_feed_shift_deltas_keyed_by_raw_city():
+    """update_shifts dict keys must be the RAW city code."""
+    from sibyl.domains.weather.forecast_feeder import WeatherForecastFeeder
+
+    svc = _Svc()
+    feeder = WeatherForecastFeeder(svc, fetcher=_Fetcher())
+    child = _Child(supports={"shifts"})
+    contracts = [("NY", "NYC", "2026-06-10", "high")]
+    cities = {"NYC"}
+
+    # First feed: primes _prev_highs
+    await feeder.feed([child], cities=cities, contracts=contracts)
+    # Second feed: shift should fire
+    await feeder.feed([child], cities=cities, contracts=contracts)
+
+    # At least one shift dict must be keyed by raw "NY"
+    assert any("NY" in s for s, _d in child.shifts), (
+        "update_shifts dict should be keyed by raw city 'NY', not 'NYC'"
+    )

@@ -20,22 +20,33 @@ class WeatherForecastFeeder:
     def __init__(self, forecast_service: Any, *, fetcher: Any | None = None) -> None:
         self._svc = forecast_service
         self._fetcher = fetcher
-        # (city, date) -> previous-run forecast high, for shift deltas
+        # (norm_city, date) -> previous-run forecast high, for shift deltas
         self._prev_highs: dict[tuple[str, str], float] = {}
 
     async def feed(
         self,
         strategies: list[Any],
         cities: set[str],
-        contracts: list[tuple[str, str, str]],  # (city, date, contract_type)
+        contracts: list[tuple[str, str, str, str]],  # (raw_city, norm_city, date, contract_type)
     ) -> None:
+        """Drive one fetch cycle.
+
+        ``cities`` must already be CITY_COORDS keys (normalized) — used for
+        the service ``refresh()`` call.
+
+        ``contracts`` is a list of 4-tuples ``(raw_city, norm_city, date, ctype)``:
+        - ``norm_city`` (CITY_COORDS key) is used for service look-ups.
+        - ``raw_city`` (Kalshi compact code) is forwarded to every side-channel
+          dispatch (``record_forecast``, ``update_shifts``, ``set_hourly_precip``)
+          so that strategy-internal dicts keyed by raw code get a cache hit.
+        """
         # 1. snapshot current highs BEFORE refresh (for inter-run deltas)
-        keys = {(c, d) for (c, d, _t) in contracts}
+        keys = {(norm, d) for (_raw, norm, d, _t) in contracts}
         snapshot: dict[tuple[str, str], float] = {}
-        for city, date in keys:
-            fc = self._svc.get_forecast(city, date)
+        for norm_city, date in keys:
+            fc = self._svc.get_forecast(norm_city, date)
             if fc is not None and fc.forecast_high_f is not None:
-                snapshot[(city, date)] = fc.forecast_high_f
+                snapshot[(norm_city, date)] = fc.forecast_high_f
 
         # 2. THE missing call — populate the cache for these cities
         if cities:
@@ -45,23 +56,24 @@ class WeatherForecastFeeder:
                 logger.exception("weather forecast refresh failed")
 
         # 3-5. push side-channels per contract; accumulate shift deltas by date
+        # side-channel keys use raw_city; service look-ups use norm_city.
         shifts_by_date: dict[str, dict[str, float]] = {}
-        for city, date, ctype in contracts:
-            fc = self._svc.get_forecast(city, date)
+        for raw_city, norm_city, date, ctype in contracts:
+            fc = self._svc.get_forecast(norm_city, date)
             high = fc.forecast_high_f if fc is not None else None
             if high is not None:
-                self._dispatch(strategies, "record_forecast", city, high)
-                prev = snapshot.get((city, date), self._prev_highs.get((city, date)))
+                self._dispatch(strategies, "record_forecast", raw_city, high)
+                prev = snapshot.get((norm_city, date), self._prev_highs.get((norm_city, date)))
                 if prev is not None:
-                    shifts_by_date.setdefault(date, {})[city] = high - prev
-                self._prev_highs[(city, date)] = high
+                    shifts_by_date.setdefault(date, {})[raw_city] = high - prev
+                self._prev_highs[(norm_city, date)] = high
             if ctype == "precipitation" and self._fetcher is not None:
                 try:
-                    hourly = await self._fetcher.fetch_hourly_precip(city, date)
+                    hourly = await self._fetcher.fetch_hourly_precip(norm_city, date)
                 except Exception:  # noqa: BLE001
                     hourly = []
                 if hourly:
-                    self._dispatch(strategies, "set_hourly_precip", city, date, hourly)
+                    self._dispatch(strategies, "set_hourly_precip", raw_city, date, hourly)
 
         for date, city_shifts in shifts_by_date.items():
             self._dispatch(strategies, "update_shifts", city_shifts, date)
