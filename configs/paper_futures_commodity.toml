@@ -1,0 +1,68 @@
+# Sibyl — Commodity/FX Futures Paper Sleeve (ADR-003 Phase-5 preview, PAPER ONLY)
+# Usage: uv run sibyl run --paper --config configs/paper_futures_commodity.toml --strategy futures --domain futures --exchange ibkr
+#
+# Sibling of paper_futures.toml (the index/treasury book). Separate, isolated
+# book so the in-flight Phase-1 soak stays clean and commodity/FX P&L is
+# attributable on its own. TSMOM is family-agnostic; the continuous-parquet
+# feed (sibyl-futures-continuous.service) already builds all 35 roots daily.
+#
+# RISK: conservative 7% vol target is the REAL control (~$35k expected annual
+# P&L swing on $500k). The notional caps below are futures LEVERAGE guardrails,
+# not equity-style position caps (full-size commodity notional exceeds capital
+# by design). At 7% vol, silver typically sits at 0 contracts (near the
+# 1-contract floor) — accepted; the basket self-selects to ~6-7 roots.
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 50_000_000      # $500,000 paper bankroll
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.20
+max_consecutive_errors = 10
+# Futures leverage guardrails (NOT equity position caps). Full-size commodity
+# notional > capital is structural; the 7% vol target is the real risk control.
+max_total_exposure_pct = 2.0
+max_position_pct = 0.50
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+
+[strategy.futures]
+enabled = true
+enabled_roots = ["CL", "NG", "GC", "SI", "HG", "ZC", "ZS", "6E"]
+lookback_observations = 252
+target_vol_annualized = 0.07            # conservative — the real risk control
+max_leverage_per_family = 2.0
+max_contracts_per_family = 10
+base_capital_cents = 50_000_000
+min_signal_magnitude = 0.02
+rebalance_cooldown_seconds = 2332800    # 27 days (~monthly)
+beta_hedge_enabled = false
+series_source = "parquet"               # data/futures/<ROOT>_continuous.parquet
+
+[monitoring]
+log_trades = true
+log_dir = ""
+
+[trader]
+mode = "paper"
+domain = "futures"
+poll_interval_seconds = 86400.0         # Monthly rebalance — daily wakeups suffice
+paper_spread_cents = 1
+paper_slippage_cents = 1
+checkpoint_path = "data/paper_futures_commodity_state.json"
+# Front-month contracts for the 8 enabled_roots. PaperMarketClient requires
+# explicit registration; these MUST equal what TSMOMStrategy emits at runtime
+# (f"{root}{registry.front_month(root, as_of=today).contract_month}"). Mixed
+# month codes — commodities don't all roll on the index quarterly cycle.
+# Regenerate via the Task-1 Step-1 snippet when a contract rolls.
+contract_ids = [
+    "CLN26",  # WTI Crude
+    "NGN26",  # Henry Hub Natural Gas
+    "GCM26",  # Gold
+    "SIN26",  # Silver
+    "HGN26",  # Copper
+    "ZCN26",  # Corn
+    "ZSN26",  # Soybeans
+    "6EM26",  # EUR/USD
+]
