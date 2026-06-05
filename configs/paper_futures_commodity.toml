@@ -45,6 +45,9 @@ log_trades = true
 log_dir = ""
 
 [trader]
+# Exchange comes from the CLI flag (--exchange ibkr) — TraderConfig
+# doesn't carry an exchange field, so embedding it here trips
+# `--strict` validation.
 mode = "paper"
 domain = "futures"
 poll_interval_seconds = 86400.0         # Monthly rebalance — daily wakeups suffice

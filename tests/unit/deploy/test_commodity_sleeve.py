@@ -32,11 +32,11 @@ def test_conservative_risk_posture():
     cfg = _cfg()
     fut = cfg["strategy"]["futures"]
     risk = cfg["risk"]
-    assert fut["target_vol_annualized"] == 0.07           # the real risk control
-    assert fut["base_capital_cents"] == 50_000_000        # $500k
+    assert fut["target_vol_annualized"] == 0.07  # the real risk control
+    assert fut["base_capital_cents"] == 50_000_000  # $500k
     assert risk["bankroll_cents"] == 50_000_000
-    assert risk["max_position_pct"] == 0.50               # leverage guardrail
-    assert risk["max_total_exposure_pct"] == 2.0          # leverage guardrail
+    assert risk["max_position_pct"] == 0.50  # leverage guardrail
+    assert risk["max_total_exposure_pct"] == 2.0  # leverage guardrail
     assert fut["series_source"] == "parquet"
     assert fut["beta_hedge_enabled"] is False
 
@@ -47,6 +47,7 @@ def test_contract_ids_cover_roots_in_tsmom_format():
     contract rolls (the gmk smoke catches an actual roll mismatch)."""
     cfg = _cfg()
     ids = cfg["trader"]["contract_ids"]
+    assert len(ids) == len(set(ids)), "duplicate contract_ids"
     roots = set(cfg["strategy"]["futures"]["enabled_roots"])
     assert len(ids) == len(roots)
     seen = set()
@@ -59,7 +60,7 @@ def test_contract_ids_cover_roots_in_tsmom_format():
     assert seen == roots, f"missing contract_ids for roots: {roots - seen}"
 
 
-UNIT = REPO_ROOT / "deploy" / "systemd" / "sibyl-paper-futures-commodity.service"
+UNIT = REPO_ROOT / "deploy" / "systemd-user" / "sibyl-paper-futures-commodity.service"
 
 
 def test_service_runs_the_sleeve_config():
