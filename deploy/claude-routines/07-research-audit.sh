@@ -28,6 +28,18 @@ LOG="$LOGDIR/$ROUTINE-$(date -u +%FT%H%M%S).log"
 
 cd /home/sibyl/sibyl
 
+# This routine runs IN-PLACE in the shared checkout and (below) may
+# `git checkout -b research-audit/*` to open an auto-fix PR. With `set -e`,
+# any failure between that branch switch and the happy-path `git checkout main`
+# would strand the shared checkout on the feature branch with `git add`'d data.
+# Guarantee restoration on EVERY exit path (and self-heal if a prior run was
+# stranded): unstage, then return to main.
+_restore_main_checkout() {
+    git reset -q HEAD -- . 2>/dev/null || true
+    git checkout -q main 2>/dev/null || git switch -q main 2>/dev/null || true
+}
+trap _restore_main_checkout EXIT
+
 # IPv4-first DNS for Telegram api (NucBox IPv6 → external times out).
 export NODE_OPTIONS="--dns-result-order=ipv4first"
 
@@ -126,7 +138,9 @@ if [ "${N_LOW_AUTO:-0}" -gt 0 ] && [ "${RESEARCH_AUTO_PR:-1}" = "1" ]; then
         # --no-fallback: code edits require claude's tool-use; Ollama
         # cannot reliably modify production files.
         if uv run python scripts/claude_invoke.py --no-fallback <<< "$FIX_PROMPT" >> "$LOG" 2>&1; then
-            git add -A
+            # Stage code changes only — never the runtime data/ + reports/ trees
+            # (defense-in-depth alongside .gitignore; auto_commit.sh house style).
+            git add -A -- . ':!data' ':!reports'
             if ! git diff --cached --quiet; then
                 git commit -m "research-audit/$TICKET_ID: auto-fix $N_LOW_AUTO low-risk findings in $TARGET" >>"$LOG" 2>&1
                 git push -u origin "$BRANCH" >>"$LOG" 2>&1 || true
