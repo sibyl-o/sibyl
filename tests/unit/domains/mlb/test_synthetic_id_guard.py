@@ -71,13 +71,18 @@ class TestDetection:
 
 
 class TestRealShippedArtifact:
-    def test_shipped_mlb_v1_is_detected_as_synthetic(self):
-        # Integration: the ACTUAL shipped artifact is the test-mode one, so the
-        # guard must fire on it (this is the bug the guard exists to catch).
+    def test_shipped_mlb_v1_is_real_data_not_synthetic(self):
+        # Regression guard: the shipped artifact must be the REAL-data retrain,
+        # never the test-mode synthetic one again. (It originally WAS synthetic;
+        # the 2026-06 retrain on prod boxscores replaced it.) If a future
+        # --test-mode artifact is ever committed, this trips.
         art = Path("models/mlb_bayesian_v1/bayesian")
         if not (art / "posterior.json").exists():
             pytest.skip("mlb_bayesian_v1 artifact not present")
         expert = MLBBayesianExpert.load(art)
-        assert has_synthetic_pitcher_re(expert), (
-            "shipped mlb_bayesian_v1 should be flagged synthetic (test-mode ids)"
+        assert not has_synthetic_pitcher_re(expert), (
+            "shipped mlb_bayesian_v1 must be the real-data posterior, not the "
+            "synthetic test-mode one"
         )
+        # And it should carry a real, sizeable pitcher population.
+        assert len(expert._random_effects.get("starter_home", {})) >= 100
