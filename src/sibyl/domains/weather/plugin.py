@@ -55,6 +55,10 @@ class WeatherDomainPlugin(DomainPlugin):
     def get_parser(self) -> WeatherContractParser:
         return self._parser
 
+    def get_forecast_service(self):
+        """The WeatherForecastService (or None) — used by the feeder."""
+        return self._forecast_service
+
     def get_prediction_context(self, metadata: ContractMetadata) -> dict[str, Any]:
         """Return weather-specific context for predict_full().
 

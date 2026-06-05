@@ -1046,10 +1046,54 @@ def create_strategy(
             series_fetcher=series_fetcher,
         )
 
+    if name in (
+        "cycle_sniper",
+        "hrrr_override",
+        "tail_harvester",
+        "pair_trader",
+        "precip_timing",
+        "weather_ensemble",
+    ):
+        from sibyl.domains.weather.cycle_sniper import CycleSniperConfig, CycleSniperStrategy
+        from sibyl.domains.weather.hrrr_override import HRRROverrideConfig, HRRROverrideStrategy
+        from sibyl.domains.weather.pair_trader import CrossCityPairConfig, CrossCityPairTrader
+        from sibyl.domains.weather.precip_timing import PrecipTimingConfig, PrecipTimingScanner
+        from sibyl.domains.weather.tail_harvester import EnsembleTailHarvester, TailHarvesterConfig
+
+        def _cycle_sniper():
+            return CycleSniperStrategy(config=CycleSniperConfig(), registry=registry)
+
+        def _hrrr():
+            return HRRROverrideStrategy(config=HRRROverrideConfig(), registry=registry)
+
+        def _tail():
+            return EnsembleTailHarvester(config=TailHarvesterConfig(), registry=registry)
+
+        def _pair():
+            return CrossCityPairTrader(config=CrossCityPairConfig(), registry=registry)
+
+        def _precip():
+            return PrecipTimingScanner(config=PrecipTimingConfig(), registry=registry)
+
+        builders = {
+            "cycle_sniper": _cycle_sniper,
+            "hrrr_override": _hrrr,
+            "tail_harvester": _tail,
+            "pair_trader": _pair,
+            "precip_timing": _precip,
+        }
+        if name == "weather_ensemble":
+            from sibyl.trading.signal_ensemble import SignalEnsembleStrategy
+
+            return SignalEnsembleStrategy([b() for b in builders.values()])
+        return builders[name]()
+
     raise ValueError(
         f"Unknown strategy: {name!r}. "
         "Valid: directional, market_maker, arbitrage, stat_arb, hybrid, "
-        "longshot_fader, mean_reversion, ensemble, futures"
+        "longshot_fader, mean_reversion, ensemble, futures, "
+        "cycle_sniper, hrrr_override, tail_harvester, pair_trader, precip_timing, "
+        "weather_ensemble"
     )
 
 
@@ -2216,6 +2260,22 @@ def create_live_trader(
 
     # Strategy (with registry)
     strat = create_strategy(strategy, config, registry=registry)
+
+    # Weather feeder wrap: drive WeatherForecastService.refresh() each cycle.
+    # Controlled by config.strategies.weather.use_forecast_feeder (default True).
+    if domain == "weather" and getattr(
+        getattr(config.strategies, "weather", None), "use_forecast_feeder", True
+    ):
+        plugin = registry.get_plugin_by_name("weather")
+        fsvc = plugin.get_forecast_service() if plugin else None
+        if fsvc is not None:
+            from sibyl.domains.weather.forecast_feeder import WeatherForecastFeeder
+            from sibyl.domains.weather.strategy_wrapper import WeatherStrategyWrapper
+
+            fetcher = getattr(fsvc, "_fetcher", None)
+            strat = WeatherStrategyWrapper(
+                strat, WeatherForecastFeeder(fsvc, fetcher=fetcher), registry
+            )
 
     # Monitoring — AlertManager must be created before settlement bus
     bankroll = config.risk.bankroll_cents
