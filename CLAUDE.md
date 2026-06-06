@@ -251,7 +251,7 @@ NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injur
 
 > Counts drift fast — treat as a snapshot. Audit history, production-hardening enumeration, and infra growth detail live in `docs/SESSION_LOG.md`; load-bearing hardening internals in `docs/KEY_CLASSES.md`.
 
-- ~1058 Python src + 42 R + 7 SQL + 6 Stan + 223 OCaml + 396 deploy units (220 system / 176 user), ~342K LOC src, 36 alembic migrations
+- ~1069 Python src + 42 R + 7 SQL + 6 Stan + 224 OCaml + 396 deploy units (220 system / 176 user), ~345K LOC src, 36 alembic migrations
 - ~22K unit (collected) + 613 integration tests, CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
