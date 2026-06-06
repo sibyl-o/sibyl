@@ -384,12 +384,40 @@ class DashboardDataReader:
                 results.append(parsed)
             seen_files.add(filename)
 
+        # 2a-eq. Equities horizon books — the REAL NAV + holdings live in
+        # data/equities_value_<H>d_ledger.json (PR #683 repointed the value
+        # strategy there); paper_equities_<H>d_state.json is only the ADR-013
+        # residual snapshot (realized_pnl, NO equity). Reading the residual showed
+        # every equities book at $0.00 / 0 pos / "—" age (audit 2026-06-06).
+        # Read the ledger so the dashboard shows the real NAV/positions, and mark
+        # the residual seen so 2b below doesn't re-add the $0 duplicate.
+        for lf in sorted(data_dir.glob("equities_value_*d_ledger.json")):
+            horizon = lf.stem.replace("equities_value_", "").replace("_ledger", "")  # "250d"
+            residual = f"paper_equities_{horizon}_state.json"
+            if residual in seen_files:
+                continue
+            parsed = self._cached_read(
+                lf, self._parse_equities_value_ledger, cache_key=f"eqledger:{lf.name}"
+            )
+            if parsed is not None:
+                parsed["domain"] = "equities"
+                parsed["label"] = f"Equities {horizon}"
+                parsed["file"] = lf.name
+                self._inject_state_extras(parsed, lf)
+                results.append(parsed)
+                # suppress the $0 residual snapshot duplicate — but ONLY when the
+                # ledger had a priced NAV. An unpriced ledger (parsed is None)
+                # leaves the residual visible as a fallback.
+                seen_files.add(residual)
+
         # 2b. Equities horizon-soak variants: paper_equities_<horizon>_state.json
         # (e.g. _250d, _120d). CRITICAL-3 (audit 2026-05-30): these start with
         # `paper_equities_`, NOT `paper_state_`, and aren't in the registry, so
         # the globs above never matched them and the horizon-soak books were
         # invisible on every surface. `seen_files` already holds the bare
-        # `paper_equities_state.json`, so it is not double-counted here.
+        # `paper_equities_state.json` + (2a-eq) any horizon with a value ledger,
+        # so neither is double-counted here. Horizons WITHOUT a ledger (no value
+        # book yet) still surface via their residual snapshot.
         for f in sorted(data_dir.glob("paper_equities_*_state.json")):
             if f.name in seen_files:
                 continue
@@ -434,6 +462,60 @@ class DashboardDataReader:
             )
         else:
             parsed["kill_switch_active"] = False
+
+    @staticmethod
+    def _parse_equities_value_ledger(path: Path | None) -> dict[str, Any] | None:
+        """Parse an equities value-portfolio ledger into the paper-state shape.
+
+        The real equities horizon book lives in
+        ``data/equities_value_<H>d_ledger.json`` (PR #683), not the residual
+        snapshot ``paper_equities_<H>d_state.json`` (which has realized_pnl but
+        NO equity). ``nav_history[-1] = {date, ts, nav, cash, n_holdings}``;
+        ``holdings`` is the open book. Returns ``None`` if the ledger has no
+        priced NAV yet, so the caller falls back to the residual snapshot.
+        """
+        if path is None or not path.is_file():
+            return None
+        try:
+            raw = json.loads(path.read_text())
+        except (json.JSONDecodeError, OSError):
+            return None
+        nav_history = raw.get("nav_history") or []
+        last = nav_history[-1] if nav_history else {}
+        nav = last.get("nav")
+        if nav is None:
+            return None  # unpriced ledger → let the residual snapshot show instead
+        equity_cents = int(round(float(nav) * 100))
+        cash_cents = int(round(float(last.get("cash") or 0.0) * 100))
+        holdings = raw.get("holdings") or {}
+        realized = int(raw.get("realized_cents", 0))
+        first_nav = nav_history[0].get("nav") if nav_history else None
+        initial = int(round(float(first_nav) * 100)) if first_nav else equity_cents
+        total_pnl = equity_cents - initial
+        # nav series → equity sparkline (bounded)
+        pnl_history = [
+            {"equity_cents": int(round(float(h.get("nav") or 0.0) * 100))}
+            for h in nav_history[-64:]
+            if h.get("nav") is not None
+        ]
+        return {
+            "version": None,
+            "initial_equity_cents": initial,
+            "equity_cents": equity_cents,
+            "cash_cents": cash_cents,
+            "realized_pnl_cents": realized,
+            "unrealized_pnl_cents": total_pnl - realized,
+            "total_pnl_cents": total_pnl,
+            "total_pnl_pct": (total_pnl / initial * 100) if initial else 0.0,
+            "trade_count": len(nav_history),  # rebalance cycles (activity proxy)
+            "winning_trades": 0,
+            "win_rate": 0.0,
+            "open_positions": len(holdings),
+            "positions": holdings,
+            "pnl_history": pnl_history,
+            "start_time": None,
+            "kill_switch": {},
+        }
 
     @staticmethod
     def _parse_paper_state(path: Path | None) -> dict[str, Any] | None:
