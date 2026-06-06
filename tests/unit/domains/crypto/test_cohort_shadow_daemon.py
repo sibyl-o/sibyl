@@ -292,15 +292,23 @@ class TestConfigFromToml:
 
 
 class TestDaemonConstruction:
-    def test_requires_predictors(self, tmp_path: Path, decisions_path: Path):
-        with pytest.raises(ValueError, match="at least one predictor"):
-            CohortShadowDaemon(
-                config=_config(tmp_path, decisions_path),
-                price_service=_fake_price_service(),
-                extractor=_fake_extractor(),
-                parser=_fake_parser(),
-                predictors=[],
-            )
+    def test_empty_predictors_constructs_as_noop(self, tmp_path: Path, decisions_path: Path):
+        """0 loaded predictors must NOT raise — the daemon runs no-op cycles.
+
+        Regression (2026-06-05): the runner documents 0 loaded predictors as a
+        valid no-op (artifacts not yet trained), but the constructor used to
+        raise ValueError, so the runner returned 1 and systemd Restart=always
+        crash-looped into a start-limit-hit. The config-level guard (a config
+        with no declared members) still raises — see test_rejects_empty_predictors.
+        """
+        daemon = CohortShadowDaemon(
+            config=_config(tmp_path, decisions_path),
+            price_service=_fake_price_service(),
+            extractor=_fake_extractor(),
+            parser=_fake_parser(),
+            predictors=[],
+        )
+        assert daemon._max_lookback == 0  # max(..., default=0) on empty
 
     def test_max_lookback_captured(self, tmp_path, decisions_path):
         daemon = _build_daemon(tmp_path, decisions_path)

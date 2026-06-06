@@ -131,7 +131,15 @@ class CohortShadowRunner:
         decisions_path: str | Path | None = None,
     ) -> None:
         if not predictors:
-            raise ValueError("CohortShadowRunner requires at least one predictor")
+            # 0 loaded predictors is a valid transient state (model artifacts
+            # not yet trained) — record_contract simply writes no rows. Warn,
+            # don't raise: raising here crash-looped the v17 cohort daemon into
+            # a systemd start-limit-hit (2026-06-05 dashboard fix). The cohort
+            # *config* still must declare members (CohortShadowConfig.from_toml).
+            logger.warning(
+                "CohortShadowRunner built with 0 predictors — record_contract "
+                "will write no rows until model artifacts are trained."
+            )
         # Index predictors by model_id for O(1) lookup. Reject duplicate
         # model_ids at construction — the ledger join key is model_id,
         # so two predictors with the same id would compete for the same

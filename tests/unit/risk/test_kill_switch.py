@@ -460,6 +460,84 @@ class TestKillSwitchCrashRecovery:
         assert event.reason == "daily_loss"
 
 
+class TestTriggerReasonSurvivesRestart:
+    """The trip *reason* must survive the checkpoint round-trip.
+
+    Root cause of the 2026-06-05 stuck NHL/Weather ``reconciliation_escalation``
+    halts: ``snapshot_state`` persisted ``triggered=True`` but NOT the trigger
+    reason, and ``restore_state`` set ``_triggered=True`` without rebuilding the
+    event — so ``last_trigger_reason`` returned ``None`` after any restart. The
+    reconciliation auto-clear (``live_trader._reconciliation_loop``) is gated on
+    ``last_trigger_reason == "reconciliation_escalation"``, so once a daemon
+    restarted (e.g. the post-merge stale-daemon restart hook) the self-heal was
+    dead and the latch stuck forever even after reconciliation went clean.
+    """
+
+    def test_snapshot_captures_trigger_reason(self) -> None:
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.trigger("reconciliation_escalation")
+        snap = ks.snapshot_state()
+        assert snap["trigger_reason"] == "reconciliation_escalation"
+
+    def test_snapshot_reason_is_none_when_untriggered(self) -> None:
+        ks = KillSwitch(initial_equity_cents=100_000)
+        snap = ks.snapshot_state()
+        assert snap["trigger_reason"] is None
+
+    def test_restore_recovers_last_trigger_reason(self) -> None:
+        """The fix: after restore, last_trigger_reason is the persisted reason."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.restore_state({"triggered": True, "trigger_reason": "reconciliation_escalation"})
+        assert ks.is_triggered is True
+        assert ks.last_trigger_reason == "reconciliation_escalation"
+
+    def test_round_trip_preserves_reason_for_autoclear(self) -> None:
+        """The exact stuck-latch scenario: trip → snapshot → restart → restore.
+
+        The restored KillSwitch must report the recon reason so the auto-clear
+        gate (``last_trigger_reason == "reconciliation_escalation"``) passes and
+        the latch can self-heal once reconciliation is clean again.
+        """
+        pre = KillSwitch(initial_equity_cents=100_000)
+        pre.trigger("reconciliation_escalation")
+        snap = pre.snapshot_state()
+
+        post = KillSwitch(initial_equity_cents=100_000)
+        post.restore_state(snap)
+        assert post.is_triggered is True
+        assert post.last_trigger_reason == "reconciliation_escalation"
+
+    def test_restored_reason_does_not_mask_a_real_event(self) -> None:
+        """A live trip after restore takes precedence over the restored reason."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.restore_state({"triggered": True, "trigger_reason": "reconciliation_escalation"})
+        # Operator resets, then a genuine drawdown trips later.
+        ks.reset()
+        assert ks.last_trigger_reason is None
+        event = ks.update_equity(80_000)
+        assert event is not None
+        assert ks.last_trigger_reason == event.reason
+
+    def test_reset_clears_restored_reason(self) -> None:
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.restore_state({"triggered": True, "trigger_reason": "reconciliation_escalation"})
+        ks.reset()
+        assert ks.last_trigger_reason is None
+
+    def test_rebase_clears_restored_reason(self) -> None:
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.restore_state({"triggered": True, "trigger_reason": "reconciliation_escalation"})
+        ks.rebase_for_paper_reset(100_000, today_utc="2026-06-06")
+        assert ks.last_trigger_reason is None
+
+    def test_restore_old_checkpoint_without_reason_is_safe(self) -> None:
+        """Old checkpoints lack trigger_reason — restore must not crash."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.restore_state({"triggered": True, "peak_equity_cents": 90_000})
+        assert ks.is_triggered is True
+        assert ks.last_trigger_reason is None
+
+
 # ============================================================
 # PM #6 — paper-reset re-trip loop regression
 # ============================================================

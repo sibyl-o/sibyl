@@ -419,6 +419,50 @@ class TestPgTripJoin:
         assert h.age_s is not None
         assert 3590 <= h.age_s <= 3610
 
+    def test_pg_join_keys_on_domain_not_display_label(self, halt_dir, monkeypatch):
+        """Regression (2026-06-05): the PG-trip join must key on the canonical
+        ``domain``, NOT the display ``label``.
+
+        The weather ensemble strategy has domain ``weather`` but label
+        ``Weather (Ensemble)``; ``"Weather (Ensemble)".lower()`` != PG domain
+        ``weather``, so keying the lookup on the label missed the join and the
+        dashboard showed a bare ``auto_halt`` with the churning paper-state
+        mtime as a bogus age. The join must use ``ps["domain"]`` and display
+        ``ps["label"]``.
+        """
+        captured: dict[str, Any] = {}
+
+        def _fetch(domains):
+            captured["domains"] = list(domains)
+            return {
+                "weather": {
+                    "reason": "reconciliation_escalation",
+                    "threshold": 3.0,
+                    "value": 3.0,
+                    "halted_at": "2026-06-05T18:10:24+00:00",
+                }
+            }
+
+        monkeypatch.setattr(decision_support, "_fetch_latest_trips_from_pg", _fetch)
+        ps = [
+            {
+                "domain": "weather",
+                "label": "Weather (Ensemble)",
+                "kill_switch_active": True,
+                "state_age_s": 56,
+            }
+        ]
+        out = list_active_halts(paper_states=ps)
+        # Queried PG by canonical domain, not the display label
+        assert captured["domains"] == ["weather"]
+        assert len(out) == 1
+        h = out[0]
+        assert h.strategy == "Weather (Ensemble)"  # display preserves the label
+        assert h.reason == "reconciliation_escalation"  # join succeeded
+        assert h.threshold == 3.0
+        # Age derives from the real PG halted_at, not the misleading mtime "56s"
+        assert h.age_s is not None and h.age_s > 56
+
 
 # ─── HaltContext.to_dict ────────────────────────────────────────────────
 

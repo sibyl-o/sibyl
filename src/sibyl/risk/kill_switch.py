@@ -168,6 +168,12 @@ class KillSwitch:
         self._triggered = False
         self._trigger_event: KillSwitchEvent | None = None
         self._events: list[KillSwitchEvent] = []
+        # Trip reason recovered from a checkpoint when the in-memory trigger
+        # event is not reconstructed on restore (restore_state doesn't fabricate
+        # a full KillSwitchEvent — it has no honest timestamp/value). Consulted
+        # by `last_trigger_reason` so the reconciliation auto-clear gate survives
+        # a daemon restart (2026-06-05 stuck-latch fix).
+        self._restored_trigger_reason: str | None = None
 
     def set_event_bus(self, event_bus: Any | None) -> None:
         """Late-bind the PG event bus (the trader sometimes builds it
@@ -236,8 +242,15 @@ class KillSwitch:
         Null-safe convenience for callers that branch on the trip cause (e.g.
         the reconciliation auto-clear, which only re-arms a
         ``reconciliation_escalation`` latch).
+
+        Falls back to the reason recovered from the checkpoint
+        (``_restored_trigger_reason``) when the in-memory event was not
+        rebuilt on restore — without this the auto-clear gate is dead after
+        a restart and recon latches stick forever (2026-06-05 fix).
         """
-        return self._trigger_event.reason if self._trigger_event else None
+        if self._trigger_event is not None:
+            return self._trigger_event.reason
+        return self._restored_trigger_reason if self._triggered else None
 
     @property
     def events(self) -> list[KillSwitchEvent]:
@@ -434,6 +447,7 @@ class KillSwitch:
         )
         self._triggered = False
         self._trigger_event = None
+        self._restored_trigger_reason = None
         self._consecutive_errors = 0
         self._day_start_equity_cents = self._current_equity_cents
         self._daily_pnl_history.clear()
@@ -488,6 +502,7 @@ class KillSwitch:
         # re-enter the trigger path.
         self._triggered = False
         self._trigger_event = None
+        self._restored_trigger_reason = None
         self._consecutive_errors = 0
         # Rebaseline equity tracking — peak=current eliminates the drawdown
         # delta that caused the original trip.
@@ -560,6 +575,10 @@ class KillSwitch:
         """
         return {
             "triggered": self._triggered,
+            # Persist the trip reason so `last_trigger_reason` survives the
+            # restart — the reconciliation auto-clear gate depends on it
+            # (2026-06-05 stuck-latch fix). None when not triggered.
+            "trigger_reason": self.last_trigger_reason,
             "peak_equity_cents": self._peak_equity_cents,
             "current_equity_cents": self._current_equity_cents,
             "day_start_equity_cents": self._day_start_equity_cents,
@@ -581,6 +600,11 @@ class KillSwitch:
             return
         if "triggered" in state:
             self._triggered = bool(state["triggered"])
+        # Recover the trip reason so the recon auto-clear gate works after a
+        # restart. Only meaningful while triggered; a non-triggered restore
+        # leaves it None (and the property guards on _triggered anyway).
+        if "trigger_reason" in state and state["trigger_reason"]:
+            self._restored_trigger_reason = str(state["trigger_reason"])
         if "peak_equity_cents" in state:
             val = int(state["peak_equity_cents"])
             if val > 0:
@@ -651,6 +675,8 @@ class KillSwitch:
 
         self._triggered = True
         self._trigger_event = event
+        # A live event supersedes any reason recovered from a checkpoint.
+        self._restored_trigger_reason = None
         self._events.append(event)
 
         logger.critical(

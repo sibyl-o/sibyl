@@ -202,7 +202,16 @@ class CohortShadowDaemon:
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         if not predictors:
-            raise ValueError("CohortShadowDaemon requires at least one predictor")
+            # The cohort *config* must declare members (enforced by
+            # CohortShadowConfig.from_toml), but their model artifacts may not
+            # be trained yet. Honor the runner's documented contract: run no-op
+            # cycles (unit stays active(running)) until training fills the gaps,
+            # rather than raising → the runner returns 1 → systemd Restart=always
+            # crash-loops into a start-limit-hit (2026-06-05 dashboard fix).
+            logger.warning(
+                "CohortShadowDaemon built with 0 loaded predictors — cycles "
+                "will be no-ops until model artifacts are trained."
+            )
 
         from sibyl.domains.crypto.cohort_shadow import CohortShadowRunner
 
@@ -221,7 +230,7 @@ class CohortShadowDaemon:
         self._data_store = data_store  # E10: optional supplementary-data source
         self._now_fn = now_fn
         self._sleep_fn = sleep_fn
-        self._max_lookback = max(p.lookback for p in predictors)
+        self._max_lookback = max((p.lookback for p in predictors), default=0)
         # Cached last-good scan: a transient Kalshi outage degrades to a stale
         # contract universe instead of recording zero decisions.
         self._last_markets: list[dict[str, Any]] = []

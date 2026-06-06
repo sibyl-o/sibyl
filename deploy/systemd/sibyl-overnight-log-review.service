@@ -8,16 +8,23 @@ Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 # Runs daily at 05:00 UTC (see .timer). Grabs yesterday's journalctl
-# for every sibyl-* unit, chunks per service, feeds each chunk to the
-# local Ollama 70B, writes data/llm_reports/log_review_{date}.jsonl,
-# and posts a webhook alert if any service scores anomaly >= 70.
+# for every sibyl-* unit, chunks per service, feeds each chunk SERIALLY to
+# the local CPU-only Ollama (default model resolves to llama3.1:8b — there
+# is no 70B pulled), writes data/llm_reports/log_review_{date}.jsonl, and
+# posts a webhook alert if any service scores anomaly >= 70.
 Environment=SIBYL_LLM_BACKEND=ollama
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/overnight_log_review.py \
     --since "24 hours ago" \
     --units "sibyl-*" \
     --output-dir /home/sibyl/sibyl/data/llm_reports \
     --alert-threshold 70
-TimeoutStartSec=3600
+# Was 3600s: the serial per-unit Ollama scan outgrew the 1h budget as the
+# sibyl-* fleet grew (broken nightly since 2026-05-20, producing ZERO output
+# because the jsonl is only written at the end). 14400 (4h) restores headroom
+# as a stopgap. FOLLOW-UP: make the scan incremental (write each unit's result
+# as it completes) and/or curate the unit set so a timeout yields partial
+# output instead of nothing — see the 2026-06-05 dashboard triage.
+TimeoutStartSec=14400
 MemoryMax=2G
 NoNewPrivileges=yes
 PrivateTmp=yes
