@@ -2401,6 +2401,30 @@ paths:
             application/json:
               schema: { type: object, additionalProperties: true }
 
+  /api/portal/pnl/by-sleeve:
+    get:
+      tags: [risk]
+      summary: Per-sleeve PnL attribution (WS-FLY FLY-4)
+      description: |
+        Rolls the canonical PnLAttributor artifact
+        (`data/pnl_attribution.json`) up per book sleeve — equities /
+        futures / commodity / fx / options-overlay — via
+        `PnLAttributor.summarize_by_sleeve`. The N-book orchestrator
+        (FLY-4) allocates capital per sleeve; this is the matching
+        observability. Honest-empty (`status: not_tracked`) until a
+        producer persists the artifact.
+      parameters:
+        - in: query
+          name: period
+          schema: { type: string, enum: [all, daily], default: all }
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+
   /api/portal/rolling-ic:
     get:
       tags: [risk]

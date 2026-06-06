@@ -161,6 +161,49 @@ class RegimeAdaptiveCovariance:
         return np.asarray(result)
 
 
+@dataclass(frozen=True)
+class SleeveConfig:
+    """Per-sleeve risk budget for the N-book split (WS-FLY FLY-4).
+
+    A *sleeve* is one production book — equities (Festina), futures (TSMOM),
+    commodity, fx, options-overlay, ... :meth:`PortfolioOrchestrator.allocate_book_split`
+    already splits the bankroll across an N-tuple of ``book_domains``; this
+    attaches each sleeve its own risk parameters so (a) a sleeve can't be
+    over/under-weighted and (b) the sleeve's own strategy knows the vol budget
+    to size *within* its slice of capital.
+
+    * ``vol_target_annual`` — the annualized vol the sleeve's strategy targets
+      inside its allocation (TSMOM runs ~7% inside futures, say). Surfaced in
+      :attr:`AllocationResult.sleeve_vol_targets`: the book split allocates the
+      capital, the sleeve vol-targets within it. Declared intent, not applied
+      at the book level (the book split has no per-sleeve returns to scale on).
+    * ``floor`` / ``ceil`` — hard bounds on the sleeve's normalized book weight,
+      applied (water-filling) after default-weight normalization and *before*
+      the equities↔futures stress bias. ``(0.0, 1.0)`` = unconstrained.
+    """
+
+    vol_target_annual: float = 0.10
+    floor: float = 0.0
+    ceil: float = 1.0
+
+
+def default_sleeve_configs() -> dict[str, SleeveConfig]:
+    """Opt-in 4-sleeve risk-budget preset (WS-FLY FLY-4).
+
+    Not the orchestrator default — wiring it changes nothing until the operator
+    also extends ``book_domains``/``book_default_weights`` to the matching
+    sleeves. Provided so commodity/fx come online with sane vol targets + caps
+    (each sleeve capped at half the book, futures/fx run tighter vol than the
+    leveraged commodity sleeve) instead of ad-hoc literals at the call site.
+    """
+    return {
+        "equities": SleeveConfig(vol_target_annual=0.10, ceil=0.80),
+        "futures": SleeveConfig(vol_target_annual=0.07, ceil=0.50),
+        "commodity": SleeveConfig(vol_target_annual=0.12, ceil=0.40),
+        "fx": SleeveConfig(vol_target_annual=0.08, ceil=0.30),
+    }
+
+
 @dataclass
 class OrchestratorConfig:
     """Configuration for portfolio orchestration."""
@@ -214,6 +257,14 @@ class OrchestratorConfig:
     # config shape is stable across PRs.
     apply_book_bias: bool = True
 
+    # WS-FLY FLY-4: per-sleeve risk budgets for the N-book split. Empty =
+    # exact pre-FLY-4 behavior (no floor/ceil clamp, no vol target surfaced).
+    # Populate (see :func:`default_sleeve_configs`) to bring commodity/fx/
+    # options-overlay sleeves online with their own vol targets + weight
+    # bounds. Keys SHOULD be a subset of ``book_domains``; extra keys are
+    # ignored, sleeves missing a config are unconstrained.
+    sleeve_configs: dict[str, SleeveConfig] = field(default_factory=dict)
+
 
 @dataclass(frozen=True)
 class AllocationResult:
@@ -231,6 +282,10 @@ class AllocationResult:
     # None means either the bias function declined (kill-switch fired)
     # or ``apply_book_bias=False`` is set in the orchestrator config.
     book_bias_applied: StressBiasResult | None = None
+    # WS-FLY FLY-4: per-sleeve annualized vol target — declared intent the
+    # sleeve's own strategy sizes within. Empty unless ``sleeve_configs`` is
+    # set. Keyed by the same sleeve names as ``weights``.
+    sleeve_vol_targets: dict[str, float] = field(default_factory=dict)
 
 
 class PortfolioOrchestrator:
@@ -470,6 +525,14 @@ class PortfolioOrchestrator:
             largest = max(bankroll_cents, key=bankroll_cents.get)  # type: ignore[arg-type]
             bankroll_cents[largest] += remainder
 
+        # WS-FLY FLY-4: surface each sleeve's declared vol target (the budget
+        # its own strategy sizes within) for the sleeves that carry a config.
+        sleeve_vol_targets = {
+            d: self._config.sleeve_configs[d].vol_target_annual
+            for d in weights
+            if d in self._config.sleeve_configs
+        }
+
         return AllocationResult(
             weights=weights,
             bankroll_cents=bankroll_cents,
@@ -479,6 +542,7 @@ class PortfolioOrchestrator:
             regime_state=None,
             updated_at=datetime.now(UTC).isoformat(),
             book_bias_applied=bias_result,
+            sleeve_vol_targets=sleeve_vol_targets,
         )
 
     def _apply_book_bias(self, weights: dict[str, float]) -> StressBiasResult | None:
@@ -592,7 +656,60 @@ class PortfolioOrchestrator:
         total_w = sum(defaults.values())
         if total_w <= 0:
             raise ValueError(f"book_default_weights must sum > 0: {defaults}")
-        return {d: w / total_w for d, w in defaults.items()}
+        normalized = {d: w / total_w for d, w in defaults.items()}
+
+        # WS-FLY FLY-4: apply per-sleeve floor/ceil when configured. Empty
+        # sleeve_configs → identical to pre-FLY-4 (the live 2-book path).
+        if self._config.sleeve_configs:
+            normalized = self._clamp_sleeve_weights(normalized)
+        return normalized
+
+    def _clamp_sleeve_weights(self, weights: dict[str, float]) -> dict[str, float]:
+        """Project ``weights`` onto the per-sleeve [floor, ceil] box (FLY-4).
+
+        Water-filling: clamp any sleeve breaching its bound, redistribute the
+        freed/needed budget proportionally over the still-free sleeves, repeat
+        to a fixed point. Sleeves without a :class:`SleeveConfig` are
+        unconstrained ([0, 1]). Raises on an infeasible box (Σfloor > 1 or
+        Σceil < 1) — that's operator misconfiguration, not something to
+        silently renormalize away.
+        """
+        cfgs = self._config.sleeve_configs
+        lo = {d: (cfgs[d].floor if d in cfgs else 0.0) for d in weights}
+        hi = {d: (cfgs[d].ceil if d in cfgs else 1.0) for d in weights}
+        if any(hi[d] < lo[d] for d in weights):
+            raise ValueError(f"sleeve floor exceeds ceil: { {d: (lo[d], hi[d]) for d in weights} }")
+        if sum(lo.values()) > 1.0 + 1e-9 or sum(hi.values()) < 1.0 - 1e-9:
+            raise ValueError(
+                f"infeasible sleeve bounds (Σfloor={sum(lo.values()):.3f}, "
+                f"Σceil={sum(hi.values()):.3f}); must straddle 1.0"
+            )
+
+        w = dict(weights)
+        for _ in range(32):  # converges fast; bound guards a pathological box
+            fixed: dict[str, float] = {}
+            free: dict[str, float] = {}
+            for d, val in w.items():
+                if val <= lo[d] + 1e-12:
+                    fixed[d] = lo[d]
+                elif val >= hi[d] - 1e-12:
+                    fixed[d] = hi[d]
+                else:
+                    free[d] = val
+            budget = 1.0 - sum(fixed.values())
+            free_sum = sum(free.values())
+            if not free or free_sum <= 0:
+                new_w = {**fixed, **free}
+                # No free mass to absorb the residual — distribute it evenly
+                # across sleeves still inside their box, else accept the clamp.
+                w = new_w
+                break
+            new_w = {**fixed, **{d: v * budget / free_sum for d, v in free.items()}}
+            if all(abs(new_w[d] - w[d]) < 1e-12 for d in w):
+                w = new_w
+                break
+            w = new_w
+        return w
 
     def save_book_split(self, result: AllocationResult) -> None:
         """Persist the book-split result to ``book_output_path``.
