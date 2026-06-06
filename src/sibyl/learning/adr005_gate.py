@@ -65,6 +65,41 @@ def count_dl_experts(registry_path: str | Path = "models/registry.json") -> int:
         return 0
 
 
+def settlement_stats_from_events(*, window_days: int | None = None) -> tuple[int, int]:
+    """Real ``(settlement_ticks, n_domains)`` from ``sibyl_events`` (ADR-005 §5).
+
+    Counts persisted settlement events and the distinct domains they span — the
+    "settlement-conditioned scoring signal" the §5 maturity check wants. Replaces
+    the historical fail-closed ``(0, 0)`` default so the precondition reflects the
+    real flywheel activity instead of always reading "insufficient".
+
+    Fail-closed by construction: any error (no DB, table absent, permission)
+    returns ``(0, 0)`` so the gate *holds* rather than opening on a bad read —
+    same posture as :func:`count_dl_experts`. ``window_days`` optionally restricts
+    to recent activity (``None`` = all-time).
+    """
+    try:
+        from sibyl.db import get_db
+
+        where = "event_type ILIKE %s"
+        params: list[Any] = ["%settle%"]
+        if window_days is not None:
+            where += " AND created_at >= now() - (%s || ' days')::interval"
+            params.append(str(window_days))
+        with get_db().get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"SELECT count(*), count(DISTINCT domain) FROM sibyl_events WHERE {where}",  # noqa: S608 — fixed predicate, params bound
+                tuple(params),
+            )
+            row = cur.fetchone()
+        if not row:
+            return (0, 0)
+        return (int(row[0] or 0), int(row[1] or 0))
+    except Exception as exc:  # noqa: BLE001 — fail-closed: any error → (0, 0), gate holds
+        logger.warning("adr005 gate: settlement stats read failed: %s", exc)
+        return (0, 0)
+
+
 def evaluate_adr005_preconditions(
     *,
     dl_expert_count_fn: DLExpertCountFn | None = None,
@@ -78,11 +113,13 @@ def evaluate_adr005_preconditions(
     Args:
         dl_expert_count_fn: returns the count of serving DL experts. Defaults to
             :func:`count_dl_experts` (reads ``models/registry.json``).
-        settlement_stats_fn: returns ``(total_ticks, n_domains)``. Defaults to a
-            fail-closed ``(0, 0)`` — production injects a ``sibyl_events`` query.
+        settlement_stats_fn: returns ``(total_ticks, n_domains)``. Defaults to
+            :func:`settlement_stats_from_events` (a fail-closed ``sibyl_events``
+            query) — so the precondition reflects the real flywheel signal, yet
+            still reads ``(0, 0)`` when no DB is reachable (e.g. unit tests).
     """
     count_fn = dl_expert_count_fn or count_dl_experts
-    stats_fn = settlement_stats_fn or (lambda: (0, 0))
+    stats_fn = settlement_stats_fn or settlement_stats_from_events
 
     dl_experts = count_fn()
     settlement_ticks, settlement_domains = stats_fn()
@@ -109,4 +146,5 @@ __all__ = [
     "Adr005PreconditionResult",
     "count_dl_experts",
     "evaluate_adr005_preconditions",
+    "settlement_stats_from_events",
 ]
