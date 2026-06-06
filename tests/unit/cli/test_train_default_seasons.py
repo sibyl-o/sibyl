@@ -27,6 +27,9 @@ def test_val_season_defaults_to_current_year(monkeypatch) -> None:
     from sibyl.cli import training as t
 
     monkeypatch.setattr(t, "_train_mlb", _fake_train_mlb)
+    # Hermetic: no DB in unit env — pin the data-max lookup to "unknown" so
+    # this test exercises the calendar-year fallback path it asserts.
+    monkeypatch.setattr(t, "_resolve_max_completed_season", lambda _domain: None)
 
     t.train_impl(
         domain="mlb",
@@ -105,6 +108,7 @@ def test_explicit_val_season_passes_through(monkeypatch) -> None:
     from sibyl.cli import training as t
 
     monkeypatch.setattr(t, "_train_nhl", _fake_train_nhl)
+    monkeypatch.setattr(t, "_resolve_max_completed_season", lambda _domain: None)
 
     t.train_impl(
         domain="nhl",
@@ -175,6 +179,7 @@ def test_val_season_advances_when_clock_moves(monkeypatch) -> None:
         seen.append(kwargs.get("val_season"))
 
     monkeypatch.setattr(t, "_train_mlb", _fake_train_mlb)
+    monkeypatch.setattr(t, "_resolve_max_completed_season", lambda _domain: None)
 
     class _FrozenDatetime(datetime):
         @classmethod
@@ -237,3 +242,113 @@ def test_val_season_advances_when_clock_moves(monkeypatch) -> None:
         t.train_impl(**common_kwargs)
 
     assert seen == [2027]
+
+
+# ── 2026-06-05 NFL-offseason clamp ──────────────────────────────────────────
+
+
+def test_clamp_val_season_pure() -> None:
+    """The pure resolver: explicit passes through; default clamps to the data
+    max; unknown max keeps the calendar year."""
+    from sibyl.cli.training import _clamp_val_season
+
+    # Explicit operator override always wins, even past the data max.
+    assert _clamp_val_season(2030, 2026, 2025) == 2030
+    # Default in the NFL offseason: calendar year 2026, data only to 2025.
+    assert _clamp_val_season(None, 2026, 2025) == 2025
+    # Default when data is current: no clamping.
+    assert _clamp_val_season(None, 2026, 2026) == 2026
+    # Data max unknown (non-sports / DB down): keep the calendar year.
+    assert _clamp_val_season(None, 2026, None) == 2026
+
+
+def test_resolve_max_completed_season_unsupported_domain() -> None:
+    """Non-sports domains short-circuit to None without touching the DB."""
+    from sibyl.cli.training import _resolve_max_completed_season
+
+    assert _resolve_max_completed_season("crypto") is None
+    assert _resolve_max_completed_season("equities") is None
+
+
+def test_offseason_clamps_val_season_and_window(monkeypatch) -> None:
+    """The regression (driven via the MLB path since the clamp lives in shared
+    train_impl code): an offseason calendar year 2026 with data only to 2025
+    must clamp val_season to 2025 and anchor the rolling window to it, so the
+    temporal-validation split is non-empty instead of raising. This is the
+    exact mechanism behind the NFL weekly-retrain failure."""
+    from sibyl.cli import training as t
+
+    captured: dict[str, object] = {}
+
+    def _fake_train_mlb(**kwargs):
+        captured["val_season"] = kwargs.get("val_season")
+        captured["seasons"] = kwargs.get("seasons")
+
+    monkeypatch.setattr(t, "_train_mlb", _fake_train_mlb)
+    # Data only complete through 2025 (the offseason gap the NFL retrain hit).
+    monkeypatch.setattr(t, "_resolve_max_completed_season", lambda _domain: 2025)
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 6, 5, tzinfo=tz)
+
+    with patch("datetime.datetime", _FrozenDatetime):
+        t.train_impl(
+            domain="mlb",
+            seasons=None,
+            val_season=None,
+            output=None,
+            data_dir="data/crypto",
+            mlflow=False,
+            experiment="x",
+            tune=False,
+            include_fg=False,
+            use_boruta=False,
+            use_rfe_stability=False,
+            denoise=False,
+            compute_pbo=False,
+            use_target_perm=False,
+            use_frac_diff=False,
+            regime_moe=False,
+            regime_conformal=False,
+            sample_uniqueness=False,
+            cusum_features=False,
+            tail_augment=False,
+            use_tft=False,
+            use_chronos=False,
+            use_neural_regime=False,
+            use_itransformer=False,
+            use_patch_tst=False,
+            use_mamba=False,
+            use_kan=False,
+            use_diffusion=False,
+            use_transformer_xl=False,
+            use_fincast=False,
+            use_gnn=False,
+            use_wavenet=False,
+            use_neural_stacker=False,
+            use_pretrain=False,
+            pretrain_only=False,
+            target_mode="outcome",
+            nan_filter=False,
+            use_consensus=False,
+            v6=False,
+            universe_file=None,
+            feature_allowlist_file=None,
+            bayesian=False,
+            bayesian_test=False,
+            horizon=252,
+            ranker="lambdarank",
+            preset="v8",
+            expanding=False,
+            causal=False,
+            multi_horizon=False,
+        )
+
+    assert captured["val_season"] == 2025
+    seasons = [int(s) for s in str(captured["seasons"]).split(",")]
+    assert seasons == [2021, 2022, 2023, 2024, 2025]
+    # The holdout season must be in the training-data window, else the split
+    # is empty and the trainer raises (the exact offseason failure).
+    assert 2025 in seasons

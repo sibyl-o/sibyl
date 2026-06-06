@@ -305,16 +305,32 @@ def list_active_halts(
             seen.add(strategy)
 
     # --- source 2 + 3: paper states joined to PG trip rows ---
-    tripped: list[tuple[str, dict[str, Any]]] = [
-        ((ps.get("label") or ps.get("domain") or "?"), ps)
+    # Each tripped entry carries the CANONICAL domain (PG join key) and the
+    # human LABEL (display name) separately. Keying the PG lookup on the
+    # display label was the 2026-06-05 bug: the weather-ensemble label
+    # "Weather (Ensemble)".lower() != PG domain "weather", so the join missed
+    # and the panel showed a bare "auto_halt" with the paper-state mtime as a
+    # bogus age. ``read_paper_states`` always sets both ``domain`` and
+    # ``label`` from ``_PAPER_STATE_REGISTRY``; older callers that pass only a
+    # label still work via the ``or label`` fallback (label.lower() == domain
+    # for the simple sports/crypto cases).
+    tripped: list[tuple[str, str, dict[str, Any]]] = [
+        (
+            (ps.get("domain") or ps.get("label") or "?"),  # join key (canonical)
+            (ps.get("label") or ps.get("domain") or "?"),  # display name
+            ps,
+        )
         for ps in (paper_states or [])
         if ps.get("kill_switch_active")
     ]
-    unseen_domains = [s for s, _ in tripped if s not in seen]
-    pg_trips = _fetch_latest_trips_from_pg(unseen_domains)
+    # Dedup against source-1 halt files by DISPLAY name (matches prior
+    # behavior — halt-file strategy names align with labels); query PG by
+    # canonical domain.
+    unseen = [(dom, label) for dom, label, _ in tripped if label not in seen]
+    pg_trips = _fetch_latest_trips_from_pg([dom for dom, _ in unseen])
 
-    for strategy, ps in tripped:
-        if strategy in seen:
+    for domain, label, ps in tripped:
+        if label in seen:
             continue
 
         # Paper-state mtime is the upper-bound for trigger time when no PG row exists.
@@ -322,8 +338,8 @@ def list_active_halts(
             int(ps["state_age_s"]) if isinstance(ps.get("state_age_s"), (int, float)) else None
         )
 
-        # PG stores lowercase domain; paper-state labels are Title-Cased.
-        trip = pg_trips.get(strategy.lower())
+        # PG stores lowercase canonical domain; join on it (not the label).
+        trip = pg_trips.get(domain.lower())
         if trip:
             reason = trip.get("reason") or "auto_halt"
             halted_at = trip.get("halted_at")
@@ -332,7 +348,7 @@ def list_active_halts(
                 age_s = ps_age_s
             out.append(
                 _build_halt_context(
-                    strategy=strategy,
+                    strategy=label,
                     reason=reason,
                     halted_at=halted_at,
                     age_s=age_s,
@@ -345,7 +361,7 @@ def list_active_halts(
             # No PG row — fall back to the original auto_halt synthesis.
             out.append(
                 _build_halt_context(
-                    strategy=strategy,
+                    strategy=label,
                     reason="auto_halt",
                     halted_at=None,
                     age_s=ps_age_s,

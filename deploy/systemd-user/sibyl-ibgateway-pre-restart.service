@@ -5,6 +5,13 @@ Documentation=https://github.com/raold/sibyl/blob/main/docs/postmortems/2026-05-
 # another reason, this timer should no-op rather than start it.
 After=ibgateway.service
 Requires=ibgateway.service
+# Disable the start-rate limiter for this once-daily oneshot. The
+# Requires=-propagated SIGTERM (see the SuccessExitStatus note below) tripped
+# systemd's default StartLimitBurst even at NRestarts=0, leaving the unit in
+# Result=start-limit-hit / "failed" on the dashboard despite the restart
+# completing successfully (2026-06-05 dashboard fix). A daily timer can never
+# legitimately exceed a start rate, so the limiter only produces false reds.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

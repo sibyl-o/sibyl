@@ -5,6 +5,13 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# Run as the operator, not root: the Claude Code CLI reads its credentials +
+# config from $HOME/.claude, and root (/root) has none — so before this the
+# LLM path always fast-failed "Not logged in" and the digest silently fell
+# back to the heuristic (used_llm=false). As sibyl, HOME=/home/sibyl and the
+# CLI finds /home/sibyl/.claude/.credentials.json (2026-06-05 dashboard fix).
+User=sibyl
+Group=sibyl
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 # Route through Claude Code CLI (subscription-billed, Max) instead of
@@ -13,16 +20,27 @@ WorkingDirectory=/home/sibyl/sibyl
 # directly at it.
 Environment=SIBYL_CLAUDE_BACKEND=cli
 Environment=SIBYL_CLAUDE_CLI_BIN=/home/sibyl/.local/bin/claude
+# Keep the CLI shim's own subprocess timeout strictly BELOW TimeoutStartSec so
+# a slow `claude --print` trips the shim's TimeoutExpired (→ graceful heuristic
+# fallback at analyst.py) before systemd SIGTERMs the unit. Previously both
+# were 120s — a dead heat that systemd won, hard-killing the run (2026-06-05).
+Environment=SIBYL_CLAUDE_CLI_TIMEOUT=90
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl supervisor digest
 Nice=10
-TimeoutStartSec=120
+# Was 120s — equal to the CLI shim timeout, so a slow run was SIGTERM'd by
+# systemd before the shim could fall back. 600 mirrors sibyl-festina-run.
+TimeoutStartSec=600
 MemoryMax=4G
 NoNewPrivileges=true
 ProtectSystem=strict
 # Note: do NOT set ProtectHome=yes — venv lives under /home/sibyl and
 # systemd would then hide the sibyl executable path (see the same trap
 # in sibyl-festina-run.service).
-ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/reports /home/sibyl/sibyl/models /home/sibyl/sibyl/logs
+# /home/sibyl/.claude is writable so the Claude Code CLI can read its
+# credentials and persist its config/session cache (it self-migrates config
+# on version bumps); without it ProtectSystem=strict makes the dir read-only
+# and the CLI errors instead of running.
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/reports /home/sibyl/sibyl/models /home/sibyl/sibyl/logs /home/sibyl/.claude
 ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
 StandardOutput=journal
 StandardError=journal

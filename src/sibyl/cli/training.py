@@ -988,6 +988,68 @@ def _train_equities(
                 )
 
 
+# Per-domain "completed game" predicates, mirroring each trainer's
+# _query_completed_games. Used to clamp the default val_season to the latest
+# season that actually has data, so an offseason calendar year doesn't select
+# an empty temporal-validation split. Table/predicate strings are constants
+# (never user input) — safe to interpolate.
+_COMPLETED_SEASON_QUERY: dict[str, tuple[str, str]] = {
+    "nfl": ("games", "game_type = 'REG'"),
+    "mlb": ("mlb_games", "status = 'Final'"),
+    "nhl": ("nhl_games", "game_state = 'OFF' AND game_type = 'R'"),
+}
+
+
+def _resolve_max_completed_season(domain: str) -> int | None:
+    """Latest season with completed games for a sports domain (fail-soft).
+
+    Returns ``None`` for non-sports domains or on any DB error, so callers
+    fall back to the calendar-year default. This is what lets the NFL weekly
+    retrain stop failing during the Jan–Aug offseason: the calendar year
+    (e.g. 2026) has no completed games yet, so ``val_season=2026`` would empty
+    the validation split (``ValueError: Validation set is empty``).
+    """
+    spec = _COMPLETED_SEASON_QUERY.get(domain)
+    if spec is None:
+        return None
+    table, predicate = spec
+    try:
+        from sibyl.db import SibylDatabase
+
+        db = SibylDatabase.from_env()
+        rows = db.fetch_all(
+            f"SELECT MAX(season) FROM {table} "  # noqa: S608 — constants, not user input
+            f"WHERE {predicate} AND home_score IS NOT NULL AND away_score IS NOT NULL"
+        )
+        if rows and rows[0] and rows[0][0] is not None:
+            return int(rows[0][0])
+    except Exception:
+        # Fail-soft: DB unreachable / table missing → caller keeps the
+        # calendar-year default. Never block a retrain on this lookup.
+        return None
+    return None
+
+
+def _clamp_val_season(
+    requested: int | None,
+    now_year: int,
+    max_completed: int | None,
+) -> int:
+    """Resolve the default validation season.
+
+    An explicit ``--val-season`` passes through untouched. Otherwise default
+    to the calendar year but never advance past the latest season with
+    completed data (``max_completed``) — the NFL offseason calendar year has
+    no games, which would empty the temporal-validation split. When the data
+    max is unknown (non-sports domain or DB down) keep the calendar year.
+    """
+    if requested is not None:
+        return requested
+    if max_completed is not None:
+        return min(now_year, max_completed)
+    return now_year
+
+
 def train_impl(
     domain: str,
     seasons: str | None,
@@ -1089,13 +1151,28 @@ def train_impl(
     # output until val_season was bumped manually). Crypto path consumes
     # val_season only when val_window_days is unset; equities/weather
     # ignore both (their splits are anchored to data dates).
+    #
+    # 2026-06-05 NFL-offseason fix: the calendar year leads the data by a full
+    # season for NFL during Jan–Aug (the 2026 season starts ~September), so a
+    # raw calendar-year default emptied the temporal-validation split and the
+    # weekly retrain failed every Tuesday. Clamp the *default* to the latest
+    # season with completed data (fail-soft; explicit --val-season untouched),
+    # and anchor the rolling window to the resolved season.
     from datetime import UTC, datetime
 
     _now_year = datetime.now(UTC).year
-    if val_season is None:
-        val_season = _now_year
+    _val_was_explicit = val_season is not None
+    val_season = _clamp_val_season(val_season, _now_year, _resolve_max_completed_season(domain))
+    if not _val_was_explicit and val_season != _now_year:
+        console.print(
+            f"[dim]val_season clamped to latest completed season "
+            f"[cyan]{val_season}[/] (calendar year {_now_year} has no completed "
+            f"{domain} data yet)[/]"
+        )
     if seasons is None:
-        seasons = ",".join(str(y) for y in range(_now_year - 4, _now_year + 1))
+        # Rolling 5-season window ending at the (resolved) validation season,
+        # so training data always precedes the holdout even after clamping.
+        seasons = ",".join(str(y) for y in range(val_season - 4, val_season + 1))
 
     # Economics is Bayesian-only (no XGBoost model)
     if domain == "economics":

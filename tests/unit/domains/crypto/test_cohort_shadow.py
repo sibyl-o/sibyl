@@ -82,9 +82,11 @@ def _read_jsonl(path: Path) -> list[dict]:
 
 
 class TestConstruction:
-    def test_requires_at_least_one_predictor(self):
-        with pytest.raises(ValueError, match="at least one predictor"):
-            CohortShadowRunner(predictors=[])
+    def test_empty_predictors_is_noop_not_error(self):
+        """0 predictors must construct (no-op) — see the 2026-06-05 fix: raising
+        crash-looped the v17 cohort daemon into a systemd start-limit-hit."""
+        runner = CohortShadowRunner(predictors=[])
+        assert runner.model_ids == ()
 
     def test_rejects_duplicate_model_ids(self):
         with pytest.raises(ValueError, match="duplicate predictor"):
