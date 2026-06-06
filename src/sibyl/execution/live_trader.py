@@ -2847,6 +2847,13 @@ class LiveTrader:
                                 "strategy": sig_data.get("strategy", ""),
                                 "domain": domain,
                                 "confidence": sig_data.get("confidence"),
+                                # Carry model_id so the per-domain settlement
+                                # poller (settle_binary_outcomes) attributes the
+                                # outcome row to the model that predicted it,
+                                # rather than the domain-level default.
+                                "model_id": sig_data.get("model_id")
+                                or self._config.tournament_model_id
+                                or None,
                             }
                             with open(settle_path, "a") as f:
                                 f.write(json.dumps(record, default=str) + "\n")
