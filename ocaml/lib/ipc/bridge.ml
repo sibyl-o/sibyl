@@ -163,6 +163,25 @@ let read_json ~path ~of_yojson =
      | Error (`Other msg) -> Error msg)
   | Error (`Other msg) -> Error msg
 
+(* ── Option execution intents (Intent-Ack: OCaml is the brain) ── *)
+
+(** Write an [option_intent] to [order_intent_<intent_id>.json].
+
+    The brain half of the Intent-Ack protocol (Phase 3 WS-D): OCaml computes the
+    option order and writes the intent here, never calling a broker. The Python
+    [OptionExecutionEngine] reads it, enforces idempotency / TTL / stale-spot /
+    risk, executes, and writes a matching [order_ack_<intent_id>.json]. Compact
+    JSON to match the #798 cross-language parity golden. *)
+let write_option_intent t (intent : Message.option_intent) =
+  let content = Yojson.Safe.to_string (Message.yojson_of_option_intent intent) in
+  let name = sprintf "order_intent_%s.json" intent.intent_id in
+  atomic_write ~path:(path_of t name) ~content
+
+(** Read the ack Python wrote for [intent_id] (None until the engine acks). *)
+let read_option_ack t ~intent_id =
+  let name = sprintf "order_ack_%s.json" intent_id in
+  read_json ~path:(path_of t name) ~of_yojson:Message.option_ack_of_yojson
+
 (* ── Position ledger ─────────────────────────── *)
 
 let write_positions t (ledger : Message.position_ledger) =

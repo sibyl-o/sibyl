@@ -84,6 +84,24 @@ let test_ack_roundtrip () =
   let b = Sibyl_ipc.Message.option_ack_of_yojson (Sibyl_ipc.Message.yojson_of_option_ack a) in
   Alcotest.(check bool) "ack roundtrip" true (Poly.equal a b)
 
+(* The brain half: Bridge.write_option_intent writes order_intent_<id>.json that
+   the Python OptionExecutionEngine reads — round-trip it through the file. *)
+let test_bridge_writes_intent_file () =
+  let dir =
+    Core_unix.mkdtemp (Stdlib.Filename.get_temp_dir_name () ^/ "sibyl-dx-intent-test")
+  in
+  let bridge = Sibyl_ipc.Bridge.create ~base_dir:dir () in
+  let intent = sample_intent () in
+  (match Sibyl_ipc.Bridge.write_option_intent bridge intent with
+   | Ok () -> ()
+   | Error e -> Alcotest.failf "write_option_intent failed: %s" e);
+  let path = dir ^/ Printf.sprintf "order_intent_%s.json" intent.intent_id in
+  Alcotest.(check bool) "intent file exists" true (Sys_unix.file_exists_exn path);
+  let parsed =
+    Sibyl_ipc.Message.option_intent_of_yojson (Yojson.Safe.from_string (In_channel.read_all path))
+  in
+  Alcotest.(check bool) "file round-trips to the same intent" true (Poly.equal intent parsed)
+
 let () =
   Alcotest.run
     "option_intent"
@@ -95,5 +113,6 @@ let () =
     ; ( "roundtrip"
       , [ Alcotest.test_case "intent" `Quick test_intent_roundtrip
         ; Alcotest.test_case "ack" `Quick test_ack_roundtrip
+        ; Alcotest.test_case "bridge_writes_intent_file" `Quick test_bridge_writes_intent_file
         ] )
     ]

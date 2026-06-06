@@ -54,6 +54,14 @@ EXPECTED_VERSIONS: dict[str, int] = {
     "signal_queue": 2,
     "regime_ipc": 2,
     "vol_regime_ipc": 2,
+    # Phase 3 WS-D (2026-06-05): the Intent-Ack option-execution wire contract
+    # (PR #798). option_intent flows OCaml→Python (the brain writes
+    # order_intent_<id>.json, the OptionExecutionEngine reads), option_ack
+    # Python→OCaml. Both defined 1:1 in message.{py,ml} + a byte-for-byte
+    # cross-language parity test; registered here so version drift surfaces at
+    # startup like every other message type.
+    "option_intent": 1,
+    "option_ack": 1,
 }
 
 
