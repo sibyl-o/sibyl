@@ -58,13 +58,18 @@ class ReconcileTarget:
 # Default set: production-live paths only. Pure-simulation paper traders
 # (where the "exchange" is just a PaperMarketClient) reconcile to themselves
 # and don't need a daily check. Add an entry here when a domain goes live.
-DEFAULT_TARGETS: tuple[ReconcileTarget, ...] = (
-    ReconcileTarget(
-        name="equities_alpaca",
-        config_path="/etc/sibyl/paper_equities.toml",
-        domain="equities",
-    ),
-)
+#
+# RETIRED 2026-06-06: the former ``equities_alpaca`` target is gone. Equities
+# moved off Alpaca to Public.com (PR #680 flipped paper_equities.toml to
+# exchange="paper") and the live Festina equities book is now covered by the
+# unified ``sibyl-positions-reconcile`` (positions_reconcile.py). The legacy
+# target compared an orphan ``paper_equities_state.json`` snapshot against
+# Festina's idle shared Alpaca paper account, producing a permanent spurious
+# position-mismatch (equity reconciled to 0.11%; no money at risk). Re-adding
+# it as exchange="paper" would NOT help — reconcile_one does not skip paper
+# configs, so it would compare the $98k checkpoint against a fresh $25k
+# PaperMarketClient (a worse mismatch). See docs/SESSION_LOG.md 2026-06-06.
+DEFAULT_TARGETS: tuple[ReconcileTarget, ...] = ()
 
 
 def _data_root() -> Path:
@@ -102,6 +107,7 @@ def _append_history(
     n_mismatches: int,
     balance_diff_cents: int,
     internal_empty: bool = False,
+    escalation_exempt: bool = False,
 ) -> None:
     """Append one outcome line to the per-target history JSONL.
 
@@ -113,6 +119,16 @@ def _append_history(
     uses it to refuse auto-halting on this signal (2026-05-28; see the
     equities_alpaca false-halt + PR #430/#431's mirror guard in the
     LiveTrader reconciler).
+
+    ``escalation_exempt`` GENERALIZES that guard (2026-06-06): True when the
+    ONLY discrepancy is position-level while the balance leg reconciles within
+    tolerance — in EITHER direction (empty-internal/populated-exchange OR the
+    inverse populated-internal/empty-exchange that the equities_alpaca red hit).
+    Such a round is surfaced (the per-run alert in reconciliation_report still
+    fires) but does NOT auto-halt: equity reconciles, and a balance-clean
+    position mismatch is either a snapshot/adoption artifact OR a real
+    liquidation — neither warrants an automatic trading halt, both warrant
+    operator review. A genuine equity (balance) divergence is NOT exempt.
     """
     path = _history_path(target_name)
     try:
@@ -124,6 +140,7 @@ def _append_history(
             "n_mismatches": int(n_mismatches),
             "balance_diff_cents": int(balance_diff_cents),
             "internal_empty": bool(internal_empty),
+            "escalation_exempt": bool(escalation_exempt),
         }
         with path.open("a") as f:
             f.write(json.dumps(row) + "\n")
@@ -191,19 +208,31 @@ def _check_escalation(
     if not all_failed:
         return False
 
-    # Empty-internal-book guard (2026-05-28, defense-in-depth with PR
-    # #430/#431's LiveTrader-reconciler guard). If EVERY non-clean round
-    # was driven by an empty internal book vs a populated exchange, this
-    # is an adoption/ghost pattern (or a checkpoint-schema regression like
-    # the equities_alpaca `qty`/`quantity` mismatch) — NOT real drift.
-    # Never auto-halt on it; surface a warning instead so the operator
-    # investigates the checkpoint, not a phantom position discrepancy.
-    if all(row.get("internal_empty", False) for row in rows):
+    # Escalation-exemption guard. If EVERY non-clean round was a
+    # position-only mismatch whose balance leg reconciled within tolerance,
+    # do NOT auto-halt — equity agrees, so this is a snapshot/adoption
+    # artifact OR a real liquidation, neither of which an automatic trading
+    # halt is the right response to (both want operator review, which the
+    # per-run reconciliation alert already surfaced).
+    #
+    # ``escalation_exempt`` (2026-06-06) covers BOTH directions
+    # (empty-internal/populated-exchange AND the inverse populated-internal/
+    # empty-exchange that pinned equities_alpaca red). ``internal_empty`` is
+    # the legacy one-sided flag — honored as a fallback so history rows
+    # written before ``escalation_exempt`` existed still suppress the old
+    # empty-internal case. A balance (equity) divergence sets neither flag,
+    # so genuine drift still escalates.
+    def _exempt(row: dict) -> bool:
+        return bool(row.get("escalation_exempt") or row.get("internal_empty"))
+
+    if all(_exempt(row) for row in rows):
         logger.warning(
             "Reconciliation: %s had %d consecutive non-clean rounds but ALL "
-            "had an empty internal book vs a populated exchange — skipping "
-            "escalation (adoption/ghost or checkpoint-schema issue, not drift). "
-            "Check the paper checkpoint, not the exchange.",
+            "were position-only mismatches with the balance leg reconciling "
+            "(equity agrees) — NOT auto-halting. This is a snapshot/adoption "
+            "artifact or a real liquidation; the per-run alert already flagged "
+            "it for operator review. Investigate the checkpoint/broker positions, "
+            "not a phantom equity discrepancy.",
             target_name,
             threshold,
         )
@@ -279,6 +308,9 @@ async def reconcile_one(target: ReconcileTarget) -> tuple[str, bool, str]:
         # Empty internal book + at least one exchange position = the
         # adoption/ghost pattern the escalation guard refuses to halt on.
         internal_empty=(not report.internal_positions and bool(report.exchange_positions)),
+        # Position-only mismatch with the balance leg reconciling (either
+        # direction) — surfaced via the per-run alert but not auto-halted.
+        escalation_exempt=(bool(report.position_mismatches) and report.balance_clean),
     )
 
     summary = (

@@ -28,11 +28,24 @@ import json
 import logging
 import os
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
+
+# A broker-reconcile verdict older than this is no longer a CURRENT signal —
+# a retired or stalled reconcile job (e.g. the now-removed equities_alpaca
+# target) would otherwise leave its last row frozen and pin this soak red
+# indefinitely. Past the window, treat the broker leg as "no verdict" (None).
+BROKER_LEG_STALE_DAYS = 2
+
+# domain → daily_reconcile target name for the snapshot↔broker leg. Empty since
+# 2026-06-06: equities_alpaca was RETIRED (equities moved to Public.com, covered
+# by the unified positions-reconcile). Register a domain here when a broker-backed
+# book goes live AND daily_reconcile.DEFAULT_TARGETS gains the matching target.
+_BROKER_LEG_TARGETS: dict[str, str] = {}
 
 
 def _data_dir() -> Path:
@@ -108,7 +121,9 @@ _DEFAULT_EXCLUDED: dict[str, str] = {
 }
 
 
-def _broker_leg(domain: str, data_dir: Path) -> dict[str, Any] | None:
+def _broker_leg(
+    domain: str, data_dir: Path, *, now: datetime | None = None
+) -> dict[str, Any] | None:
     """Read the latest broker-reconciliation verdict for a domain (phase 4).
 
     The fold-vs-snapshot leg is what this soak computes directly; the
@@ -119,10 +134,11 @@ def _broker_leg(domain: str, data_dir: Path) -> dict[str, Any] | None:
 
     Returns the latest history row ({clean, balance_diff_cents, ...}) or None
     when no reconciliation has run for this domain (most paper books have no
-    broker leg; only broker-backed books like equities-Alpaca do).
+    broker leg; only broker-backed books do) OR when the latest verdict is
+    STALE (> ``BROKER_LEG_STALE_DAYS`` old) — a frozen verdict from a retired
+    or stalled reconcile job must not pin this soak red forever.
     """
-    # domain → reconcile target name. Only broker-backed books have a target.
-    target = {"equities": "equities_alpaca"}.get(domain)
+    target = _BROKER_LEG_TARGETS.get(domain)
     if target is None:
         return None
     hist = data_dir / "reconciliation" / target / "_history.jsonl"
@@ -135,6 +151,25 @@ def _broker_leg(domain: str, data_dir: Path) -> dict[str, Any] | None:
         row = json.loads(lines[-1])
     except (OSError, ValueError):
         return None
+    # Staleness guard: ignore a verdict older than BROKER_LEG_STALE_DAYS so a
+    # frozen last-row from a stopped reconcile job can't pin the soak red.
+    ts_raw = row.get("ts") or row.get("date")
+    if ts_raw:
+        try:
+            ts = datetime.fromisoformat(str(ts_raw))
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=UTC)
+            cur = now or datetime.now(UTC)
+            if (cur - ts).days > BROKER_LEG_STALE_DAYS:
+                logger.debug(
+                    "broker leg for %s is stale (%s, > %dd) — ignoring",
+                    domain,
+                    ts_raw,
+                    BROKER_LEG_STALE_DAYS,
+                )
+                return None
+        except ValueError:
+            pass  # unparseable timestamp → fall through and use the row
     return {
         "clean": bool(row.get("clean")),
         "balance_diff_cents": int(row.get("balance_diff_cents") or 0),

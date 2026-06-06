@@ -217,3 +217,39 @@ async def test_dollar_floor_applies_to_tiny_book(tmp_path: Path) -> None:
     )
     report = await reconciler.run()
     assert report.clean is True
+
+
+@pytest.mark.asyncio
+async def test_balance_clean_separates_position_only_mismatch(tmp_path: Path) -> None:
+    """The equities_alpaca scenario: internal book holds 9, exchange holds 0,
+    but equity reconciles within tolerance. ``clean`` is False (positions
+    diverge) yet ``balance_clean`` is True — the flag the escalation guard uses
+    to NOT auto-halt on a position-only/equity-clean mismatch."""
+    cp = _state_with_equity(
+        tmp_path,
+        positions={"AXON": {"quantity": 1}, "CPRT": {"quantity": 15}},
+        equity_cents=9_847_243,
+    )
+    # Exchange flat (0 positions) but balance agrees within $112 (< 1% of $98k).
+    client = _FakeClient([], balance_cents=9_858_445)
+    reconciler = DailyReconciler(
+        client=client, checkpoint_path=str(cp), output_dir=str(tmp_path / "out")
+    )
+    report = await reconciler.run()
+    assert len(report.position_mismatches) == 2
+    assert report.clean is False  # positions diverge
+    assert report.balance_clean is True  # but equity reconciles
+
+
+@pytest.mark.asyncio
+async def test_balance_clean_false_on_equity_divergence(tmp_path: Path) -> None:
+    """A genuine equity gap sets balance_clean False (so the escalation guard
+    does NOT exempt it — real drift still halts)."""
+    cp = _state_with_equity(tmp_path, positions={}, equity_cents=9_842_575)
+    client = _FakeClient([], balance_cents=9_842_575 + 500_000)  # +$5k
+    reconciler = DailyReconciler(
+        client=client, checkpoint_path=str(cp), output_dir=str(tmp_path / "out")
+    )
+    report = await reconciler.run()
+    assert report.balance_clean is False
+    assert report.clean is False
