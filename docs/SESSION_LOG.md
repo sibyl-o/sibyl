@@ -35,6 +35,68 @@ Corrective follow-up to #771 (closed green by #772's log-reseed). #772 treated t
 - **Headless equities_value ledger mirror**: the cohort dollar ledger now accrues integer-cent realized + emits gated shadow adjustments under a distinct `equities_value_*` domain; soak/seed discover these as realized-residual books — so the soak validates each cohort's *actual* trading, not the near-empty PnLTracker.
 - **Cleanup tooling**: `scripts/repair_mesm26_contamination.py` (excise the lot, restore the `cash+open_cost−realized==initial` invariant, idempotent, backups, verify-on-reload) + `docs/runbooks/mesm26_contamination_cleanup.md` (pin source → resolve double-units → repair → delete rows → re-reseed via #772's tool → verify soak).
 
+### 2026-06-04/05 — Futures/options/strategies audit → 4 activation workstreams (PRs #762/#776/#786/#787 + hotfix #789)
+
+A 7-agent audit (state of futures, OCaml-DX, options, the crypto/equities unified-derivatives
+question, forex/commodities feasibility, per-domain strategy coverage) + verification of 4
+"unwired" items spun out **four independent workstreams**, each run through a full
+brainstorm → spec → plan → subagent-driven-execute → review cycle (specs/plans under
+`docs/superpowers/`). Headline finding: the system is "built, not deployed" — most gaps are
+wiring/deploy, not missing architecture.
+
+**A — cleanup + earnings-straddle activation (#762).** Verified all 4 unwired items (a prior
+`docs/audits/dead-code-audit-2026-06-04.md` corroborated). Activated the OCaml
+`earnings_straddle` (no OCaml change — selector already at `main.ml:759`): new
+`configs/paper_alpaca_earnings_straddle.toml` (10 single names, $50k) + `sibyl-earnings-calendar.{service,timer}`
+(FMP producer) + `sibyl-dx-paper-earnings-straddle.service`. Parked `garleanu_pedersen.py` /
+`model_performance.py` / `pead_options.py` with EXPERIMENTAL-NOT-WIRED banners (no deletion).
+Removed the dead `sibyl-model-server.service` (no-op crash-loop) + corrected its ADR-005
+misattribution; kept the serving scaffold.
+
+**B — commodity/FX TSMOM paper sleeve (#776 + #789).** A separate isolated $500k book trading
+8 roots (CL/NG/GC/SI/HG/ZC/ZS/6E) via the family-agnostic `TSMOMStrategy` at a conservative
+7% vol target: `configs/paper_futures_commodity.toml` + user-scope
+`sibyl-paper-futures-commodity.service` + dashboard entry. Dropped the audit's parser-whitelist
+step after verifying `can_handle` is a no-op for the real `ESM26` contract format (parser-format
+bug documented as a follow-up). **Hotfix #789:** `max_total_exposure_pct` 2.0→1.0 — the
+framework validates `max_exposure_pct ∈ (0,1]` at trader construction (`position_limits.py:60`),
+which the tomllib-only test missed; it crash-looped on first deploy. Live on gmk + trading.
+
+**C — weather strategies + forecast feeder (#786).** Fixed a foundational bug —
+`WeatherForecastService.refresh()` is never called in production, so every weather strategy +
+the existing directional book ran blind on static config. New `WeatherForecastFeeder` (drives
+refresh + per-cycle side-channels) + `WeatherStrategyWrapper` (serves both books, flag
+`use_forecast_feeder` default true) + 5 dormant strategies + `weather_ensemble` (pass-through
+`SignalEnsemble`). An opus final review caught two correctness bugs the per-task reviews missed:
+(1) a raw-vs-CITY_COORDS city-key read/write mismatch (feeder normalized on write, consumers
+read raw) that left ~64% of cities blind; (2) majority-vote suppressing the orthogonal
+strategies. Both fixed. Live on gmk + trading.
+
+**D — unified crypto+equity hedging: SCOPING ONLY, deferred (#787).** Investigation showed the
+audit's framing understated the work: the OCaml `Deep_hedger` paper hedgers are no-ops without
+an option position to hedge, and `OptionsSignalGenerator` needs a new IPC option-signal
+protocol + an OCaml option-execution consumer (its `write_signals_ipc` schema ≠ what
+`signal_consumer` reads). Captured in
+`docs/superpowers/specs/2026-06-04-workstream-d-unified-hedging-SCOPING.md` for a future session.
+
+**Recurring lesson:** every workstream's deploy/review surfaced a runtime gate the read-only
+audit under-detected — B's `(0,1]` exposure validator, C's refresh-never-called + city-key +
+the private `SignalEnsemble._strategies`, A's ADR-002 allowlist gate (`earnings_straddle` is
+ADR-002-retired options-taking; needs `SIBYL_ADR002_OVERRIDE`) + the CLI `VALID_STRATEGIES`
+allowlist. Grounding claims by *constructing* objects / running on gmk beats grepping schemas.
+
+**gmk deploy (paper):** reconciled a dirty/22-behind checkout via `git stash -u` (preserving
+research-audit/ticket-24 leftovers in `stash@{0}`) + ff to main; built the 8 commodity continuous
+parquets; B + C deployed and **trading**; A's earnings strategy left **gate-off** pending an
+ADR-002-override decision (calendar empty until ~late July regardless).
+
+New artifacts: `src/sibyl/domains/weather/{forecast_feeder,strategy_wrapper,city_codes}.py`;
+`configs/paper_futures_commodity.toml`, `configs/paper_weather_ensemble.toml`,
+`configs/paper_alpaca_earnings_straddle.toml`; `deploy/systemd-user/{sibyl-paper-futures-commodity,sibyl-paper-weather-ensemble}.service`,
+`deploy/systemd/{sibyl-earnings-calendar.service/.timer,sibyl-dx-paper-earnings-straddle.service}`;
+`SignalEnsembleStrategy.strategies` property; `WeatherStrategyConfig.use_forecast_feeder` flag;
+specs/plans under `docs/superpowers/`.
+
 ### 2026-06-04 → 05 — Telegram-triage incident response → flaky-test de-flake → dead-code audit → autodev PR-only
 
 Started from three OpenClaw/Telegram signals (NFL cohort flapping, economics kill-switch trip #324, killswitch-investigator patch failure) and expanded into a flaky-test fix, a repo-wide dead-code audit, and a policy change to the autonomous-dev loop.
