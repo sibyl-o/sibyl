@@ -301,6 +301,16 @@ Concurrent sessions share ONE git checkout by default (branch/stage/commit all g
 
 Full rationale, guard internals, escape-var detail, recovery patterns: **`docs/parallel-sessions.md`**.
 
+## Project Organization
+
+**Where files go** — new code lives under the `src/sibyl/<subsystem>` that owns the concern (see the Module Map). A new domain → `domains/<name>/` (follow "Domain Plugin Development"). Tests mirror source: `tests/unit/<subsystem>/`. One-off scripts → `scripts/`; reusable operator/MCP tooling → `tools/`. Alembic migrations → `migrations/versions/`. Generated artifacts (`reports/`, `data/`, `models/*.json`, `renv/`) are tool-owned — never hand-edit.
+
+**Directory READMEs are threshold-based, not universal.** Add a README when a directory is a *subsystem*: ≥3 collaborating modules, non-obvious architecture, operational thresholds/knobs, or an ABC + implementations. Do **not** add one for leaf / IO / data-fetcher dirs (`*/data`, `*/features`, `serving/proto`), thin wrappers, or single-purpose packages already covered by one Module Map row — those are documented by the Module Map + `docs/KEY_CLASSES.md`, not a duplicate stub. A README that would only restate its Module Map line should not exist.
+
+**README shape** (match the existing ones): one-line purpose → component table (`| File | Purpose |`) → architecture / data-flow → operative thresholds & gotchas → "See also". Templates: `src/sibyl/monitoring/README.md`, `src/sibyl/risk/README.md`.
+
+**When you add a subsystem README, register it** in the Documentation Sync list below so `/sync` and the `Stop` hook keep it current.
+
 ## Documentation Sync
 
 When making code changes, keep these in sync:
