@@ -1,0 +1,28 @@
+[Unit]
+# Templated per-domain settlement → validator_outcomes poller. The instance
+# name (%i) is the binary domain: sibyl-settle-outcomes@economics.service,
+# sibyl-settle-outcomes@nhl.service, ... (nfl/mlb/nhl/weather/economics).
+#
+# WHY: these domains settle paper positions in-process (LiveTrader appends to
+# logs/trading/settlements.jsonl) but never wrote data/validator_outcomes.jsonl
+# (the inline bridge skips when [tournament] model_id is unset), so every
+# sibyl-tournament-round@<domain> recorded a DEGEN round (ic=None, n_obs=0).
+# This poller projects each settlement into the outcome ledger so the round
+# scores real Brier observations. Crypto is EXCLUDED — it has its own dedicated
+# price-at-expiry settler (sibyl-cohort-settle / settle_crypto_cohort_outcomes).
+Description=Sibyl settlement → validator_outcomes poller — %i domain
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Zombie guard: never run from a stale checkout.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = "/home/sibyl/sibyl" ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/settle_binary_outcomes.py --domain %i --json
+
+# No [Install] section: timer-driven oneshot (the festina-cohort /
+# tournament-round pattern). The daily sibyl-settle-outcomes@<domain>.timer is
+# the only trigger; omitting [Install] also stops sync_user_units.sh from
+# trying to enable a bare template service.

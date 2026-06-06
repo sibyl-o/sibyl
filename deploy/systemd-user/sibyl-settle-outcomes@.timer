@@ -1,0 +1,20 @@
+[Unit]
+# Templated daily timer — one per binary domain via the instance name (%i):
+# `systemctl --user enable --now sibyl-settle-outcomes@economics.timer`.
+Description=Sibyl settlement → validator_outcomes poller timer — %i domain
+
+[Timer]
+# Daily, NOT weekly: settlements accrue continuously (sports games, daily
+# weather strikes, economic releases). Projecting daily keeps the outcome
+# ledger fresh and robust to a missed run, and the poller is cheap + idempotent
+# (a re-run writes nothing already-projected). 01:50 box-local
+# (America/New_York) lands the week's settlements BEFORE the Monday 02:30
+# sibyl-tournament-round@<domain> round consumes them. RandomizedDelaySec
+# spreads the 5 domains; Persistent=true catches missed runs after downtime.
+OnCalendar=*-*-* 01:50:00
+RandomizedDelaySec=600
+Persistent=true
+Unit=sibyl-settle-outcomes@%i.service
+
+[Install]
+WantedBy=timers.target
