@@ -175,6 +175,93 @@ class TestReadPaperStates:
         assert eq_rows["paper_equities_120d_state.json"]["label"] == "Equities 120d"
         assert "paper_equities_state.json" not in eq_rows  # retired orphan
 
+    def test_equities_value_ledger_shows_real_nav(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        """The equities horizon book reads the value LEDGER, not the residual.
+
+        Audit 2026-06-06: the dashboard showed every equities book at
+        $0.00 / 0 pos / "—" because it read the ADR-013 residual snapshot
+        (realized-only, NO equity). The real NAV + 20-holding book lives in
+        ``equities_value_<H>d_ledger.json``. The ledger-first path must show
+        the real NAV and suppress the residual duplicate.
+        """
+        data = project_root / "data"
+        # 250d HAS a value ledger → must show real NAV, residual suppressed.
+        (data / "equities_value_250d_ledger.json").write_text(
+            json.dumps(
+                {
+                    "cash": 4_972.10,
+                    "holdings": {
+                        "AAPL": {"shares": 10.0, "entry_price": 200.0, "entry_date": "2026-01-02"},
+                        "MSFT": {"shares": 5.0, "entry_price": 400.0, "entry_date": "2026-01-02"},
+                    },
+                    "nav_history": [
+                        {
+                            "date": "2026-01-02",
+                            "ts": "...",
+                            "nav": 24_000.00,
+                            "cash": 0.0,
+                            "n_holdings": 2,
+                        },
+                        {
+                            "date": "2026-06-05",
+                            "ts": "...",
+                            "nav": 25_029.50,
+                            "cash": 4_972.10,
+                            "n_holdings": 2,
+                        },
+                    ],
+                    "realized_cents": 12_345,
+                }
+            )
+        )
+        # The matching residual snapshot ($0 equity) sits alongside it.
+        _write_paper_state(
+            data, 0, filename="paper_equities_250d_state.json", realized_pnl_cents=12_345
+        )
+        # 120d has NO ledger → still surfaces via its residual snapshot.
+        _write_paper_state(
+            data, 0, filename="paper_equities_120d_state.json", realized_pnl_cents=8_000
+        )
+
+        states = reader.read_paper_states()
+        eq_rows = {s["file"]: s for s in states if s.get("domain") == "equities"}
+
+        # 250d comes from the ledger, NOT the residual — exactly one 250d row.
+        assert "equities_value_250d_ledger.json" in eq_rows
+        assert "paper_equities_250d_state.json" not in eq_rows  # residual suppressed
+        row = eq_rows["equities_value_250d_ledger.json"]
+        assert row["label"] == "Equities 250d"
+        assert row["equity_cents"] == 2_502_950  # 25_029.50 NAV → cents
+        assert row["cash_cents"] == 497_210
+        assert row["open_positions"] == 2
+        assert set(row["positions"]) == {"AAPL", "MSFT"}
+        assert row["realized_pnl_cents"] == 12_345
+        # total P&L vs first NAV snapshot (24_000 → 25_029.50)
+        assert row["total_pnl_cents"] == 102_950
+
+        # 120d (no ledger) still visible via residual.
+        assert "paper_equities_120d_state.json" in eq_rows
+        assert eq_rows["paper_equities_120d_state.json"]["label"] == "Equities 120d"
+
+    def test_equities_value_ledger_unpriced_falls_back_to_residual(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        """An empty/unpriced ledger (no NAV yet) lets the residual show instead."""
+        data = project_root / "data"
+        (data / "equities_value_250d_ledger.json").write_text(
+            json.dumps({"cash": 25_000.0, "holdings": {}, "nav_history": [], "realized_cents": 0})
+        )
+        _write_paper_state(
+            data, 0, filename="paper_equities_250d_state.json", realized_pnl_cents=500
+        )
+        states = reader.read_paper_states()
+        eq_rows = {s["file"]: s for s in states if s.get("domain") == "equities"}
+        # Ledger had no NAV → parser returned None → residual is the visible row.
+        assert "equities_value_250d_ledger.json" not in eq_rows
+        assert "paper_equities_250d_state.json" in eq_rows
+
     def test_win_rate_uses_closing_trades_denominator(
         self, reader: DashboardDataReader, project_root: Path
     ):
