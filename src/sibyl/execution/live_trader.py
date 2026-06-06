@@ -979,6 +979,47 @@ class LiveTrader:
     # Poll cycle
     # ------------------------------------------------------------------
 
+    async def _check_rolls(self, positions: list) -> None:
+        """WS-FLY FLY-3: structural calendar rolls (close-near + open-far).
+
+        Inert unless a ``RollScheduler`` is injected (``self._roll_scheduler``),
+        so existing traders are unaffected. Due rolls convert to paired orders
+        via :class:`PairedExecutor`, bypassing discretionary gates (a roll is a
+        contract migration, not a tactical trade). A leg whose price can't be
+        resolved is skipped + logged rather than submitted at zero — the next
+        cycle retries (full activation needs a far-month price source).
+        """
+        scheduler = getattr(self, "_roll_scheduler", None)
+        if scheduler is None or not positions:
+            return
+        from datetime import UTC, datetime
+
+        try:
+            rolls = scheduler.evaluate(positions, as_of=datetime.now(UTC).date())
+        except Exception:  # noqa: BLE001 — a scheduler hiccup must not kill the cycle
+            logger.warning("roll scheduler evaluate failed", exc_info=True)
+            return
+        if not rolls:
+            return
+
+        from sibyl.trading.futures.paired_executor import PairedExecutor
+
+        by_contract = {p.contract_id: p for p in positions}
+
+        def _price_for(contract_id: str) -> int | None:
+            pos = by_contract.get(contract_id)
+            if pos is not None:
+                cp: int | None = getattr(pos, "current_price_cents", None)
+                return cp if cp is not None else int(pos.avg_entry_cents)
+            snap = getattr(self, "_last_market_data", {}).get(contract_id)
+            mid: int | None = getattr(snap, "mid_cents", None) if snap is not None else None
+            return mid
+
+        executor = PairedExecutor(self._executor, price_resolver=_price_for)
+        results = await executor.execute_rolls(rolls)
+        executed = sum(1 for close_o, _ in results if close_o is not None)
+        logger.info("WS-FLY rolls: evaluated %d, executed %d", len(rolls), executed)
+
     async def _poll_cycle(self) -> None:
         """Iterate over contracts, get market data, feed strategy."""
         self._cycles += 1
@@ -1006,6 +1047,10 @@ class LiveTrader:
 
         # Let strategy reset per-cycle state (e.g., correlation allocations)
         await self._strategy.on_cycle_start(positions=positions)
+
+        # WS-FLY FLY-3: structural calendar rolls (inert unless a RollScheduler
+        # is injected via self._roll_scheduler).
+        await self._check_rolls(positions)
 
         # Cycle-driven strategies (e.g. TSMOMStrategy weekly futures rebalance)
         # emit signals once per cycle from generate_cycle_signals(). Default
