@@ -2,9 +2,9 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (as of 2026-06-05)
+## Summary Stats (as of 2026-06-06)
 
-- 1069 Python source + 42 R + 7 SQL + 6 Stan + 224 OCaml (lib+test) + 396 deploy units (220 system + 176 user), ~345K LOC src
+- 1074 Python source + 42 R + 7 SQL + 6 Stan + 224 OCaml (lib+test) + 396 deploy units (220 system + 176 user), ~347K LOC src
 - ~21,500 unit tests + integration (PR-gated + nightly on main tip per COR-9)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors; bandit SAST gated (GAP-7)
@@ -16,13 +16,13 @@
 
 ## Per-Session Changelog
 
-### 2026-06-05 PM — WS-FLY flywheel + Phase 3 D0 derivatives/hedging + Phase 4 stress gate (PRs #793–#802)
+### 2026-06-05/06 — WS-FLY flywheel + Phase 3 D0 derivatives/hedging + Phase 4 gates (PRs #793–#807)
 
 Large multi-phase build (decision → canonical book → seed → wire contract → multi-leg risk → executor → wiring → stress gate).
 - **Merged to main — Phase 3 D0 hedging substrate:** canonical position book (`ipc/book_state.py`, one-writer + atomic + monotonic-sequence + IPC fault-injection gate, #796), synthetic companion-opener seed (`ipc/book_seed.py`, #797), multi-leg net-Greeks risk cap per `leg_group_id` (`risk/multi_leg_option_limits.py`, #799), the OptionIntent/OptionAck Intent-Ack wire contract with **byte-for-byte OCaml↔Python parity** (`ipc/message.py` + `ocaml/lib/ipc/message.ml`, #798), and the `OptionExecutionEngine` (idempotency/TTL/stale-spot/risk, injected ports, #800). ADR-012 **addendum** resolves #787 position-seeding (companion option-opener sharing one paper account+checkpoint via `leg_group_id`).
-- **Open PRs:** #793–#795 (WS-FLY Phase 2 continuous-strategy flywheel — PSR `StrategyTournament`, `MtmAnomalySubscriber` on a separate MTM channel, calendar-roll `PairedExecutor`, N-book sleeves + per-sleeve PnL); #801 (D0 integration — `schema_versions` registration + OCaml `Bridge.write_option_intent` + `EquityIndexBetaHedge` book entry + port wiring → KillSwitch + multi-leg + book); #802 (Greeks-aware stress gate, `risk/greeks_stress.py` — the OOS hedging-efficiency-under-stress prerequisite for deep-hedger D4).
-- **Phase 4 (in progress, gmk GPU):** PG DL-expert count was 4/5 (`crypto_tft_v17` trained but stubbed/untagged) → retraining a fresh `tft` on the AMD ROCm GPU to cross ≥5.
-- Docs: 20 new `src/sibyl/*/README.md`; root README + CLAUDE.md/SESSION_LOG stats refreshed.
+- **All merged (2026-06-06):** #793–#795 (WS-FLY Phase 2 continuous-strategy flywheel — PSR `StrategyTournament`, `MtmAnomalySubscriber` on a separate MTM channel, calendar-roll `PairedExecutor`, N-book sleeves + per-sleeve PnL); #801 (D0 integration — `schema_versions` registration + OCaml `Bridge.write_option_intent` + `EquityIndexBetaHedge` book entry + port wiring → KillSwitch + multi-leg + book); #802 (Greeks-aware stress gate, `risk/greeks_stress.py`); #805 (real `settlement_stats_from_events` wiring); #807 (`stacker_gate` `insufficient_rounds` reason).
+- **Phase 4 — executed on gmk, gates correctly hold (no bypass):** `crypto_tft_v17` retrained (the 5th DL expert, CPU — the iGPU's ROCm matmul probe fails) → `count_dl_experts` **4→5**; `settlement_stats_from_events` flips §5 settlement to the real **281/5** → ADR-005 §5 **passes**. The crypto cohort was settled (108 contracts) + tournament-scored, and the deep-hedger NN trained (BTC) → both deeper gates now *evaluate* and **correctly hold**: stacker `insufficient_rounds` (1 scored round; needs a 2nd weekly), deep-hedger `below_eval_margin` (NN −9.8% CVaR vs analytical). The models don't yet beat their baselines — promotion stays gated.
+- Docs: 20 new `src/sibyl/*/README.md`; root README + CLAUDE.md/SESSION_LOG stats refreshed; `KEY_CLASSES.md` Phase-3-D0 section added (post-merge sync).
 
 ### 2026-06-05 — MESM26 cross-domain contamination: recurrence guard + cohort ledger fixes (follows #771/#772)
 
