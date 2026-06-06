@@ -1,0 +1,28 @@
+[Unit]
+Description=Sibyl daily mark-to-market settle (WS-FLY FLY-2, ADR-015)
+After=network-online.target
+Wants=network-online.target
+
+# Pulls the day's EOD futures settlement prices and publishes MarkToMarketEvents
+# onto the SettlementBus MTM channel → MtmAnomalySubscriber (outsized daily
+# losses → research tickets) + LedgerMtmSubscriber (variation-margin fold into
+# the paper ledger when SIBYL_PAPER_LEDGER_SHADOW=1). Brings continuous-PnL
+# sleeves (futures, commodity) into the autonomous learning flywheel.
+# Idempotent at (instrument, settlement_date); graceful no-op if IB Gateway is
+# down or no futures are held.
+
+[Service]
+Type=oneshot
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/run_mtm_settle.py
+TimeoutStartSec=600
+MemoryMax=512M
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-mtm-settle
+
+[Install]
+WantedBy=default.target

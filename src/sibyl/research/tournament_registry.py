@@ -27,6 +27,11 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from sibyl.research.strategy_tournament import (
+    CommodityTournament,
+    FuturesTournament,
+    score_round_for_strategy_pnl,
+)
 from sibyl.research.tournament import (
     CryptoTournament,
     EconomicsTournament,
@@ -46,7 +51,18 @@ logger = logging.getLogger(__name__)
 
 # Domains we know how to instantiate. Stage 3d expanded to all 7.
 SUPPORTED_DOMAINS: frozenset[str] = frozenset(
-    {"equities", "crypto", "nfl", "mlb", "nhl", "weather", "economics"}
+    {
+        "equities",
+        "crypto",
+        "nfl",
+        "mlb",
+        "nhl",
+        "weather",
+        "economics",
+        # WS-FLY: continuous-PnL strategy sleeves (scored on PSR/DSR, not IC/Brier).
+        "futures",
+        "commodity",
+    }
 )
 
 _FACTORIES: dict[str, type[Tournament]] = {
@@ -57,6 +73,8 @@ _FACTORIES: dict[str, type[Tournament]] = {
     "nhl": NHLTournament,
     "weather": WeatherTournament,
     "economics": EconomicsTournament,
+    "futures": FuturesTournament,
+    "commodity": CommodityTournament,
 }
 
 
@@ -128,6 +146,30 @@ def _make_binary_scorer(domain: str) -> ScorerAdapter:
     return _adapter
 
 
+def _make_pnl_scorer(domain: str) -> ScorerAdapter:
+    """Factory for continuous-PnL domains (futures/commodity).
+
+    Scores a daily-return stream on PSR (deflated Sharpe), NOT prediction IC.
+    ``returns`` (in-proc list) or ``returns_path`` (json/jsonl file) +
+    ``n_trials`` (active-challenger count) come from the TOURNAMENT_RUN payload.
+    """
+
+    def _adapter(payload: dict[str, Any], as_of: str) -> RoundResult:
+        return score_round_for_strategy_pnl(
+            challenger_name=str(payload.get("challenger_name") or ""),
+            as_of=as_of,
+            domain=domain,
+            returns=payload.get("returns"),
+            returns_path=(str(payload["returns_path"]) if payload.get("returns_path") else None),
+            n_trials=int(payload.get("n_trials") or 1),
+            cohort_label=str(payload.get("cohort_label") or ""),
+        )
+
+    _adapter.__name__ = f"_{domain}_pnl_scorer"
+    _adapter.__doc__ = f"{domain.capitalize()} adapter: daily-PnL PSR (deflated Sharpe)."
+    return _adapter
+
+
 # Default scorers preserved separately so reset_registry() can restore
 # them after a test mutates the live mapping via set_scorer.
 _DEFAULT_SCORERS: dict[str, ScorerAdapter] = {
@@ -138,6 +180,8 @@ _DEFAULT_SCORERS: dict[str, ScorerAdapter] = {
     "nhl": _make_binary_scorer("nhl"),
     "weather": _make_binary_scorer("weather"),
     "economics": _make_binary_scorer("economics"),
+    "futures": _make_pnl_scorer("futures"),
+    "commodity": _make_pnl_scorer("commodity"),
 }
 
 _SCORERS: dict[str, ScorerAdapter] = dict(_DEFAULT_SCORERS)

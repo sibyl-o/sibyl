@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl daily mark-to-market settle timer (WS-FLY FLY-2)
+
+[Timer]
+# 21:45 UTC — after CME official settle (~21:15 UTC = 16:15 CT), giving the
+# settle prints time to publish. The settler is idempotent at
+# (instrument, settlement_date), so a Persistent catch-up / re-run is a no-op.
+OnCalendar=Mon..Fri *-*-* 21:45:00
+Persistent=true
+RandomizedDelaySec=300
+Unit=sibyl-mtm-settle.service
+
+[Install]
+WantedBy=timers.target

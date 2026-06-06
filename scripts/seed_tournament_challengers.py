@@ -132,7 +132,12 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     args = _build_parser().parse_args(argv)
 
-    domains = args.domain if args.domain else sorted(SUPPORTED_DOMAINS)
+    # Default to the model-seedable domains (those with a canonical parent
+    # model). Continuous-PnL tournaments (futures/commodity, WS-FLY) are
+    # registered + scorable but aren't model-seeded here — their challengers
+    # spawn from the flywheel (MTM-anomaly → HYPOTHESIS ticket), so iterating
+    # all SUPPORTED_DOMAINS would just soft-skip them.
+    domains = args.domain if args.domain else sorted(DOMAIN_PARENT_MODEL)
     results = seed_all(domains, dry_run=args.dry_run)
 
     for r in results:
