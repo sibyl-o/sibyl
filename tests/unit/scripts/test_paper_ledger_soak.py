@@ -363,21 +363,38 @@ def test_soak_copy_book_absent_is_fine(tmp_path: Path, monkeypatch: pytest.Monke
     assert not any(r["domain"] == "copy" for r in results)
 
 
-def _write_reconcile_history(data_dir: Path, target: str, *, clean: bool) -> None:
+def _write_reconcile_history(
+    data_dir: Path, target: str, *, clean: bool, days_ago: int = 0
+) -> None:
     import json as _json
+    from datetime import timedelta
 
     hist = data_dir / "reconciliation" / target / "_history.jsonl"
     hist.parent.mkdir(parents=True, exist_ok=True)
+    # Fresh ``ts`` by default so the soak's broker-leg staleness guard
+    # (BROKER_LEG_STALE_DAYS) doesn't filter it; ``days_ago`` backdates it.
+    ts = datetime.now(UTC) - timedelta(days=days_ago)
     hist.write_text(
         _json.dumps(
-            {"date": "2026-05-31", "clean": clean, "balance_diff_cents": 0, "n_mismatches": 0}
+            {
+                "date": ts.strftime("%Y-%m-%d"),
+                "ts": ts.isoformat(),
+                "clean": clean,
+                "balance_diff_cents": 0,
+                "n_mismatches": 0,
+            }
         )
         + "\n"
     )
 
 
-def test_phase4_broker_leg_clean_keeps_ok(tmp_path: Path):
-    """Phase 4: a clean broker reconciliation leg leaves the book ok."""
+def test_phase4_broker_leg_clean_keeps_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Phase 4: a clean broker reconciliation leg leaves the book ok.
+
+    equities_alpaca was retired (2026-06-06), so register a test target to
+    exercise the broker-leg compose mechanism for a hypothetical live book.
+    """
+    monkeypatch.setattr(soak, "_BROKER_LEG_TARGETS", {"equities": "equities_alpaca"})
     data = tmp_path / "data"
     _write_equities_residual_state(data, 5000)
     _write_reconcile_history(data, "equities_alpaca", clean=True)
@@ -392,8 +409,9 @@ def test_phase4_broker_leg_clean_keeps_ok(tmp_path: Path):
     assert eq["broker_leg"]["clean"] is True
 
 
-def test_phase4_dirty_broker_leg_flags_book(tmp_path: Path):
+def test_phase4_dirty_broker_leg_flags_book(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Phase 4: a DIRTY broker leg flags the book even when the fold matches."""
+    monkeypatch.setattr(soak, "_BROKER_LEG_TARGETS", {"equities": "equities_alpaca"})
     data = tmp_path / "data"
     _write_equities_residual_state(data, 5000)
     _write_reconcile_history(data, "equities_alpaca", clean=False)
@@ -407,6 +425,36 @@ def test_phase4_dirty_broker_leg_flags_book(tmp_path: Path):
     # … but the broker leg is dirty → the three-way verdict is NOT ok.
     assert eq["ok"] is False
     assert eq["broker_leg"]["clean"] is False
+
+
+def test_equities_broker_leg_retired_by_default(tmp_path: Path):
+    """2026-06-06: equities_alpaca retired → equities carries NO broker leg even
+    when a (now-stale, ignored) reconcile history exists on disk."""
+    data = tmp_path / "data"
+    _write_equities_residual_state(data, 5000)
+    _write_reconcile_history(data, "equities_alpaca", clean=False)  # frozen relic
+    db = _FakeDB()
+    append_event(
+        LedgerEvent("equities", "adjustment", "AAPL", "", 0, 0, TS, "a1", realized_pnl_cents=5000),
+        db=db,
+    )
+    results = soak.run_soak(data, tolerance_cents=5, db=db, include_copy_book=False)
+    eq = next(r for r in results if r["domain"] == "equities")
+    assert "broker_leg" not in eq  # retired target → no compose
+    assert eq["ok"] is True  # fold matches; no stale broker leg pins it red
+
+
+def test_broker_leg_stale_verdict_ignored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A reconcile verdict older than BROKER_LEG_STALE_DAYS is ignored (None) so
+    a frozen row from a stopped reconcile job can't pin the soak red forever."""
+    monkeypatch.setattr(soak, "_BROKER_LEG_TARGETS", {"equities": "equities_alpaca"})
+    data = tmp_path / "data"
+    # Fresh dirty verdict → surfaced.
+    _write_reconcile_history(data, "equities_alpaca", clean=False, days_ago=0)
+    assert soak._broker_leg("equities", data) is not None
+    # Stale dirty verdict (5 days old) → ignored.
+    _write_reconcile_history(data, "equities_alpaca", clean=False, days_ago=5)
+    assert soak._broker_leg("equities", data) is None
 
 
 def test_phase4_no_broker_leg_for_non_broker_book(tmp_path: Path):

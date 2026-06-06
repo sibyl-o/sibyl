@@ -41,6 +41,13 @@ class ReconciliationReport:
 
     date: str
     clean: bool = True  # True if no discrepancies
+    # ``balance_clean`` isolates the BALANCE leg: True iff |balance_diff| is
+    # within tolerance, REGARDLESS of position mismatches. Lets the escalation
+    # guard distinguish "equity reconciles but positions diverge" (a
+    # position-attribution/snapshot artifact — or a real liquidation, which
+    # ALSO preserves equity — so: surface, don't auto-halt) from a genuine
+    # equity divergence (auto-halt). ``clean`` remains the AND of both legs.
+    balance_clean: bool = True
     internal_positions: dict[str, int] = field(default_factory=dict)
     exchange_positions: dict[str, int] = field(default_factory=dict)
     position_mismatches: list[dict] = field(default_factory=list)
@@ -130,10 +137,8 @@ class DailyReconciler:
             BALANCE_TOLERANCE_FLOOR_CENTS,
             int(BALANCE_TOLERANCE_FRACTION * abs(report.exchange_balance_cents)),
         )
-        report.clean = (
-            len(report.position_mismatches) == 0
-            and abs(report.balance_diff_cents) <= balance_tolerance_cents
-        )
+        report.balance_clean = abs(report.balance_diff_cents) <= balance_tolerance_cents
+        report.clean = len(report.position_mismatches) == 0 and report.balance_clean
 
         # 6. Write report + alert
         self._write_report(report)
