@@ -68,8 +68,8 @@ class StackerGateDecision:
 
     passed: bool
     reason: str  # token: passed | bypassed | flag_off | no_cohort_members |
-    #                       insufficient_samples | below_brier_threshold |
-    #                       no_leaderboard | gate_error
+    #                       insufficient_rounds | insufficient_samples |
+    #                       below_brier_threshold | no_leaderboard | gate_error
     qualifying_members: tuple[str, ...] = ()
     detail: dict[str, Any] = field(default_factory=dict)
     checked_at: str = ""  # ISO 8601
@@ -204,13 +204,26 @@ def evaluate_stacker_brier_gate(
             checked_at=checked_at,
         )
 
-    # Distinguish "still warming up" from "warmed up but failing".
-    # The former resolves itself; the latter is a signal that the
-    # safe-flag should stay off.
-    insufficient = all(m["n_observations"] < min_settled for m in members_detail.values())
+    # Distinguish the three "warming up" vs "failing" cases, most-fundamental
+    # first, so an operator reading the log isn't misled:
+    #   * insufficient_rounds — mean_ic is None for every member because
+    #     `aggregate_rounds` needs ≥2 scored rounds (a single round can't be
+    #     trusted). Resolves itself as the weekly tournament accrues rounds.
+    #   * insufficient_samples — rounds exist but n_observations < min_settled.
+    #   * below_brier_threshold — mean_ic *is* computed but doesn't beat the
+    #     baseline (the genuine "cohort underperforms" signal).
+    # Previously this only checked n_observations, so the ≥2-rounds case (high
+    # n_obs, mean_ic=None) was mislabelled below_brier_threshold — reading as
+    # "the cohort lost" when it had simply not been scored twice yet.
+    if all(m["mean_ic"] is None for m in members_detail.values()):
+        reason = "insufficient_rounds"
+    elif all(m["n_observations"] < min_settled for m in members_detail.values()):
+        reason = "insufficient_samples"
+    else:
+        reason = "below_brier_threshold"
     return StackerGateDecision(
         passed=False,
-        reason="insufficient_samples" if insufficient else "below_brier_threshold",
+        reason=reason,
         detail=detail,
         checked_at=checked_at,
     )

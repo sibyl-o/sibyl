@@ -103,6 +103,31 @@ class TestBelowThreshold:
         assert decision.reason == "below_brier_threshold"
 
 
+class TestInsufficientRounds:
+    def test_single_round_is_insufficient_rounds_not_below_threshold(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("SIBYL_CRYPTO_STACKER_BYPASS_GATE", raising=False)
+        t = CryptoTournament(state_path=str(tmp_path / "oneround.json"))
+        # ONE round, high IC + high obs. ``aggregate_rounds`` needs ≥2 valid
+        # rounds, so mean_ic is None. The gate must report ``insufficient_rounds``
+        # — NOT ``below_brier_threshold`` (which would read as "the cohort lost").
+        # This is exactly the gmk v17-cohort state: one weekly round scored so far.
+        _seed_member(t, "crypto_tft_v17", [0.80], n_per_round=50)
+        decision = evaluate_stacker_brier_gate(tournament=t, min_settled=30)
+        assert decision.passed is False
+        assert decision.reason == "insufficient_rounds"
+        assert decision.detail["members"]["crypto_tft_v17"]["mean_ic"] is None
+        assert decision.detail["members"]["crypto_tft_v17"]["n_observations"] == 50
+
+    def test_two_rounds_low_obs_is_insufficient_samples_not_rounds(self, tmp_path, monkeypatch):
+        # Regression guard for the classification order: ≥2 rounds (mean_ic
+        # computed) but thin obs → insufficient_samples, never insufficient_rounds.
+        monkeypatch.delenv("SIBYL_CRYPTO_STACKER_BYPASS_GATE", raising=False)
+        t = CryptoTournament(state_path=str(tmp_path / "thin.json"))
+        _seed_member(t, "crypto_tft_v17", [0.80, 0.82], n_per_round=5)
+        decision = evaluate_stacker_brier_gate(tournament=t, min_settled=30)
+        assert decision.reason == "insufficient_samples"
+
+
 class TestPassed:
     def test_single_winning_member_passes(self, tmp_path, monkeypatch):
         monkeypatch.delenv("SIBYL_CRYPTO_STACKER_BYPASS_GATE", raising=False)
