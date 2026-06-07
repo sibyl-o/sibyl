@@ -104,13 +104,17 @@ ops = [
 ]
 serving = ["grpcio>=1.81.0", "grpcio-tools>=1.81.0", "protobuf>=4.25"]
 rag = ["faiss-cpu>=1.14.2", "sentence-transformers>=5.5.1"]
+# Sentry error reporting + light tracing. Imported lazily and fail-soft in
+# sibyl.observability, so this extra is optional everywhere; enabled at runtime
+# only when SENTRY_DSN is set. The [fastapi] marker pulls the dashboard integration.
+observability = ["sentry-sdk[fastapi]>=2.20.0"]
 prod = [
     # Single source of truth for production extras on NucBox.
     # /etc/sibyl/deploy.conf references only `--extra prod` so this list
     # cannot drift from what the deploy hook actually installs.
     # Audit before adding/removing: every extra below is imported by at
     # least one file under src/sibyl/.
-    "sibyl[claude,nfl,mlb,fomc-nlp,dashboard,crypto-ml,deep,ibkr,public,db,duckdb,rl,serving,rag,prefect,ops,openclaw]",
+    "sibyl[claude,nfl,mlb,fomc-nlp,dashboard,crypto-ml,deep,ibkr,public,db,duckdb,rl,serving,rag,prefect,ops,openclaw,observability]",
 ]
 dev = [
     "pytest>=9.0.3",
