@@ -27,9 +27,21 @@ trailing month-end as_of dates and write one row per (as_of, variant) to:
 
     data/validation/equities_v8c_soak.parquet
 
-Schema: ``as_of, variant, n_dates, n_names, rank_ic`` plus, on the v8c
-rows, ``ic_v7`` / ``ic_delta`` / ``rank_ic_ratio`` so the canary
+Schema: ``as_of, variant, n_dates, n_names, rank_ic, metric`` plus, on
+the v8c rows, ``ic_v7`` / ``ic_delta`` / ``rank_ic_ratio`` so the canary
 decision can gate on the IC ratio directly.
+
+Metric provenance (E1-OP-5b residual)
+-------------------------------------
+``metric`` records which IC definition produced a row. PR #567 switched
+``score_round_for_challenger`` to the **adjusted** rank_ic (sector-median-
+neutralized / vol-adjusted / percentile-rank — the trainer's metric, v7
+≈ 0.139); rows written before 2026-06-01 hold the legacy **raw**-return
+Spearman (v7 ≈ 0.02) and have no ``metric`` value. The two scales must
+never be averaged together, so every aggregation here and in the canary
+filters to ``metric == "adjusted"``. Legacy rows are kept as history but
+excluded from decisions; the first post-#567 monitor run re-tags the whole
+trailing window because rows are overwritten per (as_of, variant).
 
 Early-stop gate
 ---------------
@@ -123,6 +135,12 @@ def trailing_month_end_dates(*, now: datetime, n: int) -> list[date]:
 # --------------------------------------------------------------- IC scoring
 
 
+# The IC definition every soak row is computed with (E1-OP-5b). Passed
+# explicitly to score_round_for_challenger — relying on its default
+# already bit once when #567 changed it under this script.
+SOAK_METRIC = "adjusted"
+
+
 @dataclass
 class VariantIC:
     """One walk-forward IC reading for a variant at an as_of date."""
@@ -131,6 +149,7 @@ class VariantIC:
     as_of: date
     rank_ic: float
     n_names: int
+    metric: str = SOAK_METRIC
 
     def to_row(self) -> dict[str, Any]:
         return {
@@ -138,6 +157,7 @@ class VariantIC:
             "variant": self.variant,
             "n_names": self.n_names,
             "rank_ic": self.rank_ic,
+            "metric": self.metric,
         }
 
 
@@ -183,6 +203,7 @@ def score_variant(
         as_of=as_of.isoformat(),
         horizon_days=horizon_days,
         data_dir=data_dir,
+        target_metric=SOAK_METRIC,
     )
     ic = getattr(result, "ic", None)
     n_names = int(getattr(result, "n_observations", 0) or 0)
@@ -191,12 +212,22 @@ def score_variant(
         as_of=as_of,
         rank_ic=float(ic) if ic is not None else 0.0,
         n_names=n_names,
+        metric=SOAK_METRIC,
     )
 
 
 # ------------------------------------------------------------- parquet write
 
-_COLUMNS = ["as_of", "variant", "n_names", "rank_ic", "ic_v7", "ic_delta", "rank_ic_ratio"]
+_COLUMNS = [
+    "as_of",
+    "variant",
+    "n_names",
+    "rank_ic",
+    "metric",
+    "ic_v7",
+    "ic_delta",
+    "rank_ic_ratio",
+]
 
 
 def _read_existing_rows(parquet_path: Path) -> pd.DataFrame:
@@ -229,13 +260,22 @@ def append_rows_idempotent(parquet_path: Path, rows: list[dict[str, Any]]) -> No
 
 
 def _v8c_ic_series(parquet_path: Path) -> list[tuple[str, float]]:
-    """Return ``[(as_of, rank_ic)]`` for v8c rows, ordered by date."""
+    """Return ``[(as_of, rank_ic)]`` for v8c rows, ordered by date.
+
+    Adjusted-metric rows only (E1-OP-5b): legacy raw-scale rows (written
+    pre-#567, no ``metric`` column/value) sit ~7x lower and would trip
+    the early-stop floor spuriously if mixed in. With no adjusted rows
+    yet, the early-stop gate reports "insufficient history" — fail-safe.
+    """
     import pandas as pd
 
     if not parquet_path.exists():
         return []
     df = pd.read_parquet(parquet_path)
     df = df[df["variant"] == V8C_VARIANT]
+    if df.empty or "metric" not in df.columns:
+        return []
+    df = df[df["metric"] == SOAK_METRIC]
     if df.empty:
         return []
     df = df.sort_values("as_of")

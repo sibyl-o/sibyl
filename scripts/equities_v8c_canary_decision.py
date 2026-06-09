@@ -92,9 +92,23 @@ MIN_PROMOTE_IC = 0.02
 
 
 def _mean_ic(df: pd.DataFrame, *, variant: str) -> float | None:
-    """Mean walk-forward Rank IC across all scored as_of rows for ``variant``."""
+    """Mean walk-forward Rank IC across adjusted-metric rows for ``variant``.
+
+    Adjusted-only (E1-OP-5b): the soak parquet holds two IC scales —
+    legacy raw-return Spearman rows (pre-#567, v7 ≈ 0.02, no ``metric``
+    value) and adjusted rank_ic rows (v7 ≈ 0.139). Averaging across both
+    depresses ic_v7 and distorts the promote ratio, so legacy rows are
+    excluded. No adjusted rows yet → None → the decision degrades to
+    ``insufficient_data`` (fail-safe; promote is the dangerous direction).
+    The thresholds (MIN_PROMOTE_IC, PROMOTE_IC_RATIO) are NOT re-baselined
+    here — re-pin MIN_PROMOTE_IC (~0.05 adjusted) once ≥8 adjusted rounds
+    exist (1.1 follow-up).
+    """
     sub = df[df["variant"] == variant]
-    if sub.empty or "rank_ic" not in sub.columns:
+    if sub.empty or "rank_ic" not in sub.columns or "metric" not in sub.columns:
+        return None
+    sub = sub[sub["metric"] == "adjusted"]
+    if sub.empty:
         return None
     return float(sub["rank_ic"].mean())
 
