@@ -168,6 +168,12 @@ class SnapshotCache:
     def snapshot(self) -> OpportunitySnapshot | None:
         return self._snapshot
 
+    @property
+    def stale_after_s(self) -> int:
+        """Staleness budget (seconds). Drives the dashboard's periodic
+        background refresh cadence as well as the served snapshot's TTL."""
+        return self._stale_after_s
+
     async def get_or_load(self) -> OpportunitySnapshot:
         """Return cached snapshot, loading from disk if process is fresh.
 
