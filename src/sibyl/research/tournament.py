@@ -1067,12 +1067,14 @@ def score_round_for_challenger(
         )
 
     n = len(rows)
+    ic_raw: float | None = None
     if n < 2:
         ic = None
     elif target_metric == "raw":
         ic = rank_correlation(
             [float(r["score"]) for r in rows], [float(r["fwd_return"]) for r in rows]
         )
+        ic_raw = ic
     else:
         # E1-OP-5b: build the model's training target cross-section for THIS
         # date (single-date cross-section), then correlate scores vs it. Spearman
@@ -1088,6 +1090,12 @@ def score_round_for_challenger(
             vol_series=vol_series if vol_series.notna().any() else None,
         )
         ic = rank_correlation(list(rdf["score"]), [float(v) for v in target.to_numpy()])
+        # Continuity: also report the legacy raw-return Spearman so operators
+        # can compare against pre-2026-06 soak/round history without unit
+        # confusion (E1-OP-5b residual).
+        ic_raw = rank_correlation(
+            [float(r["score"]) for r in rows], [float(r["fwd_return"]) for r in rows]
+        )
 
     logger.info(
         "tournament round: challenger=%s as_of=%s horizon=%d n_obs=%d skipped=%d metric=%s ic=%s",
@@ -1106,7 +1114,8 @@ def score_round_for_challenger(
         n_observations=n,
         n_tickers=len(tickers),
         cohort_label=cohort_label,
-        notes=f"horizon={horizon_days}d skipped={n_skipped} metric={target_metric}",
+        notes=f"horizon={horizon_days}d skipped={n_skipped} metric={target_metric}"
+        + (f" ic_raw={ic_raw:.4f}" if ic_raw is not None else ""),
     )
 
 

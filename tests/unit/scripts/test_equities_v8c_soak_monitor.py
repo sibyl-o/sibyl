@@ -47,7 +47,19 @@ class _StubRound:
 def _make_score_fn(ic_by_variant: dict[str, float | None]):
     """Return a score_fn that yields a fixed IC per challenger_name."""
 
-    def _fn(*, challenger_name: str, model_dir: str, as_of: str, horizon_days: int, data_dir: str):
+    def _fn(
+        *,
+        challenger_name: str,
+        model_dir: str,
+        as_of: str,
+        horizon_days: int,
+        data_dir: str,
+        target_metric: str,
+    ):
+        # E1-OP-5b: the monitor must pin the metric explicitly, never
+        # rely on score_round_for_challenger's default (which already
+        # changed once underneath this pipeline, in #567).
+        assert target_metric == "adjusted"
         return _StubRound(ic_by_variant.get(challenger_name))
 
     return _fn
@@ -121,6 +133,8 @@ def test_run_writes_ic_rows_for_both_variants(tmp_path, soak_module):
     # ic_ratio = 0.112 / 0.139 ≈ 0.806 → decision-grade, not zero.
     assert v8c["rank_ic_ratio"].iloc[0] == pytest.approx(0.112 / 0.139, abs=1e-6)
     assert v8c["ic_delta"].iloc[0] == pytest.approx(0.112 - 0.139, abs=1e-9)
+    # E1-OP-5b: every written row carries metric provenance.
+    assert (df["metric"] == "adjusted").all()
 
 
 def test_run_is_idempotent_same_dates(tmp_path, soak_module):
@@ -195,6 +209,7 @@ def test_check_early_stop_trips_after_two_bad_dates(tmp_path, soak_module):
             "variant": "equities_v8c_shadow",
             "n_names": 400,
             "rank_ic": 0.05,  # below the 0.08 floor
+            "metric": "adjusted",
             "ic_v7": 0.14,
             "ic_delta": -0.09,
             "rank_ic_ratio": 0.36,
@@ -216,6 +231,7 @@ def test_check_early_stop_not_tripped_when_healthy(tmp_path, soak_module):
             "variant": "equities_v8c_shadow",
             "n_names": 400,
             "rank_ic": 0.15,
+            "metric": "adjusted",
             "ic_v7": 0.14,
             "ic_delta": 0.01,
             "rank_ic_ratio": 1.07,
@@ -225,6 +241,30 @@ def test_check_early_stop_not_tripped_when_healthy(tmp_path, soak_module):
     pd.DataFrame(rows).to_parquet(tmp_path / "soak.parquet")
     tripped, _ = soak_module.check_early_stop(tmp_path / "soak.parquet")
     assert not tripped
+
+
+def test_check_early_stop_ignores_legacy_raw_rows(tmp_path, soak_module):
+    """Pre-#567 rows (raw-return Spearman, no metric column) sit ~7x lower
+    than adjusted rank_ic and would trip the floor spuriously — they must
+    be excluded, degrading to 'insufficient history' (fail-safe)."""
+    import pandas as pd
+
+    rows = [
+        {
+            "as_of": d,
+            "variant": "equities_v8c_shadow",
+            "n_names": 400,
+            "rank_ic": 0.02,  # raw-scale: looks below the 0.08 floor
+            "ic_v7": 0.025,
+            "ic_delta": -0.005,
+            "rank_ic_ratio": 0.8,
+        }
+        for d in ("2026-03-31", "2026-04-30")
+    ]
+    pd.DataFrame(rows).to_parquet(tmp_path / "soak.parquet")  # no metric column
+    tripped, reason = soak_module.check_early_stop(tmp_path / "soak.parquet")
+    assert not tripped
+    assert "insufficient" in reason.lower()
 
 
 def test_check_early_stop_insufficient_history(tmp_path, soak_module):

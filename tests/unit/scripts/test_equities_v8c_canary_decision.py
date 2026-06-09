@@ -43,6 +43,7 @@ def _soak_df(canary_module, *, ic_v7: float, ic_v8c: float, n_dates: int = 3):
                 "variant": canary_module.V7_VARIANT,
                 "n_names": 400,
                 "rank_ic": ic_v7,
+                "metric": "adjusted",
                 "ic_v7": ic_v7,
                 "ic_delta": 0.0,
                 "rank_ic_ratio": 1.0,
@@ -54,6 +55,7 @@ def _soak_df(canary_module, *, ic_v7: float, ic_v8c: float, n_dates: int = 3):
                 "variant": canary_module.V8C_VARIANT,
                 "n_names": 400,
                 "rank_ic": ic_v8c,
+                "metric": "adjusted",
                 "ic_v7": ic_v7,
                 "ic_delta": ic_v8c - ic_v7,
                 "rank_ic_ratio": ratio,
@@ -90,6 +92,58 @@ def test_evaluate_soak_insufficient_data(canary_module):
 
     df = pd.DataFrame(columns=["as_of", "variant", "rank_ic", "ic_v7", "ic_delta", "rank_ic_ratio"])
     result = canary_module.evaluate_soak(df)
+    assert result["decision"] == "insufficient_data"
+
+
+def test_evaluate_soak_excludes_legacy_raw_rows_from_means(canary_module):
+    """E1-OP-5b: pre-#567 raw-scale rows (metric=NaN) must not depress the
+    adjusted means. Mixing a 0.02-scale raw row into v7's mean would distort
+    the promote ratio."""
+    import numpy as np
+    import pandas as pd
+
+    df = _soak_df(canary_module, ic_v7=0.139, ic_v8c=0.112)
+    legacy = pd.DataFrame(
+        [
+            {
+                "as_of": "2025-12-31",
+                "variant": canary_module.V7_VARIANT,
+                "n_names": 400,
+                "rank_ic": 0.02,  # raw-era scale
+                "metric": np.nan,
+                "ic_v7": 0.02,
+                "ic_delta": 0.0,
+                "rank_ic_ratio": 1.0,
+            }
+        ]
+    )
+    mixed = pd.concat([legacy, df], ignore_index=True)
+    result = canary_module.evaluate_soak(mixed)
+    # Means computed over adjusted rows only → identical to the clean frame.
+    assert result["ic_v7"] == pytest.approx(0.139)
+    assert result["ic_v8c"] == pytest.approx(0.112)
+    assert result["decision"] == "reject"
+
+
+def test_evaluate_soak_legacy_only_rows_are_insufficient(canary_module):
+    """A parquet holding only pre-#567 rows (no metric column) must degrade
+    to insufficient_data, never decide on the raw scale."""
+    import pandas as pd
+
+    rows = []
+    for variant in (canary_module.V7_VARIANT, canary_module.V8C_VARIANT):
+        rows.append(
+            {
+                "as_of": "2025-12-31",
+                "variant": variant,
+                "n_names": 400,
+                "rank_ic": 0.02,
+                "ic_v7": 0.02,
+                "ic_delta": 0.0,
+                "rank_ic_ratio": 1.0,
+            }
+        )
+    result = canary_module.evaluate_soak(pd.DataFrame(rows))
     assert result["decision"] == "insufficient_data"
 
 
