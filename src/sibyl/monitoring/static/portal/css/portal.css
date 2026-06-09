@@ -647,3 +647,10 @@ table.dense .truncate {
 }
 .tabs .tab.active { color: var(--blue); border-bottom-color: var(--blue); }
 .tabs .tab:hover { color: var(--text); }
+
+/* Deep-link sub-locator target flash (portal.js scrollToSub) */
+.sub-target-flash {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  transition: outline-color 1.8s ease-out;
+}

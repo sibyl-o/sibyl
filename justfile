@@ -97,6 +97,7 @@ pre-push: check
     uv run python scripts/check_test_api_drift.py
     uv run python scripts/check_innerhtml_escapes.py
     uv run python scripts/check_panes_against_routes.py
+    uv run python scripts/check_portal_pages_drift.py
     uv run python scripts/check_migration_safety.py --no-heads
     uv run bandit -c pyproject.toml -r src/sibyl -ll -ii -q
     # --- workflow + deploy gates (ci.yml workflow-lint job) ---
