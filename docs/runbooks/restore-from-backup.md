@@ -96,6 +96,14 @@ cd /tmp/sibyl-restore
 borg extract ::"$LAST"
 
 sudo cp -a etc/sibyl /etc/
+
+# ⚠ Env split (P1-5): the archive contains ONLY /etc/sibyl/env.backup-only
+# (0600 root:root) — the runtime /etc/sibyl/env is excluded from backups.
+# A blind `cp -a etc/sibyl /etc/` therefore restores a system with NO
+# runtime env file → every EnvironmentFile= unit fails (the exact
+# 2026-05-13 102-unit failure mode). Recreate the runtime copy:
+sudo install -m 0640 -o root -g sibyl /etc/sibyl/env.backup-only /etc/sibyl/env
+
 # (Re-source for the current shell)
 set -a; . /etc/sibyl/env; set +a
 
@@ -147,7 +155,7 @@ the current ~100 MB DB).
 |---|---|---|
 | Postgres corruption mid-day | Just the pg dump | Latest archive's `home/sibyl/backups/pg-<ts>.dump` |
 | Accidental `rm models/equities_v7/` | Just one model dir | `borg extract --pattern '+home/sibyl/sibyl/models/equities_v7'` |
-| `/etc/sibyl/env` typo, locked out | Just the env file | `borg extract --pattern '+etc/sibyl/env'` |
+| `/etc/sibyl/env` typo, locked out | The env mirror, then recreate runtime | `borg extract --pattern '+etc/sibyl/env.backup-only'` then `sudo install -m 0640 -o root -g sibyl etc/sibyl/env.backup-only /etc/sibyl/env` |
 | Disk corrupted, /etc dead | /etc + systemd units + everything else | Latest archive, do steps 2c-2f |
 | Gmk SSD dead, new box | Full restore | Latest archive, steps 2a-2i |
 

@@ -30,6 +30,13 @@ the cleartext archives.**
 Both repos share `BORG_PASSPHRASE` from `/etc/sibyl/env` so a single
 passphrase recovers either.
 
+> **Env split (P1-5):** these repos carry secrets as
+> `/etc/sibyl/env.backup-only` (the 0600 root:root mirror), never the
+> runtime `/etc/sibyl/env`. After restoring it, recreate the runtime copy:
+> `sudo install -m 0640 -o root -g sibyl /etc/sibyl/env.backup-only /etc/sibyl/env`
+> — a restore that skips this boots a system where every
+> `EnvironmentFile=` unit fails (the 2026-05-13 outage class).
+
 ## Daily Operating Verification
 
 Verify both timers are running and the most recent backup succeeded:

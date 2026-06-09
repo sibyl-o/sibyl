@@ -29,7 +29,9 @@
 #      - /home/sibyl/backups            (pg dumps)
 #      - /home/sibyl/sibyl/models       (artifacts — heavy data lives here)
 #      - /home/sibyl/sibyl/data         (state files, lessons cache, etc.)
-#      - /etc/sibyl                     (env + secrets)
+#      - /etc/sibyl                     (secrets via env.backup-only; the
+#                                        runtime env is excluded — P1-5
+#                                        split, see install_env_split.sh)
 #      - /etc/systemd/system            (unit files — recovery blueprint)
 #      - /etc                           (etckeeper repo lives in here)
 #   3. borg prune: keep 7 daily / 4 weekly / 6 monthly
@@ -175,9 +177,10 @@ install -m 0755 /dev/stdin /usr/local/bin/sibyl-backup <<'EOF'
 #
 # Intended invocation: ``sudo systemctl start sibyl-backup.service``,
 # which loads /etc/sibyl/env via the unit's EnvironmentFile= directive.
-# The /etc/sibyl/env file is 0600 root:root, so direct ``./sibyl-backup``
-# from the sibyl user would hit "Permission denied" on the env source.
-# We don't source it here — systemd already injected it.
+# The runtime /etc/sibyl/env is 0640 root:sibyl (postmortem 2026-05-13
+# P0-1); direct ``./sibyl-backup`` from a non-sibyl user would hit
+# "Permission denied" on the env source. We don't source it here —
+# systemd already injected it.
 set -euo pipefail
 
 # BorgWarehouse endpoint. systemd's EnvironmentFile injection provides
@@ -214,7 +217,18 @@ pg_dump \
     --no-owner --no-acl \
     --format=custom --file="$DUMP" "${DB_NAME:-sibyl}"
 
-# 2. Borg archive
+# 2. Borg archive.
+#
+# Env split (postmortem 2026-05-13 P1-5): the archive carries
+# /etc/sibyl/env.backup-only (0600 root:root), NEVER the runtime
+# /etc/sibyl/env (0640 root:sibyl, loaded by 100+ units — archiving
+# it is what motivated the perms change that caused the outage).
+# Refresh the backup copy here, sync-on-backup, so it can never go
+# stale and no operator dual-write discipline is needed. We run as
+# root (unit User=root), so the install is free.
+if [ -f /etc/sibyl/env ]; then
+    install -m 0600 -o root -g root /etc/sibyl/env /etc/sibyl/env.backup-only
+fi
 borg create --stats --compression zstd,6 \
     "::gmk-$TS" \
     "$DUMP_DIR" \
@@ -223,6 +237,7 @@ borg create --stats --compression zstd,6 \
     /etc/sibyl \
     /etc/systemd/system \
     --exclude '*.tmp' \
+    --exclude '/etc/sibyl/env' \
     --exclude '/home/sibyl/sibyl/data/research/scratch'
 
 # 3. Retain 7 daily / 4 weekly / 6 monthly
