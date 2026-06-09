@@ -5,12 +5,18 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-# Runs as root because /etc/sibyl/env (0600 root:root) holds the
-# secrets we MUST back up to make restore-from-disaster meaningful.
-# Sibyl user can't read its own secrets file (defense in depth — only
-# the systemd-injected env reaches paper services), but a backup that
-# excludes /etc/sibyl/env defeats the purpose. Root is the right
-# privilege boundary for this one job.
+# Runs as root because the secrets we MUST back up live behind the
+# env split (postmortem 2026-05-13 P1-5): the runtime /etc/sibyl/env
+# is 0640 root:sibyl (loaded by every unit; its perms never change),
+# and /usr/local/bin/sibyl-backup mirrors it to /etc/sibyl/
+# env.backup-only (0600 root:root) at the start of each run, then
+# archives ONLY the mirror (--exclude /etc/sibyl/env). Root is the
+# right privilege boundary for this one job.
+#
+# EnvironmentFile stays pointed at the RUNTIME copy: root reads 0640
+# fine, and pointing it at env.backup-only would create a first-boot
+# chicken-and-egg (the unit would fail to load env before the backup
+# script that creates the mirror has ever run).
 #
 # Mitigations against the broader root surface:
 #   - The service runs once at 03:00 UTC for ~30s, not continuously.

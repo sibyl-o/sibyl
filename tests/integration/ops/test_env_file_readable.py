@@ -57,6 +57,28 @@ def _collect_env_refs() -> list[tuple[Path, Path, bool, str]]:
     return refs
 
 
+def test_no_unit_loads_backup_only_env() -> None:
+    """No unit may EnvironmentFile= the P1-5 backup mirror.
+
+    /etc/sibyl/env.backup-only is the 0600 root:root copy that borg
+    archives instead of the runtime env (postmortem 2026-05-13 P1-5).
+    If a unit ever points its EnvironmentFile= at it, user-scope loads
+    fail with `Permission denied` before ExecStart — the exact failure
+    mode the split exists to prevent. Pure deploy-tree inventory; runs
+    on any host.
+    """
+    offenders = [
+        f"{scope}::{unit_file.name}"
+        for unit_file, env_path, _is_optional, scope in _collect_env_refs()
+        if env_path.name == "env.backup-only"
+    ]
+    assert not offenders, (
+        f"unit(s) load the 0600 root:root backup mirror as their env source: "
+        f"{offenders} — point EnvironmentFile= at /etc/sibyl/env (the 0640 "
+        f"root:sibyl runtime copy) instead"
+    )
+
+
 def test_env_file_inventory_nonempty() -> None:
     """Sanity check: the deploy tree contains EnvironmentFile= references.
 

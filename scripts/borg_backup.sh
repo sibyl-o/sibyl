@@ -90,6 +90,13 @@ fi
 
 # ---------------------------------------------------------------------------
 # Source paths (whitelist — explicit, not recursive globs).
+#
+# /etc/sibyl/env.backup-only is the P1-5 env-split mirror (0600
+# root:root, refreshed by /usr/local/bin/sibyl-backup each nightly
+# run) — without it a TrueNAS-only restore has no env file at all.
+# The runtime /etc/sibyl/env is deliberately NOT listed (archiving it
+# is what motivated the perms change behind the 2026-05-13 outage).
+# Missing paths are skipped (dev boxes don't have the mirror).
 # ---------------------------------------------------------------------------
 SOURCE_PATHS=(
     "/home/sibyl/sibyl/data"
@@ -97,6 +104,7 @@ SOURCE_PATHS=(
     "/home/sibyl/sibyl/configs"
     "/home/sibyl/.config/sibyl"
     "/home/sibyl/.claude"
+    "/etc/sibyl/env.backup-only"
 )
 
 TS="$(date -u +%Y-%m-%dT%H:%M:%S)"

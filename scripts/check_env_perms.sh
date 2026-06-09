@@ -15,10 +15,16 @@
 #
 # Invariants per file (verified against gmk live state 2026-05-21 +
 # postmortem 2026-05-13 action #1):
-#   /etc/sibyl/env       0640 root:sibyl  (root writes, systemd-user
-#                                          reads as group sibyl)
-#   /etc/sibyl/borg.env  0640 root:sibyl  (same — dashboard's borg
-#                                          status panel reads it)
+#   /etc/sibyl/env             0640 root:sibyl  (root writes, systemd-user
+#                                                reads as group sibyl)
+#   /etc/sibyl/borg.env        0640 root:sibyl  (same — dashboard's borg
+#                                                status panel reads it)
+#   /etc/sibyl/env.backup-only 0600 root:root   (postmortem P1-5 split:
+#                                                the borg-archived mirror,
+#                                                refreshed sync-on-backup
+#                                                by /usr/local/bin/
+#                                                sibyl-backup; NO unit
+#                                                may EnvironmentFile= it)
 #
 # Files that don't exist on this host are silently skipped — only
 # /etc/sibyl/env is required. Add new files via the CHECKS array below.
@@ -49,6 +55,7 @@ NOW=$(date -u +%FT%TZ)
 declare -a CHECKS=(
     "/etc/sibyl/env:640:root:sibyl"
     "/etc/sibyl/borg.env:640:root:sibyl"
+    "/etc/sibyl/env.backup-only:600:root:root"
 )
 
 violations=()
