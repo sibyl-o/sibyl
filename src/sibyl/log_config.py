@@ -157,6 +157,16 @@ def configure_logging(
     ):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
+    # Initialize Sentry error reporting. No-op unless SENTRY_DSN is set.
+    # Imported lazily and fail-soft so observability can never break logging
+    # setup for a trading daemon.
+    try:
+        from sibyl.observability import init_sentry
+
+        init_sentry()
+    except Exception:  # pragma: no cover - defensive
+        logging.getLogger(__name__).warning("sentry init skipped", exc_info=True)
+
 
 @contextmanager
 def log_timing(
