@@ -125,3 +125,11 @@ session-gc *ARGS:
 # Merge a PR only if its required checks are green (integration=advisory). See docs/runbooks/safe-merge.md.
 safe-merge *ARGS:
     ./scripts/safe-merge.sh {{ARGS}}
+
+# ADR-006 v1.0 GA readiness scorecard (12 C-criteria). Examples:
+#   just release-check                 # full run (ssh's to gmk for C4/C12)
+#   just release-check --no-remote     # local-only; gmk-side gates → SKIP
+#   just release-check --at-cut        # strict C1; run on cut day
+#   just release-check --full          # C11 runs the local integration suite
+release-check *ARGS:
+    ./scripts/verify_release_criteria.sh {{ARGS}}
