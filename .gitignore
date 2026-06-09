@@ -12,6 +12,11 @@ build/
 .worktrees/
 research/benchmarks/
 
+# Generated docs bundle (llms.txt convention). The ~1.3 MB full inlined bundle
+# regenerates from the curated docs via `just llms`; the small curated index
+# (docs/llms.txt), the generator, and docs/llms_index.json stay tracked.
+docs/llms-full.txt
+
 # Runtime artifacts
 *.tar.gz
 *.log
