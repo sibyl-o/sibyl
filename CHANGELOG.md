@@ -17,110 +17,247 @@ single source of truth going forward.
 
 ## [Unreleased]
 
+**Theme:** v0.4.0's 7-domain autonomous platform → GA-grade operations.
+The 30-day production soak ran on gmk while the release machinery became
+mechanical (`just release-check` runs all 12 ADR-006 gates), the learning
+flywheel started actually spinning per-domain (settlement pollers fueling
+binary tournaments), the derivatives layer grew its Phase-3 D0 hedging
+substrate (Intent-Ack wire contract, canonical book, net-Greeks caps),
+dashboards switched to money-truth sources, and the autonomous dev loop
+(TODOS → dispatch → PR → safe-path auto-merge) took over routine work.
+
+**674 commits, 3,313 files changed, +188K / −274K lines** across ~3.5 weeks
+(v0.4.0 2026-05-16 → cut).
+
+### By the numbers
+
+| | v0.4.0 | v1.0.0 | Δ |
+|---|---|---|---|
+| Domains | 7 | 7 | — |
+| Exchanges | 6 | 6 | — |
+| Python source files | 946 | 1,075 | +129 |
+| OCaml lib+test files | 199 | 225 | +26 |
+| R files | 39 | 43 | +4 |
+| Source LOC | ~302K | ~347K | +45K |
+| Unit tests collected | 19,902 | 22,516 | +2,614 |
+| Integration tests | 613 | 613+ | — |
+| Alembic migrations | 19 | 36 | +17 |
+| Deploy systemd units | 294 | 407 (224 system / 183 user) | +113 |
+| ADRs | 5 | 15 | +10 |
+| Models in registry | 99 (JSON) | 148 (PG is SoT, ADR-011) | +49 |
+| Research items | 407 | ~408 | +1 |
+| DL experts (ADR-005 §5 count gate) | 0 | 5 (v17 cohort) | +5 |
+
+### Added — GA release machinery (ADR-006)
+
+- **`just release-check`** (#816). `scripts/verify_release_criteria.sh`
+  runs all twelve C-criteria verification checks and prints a
+  PASS/FAIL/WARN/SKIP scorecard; gmk-side halves ssh-wrap and SKIP when
+  unreachable (never fake-PASS). ADR-006 C2/C3/C4/C6/C7 verification
+  cells de-drifted to mechanically checkable forms.
+- **Env backup split — postmortem P1-5 closed** (#817). Borg archives a
+  0600 root:root mirror (`/etc/sibyl/env.backup-only`, refreshed
+  sync-on-backup) and excludes the runtime `/etc/sibyl/env` (0640
+  root:sibyl) whose chmod caused the 2026-05-13 102-unit outage.
+  Restore runbooks gained the recreate-runtime-copy step.
+- **GA gate de-drift.** Created the `incident-p0`/`incident-p1`/`P1-C`
+  labels that C4/C5 query — they were absent, so those gates passed
+  vacuously. C5's mtime-based check → filing-date + incident-issue query.
+- **`/api/portal/v1_release_clock`** — C4 halt-streak + C5 soak-day
+  dashboard card; the release-check script reads it for the C4 gate.
+
+### Added — Flywheel actually spinning (WS-FLY + ADR-005 wiring)
+
+- **Continuous-PnL strategy tournament** (#793). `StrategyTournament`
+  (PSR/DSR-scored) + `MtmAnomalySubscriber` + MTM producer — futures/
+  commodity strategies and hedgers (CVaR-reduction-vs-baseline) now
+  compete like binary-domain challengers.
+- **Per-domain settlement poller** (#812). `settlements.jsonl` →
+  `validator_outcomes` per domain; fixed the 0-rounds gap that left 6/7
+  binary tournaments starved (economics ic=None → 0.4327 with n_obs=44
+  in prod on deploy day).
+- **Real settlement stats in the ADR-005 §5 gate** (#805) and
+  **insufficient_rounds vs below_brier_threshold** distinction in the
+  stacker gate (#807) — the autonomy gates now evaluate real data and
+  HOLD for the right reasons.
+- **Atomic calendar-roll PairedExecutor** (#794) + **N-book orchestrator
+  sleeves with per-sleeve PnL attribution** (#795).
+- **Autonomous dev loop** (#626/#728/#731/#742). TODOS.md `(auto-dev)`
+  tags → PG dispatch queue (SKIP LOCKED) → rate-limit-resilient headless
+  claude → `just pre-push` → PR → safe-path auto-merge; event-driven
+  listener + idle-time reconcile that reruns CI flakes and escalates
+  genuine failures.
+
+### Added — Derivatives: futures Phase 1 + options Phase 3 D0 (ADR-003/ADR-012)
+
+- **Futures domain plugin Phase 1** (#791/#792). CME contract parser +
+  multiplier-aware notional caps; MESM26 ledger-contamination containment.
+- **Commodity/FX TSMOM paper sleeve** (#776, Workstream B) and **5
+  dormant weather strategies wired + forecast feeder** (#786, Workstream C).
+- **Phase 3 WS-D D0 hedging substrate** (#796–#802): canonical position
+  Book Manager (one writer, atomic+monotonic, Greeks-derived-on-read) +
+  IPC fault-injection gate; `OptionIntent`/`OptionAck` wire contract with
+  byte-for-byte OCaml↔Python parity; `OptionExecutionEngine` Intent-Ack
+  consumer (idempotency/TTL/stale-spot/risk gates, never-silent acks);
+  `MultiLegOptionLimitChecker` net-Greeks cap per `leg_group_id`;
+  Greeks-aware stress gate (IV-spike/smile-rotation/term-shift/corr-break
+  + hedging-efficiency, the deep-hedger D4 prerequisite).
+- **Deep-hedger cross-domain glue** (ADR-012): fail-closed deploy gate —
+  evaluated honestly and currently HOLDing (NN −9.8% CVaR vs analytical
+  baseline; no production weights ship until the gate passes).
+
+### Added — Registries, ledger, observability
+
+- **ADR-011 registry → PG cutover.** gmk runs
+  `SIBYL_REGISTRY_BACKEND=pg`; PG is the source of truth,
+  `models/registry.json` is gitignored and regenerated via
+  `sibyl model export-json`; 148 models + 405 research items backfilled;
+  live-order path is `model_dir`-pinned (registry-independent).
+- **ADR-013 mark-to-market paper ledger** hardening: residual ledger
+  emitters (#782), boot-time shadow self-heal (#780), drifted-shadow-log
+  reseed tool (#772), `reconcile_on_boot` folds the real book id (#781).
+- **Sentry error reporting with secret scrubbing** (#814). DSN-gated
+  no-op, lazy-import fail-soft init from `configure_logging()`, recursive
+  case-insensitive scrubber with a Sibyl-specific secret deny-list.
+- **Unified dashboard NAV** (#659) + **money-truth fixes**: equities
+  books read the value ledger, not the $0 residual (#811); positions page,
+  mark_cents MTM, PublicReconciler (#586–#595).
+- **OpenClaw operator skills** (#774/#775) — recs/perf/research/models/
+  greeks, auto-discovered, read-only, Telegram-shaped.
+
+### Added — Models (v17 DL cohort + autopilot backtesters)
+
+- **Crypto v17 DL cohort** — TFT, Mamba (SequenceNormalizer fix #598),
+  iTransformer, KAN, WaveNet → `count_dl_experts` 0→5, opening the
+  ADR-005 §5 COUNT gate (281/5 passes); skill gates still hold (correct).
+- **NHL/MLB/economics autopilot backtesters** (#726, F11) — real
+  walk-forward backtesters in the retrain loop (was NO_BASELINE);
+  shared `backtesting/winprob.py`; `_load_data` fails loudly for
+  PG-backed domains.
+- **MLB real-data retrain** (#765) — root cause was `train_mlb.R`
+  hardcoding the dev DB; real posterior promoted (blend 0.4).
+
 ### Changed
+
 - **ADR renumber (2026-06-02):** resolved two number collisions — deep-hedger
   unfreeze `ADR-006 → ADR-012`, canonical paper ledger `ADR-009 → ADR-013`.
   `ADR-006` now unambiguously = v1.0 GA Readiness, `ADR-009` = cross-language
   differential testing. Added `docs/adr/README.md` (index + numbering convention).
 - `pyproject.toml` → `0.4.1-dev` — restores the `docs/RELEASE.md` §6 next-`-dev`
   invariant between releases.
+- **Equities shadow rotation:** `equities_v8c` demoted;
+  `equities_v8_use_meta_features` promoted to `shadow_production`
+  (IC=0.158, IR=1.221, PBO=0.0). v8 stacked levers
+  (residualize+rank-normalize+meta, all three) empirically degrade vs v7
+  (−21% rank_ic) — forensic at `data/equities_v8_levers_forensic.md`;
+  defaults stay False.
+- **Tournament IC metric** (#567/#818): `score_round_for_challenger`
+  reports the trainer's sector-neutral/vol-adjusted rank_ic (v7≈0.139
+  scale) instead of raw-return Spearman (≈0.02 scale); soak rows carry
+  `metric` provenance and consumers never average the two scales.
 
-### Hardening
-- **v1.0 GA gate de-drift (ADR-006).** Created the `incident-p0`/`incident-p1`/`P1-C`
-  GitHub labels that C4/C5 query — they were absent, so those gates passed
-  vacuously. Fixed C5's verification: the mtime-based `find -newer` false-tripped
-  on edits to old postmortems → now a filing-date check + a since-v0.4.0-tag
-  incident-issue query.
+### Fixed
 
-Future work. See `docs/RELEASE.md` for the release process and
-`~/.claude/plans/vast-sniffing-hickey.md` for the path to v1.0.
+- **Kill-switch `trigger_reason` lost across restarts** (#806). The
+  checkpoint round-trip dropped it → `reconciliation_escalation`
+  auto-clear (#668) was dead after any restart → halts latched (the 19h
+  NHL/Weather episode, see Hardening). Reason now persists; recon
+  latches self-clear again.
+- **Equities v7 served 28% of its feature importance as NaN** —
+  `gkx_*` block computed only at train time; shared
+  `compute_gkx_features` + one `build_feature_row` assembler for
+  trainer/scorer/Festina (#548/#559/#560).
+- **v8c soak pipeline rot (E1-OP-2)** — the soak expected directional
+  fills that equities never produces; rewritten to offline walk-forward
+  IC with absolute-skill canary gates (#534/#538).
+- **Crypto scalar-bracket mis-spec** — Kalshi crypto events are a
+  mutually-exclusive partition (tails + between-brackets), not
+  independent thresholds; remediation + cohort flywheel (#621/#648/#654).
+- **Reconciliation**: retired the obsolete `equities_alpaca` target +
+  hardened the escalation guard (escalation_exempt both directions,
+  balance_clean, `_broker_leg` staleness) (#813); flat $1 balance
+  tolerance → equity-relative (#584).
+- **CI test-gating gap** (#743) — the matrix silently dropped ~524 tests
+  (`tests/unit/dispatch` et al.); self-correcting ignore-list lint added;
+  `SIBYL_DEVICE=cpu` kills the GPU flake class.
+- **Weather sigma non-finite ensemble guard** (#778); **R-worker CI
+  trilogy** (#759/#763/#767); **integration gate on a real psycopg2
+  connect** (#769); **per-module timeout(120) for Rscript/torch import
+  flakes** (#629).
 
----
+### Security
 
-## [1.0.0] — UNRELEASED (target: 30+ days after v0.4.0)
+- **pip-audit in CI** (#752) — `--no-emit-project` (the nightly was
+  false-green); immediately caught the idna CVE.
+- **Safe-merge guardrail** (#754) — `just safe-merge` gates `gh pr merge`
+  on green required checks (branch protection is tier-gated on private
+  repos; this is the client-side mitigation).
+- **ChatOps file-credential leak class closed** (#678 follow-ups) +
+  XSS structural linter for infra-JS sinks.
+- **Sentry secret scrubbing** (#814) — exchange/LLM/DB secret names
+  redacted from events including exception stack-frame locals.
 
-**Mechanical gate**: ADR-006 defines 12 mechanical criteria (C1–C12).
-v1.0 ships when, and only when, every one is verified passing. No
-marketing date. Status as of 2026-05-25 cut-prep:
+### Hardening — soak-window anomalies (C5 honesty record)
 
-- **C1** ⏳ version/tag — in-tree is `0.4.1-dev` (next-`-dev` per `docs/RELEASE.md` §6); satisfied at the cut when the release PR bumps `pyproject.toml` to `1.0.0`
-- **C2** ✅ All P0 audit items closed (P0-A halt-panel PG join, P0-B
-  ibgateway `Restart=always`, P0-C stat-card.js XSS via `escapeText`)
-- **C3** ✅ Postmortem 2026-05-13 P1 ledger empty
-- **C4** ⏳ halt re-trip — soak clock restarted 2026-05-25 after
-  crypto/MLB recon+drawdown clears; needs 7d clean streak
-- **C5** ⏳ 30d no-P0/P1 soak — day 9 of 30 since v0.4.0
-- **C6** ✅ this entry exists
-- **C7** ✅ ADR-006 accepted
-- **C8** ⚠️ branch protection — GitHub Pro tier-gated on private repos
-  (returns 403); see operator waiver in `TODOS.md`. Mitigation:
-  pre-commit hooks + collaborator audit.
-- **C9** ✅ `scripts/release.sh` executable; v0.4.0/v0.3.0/v0.2.0 cut
-- **C10** ⏳ OpenAPI drift — re-verify on gmk before release tag
-- **C11** ⏳ integration tests pass on devdb01 — verified at cut-prep
-- **C12** ⏳ 1 shadow_production model (`equities_v8c`) ✅; Equities v7 +
-  Festina + futures overlay all running; halts=0 as of 2026-05-25
+The 30-day C5 window (2026-05-16 → cut) had **zero P0/P1 incidents**
+(no postmortems filed, no incident-labeled issues). Two paper-side
+anomalies occurred and are recorded here deliberately — both were
+diagnosed, fixed, and judged non-incidents (no capital at risk, no
+production outage); documenting them keeps the soak record honest:
 
-### Added (since 0.4.0)
+- **19h reconciliation-escalation latch (2026-06-05→06).** NHL/Weather
+  paper traders halted on a `reconciliation_escalation` false positive
+  and stayed latched because the kill-switch checkpoint round-trip
+  dropped `trigger_reason`, killing the #668 auto-clear across restarts.
+  Root cause fixed in #806, deployed 2026-06-06; trading resumed.
+  Paper-only; the trap class now has a regression test.
+- **MESM26 paper-ledger contamination.** Futures shadow-accounting drift
+  from a contaminated MESM26 leg; contained in #792 (excluded residual,
+  ledger soak green). Shadow accounting only — no money at risk; not
+  related to the recon halts above.
 
-- **Cohort 3c enhancements** (#223). Phase E10 wires `data_store` into
-  `CohortShadowDaemon._extract_features` for full feature parity. E11
-  adds the `crypto_v16b_baseline` ChallengerSpec. E12 fits a
-  `BetaCalibrator` on the held-out 20% per architecture;
-  `SingleExpertPredictor` applies `transform()` after `predict_single`.
-- **Tournament publisher + outcomes bridge** (#361). Closes the
-  fill→soak gap: equities paper variants tag
-  `TradeRecommendation(strategy=variant_name)` so the soak monitor +
-  canary script see real fills.
-- **5 missing domain settlers** (#375). MLB, NFL, weather, equities,
-  futures now emit `SettlementEvent` on contract expiry. Flywheel
-  closes for all 8 domains (was 3: crypto/nhl/economics).
-- **Kill-switch auto-investigation flywheel** (#374). Trip events
-  dispatch headless `claude --print` for diagnosis + draft PR via
-  `LISTEN sibyl_kill_switch` PG NOTIFY channel.
-- **Futures paper trading** (#378, #379). Front-month contracts
-  pre-registered, `max_position_pct=0.25` for vol-targeted CTAs.
-  Dashboard rolls up futures alongside other domains.
-- **Cross-domain Bayesian prior sharing** (#371). Settlement events
-  refine priors in adjacent domains via shared feature surfaces.
-- **MU-pattern long-horizon signals** (#368/#369/#370). LeadTimeSignal
-  extractor + horizon alignment scoring + Festina verdict override.
-- **Production bullet-proofing Phases 1–4** (#373). Network baseline
-  capture, USB borg-backup external layer (`/mnt/sibyl-external`),
-  post-boot reachability probes, SSH keepalive.
-- **Memory-pressure probe** (#366). PSI + MemAvailable hysteresis
-  monitor with webhook alerts. Daily `sibyl-memory-pressure.timer`.
-- **`--samples-cache` + `--max-samples` cohort training flags**
-  (#253/#348). Avoids 54 GB OOM at full grid; sample-gen runs once,
-  per-arch trainers read from parquet cache.
+Carried from the 2026-05-25 snapshot: halt-panel PG join (P0-A),
+ibgateway `Restart=always` (P0-B), stat-card.js delta escape XSS (P0-C),
+v8c canary absolute venv python (#358), `SIBYL_DATA_DIR` lazy resolution
+(#364), deploy-aware watchdog flap suppression (#779).
 
-### Hardening (since 0.4.0)
-
-- **Halt-panel PG join (P0-A).** `decision_support.list_active_halts`
-  joins paper-state with `sibyl_events` so the read path matches the
-  write path; halts no longer split-brain on restart.
-- **ibgateway `Restart=always` (P0-B).** Daily IB-protocol clean-exit
-  no longer bypasses systemd restart logic; postmortem 2026-05-13 §P0-3.
-- **stat-card.js delta escape (P0-C).** `escapeText` on `opts.delta`
-  closes the stored-XSS via operator-typed `reason` from audit trail.
-- **v8c canary `Restart=on-failure` → absolute venv python** (#358).
-  `uv` PATH resolution under `bash -lc` in systemd context exited 127;
-  fix matches every other Sibyl unit.
-- **`SIBYL_DATA_DIR` lazy resolution** (#364). `RecommendationQueue()`
-  default queue dir re-evaluated per-call so test monkeypatches +
-  late env loads land.
-
-### Infrastructure (since 0.4.0)
+### Infrastructure
 
 - **8-runner gh-actions pool** (`gmk-nucbox-{1..8}`) with per-runner
-  `OPAMROOT` + `OPAMTMP` to avoid cross-runner cache pollution.
-- **Per-arch transient systemd units** for v17 cohort training (one
-  `systemd-run --user --unit=v17-train-<arch>.service` per arch,
-  `MemoryMax=30G` cap).
-- **Borg external backup layer** active on `/mnt/sibyl-external`
-  (916 GB ext4, automount via fstab with `nofail`).
-- **Parallel-session guard** (`scripts/new-claude-session.sh` +
-  branch-switch hook) — 5-worktree pool tested concurrent.
+  `OPAMROOT`/`OPAMTMP`; multi-runner cache keys scoped by `runner.name`.
+- **Post-merge stale-daemon auto-restart** on gmk
+  (`scripts/restart_stale_daemons.sh`, staggered, soak-safe) — persistent
+  daemons no longer run stale code after `git pull`.
+- **Parallel-session worktree discipline** — primary checkout is
+  git-read-only via PreToolUse guard; per-session worktrees with
+  pre-commit/pre-push guards; Rule 0 (can't remove the worktree you're
+  in, #733/#737); native fast pre-push ruff gate.
+- **Borg external backup layer** on `/mnt/sibyl-external` (916 GB ext4,
+  `nofail` automount) + per-arch transient systemd units for v17 cohort
+  training (`MemoryMax=30G`).
+- **~94 dependency bumps** rolled up via dependabot (semver-major held:
+  pandas 3.x blocked by river's `<3` pin).
+
+### Documentation
+
+- **20 directory READMEs** (#803/#810) + threshold-based Project
+  Organization policy (READMEs only for subsystems, not leaf dirs);
+  root README/CLAUDE.md refresh; `migrations/` + `tools/` READMEs.
+- **KEY_CLASSES.md + module map** post-merge syncs for hedging/flywheel
+  (#808); models registry README + cleanup policy refresh (#804).
+- **Runbooks**: ADR-011 registry-PG cutover, ADR-013 MtM ledger,
+  unit-drift cleanup, cross-domain priors, restore-from-backup env-split
+  step (#817).
+
+### Deferred to v1.1
+
+Per ADR-006 §C2/C3, every box still open in `TODOS.md` at the cut is a
+documented 1.1 commitment. Headliners: PPO RL execution agent + deep
+hedger NN production weights (fail-closed gates hold until skill
+thresholds pass), `MIN_PROMOTE_IC` re-pin on the adjusted scale (≥8
+adjusted rounds), `portal_routes.py` split continuation, branch
+protection via GitHub Pro (C8 waiver strike), xlang exotic-pricer parity
+extensions (ADR-010), Festina producer roadmap decision (D17).
 
 ---
 
