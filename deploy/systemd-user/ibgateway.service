@@ -1,0 +1,70 @@
+# Interactive Brokers Gateway — gmk USER-SCOPE unit.
+#
+# Deployed to ~/.config/systemd/user/ on gmk via scripts/sync_user_units.sh
+# (user scope — NOT sudo / /etc/systemd/system). Previously gmk-only;
+# checked into the repo after the 2026-06-09 dashboard audit (finding 36)
+# so unit hardening can ship through review instead of hand-edits on the
+# box. Host prerequisites (gmk has them; a fresh box does not): IB Gateway
+# 10.45 + IBC 3.23.0 under ~/ibc, Xvfb, and loginctl Linger=yes — see the
+# CLAUDE.md IBKR section and Serena
+# handoff/_archive/session_handoff_2026-05-09_ibkr-gateway for the full
+# install saga.
+#
+# Credentials: %h/ibc/sibyl.env on the host carries the IB paper-account
+# login consumed by IBC. It is referenced via EnvironmentFile only and
+# must NEVER be committed to the repo.
+
+[Unit]
+Description=Interactive Brokers Gateway (paper, via IBC)
+Documentation=https://github.com/IbcAlpha/IBC
+# Never let the start-rate limiter permanently wedge the gateway.
+# 2026-06-06: the Sat 03:14 UTC pre-restart collided with IB's weekly
+# full-auth maintenance window; IBC exited 1 ("full authentication will
+# be required"), Restart=always relaunched every 15s, and systemd's
+# DEFAULT start limiter latched the unit into Result=start-limit-hit —
+# permanently failed until a manual `systemctl --user reset-failed`,
+# ~2.5 days of RED connectivity (dashboard audit 2026-06-09 finding 36;
+# the 2026-06-05 StartLimitIntervalSec=0 fix had been applied only to
+# sibyl-ibgateway-pre-restart.service, not to this unit). With the
+# limiter disabled the gateway keeps retrying through the maintenance
+# window (RestartSec=15 paces the loop) and recovers on its own when IB
+# comes back; a flapping pre-restart can no longer wedge it. The
+# Saturday fire itself is now skipped by an ExecCondition weekday guard
+# in sibyl-ibgateway-pre-restart.service, and IbkrConnectivityMonitor
+# still pages on RED if the gateway stays down for a real reason.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+EnvironmentFile=%h/ibc/sibyl.env
+# Headless X display — Xvfb is spawned by ExecStart and shares this DISPLAY
+# with the gateway process. No physical monitor or Sway session needed.
+Environment=DISPLAY=:99
+Environment=TWS_MAJOR_VRSN=1045
+Environment=TRADING_MODE=paper
+Environment=IBC_PATH=%h/ibc
+Environment=IBC_INI=%h/ibc/config.ini
+Environment=TWS_PATH=%h/Jts
+Environment=TWS_SETTINGS_PATH=%h/Jts/1045
+Environment=LOG_PATH=%h/ibc/logs
+Environment=TWOFA_TIMEOUT_ACTION=exit
+# install4j-bundled Zulu JRE laid down by the IB Gateway 10.45 installer
+# on gmk (the opaque directory name is the installer's, not a secret).
+Environment=JAVA_PATH=%h/.local/share/i4j_jres/Oda-jK0QgTEmVssfllLP/17.0.16.0.101-zulu_64/bin
+
+# Bash wrapper: start Xvfb in background, give it a moment to bind,
+# then exec gatewaystart.sh (replaces shell so systemd PID = gatewaystart).
+# Xvfb stays in the same cgroup, so systemd cleans it up on stop.
+ExecStart=/usr/bin/bash -c "/usr/bin/Xvfb :99 -screen 0 1280x800x24 -nolisten tcp -ac >/tmp/xvfb-99.log 2>&1 & sleep 2 && exec %h/ibc/gatewaystart.sh -inline"
+
+Restart=always
+RestartSec=15
+TimeoutStartSec=180
+KillMode=control-group
+
+[Install]
+# Linger=yes makes systemd start the user manager at boot. default.target
+# fires when the user manager starts, so the gateway boots even with no
+# graphical login. Previously was graphical-session.target which required
+# GDM autologin to a Sway session.
+WantedBy=default.target

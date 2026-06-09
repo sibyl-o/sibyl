@@ -1,17 +1,22 @@
 [Unit]
 Description=Sibyl ibgateway controlled pre-restart (avoids IB daily clean-exit storm)
 Documentation=https://github.com/raold/sibyl/blob/main/docs/postmortems/2026-05-13-multi-domain-outage.md
-# Only run if the gateway is currently up. If it's already down for
-# another reason, this timer should no-op rather than start it.
 After=ibgateway.service
-Requires=ibgateway.service
-# Disable the start-rate limiter for this once-daily oneshot. The
-# Requires=-propagated SIGTERM (see the SuccessExitStatus note below) tripped
-# systemd's default StartLimitBurst even at NRestarts=0, leaving the unit in
-# Result=start-limit-hit / "failed" on the dashboard despite the restart
-# completing successfully (2026-06-05 dashboard fix). A daily timer can never
-# legitimately exceed a start rate, so the limiter only produces false reds.
-StartLimitIntervalSec=0
+# NO Requires=ibgateway.service here — deliberately. The original
+# Requires= coupling propagated the stop half of our own
+# `systemctl restart ibgateway` back into THIS unit, TERM-killing the
+# in-flight ExecStart, and (worse) coupled stop/start state both ways:
+# a flapping oneshot could yank the gateway around, and the
+# Requires-propagated SIGTERM tripped systemd's start limiter, which
+# on 2026-06-05 was "fixed" with StartLimitIntervalSec=0 on this unit.
+# That unbounded limiter then let the Sat 2026-06-06 03:14 UTC fire
+# (IB weekly full-auth maintenance window) crash-loop the gateway into
+# a permanent Result=start-limit-hit wedge (~2.5 days dark, dashboard
+# audit 2026-06-09 finding 36). The "only run if the gateway is up"
+# intent now lives in ExecCondition below, which has NO dependency
+# propagation — and the start limiter is back to the systemd default
+# (no StartLimitIntervalSec=0), which a once-daily oneshot can never
+# legitimately exceed.
 
 [Service]
 Type=oneshot
@@ -29,6 +34,25 @@ Type=oneshot
 # 15-30s gap without operator paging.
 #
 # Postmortem P1-8 close.
+
+# Guard 1 — skip Saturdays (UTC). IB's weekly full-auth/maintenance
+# reset lands in the Sat ~03:14 UTC window; restarting into it makes
+# IBC exit "full authentication will be required" and crash-loop (the
+# 2026-06-06 wedge). An in-service weekday check is preferred over
+# narrowing the timer's OnCalendar because Persistent=true catch-up
+# fires (host down at 03:14, boots later) ALSO route through this
+# condition — a calendar-only exclusion would not cover them.
+# date -u +%u: Mon=1 .. Sat=6, Sun=7. Non-zero exit on Saturday →
+# systemd records the start as SKIPPED (condition), not failed; no
+# dashboard red.
+ExecCondition=/usr/bin/bash -c '[ "$(date -u +%u)" -ne 6 ]'
+
+# Guard 2 — only restart a gateway that is currently up. If it is
+# already down for another reason, no-op rather than start it (same
+# intent as the old Requires=, minus the stop/TERM propagation).
+# is-active exits non-zero when inactive → start SKIPPED, not failed.
+ExecCondition=/usr/bin/systemctl --user is-active --quiet ibgateway.service
+
 ExecStart=/usr/bin/systemctl --user restart ibgateway.service
 TimeoutStartSec=60
 
@@ -36,10 +60,7 @@ TimeoutStartSec=60
 # avoid — better to no-op and let the next day's timer try again.
 RemainAfterExit=no
 
-# When we issue `systemctl restart ibgateway.service`, systemd briefly
-# stops ibgateway as part of the restart. Because we `Requires=ibgateway.service`,
-# the user manager propagates the stop back to THIS unit, killing the
-# in-flight ExecStart with SIGTERM. The restart still completes (next-day
-# audit confirms ibgateway is up), but systemd marks us failed (signal·15).
-# Accept SIGTERM as success so the daily timer doesn't flap the dashboard.
-SuccessExitStatus=SIGTERM
+# Note: the old `SuccessExitStatus=SIGTERM` is gone on purpose. It only
+# existed because the Requires= coupling TERM-killed this unit during
+# its own restart of ibgateway. Without the dependency there is no stop
+# propagation; a SIGTERM here would now be a real anomaly worth seeing.

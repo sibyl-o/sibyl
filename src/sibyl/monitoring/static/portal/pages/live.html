@@ -345,16 +345,26 @@
       const data = await App.fetchJSON("/api/broker/ibkr/status");
       const state = String(data.state || "unknown").toLowerCase();
       const dotColor = ({ green: "#22c55e", yellow: "#eab308", red: "#ef4444", stale: "#94a3b8", unknown: "#64748b" })[state] || "#64748b";
-      const last = data.last_success_at ? new Date(data.last_success_at).toLocaleTimeString() : "never";
+      // "last ok": time-of-day alone is ambiguous once the outage spans a
+      // day boundary (a 3-day-old success rendered as "11:14:31 PM" —
+      // audit 2026-06-09 F#51). Include the date when older than 24h.
+      const lastOkDate = data.last_success_at ? new Date(data.last_success_at) : null;
+      const lastOkOld = lastOkDate && (Date.now() - lastOkDate.getTime()) > 86400e3;
+      const last = lastOkDate ? (lastOkOld ? lastOkDate.toLocaleString() : lastOkDate.toLocaleTimeString()) : "never";
       const accounts = (data.managed_accounts || []).join(", ") || "—";
       const ageS = data.age_s != null ? `${Math.round(data.age_s)}s ago` : "—";
+      // Prefer a human downtime duration over a raw probe-failure count.
+      const fails = data.consecutive_failures ?? 0;
+      const failsCell = data.down_duration_s != null
+        ? `down ${App.fmtAge(data.down_duration_s)} (${fails} fails)`
+        : `fails: ${fails}`;
       mount.innerHTML = `
         <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:baseline;font-size:12px">
           <div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${dotColor};margin-right:6px"></span>IBKR <strong>${state}</strong></div>
           <div class="muted">accts: ${App.escapeHtml(accounts)}</div>
           <div class="muted">probe: ${ageS}</div>
           <div class="muted">last ok: ${last}</div>
-          <div class="muted">fails: ${data.consecutive_failures ?? 0}</div>
+          <div class="muted">${App.escapeHtml(failsCell)}</div>
         </div>
         ${data.last_error ? `<div class="muted" style="margin-top:4px;font-size:11px">last error: ${App.escapeHtml(String(data.last_error))}</div>` : ""}`;
       if (summary) summary.textContent = `${data.host || "?"}:${data.port || "?"} · ${state}`;

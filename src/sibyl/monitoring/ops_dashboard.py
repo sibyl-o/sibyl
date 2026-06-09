@@ -3133,6 +3133,22 @@ def create_app(project_root: Path | None = None) -> Any:
         snap["staleness_threshold_s"] = staleness_threshold_s
         if age_s is not None and age_s > staleness_threshold_s:
             snap["state"] = "stale"
+
+        # Down-duration: seconds since the last SUCCESSFUL probe, so the
+        # panel can render "down 3d (3964 fails)" instead of a raw fails
+        # counter the operator has to multiply by the probe interval
+        # (dashboard audit 2026-06-09 finding 51). Computed after the
+        # staleness override on purpose — a stale probe is also "not
+        # green". None when green or when the probe has never succeeded.
+        down_duration_s: float | None = None
+        last_success_at = snap.get("last_success_at")
+        if snap.get("state") != "green" and last_success_at:
+            try:
+                last_success_dt = datetime.fromisoformat(last_success_at)
+                down_duration_s = (datetime.now(UTC) - last_success_dt).total_seconds()
+            except (TypeError, ValueError):
+                down_duration_s = None
+        snap["down_duration_s"] = down_duration_s
         return snap
 
     @app.get("/api/options/status")
