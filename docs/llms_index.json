@@ -1,0 +1,762 @@
+[
+  {
+    "path": "CLAUDE.md",
+    "title": "CLAUDE.md — Sibyl: Prediction Market Trading System",
+    "summary": "Project-wide AI coding instructions: module map (60+ modules), key ABCs, exchange auth env var names (Kalshi/Polymarket/Kraken/IBKR/Public.com), ADR strategy summary (ADR-002–005,012), equities model version policy, DB schema notes, parallel-session worktree guards, and dev workflow rules.",
+    "section": "Top-level Reference",
+    "sensitive": true,
+    "sensitive_reason": "Enumerates all exchange secret env var names (KALSHI_KEY_ID, KALSHI_PRIVATE_KEY, POLYMARKET_API_KEY/SECRET/PASSPHRASE, KRAKEN_API_KEY/SECRET, PUBLIC_API_SECRET, PUBLIC_ACCOUNT_ID, IBKR port/host config), internal host topology (gmk, IB Gateway ports 4001/4002, ops dashboard port 8271, DB port 5432), and systemd service names/deploy paths."
+  },
+  {
+    "path": "README.md",
+    "title": "Sibyl: Prediction Market Trading System — README",
+    "summary": "Top-level architecture overview for Sibyl: 7-domain plugin system, 6 exchanges, Equities v7/Festina primary strategy, OCaml DX engine, 7-layer risk hierarchy, Kelly sizing pipeline, and full CLI reference. Open when orienting to system structure or looking up CLI commands.",
+    "section": "Overview",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/CI_GATES.md",
+    "title": "CI Gate Inventory",
+    "summary": "Matrix of all CI gates (ruff, mypy, pytest unit/integration, OCaml dune, gitleaks, bandit, 10+ custom check scripts) mapped to pre-commit/pre-push/CI layers. Open when adding a gate or debugging why local pre-push diverges from CI.",
+    "section": "Development & Infra",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/DEV_SETUP.md",
+    "title": "Mac Dev Setup",
+    "summary": "First-time Mac onboarding: git clone → uv sync → just dev-up (Docker PG + alembic migrations). Covers daily just recipes, dev-vs-prod surface differences, gmk state sync via rsync, registry consistency check, and Claude Code branch-guard hook install.",
+    "section": "Development & Infra",
+    "sensitive": true,
+    "sensitive_reason": "Maps internal host topology (gmk vs Mac dev split), prod secrets location (/etc/sibyl/env), internal service URLs (sibyl.oldham.io, port 8271), and Docker/systemd deploy surface details."
+  },
+  {
+    "path": "docs/dx_strategy_ipc_contract.md",
+    "title": "OCaml DX → Sibyl IPC Contract",
+    "summary": "Authoritative reference for all /tmp/sibyl-dx/ IPC files exchanged between OCaml DX engine and Python. Covers required vs conditional files, per-strategy write matrix (delta_hedge/vol_arb/deep_hedger/edge_harvester), stale thresholds, and steps to add a new strategy's IPC file including ops_dashboard.py wiring.",
+    "section": "Architecture & Decisions",
+    "sensitive": true,
+    "sensitive_reason": "Maps internal IPC file paths (/tmp/sibyl-dx/), systemd service unit names, host-specific deploy topology (gmk), dashboard port (8271), and env var names (DERIBIT_CLIENT_ID/SECRET, X-API-Key) used in verification commands."
+  },
+  {
+    "path": "docs/KEY_CLASSES.md",
+    "title": "Key Classes — Full Catalog",
+    "summary": "Exhaustive per-class reference for all ~200+ Sibyl components: strategies, risk layers, domain plugins, exchanges, learning/Festina/OCaml subsystems, DL experts, and ADR-linked ADR-002/ADR-012/ADR-013 classes. Open when navigating specific modules or ADR implementations.",
+    "section": "Code Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/OPERATOR_ACTIONS.md",
+    "title": "CI/CD Audit (2026-05-29) — Operator Actions & Dispositions",
+    "summary": "Closeout doc for 2026-05-29 CI/CD audit: manual gmk actions (deploy reframe, cache-GC, bandit SAST), accepted risks (critic SPOF, GAP-2 autopilot ADR-005), and refuted findings. Consult when acting on CI audit findings or reviewing what changed vs. accepted.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "References internal host paths (/home/sibyl/sibyl, /opt/sibyl/current), systemd unit names, deploy pipeline structure, and SSH access to gmk production host."
+  },
+  {
+    "path": "docs/parallel-sessions.md",
+    "title": "Parallel Claude Code Sessions",
+    "summary": "Git worktree isolation protocol for concurrent Claude sessions: new-claude-session.sh/end-claude-session.sh scripts, 4-layer commit guards (SessionStart, PreToolUse, pre-commit, pre-push), GC, signing, and recovery from branch cross-contamination.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Enumerates internal host paths (/Users/dro/rice/sibyl, active-sessions.json locations), session metadata file structure, bypass env vars (SIBYL_SESSION_GUARD_DISABLE), and hook installation paths that map the local dev/deploy surface."
+  },
+  {
+    "path": "docs/READING_LIST.md",
+    "title": "Reading List — Quantitative Finance Textbooks × Sibyl Codebase",
+    "summary": "Maps 10 quant finance textbooks (Hull, Shreve, Lopez de Prado, Wilmott, Black, etc.) to specific Sibyl classes/methods. Use when studying the theory behind risk layers, calibration stack, ML pipeline, or derivatives pricing.",
+    "section": "Reference Topics",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/README.md",
+    "title": "Docs",
+    "summary": "Index of all docs/ subdirectory contents: top-level files (KEY_CLASSES, SESSION_LOG, CI_GATES, OPERATOR_ACTIONS, DEV_SETUP, SECRETS, parallel-sessions, ADRs 001-013) plus subdirectory map (adr/, runbooks/, audits/, plans/, postmortems/).",
+    "section": "Overview",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/RELEASE.md",
+    "title": "Sibyl Release Process",
+    "summary": "Step-by-step runbook for cutting patch/minor/major releases: version bump in pyproject.toml, CHANGELOG finalization, signed git tag (Yubikey), gh release create, post-release dev bump, hotfix branching, and 30-day soak window criteria for v1.0 GA per ADR-006.",
+    "section": "Operations & Runbooks",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/SECRETS.md",
+    "title": "Secrets — `/etc/sibyl/env`",
+    "summary": "Full key inventory and rotation runbook for /etc/sibyl/env on gmk prod: 30 keys across DB, 6 brokerages (Kalshi/Alpaca/IBKR/Public/Kraken/Polymarket), 5 market-data APIs, LLM, and control-plane secrets. Covers file perms (0640), drift detection services, rotation cadence, and P1-B env-split deferral (ADR-006).",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Enumerates all secret env key names, which modules consume each, rotation procedures, and the canonical host path /etc/sibyl/env with filesystem ownership/mode requirements; maps the full secret-management surface of the production host."
+  },
+  {
+    "path": "docs/SESSION_LOG.md",
+    "title": "Session Log & Stats",
+    "summary": "Per-session changelog and codebase stats for the Sibyl trading system. Covers ADR implementations, bug postmortems, PR history (equities gkx bug, DL cohort, CI hardening, dispatch loop, festina wiring, crypto bracket fixes). Open when tracing why a feature/fix was built or reconstructing decision history.",
+    "section": "Operations & Runbooks",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/adr/001-exception-discipline.md",
+    "title": "ADR-001: Exception Discipline",
+    "summary": "Ruff BLE001 blind-except policy: grandfather list for 693 existing bare `except Exception:` sites, no new ones allowed. Covers rules, legitimate exceptions (subprocess/supervisor/finally), and verification commands.",
+    "section": "Architecture & Decisions",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/adr/002-festina-operating-discipline.md",
+    "title": "ADR-002: Festina Operating Discipline",
+    "summary": "Partially superseded ADR establishing Festina operating mode (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate) and retiring retail options/prediction-market live routing on microstructure grounds. §2–§3 still in force; §1/§4/§5 superseded by ADR-004/005.",
+    "section": "Architecture & Decisions",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/adr/003-futures-overlay-layer.md",
+    "title": "ADR-003: Futures as Overlay Layer (ADR-002 Amendment)",
+    "summary": "Amends ADR-002 to permit centrally-cleared futures (ES/MES, ZN/ZB, VX, MBT) as a parallel production layer above Festina equities, via PortfolioOrchestrator (equity_share=0.70, futures_share=0.30). Covers microstructure rationale, phased rollout gates, MarginGate (Layer 2.6), Instrument discriminated union, and MarkToMarketEvent on PgEventBus.",
+    "section": "Architecture & Decisions",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/adr/004-multi-domain-fanout.md",
+    "title": "ADR-004: Multi-Domain Fan-Out",
+    "summary": "Lifts ADR-002's equities-only production restriction. Defines per-domain promotion gate (4-week paper soak, 100+ settlements, manual reconciliation, operator sign-off) and mandates Festina discipline patterns for any live domain.",
+    "section": "Architecture & Decisions",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/adr/005-autonomous-multi-domain-learning.md",
+    "title": "ADR-005: Autonomous Multi-Domain Learning Fan-Out",
+    "summary": "Governs the autonomous learning flywheel: settlement→anomaly→ticket→tournament→auto-shadow-promotion across all 7 domains. Defines paper→shadow as autonomous, shadow→live as operator-gated (/promote_from_shadow). Codifies PPO RL + deep-hedger NN deferral until ≥5 DL experts trained.",
+    "section": "Architecture & Decisions",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/adr/006-v1.0-ga-readiness.md",
+    "title": "ADR-006: v1.0 GA Readiness Criteria",
+    "summary": "Twelve mechanical gates (C1–C12) required before v1.0.0 ships: versioning hygiene, audit/postmortem debt closure, 30-day P0/P1-free soak, OpenAPI drift, integration tests, and Equities v7+Festina+futures running in production.",
+    "section": "Architecture & Decisions",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/adr/007-ocaml-quant-kernel-transport.md",
+    "title": "ADR-007: OCaml Shared Quant Kernel — Transport",
+    "summary": "Phased JSON-over-stdio/UDS transport for Python→OCaml synchronous calls (nn-forward, BS/Heston/SABR/SVI pricers). Covers DxKernel, sibyl-dx serve daemon, shared UDS socket service, FFI rejection rationale, and cross-language parity test strategy.",
+    "section": "Architecture & Decisions",
+    "sensitive": true,
+    "sensitive_reason": "Names internal socket paths (/tmp/sibyl-dx/), systemd unit names, binary discovery path ($SIBYL_DX_BIN), and deploy topology for the shared quant-kernel daemon."
+  },
+  {
+    "path": "docs/adr/008-r-statistical-service.md",
+    "title": "ADR-008: R as a Statistical Service (warm worker)",
+    "summary": "Architectural decision promoting R from fire-and-forget Rscript to a warm JSON-RPC worker (r_worker.R + RBridge). Covers fit_evt/fit_garch/fit_copula/cointegration methods, fallback guarantees, gmk activation, and verification commands.",
+    "section": "Architecture & Decisions",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/adr/009-xlang-differential-testing.md",
+    "title": "ADR-009: Cross-Language Differential Testing Discipline",
+    "summary": "Rules for testing OCaml↔Python numerical parity (BS, NN, SVI, Heston, SABR, BAW, Bates, Rough Heston): two-regime discipline (static golden vectors + runtime DxKernel parity), tolerance policy, and caught bugs.",
+    "section": "Architecture & Decisions",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/adr/010-crypto-pricing-migration.md",
+    "title": "ADR-010: Crypto Pricing Migration to the OCaml Kernel (Gated)",
+    "summary": "Gate conditions and validation contract for migrating crypto BAWPricer/vol_surface/options_implied from Python to OCaml kernel. Covers Blocker 1 (BAW pricer, CLEARED 2026-05-31), Blocker 2 (model soak/train-serve skew), and revisit triggers.",
+    "section": "Architecture & Decisions",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/adr/011-model-artifact-store-deploy-topology.md",
+    "title": "ADR-011: Model Registry → PostgreSQL + Deploy Topology",
+    "summary": "Decision to move model registry from git-tracked registry.json to PostgreSQL, eliminating gmk's prod-main divergence. Covers borg backup topology (TrueNAS+USB), 3-phase rollout, dl_expert tag prerequisite, and deploy/rollback via tagged SHA.",
+    "section": "Architecture & Decisions",
+    "sensitive": true,
+    "sensitive_reason": "Maps internal host topology (gmk, TrueNAS, USB), backup paths, deploy flow, env var names (SIBYL_REGISTRY_BACKEND, SIBYL_DEPLOY_REQUIRE_CI), and PG + borg infrastructure surface."
+  },
+  {
+    "path": "docs/adr/012-deep-hedger-unfreeze.md",
+    "title": "ADR-012: Deep-Hedger NN Cross-Domain Rollout (Gated Unfreeze)",
+    "summary": "Architecture decision for rolling out the OCaml/Python deep-hedger NN behind a fail-closed gate (ADR-005 §5 preconditions: ≥5 DL experts, ≥100 settlement ticks). Covers hedger_gate.py, promote.py, Heston calibration, dual OCaml+Python inference hosts, weekly training schedule, and verification commands.",
+    "section": "Architecture & Decisions",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/adr/013-canonical-paper-ledger.md",
+    "title": "ADR-013: Canonical Paper-Trading Ledger (Event-Sourced Money)",
+    "summary": "Design decision replacing 10 independent paper-trading money stores with one append-only PG event log (paper_ledger_events). Covers phased rollout, idempotency scheme, producer wiring for LiveTrader/copy_cli/equities-Alpaca, soak gating, and SIBYL_PAPER_LEDGER_CANONICAL cutover.",
+    "section": "Architecture & Decisions",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/adr/README.md",
+    "title": "Architecture Decision Records",
+    "summary": "Index of all 13 ADRs (ADR-001 to ADR-013) covering exception discipline, Festina operating mode, futures overlay, multi-domain fan-out, autonomous learning, v1.0 GA gate, OCaml/R quant substrate, cross-language testing, crypto pricing migration, PG model registry, deep-hedger unfreeze, and paper ledger. Includes renumbering history from 2026-06-02 collision resolution and cross-cutting thread groupings.",
+    "section": "Architecture & Decisions",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/decisions/crypto_v16b_validation_2026-04-24.md",
+    "title": "Crypto v16b Walk-Forward Validation (2026-04-24)",
+    "summary": "Walk-forward validation report comparing CryptoPredictionModel v16b vs v15/v14 on 2024-04-01→2026-04-01 OHLCV data per ADR-002. Contains aggregate IC/Sharpe/MaxDD/PBO/Hit%/Return% and rolling 90-day window metrics tables.",
+    "section": "Reference Topics",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/decisions/deribit_signal_backtest_2026-04-24.md",
+    "title": "Deribit Signal Backtest (2026-04-24)",
+    "summary": "ADR-002 validation: edge_scanner_service → OCaml vol_arb pipeline backtest using Python RV-IV surrogate on BTC/ETH perps. Results: 2527 bps Deribit PnL, 0 bps Kalshi proxy. Verdict: PROMOTE_TO_LIVE_Q3.",
+    "section": "Architecture & Decisions",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/postmortems/2026-05-13-multi-domain-outage.md",
+    "title": "Postmortem: 2026-05-13 multi-domain outage",
+    "summary": "RCA for a 5-component P1 outage: kernel reboot cascade → 4 KillSwitch latches, IB Gateway clean-exit (Restart=on-failure gap), /etc/sibyl/env chmod 0600 breaking 102 systemd units, missing claude binary, 18 stale heartbeats. Includes zombie-process discovery (defunct /opt/sibyl/current/), P0–P2 action items, and 6 new integration tests.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Maps internal host paths (/etc/sibyl/env, /opt/sibyl/current/, /home/sibyl/), file permissions and access config, systemd unit names, and gmk deploy topology."
+  },
+  {
+    "path": "docs/runbooks/adr011-registry-pg-cutover.md",
+    "title": "Runbook: ADR-011 Phase 1 — Registry → PostgreSQL cutover (gmk)",
+    "summary": "Step-by-step supervised runbook for flipping the model/research registry from JSON to PostgreSQL on gmk (ADR-011). Covers pre-flight, git restore, migration 031, the env-var flip, soak verification, and per-step rollback levers.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Enumerates gmk host paths (/etc/sibyl/env, /home/sibyl/sibyl, /mnt/sibyl-external), service names, env key SIBYL_REGISTRY_BACKEND, and borg backup targets — internal infra/deploy topology."
+  },
+  {
+    "path": "docs/runbooks/adr013-mark-to-market-ledger.md",
+    "title": "Operator runbook — mark-to-market paper ledger (ADR-013)",
+    "summary": "ADR-013 paper ledger runbook: event schema (fill/settlement/adjustment/mtm), seeding a book's realized baseline, three-way fold↔snapshot↔broker soak, cutover gate (SIBYL_PAPER_LEDGER_CANONICAL), and systemd timer ops on gmk.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Names gmk host, systemd unit paths, env var names for shadow/canonical flags, EnvironmentFile paths (/etc/sibyl/env), and internal service topology for the paper ledger deploy surface."
+  },
+  {
+    "path": "docs/runbooks/bates-shadow-soak.md",
+    "title": "Bates `stress_headroom` shadow-soak runbook",
+    "summary": "Operator runbook for 7-day shadow soak comparing Bates Monte Carlo stress_headroom vs SVI proxy on gmk before flipping --enable-bates in sibyl-dx-festina-writer.service. Includes enable, daily check, weekly aggregate, promote, and rollback procedures.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Maps gmk host paths (/home/sibyl/sibyl, /tmp/sibyl-dx/shadow/), systemd user unit names, and deploy surface for the Bates shadow soak and Festina writer service."
+  },
+  {
+    "path": "docs/runbooks/book_share_bias.md",
+    "title": "Book-share bias runbook (PR-6c / FU2)",
+    "summary": "Operator runbook for PortfolioOrchestrator equities/futures 70/30 book-split bias (ADR-003). Covers SIBYL_FU2_BIAS_SOURCE (vix/es_bates/disabled), sibyl-allocate.timer, check_book_budget.py exit codes, consumer wiring (LiveTrader + Festina CLI), activation sequence on gmk, and failure-mode table.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Enumerates gmk host deploy paths, systemd unit names, env var names (SIBYL_FU2_BIAS_SOURCE, SIBYL_BOOK_BUDGET_ENABLED, SIBYL_FESTINA_ES_BATES_ENABLED), /etc/sibyl/env config surface, and operator SSH activation steps referencing internal infrastructure."
+  },
+  {
+    "path": "docs/runbooks/candidate-backtest-ci.md",
+    "title": "Candidate Backtest CI — F4 / A13 Runbook",
+    "summary": "PR-gated backtest workflow (candidate-backtest.yml) comparing registry candidates vs frozen production baseline using WalkForwardLiveBacktester. Covers bootstrap, re-baselining, verdict shapes (GO/NO_GO/BACKTEST_FAILED), and manual verification steps. ADR-002/ADR-005.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Contains gmk hostname, deploy path (/home/sibyl/sibyl), .env sourcing instructions, and SSH access commands mapping internal infrastructure."
+  },
+  {
+    "path": "docs/runbooks/cloudflare_access_sibyl_portal.md",
+    "title": "Cloudflare Access — Sibyl Ops Portal",
+    "summary": "Runbook for adding Cloudflare Access zero-trust auth gate to sibyl.oldham.io tunnel, including email-PIN policy, /health bypass, service token for headless API, Grafana sub-path proxy setup, and failure-mode table.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Maps internal host (gmk/GMK box), tunnel config paths (/etc/cloudflared/), service ports (localhost:8271, 3000), operator email, env var names (SIBYL_DASHBOARD_TOKEN, SIBYL_DASHBOARD_AUTH, CF_ACCESS_CLIENT_ID/SECRET), and Cloudflare Access policy/header injection surface."
+  },
+  {
+    "path": "docs/runbooks/cross_domain_priors.md",
+    "title": "Cross-domain Bayesian prior sharing — runbook",
+    "summary": "Operator runbook for `cross_domain_priors.py` + `configs/cross_domain_priors.toml`: how to enable bridged posteriors between domains (e.g. FOMC→equities), soak policy (28d window, one bridge at a time), transforms, read API, and adding new bridges.",
+    "section": "Operations & Runbooks",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/runbooks/crypto_bracket_retrain.md",
+    "title": "Crypto bracket-aware cohort retrain (Phase B)",
+    "summary": "Phase B runbook for crypto v17 bracket-parity retrain: validate via flywheel IC, build serve-parity sequences, add train_on_sequences to 5 arch trainers, register v18bracket candidates, auto-promote paper→shadow via bracket_validation gate (ADR-005).",
+    "section": "Operations & Runbooks",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/runbooks/crypto_stacker_brier_gate.md",
+    "title": "DirichletStacker re-enable runbook (B1 / ADR-005)",
+    "summary": "Operator runbook for re-enabling the crypto DirichletStacker via Brier-skill gate. Covers decision tree, env-var activation on gmk, 2-week paper soak vs baseline, keep/disable criteria, and bypass hatch for offline A/B tests.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Names internal host (gmk), deploy paths (/etc/sibyl/env, /home/sibyl/sibyl/data/), systemd unit names, and env var names used to control production safety gates."
+  },
+  {
+    "path": "docs/runbooks/deploy_dl_stacker_v8h.md",
+    "title": "Deploy v8h DL Stacker to gmk",
+    "summary": "Step-by-step runbook for deploying the equities v8h DL stacker (5 experts: TFT/PatchTST/Mamba/KAN/Chronos-Lite + EquitiesDLStacker) to gmk. Covers PRs #34–#39, systemd timer setup, first-run validation, v8h artifact checks, 4-week soak gate, and rollback.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Enumerates gmk host filesystem paths (/home/sibyl/sibyl/...), SSH access pattern, systemd user-unit names, and model artifact locations on the production server."
+  },
+  {
+    "path": "docs/runbooks/deribit_paper_activation.md",
+    "title": "Deribit Paper Trading Activation (OCaml DX)",
+    "summary": "Step-by-step runbook to wire and start the OCaml Sibyl-DX vol-arb strategy on Deribit in paper mode: build script, TOML configs, manual and systemd start commands, expected log lines, kill-switch/halt.json handling, smoke test, and troubleshooting table. Open when activating sibyl-dx-deribit-paper.service or debugging the Python edge-scanner→OCaml IPC pipeline.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Names credential env keys (DERIBIT_CLIENT_ID, DERIBIT_CLIENT_SECRET) and their location (/etc/sibyl/env), plus host filesystem paths and systemd unit/service topology on gmk."
+  },
+  {
+    "path": "docs/runbooks/dispatch-autonomous-dev-loop.md",
+    "title": "Operator runbook — autonomous dev loop (dispatch)",
+    "summary": "Operator guide for the PG-backed dispatch loop (migration 019): tagging TODOS.md items with `(auto-dev)`, installing the Mac LaunchAgent, using the `~/.claude/AUTODEV_DISABLE` kill switch, reading logs, running a single task manually, and interpreting failure modes.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Enumerates internal host paths (/Users/dro/rice/sibyl, ~/.claude/plans/), LaunchAgent plist env vars (CONCURRENCY, HOURS, DAYS, AUTOMERGE, UV_FROZEN), and deployment topology for the Mac supervisor and gmk oneshot runner."
+  },
+  {
+    "path": "docs/runbooks/equities_v9_metafeats_soak.md",
+    "title": "equities_v9_metafeats — 4-week shadow soak (F2 / #44 follow-up)",
+    "summary": "Runbook for soaking equities_v9_metafeats (use_meta_features lever, +21.6% IC vs v7) in shadow_production. Covers kill-switch gates (IR≥0.70, hit≥0.75, IC≥0.1391), gmk registration steps, check_v9_metafeats_soak.py exit codes, and stratified analysis guidance. Open when evaluating v9 shadow promotion per ADR-005.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Contains gmk hostnames, SSH commands with internal paths (/home/sibyl/sibyl), and deploy/host topology for the gmk production server."
+  },
+  {
+    "path": "docs/runbooks/es_bates_shadow_soak.md",
+    "title": "ES Bates shadow soak (FU2 PR-3)",
+    "summary": "7-day soak runbook for `es_stress_headroom.json` (OCaml `Festina_writer` ES futures vol surface via Bates calibration). Covers env-flag gate, daily manual verification, Day-7 systemd flip, rollback, and 4 failure modes. Consult before enabling ADR-003 PR-4.FU2 `PortfolioOrchestrator` consumer.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Contains gmk hostname references, exact systemd unit names, IPC file paths (/tmp/sibyl-dx/), and deployment commands targeting production infrastructure."
+  },
+  {
+    "path": "docs/runbooks/external-uptime-monitoring.md",
+    "title": "External uptime monitoring",
+    "summary": "One-time Cloudflare Healthcheck setup for sibyl.oldham.io/health (60s interval, 3-fail alert). Covers what it catches (gmk crash, tunnel drop, dashboard failure), what it doesn't (halts, stale heartbeats), and verification steps. References 2026-05-13 postmortem and ADR-006.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Names internal host (gmk), public dashboard URL (sibyl.oldham.io), Cloudflare zone (oldham.io), and references webhook + Telegram notification surface used for operational alerts."
+  },
+  {
+    "path": "docs/runbooks/festina_ocaml_live_flip.md",
+    "title": "Festina OCaml `--shadow → --live` flip (O1-OP-1)",
+    "summary": "Operator runbook for promoting OCaml conviction sources (vol_term/vrp/stress_headroom, 20% weight) from shadow soak to live Festina composite on gmk. Covers pre-flip gate (14-cycle soak, magnitude sanity, verdict-change rate, no staleness), the env flip via /etc/sibyl/env, post-flip verification, weight retune, and rollback. ADR-005 gated.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "References gmk host, internal deploy paths (/etc/sibyl/env, /home/sibyl/sibyl/data/festina/), systemd unit names, and production service topology details."
+  },
+  {
+    "path": "docs/runbooks/festina_ocaml_shadow_soak.md",
+    "title": "Festina OCaml weight-soak runbook (O1 / ADR-002 W2)",
+    "summary": "Step-by-step runbook for shadow-soaking OCaml-DX sources (vol_term, vrp, stress_headroom) in Festina composite via FESTINA_OCAML_MODE env on gmk. Covers flip→inspect→promote/demote/rollback and conviction_deltas.jsonl analysis.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Maps gmk host paths (/etc/sibyl/env, /home/sibyl/sibyl/data/), systemd unit names, and deploy-surface env var (FESTINA_OCAML_MODE) controlling live vs shadow routing of OCaml scoring artifacts."
+  },
+  {
+    "path": "docs/runbooks/generic_outage_recovery.md",
+    "title": "Generic outage recovery",
+    "summary": "Step-by-step triage runbook for gmk outages: dark dashboard, wedged paper traders, stuck halts, TIMER_FAILS/ENV_PERMS_DRIFT. Covers /etc/sibyl/env perms, kill-switch clear, IBKR Gateway restart, stale heartbeats, reconciliation drift. References 2026-05-13 outage script.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Enumerates internal host paths (/etc/sibyl/env, /home/sibyl/sibyl/), service names, ports (4001/4002, 8271), API key env var names, and PostgreSQL table/query patterns used in live infra access."
+  },
+  {
+    "path": "docs/runbooks/gmk-network-baseline.md",
+    "title": "gmk network baseline",
+    "summary": "Placeholder runbook for capturing gmk host network state via scripts/gmk_network_baseline.sh before/after Phase 2 fixes (NetworkManager vs networkd, tailscaled override, sshd drop-in, post-boot probe). Gate for Phase 2 branching.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "References internal host (gmk), network manager configuration paths, sshd_config drop-ins, tailscale state, and boot/watchdog topology of the production gmk machine."
+  },
+  {
+    "path": "docs/runbooks/gmk-resilience.md",
+    "title": "gmk Resilience Runbook",
+    "summary": "7-layer resilience reference for the gmk NUC box: hardware watchdog, SMART NVMe monitoring, systemd-oomd, apt reboot schedule, service hardening, contract fast-retry, and Claude API Ollama fallback. Includes daily verification commands, incident response cheatsheet, SSH-survives-reboot procedure, borg backup schedule (TrueNAS + USB), and Tailscale/unbound DNS caveat.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Exposes internal host IP (192.168.1.5), Tailscale DNS address (100.100.100.100), borgwarehouse SSH repo URI with internal hostname, external USB and TrueNAS backup topology, and systemd unit/service names mapping the production host's deploy surface."
+  },
+  {
+    "path": "docs/runbooks/jupyterhub_first_run.md",
+    "title": "JupyterHub first-run runbook (GMK)",
+    "summary": "Step-by-step TLJH install on the GMK mini-PC: bootstrap script, ufw/Tailscale firewall on port 443, first-login admin password, Sibyl research conda env (polars/duckdb/lightgbm/jupyter-ai), Ollama wiring, sample notebook, upgrade/rollback, gotchas.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Maps internal host (GMK mini-PC), filesystem paths (/home/sibyl/sibyl, /opt/tljh), Tailscale network topology, port layout (443/11434/5433), and DB env key names (DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD)."
+  },
+  {
+    "path": "docs/runbooks/playbook_transfer.md",
+    "title": "Runbook — Cross-domain playbook transfer",
+    "summary": "Procedure for enabling/rolling back cross-domain playbook transfer via configs/playbook_bridges.toml and PlaybookStore.lookup_with_bridges. Covers 4-week soak gate, success_score thresholds, auto-deprecation at <0.3, and transfer invariants.",
+    "section": "Operations & Runbooks",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/runbooks/polymarket_setup.md",
+    "title": "Polymarket Setup Guide",
+    "summary": "Production deployment runbook for Polymarket CLOB integration: account creation, 4-credential API key setup (POLYMARKET_API_KEY/SECRET/PASSPHRASE/ADDRESS), env config, paper trading, systemd wiring, and troubleshooting auth/rate-limit errors.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Enumerates all four secret env key names (POLYMARKET_API_KEY, POLYMARKET_API_SECRET, POLYMARKET_PASSPHRASE, POLYMARKET_ADDRESS), their storage locations (/etc/sibyl/env), and the production config path (/etc/sibyl/config.toml) with secret interpolation patterns."
+  },
+  {
+    "path": "docs/runbooks/r_setup.md",
+    "title": "R Setup for Sibyl",
+    "summary": "Install and configure R for Sibyl's two uses: NFL/MLB data ingestion (nflfastR, baseballr, RPostgres) and Bayesian training (brms/cmdstanr/Stan) for all 7 domain experts. Covers package inventory, per-domain train_*.R scripts, CLI integration, and troubleshooting renv/CmdStan failures.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Specifies internal PostgreSQL host port (localhost:5544) used by RPostgres for DB connections."
+  },
+  {
+    "path": "docs/runbooks/r_worker_stats_libs.md",
+    "title": "R worker heavy-stats libraries (rugarch / copula / urca) — runbook",
+    "summary": "Operator runbook to activate rugarch/copula/urca R packages on gmk (ADR-008 warm R worker). Covers renv::install, snapshot, verify_r_worker_libs.py acceptance check, and rollback. Consult when enabling GARCH vol or multivariate-t copula stress scenarios.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "References gmk host, SSH access pattern, gmk-specific deploy paths (/home/sibyl/sibyl), and env vars (SIBYL_RWORKER_VANILLA, SIBYL_RSCRIPT_BIN) that map internal infrastructure configuration."
+  },
+  {
+    "path": "docs/runbooks/remote_gpu_setup.md",
+    "title": "Remote GPU Worker Setup (RTX 4090 via WSL2)",
+    "summary": "Step-by-step runbook to expose a Windows RTX 4090 (WSL2) as a remote gRPC inference server and SSH training dispatch target for Sibyl. Covers WSL2 config, CUDA 12.6, torch CUDA build, SSH hardening, firewall, systemd unit, supervisor.toml RemoteTrainingConfig, and troubleshooting.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Contains LAN host topology (Windows PC LAN IP referenced throughout), SSH user accounts (\"dro\"), SSH config (PasswordAuthentication disabled, PubkeyAuthentication), firewall port rules, and remote_training config fields including host/port/user/key_path mapping internal infrastructure."
+  },
+  {
+    "path": "docs/runbooks/restore-from-backup.md",
+    "title": "Restore-from-backup runbook",
+    "summary": "Borg-archive restore procedures for gmk: quarterly drill (extractability + pg_dump replay into throwaway Docker DB) and full SSD-dead recovery to replacement box. RTO target <2h.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Enumerates TrueNAS backup host path, SSH key file path (/home/sibyl/.ssh/borg_backup), /etc/sibyl/env secret location (BORG_PASSPHRASE + DB creds), and authorized_keys restriction details for borg-serve access."
+  },
+  {
+    "path": "docs/runbooks/restore_from_borg.md",
+    "title": "Restore from Borg Backup",
+    "summary": "Step-by-step runbook for recovering Sibyl models, data, configs, and the PostgreSQL `sibyl` DB from borgbackup. Covers TrueNAS + USB repos, PG dump restore into `sibyl-db-1` Docker container, and full GMK disk disaster recovery.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Maps internal host (GMK/sibyl-db-1), backup repo paths (/etc/sibyl/borg.env, /home/sibyl/backups/borg-repo), passphrase storage locations, systemd unit names, and offsite SSH key/user setup details."
+  },
+  {
+    "path": "docs/runbooks/rollback.md",
+    "title": "Rollback runbook",
+    "summary": "Step-by-step rollback procedures for gmk post-deploy failures: git-revision fast path, legacy /opt pipeline, alembic schema downgrade, model registry revert, and post-rollback verification checks.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Maps internal host paths (/home/sibyl/sibyl, /opt/sibyl/current), deploy URL (sibyl.oldham.io), service names, and gmk SSH access topology."
+  },
+  {
+    "path": "docs/runbooks/safe-merge.md",
+    "title": "Safe-merge — the preventive red-main guardrail",
+    "summary": "Client-side gate (`just safe-merge` / `scripts/safe-merge.sh`) that blocks `gh pr merge` when any required CI check is non-green. Context: GitHub Pro branch-protection unavailable on private repo (403). Advisory bypass for known-flaky `integration` shard.",
+    "section": "Operations & Runbooks",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "docs/runbooks/slack_app_first_run.md",
+    "title": "Slack Ops App First-Run Setup",
+    "summary": "Step-by-step runbook to install and smoke-test the Sibyl Slack bot (Socket Mode, sibyl-slack-app.service): create app from YAML manifest, wire env vars, deploy systemd unit, verify /sibyl slash commands and audit_trail.jsonl.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Names all required secret env var keys (SLACK_BOT_TOKEN, SLACK_APP_TOKEN, SLACK_SIGNING_SECRET, channel IDs, OPERATOR_USER_ID), specifies the host path /etc/sibyl/env, and maps the systemd unit name and deploy topology."
+  },
+  {
+    "path": "docs/runbooks/sports_cohort_training.md",
+    "title": "Sports cohort training runbook — S1 (NFL), S2 (MLB), S3 (NHL)",
+    "summary": "Operator steps to train, seed, and soak NFL/MLB/NHL tournament cohorts on gmk: seed ChallengerSpec rows, verify sibyl-paper-&lt;sport&gt;-cohort.service, watch tournament_runs fill, and meet 6 acceptance criteria before /promote_from_shadow.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "References gmk hostname, SSH access pattern, systemd service names, and internal deploy paths (/home/sibyl/sibyl, .venv layout)."
+  },
+  {
+    "path": "docs/runbooks/unit-drift-cleanup.md",
+    "title": "Unit-scope drift cleanup runbook",
+    "summary": "5-step operator runbook for resolving systemd user/system double-fire drift on gmk. Use when audit_unit_drift.py reports orphan_installed>0 or double_fire>0. Covers safe_remove, canonicalize_user, and double_fire triage with paper-trader-safe stop ordering.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Maps internal host (gmk) filesystem paths, user accounts (sibyl), systemd unit locations, and deploy surface details for production services."
+  },
+  {
+    "path": "docs/runbooks/v1.0-release.md",
+    "title": "v1.0 Release Runbook",
+    "summary": "Operator checklist for cutting Sibyl v1.0.0: 12 ADR-006 criteria (halt-soak, P0 audit, OpenAPI drift, integration CI, prod health), cut script via scripts/release.sh, post-cut steps, and rollback procedure.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Contains ssh gmk commands referencing internal host (gmk), production state file paths (/opt/sibyl/state/), production dashboard URL (sibyl.oldham.io), and bearer token reference for API health check."
+  },
+  {
+    "path": "docs/runbooks/v17_cohort_deploy.md",
+    "title": "Deploy the v17 crypto cohort to gmk",
+    "summary": "Step-by-step runbook for deploying the v17 DL cohort (TFT/Mamba/iTransformer/KAN/WaveNet) to gmk: training via transient systemd units, model registry verification, shadow daemon install, tournament leaderboard scoring, and ADR-004/ADR-005 graduation criteria for auto-promote and live routing.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Enumerates host paths (/home/sibyl/sibyl, /etc/sibyl/), service names, systemd unit install commands, and config file locations on the gmk production server."
+  },
+  {
+    "path": "src/sibyl/autopilot/README.md",
+    "title": "Autopilot",
+    "summary": "ADR-005 autonomous model lifecycle: train→canary-gate→shadow-promote (weekly) and shadow→production graduation (daily). Covers retrain_loop, promotion_gate (DSR/IC/Sharpe), feature_autopilot (LLM DSL), rl_trainer deferral, scheduling units, and dry-run/config flags.",
+    "section": "Code Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "src/sibyl/cli/README.md",
+    "title": "Sibyl CLI",
+    "summary": "Reference for the 34-submodule Typer CLI: sub-module catalog, flat command → module mapping, sub-app namespaces (festina, model, dispatch, autopilot, etc.), lazy-import pattern, and instructions for adding new commands.",
+    "section": "Code Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "src/sibyl/dispatch/README.md",
+    "title": "Dispatch — Autonomous Dev Loop",
+    "summary": "PG-backed task queue (migration 019) for autonomous dev: TODOS.md → dispatcher → worker claims tasks, implements in isolated worktrees via claude_resilient, iterates to CI-green, opens PRs, and conditionally auto-merges. Covers modules, lifecycle, automerge safe-path classifier, rate-limit backoff, and env knobs (SIBYL_AUTODEV_*).",
+    "section": "Code Components",
+    "sensitive": true,
+    "sensitive_reason": "Enumerates environment variable names controlling auto-merge, worker concurrency, active-window hours, and supervisor behavior; references internal scripts, deploy paths, and PG trigger/notify surface used by the autonomous dev pipeline."
+  },
+  {
+    "path": "src/sibyl/exchanges/README.md",
+    "title": "Exchanges",
+    "summary": "Reference for all 6 MarketClient implementations (Kalshi, Polymarket, Alpaca, Kraken, IBKR, Public.com): auth schemes, env var names, REST/WebSocket endpoints, rate limits, retry logic, and feature comparison table. Open when integrating or debugging an exchange.",
+    "section": "Code Components",
+    "sensitive": true,
+    "sensitive_reason": "Enumerates all secret env var names for 6 exchanges (KALSHI_KEY_ID, KALSHI_PRIVATE_KEY, POLYMARKET_API_KEY/SECRET/PASSPHRASE/ADDRESS, ALPACA_API_KEY/SECRET, PUBLIC_API_SECRET, PUBLIC_ACCOUNT_ID) and maps auth header names and IBKR Gateway socket host/port access config."
+  },
+  {
+    "path": "src/sibyl/execution/README.md",
+    "title": "Execution",
+    "summary": "Async execution layer: LiveTrader main loop, TradeExecutor (retry/batch/cost model), DualExchangeExecutor (Kalshi/Polymarket routing), ArbOrchestrator (cross-exchange arb), PPO RL agent, Almgren-Chriss/TWAP/VWAP schedulers, copy-trade executor, and daily Reconciler. Open when debugging order lifecycle, routing, or market microstructure models.",
+    "section": "Code Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "src/sibyl/ipc/README.md",
+    "title": "IPC Bridges",
+    "summary": "Documents DXBridge (file-based JSON IPC to OCaml Sibyl-DX via /tmp/sibyl-dx/) and RBridge (warm Rscript JSON-RPC worker, ADR-008). Covers 20 protocol files, atomic-write guarantees, schema versioning, and EVT/GARCH/copula JSON-RPC methods.",
+    "section": "Code Components",
+    "sensitive": true,
+    "sensitive_reason": "Maps internal IPC host path (/tmp/sibyl-dx/), directory hardening (uid/mode/symlink checks), and env var surface (SIBYL_RSCRIPT_BIN, SIBYL_RWORKER_VANILLA) for inter-process communication infrastructure."
+  },
+  {
+    "path": "src/sibyl/learning/README.md",
+    "title": "Online Learning",
+    "summary": "Settlement-driven online learning: SettlementBus pub/sub, calibration (BayesianTracker, BetaCalibrator, VennAbers), drift detection (PCA/Autoencoder/ADWIN), ensemble stacking (DirichletStacker, CatBoostMetaStacker, RegimeMOE), refit triggers, conformal prediction, and Boruta-SHAP feature selection.",
+    "section": "Code Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "src/sibyl/markets/README.md",
+    "title": "Markets",
+    "summary": "Exchange abstraction layer: MarketClient ABC (9 methods), Order/Position/OrderBook/Fill dataclasses (cents-based), PaperMarketClient simulator, MarketRouter prefix-based contract routing. Open when implementing a new exchange or debugging fill/position logic.",
+    "section": "Code Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "src/sibyl/monitoring/README.md",
+    "title": "Monitoring",
+    "summary": "Observability layer: PnL tracker (FIFO), JSONL trade logger with trace IDs, AlertManager, CalibrationAuditor (Brier/ECE), SHAP/PSI drift monitors, DuckDB LogQueryEngine, PaperMonitorEngine, FlashCrashDetector, and 20+ component files.",
+    "section": "Code Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "src/sibyl/ocaml/README.md",
+    "title": "OCaml Quant-Kernel Bridge (ADR-007)",
+    "summary": "Python sync call interface into the OCaml Sibyl-DX pricing engine. Covers DxKernel persistent daemon vs. call_ocaml one-shot, wire protocol, socket/stdio transport modes, binary resolution ($SIBYL_DX_BIN), error types, and self-healing retry logic. Open when wiring per-tick pricing calls (Heston/SABR/SVI/deep-hedger) or debugging transport fallback.",
+    "section": "Code Components",
+    "sensitive": true,
+    "sensitive_reason": "Names internal socket path /run/sibyl/dx-kernel.sock, env var SIBYL_DX_KERNEL_SOCK, systemd unit sibyl-dx-kernel.service, and binary path deploy/systemd — maps internal deploy/socket topology."
+  },
+  {
+    "path": "src/sibyl/positions/README.md",
+    "title": "Positions Ledger",
+    "summary": "Canonical positions package: positions_ledger PG table (migrations 014/016/029/030), PositionsLedger CRUD, 5 broker reconcilers (Alpaca/IBKR/Kalshi/Public/Paper), DriftEvaluator with per-account policy, and mark-to-market. Open when debugging position drift, reconciler failures, or ledger schema.",
+    "section": "Code Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "src/sibyl/risk/README.md",
+    "title": "Risk Management",
+    "summary": "6-layer signal-gating hierarchy (KillSwitch→PositionLimits→VPIN→LiquidityGate→FeatureHealth→CVaR→DriftGate) with thresholds, fail-open/closed rules, audit mode, and crash-recovery via checkpoint serialization.",
+    "section": "Code Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "src/sibyl/trading/README.md",
+    "title": "Trading Strategies",
+    "summary": "Reference for the trading strategy layer: 10 strategy types (DirectionalStrategy, MarketMaker, CrossExchangeArb, LongshotFader, VRPHarvest, etc.), Kelly/Wasserstein-DRO sizing pipeline, Thompson/LinUCB bandit selectors, Black-Litterman + HRP allocators, cost models, and component file map.",
+    "section": "Code Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "src/sibyl/domains/crypto/README.md",
+    "title": "Crypto Domain",
+    "summary": "Reference for the crypto domain plugin: BTC/ETH Kalshi/Polymarket binary contracts. Covers CryptoPredictionModel (XGBoost+BS+DirichletStacker up to 11 experts), 214-feature extractor (22+ groups), 14+ data fetchers (Binance/Deribit/FRED/CoinMetrics/CryptoQuant), cross-exchange contract matching, options-implied probability (4 methods), and all component files.",
+    "section": "Domain Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "src/sibyl/domains/economics/README.md",
+    "title": "Economics Domain",
+    "summary": "Architecture, features, and training for the Kalshi macro-indicator domain: hybrid rule-based + 2-regime HMM Bayesian (Stan/R) model, 57 features from 17 FRED series + FMP + FedWatch, 7 contract-parser patterns (CPI/GDP/payrolls/Fed), v1/v2/v3 Bayesian expert metrics, and training commands.",
+    "section": "Domain Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "src/sibyl/domains/equities/README.md",
+    "title": "Equities Domain",
+    "summary": "Architecture and module reference for the equities domain: LightGBM LambdaRank v7 (IC=0.139), Festina operating mode (ADR-002), v8/shadow promotion gate, 434-feature pipeline (Polygon/FMP/SEC/UW), and broker routing to Public/Alpaca/IBKR.",
+    "section": "Domain Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "src/sibyl/domains/mlb/README.md",
+    "title": "MLB Domain",
+    "summary": "MLB Kalshi prediction plugin: 12 sub-extractors, ~151 features, 3 XGBoost models (win/spread/total), Glicko-2/Elo ratings, 8 DB tables, 6 contract parser patterns, Statcast ingestion. Open when building/debugging MLB predictions or adding features.",
+    "section": "Domain Components",
+    "sensitive": true,
+    "sensitive_reason": "Exposes internal DB host/port (localhost:5544/devdb01) for the MLB PostgreSQL database."
+  },
+  {
+    "path": "src/sibyl/domains/nfl/README.md",
+    "title": "NFL Domain",
+    "summary": "NFL domain plugin: v3 XGBoost (418 features, 61.8% win accuracy), Elo+10K MC futures, 8 feature extractors, 10 Kalshi contract patterns, 19-table PostgreSQL schema, 8 nflfastR R ingestion scripts.",
+    "section": "Domain Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "src/sibyl/domains/nhl/README.md",
+    "title": "NHL Domain",
+    "summary": "NHL game-level and futures prediction plugin for Kalshi: 7 feature extractors (~80 features), 3 XGBoost models (moneyline/puck-line/total), Elo ratings, 5 DB tables, 6 contract parser patterns. Open when building/debugging NHL predictions or schema.",
+    "section": "Domain Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "src/sibyl/domains/README.md",
+    "title": "Domain Plugin System",
+    "summary": "Architecture, ABCs, and DomainRegistry for the 7-domain plugin system (NFL/Crypto/Economics/MLB/NHL/Weather/Equities). Reference when adding a new domain or debugging contract routing, model caching, or parser registration.",
+    "section": "Architecture & Decisions",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "src/sibyl/domains/shared/README.md",
+    "title": "Shared Domain Utilities",
+    "summary": "12 cross-domain modules: FOMC/CPI/JOBS/GDP calendar (2024-2027), Glicko-2 ratings, CPCV/PBO backtest overfit detection, TailGAN augmentation, MacroDataProvider (FRED 19-series), CrossDomainSignalProvider (economics↔equities), FMPMacroFetcher, logit jump-diffusion pricer, FOMC text scorer.",
+    "section": "Domain Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "src/sibyl/domains/weather/README.md",
+    "title": "Weather Domain",
+    "summary": "Weather domain plugin: XGBoost + bias-corrected GFS for Kalshi KXHIGH/KXLOW/KXSNOW/KXRAIN contracts. 42 features, 31-member ensemble, 4-season BiasCorrector, PAVA monotonicity, zero-inflated log-normal snow/precip. 15 cities, ForecastEx scanner, paper/live training commands.",
+    "section": "Domain Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "configs/README.md",
+    "title": "Configs",
+    "summary": "TOML trading config profiles for all 7 domains (crypto, equities, NFL, MLB, NHL, weather, economics) and venues. Documents bankroll, Kelly caps, risk gates (VPIN, kill-switch), and TOML schema. Reference when adding/tuning a paper or live profile.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Names production config paths in deploy/ that read secrets from /etc/sibyl/env via systemd EnvironmentFile, and references live_crypto.toml with real-money trading parameters."
+  },
+  {
+    "path": "deploy/claude-routines/README.md",
+    "title": "Sibyl Claude Routines",
+    "summary": "5 scheduled Claude CLI monitoring routines on GMK (morning health, pre-Festina check, post-execute review, EOD PnL, weekly meta-review). Covers cron setup, log paths, auto_commit.sh safety rails, and cron-vs-systemd rationale.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Enumerates gmk host paths (/home/sibyl, /etc/sibyl/env), Slack webhook URL injection point, git identity sibyl-bot@gmk.local, and Claude CLI install paths on production host."
+  },
+  {
+    "path": "deploy/README.md",
+    "title": "Deploy",
+    "summary": "Production deploy runbook for gmk NucBox: actual deploy path (git pull + deploy-local.sh), 396 systemd units, bootstrap scripts (Arch/Debian), rollback, post-merge auto-restart, Festina timer enabling, ADR-007 DX kernel activation, GH Actions 8-runner pool, Prometheus/Grafana, Forgejo mirror, borgbackup DR, deep hedger + RL weight training workflows.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Maps internal host topology (gmk NucBox, /home/sibyl paths, loopback ports 5432/8271/5000/3000/3001/4200/9090), names secret env files (/etc/sibyl/borg.env, /etc/sibyl/forgejo.env, /etc/sibyl/env, /etc/sibyl/grafana.env), and enumerates the full deploy/access surface including GH runner registration token workflow and Cloudflare Tunnel/Tailscale exposure config."
+  },
+  {
+    "path": "deploy/systemd-user/memorymax-drop-ins/README.md",
+    "title": "Per-unit MemoryMax drop-ins (memory-pressure mitigation)",
+    "summary": "Runbook for installing systemd MemoryMax=2GiB drop-in confs on gmk for 5 heavy services (sibyl-paper-equities, sibyl-paper-crypto, sibyl-dx-paper, sibyl-festina-execute, sibyl-anomaly-triage) to prevent systemd-oomd from killing all units.",
+    "section": "Operations & Runbooks",
+    "sensitive": true,
+    "sensitive_reason": "Names specific internal host (gmk), systemd unit names, and deploy paths (/etc/systemd/user/) that map internal infrastructure topology."
+  },
+  {
+    "path": "models/README.md",
+    "title": "Model Registry",
+    "summary": "Model registry for all 7 Sibyl domains (134 models): 6 production, 1 shadow, 6 candidates. Lists metrics, lineage graphs, feature importance, hyperparameters, and CLI commands for listing/promoting/training models. ADR-011 PG-backed.",
+    "section": "Domain Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "ocaml/README.md",
+    "title": "Sibyl-DX: OCaml Derivatives Trading Engine",
+    "summary": "Architecture, module map, Python parity tracker, build/test commands, phase history, and file layout for the OCaml arm (pricing, Greeks, delta hedge, deep hedger, vol arb, A-S market maker, risk gates, IPC bridge, ADR-007 kernel).",
+    "section": "Code Components",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "scripts/README.md",
+    "title": "Scripts",
+    "summary": "Inventory of 50+ standalone utility scripts (not CLI): paper trading (VRP/economics/weather/equities), Polymarket wallet ops (USDC swap, Ledger return), data ingestion (Alpaca/SEC/FMP), diagnostics, CI guards, and session worktree tooling.",
+    "section": "Operations & Runbooks",
+    "sensitive": false,
+    "sensitive_reason": ""
+  },
+  {
+    "path": "skills/README.md",
+    "title": "OpenClaw operator skills",
+    "summary": "Catalog of 10 Telegram bot skills for @sibyl_gmk_bot (whatsup/pnl/perf/recs/models/research/greeks/freshness/halts/lessons-today). Covers conventions, auto-discovery via nativeSkills:auto, and how to add new skills.",
+    "section": "Operations & Runbooks",
+    "sensitive": false,
+    "sensitive_reason": ""
+  }
+]

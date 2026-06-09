@@ -78,6 +78,14 @@ fix:
     uv run ruff format src/ tests/
     uv run ruff check --fix src/ tests/
 
+# Regenerate the local docs bundle: docs/llms.txt (curated index) +
+# docs/llms-full.txt (full inlined text), following the llms.txt convention.
+# Local-only export of Sibyl's curated docs for LLM/RAG use — nothing leaves
+# the machine. Descriptions come from docs/llms_index.json (else auto-extracted
+# from each file). Pass --exclude-sensitive for a shareable subset.
+llms:
+    uv run python scripts/build_llms_txt.py
+
 # Local mirror of CI gates — run before `git push` to catch reds in ~2 min
 # instead of waiting ~25 min for ci.yml + test.yml. Composes `check` (ruff)
 # with mypy/pytest scoped to the branch's diff vs origin/main, plus the
