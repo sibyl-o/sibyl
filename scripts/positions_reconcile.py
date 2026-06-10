@@ -25,6 +25,8 @@ import argparse
 import json
 import logging
 import sys
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger("positions_reconcile")
@@ -77,6 +79,72 @@ def _check_drift_after() -> dict[str, Any]:
     return DriftEvaluator().evaluate().to_dict()
 
 
+# Daily-rollover state for clean-cycle heartbeats (flywheel audit #7).
+_HEARTBEAT_STATE = Path(__file__).resolve().parent.parent / "data" / "reconcile_heartbeat.json"
+
+
+def _flush_daily_heartbeat(date_str: str, n_cycles: int) -> int | None:
+    """Write ONE aggregate heartbeat lesson for a completed day."""
+    from sibyl.learning.lessons import LessonsStore
+
+    try:
+        return int(
+            LessonsStore().write(
+                source="auto:positions-reconcile",
+                kind="routine_outcome",
+                domain="meta",
+                summary=(
+                    f"positions-reconcile: {n_cycles} clean cycle(s) on {date_str} "
+                    "(daily heartbeat)"
+                )[:120],
+                detail={"date": date_str, "n_clean_cycles": n_cycles, "aggregated": True},
+                confidence=1.0,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("daily heartbeat flush failed: %s", exc)
+        return None
+
+
+def _record_clean_heartbeat() -> int | None:
+    """Roll clean reconcile cycles into ONE lesson per day.
+
+    A clean cycle (no errors, no drift) is pure heartbeat noise — ~137/day
+    drowned the weekly synthesizer's 500-row/7d window (flywheel audit #7).
+    Instead of a lesson every cycle, accumulate the clean count in a small
+    state file and FLUSH a single aggregate lesson when the day rolls over (so
+    the lesson carries an accurate n_clean_cycles for the completed day).
+    Returns the flushed lesson id on a day-rollover, else None. Breach/error
+    cycles bypass this and write a verbatim lesson immediately.
+    """
+    today = datetime.now(UTC).date().isoformat()
+    prev_date: str | None = None
+    prev_cycles = 0
+    try:
+        if _HEARTBEAT_STATE.exists():
+            st = json.loads(_HEARTBEAT_STATE.read_text())
+            prev_date = st.get("date")
+            prev_cycles = int(st.get("clean_cycles", 0) or 0)
+    except Exception:  # noqa: BLE001 — corrupt state → treat as fresh
+        prev_date, prev_cycles = None, 0
+
+    flushed: int | None = None
+    if prev_date == today:
+        new_state = {"date": today, "clean_cycles": prev_cycles + 1}
+    else:
+        # New day: flush the prior day's accumulated count (if any), reset to 1.
+        if prev_date and prev_cycles > 0:
+            flushed = _flush_daily_heartbeat(prev_date, prev_cycles)
+        new_state = {"date": today, "clean_cycles": 1}
+
+    try:
+        _HEARTBEAT_STATE.parent.mkdir(parents=True, exist_ok=True)
+        _HEARTBEAT_STATE.write_text(json.dumps(new_state))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("heartbeat state write failed: %s", exc)
+    return flushed
+
+
 def _write_outcome_lesson(summary: dict[str, Any], drift: dict[str, Any]) -> int | None:
     from sibyl.learning.lessons import LessonsStore
 
@@ -84,6 +152,11 @@ def _write_outcome_lesson(summary: dict[str, Any], drift: dict[str, Any]) -> int
     n_seen = summary["total_rows_seen"]
     n_errors = summary["total_errors"]
 
+    # Clean cycle → daily-rollover heartbeat, NOT a per-cycle lesson (audit #7).
+    if n_errors == 0 and n_breaches == 0:
+        return _record_clean_heartbeat()
+
+    # Signal (breach/error) → verbatim lesson immediately, every time.
     parts = [f"reconciled {n_seen} positions"]
     if n_errors:
         parts.append(f"{n_errors} errors")
@@ -99,7 +172,7 @@ def _write_outcome_lesson(summary: dict[str, Any], drift: dict[str, Any]) -> int
                 domain="meta",
                 summary=headline[:120],
                 detail={"summary": summary, "drift": drift},
-                confidence=1.0 if n_errors == 0 and n_breaches == 0 else 0.6,
+                confidence=0.6,
             )
         )
     except Exception as exc:  # noqa: BLE001
@@ -145,8 +218,6 @@ def _record_nav_snapshot() -> bool:
     reconcile run, so everything is wrapped and a False return is non-fatal.
     """
     try:
-        from pathlib import Path
-
         from sibyl.monitoring.ops_dashboard import DashboardDataReader
         from sibyl.positions.nav import compute_snapshot, record_snapshot
 
