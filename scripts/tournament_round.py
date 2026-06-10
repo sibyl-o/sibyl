@@ -682,6 +682,17 @@ def main() -> int:
         else:
             print(f"[tour-round] OK {loc} ic={o.ic:+.4f} n={o.n_observations}")
 
+    # Free max_active slots: deactivate challengers that have had a fair shot
+    # (>=4 rounds) and are still losing to baseline, so the HYPOTHESIS backlog
+    # can register fresh challengers next converter run (audit 2026-06-09 #2).
+    if not args.dry_run:
+        try:
+            pruned = tournament.prune_underperformers()
+            for name in pruned:
+                print(f"[tour-round] PRUNED underperformer challenger={name}")
+        except Exception as exc:  # noqa: BLE001 — pruning must never break scoring
+            logger.warning("prune_underperformers failed: %s", exc)
+
     promote_summary: dict[str, Any] = {"n_entries": 0, "n_promoted": 0}
     if not args.skip_promote:
         promote_summary = maybe_auto_promote(tournament, dry_run=args.dry_run)

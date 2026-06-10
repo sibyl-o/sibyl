@@ -77,6 +77,11 @@ class MaterializeOutcome:
     tournament_run_ticket_id: int | None
     skipped: bool
     skip_reason: str | None
+    # True when the ticket was a duplicate of an already-registered
+    # challenger (same normalized title) and was completed as a no-op rather
+    # than materialized into a new challenger. Not a skip (the ticket left the
+    # queue cleanly) and not a new materialization.
+    deduped: bool = False
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
@@ -104,6 +109,30 @@ def slugify_challenger_name(title: str, *, ticket_id: int) -> str:
     # enough to keep registry / log lines readable.
     s = s[:50].rstrip("-")
     return f"hyp-{ticket_id}-{s}" if s else f"hyp-{ticket_id}"
+
+
+_HYP_PREFIX_RE = re.compile(r"^hyp-\d+-")
+
+
+def title_slug(title: str) -> str:
+    """Normalized title slug WITHOUT the per-ticket ``hyp-<id>-`` prefix.
+
+    Two HYPOTHESIS tickets proposing the same idea get distinct challenger
+    names (the prefix guarantees uniqueness), so without title-level dedup the
+    same hypothesis registers twice as two identically-scored challengers
+    (e.g. tickets 1477 + 1480 both "short-interest-squeeze-pressure", flywheel
+    audit 2026-06-09 #2). This collapses a title to its stable slug so callers
+    can detect that an active challenger already covers it.
+    """
+    s = (title or "").strip().lower()
+    s = _SLUG_INVALID.sub("-", s)
+    s = _SLUG_DASHES.sub("-", s).strip("-")
+    return s[:50].rstrip("-")
+
+
+def _existing_title_slug(challenger_name: str) -> str:
+    """Recover the title slug from a stored ``hyp-<id>-<slug>`` challenger name."""
+    return _HYP_PREFIX_RE.sub("", challenger_name)
 
 
 # Per-domain parent_model_id defaults. ChallengerSpec hard-defaults to
@@ -234,6 +263,47 @@ def materialize_one(
             )
 
     challenger_name = slugify_challenger_name(str(payload.get("title") or ""), ticket_id=ticket_id)
+
+    # Title-level dedup: if an existing challenger (active or deactivated)
+    # already covers this title, this ticket is a duplicate proposal — complete
+    # it as a no-op instead of registering a second identical challenger or
+    # spinning on a register_failed. Empty titles (slug == "") never dedup.
+    tslug = title_slug(str(payload.get("title") or ""))
+    if tslug:
+        existing_match = next(
+            (
+                name
+                for name in tournament.state.challengers
+                if _existing_title_slug(name) == tslug
+            ),
+            None,
+        )
+        if existing_match is not None:
+            if dry_run:
+                print(
+                    f"[hyp→tour] (dry-run) ticket={ticket_id} duplicate of "
+                    f"existing challenger {existing_match!r} — would dedup"
+                )
+                return MaterializeOutcome(
+                    ticket_id=ticket_id,
+                    challenger_name=existing_match,
+                    tournament_run_ticket_id=None,
+                    skipped=False,
+                    skip_reason=None,
+                    deduped=True,
+                )
+            try:
+                queue.complete(ticket_id, outcome={"deduped_against": existing_match})
+            except Exception as exc:  # noqa: BLE001 — best-effort; leave claimed on failure
+                logger.warning("dedup complete() failed for ticket %d: %s", ticket_id, exc)
+            return MaterializeOutcome(
+                ticket_id=ticket_id,
+                challenger_name=existing_match,
+                tournament_run_ticket_id=None,
+                skipped=False,
+                skip_reason=None,
+                deduped=True,
+            )
 
     spec_kwargs = _spec_kwargs_from_payload(
         payload,
@@ -383,7 +453,26 @@ def run(
         # Transient skips (e.g. complete_failed) keep retrying.
         if outcome.skipped and not dry_run:
             reason = outcome.skip_reason or "skipped"
-            permanent = reason.startswith(("unsupported_origin", "unsupported_domain"))
+            # Capacity full: requeue THIS ticket (no progress lost) and STOP
+            # the drain — nothing else can register until a slot frees (the
+            # weekly round runner's prune_underperformers). The old code
+            # fail(retry=True)'d it and let claim_next re-pick the same
+            # oldest ticket, spinning the loop for the whole max_spawn budget
+            # and racking up 50+ retries (flywheel audit 2026-06-09 #2).
+            if reason.startswith("register_failed:max_active"):
+                try:
+                    queue.fail(outcome.ticket_id, error_message=reason, retry=True)
+                except Exception as exc:  # noqa: BLE001 — best-effort
+                    logger.debug("capacity requeue failed for %d: %s", outcome.ticket_id, exc)
+                outcomes.append(outcome)
+                logger.info("tournament at capacity — stopping drain (%s)", reason)
+                break
+            # Permanent structural mismatches → terminal-fail so the drain
+            # advances (failed tickets are operator-requeueable). invalid_spec
+            # is a malformed payload that won't fix itself on retry.
+            permanent = reason.startswith(
+                ("unsupported_origin", "unsupported_domain", "invalid_spec")
+            )
             try:
                 queue.fail(
                     outcome.ticket_id,
@@ -455,6 +544,7 @@ def main() -> int:
         )
 
     n_materialized = sum(1 for o in outcomes if not o.skipped and o.tournament_run_ticket_id)
+    n_deduped = sum(1 for o in outcomes if o.deduped)
     n_skipped = sum(1 for o in outcomes if o.skipped)
     skip_reasons: dict[str, int] = {}
     for o in outcomes:
@@ -465,6 +555,11 @@ def main() -> int:
     for o in outcomes:
         if o.skipped:
             print(f"[hyp→tour] SKIP ticket={o.ticket_id} reason={o.skip_reason}")
+        elif o.deduped:
+            print(
+                f"[hyp→tour] DEDUP ticket={o.ticket_id} "
+                f"already covered by challenger={o.challenger_name!r}"
+            )
         else:
             print(
                 f"[hyp→tour] OK ticket={o.ticket_id} challenger={o.challenger_name!r} "
@@ -477,6 +572,7 @@ def main() -> int:
             {
                 "n_processed": len(outcomes),
                 "n_materialized": n_materialized,
+                "n_deduped": n_deduped,
                 "n_skipped": n_skipped,
                 "skip_reasons": skip_reasons,
                 "dry_run": args.dry_run,

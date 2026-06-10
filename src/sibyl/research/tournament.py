@@ -24,6 +24,7 @@ import logging
 import math
 import os
 import statistics
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -330,6 +331,52 @@ class Tournament:
         self.state.challengers[name]["active"] = False
         self.state.save(self.state_path)
         logger.info("deactivated challenger %s", name)
+
+    # Auto-deactivation: a challenger scored in at least this many rounds that
+    # is still losing to baseline (no leading streak, mean IC below baseline)
+    # has had a fair shot. Pruning it frees a max_active slot so the
+    # HYPOTHESIS backlog can register fresh challengers instead of jamming on
+    # register_failed:max_active forever (flywheel audit 2026-06-09 #2 — the
+    # equities roster sat full at 10/10 with no deactivation policy, blocking
+    # 40 queued hypotheses).
+    AUTO_DEACTIVATE_MIN_ROUNDS = 4
+
+    def prune_underperformers(
+        self,
+        *,
+        min_rounds: int | None = None,
+        protect_names: Iterable[str] = (),
+    ) -> list[str]:
+        """Deactivate active challengers that have had a fair shot and lost.
+
+        A challenger is pruned when it has at least ``min_rounds`` scored
+        rounds, a consecutive-lead streak of 0, and a mean IC strictly below
+        ``baseline_ic`` (it is not beating the production reference and is not
+        on a leading streak). The current leaderboard #1 and any
+        ``protect_names`` (e.g. a pinned baseline challenger) are never
+        pruned, so the board never empties. Returns the deactivated names.
+        """
+        min_rounds = min_rounds if min_rounds is not None else self.AUTO_DEACTIVATE_MIN_ROUNDS
+        leaderboard = self.compute_leaderboard()
+        if not leaderboard:
+            return []
+        protected = set(protect_names)
+        protected.add(leaderboard[0].challenger_name)  # keep the best — never empty the board
+        pruned: list[str] = []
+        for entry in leaderboard:
+            if entry.challenger_name in protected:
+                continue
+            if entry.n_rounds < min_rounds:
+                continue  # not enough rounds yet — give it a fair shot
+            if entry.consecutive_lead_rounds > 0:
+                continue  # currently leading — keep
+            if entry.mean_ic is None or entry.mean_ic >= self.baseline_ic:
+                continue  # beating (or matching) baseline — keep
+            self.deactivate_challenger(entry.challenger_name)
+            pruned.append(entry.challenger_name)
+        if pruned:
+            logger.info("pruned %d underperforming challenger(s): %s", len(pruned), pruned)
+        return pruned
 
     def list_challengers(self, *, active_only: bool = True) -> list[ChallengerSpec]:
         out = []
