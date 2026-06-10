@@ -576,10 +576,10 @@ Captured by `docs/audits/2026-05-14/` (8-workstream audit deliverable, PR #87) +
 - [x] **P2-A `scripts/sync_stats.py`** — keep CLAUDE.md numeric block accurate. → shipped (a parallel session added this; visible at `scripts/sync_stats.py`).
 - [x] **P2-B OpenAPI spec drift** — 8 (now 12) routes live but absent from `docs/api/portal_openapi.yaml`. All 12 routes now documented + 6 signature drifts fixed; `scripts/check_portal_api_drift.py --strict-added` wired into CI lint job. → shipped via PR #140 (2026-05-16)
 - [ ] **P2-C postmortem P2-9/10/11/12** — all MISSING in code. Re-prioritize after the medium follow-ups land.
-- [ ] **P2-D postmortem-action integration test coverage** — add tests for P1-5/P1-6/P1-8 once those land in code.
+- [x] **P2-D postmortem-action test coverage** — DONE 2026-06-10. P1-5 covered by `tests/integration/ops/test_env_file_readable.py` (+ the env.backup-only guard, #817); P1-6 #806 round-trip locked by `test_snapshot_captures_trigger_reason` / `test_restore_preserves_trigger_reason` in `tests/unit/risk/test_kill_switch.py`; P1-8 timer parsed by `tests/unit/deploy/test_ibgateway_pre_restart_timer.py`.
 
 **Pattern observations worth carrying forward** (two recurring failure modes this session surfaced):
-- [ ] **`scripts/check_test_api_drift.py` linter (P3, new finding)** — compare mocked attribute names in `tests/` against the live module's symbol table; fail when `monkeypatch.setattr(mod, "x", ...)` references a name no longer exported. Would have caught all 3 layers of IBKR test rot (kwarg → `_probe` attr → `tick()` method) in CI rather than the manual integration-run that surfaced them today.
+- [x] **`scripts/check_test_api_drift.py` linter (P3, new finding)** — ALREADY SHIPPED (verified 2026-06-10: the script exists and is wired into `just pre-push`; runs green scanning 1329 test files, MISSING=0). Compares mocked attribute names in `tests/` against the live module's symbol table; fails when `monkeypatch.setattr(mod, "x", ...)` references a name no longer exported.
 - [x] **Write-path-only-fix anti-pattern audit** — operationalized via `scripts/check_observability_pairs.py` + CI gate. Linter mechanically catches the class instead of relying on session-time observation. (Duplicate of L366 closure.)
 
 ---

@@ -378,6 +378,40 @@ class TestKillSwitchCrashRecovery:
         # New equity updates should be no-ops (already triggered)
         assert ks.update_equity(80_000) is None
 
+    def test_snapshot_captures_trigger_reason(self):
+        """#806: the trip reason is in the snapshot. Without it, a restarted
+        trader reads last_trigger_reason=None and the reconciliation
+        auto-clear gate can never match its latch — the 19h NHL/Weather
+        recon-latch outage class (postmortem 2026-05-13 action P1-6)."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.update_equity(90_000)  # daily-loss trip
+        snap = ks.snapshot_state()
+        assert snap["triggered"] is True
+        assert snap["trigger_reason"] == "daily_loss"
+
+    def test_restore_preserves_trigger_reason(self):
+        """#806 round-trip: a fresh KillSwitch restored from a tripped
+        snapshot reports the SAME last_trigger_reason (via the recovered
+        reason, since the in-memory event is not rebuilt on restore), so the
+        recon auto-clear branch survives a process restart."""
+        src = KillSwitch(initial_equity_cents=100_000)
+        src.update_equity(90_000)
+        snap = src.snapshot_state()
+
+        restored = KillSwitch(initial_equity_cents=100_000)
+        restored.restore_state(snap)
+        assert restored.is_triggered is True
+        assert restored.last_trigger_reason == "daily_loss"
+
+    def test_restore_without_reason_is_none_not_crash(self):
+        """A legacy checkpoint written before #806 (no trigger_reason key)
+        restores cleanly: still halted, reason just None — the degraded
+        pre-fix behavior, never an exception."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks.restore_state({"triggered": True, "peak_equity_cents": 85_000})
+        assert ks.is_triggered is True
+        assert ks.last_trigger_reason is None
+
     def test_restore_day_start_equity(self):
         """Restored day_start_equity preserves daily loss tracking."""
         ks = KillSwitch(initial_equity_cents=100_000)
