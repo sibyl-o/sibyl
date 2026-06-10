@@ -244,10 +244,13 @@ class TestEquitiesScorerBackdate:
 
         captured: dict = {}
 
-        def _fake_score(*, challenger_name, model_dir, as_of, horizon_days, cohort_label=""):
+        def _fake_score(
+            *, challenger_name, model_dir, as_of, horizon_days, cohort_label="", feature_subset=None
+        ):
             captured["as_of"] = as_of
             captured["horizon_days"] = horizon_days
             captured["model_dir"] = model_dir
+            captured["feature_subset"] = feature_subset
             return "ROUND_RESULT"
 
         monkeypatch.setattr(reg, "score_round_for_challenger", _fake_score)

@@ -498,7 +498,9 @@ class TestScoreRoundForChallenger:
         # straight back to the test's ``scores``.
         mock_scorer = MagicMock()
         mock_scorer.build_features.side_effect = lambda t, *_a, **_k: {"_ticker": t}
-        mock_scorer.predict_features.side_effect = lambda feats: scores.get(feats["_ticker"])
+        mock_scorer.predict_features.side_effect = lambda feats, allowed_features=None: scores.get(
+            feats["_ticker"]
+        )
         mock_scorer.score.side_effect = lambda t, *_a, **_k: scores.get(t)
 
         # Mock EquityDataStore — build a price frame per ticker

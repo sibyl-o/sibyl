@@ -192,15 +192,39 @@ class ValueScorer:
         except Exception:
             return None
 
-    def predict_features(self, features: dict[str, Any]) -> float | None:
-        """Run the model on an already-assembled feature dict."""
+    def predict_features(
+        self,
+        features: dict[str, Any],
+        *,
+        allowed_features: list[str] | set[str] | None = None,
+    ) -> float | None:
+        """Run the model on an already-assembled feature dict.
+
+        When ``allowed_features`` is given, every model feature NOT in that set
+        is fed as NaN — i.e. the model's missing-value branch. This is a
+        score-time ablation: a tournament challenger that proposes a feature
+        subset scores its OWN restricted view of the model rather than the
+        identical full-feature prediction every challenger got before (the
+        "byte-identical IC across all challengers" bug, flywheel audit #3).
+        ``None``/empty = full feature set (legacy behaviour, unchanged).
+        """
         try:
-            feature_vec = pd.DataFrame(
-                [{fn: features.get(fn, float("nan")) for fn in self._feature_names}]
-            )
+            allow = set(allowed_features) if allowed_features else None
+            row: dict[str, Any] = {}
+            for fn in self._feature_names:
+                if allow is not None and fn not in allow:
+                    row[fn] = float("nan")
+                else:
+                    row[fn] = features.get(fn, float("nan"))
+            feature_vec = pd.DataFrame([row])
             return float(self._model.predict(feature_vec)[0])
         except Exception:
             return None
+
+    @property
+    def feature_names(self) -> list[str]:
+        """The ordered feature list the loaded model expects (read-only)."""
+        return list(self._feature_names)
 
     def score(
         self,

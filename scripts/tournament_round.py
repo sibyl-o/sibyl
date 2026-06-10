@@ -149,6 +149,13 @@ def process_ticket(
         spec_filter = spec.get("model_id_filter")
         if spec_filter:
             payload = {**payload, "model_id_filter": spec_filter}
+    # Same lift for feature_subset (equities ablation, flywheel audit #3): a
+    # TOURNAMENT_RUN ticket built before this field existed won't carry it, so
+    # pull it from the registered spec when the payload omits it.
+    if not payload.get("feature_subset"):
+        spec_subset = spec.get("feature_subset")
+        if spec_subset:
+            payload = {**payload, "feature_subset": spec_subset}
 
     if dry_run:
         print(
