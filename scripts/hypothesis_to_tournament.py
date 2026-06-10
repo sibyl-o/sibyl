@@ -40,6 +40,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import re
@@ -91,6 +92,28 @@ _SLUG_INVALID = re.compile(r"[^a-z0-9-]+")
 _SLUG_DASHES = re.compile(r"-+")
 
 
+def _title_body_slug(title: str) -> str:
+    """The dedup/display body of a title slug.
+
+    A length-capped prefix of the normalized title PLUS a short hash of the
+    FULL normalized title. The hash disambiguates two titles that share the
+    first 50 chars but differ in a trailing suffix — a quarter/date/sector,
+    exactly the synthesizer's verbose-with-suffix shape — so they get DISTINCT
+    slugs and are not falsely deduped (re-audit 2026-06-10: the bare 50-char
+    truncation collapsed "…technology stocks Q1 2026" and "…Q2 2026" to one
+    slug, silently dropping the second hypothesis). The cap keeps the challenger
+    name readable. Identical titles always produce the same body. Empty → "".
+    """
+    s = (title or "").strip().lower()
+    s = _SLUG_INVALID.sub("-", s)
+    s = _SLUG_DASHES.sub("-", s).strip("-")
+    if not s:
+        return ""
+    digest = hashlib.sha256(s.encode("utf-8")).hexdigest()[:8]
+    prefix = s[:50].rstrip("-")
+    return f"{prefix}-{digest}" if prefix else digest
+
+
 def slugify_challenger_name(title: str, *, ticket_id: int) -> str:
     """Convert a free-form title into a ChallengerSpec.name-safe slug.
 
@@ -98,17 +121,11 @@ def slugify_challenger_name(title: str, *, ticket_id: int) -> str:
     or '_'. Empty title falls back to ``f"hyp-{ticket_id}"`` so a
     HYPOTHESIS with a missing title still produces a unique challenger.
     The ``hyp-{ticket_id}`` prefix on every slug guarantees uniqueness
-    even if two synthesis passes propose the same title.
+    even if two synthesis passes propose the same title. The body is shared
+    with ``title_slug`` (the dedup key) so the two can never drift.
     """
-    s = (title or "").strip().lower()
-    s = _SLUG_INVALID.sub("-", s)
-    s = _SLUG_DASHES.sub("-", s).strip("-")
-    if not s:
-        return f"hyp-{ticket_id}"
-    # Truncate to 50 chars — long enough for descriptive titles, short
-    # enough to keep registry / log lines readable.
-    s = s[:50].rstrip("-")
-    return f"hyp-{ticket_id}-{s}" if s else f"hyp-{ticket_id}"
+    body = _title_body_slug(title)
+    return f"hyp-{ticket_id}-{body}" if body else f"hyp-{ticket_id}"
 
 
 _HYP_PREFIX_RE = re.compile(r"^hyp-\d+-")
@@ -122,7 +139,22 @@ def title_slug(title: str) -> str:
     same hypothesis registers twice as two identically-scored challengers
     (e.g. tickets 1477 + 1480 both "short-interest-squeeze-pressure", flywheel
     audit 2026-06-09 #2). This collapses a title to its stable slug so callers
-    can detect that an active challenger already covers it.
+    can detect that an active challenger already covers it. Shares
+    ``_title_body_slug`` with ``slugify_challenger_name`` (the name builder), so
+    ``_existing_title_slug(name) == title_slug(title)`` holds for the same title
+    and the full-title hash keeps distinct long titles from colliding.
+    """
+    return _title_body_slug(title)
+
+
+def _legacy_title_slug(title: str) -> str:
+    """The PRE-hash slug form: length-capped prefix, NO content hash.
+
+    Kept only to dedup against challenger names that were registered before the
+    hash suffix existed (their stored name embeds just the truncated prefix), so
+    a redeploy doesn't re-register duplicates of legacy challengers. New
+    challengers always carry the hashed form from ``_title_body_slug``; this
+    legacy match naturally stops mattering once the old names age out.
     """
     s = (title or "").strip().lower()
     s = _SLUG_INVALID.sub("-", s)
@@ -268,13 +300,20 @@ def materialize_one(
     # already covers this title, this ticket is a duplicate proposal — complete
     # it as a no-op instead of registering a second identical challenger or
     # spinning on a register_failed. Empty titles (slug == "") never dedup.
-    tslug = title_slug(str(payload.get("title") or ""))
+    _title = str(payload.get("title") or "")
+    tslug = title_slug(_title)
     if tslug:
+        # Match the new (hashed) slug AND the legacy (pre-hash) prefix so a
+        # challenger registered before the hash suffix existed still dedups —
+        # otherwise a redeploy would re-register duplicates of every legacy
+        # challenger (re-audit 2026-06-10). New names match exactly on the hash;
+        # only legacy names fall back to the ambiguous prefix.
+        accepted = {tslug, _legacy_title_slug(_title)}
         existing_match = next(
             (
                 name
                 for name in tournament.state.challengers
-                if _existing_title_slug(name) == tslug
+                if _existing_title_slug(name) in accepted
             ),
             None,
         )
@@ -453,17 +492,21 @@ def run(
         # Transient skips (e.g. complete_failed) keep retrying.
         if outcome.skipped and not dry_run:
             reason = outcome.skip_reason or "skipped"
-            # Capacity full: requeue THIS ticket (no progress lost) and STOP
-            # the drain — nothing else can register until a slot frees (the
-            # weekly round runner's prune_underperformers). The old code
-            # fail(retry=True)'d it and let claim_next re-pick the same
-            # oldest ticket, spinning the loop for the whole max_spawn budget
-            # and racking up 50+ retries (flywheel audit 2026-06-09 #2).
+            # Capacity full: release THIS ticket back to the queue (no progress
+            # lost) and STOP the drain — nothing else can register until a slot
+            # frees (the weekly round runner's prune_underperformers). Use
+            # release(), NOT fail(retry=True): capacity is a not-our-fault stop,
+            # so it must not consume the retry budget. The #840 budget guard
+            # made fail(retry=True) dead-letter a ticket after _MAX_RETRIES, and
+            # this converter runs DAILY while slots only free WEEKLY — so the
+            # oldest convertible hypothesis was dead-lettered in ~3 days, before
+            # any slot freed (re-audit 2026-06-10). release() leaves retry_count
+            # untouched so the ticket waits indefinitely for a real slot.
             if reason.startswith("register_failed:max_active"):
                 try:
-                    queue.fail(outcome.ticket_id, error_message=reason, retry=True)
+                    queue.release(outcome.ticket_id, note=reason)
                 except Exception as exc:  # noqa: BLE001 — best-effort
-                    logger.debug("capacity requeue failed for %d: %s", outcome.ticket_id, exc)
+                    logger.debug("capacity release failed for %d: %s", outcome.ticket_id, exc)
                 outcomes.append(outcome)
                 logger.info("tournament at capacity — stopping drain (%s)", reason)
                 break

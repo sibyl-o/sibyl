@@ -1,0 +1,184 @@
+"""Cheap abbreviated trainer for tournament challengers with ``feature_additions``.
+
+A tournament :class:`~sibyl.research.tournament.ChallengerSpec` can propose
+``feature_additions`` — features BEYOND the parent model's set. Score-time
+ablation (``ValueScorer.predict_features(allowed_features=...)``) can only
+RESTRICT to features the parent model already knows, so an additions challenger
+has no trained model and scores identically to its parent — the byte-identical
+IC the flywheel audit (#3) and the 2026-06-10 re-audit flagged. This module
+trains a real, cheap LightGBM variant on the parent's features PLUS the
+additions and writes it to ``models/<challenger>/`` so the tournament can score
+it as a genuinely different model.
+
+**"Cheap" is deliberate.** Small ``n_estimators``, no Boruta / PBO / multi-horizon.
+The goal is a *differentiated* cross-sectional ranking signal for tournament
+comparison, NOT a production model. A challenger that wins the tournament still
+passes the full ADR-005 promotion gate (which retrains + validates properly) and
+operator sign-off before any live capital — this never auto-promotes.
+
+Design / scope (this is the keystone's first slice):
+
+* :func:`build_challenger_trainer_config` — PURE config assembly (the slice that
+  ships here): reads the parent ``feature_names.json``, builds the allowlist
+  ``parent ∪ additions``, writes it next to the output, and returns an
+  abbreviated, v7-faithful (LambdaRank / 252d / v8-levers-off) config. No data
+  access — fully unit-testable.
+* :func:`train_challenger_model` — thin wrapper: build the config, run
+  :class:`EquitiesModelTrainer`. Data-dependent (needs the equities store), so it
+  is exercised by integration/operator runs, not the unit suite.
+
+Deferred follow-ups (documented, not in this slice):
+
+1. **Train-on-demand wiring** in ``scripts/tournament_round.py``: when a
+   challenger has ``feature_additions`` and no ``models/<challenger>/`` yet,
+   call :func:`train_challenger_model` before its first round. (Today the round
+   runner only scores; it never trains.)
+2. **Addition materializability**: the trainer's feature allowlist only KEEPS
+   columns the extractor actually produces, so an addition the
+   :class:`EquitiesFeatureExtractor` does not emit is silently dropped — the
+   model then equals the parent again. Each new addition must be a named feature
+   the extractor can compute (often via a fetcher + signal dict). A guard that
+   warns when an addition isn't in the assembled matrix belongs with that work.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from sibyl.domains.equities.trainer import EquitiesTrainerConfig
+
+logger = logging.getLogger(__name__)
+
+# Cheap-but-differentiating: enough rounds to learn the additions' contribution,
+# none of the expensive validation (that is the promotion gate's job, not the
+# tournament's). Overridable via build_challenger_trainer_config(n_estimators=).
+_CHALLENGER_N_ESTIMATORS = 60
+# The trainer rejects an allowlist that keeps fewer than this many features
+# (trainer.py), so the parent ∪ additions union must clear it.
+_MIN_ALLOWLIST = 10
+
+
+def _read_parent_features(parent_model_dir: str | Path) -> list[str]:
+    """The parent model's ordered ``feature_names.json`` list."""
+    path = Path(parent_model_dir) / "feature_names.json"
+    if not path.exists():
+        raise FileNotFoundError(f"parent model has no feature_names.json: {path}")
+    names = json.loads(path.read_text())
+    if not isinstance(names, list) or not names:
+        raise ValueError(f"parent feature_names.json is empty/invalid: {path}")
+    return [str(n) for n in names]
+
+
+def challenger_feature_allowlist(
+    parent_features: list[str], feature_additions: list[str]
+) -> list[str]:
+    """``parent ∪ additions`` preserving parent order then new additions, de-duped.
+
+    An addition already in the parent set is not duplicated (so a spec that names
+    an existing feature as an "addition" is a no-op, not an error).
+    """
+    additions = [str(f).strip() for f in (feature_additions or []) if str(f).strip()]
+    seen: set[str] = set()
+    allow: list[str] = []
+    for f in [*parent_features, *additions]:
+        if f not in seen:
+            seen.add(f)
+            allow.append(f)
+    return allow
+
+
+def build_challenger_trainer_config(
+    *,
+    parent_model_dir: str | Path,
+    feature_additions: list[str],
+    output_dir: str | Path,
+    data_dir: str = "data/equities",
+    n_estimators: int = _CHALLENGER_N_ESTIMATORS,
+    **overrides: Any,
+) -> EquitiesTrainerConfig:
+    """Assemble an abbreviated, v7-faithful trainer config for a challenger.
+
+    The allowlist is ``parent ∪ feature_additions`` written to
+    ``<output_dir>/feature_allowlist.txt`` (the trainer reads a file). Cheap
+    knobs (small ``n_estimators``, no Boruta / PBO / multi-horizon) keep it fast;
+    the LambdaRank / 252d shape mirrors v7 so the round IC is comparable, and the
+    v8 alpha levers stay OFF (they empirically degrade vs v7 — see CLAUDE.md).
+    Pure assembly: writes the allowlist file but does NOT train.
+    """
+    from sibyl.domains.equities.trainer import EquitiesTrainerConfig
+
+    parent = _read_parent_features(parent_model_dir)
+    allow = challenger_feature_allowlist(parent, feature_additions)
+    if len(allow) < _MIN_ALLOWLIST:
+        raise ValueError(
+            f"challenger allowlist too small ({len(allow)} features); the trainer "
+            f"requires >= {_MIN_ALLOWLIST} (parent had {len(parent)})"
+        )
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    allow_file = out / "feature_allowlist.txt"
+    allow_file.write_text("\n".join(allow) + "\n")
+
+    cfg = EquitiesTrainerConfig(
+        data_dir=str(data_dir),
+        output_dir=str(out),
+        feature_allowlist_file=str(allow_file),
+        mode="cross_sectional",
+        model_type="lambdarank",  # match v7
+        target_horizon_days=252,  # match v7
+        n_estimators=n_estimators,  # cheap
+        use_boruta=False,  # cheap: skip the expensive feature selection
+        compute_pbo=False,  # cheap: skip the overfitting probe
+        multi_horizon=False,  # cheap: single horizon
+        # v8 levers OFF — they degrade vs v7 (CLAUDE.md equities version policy).
+        residualize_target=False,
+        rank_normalize=False,
+        use_meta_features=False,
+        **overrides,
+    )
+    return cfg
+
+
+def train_challenger_model(
+    *,
+    spec: Any,
+    parent_model_dir: str | Path,
+    output_dir: str | Path,
+    data_dir: str = "data/equities",
+    n_estimators: int = _CHALLENGER_N_ESTIMATORS,
+) -> dict[str, Any]:
+    """Train a cheap challenger variant and write it to ``output_dir``.
+
+    ``spec`` is a :class:`~sibyl.research.tournament.ChallengerSpec`; only its
+    ``name`` and ``feature_additions`` are used. Returns the trainer's metrics
+    dict. Data-dependent — the equities store must be present — so the tournament
+    round runner (train-on-demand, deferred) and operator runs call this, not the
+    unit suite.
+    """
+    from sibyl.domains.equities.trainer import EquitiesModelTrainer
+
+    additions = list(getattr(spec, "feature_additions", []) or [])
+    if not additions:
+        raise ValueError(
+            "train_challenger_model is only for challengers with feature_additions; "
+            "feature_subset challengers are handled by score-time ablation"
+        )
+    cfg = build_challenger_trainer_config(
+        parent_model_dir=parent_model_dir,
+        feature_additions=additions,
+        output_dir=output_dir,
+        data_dir=data_dir,
+        n_estimators=n_estimators,
+    )
+    logger.info(
+        "training challenger %s: parent=%s + %d feature_additions, n_estimators=%d",
+        getattr(spec, "name", "?"),
+        parent_model_dir,
+        len(additions),
+        cfg.n_estimators,
+    )
+    return EquitiesModelTrainer(config=cfg).train()

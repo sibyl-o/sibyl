@@ -309,6 +309,25 @@ class ResearchQueue:
                 )
                 logger.error("failed ticket %d: %s", ticket_id, error_message)
 
+    def release(self, ticket_id: int, *, note: str = "") -> None:
+        """Return a claimed ticket to the queue WITHOUT consuming retry budget.
+
+        For a transient *no-progress, not-our-fault* stop — e.g. the tournament
+        is at capacity, so the ticket simply cannot register until a slot frees
+        on the next weekly prune. Unlike ``fail(retry=True)``, this does NOT
+        increment ``retry_count``, so a daily capacity-stop can't dead-letter a
+        perfectly-good ticket before a slot ever frees (re-audit 2026-06-10: the
+        capacity path called ``fail(retry=True)`` and, after the #840 budget
+        guard, dead-lettered the oldest convertible hypothesis in ~3 days).
+        """
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE research_queue SET status='queued', claimed_by=NULL, "
+                "claimed_at=NULL, error_message=%s WHERE ticket_id=%s",
+                (note or None, ticket_id),
+            )
+        logger.info("released ticket %d back to queue (no budget consumed): %s", ticket_id, note)
+
     def cancel(self, ticket_id: int) -> None:
         with self._db.transaction() as conn, conn.cursor() as cur:
             cur.execute(

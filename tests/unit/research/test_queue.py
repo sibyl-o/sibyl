@@ -290,6 +290,19 @@ class TestTerminalTransitions:
             ResearchQueue().fail(11, "transient", retry=True, max_retries=7)
         assert mock_cursor.execute.call_args[0][1]["cap"] == 7
 
+    def test_release_requeues_without_consuming_budget(self, fake_db) -> None:
+        """release() requeues a claimed ticket WITHOUT touching retry_count, so a
+        capacity-stop can't dead-letter a good ticket (re-audit 2026-06-10)."""
+        mock_db, mock_cursor = fake_db
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            ResearchQueue().release(11, note="register_failed:max_active")
+        sql, args = mock_cursor.execute.call_args[0]
+        assert "status='queued'" in sql
+        assert "claimed_by=NULL" in sql and "claimed_at=NULL" in sql
+        # Crucially, it does NOT bump retry_count (vs fail(retry=True)).
+        assert "retry_count" not in sql
+        assert args == ("register_failed:max_active", 11)
+
     def test_dead_letter_logs_error_when_budget_exhausted(self, fake_db, caplog) -> None:
         """When the SQL returns status='failed' (budget hit), log an error so
         the storm is visible instead of silently requeuing forever."""
