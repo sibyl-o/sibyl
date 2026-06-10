@@ -199,20 +199,29 @@ class TestReadPaperStates:
                     "nav_history": [
                         {
                             "date": "2026-01-02",
-                            "ts": "...",
+                            "ts": "2026-01-02T21:00:00+00:00",
                             "nav": 24_000.00,
                             "cash": 0.0,
                             "n_holdings": 2,
                         },
                         {
+                            "date": "2026-06-04",
+                            "ts": "2026-06-04T21:00:00+00:00",
+                            "nav": 25_100.00,
+                            "cash": 4_972.10,
+                            "n_holdings": 2,
+                        },
+                        {
                             "date": "2026-06-05",
-                            "ts": "...",
+                            "ts": "2026-06-05T21:00:00+00:00",
                             "nav": 25_029.50,
                             "cash": 4_972.10,
                             "n_holdings": 2,
                         },
                     ],
                     "realized_cents": 12_345,
+                    "max_holding_days": 250,
+                    "model_dir": "models/equities_v7",
                 }
             )
         )
@@ -240,6 +249,21 @@ class TestReadPaperStates:
         assert row["realized_pnl_cents"] == 12_345
         # total P&L vs first NAV snapshot (24_000 → 25_029.50)
         assert row["total_pnl_cents"] == 102_950
+        # Audit 2026-06-09 F#12: pnl_history entries carry ts (Live-page age
+        # derivation), version comes from the ledger model_dir basename, the
+        # risk metrics are computed (not omitted), and win_rate is honest
+        # None — not a hardcoded 0 pinning WIN% at 0% forever.
+        assert [p["ts"] for p in row["pnl_history"]] == [
+            "2026-01-02T21:00:00+00:00",
+            "2026-06-04T21:00:00+00:00",
+            "2026-06-05T21:00:00+00:00",
+        ]
+        assert row["version"] == "equities_v7"
+        assert row["win_rate"] is None
+        assert row["winning_trades"] is None
+        assert row["sharpe"] is not None  # 3 nav points → 2 returns → computable
+        assert row["max_drawdown_pct"] == pytest.approx(0.28, abs=0.01)  # 25_100 → 25_029.50 dip
+        assert row["trade_count"] == 3  # rebalance cycles = nav_history length
 
         # 120d (no ledger) still visible via residual.
         assert "paper_equities_120d_state.json" in eq_rows
@@ -261,6 +285,71 @@ class TestReadPaperStates:
         # Ledger had no NAV → parser returned None → residual is the visible row.
         assert "equities_value_250d_ledger.json" not in eq_rows
         assert "paper_equities_250d_state.json" in eq_rows
+
+    def test_bare_equities_value_ledger_is_the_252d_book(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        """The primary 252d book's bare ledger is discovered + the stub suppressed.
+
+        Audit 2026-06-09 F#11: configs/paper_equities.toml writes
+        ``data/equities_value_ledger.json`` (no horizon token), which the
+        ``equities_value_*d_ledger.json`` glob can't match — the 252d row fell
+        through to the ADR-013 residual stub and showed NAV $2.49 / 0 pos.
+        The horizon label must come from the ledger's ``max_holding_days``.
+        """
+        data = project_root / "data"
+        (data / "equities_value_ledger.json").write_text(
+            json.dumps(
+                {
+                    "cash": 2_410.57,
+                    "holdings": {
+                        "BR": {"shares": 8.0, "entry_price": 154.18, "entry_date": "2026-06-05"},
+                    },
+                    "nav_history": [
+                        {
+                            "date": "2026-06-08",
+                            "ts": "2026-06-08T13:22:16+00:00",
+                            "nav": 25_034.06,
+                            "cash": 2_046.75,
+                            "n_holdings": 1,
+                        },
+                        {
+                            "date": "2026-06-09",
+                            "ts": "2026-06-09T13:22:24+00:00",
+                            "nav": 24_929.15,
+                            "cash": 2_410.57,
+                            "n_holdings": 1,
+                        },
+                    ],
+                    "realized_cents": 249,
+                    "max_holding_days": 252,
+                    "model_dir": "models/equities_v7",
+                }
+            )
+        )
+        # The ADR-013 residual stub the strategy writes alongside the ledger.
+        (data / "paper_equities_252d_state.json").write_text(
+            json.dumps(
+                {
+                    "realized_pnl_cents": 249,
+                    "max_holding_days": 252,
+                    "ts": "2026-06-09T13:22:24+00:00",
+                    "source": "equities_value_residual",
+                }
+            )
+        )
+
+        states = reader.read_paper_states()
+        eq_rows = {s["file"]: s for s in states if s.get("domain") == "equities"}
+        # Exactly ONE 252d row, sourced from the bare ledger.
+        assert set(eq_rows) == {"equities_value_ledger.json"}
+        row = eq_rows["equities_value_ledger.json"]
+        assert row["label"] == "Equities 252d"
+        assert row["equity_cents"] == 2_492_915  # 24_929.15 NAV → cents, NOT 249
+        assert row["open_positions"] == 1
+        assert row["realized_pnl_cents"] == 249
+        assert row["version"] == "equities_v7"
+        assert row["pnl_history"][-1]["ts"] == "2026-06-09T13:22:24+00:00"
 
     def test_win_rate_uses_closing_trades_denominator(
         self, reader: DashboardDataReader, project_root: Path
@@ -1526,6 +1615,76 @@ class TestAPINew:
         econ = [s for s in data if s.get("domain") == "economics"]
         assert len(econ) == 1
         assert econ[0]["model_status"] == "production"
+
+    def test_strategies_no_zombie_paper_equities_row(self, client, project_root: Path):
+        """Audit 2026-06-09 F#10: the retired orphan paper_equities_state.json
+        must NOT surface as a 'paper_equities' strategies row.
+
+        The old raw data_dir glob matched it even though read_paper_states
+        excludes it (retired 2026-06-04)."""
+        _write_paper_state(
+            project_root / "data",
+            0,
+            filename="paper_equities_state.json",
+            realized_pnl_cents=10_000,
+            trade_count=3,
+        )
+        r = client.get("/api/strategies")
+        assert r.status_code == 200
+        names = [s["strategy"] for s in r.json()["strategies"]]
+        assert "paper_equities" not in names
+
+    def test_strategies_equities_rows_from_value_ledger(self, client, project_root: Path):
+        """Audit 2026-06-09 F#10: a residual stub alongside a value ledger
+        yields ONE equities row with ledger-derived numbers (not the stub's
+        +$2.49 / FILLS 0)."""
+        data = project_root / "data"
+        (data / "equities_value_30d_ledger.json").write_text(
+            json.dumps(
+                {
+                    "cash": 2_410.57,
+                    "holdings": {
+                        "BR": {"shares": 8.0, "entry_price": 154.18, "entry_date": "2026-06-05"},
+                        "RMD": {"shares": 6.0, "entry_price": 194.22, "entry_date": "2026-06-05"},
+                    },
+                    "nav_history": [
+                        {"ts": "2026-06-08T13:22:16+00:00", "nav": 25_034.06, "cash": 2_046.75},
+                        {"ts": "2026-06-09T13:22:24+00:00", "nav": 24_929.15, "cash": 2_410.57},
+                    ],
+                    "realized_cents": 12_345,
+                    "max_holding_days": 30,
+                    "model_dir": "models/equities_v7",
+                }
+            )
+        )
+        # ADR-013 residual stub — only realized_pnl_cents, no equity/positions.
+        (data / "paper_equities_30d_state.json").write_text(
+            json.dumps(
+                {
+                    "realized_pnl_cents": 249,
+                    "max_holding_days": 30,
+                    "ts": "2026-06-09T13:22:24+00:00",
+                    "source": "equities_value_residual",
+                }
+            )
+        )
+        r = client.get("/api/strategies")
+        assert r.status_code == 200
+        rows = [s for s in r.json()["strategies"] if "equities_30d" in s["strategy"]]
+        assert len(rows) == 1, rows
+        row = rows[0]
+        assert row["strategy"] == "paper_equities_30d"
+        assert row["source"] == "paper_book"
+        # Ledger numbers, not the stub's 249/0.
+        assert row["n_filled"] == 2  # nav_history rebalance cycles
+        assert row["total_realized_cents"] == 12_345
+        assert row["realized_90d_cents"] == 12_345
+        assert row["open_positions"] == 2
+        # Rolling windows intentionally not tracked for paper books.
+        assert row["realized_7d_cents"] is None
+        assert row["realized_30d_cents"] is None
+        # Value ledgers can't score round-trips — honest None, not 0.
+        assert row["win_rate"] is None
 
 
 # ============================================================
