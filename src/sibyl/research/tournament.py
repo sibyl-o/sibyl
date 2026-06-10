@@ -289,6 +289,15 @@ class Tournament:
            identify promotion-eligible challengers.
     """
 
+    # Whether the static ``baseline_ic`` is a trustworthy auto-PRUNE threshold
+    # absent a measured baseline challenger. False by default (conservative — a
+    # new domain must not auto-deactivate challengers against an unverified
+    # constant). EquityTournament sets True: its 0.139 is v7's measured rank IC.
+    # The binary-domain subclasses leave it False — their ``1−Brier`` constants
+    # (0.55–0.80) sit far above live skill and would over-prune (re-audit
+    # 2026-06-10). Promotion gating still uses ``_baseline_reference_ic()``.
+    STATIC_BASELINE_RELIABLE: bool = False
+
     def __init__(
         self,
         *,
@@ -357,6 +366,23 @@ class Tournament:
         pruned, so the board never empties. Returns the deactivated names.
         """
         min_rounds = min_rounds if min_rounds is not None else self.AUTO_DEACTIVATE_MIN_ROUNDS
+        # Auto-deactivate only against a TRUSTWORTHY bar. Prefer the measured
+        # baseline challenger; absent that, fall back to the static baseline_ic
+        # ONLY where it is a real IC threshold (equities v7 = 0.139,
+        # STATIC_BASELINE_RELIABLE=True). The binary-domain subclasses store an
+        # aspirational ``1−Brier`` constant (crypto 0.75 / weather 0.80 /
+        # economics 0.65) that sits far above live skill (~0.51), so pruning
+        # against it would wrongly deactivate near-baseline challengers — and
+        # prune is wired into the generic weekly round runner for ALL domains
+        # (re-audit 2026-06-10). No measured baseline + unreliable static bar →
+        # no auto-prune; the max_active cap + manual prune still bound the board.
+        if self._measured_baseline_ic() is None and not self.STATIC_BASELINE_RELIABLE:
+            logger.info(
+                "prune skipped: no measured baseline and static bar (%.3f) is not a "
+                "reliable prune threshold for this domain",
+                self.baseline_ic,
+            )
+            return []
         leaderboard = self.compute_leaderboard()
         if not leaderboard:
             return []
@@ -496,19 +522,12 @@ class Tournament:
                 break
         return streak
 
-    def _baseline_reference_ic(self) -> float:
-        """The IC bar a challenger must clear — the LIVE baseline, not a guess.
+    def _measured_baseline_ic(self) -> float | None:
+        """Mean IC of the in-roster ``<parent>_baseline`` challenger over its
+        scored rounds, or ``None`` if no baseline challenger has scored yet.
 
-        Prefers the measured trailing mean IC of the in-roster baseline
-        challenger (canonical name ``<parent>_baseline``, e.g.
-        ``crypto_v16b_baseline``) over the static constructor constant. The
-        crypto gate hardcoded ``baseline_ic=0.75`` (1−0.25 Brier) while the
-        live v16b baseline challenger actually scores ~0.51 in the same rounds
-        — an impossible bar that blocked every v17 expert from promoting
-        (flywheel audit #5). Deriving the bar from the baseline challenger's
-        own scored rounds makes "beat production" mean beating production's
-        MEASURED performance in the same window, for every domain. Falls back
-        to the static ``baseline_ic`` until a baseline challenger has rounds.
+        This is the *measured* live-production bar (vs the static constructor
+        constant). ``None`` means there is no trustworthy bar to compare against.
         """
         for name in self.state.challengers:
             if not name.endswith("_baseline"):
@@ -516,7 +535,24 @@ class Tournament:
             ics = [r.ic for r in self.rounds_for(name) if r.ic is not None]
             if ics:
                 return sum(ics) / len(ics)
-        return self.baseline_ic
+        return None
+
+    def _baseline_reference_ic(self) -> float:
+        """The IC bar a challenger must clear — the LIVE baseline, not a guess.
+
+        Prefers the measured mean IC of the in-roster baseline challenger
+        (canonical name ``<parent>_baseline``, e.g. ``crypto_v16b_baseline``)
+        over the static constructor constant. The crypto gate hardcoded
+        ``baseline_ic=0.75`` (1−0.25 Brier) while the live v16b baseline
+        challenger actually scores ~0.51 in the same rounds — an impossible bar
+        that blocked every v17 expert from promoting (flywheel audit #5).
+        Deriving the bar from the baseline challenger's own scored rounds makes
+        "beat production" mean beating production's MEASURED performance in the
+        same window, for every domain. Falls back to the static ``baseline_ic``
+        until a baseline challenger has rounds.
+        """
+        measured = self._measured_baseline_ic()
+        return measured if measured is not None else self.baseline_ic
 
     def _is_promotion_eligible(
         self,
@@ -815,6 +851,10 @@ class EquityTournament(Tournament):
     :func:`sibyl.research.tournament_registry.get_tournament("equities")`
     so the registry can substitute a configured instance later.
     """
+
+    # 0.139 is equities_v7's measured rank IC — a real prune threshold even
+    # before a baseline challenger has scored rounds.
+    STATIC_BASELINE_RELIABLE = True
 
     def __init__(
         self,

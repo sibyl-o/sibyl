@@ -273,6 +273,39 @@ class TestPruneUnderperformers:
         t.register_challenger(ChallengerSpec(name="new"))
         assert "new" in {c.name for c in t.list_challengers(active_only=True)}
 
+    def test_binary_domain_skips_prune_without_measured_baseline(self, tmp_path: Path) -> None:
+        """A binary-domain tournament must NOT auto-prune against its static
+        1−Brier baseline_ic (0.75) — that bar sits far above live skill (~0.51),
+        so it would wrongly deactivate near-baseline challengers (re-audit
+        2026-06-10). Without a measured baseline challenger, prune is a no-op."""
+        from sibyl.research.tournament import CryptoTournament
+
+        t = CryptoTournament(state_path=tmp_path / "s.json", max_active=10)
+        t.register_challenger(ChallengerSpec(name="a"))
+        t.register_challenger(ChallengerSpec(name="b"))
+        self._losing_rounds(t, "a", 4, ic=0.55, start_day=1)
+        self._losing_rounds(t, "b", 4, ic=0.50, start_day=1)
+        # Both below the static 0.75 bar, but no measured baseline → skip.
+        assert t.prune_underperformers() == []
+        assert len(t.list_challengers(active_only=True)) == 2
+
+    def test_binary_domain_prunes_against_measured_baseline(self, tmp_path: Path) -> None:
+        """With a scored ``<parent>_baseline`` challenger, the bar is the
+        MEASURED value (~0.51), so a genuine loser below it prunes."""
+        from sibyl.research.tournament import CryptoTournament
+
+        t = CryptoTournament(state_path=tmp_path / "s.json", max_active=10)
+        t.register_challenger(ChallengerSpec(name="crypto_v16b_baseline"))
+        t.register_challenger(ChallengerSpec(name="strong"))
+        t.register_challenger(ChallengerSpec(name="weak"))
+        self._losing_rounds(t, "crypto_v16b_baseline", 4, ic=0.51, start_day=1)
+        self._losing_rounds(t, "strong", 4, ic=0.60, start_day=1)  # beats measured baseline
+        self._losing_rounds(t, "weak", 4, ic=0.40, start_day=1)  # below measured baseline
+        pruned = t.prune_underperformers()
+        assert pruned == ["weak"]
+        active = {c.name for c in t.list_challengers(active_only=True)}
+        assert active == {"crypto_v16b_baseline", "strong"}
+
 
 class TestRoundRecording:
     def test_record_for_unknown_challenger_raises(self, tourney: EquityTournament) -> None:

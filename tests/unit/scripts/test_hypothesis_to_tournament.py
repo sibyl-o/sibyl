@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -72,6 +73,7 @@ def _fake_queue():
     q.enqueued = []  # (kind, payload) tuples
     q.completed = []  # (ticket_id, outcome) tuples
     q.failed = []  # (ticket_id, msg, retry) tuples
+    q.released = []  # (ticket_id, note) tuples — budget-free requeues
 
     def _enqueue(kind, payload, **kwargs):
         ticket_id = 1000 + len(q.enqueued)
@@ -84,9 +86,13 @@ def _fake_queue():
     def _fail(ticket_id, error_message, retry=False):
         q.failed.append((ticket_id, error_message, retry))
 
+    def _release(ticket_id, note=""):
+        q.released.append((ticket_id, note))
+
     q.enqueue.side_effect = _enqueue
     q.complete.side_effect = _complete
     q.fail.side_effect = _fail
+    q.release.side_effect = _release
     return q
 
 
@@ -95,20 +101,27 @@ def _fake_queue():
 # ===========================================================================
 
 
+_HASH_TAIL = re.compile(r"-[0-9a-f]{8}$")
+
+
+def _strip_hash(slug: str) -> str:
+    """Drop the 8-hex content-hash suffix so the prefix can be asserted."""
+    return _HASH_TAIL.sub("", slug)
+
+
 class TestSlugify:
     def test_basic_slug(self):
-        assert mod.slugify_challenger_name("Momentum overlay", ticket_id=42) == (
-            "hyp-42-momentum-overlay"
-        )
+        # The body now carries a full-title hash suffix; the prefix is stable.
+        slug = mod.slugify_challenger_name("Momentum overlay", ticket_id=42)
+        assert _strip_hash(slug) == "hyp-42-momentum-overlay"
+        assert _HASH_TAIL.search(slug), "expected a content-hash suffix"
 
     def test_strips_special_chars(self):
-        assert (
-            mod.slugify_challenger_name("ROIC w/ FF5 + momentum!", ticket_id=7)
-            == "hyp-7-roic-w-ff5-momentum"
-        )
+        slug = mod.slugify_challenger_name("ROIC w/ FF5 + momentum!", ticket_id=7)
+        assert _strip_hash(slug) == "hyp-7-roic-w-ff5-momentum"
 
     def test_collapses_multiple_dashes(self):
-        assert mod.slugify_challenger_name("a -- b -- c", ticket_id=3) == "hyp-3-a-b-c"
+        assert _strip_hash(mod.slugify_challenger_name("a -- b -- c", ticket_id=3)) == "hyp-3-a-b-c"
 
     def test_empty_title_falls_back_to_ticket_id(self):
         assert mod.slugify_challenger_name("", ticket_id=99) == "hyp-99"
@@ -119,15 +132,30 @@ class TestSlugify:
     def test_truncates_long_titles(self):
         long_title = "x" * 200
         slug = mod.slugify_challenger_name(long_title, ticket_id=1)
-        # Format: hyp-{ticket_id}-{<=50 chars}
+        # Format: hyp-{ticket_id}-{<=50 chars}-{8-hex hash}
         assert slug.startswith("hyp-1-")
-        assert len(slug) <= len("hyp-1-") + 50
+        assert len(slug) <= len("hyp-1-") + 50 + len("-deadbeef")
+
+    def test_long_titles_sharing_a_50char_prefix_get_distinct_slugs(self):
+        # re-audit 2026-06-10: a bare 50-char truncation collapsed two distinct
+        # titles that share the first 50 chars (a trailing quarter/date). The
+        # full-title hash keeps them distinct so neither is silently dropped.
+        base = "short interest squeeze on small cap technology stocks"
+        a = mod.slugify_challenger_name(f"{base} Q1 2026", ticket_id=1)
+        b = mod.slugify_challenger_name(f"{base} Q2 2026", ticket_id=1)
+        assert _strip_hash(a) == _strip_hash(b)  # same 50-char prefix
+        assert a != b  # but distinct full slugs (hash differs)
+
+    def test_identical_titles_get_identical_body(self):
+        a = mod.title_slug("Short Interest Squeeze!")
+        b = mod.title_slug("short interest squeeze")
+        assert a == b  # normalization + hash are deterministic
 
     def test_preserves_underscores_in_input(self):
         # Input underscores are converted to dashes since slug regex
         # only allows alphanumerics and `-`.
         slug = mod.slugify_challenger_name("snake_case_title", ticket_id=5)
-        assert slug == "hyp-5-snake-case-title"
+        assert _strip_hash(slug) == "hyp-5-snake-case-title"
 
     def test_ticket_id_unique_even_with_same_title(self):
         a = mod.slugify_challenger_name("same title", ticket_id=1)
@@ -191,17 +219,17 @@ class TestMaterializeOne:
             dry_run=False,
         )
         assert outcome.skipped is False
-        assert outcome.challenger_name == "hyp-42-momentum-overlay"
+        assert _strip_hash(outcome.challenger_name) == "hyp-42-momentum-overlay"
         assert outcome.tournament_run_ticket_id is not None
         assert len(t.registered) == 1
         spec = t.registered[0]
-        assert spec.name == "hyp-42-momentum-overlay"
+        assert _strip_hash(spec.name) == "hyp-42-momentum-overlay"
         assert spec.source_ticket_id == 42
         # TOURNAMENT_RUN was enqueued with linkage
         assert len(q.enqueued) == 1
         kind, payload = q.enqueued[0]
         assert kind == "TOURNAMENT_RUN"
-        assert payload["challenger_name"] == "hyp-42-momentum-overlay"
+        assert _strip_hash(payload["challenger_name"]) == "hyp-42-momentum-overlay"
         assert payload["source_hypothesis_ticket_id"] == 42
         assert payload["domain"] == "equities"
         assert payload["rounds"] == 8
@@ -209,7 +237,7 @@ class TestMaterializeOne:
         assert len(q.completed) == 1
         cid, out_dict = q.completed[0]
         assert cid == 42
-        assert out_dict["materialized_as_challenger"] == "hyp-42-momentum-overlay"
+        assert _strip_hash(out_dict["materialized_as_challenger"]) == "hyp-42-momentum-overlay"
 
     def test_unsupported_origin_skips(self):
         t = _fake_tournament()
@@ -241,7 +269,7 @@ class TestMaterializeOne:
             dry_run=False,
         )
         assert outcome.skipped is False
-        assert outcome.challenger_name == "hyp-99-momentum-overlay"
+        assert _strip_hash(outcome.challenger_name) == "hyp-99-momentum-overlay"
         assert len(t.registered) == 1
         spec = t.registered[0]
         assert spec.parent_model_id == "crypto_v16b"
@@ -331,7 +359,7 @@ class TestMaterializeOne:
             dry_run=True,
         )
         assert outcome.skipped is False
-        assert outcome.challenger_name == "hyp-7-test"
+        assert _strip_hash(outcome.challenger_name) == "hyp-7-test"
         assert outcome.tournament_run_ticket_id is None
         assert t.register_challenger.called is False
         assert q.enqueue.called is False
@@ -486,13 +514,17 @@ class TestRun:
         outcomes = mod.run(tournament=t, queue=q, max_spawn=5, rounds=8, dry_run=False)
         # bad terminal-failed (retry=False) → not re-queued → good materialized
         assert q.failed and q.failed[0] == (42, q.failed[0][1], False)
-        assert any(not o.skipped and o.challenger_name == "hyp-43-ok" for o in outcomes)
+        assert any(
+            not o.skipped and _strip_hash(o.challenger_name) == "hyp-43-ok" for o in outcomes
+        )
 
-    def test_capacity_full_requeues_and_stops_drain(self):
-        """register_failed:max_active must requeue (retry=True, no progress
-        lost) AND break the drain — nothing else can register until a slot
-        frees, so spinning the rest of max_spawn just racks up retries
-        (flywheel audit 2026-06-09 #2: tickets hit 50+ retries this way)."""
+    def test_capacity_full_releases_and_stops_drain(self):
+        """register_failed:max_active must RELEASE the ticket (budget-free
+        requeue, no progress lost) AND break the drain — capacity is a
+        not-our-fault stop, so it must not consume the retry budget (re-audit
+        2026-06-10: fail(retry=True) dead-lettered the oldest convertible
+        hypothesis in ~3 days because the converter runs daily while slots only
+        free weekly)."""
         t = _fake_tournament()
         t.register_challenger.side_effect = ValueError(
             "max_active=10 challengers already registered (use deactivate first)"
@@ -508,11 +540,12 @@ class TestRun:
         outcomes = mod.run(tournament=t, queue=q, max_spawn=10, rounds=8, dry_run=False)
         assert len(outcomes) == 1  # stopped after the first capacity hit
         assert q.claim_next.call_count == 1  # did NOT keep claiming
-        assert len(q.failed) == 1
-        ticket_id, msg, retry = q.failed[0]
+        # Released (budget-free), NOT failed (which would consume retry budget).
+        assert len(q.released) == 1
+        ticket_id, note = q.released[0]
         assert ticket_id == 1
-        assert retry is True  # requeued for a future run (no hypothesis lost)
-        assert "max_active" in msg
+        assert "max_active" in note
+        assert all(fid != 1 for fid, *_ in q.failed)  # never went through fail()
 
     def test_invalid_spec_terminal_fails(self):
         t = _fake_tournament()
@@ -550,7 +583,8 @@ class TestTitleDedup:
             dry_run=False,
         )
         assert second.deduped is True
-        assert second.challenger_name == "hyp-1-short-interest-squeeze"
+        assert second.challenger_name == first.challenger_name  # dedup → the first's name
+        assert _strip_hash(second.challenger_name) == "hyp-1-short-interest-squeeze"
         assert len(t.registered) == 1  # NOT registered again
         # The duplicate ticket is completed (leaves the queue), not failed.
         assert any(cid == 2 for cid, _ in q.completed)
@@ -588,12 +622,42 @@ class TestTitleDedup:
         assert len(t.registered) == 1
 
     def test_title_slug_helpers(self):
-        assert mod.title_slug("Short Interest Squeeze!") == "short-interest-squeeze"
+        # title_slug now carries a full-title hash suffix; the prefix is stable
+        # and the legacy form (no hash) is exposed for back-compat dedup.
+        assert _strip_hash(mod.title_slug("Short Interest Squeeze!")) == "short-interest-squeeze"
+        assert mod._legacy_title_slug("Short Interest Squeeze!") == "short-interest-squeeze"
         assert mod.title_slug("") == ""
+        assert mod._legacy_title_slug("") == ""
         assert mod._existing_title_slug("hyp-1477-short-interest-squeeze") == (
             "short-interest-squeeze"
         )
         assert mod._existing_title_slug("hyp-99") == "hyp-99"
+
+    def test_distinct_long_titles_not_falsely_deduped(self):
+        """Two distinct hypotheses sharing a 50-char prefix must BOTH register
+        (re-audit 2026-06-10 — the bare truncation silently dropped the second)."""
+        t = _fake_tournament()
+        q = _fake_queue()
+        base = "short interest squeeze on small cap technology stocks"
+        first = mod.materialize_one(
+            _ticket(ticket_id=1, title=f"{base} Q1 2026"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        # Register the first under its real name so the second can see it.
+        t.state.challengers[first.challenger_name] = {"active": True}
+        second = mod.materialize_one(
+            _ticket(ticket_id=2, title=f"{base} Q2 2026"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert first.deduped is False
+        assert second.deduped is False  # NOT collapsed into the Q1 challenger
+        assert first.challenger_name != second.challenger_name
 
 
 # ===========================================================================
