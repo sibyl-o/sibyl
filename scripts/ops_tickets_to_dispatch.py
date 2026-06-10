@@ -56,13 +56,18 @@ class ConvertOutcome:
 def _signature(payload: dict[str, Any]) -> str:
     """Stable dedup signature for an OPS_TICKET.
 
-    Prefers the explicit origin+reason (kill-switch gaps carry both); falls
-    back to origin or unit so two firings of the same operational gap collapse
-    to one dispatch task.
+    Keyed on ``domain:origin:reason``. The domain is part of the key because the
+    same operational gap on two different domains is two distinct issues — e.g. a
+    ``cvar_breach`` kill-switch trip on equities vs crypto carry the same
+    origin+reason but must NOT collapse into one dispatch task (re-audit
+    2026-06-10). Prefers the explicit reason (kill-switch gaps carry it); falls
+    back to unit/note so two firings of the SAME gap on the SAME domain still
+    collapse to one task.
     """
+    domain = str(payload.get("domain") or "")
     origin = str(payload.get("origin") or "ops")
     reason = str(payload.get("reason") or payload.get("unit") or payload.get("note") or "")
-    return f"{origin}:{reason}"[:200]
+    return f"{domain}:{origin}:{reason}"[:200]
 
 
 def _brief(ticket_id: int, payload: dict[str, Any]) -> str:

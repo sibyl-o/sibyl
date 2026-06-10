@@ -95,15 +95,10 @@ class TestConvert:
         assert len(dq.enqueued) == 1
 
     def test_dedups_against_live_signature(self):
-        sig = "kill_switch_no_playbook:reconciliation_escalation"
+        payload = {"origin": "kill_switch_no_playbook", "reason": "reconciliation_escalation"}
+        sig = conv._signature(payload)  # domain-aware key, computed not hardcoded
         existing = [_live_task(conv._PARENT_SESSION, "queued", sig)]
-        rq = _FakeResearchQueue(
-            [
-                _ticket(
-                    7, {"origin": "kill_switch_no_playbook", "reason": "reconciliation_escalation"}
-                )
-            ]
-        )
+        rq = _FakeResearchQueue([_ticket(7, payload)])
         dq = _FakeDispatchQueue(existing_live=existing)
         outs = conv.run(queue=rq, dispatch=dq, max_convert=3, max_active=5, dry_run=False)
         # No new task; the duplicate ticket is completed (deduped), not spawned.
@@ -143,10 +138,27 @@ class TestConvert:
 
 
 class TestHelpers:
-    def test_signature_prefers_origin_reason(self):
-        assert conv._signature({"origin": "a", "reason": "b"}) == "a:b"
-        assert conv._signature({"origin": "a", "unit": "u"}) == "a:u"
-        assert conv._signature({}) == "ops:"
+    def test_signature_is_domain_origin_reason(self):
+        assert conv._signature({"domain": "crypto", "origin": "a", "reason": "b"}) == "crypto:a:b"
+        assert conv._signature({"origin": "a", "reason": "b"}) == ":a:b"  # no domain
+        assert conv._signature({"origin": "a", "unit": "u"}) == ":a:u"
+        assert conv._signature({}) == ":ops:"
+
+    def test_signature_distinguishes_domains(self):
+        # Same gap (origin+reason) on two domains must NOT collapse — they are
+        # two distinct issues (re-audit 2026-06-10).
+        eq = conv._signature(
+            {"domain": "equities", "origin": "kill_switch_no_playbook", "reason": "cvar_breach"}
+        )
+        cr = conv._signature(
+            {"domain": "crypto", "origin": "kill_switch_no_playbook", "reason": "cvar_breach"}
+        )
+        assert eq != cr
+        # Same domain + same gap still collapses (dedup still works).
+        eq2 = conv._signature(
+            {"domain": "equities", "origin": "kill_switch_no_playbook", "reason": "cvar_breach"}
+        )
+        assert eq == eq2
 
     def test_brief_is_self_contained(self):
         brief = conv._brief(5, {"origin": "ksi", "reason": "boom", "note": "n", "domain": "crypto"})
