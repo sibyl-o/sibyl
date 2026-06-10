@@ -794,3 +794,157 @@ class TestLeaderboardCanaryLookup:
 
         sharpe = _attribution_proxy_metric("equities", "equities_v8c", "sharpe")
         assert sharpe == pytest.approx(0.42)
+
+
+# ---------------------------------------------------------------------------
+# eval-newest mode (flywheel audit #5): evaluate the model the domain's own
+# retrain cadence already produced instead of training a duplicate.
+# ---------------------------------------------------------------------------
+
+
+def _newest_cfg(audit_path: Path) -> AutopilotConfig:
+    from sibyl.autopilot.retrain_loop import _DomainConfig
+
+    cfg = AutopilotConfig(audit_path=str(audit_path))
+    cfg.domains["crypto"] = _DomainConfig(evaluate_newest=True)
+    return cfg
+
+
+def test_evaluate_newest_skips_training_and_evaluates_freshest(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    tmp_registry.register(
+        _entry("crypto_v1", "crypto", 1, tmp_path / "crypto_v1", status="production")
+    )
+    # Two on-freshness experimentals; the newer one must be picked.
+    tmp_registry.register(
+        _entry(
+            "crypto_20260610_0000",
+            "crypto",
+            2,
+            tmp_path / "c_a",
+            registered_at="2026-06-10T00:00:00+00:00",
+        )
+    )
+    tmp_registry.register(
+        _entry(
+            "crypto_20260610_0600",
+            "crypto",
+            3,
+            tmp_path / "c_b",
+            registered_at="2026-06-10T06:00:00+00:00",
+        )
+    )
+
+    train_called = {"n": 0}
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        train_called["n"] += 1
+        return _make_completed(returncode=0)
+
+    bt_vals = iter(
+        [
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55},  # prod
+            {"ic": 0.12, "sharpe": 1.1, "hit_rate": 0.60},  # candidate
+        ]
+    )
+    outcome = run_once(
+        "crypto",
+        _newest_cfg(audit_path),
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *a, **k: next(bt_vals),
+    )
+    assert train_called["n"] == 0  # NO duplicate training
+    assert outcome.candidate_model_id == "crypto_20260610_0600"  # newest
+    assert outcome.decision == "promoted_to_shadow"
+
+
+def test_evaluate_newest_no_candidate_when_only_prod_and_shadow(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    tmp_registry.register(
+        _entry("crypto_v1", "crypto", 1, tmp_path / "crypto_v1", status="production")
+    )
+    tmp_registry.register(
+        _entry("crypto_v0", "crypto", 0, tmp_path / "crypto_v0", status="shadow_production")
+    )
+    outcome = run_once(
+        "crypto",
+        _newest_cfg(audit_path),
+        tmp_registry,
+        train_runner=lambda *a, **k: _make_completed(returncode=1),
+        backtest_runner=lambda *a, **k: {"ic": 0.1, "sharpe": 1.0, "hit_rate": 0.55},
+    )
+    assert outcome.decision == "no_candidate"
+
+
+def test_evaluate_newest_skips_deprecated_candidates(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    tmp_registry.register(
+        _entry("crypto_v1", "crypto", 1, tmp_path / "crypto_v1", status="production")
+    )
+    tmp_registry.register(
+        _entry(
+            "crypto_old",
+            "crypto",
+            2,
+            tmp_path / "c_old",
+            status="deprecated",
+            registered_at="2026-06-10T09:00:00+00:00",
+        )
+    )
+    tmp_registry.register(
+        _entry(
+            "crypto_fresh",
+            "crypto",
+            3,
+            tmp_path / "c_fresh",
+            registered_at="2026-06-10T06:00:00+00:00",
+        )
+    )
+    bt_vals = iter(
+        [
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55},
+            {"ic": 0.08, "sharpe": 0.7, "hit_rate": 0.5},
+        ]
+    )
+    outcome = run_once(
+        "crypto",
+        _newest_cfg(audit_path),
+        tmp_registry,
+        backtest_runner=lambda *a, **k: next(bt_vals),
+    )
+    # Picks the non-deprecated one even though the deprecated is newer.
+    assert outcome.candidate_model_id == "crypto_fresh"
+
+
+def test_default_domain_still_trains(
+    tmp_registry: ModelRegistry, audit_path: Path, tmp_path: Path
+) -> None:
+    """A domain without evaluate_newest keeps the train-own-candidate path."""
+    tmp_registry.register(
+        _entry("crypto_v1", "crypto", 1, tmp_path / "crypto_v1", status="production")
+    )
+    train_called = {"n": 0}
+
+    def fake_runner(cmd, **kwargs):  # noqa: ANN001
+        train_called["n"] += 1
+        tmp_registry.register(_entry("crypto_v2", "crypto", 2, tmp_path / "crypto_v2"))
+        return _make_completed(returncode=0, stdout="crypto_v2 trained")
+
+    bt_vals = iter(
+        [
+            {"ic": 0.10, "sharpe": 1.0, "hit_rate": 0.55},
+            {"ic": 0.12, "sharpe": 1.1, "hit_rate": 0.6},
+        ]
+    )
+    run_once(
+        "crypto",
+        AutopilotConfig(audit_path=str(audit_path)),
+        tmp_registry,
+        train_runner=fake_runner,
+        backtest_runner=lambda *a, **k: next(bt_vals),
+    )
+    assert train_called["n"] == 1  # trained its own candidate

@@ -617,3 +617,54 @@ class TestScoreRoundForChallenger:
         # n_obs=1 → rank_correlation returns None
         assert result.ic is None
         assert result.n_observations == 1
+
+
+class TestBaselineReferenceIc:
+    """The gate bar derives from the in-roster <parent>_baseline challenger's
+    measured rounds, not the static constant (flywheel audit #5 — crypto's
+    hardcoded 0.75 was unbeatable vs the live ~0.51 baseline)."""
+
+    def _round(self, t, name: str, ic: float, at: str) -> None:
+        t.record_round(
+            RoundResult(challenger_name=name, round_at=at, ic=ic, n_observations=50, n_tickers=25)
+        )
+
+    def test_falls_back_to_static_when_no_baseline_challenger(self, tmp_path: Path):
+        t = EquityTournament(state_path=tmp_path / "s.json", baseline_ic=0.139)
+        t.register_challenger(ChallengerSpec(name="cand"))
+        assert t._baseline_reference_ic() == 0.139
+
+    def test_derives_from_baseline_challenger_rounds(self, tmp_path: Path):
+        from sibyl.research.tournament import CryptoTournament
+
+        t = CryptoTournament(state_path=tmp_path / "s.json")  # static 0.75
+        t.register_challenger(ChallengerSpec(name="crypto_v16b_baseline"))
+        self._round(t, "crypto_v16b_baseline", 0.50, "2026-06-01")
+        self._round(t, "crypto_v16b_baseline", 0.52, "2026-06-08")
+        # Effective bar = measured mean (0.51), NOT the 0.75 constant.
+        assert abs(t._baseline_reference_ic() - 0.51) < 1e-9
+        assert t.baseline_ic == 0.75  # constant unchanged (now a fallback)
+
+    def test_challenger_beats_measured_baseline_promotes(self, tmp_path: Path):
+        """A v17-style expert scoring 0.55 beats the measured 0.51 baseline (it
+        could never clear the phantom 0.75)."""
+        from sibyl.research.tournament import CryptoTournament
+
+        t = CryptoTournament(state_path=tmp_path / "s.json", promotion_ic_delta=0.005)
+        t.register_challenger(ChallengerSpec(name="crypto_v16b_baseline"))
+        t.register_challenger(ChallengerSpec(name="crypto_tft_v17"))
+        for at, base, cand in [
+            ("2026-05-04", 0.50, 0.55),
+            ("2026-05-11", 0.51, 0.56),
+            ("2026-05-18", 0.50, 0.55),
+            ("2026-05-25", 0.52, 0.57),
+        ]:
+            self._round(t, "crypto_v16b_baseline", base, at)
+            self._round(t, "crypto_tft_v17", cand, at)
+        lb = {e.challenger_name: e for e in t.compute_leaderboard()}
+        tft = lb["crypto_tft_v17"]
+        # Beats the measured baseline (~0.51) by > delta across 4 rounds.
+        ok, reason = t.is_auto_promotable(tft)
+        assert ok, reason
+        # And against the phantom 0.75 it would NOT be promotable.
+        assert tft.mean_ic < 0.75

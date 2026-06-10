@@ -370,7 +370,7 @@ class Tournament:
                 continue  # not enough rounds yet — give it a fair shot
             if entry.consecutive_lead_rounds > 0:
                 continue  # currently leading — keep
-            if entry.mean_ic is None or entry.mean_ic >= self.baseline_ic:
+            if entry.mean_ic is None or entry.mean_ic >= self._baseline_reference_ic():
                 continue  # beating (or matching) baseline — keep
             self.deactivate_challenger(entry.challenger_name)
             pruned.append(entry.challenger_name)
@@ -488,13 +488,35 @@ class Tournament:
                 default=None,
             )
             # Lead iff IC > baseline + delta AND > all other challengers
-            if this_r.ic > self.baseline_ic + self.promotion_ic_delta and (
+            if this_r.ic > self._baseline_reference_ic() + self.promotion_ic_delta and (
                 best_other is None or this_r.ic > best_other
             ):
                 streak += 1
             else:
                 break
         return streak
+
+    def _baseline_reference_ic(self) -> float:
+        """The IC bar a challenger must clear — the LIVE baseline, not a guess.
+
+        Prefers the measured trailing mean IC of the in-roster baseline
+        challenger (canonical name ``<parent>_baseline``, e.g.
+        ``crypto_v16b_baseline``) over the static constructor constant. The
+        crypto gate hardcoded ``baseline_ic=0.75`` (1−0.25 Brier) while the
+        live v16b baseline challenger actually scores ~0.51 in the same rounds
+        — an impossible bar that blocked every v17 expert from promoting
+        (flywheel audit #5). Deriving the bar from the baseline challenger's
+        own scored rounds makes "beat production" mean beating production's
+        MEASURED performance in the same window, for every domain. Falls back
+        to the static ``baseline_ic`` until a baseline challenger has rounds.
+        """
+        for name in self.state.challengers:
+            if not name.endswith("_baseline"):
+                continue
+            ics = [r.ic for r in self.rounds_for(name) if r.ic is not None]
+            if ics:
+                return sum(ics) / len(ics)
+        return self.baseline_ic
 
     def _is_promotion_eligible(
         self,
@@ -505,7 +527,7 @@ class Tournament:
     ) -> bool:
         if mean_ic is None:
             return False
-        if mean_ic < self.baseline_ic + self.promotion_ic_delta:
+        if mean_ic < self._baseline_reference_ic() + self.promotion_ic_delta:
             return False
         if consecutive < self.promotion_streak_required:
             return False
@@ -567,11 +589,12 @@ class Tournament:
 
         if entry.mean_ic is None:
             return False, "no_mean_ic"
-        if entry.mean_ic < self.baseline_ic + ic_delta_required:
+        baseline_ref = self._baseline_reference_ic()
+        if entry.mean_ic < baseline_ref + ic_delta_required:
             return (
                 False,
                 f"mean_ic {entry.mean_ic:.4f} below baseline+delta "
-                f"({self.baseline_ic:.4f}+{ic_delta_required:.4f})",
+                f"({baseline_ref:.4f}+{ic_delta_required:.4f})",
             )
         if entry.consecutive_lead_rounds < streak_required:
             return (
@@ -819,8 +842,14 @@ class CryptoTournament(Tournament):
     like equities, so the natural metric is Brier-skill on settled
     contracts. Stored as ``baseline_ic = 1 - brier_score`` (i.e. higher
     is better, matching the rest of the harness's comparison logic).
-    Baseline 0.75 corresponds to a Brier of 0.25 — roughly v16b's
-    production performance per the model registry.
+
+    The 0.75 constant below is now only a FALLBACK: the gate prefers the
+    measured trailing mean IC of the ``crypto_v16b_baseline`` challenger
+    (see ``_baseline_reference_ic``). The hardcoded 0.75 (Brier 0.25) was a
+    guess at v16b's performance; the live baseline challenger actually scores
+    ~0.51 in the same rounds, so the fixed bar was unbeatable and blocked
+    every v17 expert from promoting (flywheel audit #5). The dynamic baseline
+    makes "beat production" track production's real measured score.
 
     Promotion deltas are tighter than equities (0.005 vs 0.01) because
     Brier-skill is a more stable estimator than Spearman IC; small
