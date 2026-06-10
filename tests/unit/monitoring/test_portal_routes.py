@@ -361,10 +361,11 @@ class TestPortalDataEndpoints:
         for item in data["panels"]["live"]:
             assert item["url"] == ""
 
-    def test_risk_gates_returns_seven_layers_including_prediction_quality(self, client):
+    def test_risk_gates_returns_all_panel_layers(self, client):
         # Audit 2026-05-02 M11: PredictionQualityGate must appear on the
-        # operator dashboard; previously hardcoded list dropped it and the
-        # gate was firing invisibly.
+        # operator dashboard; previously the hardcoded list dropped it.
+        # Audit 2026-06-09 §21: VPIN / margin / correlation were also firing
+        # invisibly because the panel only listed the CamelCase seven.
         r = client.get("/api/portal/risk-gates")
         assert r.status_code == 200
         data = r.json()
@@ -377,7 +378,160 @@ class TestPortalDataEndpoints:
             "FeatureHealth",
             "CVaRGate",
             "DriftGate",
+            "VPINGate",
+            "MarginGate",
+            "CorrelationGate",
         ]
+
+    @staticmethod
+    def _seed_risk_checks(project_root: Path, rows: list[dict]) -> None:
+        """Write RISK_CHECK rows to the audit JSONL (oldest-first)."""
+        path = project_root / "data" / "audit" / "trading_audit.jsonl"
+        with path.open("w", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(json.dumps({"event_type": "RISK_CHECK", **r}) + "\n")
+
+    def test_risk_gates_rolls_up_snake_case_layers(self, client, project_root):
+        # Audit 2026-06-09 §21: RiskManager writes snake_case layer names
+        # while the panel keys are CamelCase, so without the alias map
+        # nothing matches and every gate reads OK/0/never. Seed one reject
+        # per snake_case layer (all newer than an all_passed) plus an older
+        # liquidity reject that the all_passed must clear.
+        self._seed_risk_checks(
+            project_root,
+            [
+                {
+                    "timestamp": "2026-06-09T10:00:00.000000+00:00",
+                    "layer": "liquidity",
+                    "approved": False,
+                },
+                {
+                    "timestamp": "2026-06-09T10:01:00.000000+00:00",
+                    "layer": "all_passed",
+                    "approved": True,
+                },
+                {
+                    "timestamp": "2026-06-09T10:02:00.000000+00:00",
+                    "layer": "position_size",
+                    "approved": False,
+                },
+                {
+                    "timestamp": "2026-06-09T10:03:00.000000+00:00",
+                    "layer": "cvar_gate",
+                    "approved": False,
+                },
+                {
+                    "timestamp": "2026-06-09T10:04:00.000000+00:00",
+                    "layer": "feature_health",
+                    "approved": False,
+                },
+                {
+                    "timestamp": "2026-06-09T10:05:00.000000+00:00",
+                    "layer": "correlation",
+                    "approved": False,
+                },
+                {
+                    "timestamp": "2026-06-09T10:06:00.000000+00:00",
+                    "layer": "vpin",
+                    "approved": False,
+                },
+                {
+                    "timestamp": "2026-06-09T10:07:00.000000+00:00",
+                    "layer": "margin_gate",
+                    "approved": False,
+                },
+            ],
+        )
+        r = client.get("/api/portal/risk-gates")
+        assert r.status_code == 200
+        by_name = {layer["name"]: layer for layer in r.json()["layers"]}
+
+        # Each snake_case reject rolled up to the right CamelCase panel key,
+        # is currently tripped, and counted once.
+        for name in (
+            "PositionLimits",
+            "CVaRGate",
+            "FeatureHealth",
+            "CorrelationGate",
+            "VPINGate",
+            "MarginGate",
+        ):
+            assert by_name[name]["currently_tripped"] is True, name
+            assert by_name[name]["trips_recent"] == 1, name
+            assert by_name[name]["last_trip_ts"] is not None, name
+
+        # The liquidity reject predates the all_passed, so LiquidityGate is
+        # cleared (not currently tripped) — but its historical count stays 1.
+        assert by_name["LiquidityGate"]["currently_tripped"] is False
+        assert by_name["LiquidityGate"]["trips_recent"] == 1
+
+        # Layers with no matching events stay clean.
+        for name in ("KillSwitch", "DriftGate", "PredictionQualityGate"):
+            assert by_name[name]["currently_tripped"] is False, name
+            assert by_name[name]["trips_recent"] == 0, name
+
+    def test_risk_gates_pg_backed_killswitch_history(self, client, project_root, monkeypatch):
+        # Audit 2026-06-09 §21 step 2: KillSwitch count + last-trip come from
+        # the persistent sibyl_events store, not the ~1 h audit-file window.
+        import datetime as _dt
+
+        last = _dt.datetime(2026, 6, 8, 11, 42, tzinfo=_dt.UTC)
+
+        class _FakeDB:
+            def fetch_one_dict(self, query, params=None):
+                assert "kill_switch" in query
+                return {"n": 77, "last_trip": last}
+
+        # A lone audit-file kill_switch reject proves PG *overrides* the
+        # short-window tally rather than adding to it.
+        self._seed_risk_checks(
+            project_root,
+            [
+                {
+                    "timestamp": "2026-06-09T10:00:00.000000+00:00",
+                    "layer": "kill_switch",
+                    "approved": False,
+                }
+            ],
+        )
+        monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: _FakeDB())
+        r = client.get("/api/portal/risk-gates")
+        assert r.status_code == 200
+        ks = next(layer for layer in r.json()["layers"] if layer["name"] == "KillSwitch")
+        assert ks["trips_recent"] == 77  # from PG, not the single audit row
+        assert ks["last_trip_ts"] == last.isoformat()
+
+    def test_risk_gates_pg_down_degrades_to_audit_counts(self, client, project_root):
+        # PG unavailable (the client fixture pins _try_pg -> None): KillSwitch
+        # history must degrade to the audit-file tally without raising, and
+        # both the snake_case `kill_switch` and the CamelCase `KillSwitch`
+        # companion row roll up together.
+        self._seed_risk_checks(
+            project_root,
+            [
+                {
+                    "timestamp": "2026-06-09T10:00:00.000000+00:00",
+                    "layer": "kill_switch",
+                    "approved": False,
+                },
+                {
+                    "timestamp": "2026-06-09T10:01:00.000000+00:00",
+                    "layer": "KillSwitch",
+                    "approved": False,
+                },
+                {
+                    "timestamp": "2026-06-09T10:02:00.000000+00:00",
+                    "layer": "kill_switch",
+                    "approved": False,
+                },
+            ],
+        )
+        r = client.get("/api/portal/risk-gates")
+        assert r.status_code == 200
+        ks = next(layer for layer in r.json()["layers"] if layer["name"] == "KillSwitch")
+        assert ks["trips_recent"] == 3  # 2 snake + 1 camel, from the audit file
+        assert ks["currently_tripped"] is True
+        assert ks["last_trip_ts"] == "2026-06-09T10:02:00.000000+00:00"
 
     def test_domain_health_endpoint_returns_shape(self, client):
         """Stagnation scorecard endpoint — soft-fails on missing PG;

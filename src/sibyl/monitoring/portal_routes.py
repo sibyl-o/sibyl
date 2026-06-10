@@ -1901,6 +1901,41 @@ def _try_pg() -> Any | None:
         return None
 
 
+def _kill_switch_history_from_pg() -> tuple[int | None, str | None]:
+    """KillSwitch trip count + last-trip ISO timestamp from Postgres.
+
+    Reads ``sibyl_events`` rows on ``channel='kill_switch'`` — written by
+    :meth:`PgEventBus.publish_kill_switch`, the only persistent store of
+    kill-switch trips (the audit JSONL is daily-rotated and only its last
+    ~5 MB is read, ≈1 h on prod). Returns ``(None, None)`` when PG is
+    unreachable or the query fails, so callers fall back to the audit-file
+    tally rather than failing the panel. A reachable-but-empty table
+    returns ``(0, None)``.
+    """
+    db = _try_pg()
+    if db is None:
+        return None, None
+    try:
+        row = db.fetch_one_dict(
+            "SELECT COUNT(*) AS n, MAX(created_at) AS last_trip "
+            "FROM sibyl_events WHERE channel = 'kill_switch'"
+        )
+    except Exception as exc:  # noqa: BLE001 — panel degrades, never 500s
+        logger.warning("risk-gates: PG kill-switch history read failed: %s", exc)
+        return None, None
+    if not row:
+        return 0, None
+    count = int(row.get("n") or 0)
+    last = row.get("last_trip")
+    if hasattr(last, "isoformat"):
+        last_iso: str | None = last.isoformat()
+    elif last:
+        last_iso = str(last)
+    else:
+        last_iso = None
+    return count, last_iso
+
+
 def list_workspaces(project_root: Path) -> list[dict[str, Any]]:
     """Return all saved workspaces (most recently updated first)."""
     db = _try_pg()
@@ -3838,28 +3873,46 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     async def api_portal_risk_gates(
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
-        """Return the 6 risk layers + currently-tripped flag + last-trip timestamps.
+        """Return the risk layers + currently-tripped flag + last-trip timestamps.
 
         The dashboard's Live-page risk-gates strip needs to show the
         operator the *current* state of each layer ("is anything broken
         right now?"), not a 6-month historical trip count. We compute
-        ``currently_tripped`` per layer by walking RISK_CHECK events for
-        that layer in chronological order (newest first) and reporting
-        whether the most recent event for the layer was a rejection
-        (approved=False) — i.e. no successful pass has happened since
-        the last block.
+        ``currently_tripped`` per layer by walking RISK_CHECK events
+        newest-first and reporting whether the most recent decisive event
+        for the layer was a rejection (approved=False) — i.e. no
+        successful pass has happened since the last block. An
+        ``all_passed`` row means every gate passed at that instant, so it
+        clears the current state of any layer not already decided by a
+        newer event.
 
         ``trips_recent`` is preserved for backward-compatibility with
         any existing client + as a useful "how hot has this layer been"
         signal, but the new ``currently_tripped`` is the field worth
         rendering as TRIPPED/OK in the UI.
+
+        Two fixes from dashboard audit 2026-06-09 §21:
+
+        * **Name mapping.** RiskManager writes *snake_case* layer names on
+          its RISK_CHECK rows (``liquidity``/``position_size``/``kill_switch``
+          /``cvar_gate``/``feature_health``/``vpin``/``margin_gate``/
+          ``correlation``…); only ``AuditTrail.log_kill_switch`` emits a
+          CamelCase ``KillSwitch``. The old panel matched its hardcoded
+          CamelCase list verbatim, so virtually nothing matched and every
+          gate showed OK/0/never. We translate via ``alias`` and surface
+          the previously-invisible VPIN / margin / correlation layers.
+        * **KillSwitch history from PG.** ``read_audit_trail`` only sees the
+          last ~5 MB of the daily-rotated audit JSONL (~1 h on prod), so its
+          kill-switch trip count is meaningless as "history". We source the
+          authoritative count + last-trip from ``sibyl_events``
+          (``channel='kill_switch'``, written by
+          ``PgEventBus.publish_kill_switch``), degrading to the audit-file
+          tally when PG is unavailable.
         """
-        # Audit 2026-05-02 M11 / W4 §4 finding #6: the pre-signal
-        # PredictionQualityGate (data freshness, feature completeness,
-        # dead-zone, expert health) was emitting RISK_CHECK events but
-        # was invisible on the operator dashboard because this list
-        # hardcoded only the 6 RiskManager layers. Adding it here so a
-        # tripped quality gate shows up on the Live page strip.
+        # Panel layers shown on the Live-page strip. The first seven mirror
+        # the RiskManager hierarchy + the pre-signal PredictionQualityGate
+        # (audit 2026-05-02 M11); VPINGate / MarginGate / CorrelationGate
+        # were firing invisibly until this fix surfaced them.
         layers = [
             "PredictionQualityGate",
             "KillSwitch",
@@ -3868,39 +3921,75 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             "FeatureHealth",
             "CVaRGate",
             "DriftGate",
+            "VPINGate",
+            "MarginGate",
+            "CorrelationGate",
         ]
+        # Raw RISK_CHECK ``layer`` value -> panel key. ``kill_switch`` (the
+        # RiskManager snake_case) AND ``KillSwitch`` (the AuditTrail
+        # companion) both roll up to KillSwitch. Raw layers absent from this
+        # map (PositionLimits' other sub-checks, tail-risk tiers, …) are not
+        # surfaced on the strip; ``all_passed`` is handled separately below.
+        alias = {
+            "kill_switch": "KillSwitch",
+            "KillSwitch": "KillSwitch",
+            "position_size": "PositionLimits",
+            "liquidity": "LiquidityGate",
+            "feature_health": "FeatureHealth",
+            "cvar_gate": "CVaRGate",
+            "drift_gate": "DriftGate",
+            "prediction_quality": "PredictionQualityGate",
+            "vpin": "VPINGate",
+            "margin_gate": "MarginGate",
+            "correlation": "CorrelationGate",
+        }
         last_trip: dict[str, str] = {}
         last_count: dict[str, int] = {n: 0 for n in layers}
         currently_tripped: dict[str, bool] = dict.fromkeys(layers, False)
-        last_event_per_layer: dict[str, dict[str, Any]] = {}
+        decided: set[str] = set()
         try:
             tail = read_audit_trail(
                 project_root,
                 event_type="RISK_CHECK",
                 limit=2000,
             )
-            # Newest-first walk so the first event we see per layer is
-            # its latest. Rest of the loop also tallies historical trips.
+            # Newest-first walk. The first decisive event we see for a panel
+            # layer fixes its current state; an ``all_passed`` row clears
+            # every not-yet-decided layer (each gate passed at that instant).
+            # The same loop tallies historical rejections per layer — within
+            # the audit window only, so the PG override below replaces the
+            # KillSwitch count with the persistent one.
             for evt in tail:
-                layer = evt.get("layer") or ""
-                if layer not in last_count:
+                raw = str(evt.get("layer") or "")
+                approved = bool(evt.get("approved"))
+                if raw == "all_passed":
+                    for name in layers:
+                        if name not in decided:
+                            decided.add(name)
+                            currently_tripped[name] = False
                     continue
-                # Record the latest event per layer for current-state.
-                if layer not in last_event_per_layer:
-                    last_event_per_layer[layer] = evt
-                if evt.get("approved"):
+                panel = alias.get(raw)
+                if panel is None:
                     continue
-                last_count[layer] += 1
-                ts = evt.get("timestamp") or ""
-                if ts and (layer not in last_trip or ts > last_trip[layer]):
-                    last_trip[layer] = ts
-            for layer, evt in last_event_per_layer.items():
-                # If the most recent RISK_CHECK for this layer was a
-                # rejection (approved=False), the layer is currently
-                # tripped — no successful pass has been logged since.
-                currently_tripped[layer] = not bool(evt.get("approved"))
+                if panel not in decided:
+                    decided.add(panel)
+                    currently_tripped[panel] = not approved
+                if not approved:
+                    last_count[panel] += 1
+                    ts = evt.get("timestamp") or ""
+                    if ts and (panel not in last_trip or ts > last_trip[panel]):
+                        last_trip[panel] = ts
         except Exception as exc:  # noqa: BLE001
             logger.warning("risk-gates audit read failed: %s", exc)
+
+        # KillSwitch history from the persistent store. Falls back to the
+        # (short-window) audit-file tally when PG is unavailable.
+        ks_count, ks_last = _kill_switch_history_from_pg()
+        if ks_count is not None:
+            last_count["KillSwitch"] = ks_count
+            if ks_last:
+                last_trip["KillSwitch"] = ks_last
+
         return {
             "layers": [
                 {
