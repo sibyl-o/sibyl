@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock, patch
+import logging
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pandas as pd
 import pytest
 
 from sibyl.cli.factory import (
+    _auto_generate_contracts,
     _ledger_baseline_rebase_target,
     create_domain_plugin,
     create_live_trader,
@@ -408,6 +410,111 @@ class TestCryptoBootstrapRecovery:
         # And calling it returns [] since prices are still empty
         result = trader._contract_refresher()
         assert result == []
+
+
+class TestContractRefresherWiring:
+    """Audit 2026-06-09 F#15: weather/MLB/NHL/NFL books must wire a contract
+    refresher so contract_refresh_interval_seconds is not silently inert
+    (the universe was frozen at the startup snapshot — the books signaled
+    only settled contracts).
+    """
+
+    @staticmethod
+    def _mk_kalshi_client(*args, **kwargs):
+        """Mock KalshiClient: one open NY daily-high market."""
+        client = MagicMock()
+
+        async def _events(series_ticker=None, limit=5, status="open"):
+            if series_ticker == "KXHIGHNY":
+                return [{"event_ticker": "KXHIGHNY-26JUN10"}]
+            return []
+
+        client.get_events = AsyncMock(side_effect=_events)
+        client.get_markets = AsyncMock(return_value=[{"ticker": "KXHIGHNY-26JUN10-B74.5"}])
+        client.close = AsyncMock()
+        return client
+
+    def _weather_cfg(self) -> SibylConfig:
+        return SibylConfig(
+            risk=RiskConfig(bankroll_cents=50_000),
+            domains={"weather": DomainConfig(enabled=True)},
+            trader=TraderConfig(
+                mode="paper",
+                contract_ids=[],
+                auto_generate_contracts=True,
+            ),
+        )
+
+    @patch("sibyl.monitoring.freshness_sidecar.write_last_check_sidecar")
+    @patch("sibyl.exchanges.kalshi.client.KalshiClient")
+    @patch("sibyl.exchanges.kalshi.auth.KalshiAuth")
+    def test_weather_refresher_wired(self, mock_auth, mock_client_cls, mock_sidecar):
+        """domain=weather returns a callable refresher that re-discovers."""
+        mock_client_cls.side_effect = self._mk_kalshi_client
+
+        contract_ids, refresher = _auto_generate_contracts(
+            ["weather"],
+            self._weather_cfg(),
+            MagicMock(spec=[]),  # no set_price → price-sync block skipped
+            None,
+            [],
+            True,
+        )
+
+        assert contract_ids == ["KXHIGHNY-26JUN10-B74.5"]
+        assert refresher is not None
+        # The refresher re-runs discovery with a FRESH client each call.
+        clients_after_startup = mock_client_cls.call_count
+        assert refresher() == ["KXHIGHNY-26JUN10-B74.5"]
+        assert mock_client_cls.call_count > clients_after_startup
+        # Freshness sidecar stamped on startup discovery AND on refresh.
+        assert mock_sidecar.call_count >= 2
+
+    @patch("sibyl.domains.mlb.contract_generator.generate_mlb_contracts", new_callable=AsyncMock)
+    @patch("sibyl.domains.mlb.contract_generator.generate_mlb_contracts_sync")
+    @patch("sibyl.exchanges.kalshi.client.KalshiClient")
+    @patch("sibyl.exchanges.kalshi.auth.KalshiAuth")
+    def test_mlb_refresher_wired(self, mock_auth, mock_client_cls, mock_sync, mock_async):
+        """domain=mlb returns a refresher that re-runs the scanner generator."""
+        mock_client_cls.side_effect = lambda *a, **k: MagicMock(close=AsyncMock())
+        mock_sync.return_value = ["KXMLBGAME-26JUN10LADNYM-LAD"]
+        mock_async.return_value = ["KXMLBGAME-26JUN11SFGSD-SFG"]
+
+        cfg = SibylConfig(
+            risk=RiskConfig(bankroll_cents=50_000),
+            domains={"mlb": DomainConfig(enabled=True)},
+            trader=TraderConfig(
+                mode="paper",
+                contract_ids=[],
+                auto_generate_contracts=True,
+            ),
+        )
+        contract_ids, refresher = _auto_generate_contracts(
+            ["mlb"], cfg, MagicMock(spec=[]), None, [], True
+        )
+
+        assert contract_ids == ["KXMLBGAME-26JUN10LADNYM-LAD"]
+        assert refresher is not None
+        # Refresh path uses the async generator with a fresh scan client.
+        assert refresher() == ["KXMLBGAME-26JUN11SFGSD-SFG"]
+        mock_async.assert_awaited()
+
+    def test_refresh_interval_without_refresher_warns(self, caplog):
+        """Configured-but-unwired refresh interval must log a WARNING."""
+        cfg = _cfg(
+            trader=TraderConfig(
+                mode="paper",
+                contract_ids=["KXNFL-26-WIN-KC"],
+                contract_refresh_interval_seconds=3600.0,
+            )
+        )
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            trader = create_live_trader(cfg, paper=True)
+
+        assert trader._contract_refresher is None
+        assert any(
+            "no contract refresher was wired" in record.getMessage() for record in caplog.records
+        )
 
 
 class TestRiskManagerDriftDetectorWiring:

@@ -39,7 +39,7 @@ import time
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -312,6 +312,17 @@ class LiveTrader:
         # Optional (set[str]) -> list[tuple[str, bool]] callback for settling
         # expired contracts.  Returns (contract_id, favorable) pairs.
         self._contract_settler: Any = None  # (set[str]) -> list[tuple[str, bool]]
+        # Contracts settled in this process (audit 2026-06-09 F#18:
+        # settle→re-signal→re-fill churn). _settle_expired prunes settled ids
+        # from config.contract_ids, but a contract refresher can legally
+        # re-discover a market Kalshi still lists as open after our paper
+        # settlement; the pre-scan universe filter consults this set so a
+        # settled market can never be re-signaled.
+        self._settled_contract_ids: set[str] = set()
+        # contract_id -> ISO event date parsed from the domain registry
+        # (None = unparseable; kept fail-open). The date encoded in a ticker
+        # never changes, so entries are cached for the process lifetime.
+        self._event_date_cache: dict[str, str | None] = {}
         # Optional DomainRegistry used as a domain fallback when settling
         # contracts whose original signal isn't in _signal_registry (orphaned
         # positions from before the signal-tracking wiring). Set by factory
@@ -1030,6 +1041,13 @@ class LiveTrader:
         # Run in thread to avoid blocking the async event loop — settlement
         # does file I/O (JSONL writes) and bus publishing.
         await asyncio.to_thread(self._settle_expired)
+
+        # Pre-scan universe filter (audit 2026-06-09 F#18): drop contracts
+        # that can no longer produce a valid new trade — already settled in
+        # this process, or whose parsed event date is older than today-1
+        # (UTC). Fail-open: unparseable ids are kept; open positions are
+        # always retained so exits + settlement keep seeing price updates.
+        self._filter_expired_contracts()
 
         contracts = self._config.contract_ids[: self._config.max_contracts_per_cycle]
 
@@ -2690,6 +2708,16 @@ class LiveTrader:
                         contract_id,
                         exc_info=True,
                     )
+
+            # Remove from the active scan universe and remember the
+            # settlement — unconditionally, not only when PnL was realized
+            # (audit 2026-06-09 F#18). A settled market must never be
+            # re-signaled: the next cycle would re-fill it at frozen paper
+            # prices and book phantom P&L on an already-determined outcome.
+            self._settled_contract_ids.add(contract_id)
+            if contract_id in self._config.contract_ids:
+                self._config.contract_ids.remove(contract_id)
+
             if pnl is not None:
                 outcome = "WIN" if favorable else "LOSS"
                 logger.info(
@@ -2932,10 +2960,6 @@ class LiveTrader:
                 # bus is absent.
                 self._shadow_ledger_settlement(contract_id, domain, favorable, pnl)
 
-                # Remove from active contract list
-                if contract_id in self._config.contract_ids:
-                    self._config.contract_ids.remove(contract_id)
-
                 # Save checkpoint after settlement (PnL + kill switch + drawdown)
                 try:
                     self._save_full_checkpoint()
@@ -2944,6 +2968,78 @@ class LiveTrader:
                         "Failed to save checkpoint after settlement",
                         exc_info=True,
                     )
+
+    def _contract_event_date(self, contract_id: str) -> str | None:
+        """ISO event date parsed from a contract id, or None if unknown.
+
+        Uses the domain registry parser metadata (weather ``target_date``,
+        MLB/NHL ``game_date``). Returns None — the caller keeps the contract,
+        fail-open — when no registry is wired, no parser matches, the
+        metadata carries no date, or the date string is malformed. Results
+        are cached: the event date encoded in a ticker never changes.
+        """
+        if contract_id in self._event_date_cache:
+            return self._event_date_cache[contract_id]
+        event_date: str | None = None
+        if self._domain_registry is not None:
+            try:
+                meta = self._domain_registry.parse_contract(contract_id)
+                extra = getattr(meta, "extra", None) or {}
+                raw = extra.get("target_date") or extra.get("game_date")
+                if isinstance(raw, str):
+                    date.fromisoformat(raw)  # validate — raises on garbage
+                    event_date = raw
+            except Exception:
+                event_date = None  # fail-open: keep the contract
+        self._event_date_cache[contract_id] = event_date
+        return event_date
+
+    def _filter_expired_contracts(self) -> None:
+        """Drop settled / past-dated contracts from the scan universe.
+
+        Two drop conditions (audit 2026-06-09 F#18), both scoped to
+        contracts WITHOUT an open position (held contracts must keep
+        receiving price updates for exits + settlement):
+
+        * the contract settled in this process (``_settled_contract_ids``) —
+          a refresher may re-discover it while Kalshi still lists the market
+          open, and re-signaling it books phantom paper P&L;
+        * the parsed event date is older than today-1 (UTC) — the outcome is
+          already determined, so any fill is free fake P&L at frozen prices.
+
+        Fail-open: ids with no parseable event date are kept.
+        """
+        ids = self._config.contract_ids
+        if not ids:
+            return
+        try:
+            open_ids = set(self._pnl_tracker.open_position_ids)
+        except Exception:
+            open_ids = set()
+        cutoff = (datetime.now(UTC) - timedelta(days=1)).date().isoformat()
+        kept: list[str] = []
+        dropped: list[str] = []
+        for cid in ids:
+            if cid in open_ids:
+                kept.append(cid)
+                continue
+            if cid in self._settled_contract_ids:
+                dropped.append(cid)
+                continue
+            event_date = self._contract_event_date(cid)
+            if event_date is not None and event_date < cutoff:
+                dropped.append(cid)
+            else:
+                kept.append(cid)
+        if dropped:
+            self._config.contract_ids = kept
+            logger.info(
+                "Universe filter dropped %d settled/past-dated contracts (%d -> %d): %s",
+                len(dropped),
+                len(ids),
+                len(kept),
+                dropped[:5],
+            )
 
     async def _handle_kill_switch(self, event) -> None:
         """Handle kill switch activation: log, alert, cancel orders."""

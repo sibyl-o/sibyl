@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -1325,6 +1326,150 @@ class TestAutoSettlement:
         await trader.start()
         await trader._poll_cycle()  # Should not raise
         await trader.stop()
+
+    async def test_settled_contract_removed_even_without_pnl(self):
+        """Audit 2026-06-09 F#18: removal must not depend on realized PnL.
+
+        Pre-fix, the contract_ids removal was nested under
+        ``if pnl is not None:`` — a settlement whose PnL the tracker could
+        not realize left the contract in the scan universe, so the next
+        cycle re-signaled and re-filled an already-determined market.
+        """
+        trader, mocks = _make_trader(contract_ids=["KXBTC-EXPIRED", "KXBTC-ACTIVE"])
+        mocks["pnl_tracker"].open_position_ids = {"KXBTC-EXPIRED"}
+        mocks["pnl_tracker"].settle_contract.return_value = None  # no realized PnL
+
+        trader._contract_settler = MagicMock(return_value=[("KXBTC-EXPIRED", True)])
+
+        await trader.start()
+        await trader._poll_cycle()
+
+        assert "KXBTC-EXPIRED" not in trader._config.contract_ids
+        assert "KXBTC-EXPIRED" in trader._settled_contract_ids
+        assert "KXBTC-ACTIVE" in trader._config.contract_ids
+        await trader.stop()
+
+    async def test_settled_contract_not_resignaled_after_universe_readd(self):
+        """Reproduce the settle→re-signal→re-fill churn and assert it's gone.
+
+        Observed on gmk (audit 2026-06-09 F#18): KXHIGHDEN-26JUN07-B90.5
+        filled, settled +1,222¢ five minutes later, then re-filled in a later
+        cycle because the contract re-entered the universe (Kalshi still
+        listed the settled market as open). After the fix the settled-id set
+        keeps it out of the scan universe even when a refresher re-adds it.
+        """
+        cid = "KXBTC-EXPIRED"
+        sig = _make_signal(contract_id=cid)
+        trader, mocks = _make_trader(contract_ids=[cid], signals=[sig])
+        trader._contract_settler = MagicMock(return_value=[])
+
+        await trader.start()
+
+        # Cycle 1: market open, no position yet — the signal path fills it.
+        await trader._poll_cycle()
+        assert mocks["executor"].submit_signal.call_count == 1
+
+        # Position now open; the market settles before the next cycle.
+        mocks["pnl_tracker"].open_position_ids = {cid}
+        mocks["pnl_tracker"].settle_contract.return_value = 1222
+        trader._contract_settler = MagicMock(return_value=[(cid, True)])
+
+        # Cycle 2: settles and prunes the contract from the universe.
+        await trader._poll_cycle()
+        assert cid not in trader._config.contract_ids
+        assert cid in trader._settled_contract_ids
+
+        # A contract refresher re-discovers the market (Kalshi still lists
+        # it open) and re-adds it to the universe.
+        trader._config.contract_ids = [cid]
+        mocks["pnl_tracker"].open_position_ids = set()
+        trader._contract_settler = MagicMock(return_value=[])
+        mocks["executor"].submit_signal.reset_mock()
+        mocks["strategy"].on_market_data.reset_mock()
+
+        # Cycle 3: the pre-scan filter drops it — no re-signal, no re-fill.
+        await trader._poll_cycle()
+        assert trader._config.contract_ids == []
+        mocks["strategy"].on_market_data.assert_not_called()
+        mocks["executor"].submit_signal.assert_not_called()
+        await trader.stop()
+
+
+# ============================================================
+# Pre-scan universe filter (audit 2026-06-09 F#18)
+# ============================================================
+
+
+def _weather_ticker(d, city: str = "NY") -> str:
+    """Build a compact Kalshi daily-high ticker for an arbitrary date."""
+    months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+    return f"KXHIGH{city}-{d:%y}{months[d.month - 1]}{d.day:02d}-B74.5"
+
+
+class _WeatherStubRegistry:
+    """Minimal DomainRegistry stand-in routing through the REAL weather parser."""
+
+    def __init__(self) -> None:
+        from sibyl.domains.weather.parser import WeatherContractParser
+
+        self._parser = WeatherContractParser()
+
+    def parse_contract(self, contract_id: str):
+        if self._parser.can_handle(contract_id):
+            return self._parser.parse(contract_id)
+        return None
+
+
+class TestUniverseFilter:
+    """_filter_expired_contracts: settled / past-dated drop, fail-open keep."""
+
+    async def test_past_dated_dropped_unparseable_kept(self):
+        today = datetime.now(UTC).date()
+        past = _weather_ticker(today - timedelta(days=3))
+        fresh = _weather_ticker(today)
+        unparseable = "TOTALLY-UNPARSEABLE-XYZ"
+        trader, _ = _make_trader(contract_ids=[past, fresh, unparseable])
+        trader._domain_registry = _WeatherStubRegistry()
+
+        trader._filter_expired_contracts()
+
+        assert past not in trader._config.contract_ids
+        assert fresh in trader._config.contract_ids
+        assert unparseable in trader._config.contract_ids
+
+    async def test_yesterday_kept(self):
+        """Cutoff is today-1 UTC: yesterday's event date is NOT older than it."""
+        today = datetime.now(UTC).date()
+        yesterday = _weather_ticker(today - timedelta(days=1))
+        trader, _ = _make_trader(contract_ids=[yesterday])
+        trader._domain_registry = _WeatherStubRegistry()
+
+        trader._filter_expired_contracts()
+
+        assert yesterday in trader._config.contract_ids
+
+    async def test_open_position_always_retained(self):
+        """Held contracts keep price updates for exits + settlement."""
+        today = datetime.now(UTC).date()
+        past = _weather_ticker(today - timedelta(days=5))
+        trader, mocks = _make_trader(contract_ids=[past])
+        trader._domain_registry = _WeatherStubRegistry()
+        mocks["pnl_tracker"].open_position_ids = {past}
+
+        trader._filter_expired_contracts()
+
+        assert past in trader._config.contract_ids
+
+    async def test_no_registry_fail_open(self):
+        """Without a domain registry every contract is kept."""
+        today = datetime.now(UTC).date()
+        past = _weather_ticker(today - timedelta(days=5))
+        trader, _ = _make_trader(contract_ids=[past])
+        assert trader._domain_registry is None
+
+        trader._filter_expired_contracts()
+
+        assert past in trader._config.contract_ids
 
 
 # ============================================================
