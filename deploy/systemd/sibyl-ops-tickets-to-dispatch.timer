@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl OPS_TICKET → dispatch router — every 6h
+
+[Timer]
+# Every 6h at :17 (off the :00/:30 herd). Low frequency on purpose: the
+# converter is capacity-bounded, and the autodev worker that consumes the
+# resulting dispatch tasks is the rate limiter — this just keeps the
+# OPS_TICKET backlog from accumulating unboundedly.
+OnCalendar=*-*-* 00,06,12,18:17:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+Unit=sibyl-ops-tickets-to-dispatch.service
+
+[Install]
+WantedBy=timers.target

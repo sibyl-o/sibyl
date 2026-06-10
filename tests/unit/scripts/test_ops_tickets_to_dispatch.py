@@ -1,0 +1,156 @@
+"""Tests for ops_tickets_to_dispatch — route OPS_TICKETs into the dispatch queue.
+
+OPS_TICKET was a write-only sink (105 queued, 0 consumed); this converter feeds
+them to the only meta-loop segment that ships PRs, capped + deduped (flywheel
+audit #7c).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+_SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(name, _SCRIPTS / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+conv = _load("ops_tickets_to_dispatch")
+
+
+def _ticket(ticket_id: int, payload: dict):
+    return SimpleNamespace(ticket_id=ticket_id, payload=payload)
+
+
+class _FakeResearchQueue:
+    def __init__(self, tickets):
+        self._tickets = tickets
+        self.completed: list[tuple[int, dict]] = []
+
+    def list_tickets(self, *, status, kind, limit):
+        assert status == "queued" and kind == "OPS_TICKET"
+        return list(self._tickets)  # newest-first per real API
+
+    def complete(self, ticket_id, outcome, **kwargs):
+        self.completed.append((ticket_id, outcome))
+
+
+class _FakeDispatchQueue:
+    def __init__(self, existing_live=None):
+        self._existing = existing_live or []
+        self.enqueued: list[dict] = []
+        self._next_id = 1000
+
+    def list_tasks(self, *, parent_session=None, limit=50):
+        return [t for t in self._existing if getattr(t, "parent_session", None) == parent_session]
+
+    def enqueue(self, *, parent_session, subtask_brief, payload=None, priority=5):
+        self._next_id += 1
+        self.enqueued.append(
+            {"id": self._next_id, "brief": subtask_brief, "payload": payload, "priority": priority}
+        )
+        return self._next_id
+
+
+def _live_task(parent, status, signature):
+    return SimpleNamespace(
+        parent_session=parent, status=status, payload={"ops_signature": signature}
+    )
+
+
+class TestConvert:
+    def test_routes_queued_ticket_to_dispatch(self):
+        rq = _FakeResearchQueue([_ticket(1, {"origin": "kill_switch_no_playbook", "reason": "x"})])
+        dq = _FakeDispatchQueue()
+        outs = conv.run(queue=rq, dispatch=dq, max_convert=3, max_active=5, dry_run=False)
+        assert len(dq.enqueued) == 1
+        assert dq.enqueued[0]["payload"]["ops_ticket_id"] == 1
+        assert dq.enqueued[0]["payload"]["origin"] == "ops_ticket"
+        # The OPS_TICKET is completed (routed) so it leaves the queue.
+        assert rq.completed and rq.completed[0][0] == 1
+        assert rq.completed[0][1]["routed_to_dispatch"] == dq.enqueued[0]["id"]
+        assert outs[0].dispatch_id is not None
+
+    def test_respects_max_convert(self):
+        rq = _FakeResearchQueue([_ticket(i, {"origin": "o", "reason": f"r{i}"}) for i in range(5)])
+        dq = _FakeDispatchQueue()
+        conv.run(queue=rq, dispatch=dq, max_convert=2, max_active=10, dry_run=False)
+        assert len(dq.enqueued) == 2
+
+    def test_respects_max_active_capacity(self):
+        # 4 live ops tasks already; max_active=5 → only 1 more may convert.
+        existing = [_live_task(conv._PARENT_SESSION, "in_progress", f"sig{i}") for i in range(4)]
+        rq = _FakeResearchQueue([_ticket(i, {"origin": "o", "reason": f"r{i}"}) for i in range(5)])
+        dq = _FakeDispatchQueue(existing_live=existing)
+        conv.run(queue=rq, dispatch=dq, max_convert=10, max_active=5, dry_run=False)
+        assert len(dq.enqueued) == 1
+
+    def test_dedups_against_live_signature(self):
+        sig = "kill_switch_no_playbook:reconciliation_escalation"
+        existing = [_live_task(conv._PARENT_SESSION, "queued", sig)]
+        rq = _FakeResearchQueue(
+            [
+                _ticket(
+                    7, {"origin": "kill_switch_no_playbook", "reason": "reconciliation_escalation"}
+                )
+            ]
+        )
+        dq = _FakeDispatchQueue(existing_live=existing)
+        outs = conv.run(queue=rq, dispatch=dq, max_convert=3, max_active=5, dry_run=False)
+        # No new task; the duplicate ticket is completed (deduped), not spawned.
+        assert dq.enqueued == []
+        assert outs[0].skip_reason.startswith("deduped")
+        assert rq.completed[0][0] == 7
+
+    def test_dedups_within_one_run(self):
+        # Two queued tickets with the same signature → one task, one dedup.
+        rq = _FakeResearchQueue(
+            [
+                _ticket(1, {"origin": "o", "reason": "same"}),
+                _ticket(2, {"origin": "o", "reason": "same"}),
+            ]
+        )
+        dq = _FakeDispatchQueue()
+        conv.run(queue=rq, dispatch=dq, max_convert=5, max_active=5, dry_run=False)
+        assert len(dq.enqueued) == 1  # second collapsed by live_sigs update
+
+    def test_dry_run_mutates_nothing(self):
+        rq = _FakeResearchQueue([_ticket(1, {"origin": "o", "reason": "r"})])
+        dq = _FakeDispatchQueue()
+        conv.run(queue=rq, dispatch=dq, max_convert=3, max_active=5, dry_run=True)
+        assert dq.enqueued == []
+        assert rq.completed == []
+
+    def test_enqueue_failure_is_soft(self):
+        class _BoomDispatch(_FakeDispatchQueue):
+            def enqueue(self, **kwargs):
+                raise RuntimeError("pg down")
+
+        rq = _FakeResearchQueue([_ticket(1, {"origin": "o", "reason": "r"})])
+        dq = _BoomDispatch()
+        outs = conv.run(queue=rq, dispatch=dq, max_convert=3, max_active=5, dry_run=False)
+        assert outs[0].skip_reason.startswith("enqueue_failed")
+        assert rq.completed == []  # ticket NOT completed when routing failed
+
+
+class TestHelpers:
+    def test_signature_prefers_origin_reason(self):
+        assert conv._signature({"origin": "a", "reason": "b"}) == "a:b"
+        assert conv._signature({"origin": "a", "unit": "u"}) == "a:u"
+        assert conv._signature({}) == "ops:"
+
+    def test_brief_is_self_contained(self):
+        brief = conv._brief(5, {"origin": "ksi", "reason": "boom", "note": "n", "domain": "crypto"})
+        assert "OPS_TICKET #5" in brief
+        assert "boom" in brief
+        assert "just pre-push" in brief
+        assert "[needs-human]" in brief
