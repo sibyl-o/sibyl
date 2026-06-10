@@ -2687,10 +2687,20 @@ class LiveTrader:
                 logger.warning("Contract refresh error", exc_info=True)
 
     def _settled_ids_path(self) -> Path | None:
-        """Sidecar file for the persisted settled-contract set, or None."""
+        """Per-book sidecar for the persisted settled-contract set, or None.
+
+        Namespaced by the checkpoint STEM, not just its parent directory. Every
+        paper book keeps its checkpoint in ``data/``, so a shared
+        ``data/settled_contracts.json`` had all ~20 books read/write ONE file:
+        each ``_save_settled_ids()`` overwrote it with only its own set, so a
+        book loaded a foreign/empty set on restart, forgot what it had settled,
+        and re-filled + re-settled it (double-booked PnL — observed 4x on gmk,
+        re-audit 2026-06-10). One file per book closes that collision.
+        """
         if not self._config.checkpoint_path:
             return None
-        return Path(self._config.checkpoint_path).parent / "settled_contracts.json"
+        ckpt = Path(self._config.checkpoint_path)
+        return ckpt.with_name(f"{ckpt.stem}_settled_contracts.json")
 
     def _save_settled_ids(self) -> None:
         """Persist ``_settled_contract_ids`` next to the checkpoint (best-effort)."""
@@ -2703,19 +2713,60 @@ class LiveTrader:
         except Exception:
             logger.debug("Failed to persist settled-contract set", exc_info=True)
 
+    def _settled_ids_from_canonical(self) -> set[str]:
+        """Contract ids recorded in the canonical settlements.jsonl (best-effort).
+
+        The settlement log is the authoritative record of what has settled;
+        seeding from it makes the restored set self-healing when the per-book
+        sidecar is missing (first restart after the per-book-path migration) or
+        was historically clobbered by the shared-file bug. Contract ids are
+        globally unique, so ids belonging to other books never match this book's
+        universe in ``_filter_expired_contracts`` — harmless to include.
+        """
+        path = _CANONICAL_SETTLEMENTS_PATH
+        if not path.exists():
+            return set()
+        ids: set[str] = set()
+        try:
+            with open(path) as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    cid = rec.get("contract_id") if isinstance(rec, dict) else None
+                    if cid:
+                        ids.add(str(cid))
+        except Exception:
+            logger.debug("Failed to read canonical settlements for seed", exc_info=True)
+        return ids
+
     def _load_settled_ids(self) -> None:
         """Restore the settled-contract set at startup so the universe filter +
-        settler remember what already settled across restarts (flywheel audit #4)."""
+        settler remember what already settled across restarts (flywheel audit #4).
+
+        Unions two sources: the per-book sidecar (fast path) AND the canonical
+        ``settlements.jsonl`` (authoritative). The canonical seed reconstructs
+        the set even when the sidecar is absent/corrupt, so a book never
+        re-settles a contract it already booked — including on the very first
+        restart after the shared-file fix, when no per-book sidecar exists yet.
+        """
+        before = len(self._settled_contract_ids)
         path = self._settled_ids_path()
-        if path is None or not path.exists():
-            return
-        try:
-            data = json.loads(path.read_text())
-            ids = data.get("settled", []) if isinstance(data, dict) else []
-            self._settled_contract_ids.update(str(c) for c in ids)
-            logger.info("Restored %d settled-contract ids from %s", len(ids), path)
-        except Exception:
-            logger.warning("Failed to restore settled-contract set", exc_info=True)
+        if path is not None and path.exists():
+            try:
+                data = json.loads(path.read_text())
+                ids = data.get("settled", []) if isinstance(data, dict) else []
+                self._settled_contract_ids.update(str(c) for c in ids)
+            except Exception:
+                logger.warning("Failed to restore settled-contract set", exc_info=True)
+        self._settled_contract_ids.update(self._settled_ids_from_canonical())
+        restored = len(self._settled_contract_ids) - before
+        if restored:
+            logger.info("Restored %d settled-contract ids (sidecar + canonical)", restored)
 
     def _append_settlement_record(self, record: dict[str, Any]) -> None:
         """Append a settlement to the canonical sink + the per-book copy.
