@@ -193,6 +193,87 @@ class TestRegisterChallenger:
         assert len(t.list_challengers(active_only=False)) == 3
 
 
+class TestPruneUnderperformers:
+    """Auto-deactivation that frees max_active slots (flywheel audit #2)."""
+
+    @staticmethod
+    def _losing_rounds(t: EquityTournament, name: str, n: int, ic: float, start_day: int) -> None:
+        """Record n rounds for ``name`` with a below-baseline ic, distinct dates."""
+        for i in range(n):
+            t.record_round(
+                RoundResult(
+                    challenger_name=name,
+                    round_at=f"2026-02-{start_day + i:02d}",
+                    ic=ic,
+                    n_observations=100,
+                    n_tickers=50,
+                )
+            )
+
+    def test_prunes_losers_after_min_rounds(self, tmp_path: Path) -> None:
+        # baseline_ic default 0.139; both well below it after 4 rounds.
+        t = EquityTournament(state_path=tmp_path / "s.json", max_active=10)
+        t.register_challenger(ChallengerSpec(name="winner"))
+        t.register_challenger(ChallengerSpec(name="loser"))
+        # winner leads slightly higher but both below baseline; the current #1
+        # is always protected, so only "loser" should be pruned.
+        self._losing_rounds(t, "winner", 4, ic=0.05, start_day=1)
+        self._losing_rounds(t, "loser", 4, ic=0.01, start_day=1)
+        pruned = t.prune_underperformers()
+        assert pruned == ["loser"]
+        active = {c.name for c in t.list_challengers(active_only=True)}
+        assert active == {"winner"}  # board never empties — best is kept
+
+    def test_does_not_prune_before_min_rounds(self, tmp_path: Path) -> None:
+        t = EquityTournament(state_path=tmp_path / "s.json", max_active=10)
+        t.register_challenger(ChallengerSpec(name="a"))
+        t.register_challenger(ChallengerSpec(name="b"))
+        self._losing_rounds(t, "a", 2, ic=0.01, start_day=1)
+        self._losing_rounds(t, "b", 2, ic=0.005, start_day=1)
+        # Only 2 rounds each — under the 4-round fair-shot floor.
+        assert t.prune_underperformers() == []
+        assert len(t.list_challengers(active_only=True)) == 2
+
+    def test_keeps_challenger_beating_baseline(self, tmp_path: Path) -> None:
+        t = EquityTournament(state_path=tmp_path / "s.json", max_active=10)
+        t.register_challenger(ChallengerSpec(name="strong"))
+        t.register_challenger(ChallengerSpec(name="weak"))
+        # strong beats baseline (0.139); weak is far below.
+        self._losing_rounds(t, "strong", 4, ic=0.30, start_day=1)
+        self._losing_rounds(t, "weak", 4, ic=0.01, start_day=1)
+        pruned = t.prune_underperformers()
+        assert pruned == ["weak"]
+        assert {c.name for c in t.list_challengers(active_only=True)} == {"strong"}
+
+    def test_protect_names_never_pruned(self, tmp_path: Path) -> None:
+        t = EquityTournament(state_path=tmp_path / "s.json", max_active=10)
+        t.register_challenger(ChallengerSpec(name="v7-baseline-smoke"))
+        t.register_challenger(ChallengerSpec(name="cand"))
+        self._losing_rounds(t, "v7-baseline-smoke", 4, ic=0.02, start_day=1)
+        self._losing_rounds(t, "cand", 4, ic=0.05, start_day=1)
+        # cand is the leaderboard #1 (higher ic) → protected as best; baseline
+        # is protected by name. Nothing prunes even though both lose to baseline.
+        pruned = t.prune_underperformers(protect_names=["v7-baseline-smoke"])
+        assert pruned == []
+
+    def test_empty_board_no_error(self, tmp_path: Path) -> None:
+        t = EquityTournament(state_path=tmp_path / "s.json")
+        assert t.prune_underperformers() == []
+
+    def test_pruning_frees_a_slot(self, tmp_path: Path) -> None:
+        t = EquityTournament(state_path=tmp_path / "s.json", max_active=2)
+        t.register_challenger(ChallengerSpec(name="keep"))
+        t.register_challenger(ChallengerSpec(name="drop"))
+        self._losing_rounds(t, "keep", 4, ic=0.05, start_day=1)
+        self._losing_rounds(t, "drop", 4, ic=0.01, start_day=1)
+        with pytest.raises(ValueError, match="max_active"):
+            t.register_challenger(ChallengerSpec(name="new"))
+        t.prune_underperformers()
+        # A slot is now free → the new challenger registers.
+        t.register_challenger(ChallengerSpec(name="new"))
+        assert "new" in {c.name for c in t.list_challengers(active_only=True)}
+
+
 class TestRoundRecording:
     def test_record_for_unknown_challenger_raises(self, tourney: EquityTournament) -> None:
         r = RoundResult(
@@ -417,7 +498,9 @@ class TestScoreRoundForChallenger:
         # straight back to the test's ``scores``.
         mock_scorer = MagicMock()
         mock_scorer.build_features.side_effect = lambda t, *_a, **_k: {"_ticker": t}
-        mock_scorer.predict_features.side_effect = lambda feats: scores.get(feats["_ticker"])
+        mock_scorer.predict_features.side_effect = lambda feats, allowed_features=None: scores.get(
+            feats["_ticker"]
+        )
         mock_scorer.score.side_effect = lambda t, *_a, **_k: scores.get(t)
 
         # Mock EquityDataStore — build a price frame per ticker

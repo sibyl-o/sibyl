@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -50,12 +50,18 @@ def _ticket(
 
 
 def _fake_tournament():
-    """In-memory tournament that records register_challenger calls."""
+    """In-memory tournament that records register_challenger calls.
+
+    ``state.challengers`` is a real dict so the converter's title-dedup pass
+    (which iterates existing challenger names) sees registrations.
+    """
     t = MagicMock()
     t.registered = []
+    t.state.challengers = {}
 
     def _register(spec):
         t.registered.append(spec)
+        t.state.challengers[spec.name] = {"active": True}
 
     t.register_challenger.side_effect = _register
     return t
@@ -481,6 +487,113 @@ class TestRun:
         # bad terminal-failed (retry=False) → not re-queued → good materialized
         assert q.failed and q.failed[0] == (42, q.failed[0][1], False)
         assert any(not o.skipped and o.challenger_name == "hyp-43-ok" for o in outcomes)
+
+    def test_capacity_full_requeues_and_stops_drain(self):
+        """register_failed:max_active must requeue (retry=True, no progress
+        lost) AND break the drain — nothing else can register until a slot
+        frees, so spinning the rest of max_spawn just racks up retries
+        (flywheel audit 2026-06-09 #2: tickets hit 50+ retries this way)."""
+        t = _fake_tournament()
+        t.register_challenger.side_effect = ValueError(
+            "max_active=10 challengers already registered (use deactivate first)"
+        )
+        q = _fake_queue()
+        # Three claimable; the drain must stop after the first capacity hit.
+        q.claim_next.side_effect = [
+            _ticket(ticket_id=1, title="a"),
+            _ticket(ticket_id=2, title="b"),
+            _ticket(ticket_id=3, title="c"),
+            None,
+        ]
+        outcomes = mod.run(tournament=t, queue=q, max_spawn=10, rounds=8, dry_run=False)
+        assert len(outcomes) == 1  # stopped after the first capacity hit
+        assert q.claim_next.call_count == 1  # did NOT keep claiming
+        assert len(q.failed) == 1
+        ticket_id, msg, retry = q.failed[0]
+        assert ticket_id == 1
+        assert retry is True  # requeued for a future run (no hypothesis lost)
+        assert "max_active" in msg
+
+    def test_invalid_spec_terminal_fails(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        # An invalid title that ChallengerSpec rejects → invalid_spec, permanent.
+        bad = _ticket(ticket_id=7, title="ok")
+        q.claim_next.side_effect = [bad, None]
+        # ChallengerSpec is imported locally inside materialize_one from the
+        # source module, so patch it there (not on `mod`).
+        with patch("sibyl.research.tournament.ChallengerSpec", side_effect=ValueError("bad name")):
+            outcomes = mod.run(tournament=t, queue=q, max_spawn=5, rounds=8, dry_run=False)
+        assert outcomes[0].skip_reason.startswith("invalid_spec")
+        assert q.failed[0][2] is False  # terminal
+
+
+class TestTitleDedup:
+    def test_same_title_second_ticket_deduped(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        first = mod.materialize_one(
+            _ticket(ticket_id=1, title="Short interest squeeze"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert first.deduped is False
+        assert len(t.registered) == 1
+        # A different ticket with the same title → deduped, no second register.
+        second = mod.materialize_one(
+            _ticket(ticket_id=2, title="Short Interest Squeeze!"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert second.deduped is True
+        assert second.challenger_name == "hyp-1-short-interest-squeeze"
+        assert len(t.registered) == 1  # NOT registered again
+        # The duplicate ticket is completed (leaves the queue), not failed.
+        assert any(cid == 2 for cid, _ in q.completed)
+        assert all(fid != 2 for fid, *_ in q.failed)
+
+    def test_dedup_matches_deactivated_challengers_too(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        # Pre-seed a deactivated challenger with the same title slug.
+        t.state.challengers["hyp-99-pe-ratio-trend"] = {"active": False}
+        out = mod.materialize_one(
+            _ticket(ticket_id=2, title="PE ratio trend"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert out.deduped is True
+        assert out.challenger_name == "hyp-99-pe-ratio-trend"
+        assert len(t.registered) == 0
+
+    def test_empty_title_never_dedups(self):
+        t = _fake_tournament()
+        q = _fake_queue()
+        t.state.challengers["hyp-1"] = {"active": True}  # prior empty-title fallback
+        out = mod.materialize_one(
+            _ticket(ticket_id=2, title=""),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        # Empty title → unique hyp-{id} name, must still materialize.
+        assert out.deduped is False
+        assert len(t.registered) == 1
+
+    def test_title_slug_helpers(self):
+        assert mod.title_slug("Short Interest Squeeze!") == "short-interest-squeeze"
+        assert mod.title_slug("") == ""
+        assert mod._existing_title_slug("hyp-1477-short-interest-squeeze") == (
+            "short-interest-squeeze"
+        )
+        assert mod._existing_title_slug("hyp-99") == "hyp-99"
 
 
 # ===========================================================================

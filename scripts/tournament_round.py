@@ -149,6 +149,13 @@ def process_ticket(
         spec_filter = spec.get("model_id_filter")
         if spec_filter:
             payload = {**payload, "model_id_filter": spec_filter}
+    # Same lift for feature_subset (equities ablation, flywheel audit #3): a
+    # TOURNAMENT_RUN ticket built before this field existed won't carry it, so
+    # pull it from the registered spec when the payload omits it.
+    if not payload.get("feature_subset"):
+        spec_subset = spec.get("feature_subset")
+        if spec_subset:
+            payload = {**payload, "feature_subset": spec_subset}
 
     if dry_run:
         print(
@@ -681,6 +688,17 @@ def main() -> int:
             )
         else:
             print(f"[tour-round] OK {loc} ic={o.ic:+.4f} n={o.n_observations}")
+
+    # Free max_active slots: deactivate challengers that have had a fair shot
+    # (>=4 rounds) and are still losing to baseline, so the HYPOTHESIS backlog
+    # can register fresh challengers next converter run (audit 2026-06-09 #2).
+    if not args.dry_run:
+        try:
+            pruned = tournament.prune_underperformers()
+            for name in pruned:
+                print(f"[tour-round] PRUNED underperformer challenger={name}")
+        except Exception as exc:  # noqa: BLE001 — pruning must never break scoring
+            logger.warning("prune_underperformers failed: %s", exc)
 
     promote_summary: dict[str, Any] = {"n_entries": 0, "n_promoted": 0}
     if not args.skip_promote:

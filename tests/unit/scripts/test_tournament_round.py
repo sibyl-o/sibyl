@@ -199,6 +199,30 @@ class TestProcessTicket:
         passed_payload = scorer.call_args[0][0]
         assert passed_payload.get("model_id_filter") == "crypto_tft_v17"
 
+    def test_feature_subset_lifted_from_spec_into_payload(self):
+        """An equities challenger's feature_subset must reach the scorer so it
+        scores its own ablated view, not the identical full-feature model
+        (flywheel audit #3)."""
+        t = _fake_tournament(challengers=["hyp-1-value-tilt"])
+        t.state.challengers["hyp-1-value-tilt"] = {
+            "active": True,
+            "feature_subset": ["pe_ratio", "book_to_market"],
+        }
+        q = _fake_queue()
+        scorer = _scorer_returns(_make_round_result(ic=0.12))
+        mod.process_ticket(
+            _ticket(ticket_id=8, challenger_name="hyp-1-value-tilt", domain="equities"),
+            target_domain="equities",
+            tournament=t,
+            scorer=scorer,
+            queue=q,
+            as_of="2026-04-30T00:00:00+00:00",
+            dry_run=False,
+        )
+        assert scorer.called
+        passed_payload = scorer.call_args[0][0]
+        assert passed_payload.get("feature_subset") == ["pe_ratio", "book_to_market"]
+
     def test_ticket_model_id_filter_overrides_spec(self):
         """An explicit ticket model_id_filter wins over the registered spec."""
         t = _fake_tournament(challengers=["crypto_tft_v17"])

@@ -106,12 +106,19 @@ def _equities_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
         score_as_of = str(pinned)
     else:
         score_as_of = (pd.Timestamp(as_of) - pd.Timedelta(days=horizon_days + 7)).date().isoformat()
+    # Per-challenger feature ablation (flywheel audit #3): the registered
+    # ChallengerSpec.feature_subset restricts which model features the scorer
+    # may use, so subset-bearing challengers score differently instead of
+    # every challenger reading the identical full-feature equities_v7 model.
+    raw_subset = payload.get("feature_subset")
+    feature_subset = [str(f) for f in raw_subset] if isinstance(raw_subset, list) else None
     return score_round_for_challenger(
         challenger_name=challenger_name,
         model_dir=model_dir,
         as_of=score_as_of,
         horizon_days=horizon_days,
         cohort_label=str(payload.get("cohort_label") or ""),
+        feature_subset=feature_subset,
     )
 
 
