@@ -259,12 +259,63 @@ class TestTerminalTransitions:
 
     def test_fail_with_retry_requeues(self, fake_db) -> None:
         mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = ("queued", 1)  # under budget → requeued
         with patch("sibyl.research.queue.get_db", return_value=mock_db):
             q = ResearchQueue()
             q.fail(11, "transient", retry=True)
         sql = mock_cursor.execute.call_args[0][0]
-        assert "status='queued'" in sql
-        assert "retry_count=retry_count+1" in sql
+        # New CASE-based budget guard: requeue or dead-letter by retry_count.
+        assert "retry_count = retry_count + 1" in sql
+        assert "'queued'" in sql
+        assert "'failed'" in sql
+
+    def test_retry_budget_guard_in_sql(self, fake_db) -> None:
+        """fail(retry=True) must check the budget in SQL (the missing guard
+        behind the 50x/430x retry storms)."""
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = ("queued", 1)
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            ResearchQueue().fail(11, "transient", retry=True)
+        sql, params = mock_cursor.execute.call_args[0]
+        assert "retry_count + 1 >= %(cap)s" in sql
+        from sibyl.research.queue import _MAX_RETRIES
+
+        assert params["cap"] == _MAX_RETRIES
+        assert params["tid"] == 11
+
+    def test_retry_budget_override(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = ("queued", 1)
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            ResearchQueue().fail(11, "transient", retry=True, max_retries=7)
+        assert mock_cursor.execute.call_args[0][1]["cap"] == 7
+
+    def test_dead_letter_logs_error_when_budget_exhausted(self, fake_db, caplog) -> None:
+        """When the SQL returns status='failed' (budget hit), log an error so
+        the storm is visible instead of silently requeuing forever."""
+        import logging
+
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = ("failed", 3)  # budget exhausted
+        with (
+            patch("sibyl.research.queue.get_db", return_value=mock_db),
+            caplog.at_level(logging.ERROR, logger="sibyl.research.queue"),
+        ):
+            ResearchQueue().fail(11, "register_failed:max_active", retry=True)
+        assert any("dead-lettered" in r.message for r in caplog.records)
+
+    def test_under_budget_logs_retry_not_error(self, fake_db, caplog) -> None:
+        import logging
+
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = ("queued", 1)
+        with (
+            patch("sibyl.research.queue.get_db", return_value=mock_db),
+            caplog.at_level(logging.WARNING, logger="sibyl.research.queue"),
+        ):
+            ResearchQueue().fail(11, "transient", retry=True)
+        assert any("retrying ticket" in r.message for r in caplog.records)
+        assert not any("dead-lettered" in r.message for r in caplog.records)
 
     def test_cancel(self, fake_db) -> None:
         mock_db, mock_cursor = fake_db
