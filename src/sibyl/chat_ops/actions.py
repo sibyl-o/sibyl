@@ -57,6 +57,16 @@ logger = logging.getLogger(__name__)
 #             consumer: cli/lessons_cli.py emit + model registry mutate
 #   DEPRECATE producer: research/tournament.py:auto_promote_eligible (24h rollback)
 #             consumer: model registry mutate
+#   PROMOTION_APPROVAL
+#             producer: cli/models_cli.py:model_promote_from_shadow_impl
+#                       (the operator's ADR-004 §7 / ADR-005 shadow→live sign-off)
+#             consumer: monitoring/paper_soak.py:_approval_status (the four-gate
+#                       promotion board reads the latest resolved row per domain)
+#             Recorded already-confirmed (status='confirmed') via
+#             record_promotion_approval — it IS the approval, not a request
+#             waiting on Telegram. Added 2026-06-10 via migration 037; before
+#             that the consumer existed but no producer or schema did, so the
+#             operator gate was a dead end.
 # `ALERT` (added 2026-05-21 via migration 021, γ-2 from IR audit): used
 # by `WebhookNotifier` to persist severity>=warning events as ack'able
 # chat-action rows. Differs from HALT/GATE/TRADE/etc. in that operator
@@ -64,7 +74,9 @@ logger = logging.getLogger(__name__)
 # events bypass dedup AND continue to page via the webhook channel as
 # before (per γ-1); they're NOT routed through ALERT, since paging-grade
 # urgency shouldn't sit in a queue waiting to be ack'd.
-VALID_KINDS = frozenset({"HALT", "GATE", "TRADE", "PROMOTE", "DEPRECATE", "ALERT", "PR"})
+VALID_KINDS = frozenset(
+    {"HALT", "GATE", "TRADE", "PROMOTE", "DEPRECATE", "ALERT", "PR", "PROMOTION_APPROVAL"}
+)
 VALID_STATUSES = frozenset({"pending", "confirmed", "denied", "expired", "consumed"})
 TERMINAL_STATUSES = frozenset({"denied", "expired", "consumed"})
 
@@ -290,6 +302,65 @@ class ChatActions:
                 merged_outcome,
             )
         self._emit(action_id=action_id, status="consumed", auto_executed=True, kind=kind)
+        return int(action_id)
+
+    def record_promotion_approval(
+        self,
+        domain: str,
+        *,
+        model_id: str | None,
+        approved_by: str | None = None,
+        payload_extra: dict[str, Any] | None = None,
+    ) -> int:
+        """Record an operator's shadow→live promotion approval for a domain.
+
+        This is the producer for the ``PROMOTION_APPROVAL`` kind that
+        :func:`sibyl.monitoring.paper_soak._approval_status` reads — the
+        ADR-004 §7 / ADR-005 operator sign-off. Unlike :meth:`request`,
+        nothing is waiting on Telegram: running ``sibyl model
+        promote-from-shadow <domain>`` IS the approval, so the row is
+        inserted already ``confirmed`` (the canonical "operator said yes"
+        terminal status), with ``resolved_by`` = the operator and
+        ``expires_at`` = now so the poller's ``expires_at > now()`` filter
+        never delivers it.
+
+        Distinct from :meth:`record_auto_executed` (status ``consumed``,
+        ``auto_executed=True``): this is a *human* decision, so it carries
+        no auto-executed marker and uses ``confirmed`` — which paper_soak
+        treats as ``approval='approved'``.
+
+        ``payload`` carries the soak evidence at approval time (verdict,
+        clock, settlement count, reconciliation) so the audit trail shows
+        exactly what was approved. Returns the new ``action_id``.
+        """
+        approved_by = approved_by or _default_requester()
+        payload: dict[str, Any] = {"domain": domain, "model_id": model_id}
+        if payload_extra:
+            payload.update(payload_extra)
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO chat_actions "
+                "(kind, payload, requested_by, expires_at, status, "
+                " resolved_at, resolved_by) "
+                "VALUES ('PROMOTION_APPROVAL', %s::jsonb, %s, now(), 'confirmed', "
+                "        now(), %s) "
+                "RETURNING action_id",
+                (json.dumps(payload), approved_by, approved_by),
+            )
+            (action_id,) = cur.fetchone()
+            logger.info(
+                "promotion approved: id=%d domain=%s model_id=%s by=%s",
+                action_id,
+                domain,
+                model_id,
+                approved_by,
+            )
+        self._emit(
+            action_id=action_id,
+            status="confirmed",
+            kind="PROMOTION_APPROVAL",
+            domain=domain,
+        )
         return int(action_id)
 
     # ---- resolver side (telegram_poller button tap → confirm/deny) ----

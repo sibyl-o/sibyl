@@ -1,0 +1,254 @@
+6 arms; critic: None
+
+==========================================================================================
+ARM 1: Settlement ingestion → validator outcomes (flywheel fuel, all 7 domains)  — SPINNING: partial
+THROUGHPUT:
+  · sibyl_events channel=settlement: 317 events/7d, 382/30d, last 2026-06-10 00:39:17 UTC (tonight). By domain 30d (7d): crypto 262 (241), economics 64 (60), mlb 30 (0 — last 2026-05-24 17:48), weather 14 (14 — last 2026-06-10 00:22), nhl 12 (2 — last 2026-06-03), nfl/equities/future
+  · validator_outcomes.jsonl: 408,811 rows (200MB, mtime Jun 9 20:01). 30d per model_id: crypto_tft_v17 84,274 (30,827/7d, max 2026-06-10 00:01), itransformer 81,087 / mamba 81,072 / kan 81,072 / wavenet 81,015 (~27.6k/7d each), crypto_v16b 245 (241/7d), economics_bayesian_v3 44 (max
+  · Crypto poller (hourly sibyl-crypto-settlement-poller): last run Jun 9 20:00 EDT — 'candidates=65 settled=6 outcomes_written=6 pending=23 not_found=36 errors=0'.
+  · #812 settle-outcomes@{economics,nhl,mlb,weather,nfl}.timer: all 5 fired Jun 9 01:50–01:59 EDT, exit 0/SUCCESS; checkpoints exist ONLY for economics (Jun 6 08:16, 44 keys) and nhl (Jun 6 08:17, 2 keys) — weather/mlb/nfl have never projected a row.
+  · Tournament rounds (data/research/tournament_state_*.json, all written by the Mon Jun 8 02:37–02:57 EDT round timers): crypto 12/12 scored (last ic=0.752, n=27,666), economics 2/3 scored (ic=0.4327, n=44, n_tickers=4), nhl 2/3 scored (ic=0.50, n=2), equities 47/51 scored (last ic=
+  · research_queue 7d: EXPLAIN 69 completed (last 2026-06-10 00:04:57 — 1s after the 00:04:56 economics settlement), OPS_TICKET 58, HYPOTHESIS 18, TOURNAMENT_RUN 17 completed + 2 queued (Jun 9 07:01); leaderboard.jsonl + leaderboard_latest.json regenerated daily (last Jun 9 01:34).
+  · Tonight's economics burst: 12 PG settlement events for only 4 unique contracts (3 restart rounds at 00:05/00:14/00:39 UTC from PIDs 1199337/1243704/1422150, deploy restarts of #821-#827 + re-promotion); only 8 reached logs/trading/settlements.jsonl (mtime 00:14 UTC).
+WORKING: 8 items
+  + Crypto fuel line end-to-end: hourly price-at-expiry poller (settle_crypto_cohort_outcomes) writes outcomes with errors=0; v17 cohort blanket shadow scoring ~81k rows/expert/30d, tr
+  + #812 pollers work where the path matches: economics now scores real rounds (ic=0.4327, n=44 on Jun 6 + Jun 8 — was DEGEN before), nhl scores (n=2); projector is idempotent (checkpo
+  + PgEventBus publish path healthy: data/settlement_bus_retry/{crypto,economics,mlb,nhl,weather,crypto_nfl}.jsonl all 0 bytes — no stuck/failed PG publishes; sibyl_events AFTER INSERT
+  + Production publisher confirmed = LiveTrader._settle_expired in each paper trader (settlement events carry producer_id gmk:<pid> mapping to sibyl-paper-* units); domain-attribution 
+BROKEN:
+  ✗ [blocking] Weather settlements NEVER reach validator_outcomes: the @weather poller reads the default logs/trading/settlements.jsonl but both weather books write elsewhere — weather tournament round is DEGEN desp
+      fix: Give sibyl-settle-outcomes@weather a drop-in (or per-domain path map in scripts/settle_binary_outcomes.py) passing --settlements-path for BOTH logs/trading_weather_v2/settlements.jsonl and logs/tradin
+  ✗ [blocking] NFL settlement capture is dark by config: log_dir="" skips the settlements.jsonl append entirely, so when the season starts in September the NFL arm will silently produce 0 validator outcomes (same 0-
+      fix: Set log_dir="logs/trading" in /etc/sibyl/paper_nfl.toml (and audit paper_futures/paper_multi/paper_all_domains which also have log_dir="") before NFL season; cheap to do now while 0 settlements makes 
+  ✗ [degrading] Restart-driven re-settlement double/triple-counts Brier observations: each service restart re-settles the same expired contracts (in-memory _settled_contract_ids lost), and the projector's (timestamp,
+      fix: Persist settled-contract IDs in the paper checkpoint (or have PaperMarketClient refuse to settle an already-settled contract), and/or dedupe in settlement_outcome_projector on (contract_id, outcome_ye
+  ✗ [degrading] Silent settlements.jsonl drop: the 00:39 UTC economics settlement round published 4 PG events but appended nothing to logs/trading/settlements.jsonl, with NO 'Failed to write settlements.jsonl' warnin
+      fix: Instrument LiveTrader: log at INFO when the jsonl append is skipped (trade_logger None / log_dir falsy) and reconcile counts vs bus publishes; better, make the projector able to consume sibyl_events (
+  ✗ [degrading] MLB's 30 historical settlements were permanently lost to the flywheel: rotated into settlements.jsonl.2.gz (May 26) before #812 deployed (Jun 6), and the projector reads only the live file — 0 mlb val
+      fix: Two parts: (1) teach the projector to also read settlements.jsonl.N.gz siblings (closes all rotation races); (2) investigate the MLB signal funnel separately — scanner sees contracts but nothing fills
+  ✗ [cosmetic] Oneshot poller runs are unauditable: journald rotation has already eaten every sibyl-settle-outcomes@* and tournament-round@equities run log, so ingest counts (written/already_projected/unscoreable) a
+      fix: Have settle_binary_outcomes.py append its JSON summary line to a durable file (e.g., logs/flywheel/settle_outcomes_runs.jsonl) or a PG table the crypto-flywheel funnel endpoint already reads; alternat
+  ✗ [cosmetic] DATABASE_URL in /etc/sibyl/env points at an empty database — the documented diagnostic path (psql "$DATABASE_URL") shows zero relations while the real prod tables live behind the DB_* vars
+      fix: Point DATABASE_URL at the same DSN as the DB_* vars (or delete it) and fix the runbook/audit-prompt reference — silent empty-DB results will corrupt future audits
+  ✗ [cosmetic] Daily tournament-rank leaderboard is vacuous: all 5 materialized challenger paper books have never filled a trade, so the ranking it publishes every night carries zero signal
+      fix: Triage why the challenger books never fill (signal wiring vs thresholds) or annotate the leaderboard as inactive so the daily artifact isn't mistaken for evidence the tournament books trade
+IMPROVEMENTS:
+  → Make logs/trading/settlements.jsonl the canonical sink: have LiveTrader ALWAYS append settlements there (in addition to per-book log_dir copies) so the #812 pollers never depend on per-config log_dir hygiene — one line in live_trader.py kil
+  → Persist the MTM channel to PG: pg_event_bus.py:155-161 publish_mtm delegates to the local bus only, so futures mark-to-market events are invisible cross-process and unauditable in sibyl_events (0 rows ever); persisting channel='mtm' would l
+  → Set [tournament] model_id (or thread sig_data model_id) in the binary-domain paper configs — all 8 of tonight's settlement rows carry model_id:null and lean on the projector's per-domain default (settlement_outcome_projector._PRODUCTION_MOD
+  → Add a flywheel fuel-gauge check to the auditing framework: assert validator_outcomes contains >=1 row per domain that had settlement events in sibyl_events over the trailing 14d — that single invariant would have caught the weather path mis
+  → Dedupe upstream, not just downstream: the same restart re-settlement that pollutes Brier rows also re-books realized PnL into the paper ledger each restart (KXCPI-26MAR-T3.3 LOSS -2035 cents booked 3x tonight) — fixing settled-state persist
+
+==========================================================================================
+ARM 2: Anomaly → research_queue ticket → tournament materialization funnel  — SPINNING: partial
+THROUGHPUT:
+  · research_queue created 30d (by kind): EXPLAIN 103, OPS_TICKET 105, HYPOTHESIS 56, AUDIT 50, TOURNAMENT_RUN 33, PROMPT_OPTIMIZE 1. 7d: EXPLAIN 70, OPS_TICKET 58, HYPOTHESIS 18, AUDIT 10, TOURNAMENT_RUN 21
+  · Anomaly→ticket conversion: 7d = 70/149 anomaly lessons carried into tickets via caused_by_lesson_id (47%); 30d = 93/234 (39.7%). Remainder is intentional dedup/low-severity suppression, not loss. anomaly_dedup enqueues last 24h = 10 vs 50/day cap (no rate limiting). Last anomaly→
+  · Anomaly kinds fired 7d (lessons kind=anomaly): settlement_loss→EXPLAIN crypto 116, economics 12, weather 2; feature_drift→HYPOTHESIS equities 3; kill_switch meta 16. ZERO alpha_decay, ZERO flash_crash in 30d — the anomaly arm is ~96% settlement_loss
+  · HYPOTHESIS→challenger materialization: 7 LIFETIME, all at 2026-06-03 12:12:39 UTC (one drain run). 0 of the 56 HYPOTHESIS tickets created in the last 30d have materialized. Lifetime conversion 7/90 = 7.8%. Backlog: 74 queued (oldest 2026-04-25 = 45 days, avg age 18 days)
+  · Tournament rounds: 6 surviving hyp-* equities challengers got 4 weekly rounds each (24 rounds, last 2026-06-08 02:50 EDT) — but IC is byte-identical across all challengers within a round (e.g. -0.12764 for all 6; +0.04928 for both scored in the newer round): zero differentiation
+  · Retry storms: currently quiescent (max retry among queued = 1) but two storms ended only TONIGHT: ticket 214 hit 50 retries on register_failed:max_active (completed 2026-06-09 07:01:44 UTC by routine 08, not by a fix — 50 = 5 nights × 2 unit scopes × 5 spins/run, exact match); ti
+  · Auto-promote stage: 0 genuine promotions in 7d — all 32 auto_promotion lessons are the 2026-06-04 test-pollution burst (m_plain/m_loose/m_dlok/m_dlby/m_strong/m_p2/equities_v7c/v7-orphan × 4 each), excluded per #823
+  · Honest 30d funnel: 234 anomalies → 93 tickets (39.7%) → 0 fresh-cohort materializations (7 materialized but from the 5/2 cohort) → 24 challenger-rounds with no IC differentiation → 0 genuine promotions. The alpha-health 266.7% figure is not reproducible from PG
+WORKING: 6 items
+  + Anomaly→ticket path is live and current: settlement losses produce lessons + EXPLAIN tickets within seconds (ticket 1529 enqueued 2026-06-10 00:05:09 UTC from a 00:05:09 settlement
+  + EXPLAIN consumer is healthy: 69 completed with outcomes in 7d (102 in 30d); the single 430-retry outlier (1484) was a claude-CLI outage Jun 7-9 and self-resolved tonight
+  + claim_next concurrency/reclaim machinery works (FOR UPDATE SKIP LOCKED; simulated claim returns ticket 215 correctly); #663's permanent-fail for unsupported_origin/unsupported_doma
+  + SUPPORTED_ORIGINS coverage (D1 #575): weekly_synthesis + feature_drift + alpha_decay all materialize; settlement_loss correctly routes to EXPLAIN instead. Only origin=missing (rese
+BROKEN:
+  ✗ [blocking] Equities challenger cap saturated 10/10 with no auto-deactivation — BLOCKS all new equities hypothesis materialization (every register attempt fails register_failed:max_active). 4 of the 10 slots are 
+      fix: Auto-deactivate bottom-K challengers after N rounds below baseline IC in tournament_rank, and dedupe by title at registration (slug is per-ticket unique so duplicates pass)
+  ✗ [blocking] register_failed is retried forever and starves the whole drain: hypothesis_to_tournament marks only unsupported_origin/unsupported_domain as permanent; register_failed → queue.fail(retry=True) → ticke
+      fix: Treat register_failed:max_active as permanent (or skip-without-requeue within the run, claiming past it), and add a global retry_count ceiling in queue.fail
+  ✗ [degrading] queue.fail(retry=True) has no retry cap or backoff anywhere — ticket 1484 (EXPLAIN) retried 430 times (~every 6 min for 44h) on the non-retryable-at-that-moment 'claude verdict unavailable'
+      fix: Enforce retry_count >= _MAX_RETRIES → terminal fail inside queue.fail, plus exponential backoff (a next_attempt_at column) for transient errors
+  ✗ [degrading] The 5 weekly-synthesizer equities hypotheses from 2026-06-07 never reached the tournament: tickets 1479 value-composite-tilt, 1480 short-interest-squeeze-pressure, 1481 dividend-yield-momentum-cross, 
+      fix: Synthesizer: dedupe titles against queued tickets + active challengers before enqueue; route infra/meta-domain ideas to OPS_TICKET; investigate the 15s double-burst (likely cross-scope double-fire of 
+  ✗ [degrading] Two incompatible TOURNAMENT_RUN producers: routine 08-research-hypothesis (Tue/Thu 07:00 UTC) processes HYPOTHESIS tickets via LLM and spawns TOURNAMENT_RUN tickets with {feature_name, parent_ticket} 
+      fix: Make routine 08 register a ChallengerSpec (or emit weekly_synthesis-shaped HYPOTHESIS payloads for the materializer) instead of free-form TOURNAMENT_RUN tickets
+  ✗ [degrading] Tournament scoring does not differentiate challengers — every challenger in a round gets the identical IC, so the leaderboard cannot rank hypotheses and the materialized challengers are wasted compute
+      fix: Fix the EquityTournament scorer to actually apply feature_additions/feature_subset per challenger (Serena memory project_equities_v8c_soak_scorer_gap is the same root cause)
+  ✗ [degrading] sibyl-hypothesis-to-tournament.{service,timer} installed in BOTH system and user scopes with identical content — double-fire every night (00:30:08 user + 00:30:13 system), doubling the retry-spin rate
+      fix: Remove one scope (run scripts/audit_unit_drift.py per docs/runbooks/unit-drift-cleanup.md); same check for the lessons-synth units
+  ✗ [degrading] Dead consumers: OPS_TICKET has NO consumer ever (105 queued, 0 completed, growing 58/7d); AUDIT consumer dead since 2026-04-27 (64 queued since, last completion 4/27)
+      fix: Either build/re-enable the OPS_TICKET and AUDIT consumers or stop producing them; add a queue-age alert to the ops dashboard
+  ✗ [degrading] Registered crypto challenger hyp-210-crypto-strike-dedup-gate vanished from tournament_state_crypto.json (registered 6/3 per ticket 210 outcome; file now holds only the 6 v17-cohort entries) — challen
+      fix: Make seed_tournament_challengers.py merge instead of overwrite, or move challenger rosters to PG
+  ✗ [cosmetic] Journald retention on gmk is ~7 hours (472M, churned by chatty trading units), so no nightly flywheel timer output is ever inspectable after the fact — this audit could not read a single materializer 
+      fix: Set per-unit LogNamespace or journald.conf retention floor, or tee flywheel oneshots to logs/ alongside journal
+IMPROVEMENTS:
+  → Highest leverage: free the equities challenger cap (auto-deactivate after N losing rounds + title dedup) AND make register_failed non-retryable — these two together unfreeze the entire 74-ticket HYPOTHESIS backlog including the 4 real synth
+  → Fix the EquityTournament scorer so feature_additions actually change challenger IC — until then materialization is motion without information and promotion can never trigger on merit
+  → Add a retry budget + backoff to ResearchQueue.fail(retry=True) — every storm found (50, 430, 43, 25, 13) is this one missing guard
+  → Unify TOURNAMENT_RUN payload schema between routine 08 and the materializer (or retire routine 08's spawn path) — currently the only consumer that ran in 7d either spins or terminal-fails its output
+  → Wire drift/alpha-decay/flash-crash publishers — 96% of anomalies are settlement_loss; feature_drift produced only 4 tickets in 30d and alpha_decay/flash_crash produced zero, so the 'anomaly arm' is mostly one sensor
+  → Dashboard the funnel from PG with cohort semantics (created-in-window → materialized → scored → promoted) instead of the polluted 266.7% ratio; exclude test-fixture lessons (the 32 auto_promotion rows of 6/4) which #823 now prevents at the 
+  → Deduplicate the cross-scope unit pairs (hypothesis-to-tournament, lessons synth) — scripts/audit_unit_drift.py already exists for exactly this
+
+==========================================================================================
+ARM 3: Tournament rounds — per-domain contest health (crypto/equities/economics/mlb/nfl/nhl/weather)  — SPINNING: partial
+THROUGHPUT:
+  · Weekly all-active rounds: 7/7 sibyl-tournament-round@{weather,equities,mlb,crypto,nhl,economics,nfl}.timer (user scope) last fired Mon 2026-06-08 02:33-02:57 EDT, all services exit 0/SUCCESS; next fire Mon 2026-06-15 ~02:30. Daily system-scope ticket-drainers sibyl-tournament-{cr
+  · Crypto: 2 round EVENTS (2026-06-06T00:46Z seed-day + 2026-06-08T06:39Z weekly) x 6 challengers = the '12 rounds' (12 round rows, not 12 weeks). v17 scored on 27,666-81,085 validator outcomes per round; Brier 0.2254-0.3810 vs live v16b baseline 0.4753-0.5115 (n=92/177).
+  · Equities: 51 round rows over 10 round dates, state last_updated 2026-06-08T06:54Z; latest fold (as_of 2025-09-22) IC=-0.1276 n=434; v7-baseline-smoke mean_ic 0.0686 over 8 rounds; April-2025 folds hit 0.1313-0.1437 (~= trained 0.139, so the old 'ValueScorer median-fill blocks 0.1
+  · validator_outcomes.jsonl: 408,811 rows total; last 7d by domain: crypto 141,554, economics 44, nhl 2, mlb/nfl/weather 0. sibyl_events settlements last 7d: crypto 241, economics 60, weather 15, nhl 2, mlb 0, nfl 0 (max weather event 2026-06-10 00:40Z).
+  · HYPOTHESIS queue: 74 queued (48 origin=weekly_synthesis, 25 origin-less, 1 feature_drift; oldest from 2026-04-25). Converter auto:hypothesis_to_tournament last produced anything 2026-06-03 12:12:39Z (tickets 206-212); 0 conversions in the ~12 timer runs since (both scopes, every 
+  · Economics: 3 rounds (1 degen n=0 on 2026-06-06 11:14Z, then ic=0.4327 n_obs=44 n_tickers=4 on 06-06 12:17Z and 06-08 06:50Z — the #812 poller fix is visibly working). NHL: rounds with n=2. MLB round 2026-06-08: n=0. NFL round 2026-06-08: 4 challengers all n=0. Weather round 2026-
+  · settle-outcomes@{economics,mlb,nfl,nhl,weather} daily timers all fired Tue 2026-06-09 01:50-01:59 EDT; logs/trading/settlements.jsonl contains ONLY 12 economics rows (7d).
+WORKING: 7 items
+  + Round cadence machinery: all 7 weekly round@ runners fired on schedule Jun 8 and exited 0 (verified via systemctl --user status: round@crypto Main PID 2208515 exit 0, round@equitie
+  + Crypto scoring is real and per-model: model_id_filter plumbed from ChallengerSpec (scripts/tournament_round.py:139-151), each v17 expert scored only on its own validator-outcome ro
+  + Auto-promote strict gates evaluate every round and correctly HOLD: computed live from gmk state with repo code — all 6 crypto entries rejected with explicit reasons; D2 pred_std de
+  + ADR-005 dl_expert count substrate: gmk models/registry.json regenerated tonight (mtime Jun 9 20:01), 222 models, exactly 5 tagged dl_expert — the >=5 gate input is in place.
+BROKEN:
+  ✗ [blocking] Equities tournament cannot differentiate challengers — all 10 (v7-baseline-smoke, pe_ratio_trend, dividend_yield_change, short_interest_ratio, 6x hyp-*) score the SAME v7 model artifact, so every roun
+      fix: Make hypothesis_to_tournament materialize a real artifact per challenger: train a v7-variant with the hypothesized feature (or at minimum a feature-subset/hyperparam delta) into models/<challenger>/ a
+  ✗ [blocking] Hypothesis->tournament converter has been a silent no-op since 2026-06-03 12:13Z: ~12 timer-driven runs (00:30 EDT daily, BOTH system and user scope, all exit 0) produced zero queue mutations while 74
+      fix: Set journald Storage=persistent on gmk; add a per-run JSON heartbeat (n_processed/skip_reasons) appended to logs/; run one supervised manual `hypothesis_to_tournament.py --max-spawn 1` on gmk to captu
+  ✗ [degrading] Crypto strict auto-promote gate is calibrated against a phantom baseline: baseline_ic=0.75 is a hardcoded constant ('roughly v16b production per registry') but the live-measured v16b baseline line sco
+      fix: Recompute crypto baseline_ic from the live baseline challenger's trailing mean (or gate on lead-vs-baseline-round-in-same-window, which _consecutive_lead_streak already half-does) so 'beat production 
+  ✗ [degrading] Weather tournament is starved by a broken bridge, not by inactivity: 15 weather settlement events hit sibyl_events in the last 7d, but logs/trading/settlements.jsonl (the settle-outcomes@weather polle
+      fix: Trace why LiveTrader's settlements.jsonl appender (per #812 commit message: appends domain/predicted_prob/outcome_yes/side) isn't writing weather rows — likely the paper-weather service predates the a
+  ✗ [degrading] Equities roster is full (10/10 active = max_active) with no deactivation policy, so even when the converter resumes, every new equities challenger registration raises ValueError and the 40+ queued equ
+      fix: Deactivate the 9 label-only challengers (keep v7-baseline-smoke) via Tournament.deactivate_challenger, and add auto-deactivation after N rounds without a lead (mirrors playbook auto-deprecate <0.3).
+  ✗ [degrading] Crypto tournament state was recreated on 2026-06-06 00:46Z, wiping the roster's history: hyp-210-crypto-strike-dedup-gate (registered 2026-06-03 via ticket 210 — the ONLY challenger ever produced by t
+      fix: Gitignore data/research/tournament_state_*.json (all of them) like crypto/equities; check stash@{0} on gmk for the pre-wipe crypto state and re-register hyp-210; make seed scripts merge-into rather th
+  ✗ [degrading] Claude-routines are competing queue consumers that corrupt the substrate's contract: 08-research-hypothesis 'completed' HYPOTHESIS ticket 214 (origin=weekly_synthesis, domain=equities — a ticket the c
+      fix: Scope the routines away from HYPOTHESIS/TOURNAMENT_RUN kinds (or teach 08 to emit converter-compatible payloads with domain+challenger_name); have the weekly round@ runner call write_leaderboard per d
+  ✗ [cosmetic] Cross-scope duplicate units for the tournament pipeline: sibyl-hypothesis-to-tournament and sibyl-tournament-materialize are enabled in BOTH system and user scope and fire ~5s apart (known double-fire
+      fix: Run scripts/audit_unit_drift.py and remove one scope per unit (runbook docs/runbooks/unit-drift-cleanup.md); then read the user-materialize failure's journal once journald persists.
+  ✗ [cosmetic] Round-quality degeneracy not fully gated: economics rounds score on near-constant predictions (pred_std=0.0006, pred_distinct_frac=0.045 over 44 obs — production economics_bayesian_v3 emitting ~one pr
+      fix: Add a pred_distinct_frac floor to is_auto_promotable beside AUTO_PROMOTE_MIN_PRED_STD; dedupe (challenger, round_at) in record_round.
+IMPROVEMENTS:
+  → Give equities challengers real artifacts: extend hypothesis_to_tournament to train/load a per-challenger model_dir (even a cheap v7-retrain with the proposed feature) — until then the equities tournament should be labeled advisory-only in t
+  → Re-baseline the crypto gate empirically: replace the 0.75 constant with the baseline challenger's trailing measured 1-Brier (currently 0.5066), or make the strict IC gate 'lead the same-window baseline round by delta' — the streak gate alre
+  → Make journald persistent on gmk (Storage=persistent) — this single change would have root-caused the converter stall tonight; every timer-driven oneshot in the flywheel is currently unauditable across reboots.
+  → Unblock the intake path end-to-end before the Jun 15 round: (1) free equities roster slots, (2) supervised single-ticket converter run, (3) confirm weather rows reach settlements.jsonl — that gets weather its first real round and equities i
+  → Gitignore all data/research/tournament_state_*.json and make seeding merge-not-recreate, so rounds history survives checkout hygiene (hyp-210 was lost this way).
+  → Persist per-domain leaderboards from the weekly round (call write_leaderboard in maybe_auto_promote) so dashboards/synthesis stop reading the routine-written equities-only file that is now 2 days behind the state.
+
+==========================================================================================
+ARM 4: Promotion path — leaderboard → shadow → (operator) → live  — SPINNING: partial
+THROUGHPUT:
+  · REAL auto-promotions to shadow via the ADR-005 audit trail, last 30d: 0. All 32 lessons kind=auto_promotion in 30d are the 2026-06-04 14:54-14:55 UTC fixture burst (8 ids x 4 runs: m_plain/m_dlok/m_dlby/m_p2/m_strong/m_loose/v7-orphan/equities_v7c, all mean_ic=0.18). All-time: 92
+  · PROMOTE chat_actions all-time: 89 (88 consumed + 1 expired). 88 = requested_by 'auto:tournament' fixture bursts (same 8 ids). The ONLY genuine pipeline PROMOTE request ever: equities_v9_20260509 by auto:retrain-taskflow at 2026-05-09 15:24:37 UTC — status EXPIRED (never approved)
+  · Shadow population: exactly 1 — equities_v8_use_meta_features_2026-05-31 (registered 2026-05-31 15:20:23 UTC, updated 2026-06-02 19:34). It reached shadow via manual registry promote, NOT via the flywheel (no matching lesson/chat_action). model_registry contains 0 rows for any of 
+  · Paper-soak (run live on gmk 2026-06-09): crypto 30/28 days, 262/100 settlement events, reconciliation=reconciled, verdict WAITING blocked ONLY on 'approval: pending operator /promote_from_shadow'. economics 64/100 events; mlb 30/100 + recon STALE; nhl 15/28 days, 3 events; weathe
+  · Last settlement event per domain (sibyl_events channel='settlement'): crypto 2026-06-10 00:01 UTC (275 all-time), economics 2026-06-10 00:39 (106), weather 2026-06-10 00:40 (15), nhl 2026-06-03 (39), mlb 2026-05-24 (30 — stalled 16 days), equities 0 ever, nfl 0 ever.
+  · Crypto book economics: paper_crypto_state.json (mtime 2026-06-09 20:43 EDT) trade_count=1442, winning_trades=517 → 35.9% trade-level win% (prompt's 34.7% = earlier snapshot), realized_pnl +$6,966.92 on $10,000 initial (+69.7%). Soak-window settlements (since 2026-05-10): 205 wins
+  · Tomorrow promotion queue: 6 equities v9 candidates, 0 PROMOTE verdicts. 3 (v9_20260510_fmpfix, v9_20260523, v9_20260530) have metrics={} in PG → 'REJECT: no overlapping canary metrics'. 3 (v9_20260428/30/0502) overlap only on hit_rate and regress −11.9%/−16.0%/−16.5% vs v7's 0.89
+  · OperatorModel: data/operator_model.json on gmk fitted_at=2026-06-07T16:30 UTC, n_decisions=0, global approval_rate=0.5 (uninformative prior), features={}. Correct: it requires chat_actions status IN ('confirmed','denied') AND resolved_by IS NOT NULL (operator_model.py:70-74) and 
+WORKING: 6 items
+  + Registry hygiene is clean: 1 shadow_production (equities_v8_use_meta_features_2026-05-31), 7 production (incl. economics_bayesian_v3 re-promoted tonight — confirmed status=producti
+  + #823 deployed on gmk (commit 5ed75f2f in gmk log): SIBYL_TEST_MODE gate + idempotent auto-promote. No new PROMOTE/auto_promotion pollution since 2026-06-04.
+  + Crypto soak mechanics genuinely complete per ADR-004 §7 instrumentation: 30/28 clock, 262/100 settlements, positions_ledger broker_reconciled_ts fresh (<1h). Crypto settlements sti
+  + EquityTournament restraint is correct, not stuck: weekly synthesis 2026-06-07 (lesson 6845) shows challengers hyp-206..212 scored; v7-baseline-smoke leads (mean_ic 0.069) but is no
+BROKEN:
+  ✗ [blocking] The shadow→live operator gate is a dead end: /promote_from_shadow does not exist as a command anywhere (no def, no CLI, no MCP tool, no skill — only doc strings), and paper_soak's approval check reads
+      fix: Implement the operator flow: add a `sibyl model promote-from-shadow <domain>` CLI (or MCP/chat-ops action) that records a chat_actions row in a valid kind (add PROMOTION_APPROVAL to VALID_KINDS + migr
+  ✗ [degrading] Tomorrow-page promotion queue permanently stuck for all post-backfill candidates: equities_v9_20260510_fmpfix, _20260523, _20260530 have metrics = {} in PG model_registry, so promotion_gate.decide() a
+      fix: Make the v9 retrain/registration path persist walk-forward metrics into model_registry.metrics on PG register (and backfill the 3 existing candidates from their training artifacts); have the Tomorrow 
+  ✗ [degrading] Canary-metric key mismatch blinds the gate to IC for equities: _CANARY_METRICS = ('ic','sharpe','hit_rate') but equities registry rows store 'rank_ic'/'rank_ic_ir' — the gate effectively judges equiti
+      fix: Add a metric-alias map in decide() or at the portal call site (portal_routes.py:6783-6786): rank_ic→ic, rank_ic_ir→sharpe-equivalent, per-domain configurable.
+  ✗ [degrading] ADR-004 §7 '100+ settlement events' is structurally unsatisfiable for equities — the only domain that actually has a real shadow model. Equities value-ledger books have emitted 0 sibyl_events channel=
+      fix: Define an equities-specific evidence criterion in paper_soak (count realized trims/rebalances or weekly Festina scoring rounds against a target) instead of channel='settlement' rows.
+  ✗ [degrading] Test-pollution rows still in prod PG awaiting the C3 purge (#823 gated future writes, did not delete): 88 PROMOTE chat_actions (requested_by='auto:tournament', 8 fixture ids, 2026-05-02..06-04) + 92 a
+      fix: Run the operator-approved one-time DELETEs from audit finding 31, extended to the 2026-04-27 lessons (filter on the 8 fixture model ids, all dates, not just June); re-verify alpha-funnel headline drop
+  ✗ [degrading] Genuine promotion requests die silently: the single real PROMOTE chat_action ever (equities_v9_20260509, auto:retrain-taskflow, 2026-05-09) expired with no operator decision, and the one real shadow p
+      fix: Route manual promotions through a recording path (model_promote_impl in cli/models_cli.py:189 should also write a lesson + resolved chat_action), and alert on PROMOTE expiry instead of silent lapse so
+  ✗ [degrading] MLB soak cannot progress: settlement events stopped 2026-05-24 (30/100 after 30 days of soak) and positions_ledger reconciliation is STALE — mid-season, games are settling daily in reality, so this is
+      fix: Investigate the MLB settlement emitter (same class as the #812 settlements.jsonl→validator_outcomes per-domain poller fix that revived economics) and the MLB broker reconcile cadence.
+  ✗ [degrading] Daily lessons-synthesis routine failing two days running (feeds the very synthesizer signal the promotion decision relies on): outcome=fail on 2026-06-08 (n=200) and 2026-06-09 (n=189); weekly synthes
+      fix: Pull the 14-daily-lessons-synthesis routine logs on gmk for the 06-08/06-09 runs to classify (LLM call failure vs timeout) — owned by the synthesizer arm but cross-noted here.
+IMPROVEMENTS:
+  → Answer to 'what would /promote_from_shadow do for crypto today': literally nothing — the command doesn't exist, and even a manual `sibyl model promote` would leave paper_soak approval=pending forever (PROMOTION_APPROVAL has no writer and is
+  → Reconciliation of the crypto signals: the 34.7%/35.9% win% is NOT a reason to block by itself (book is +69.7% realized; bracket-ladder structure makes low trade-level win% expected), but the ADR-004 §7 gate has NO performance/calibration cr
+  → Implement audit finding 59 (paper_soak.py:92-118): a READY_FOR_APPROVAL verdict when approval is the only blocker, so crypto's state is distinguishable from a domain 20 days behind and the 'promotion-ready 0' header stops lying.
+  → Make promotion_gate.decide() failure modes diagnosable: distinguish 'candidate registered without metrics' (data bug) from 'metrics present but no key overlap' (schema mismatch) — today both collapse into the same REJECT string, which is wh
+  → Seed OperatorModel: backfill the operator's real historical decisions (v8c demote, v8_use_meta_features promote, economics_bayesian_v3 re-promote, v9 candidate WAITs) as resolved chat_actions so the advisory profile starts from actual opera
+  → Set DATABASE_URL in /etc/sibyl/env (or fix the runbook): `psql "$DATABASE_URL"` on gmk currently connects to an EMPTY local-socket 'sibyl' database, not the docker TimescaleDB on 127.0.0.1:5432 — any diagnostic following the documented inca
+
+==========================================================================================
+ARM 5 — Retraining arms (autopilot train→eval→promote, crypto 6h retrain, sports weekly, equities challengers, DL experts)  — SPINNING: partial
+THROUGHPUT:
+  · Autopilot retrain: 0 successful retrains EVER. data/audit_trail.jsonl has 15 autopilot_retrain events total, ALL decision=train_failed + dry_run=true, last 2026-05-05T12:59Z. Latest unit attempt Sat 2026-06-06 22:03:33 EDT exited 127 in 22ms CPU (uv not on root PATH, audit F#37).
+  · Autopilot canary: ALIVE, 337 audit events, daily; last 2026-06-09T06:00:47Z = 6 domains 'no_shadow' + equities 'hold' (shadow equities_v8_use_meta_features 1.23wk old, needs >=4wk).
+  · Crypto on-freshness retrain: ALIVE at ~6-7h cadence — 12 models registered in the 73h window 2026-06-06 22:01Z -> 2026-06-10 00:01Z (crypto_20260610_0000 latest, tonight, exit 0, 4min31s CPU). PG: 123 crypto status='experimental' rows; production crypto_v16b unchanged (trained_at
+  · Equities weekly retrain: ALIVE — sibyl-retrain-equities last success Sat 2026-06-06 12:36:41 EDT (exit 0, 40min27s CPU, 7.7G mem); registered equities_v9_20260606 experimental at 2026-06-06 16:36Z. v7 production trained 2026-04-12 (59d, frozen by policy); shadow v8 registered 202
+  · DL-experts weekly retrain (crypto v17 cohort): ALIVE — sibyl-retrain-dl-experts last success Sun 2026-06-07 06:46:36 EDT (exit 0, 8h54m CPU). Feeds the crypto research tournament: 6 active challengers (v17 cohort + v16b_baseline), 12 rounds, latest round ICs 0.744-0.752 at n_obs 
+  · Tournament rounds: all 7 sibyl-tournament-round@<domain> timers fired Mon 2026-06-08 02:33-02:58 EDT, crypto exit 0 in 6.6s. research_queue TOURNAMENT_RUN tickets last 30d: 29 completed / 2 failed / 2 queued.
+  · Sports retrains: sibyl-retrain-mlb failed 2026-06-06 22:09:06 EDT (exit 1, 12ms CPU), sibyl-retrain-nhl failed 22:36:28 EDT (exit 1, 10ms CPU) — die before the trainer starts. Last real sports models: NHL nhl_v1 registered 2026-05-25 18:55Z (manual retry; dir mtime May 26 02:08);
+  · Pretrain timers: sibyl-pretrain-{crypto,equities} 'SUCCESS' nightly but 34-35ms CPU / 7.5M mem = no-op; only encoder artifact on gmk is models/crypto_v15b/pretrained_encoder.pt mtime Apr 19 — no encoder refresh in 51 days despite daily green exits.
+  · Fix in flight: dispatch_tasks #28 (F#37 User=sibyl/HOME/absolute-uv fix for the 3 dead system units) status=in_progress, claimed 2026-06-10 00:21:36Z. economics_bayesian_v3 re-promotion confirmed: model_registry updated_at 2026-06-09 23:55Z.
+WORKING: 6 items
+  + Equities challenger arm end-to-end: weekly LambdaRank retrain (Sat) -> registers v9 challenger in PG (equities_v9_20260606 on 06-06) -> daily autopilot canary evaluates the shadow 
+  + Crypto DL-expert arm end-to-end: weekly sibyl-retrain-dl-experts (8h54m, exit 0 Jun 7) -> v17 cohort challengers scored weekly by sibyl-tournament-round@crypto (12 rounds, n_obs 27
+  + Crypto on-freshness PRODUCER mechanics: hourly timer + parquet-freshness gate trains cleanly every ~6-7h, registers in PG, exports registry JSON, notifies — the producer half is he
+  + F11 walk-forward backtesters (#726) are correctly WIRED in code: src/sibyl/autopilot/retrain_loop.py imports sibyl.backtesting.winprob.winprob_metrics (line 463-465) and dispatches
+BROKEN:
+  ✗ [blocking] sibyl-autopilot-retrain has NEVER successfully retrained anything — the ADR-005 train->eval->gate->shadow loop (and therefore the F11 backtesters in production) has never executed. All 15 historical a
+      fix: Land dispatch task #28 (in_progress since 2026-06-10 00:21Z): add User=sibyl + Environment=HOME=/home/sibyl + PATH with /home/sibyl/.local/bin and absolute /home/sibyl/.local/bin/uv in deploy/systemd/
+  ✗ [blocking] MLB + NHL weekly retrains dead at exec: retrain_sports_weekly.sh aborts under `set -u` because $HOME is unset in the root system unit (UV_BIN="${SIBYL_UV_BIN:-$HOME/.local/bin/uv}"). No new MLB XGBoos
+      fix: Same dispatch #28 PR: User=sibyl + HOME in both unit files, plus the defensive ': "${HOME:=/home/sibyl}"' in retrain_sports_weekly.sh (feedback_systemd_root_no_home pattern).
+  ✗ [blocking] NFL weekly train fails every week in the offseason: trains for ~4 min then dies with empty val_season (current-year 2026 has no completed games — audit F#38); models/game_outcome_v2 has never been wri
+      fix: Offseason-aware fallback in the train nfl path (val_season = max season with completed games, or exit 0 with explicit 'offseason skip') per audit F#38 TODO; stopgap: pin --seasons 2022-2025 --val-seas
+  ✗ [degrading] Crypto 6h retrain is train-and-forget: 123 experimental crypto_YYYYMMDD_HHMM models with ZERO consumers. The research tournament sources challengers only from hypothesis tickets + registered specs (v1
+      fix: Close the loop one of two ways: (a) after the F#37 fix, change autopilot run_once for crypto to EVALUATE the newest on-freshness registry entry (walk-forward vs production + promotion_gate) instead of
+  ✗ [degrading] Daily encoder pretrain (crypto + equities) is a silent no-op that reports SUCCESS: pretrain_runner.py catches the OSError from missing uv (root context) and main() returns 0 for subprocess_failed — no
+      fix: Make main() exit non-zero on status in {subprocess_failed, oserror} so systemd reds out honestly; include these two units in the dispatch #28 root/uv fix (absolute uv path or User=sibyl) so the subpro
+  ✗ [degrading] sibyl-retrain-dl-experts-equities (v8h overlay weekly retrain) is installed but disabled and has never run — equities DL challengers never refresh, while the crypto twin runs weekly.
+      fix: Decide intent and either `systemctl --user enable --now sibyl-retrain-dl-experts-equities.timer` or document the park (audit F#45 pattern: record deliberate disables in deploy/README.md so audits stop
+  ✗ [degrading] Weather has NO retrain arm at all: no retrain unit exists, pretrain is a documented stub, and the F11 weather backtester is unimplemented, so even a fixed autopilot would report NO_BASELINE for weathe
+      fix: Ship the F11.weather walk-forward backtester (the one F11 sub-item left open per #726 memory) and add a weather retrain entry to the autopilot rotation; until then, weather_v2 is frozen by omission, n
+  ✗ [degrading] journald 500M cap (audit F#44) erases all retrain evidence within ~7h — every '-- No entries --' in this audit; weekly Saturday/Sunday train runs can never be post-mortemed from logs.
+      fix: Per F#44: raise SystemMaxUse / drop the chatty INFO httpx logging (which also leaks FMP apikey query params), or add `tee` file logs for the weekly train units like retrain_equities_weekly.sh already 
+IMPROVEMENTS:
+  → Per-domain verdict to publish on the alpha-health panel: LIVE arms = equities (weekly LambdaRank + v9 challengers + canary), crypto-DL v17 cohort (weekly -> tournament). PRODUCER-ONLY = crypto XGBoost (6-7h trains, no evaluator; production 
+  → After dispatch #28 lands, run one supervised `sibyl autopilot retrain --domain nhl` non-dry-run on gmk: the 2026-05-04 history shows the next failure layer ('Trainer succeeded but no new model entry found in registry') predates the PG regis
+  → Deduplicate training compute: when autopilot retrain comes alive for crypto it will train its OWN candidate via _TRAIN_COMMANDS every Sunday while on-freshness already trains 3-4x/day. Point run_once at the newest registry entry (train-if-s
+  → The autopilot canary's hit_rate lookup reads data/tournament/leaderboard_latest.json by model_id and is starved (zero filled recs ever — audit doc line 210). Even once the equities shadow passes 4 weeks, the canary_metric may have no observ
+  → Add a 'last successful train per domain' freshness row to the ops dashboard sourced from model_registry max(registered_at) per domain — every dead arm in this audit was invisible because failure evidence lived only in 7h-rotating journals w
+
+==========================================================================================
+ARM 6: Meta-learning — lessons, synthesizers, playbooks, kill-switch investigator, auto-dev loop  — SPINNING: partial
+THROUGHPUT:
+  · Lessons 14d (PG, created_at > now()-14d): 2888 total — 1913 (66.2%) kind=routine_outcome source=auto:positions-reconcile (~137/day, one per ~10.5-min reconcile cycle), 554+16 auto:pipeline_audit(+probe) (19.7%) => ~86% automated heartbeat/audit noise. Signal: 133 anomaly_subscrib
+  · Architect page understates: 7d PG truth is 1013 routine_outcome / 403 manual / 149 anomaly / 7 synthesis (vs page's 678/255/62/5).
+  · Daily synthesizer: 26 ok / 2 fail over last 28 runs — fail 2026-06-08 ('fail (n=200)', lesson 7063) and 2026-06-09 ('fail (n=189)', lesson 7252; unit failed 10:40 EDT, exit 1 = audit F#41 claude transient + ollama too slow). ~93% success.
+  · Weekly synthesizer: 4/4 Sundays ok (05-17, 05-24, 05-31, 06-07) but DOUBLE-FIRED every Sunday (2 runs ~15s apart, e.g. lessons 6843+6845 at 16:00:42/16:00:47 UTC) — spawned 3+5=8 hypotheses on 06-07 incl. duplicates (tickets 1477+1480 'short-interest-squeeze-pressure' same minute
+  · Hypothesis loop: 74 HYPOTHESIS queued (40 = origin=weekly_synthesis domain=equities, i.e. convertible), 13 completed EVER. Zero hypotheses from the last 4 weekly runs reached a tournament round. Last conversion 2026-06-03: 05-02-cohort tickets 206/209 → TOURNAMENT_RUN 1355/1358 (
+  · PlaybookStore (migration 025): 0 rows ever. sibyl-playbook-synthesis.service ran Sun 06-07 12:30 EDT exit 0, 2.358s CPU (no LLM call = nothing distillable). 0 SKILL.md playbook exports (skills/ has only the 10 hand-written operator skills). Auto-deprecation has never had anything
+  · Kill-switch investigator: unit active (PID 1390961, restarted 20:28:44 EDT tonight), LISTEN sibyl_kill_switch + heartbeat wired. 4 investigations since 06-05 (trips 382 drawdown, 391/461/553 reconciliation_escalation); 553 (06-07 20:55, last) = 'LLM unavailable: claude --print AN
+  · Auto-dev dispatch: historical 22/22 tasks completed with merged PRs (#699-#723, #756, #764; 20 drained in 3.3h on 06-04, ~10 min/task). Tonight (tasks 23-30, enqueued 23:32 UTC): 23/27/29 status=failed retry_count=2 BUT each actually produced a PR (#821 merged, #828 draft, #829 d
+  · Test pollution confirmed excluded: all 32 auto_promotion lessons in 14d are the 2026-06-04 m_plain/m_loose/m_dlok/v7-orphan burst (#823 fixed tonight); zero genuine auto-promotions in 14d.
+WORKING: 6 items
+  + LessonsStore capture path: live and high-volume (2888 rows/14d across 22 kind×source pairs, latest 2026-06-10 00:33 UTC); reconcile breach-alerting works (clean=confidence 1.0, bre
+  + Daily + weekly synthesizers run on schedule and write synthesis lessons + auto-enqueue HYPOTHESIS tickets (weekly 4/4 Sundays over 4 weeks; daily 26/28).
+  + Hypothesis→tournament bridge EXISTS and has closed the loop end-to-end at least once: tickets 206/209 (05-02) → challengers hyp-206/hyp-209 → TOURNAMENT_RUN 1355/1358 → scored 06-0
+  + Kill-switch investigator daemon: alive, LISTEN wiring confirmed in journal, 24h dedup behaving as designed, produces substantive analyses (461.response.md is a competent 4KB root-c
+BROKEN:
+  ✗ [blocking] Hypothesis→tournament conversion frozen since 06-03: 40 convertible (weekly_synthesis × equities) HYPOTHESIS tickets queued, daily converter converts 0. EquityTournament is at max_active=10 capacity (
+      fix: Make capacity skips non-blocking: either terminal-fail register_failed:capacity tickets with auto-requeue when a slot frees, or skip-without-claiming (peek past them), AND retire the 9 identically-sco
+  ✗ [blocking] PlaybookStore has 0 rows ever — both trajectory sources are structurally empty: (a) _gather_ksi_trajectories requires packet.pr_url and the KSI has never produced a PR (all 4 packets pr_url=None); (b)
+      fix: Populate caused_by_ticket_id in the lesson writers that close tickets (anomaly_to_ticket completion path, lessons_settlement_writeback, research-routine outcome lessons), and/or let playbook synthesis
+  ✗ [degrading] Dispatch worker double-PR collision + worktree-retry burn: tonight's briefs instruct the claude session to 'open a PR (do NOT merge)', the session does so, then worker._open_pr runs its own gh pr crea
+      fix: In _open_pr, on failure run gh pr view --head <branch> --json url and adopt an existing PR as success; in _make_worktree, detect/remove-or-reuse an existing worktree+branch on retry; honor the drain p
+  ✗ [degrading] Listener restarts orphan in-flight tasks as in_progress forever: post-merge deploy restarts (19:54/20:03/20:04/20:28 EDT during #821-#827) SIGTERM'd the worker mid-claude-run; tasks 24/25/26/28 are st
+      fix: Add a stale-claim sweep (in_progress AND claimed_at < now()-2h AND no live worker session → requeue) to dispatch reconcile, and/or SIGTERM handler in worker that requeues the current task; tonight, ma
+  ✗ [degrading] Noise drowns signal in the synthesis input and nothing downsamples: 66% of lessons are positions-reconcile heartbeats (86% counting pipeline_audit), and the weekly synthesizer reads list_recent(days=7
+      fix: Exclude clean routine_outcome heartbeats from the synthesis query (or roll them up into one daily aggregate lesson at write time in scripts/positions_reconcile.py — keep breaches verbatim), and raise/
+  ✗ [degrading] Weekly synthesizer double-fires every Sunday (two full runs ~15s apart: systemd sibyl-lessons-weekly-synth at Sun 12:00 EDT plus a second runner with the same gmk:13-weekly-lessons-synthesis source), 
+      fix: Identify the second trigger (audit_unit_drift.py cross-scope check + OpenClaw routine 13 schedule) and remove one; add a same-day idempotency guard in the synthesizer (skip if a synthesis lesson exist
+  ✗ [degrading] OPS_TICKET is a write-only sink: 105 queued (all created within 14d, 54 from the KSI kill_switch_no_playbook bridge), 0 ever claimed — the KSI's main escalation output goes nowhere, so kill-switch kno
+      fix: Wire an OPS_TICKET consumer — simplest: a dispatch-queue converter that turns deduped OPS_TICKETs into auto-dev dispatch tasks (the one loop segment proven to ship PRs), with a daily cap and operator-
+  ✗ [cosmetic] Daily synthesizer failed the last 2 mornings (claude CLI transient, ollama fallback too slow — audit F#41), and the same LLM-unavailability nulled KSI investigation 553 on 06-07.
+      fix: Per audit F#41: longer ollama timeout or smaller fallback model + retry-with-backoff on the claude CLI; alert after 2 consecutive failures instead of silently writing a fail lesson.
+  ✗ [cosmetic] Architect page lesson counts understate PG truth ~2x (678/255/62/5 vs actual 7d 1013/403/149/7), so the operator's view of meta-loop volume is wrong.
+      fix: Make the architect page compute kind counts via SQL aggregate over the window instead of counting a row-limited fetch.
+IMPROVEMENTS:
+  → Unblock the single highest-leverage chokepoint first: free EquityTournament slots (retire the 9 identical-IC challengers) and make capacity skips non-claiming — 40 queued equities hypotheses convert within days and the synth→tournament flyw
+  → Route OPS_TICKETs and KSI no-fix outcomes into the dispatch queue: dispatch is the only meta-loop segment with a proven ship rate (25 PRs), while KSI/playbooks/OPS_TICKET are analysis dead-ends. A converter (deduped, capped, auto-dev-labele
+  → Write-time noise rollup: emit ONE daily aggregated positions-reconcile lesson (n_cycles, n_breaches) instead of 137/day heartbeats — cuts lessons volume ~66%, makes the 500-row synthesis window cover a real week, and stops every weekly synt
+  → Populate lessons.caused_by_ticket_id at ticket-completion time (one-line change in each completing routine) — it is the entire gate between 'tickets complete' and 'playbooks exist'; with it, the already-built playbook synthesis/auto-depreca
+  → Add throughput SLOs to the meta-loop itself: alert when (a) hypothesis conversions=0 for 7d with backlog>10, (b) playbooks table empty after N synthesis runs with trajectories>0, (c) OPS_TICKET queued grows >20/wk with 0 claims, (d) dispatc
+  → Honest verdict for the operator: the meta-loop is real at the edges (capture, synthesis cadence, dispatch shipping) but the middle is clogged — every fix that actually merged in 14d traces to operator sessions or operator-enqueued dispatch 

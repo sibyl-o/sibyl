@@ -203,6 +203,123 @@ def model_promote_impl(model_id: str, to_status: str) -> None:
         console.print(f"[dim]{old_prod.model_id} -> deprecated[/]")
 
 
+def model_promote_from_shadow_impl(
+    domain: str,
+    *,
+    model_id: str | None = None,
+    force: bool = False,
+    promote_registry: bool = False,
+    dry_run: bool = False,
+) -> None:
+    """Operator shadow→live sign-off for a domain (ADR-004 §7 / ADR-005).
+
+    Records a ``PROMOTION_APPROVAL`` chat-action that the paper-soak board
+    reads as ``approval='approved'`` — the missing exit that left every
+    domain stuck at WAITING even after passing the measurable gates.
+
+    Safety: refuses unless the domain's soak verdict is READY or
+    READY_FOR_APPROVAL, so the operator can't approve a domain still behind
+    on the clock / settlement-count / reconciliation gates. ``--force``
+    overrides (logged in the approval payload).
+
+    ``--promote-registry`` additionally flips the domain's shadow_production
+    model to ``production`` in the registry; off by default because the
+    approval (live routing) and the registry lifecycle status are distinct
+    concerns and clobbering a frozen production model (e.g. equities v7)
+    should be deliberate.
+    """
+    from sibyl.models.registry import ModelRegistry
+    from sibyl.monitoring.paper_soak import PaperSoakProgress
+
+    registry = ModelRegistry()
+
+    # Resolve the shadow candidate (informational — the approval is
+    # domain-level; a domain can be live-routed without a distinct shadow).
+    shadow = registry.get_shadow_production(domain)
+    resolved_model_id = model_id or (shadow.model_id if shadow else None)
+
+    # Compute the soak verdict to gate the approval.
+    try:
+        report = PaperSoakProgress().report_one(domain)
+    except Exception as exc:  # noqa: BLE001 — surface, don't crash
+        console.print(f"[red]Could not compute soak report for '{domain}': {exc}[/]")
+        raise typer.Exit(1) from exc
+
+    verdict = report.gate_verdict
+    console.print(
+        f"[bold]{domain}[/] soak verdict: [bold]{verdict}[/] "
+        f"(clock {report.days_elapsed}/{report.days_target}, "
+        f"events {report.settlement_events}/{report.events_target}, "
+        f"reconciliation {report.reconciliation_status})"
+    )
+    if report.blockers:
+        for b in report.blockers:
+            console.print(f"  [yellow]· {b}[/]")
+
+    if verdict == "LIVE":
+        console.print(f"[green]{domain} is already live-routed; nothing to do.[/]")
+        return
+
+    approvable = verdict in ("READY", "READY_FOR_APPROVAL")
+    if not approvable and not force:
+        console.print(
+            f"[red]Refusing: {domain} verdict is {verdict}, not READY/READY_FOR_APPROVAL. "
+            f"Pass --force to override (the override is recorded in the audit trail).[/]"
+        )
+        raise typer.Exit(1)
+
+    if dry_run:
+        console.print(
+            f"[dim]dry-run: would record PROMOTION_APPROVAL for {domain} "
+            f"(model_id={resolved_model_id}, forced={force and not approvable})"
+            + (", promote-registry shadow→production" if promote_registry else "")
+            + "[/]"
+        )
+        return
+
+    # Record the operator sign-off — the PROMOTION_APPROVAL chat-action.
+    from sibyl.chat_ops.actions import ChatActions
+
+    payload_extra = {
+        "verdict_at_approval": verdict,
+        "days_elapsed": report.days_elapsed,
+        "settlement_events": report.settlement_events,
+        "reconciliation_status": report.reconciliation_status,
+        "forced": bool(force and not approvable),
+    }
+    try:
+        action_id = ChatActions().record_promotion_approval(
+            domain,
+            model_id=resolved_model_id,
+            payload_extra=payload_extra,
+        )
+    except Exception as exc:  # noqa: BLE001
+        console.print(f"[red]Failed to record promotion approval: {exc}[/]")
+        raise typer.Exit(1) from exc
+
+    console.print(
+        f"[green]✓ approved {domain} for promotion[/] "
+        f"(chat_action #{action_id}, model_id={resolved_model_id or '—'})"
+    )
+
+    if promote_registry:
+        if shadow is None:
+            console.print(
+                f"[yellow]--promote-registry skipped: no shadow_production model for {domain}.[/]"
+            )
+        else:
+            old_prod = registry.get_production(domain)
+            registry.promote(shadow.model_id, "production")
+            console.print(f"[green]{shadow.model_id}[/] -> [bold]production[/]")
+            if old_prod and old_prod.model_id != shadow.model_id:
+                console.print(f"[dim]{old_prod.model_id} -> deprecated[/]")
+
+    console.print(
+        "[dim]paper-soak will now read approval=approved for this domain. "
+        "Live order routing remains gated until a live-routing signal is wired.[/]"
+    )
+
+
 def model_tag_impl(model_id: str, tags: list[str], *, remove: bool = False) -> None:
     """Add or remove free-form tags on a model entry.
 

@@ -30,8 +30,10 @@ Design notes
   window, ``stale`` beyond it, ``unknown`` when the domain has no reconciled
   rows. (Was a hardcoded ``unknown`` stub through 2026-06-03.)
 * Approval status reads ``chat_actions`` for the most recent
-  ``kind='PROMOTION_APPROVAL'`` row resolved for the domain (or ``None`` if
-  no chat-actions infra is wired).
+  ``kind='PROMOTION_APPROVAL'`` row for the domain — ``approved`` when its
+  status is ``confirmed`` (the operator's ``sibyl model promote-from-shadow``
+  sign-off, recorded by ``ChatActions.record_promotion_approval``), else
+  ``pending``. ``unknown`` if no chat-actions infra is wired.
 """
 
 from __future__ import annotations
@@ -81,7 +83,7 @@ class PaperSoakReport:
     reconciliation_status: str  # 'ok' | 'stale' | 'unknown'
     approval_status: str  # 'approved' | 'pending' | 'not_required' | 'unknown'
 
-    gate_verdict: str  # 'READY' | 'WAITING' | 'NOT_IN_SOAK' | 'LIVE'
+    gate_verdict: str  # 'READY' | 'READY_FOR_APPROVAL' | 'WAITING' | 'NOT_IN_SOAK' | 'LIVE'
     blockers: list[str]
 
 
@@ -103,19 +105,32 @@ def _verdict(
         return "LIVE", []
     if not in_soak:
         return "NOT_IN_SOAK", ["no shadow_production/production model registered"]
-    blockers: list[str] = []
+    # Split the measurable gates (clock/events/reconciliation) from the
+    # operator-approval gate so a domain that has earned promotion but only
+    # awaits the human sign-off renders READY_FOR_APPROVAL — distinct from a
+    # domain genuinely behind on the soak (WAITING). Without this, crypto sat
+    # in WAITING indistinguishable from a domain 20 days short, and the
+    # "promotion-ready" header counted it as 0 (dashboard audit F#60).
+    measurable_blockers: list[str] = []
     if days_elapsed is None or days_elapsed < SOAK_DAYS_TARGET:
         remaining = SOAK_DAYS_TARGET - (days_elapsed or 0)
-        blockers.append(f"clock: {remaining} day(s) remaining of {SOAK_DAYS_TARGET}")
+        measurable_blockers.append(f"clock: {remaining} day(s) remaining of {SOAK_DAYS_TARGET}")
     if settlement_events < SOAK_EVENTS_TARGET:
-        blockers.append(
-            f"events: {settlement_events} / {SOAK_EVENTS_TARGET}",
-        )
+        measurable_blockers.append(f"events: {settlement_events} / {SOAK_EVENTS_TARGET}")
     if reconciliation == "stale":
-        blockers.append("reconciliation: stale")
-    if approval == "pending":
+        measurable_blockers.append("reconciliation: stale")
+
+    approval_pending = approval == "pending"
+    blockers = list(measurable_blockers)
+    if approval_pending:
         blockers.append("approval: pending operator /promote_from_shadow")
-    return ("READY", []) if not blockers else ("WAITING", blockers)
+
+    if not blockers:
+        return "READY", []
+    if not measurable_blockers and approval_pending:
+        # Every measurable gate passed; the operator sign-off is the only thing left.
+        return "READY_FOR_APPROVAL", blockers
+    return "WAITING", blockers
 
 
 def _soak_start_from_registry(domain: str, registry: Any) -> tuple[datetime | None, bool]:
@@ -210,7 +225,13 @@ def _approval_status(domain: str, db: Any) -> str:
         return "unknown"
     if not row:
         return "pending"
-    return "approved" if row[0] == "resolved" else "pending"
+    # chat_actions terminal statuses are confirmed/denied/expired/consumed —
+    # an operator approval (record_promotion_approval) lands as 'confirmed'.
+    # The old code compared against 'resolved', which is NOT a valid status, so
+    # a genuine approval was always read back as 'pending' and the gate could
+    # never clear (2026-06-10 fix, paired with the PROMOTION_APPROVAL producer
+    # that previously did not exist).
+    return "approved" if row[0] in ("confirmed", "consumed") else "pending"
 
 
 # Reconcile cadence on gmk is every 10 min; 1h gives headroom for a missed tick
@@ -314,7 +335,9 @@ class PaperSoakProgress:
             reconciliation=reconciliation,
             approval=approval,
         )
-        if verdict == "READY":
+        if verdict in ("READY", "READY_FOR_APPROVAL"):
+            # Both count as "promotion-ready" for the dashboard header — the
+            # only difference is whether the operator sign-off is still pending.
             status = "ready"
 
         return PaperSoakReport(

@@ -55,7 +55,11 @@ class _FakeDb:
 
     def __init__(self) -> None:
         self.settlement_counts: dict[str, int] = {}
-        self.approvals: dict[str, str] = {}  # domain → 'resolved' | 'pending'
+        # domain → chat_actions.status of the latest PROMOTION_APPROVAL row.
+        # Valid statuses are pending/confirmed/denied/expired/consumed — an
+        # operator approval lands as 'confirmed' (NOT the phantom 'resolved'
+        # the consumer + this stub both used before 2026-06-10).
+        self.approvals: dict[str, str] = {}
         self.reconcile_ts: dict[str, datetime] = {}  # domain → newest broker_reconciled_ts
 
     def fetch_one(self, sql: str, params: tuple) -> tuple | None:
@@ -106,7 +110,7 @@ class TestPaperSoakReport:
         )
         db = _FakeDb()
         db.settlement_counts["nhl"] = SOAK_EVENTS_TARGET + 5
-        db.approvals["nhl"] = "resolved"
+        db.approvals["nhl"] = "confirmed"  # operator signed off (real status)
         soak = PaperSoakProgress(reg, db, domains=("nhl",), now=NOW)
         report = soak.report_one("nhl")
         # reconciliation is still "unknown" in the v1 schema — that's
@@ -114,7 +118,73 @@ class TestPaperSoakReport:
         # until a reconciler publishes a verdict event.
         assert report.gate_verdict == "READY"
         assert report.status == "ready"
+        assert report.approval_status == "approved"
         assert report.blockers == []
+
+    def test_ready_for_approval_when_only_approval_pending(self):
+        # All measurable gates pass; the operator sign-off is the only
+        # blocker → READY_FOR_APPROVAL (distinct from WAITING). This is
+        # exactly crypto's situation in the 2026-06-09 flywheel audit.
+        soak_start = (NOW - timedelta(days=SOAK_DAYS_TARGET + 1)).isoformat()
+        reg = _FakeRegistry(
+            [_FakeEntry(domain="crypto", status="shadow_production", registered_at=soak_start)]
+        )
+        db = _FakeDb()
+        db.settlement_counts["crypto"] = SOAK_EVENTS_TARGET + 100
+        db.reconcile_ts["crypto"] = NOW - timedelta(minutes=5)  # fresh → reconciled
+        # No approval row → approval='pending'
+        soak = PaperSoakProgress(reg, db, domains=("crypto",), now=NOW)
+        report = soak.report_one("crypto")
+        assert report.gate_verdict == "READY_FOR_APPROVAL"
+        assert report.status == "ready"  # counts toward "promotion-ready"
+        assert report.approval_status == "pending"
+        assert report.blockers == ["approval: pending operator /promote_from_shadow"]
+
+    def test_waiting_not_ready_for_approval_when_measurable_gate_fails(self):
+        # Approval pending AND a measurable gate short → plain WAITING, NOT
+        # READY_FOR_APPROVAL (don't advertise a domain as approvable when it
+        # hasn't earned it).
+        soak_start = (NOW - timedelta(days=5)).isoformat()  # under 28d
+        reg = _FakeRegistry(
+            [_FakeEntry(domain="crypto", status="shadow_production", registered_at=soak_start)]
+        )
+        db = _FakeDb()
+        db.settlement_counts["crypto"] = SOAK_EVENTS_TARGET + 100
+        soak = PaperSoakProgress(reg, db, domains=("crypto",), now=NOW)
+        report = soak.report_one("crypto")
+        assert report.gate_verdict == "WAITING"
+        assert any("clock" in b for b in report.blockers)
+
+    def test_confirmed_approval_clears_the_gate(self):
+        # The whole point of the fix: a 'confirmed' PROMOTION_APPROVAL row
+        # makes approval='approved' and the verdict READY (not stuck WAITING
+        # on the phantom 'resolved' status the old code compared against).
+        soak_start = (NOW - timedelta(days=SOAK_DAYS_TARGET + 1)).isoformat()
+        reg = _FakeRegistry(
+            [_FakeEntry(domain="crypto", status="shadow_production", registered_at=soak_start)]
+        )
+        db = _FakeDb()
+        db.settlement_counts["crypto"] = SOAK_EVENTS_TARGET + 100
+        db.reconcile_ts["crypto"] = NOW - timedelta(minutes=5)
+        db.approvals["crypto"] = "confirmed"
+        soak = PaperSoakProgress(reg, db, domains=("crypto",), now=NOW)
+        report = soak.report_one("crypto")
+        assert report.approval_status == "approved"
+        assert report.gate_verdict == "READY"
+
+    def test_denied_approval_reads_as_pending(self):
+        soak_start = (NOW - timedelta(days=SOAK_DAYS_TARGET + 1)).isoformat()
+        reg = _FakeRegistry(
+            [_FakeEntry(domain="crypto", status="shadow_production", registered_at=soak_start)]
+        )
+        db = _FakeDb()
+        db.settlement_counts["crypto"] = SOAK_EVENTS_TARGET + 100
+        db.reconcile_ts["crypto"] = NOW - timedelta(minutes=5)
+        db.approvals["crypto"] = "denied"
+        soak = PaperSoakProgress(reg, db, domains=("crypto",), now=NOW)
+        report = soak.report_one("crypto")
+        assert report.approval_status == "pending"
+        assert report.gate_verdict == "READY_FOR_APPROVAL"
 
     def test_production_status_is_not_live(self):
         # Registry status=production means the production MODEL, NOT live routing.
