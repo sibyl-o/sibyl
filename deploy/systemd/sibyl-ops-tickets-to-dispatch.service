@@ -1,0 +1,27 @@
+[Unit]
+Description=Sibyl OPS_TICKET → dispatch queue router
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Drains queued OPS_TICKETs (kill-switch no-playbook gaps + other operational
+# findings) into dispatch_tasks so the autodev worker investigates + opens a
+# fix PR. OPS_TICKET was a write-only sink (105 queued, 0 consumed — flywheel
+# audit #7c). Capped (--max-convert) + capacity-bounded (--max-active) +
+# deduped by signature so a backlog can't flood the single worker.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/ops_tickets_to_dispatch.py --max-convert 3
+TimeoutStartSec=300
+MemoryMax=512M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-ops-tickets-to-dispatch
+
+[Install]
+WantedBy=default.target
