@@ -109,6 +109,37 @@ if [ "$AUDIT_RC" -ne 0 ]; then
     exit 1
 fi
 
+# Dashboard went unreachable mid-sweep and didn't recover within the restart
+# window — the audit aborted on purpose (a deploy / daemon-reload likely landed
+# during the hourly run). The audit script emits a single distinct marker for
+# this; send ONE honest "unreachable" alert and do NOT parse per-page
+# regressions, which would be bogus connection-refused rows. (2026-06-09 20:02
+# EDT incident: a post-merge dashboard restart mid-sweep produced a 15-phantom-
+# regression Telegram alert with zero real findings.) Marker string is kept in
+# sync with UNREACHABLE_MARKER in scripts/dashboard_visual_audit.py.
+if grep -qF "DASHBOARD UNREACHABLE MID-AUDIT" "$TMP_OUT"; then
+    echo "[$(date -u +%FT%TZ)] dashboard unreachable mid-audit — sending distinct alert"
+    LAST_ALERT_TS=0
+    [ -r "$LAST_ALERT_STATE" ] && LAST_ALERT_TS=$(cat "$LAST_ALERT_STATE" 2>/dev/null || echo 0)
+    if [ $((NOW - LAST_ALERT_TS)) -lt "$ALERT_COOLDOWN_S" ]; then
+        echo "[$(date -u +%FT%TZ)] unreachable alert suppressed (cooldown)"
+        exit 0
+    fi
+    if ! command -v telegram_notify >/dev/null 2>&1; then
+        # shellcheck disable=SC1091
+        source "$REPO/scripts/lib/telegram_notify.sh"
+    fi
+    SIBYL_TELEGRAM_FAST=1 telegram_notify "sibyl-dashboard-audit-hourly" \
+        "⚠️ dashboard unreachable mid-audit — sweep aborted, no per-page regressions (a deploy/restart likely landed during the hourly audit)." || {
+        echo "[$(date -u +%FT%TZ)] telegram_notify failed"
+        exit 1
+    }
+    mkdir -p "$AUDIT_ROOT"
+    echo "$NOW" > "$LAST_ALERT_STATE"
+    echo "[$(date -u +%FT%TZ)] unreachable alert sent"
+    exit 0
+fi
+
 # Extract regressions from script output. The line format is
 # "[audit] REGRESSIONS vs baseline (<ts>): <N>"
 REG_COUNT=$(grep -E "^\[audit\] REGRESSIONS vs baseline" "$TMP_OUT" \
