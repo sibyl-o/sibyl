@@ -344,3 +344,9 @@ def test_settlement_key_is_contract_grained():
     # Legacy ts|cid keys normalize to the bare contract id.
     assert _normalize_key("2026-06-09T20:05:00+00:00|KXCPI-26MAR-T3.3") == "KXCPI-26MAR-T3.3"
     assert _normalize_key("KXCPI-26MAR-T3.3") == "KXCPI-26MAR-T3.3"
+    # Defensive: a contract_id containing '|' (none today) must NOT be
+    # truncated — the head isn't a timestamp, so the whole key is kept.
+    # A naive rsplit('|', 1)[-1] would alias "WEIRD|CID" → "CID".
+    assert _normalize_key("WEIRD|CID") == "WEIRD|CID"
+    # And a legacy prefix in front of a pipe-bearing cid keeps the full cid.
+    assert _normalize_key("2026-06-09T20:05:00+00:00|WEIRD|CID") == "WEIRD|CID"

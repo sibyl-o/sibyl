@@ -123,6 +123,38 @@ _RECON_AUTOCLEAR_CLEAN_ROUNDS = 2
 _CANONICAL_SETTLEMENTS_PATH = Path("logs/trading/settlements.jsonl")
 
 
+def _append_jsonl_locked(path: Path, line: str) -> None:
+    """Append one line to ``path`` under an exclusive advisory lock.
+
+    All paper daemons run from the same ``WorkingDirectory``, so they all
+    append to the one relative canonical ``settlements.jsonl``. A bare
+    ``open(a)+write`` is atomic only up to PIPE_BUF (~4 KB on Linux); a record
+    that ever exceeds that could interleave with another daemon's write and
+    corrupt a line. An exclusive ``flock`` serializes concurrent writers so a
+    fat record stays whole. Fail-soft: if locking is unavailable (e.g. an FS
+    that doesn't support flock) we still write — never drop the record. The
+    lock auto-releases when the fd closes.
+    """
+    import fcntl
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as f:
+        locked = False
+        try:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            locked = True
+        except OSError:
+            pass  # no flock support → fall back to PIPE_BUF-atomic bare append
+        try:
+            f.write(line)
+        finally:
+            if locked:
+                try:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+
+
 @dataclass
 class LiveTraderConfig:
     """Configuration for the live trader."""
@@ -1866,7 +1898,6 @@ class LiveTrader:
         from pathlib import Path as _Path
 
         out_path = _Path("data/validator_outcomes.jsonl")
-        out_path.parent.mkdir(parents=True, exist_ok=True)
         side = str(sig_data.get("side", "yes")).lower()
         outcome_correct = (("yes" in side) and outcome_yes) or (("no" in side) and not outcome_yes)
         now_iso = datetime.now(UTC).isoformat()
@@ -1887,8 +1918,12 @@ class LiveTrader:
             "realized_pnl_cents": int(realized_pnl_cents),
             "from_cache": False,
         }
-        with out_path.open("a") as fh:
-            fh.write(_json.dumps(row, default=str) + "\n")
+        # Locked append: data/validator_outcomes.jsonl is the SETTLEMENTS sink's
+        # sibling — written concurrently by all 5 paper daemons (and cohort
+        # runners per the bridge docstring), so it has the same >PIPE_BUF
+        # cross-process interleave exposure. Use the same flock helper (handles
+        # mkdir + fail-soft).
+        _append_jsonl_locked(out_path, _json.dumps(row, default=str) + "\n")
 
     # ------------------------------------------------------------------
     # Fill handling
@@ -2791,9 +2826,7 @@ class LiveTrader:
         line = json.dumps(record, default=str) + "\n"
         for path in targets:
             try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with open(path, "a") as f:
-                    f.write(line)
+                _append_jsonl_locked(path, line)
             except Exception:
                 logger.warning("Failed to write settlements.jsonl at %s", path, exc_info=True)
 
@@ -2989,6 +3022,11 @@ class LiveTrader:
                 # OUTSIDE the trade_logger gate (flywheel audit #4): a book with
                 # no trade_logger or an empty log_dir (NFL) must still land in the
                 # canonical sink the poller reads, else its tournament arm is dark.
+                # Note this is still INSIDE the `pnl is not None` gate by design:
+                # a settlement with no realized P&L isn't a scoreable prediction,
+                # so it belongs in `_settled_contract_ids` (no re-signal) but NOT
+                # in the projector's input. (`_settled_contract_ids.add` above is
+                # the unconditional half; the sink write is the scoreable half.)
                 record = {
                     "timestamp": datetime.now(UTC).isoformat(),
                     "contract_id": contract_id,
