@@ -82,14 +82,14 @@ def test_pages_directory_has_pages() -> None:
 # excludes it from the regression count.
 
 
-def _detail(page_errors: list[str]) -> dict:
+def _detail(page_errors: list[str], network_failures: list[dict] | None = None) -> dict:
     """A per-page ``*.detail.json`` payload, shaped like the real artifact
     (e.g. gmk data/dashboard-audit/<ts>/festina.detail.json)."""
     return {
         "url": "http://127.0.0.1:8271/  (#festina via App.navigate)",
         "console": [],
         "page_errors": page_errors,
-        "network_failures": [],
+        "network_failures": network_failures or [],
         "load_time_ms": 12,
         "xhr_calls": 0,
         "visible_chars": 0,
@@ -122,8 +122,66 @@ def test_classify_connection_refused_detail_is_incomplete(visual_audit_module, t
 def test_classify_real_page_error_is_error(visual_audit_module) -> None:
     """A genuine page error (not connection-refused) still classifies "error"."""
     mod = visual_audit_module
+    detail = _detail(["Uncaught TypeError: Cannot read properties of undefined (reading 'map')"])
+    assert mod.classify_page_detail(detail) == "error"
+
+
+def test_classify_never_settled_without_refusal_is_error(visual_audit_module) -> None:
+    """A settle timeout with NO connection-refused is a genuine hang → error
+    (the page really failed to load, not a restart)."""
+    mod = visual_audit_module
     detail = _detail(["page-root never settled within 4000ms (still showing 'Loading…')"])
     assert mod.classify_page_detail(detail) == "error"
+
+
+def test_classify_mid_fetch_refusal_is_incomplete(visual_audit_module) -> None:
+    """The re-audit 2026-06-10 case: a per-page DATA fetch is refused mid-sweep
+    (recorded in network_failures), so the page never settles (a page_errors
+    'never settled' string, NOT a refusal string). This must classify
+    "incomplete", not "error" — it was the phantom-regression the PR set out to
+    kill, just via the fetch path instead of the goto path."""
+    mod = visual_audit_module
+    detail = _detail(
+        page_errors=["page-root never settled within 4000ms (still showing 'Loading…')"],
+        network_failures=[{"url": "/api/portal/festina", "failure": "net::ERR_CONNECTION_REFUSED"}],
+    )
+    assert mod.classify_page_detail(detail) == "incomplete"
+
+
+def test_classify_bare_network_refusal_is_incomplete(visual_audit_module) -> None:
+    """A refused fetch with no page errors at all (page settled from cache) is
+    still incomplete — the server refused the socket, so the page's data is
+    suspect; never a clean 'ok'."""
+    mod = visual_audit_module
+    detail = _detail(
+        page_errors=[],
+        network_failures=[{"url": "/api/portal/x", "failure": "net::ERR_CONNECTION_REFUSED"}],
+    )
+    assert mod.classify_page_detail(detail) == "incomplete"
+
+
+def test_classify_real_error_plus_network_refusal_is_error(visual_audit_module) -> None:
+    """A genuine JS error alongside a network refusal is still error — a real
+    bug is never hidden behind a restart."""
+    mod = visual_audit_module
+    detail = _detail(
+        page_errors=["Uncaught TypeError: boom"],
+        network_failures=[{"url": "/api/x", "failure": "net::ERR_CONNECTION_REFUSED"}],
+    )
+    assert mod.classify_page_detail(detail) == "error"
+
+
+def test_severity_incomplete_for_mid_fetch_refusal(visual_audit_module) -> None:
+    """PageResult.severity() consults network_failures too: a never-settled page
+    with a refused fetch rolls up to 'incomplete', not 'error'."""
+    mod = visual_audit_module
+    r = mod.PageResult(
+        page="festina",
+        url="x",
+        page_errors=["page-root never settled within 4000ms (still showing 'Loading…')"],
+        network_failures=[{"url": "/api/portal/festina", "failure": "net::ERR_CONNECTION_REFUSED"}],
+    )
+    assert r.severity() == "incomplete"
 
 
 def test_classify_no_page_errors_is_ok(visual_audit_module) -> None:
@@ -223,22 +281,38 @@ def test_ensure_reachable_immediate_no_wait(visual_audit_module, monkeypatch) ->
     assert slept == [], "must not wait when the dashboard is already reachable"
 
 
-def test_ensure_reachable_recovers_after_one_wait(visual_audit_module, monkeypatch) -> None:
-    """Down on first probe, up after one restart-window wait → reachable."""
+def test_ensure_reachable_recovers_after_one_poll(visual_audit_module, monkeypatch) -> None:
+    """Down on first probe, up after one poll interval → reachable."""
     mod = visual_audit_module
     seq = iter([False, True])
     slept: list[float] = []
     monkeypatch.setattr(mod, "_dashboard_reachable", lambda *_a, **_k: next(seq))
     monkeypatch.setattr(mod.time, "sleep", lambda s: slept.append(s))
     assert mod._ensure_reachable_or_wait("http://127.0.0.1:8271") is True
-    assert slept == [mod.RESTART_RETRY_WAIT_S], "must wait exactly one restart window"
+    assert slept == [mod.RESTART_PROBE_INTERVAL_S], "one poll interval, not a fixed window"
 
 
-def test_ensure_reachable_still_down_after_retry_aborts(visual_audit_module, monkeypatch) -> None:
-    """Still down after the retry → False (caller aborts the sweep)."""
+def test_ensure_reachable_recovers_after_long_restart(visual_audit_module, monkeypatch) -> None:
+    """A deploy that takes longer than the old fixed 45s window still resumes
+    the sweep — the poll keeps probing and returns True the moment it recovers
+    (re-audit 2026-06-10: a migration-bearing deploy >45s used to false-alarm)."""
+    mod = visual_audit_module
+    # Down for 12 polls (60s > the old 45s window), then up.
+    seq = iter([False] + [False] * 12 + [True] + [True] * 50)
+    slept: list[float] = []
+    monkeypatch.setattr(mod, "_dashboard_reachable", lambda *_a, **_k: next(seq))
+    monkeypatch.setattr(mod.time, "sleep", lambda s: slept.append(s))
+    assert mod._ensure_reachable_or_wait("http://127.0.0.1:8271") is True
+    assert len(slept) == 13, "kept polling past one fixed window until recovery"
+
+
+def test_ensure_reachable_still_down_after_budget_aborts(visual_audit_module, monkeypatch) -> None:
+    """Still down after the full poll budget → False (caller aborts the sweep)."""
     mod = visual_audit_module
     slept: list[float] = []
     monkeypatch.setattr(mod, "_dashboard_reachable", lambda *_a, **_k: False)
     monkeypatch.setattr(mod.time, "sleep", lambda s: slept.append(s))
     assert mod._ensure_reachable_or_wait("http://127.0.0.1:8271") is False
-    assert slept == [mod.RESTART_RETRY_WAIT_S], "retries exactly once before giving up"
+    expected_polls = max(1, mod.RESTART_RETRY_WAIT_S // mod.RESTART_PROBE_INTERVAL_S)
+    assert len(slept) == expected_polls
+    assert all(s == mod.RESTART_PROBE_INTERVAL_S for s in slept)
