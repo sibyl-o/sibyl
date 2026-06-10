@@ -263,3 +263,84 @@ def test_end_to_end_projected_outcomes_score_a_round(tmp_path: Path):
     # Brier = mean((p - y)^2) over the 3 obs; ic = 1 - brier.
     expected_brier = ((0.9 - 1) ** 2 + (0.2 - 0) ** 2 + (0.6 - 1) ** 2) / 3
     assert abs(result.ic - (1.0 - expected_brier)) < 1e-9
+
+
+# ── flywheel audit #4: contract-grained dedup + .gz + legacy checkpoint ──
+
+
+def test_restart_resettlement_deduped_to_one_row(tmp_path: Path):
+    """A contract re-settled across restarts carries a fresh timestamp each
+    time; contract-grained dedup must collapse them to ONE outcome row instead
+    of inflating the Brier sample (the 11x economics duplication)."""
+    settlements = tmp_path / "settlements.jsonl"
+    outcomes = tmp_path / "validator_outcomes.jsonl"
+    _write_settlements(
+        settlements,
+        [
+            _settlement(contract_id="KXCPI-26MAR-T3.3", ts="2026-06-09T20:05:00+00:00"),
+            _settlement(contract_id="KXCPI-26MAR-T3.3", ts="2026-06-09T20:14:00+00:00"),
+            _settlement(contract_id="KXCPI-26MAR-T3.3", ts="2026-06-09T20:39:00+00:00"),
+        ],
+    )
+    counts = project_domain_settlements(
+        domain="economics", settlements_path=settlements, outcomes_path=outcomes
+    )
+    assert counts["domain_rows"] == 3
+    assert counts["written"] == 1  # not 3
+    assert counts["already_projected"] == 2
+    assert len(_read_outcomes(outcomes)) == 1
+
+
+def test_legacy_ts_pipe_cid_checkpoint_not_reprojected(tmp_path: Path):
+    """A checkpoint written under the legacy ``ts|cid`` grain must dedup against
+    the new contract-grained keys — no re-projection flood on changeover."""
+    settlements = tmp_path / "settlements.jsonl"
+    outcomes = tmp_path / "validator_outcomes.jsonl"
+    ckpt = tmp_path / "settlement_outcomes_ckpt_economics.json"
+    _write_settlements(
+        settlements,
+        [_settlement(contract_id="KXCPI-26MAR-T3.3", ts="2026-06-09T20:05:00+00:00")],
+    )
+    # Seed a legacy-format checkpoint key for this contract.
+    ckpt.write_text(json.dumps({"projected": ["2026-06-09T20:05:00+00:00|KXCPI-26MAR-T3.3"]}))
+    counts = project_domain_settlements(
+        domain="economics",
+        settlements_path=settlements,
+        outcomes_path=outcomes,
+        checkpoint_path=ckpt,
+    )
+    assert counts["written"] == 0
+    assert counts["already_projected"] == 1
+    assert not outcomes.exists() or len(_read_outcomes(outcomes)) == 0
+
+
+def test_reads_rotated_gz_archive(tmp_path: Path):
+    """Rows rotated into a .gz sibling must still be projected (MLB's 30 rows
+    were lost to rotation before the poller shipped)."""
+    import gzip
+
+    settlements = tmp_path / "settlements.jsonl"
+    outcomes = tmp_path / "validator_outcomes.jsonl"
+    # Live file has one fresh row; the archive holds an older one.
+    _write_settlements(settlements, [_settlement(contract_id="KXNHL-26-LIVE")])
+    gz = tmp_path / "settlements.jsonl.1.gz"
+    with gzip.open(gz, "wt") as fh:
+        fh.write(json.dumps(_settlement(contract_id="KXNHL-26-ROTATED")) + "\n")
+
+    counts = project_domain_settlements(
+        domain="economics", settlements_path=settlements, outcomes_path=outcomes
+    )
+    cids = {r["contract_id"] for r in _read_outcomes(outcomes)}
+    assert cids == {"KXNHL-26-LIVE", "KXNHL-26-ROTATED"}
+    assert counts["written"] == 2
+
+
+def test_settlement_key_is_contract_grained():
+    from sibyl.learning.settlement_outcome_projector import _normalize_key, _settlement_key
+
+    assert _settlement_key({"contract_id": "X", "timestamp": "t1"}) == "X"
+    assert _settlement_key({"contract_id": "X", "timestamp": "t2"}) == "X"  # ts-independent
+    assert _settlement_key({"timestamp": "t1"}) is None  # no contract
+    # Legacy ts|cid keys normalize to the bare contract id.
+    assert _normalize_key("2026-06-09T20:05:00+00:00|KXCPI-26MAR-T3.3") == "KXCPI-26MAR-T3.3"
+    assert _normalize_key("KXCPI-26MAR-T3.3") == "KXCPI-26MAR-T3.3"

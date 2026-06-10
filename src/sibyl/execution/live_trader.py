@@ -113,6 +113,15 @@ class ExecutionAlphaContext:
 # risk trips (drawdown/daily_loss/CVaR) are never auto-cleared.
 _RECON_AUTOCLEAR_CLEAN_ROUNDS = 2
 
+# Canonical settlements sink (flywheel audit 2026-06-09 #4). Every settled
+# contract is appended here regardless of the book's configured log_dir, so the
+# per-domain settlement poller (scripts/settle_binary_outcomes.py, default
+# logs/trading/settlements.jsonl → validator_outcomes.jsonl) sees EVERY domain.
+# Before this, weather books wrote to logs/trading_weather_*/ and NFL wrote
+# nowhere (log_dir=""), so their tournament rounds scored ic=None forever. Must
+# match the poller's DEFAULT_SETTLEMENTS_PATH.
+_CANONICAL_SETTLEMENTS_PATH = Path("logs/trading/settlements.jsonl")
+
 
 @dataclass
 class LiveTraderConfig:
@@ -761,6 +770,12 @@ class LiveTrader:
                 tracked_orders=tracked,
             )
             self._consecutive_checkpoint_failures = 0
+            # Persist the settled-contract set alongside the checkpoint so a
+            # restart doesn't forget what already settled and re-fill →
+            # re-settle → re-book PnL on an already-decided market (flywheel
+            # audit #4: e.g. KXCPI booked its loss 3x across restarts). Best-
+            # effort — a sidecar failure must never fail the real checkpoint.
+            self._save_settled_ids()
         except Exception:
             self._consecutive_checkpoint_failures += 1
             if self._consecutive_checkpoint_failures >= self._max_checkpoint_failures:
@@ -833,6 +848,9 @@ class LiveTrader:
 
     async def start(self) -> None:
         """Activate the strategy and wire executor callbacks."""
+        # Restore the settled-contract set before the first scan so a restart
+        # never re-fills/re-settles an already-decided market (flywheel audit #4).
+        self._load_settled_ids()
         await self._strategy.on_start()
 
         # Verify IPC schema compatibility with OCaml DX (if running).
@@ -2668,6 +2686,66 @@ class LiveTrader:
             except Exception:
                 logger.warning("Contract refresh error", exc_info=True)
 
+    def _settled_ids_path(self) -> Path | None:
+        """Sidecar file for the persisted settled-contract set, or None."""
+        if not self._config.checkpoint_path:
+            return None
+        return Path(self._config.checkpoint_path).parent / "settled_contracts.json"
+
+    def _save_settled_ids(self) -> None:
+        """Persist ``_settled_contract_ids`` next to the checkpoint (best-effort)."""
+        path = self._settled_ids_path()
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"settled": sorted(self._settled_contract_ids)}))
+        except Exception:
+            logger.debug("Failed to persist settled-contract set", exc_info=True)
+
+    def _load_settled_ids(self) -> None:
+        """Restore the settled-contract set at startup so the universe filter +
+        settler remember what already settled across restarts (flywheel audit #4)."""
+        path = self._settled_ids_path()
+        if path is None or not path.exists():
+            return
+        try:
+            data = json.loads(path.read_text())
+            ids = data.get("settled", []) if isinstance(data, dict) else []
+            self._settled_contract_ids.update(str(c) for c in ids)
+            logger.info("Restored %d settled-contract ids from %s", len(ids), path)
+        except Exception:
+            logger.warning("Failed to restore settled-contract set", exc_info=True)
+
+    def _append_settlement_record(self, record: dict[str, Any]) -> None:
+        """Append a settlement to the canonical sink + the per-book copy.
+
+        Always writes ``logs/trading/settlements.jsonl`` (what the per-domain
+        poller reads) so no book is invisible to the flywheel because of its
+        configured log_dir (flywheel audit #4). Also writes the per-book
+        ``<log_dir>/settlements.jsonl`` for back-compat when log_dir is set and
+        resolves to a different file. Each target is best-effort and isolated so
+        one unwritable path never drops the other.
+        """
+        targets = [_CANONICAL_SETTLEMENTS_PATH]
+        log_dir = self._trade_logger.config.log_dir if self._trade_logger else ""
+        if log_dir:
+            per_book = Path(log_dir) / "settlements.jsonl"
+            try:
+                same = per_book.resolve() == _CANONICAL_SETTLEMENTS_PATH.resolve()
+            except OSError:
+                same = str(per_book) == str(_CANONICAL_SETTLEMENTS_PATH)
+            if not same:
+                targets.append(per_book)
+        line = json.dumps(record, default=str) + "\n"
+        for path in targets:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with open(path, "a") as f:
+                    f.write(line)
+            except Exception:
+                logger.warning("Failed to write settlements.jsonl at %s", path, exc_info=True)
+
     def _settle_expired(self) -> None:
         """Settle any expired contracts held in PnL tracker.
 
@@ -2856,40 +2934,31 @@ class LiveTrader:
                         metadata=sig_data.get("metadata"),
                     )
 
-                    # Append to dedicated settlements.jsonl for evaluation pipeline
-                    log_dir = self._trade_logger.config.log_dir
-                    if log_dir:
-                        try:
-                            settle_path = Path(log_dir) / "settlements.jsonl"
-                            settle_path.parent.mkdir(parents=True, exist_ok=True)
-                            record = {
-                                "timestamp": datetime.now(UTC).isoformat(),
-                                "contract_id": contract_id,
-                                "outcome_yes": favorable,
-                                "realized_pnl_cents": pnl,
-                                "predicted_prob": sig_data.get("model_prob"),
-                                "side": sig_data.get("side", ""),
-                                "entry_price_cents": sig_data.get("price_cents", 0),
-                                "quantity": sig_data.get("quantity", 1),
-                                "edge_cents": sig_data.get("edge_cents", 0),
-                                "strategy": sig_data.get("strategy", ""),
-                                "domain": domain,
-                                "confidence": sig_data.get("confidence"),
-                                # Carry model_id so the per-domain settlement
-                                # poller (settle_binary_outcomes) attributes the
-                                # outcome row to the model that predicted it,
-                                # rather than the domain-level default.
-                                "model_id": sig_data.get("model_id")
-                                or self._config.tournament_model_id
-                                or None,
-                            }
-                            with open(settle_path, "a") as f:
-                                f.write(json.dumps(record, default=str) + "\n")
-                        except Exception:
-                            logger.warning(
-                                "Failed to write settlements.jsonl",
-                                exc_info=True,
-                            )
+                # settlements.jsonl for the evaluation pipeline. Built + written
+                # OUTSIDE the trade_logger gate (flywheel audit #4): a book with
+                # no trade_logger or an empty log_dir (NFL) must still land in the
+                # canonical sink the poller reads, else its tournament arm is dark.
+                record = {
+                    "timestamp": datetime.now(UTC).isoformat(),
+                    "contract_id": contract_id,
+                    "outcome_yes": favorable,
+                    "realized_pnl_cents": pnl,
+                    "predicted_prob": sig_data.get("model_prob"),
+                    "side": sig_data.get("side", ""),
+                    "entry_price_cents": sig_data.get("price_cents", 0),
+                    "quantity": sig_data.get("quantity", 1),
+                    "edge_cents": sig_data.get("edge_cents", 0),
+                    "strategy": sig_data.get("strategy", ""),
+                    "domain": domain,
+                    "confidence": sig_data.get("confidence"),
+                    # Carry model_id so the per-domain settlement poller
+                    # (settle_binary_outcomes) attributes the outcome row to the
+                    # model that predicted it, rather than the domain default.
+                    "model_id": sig_data.get("model_id")
+                    or self._config.tournament_model_id
+                    or None,
+                }
+                self._append_settlement_record(record)
 
                 if self._settlement_bus:
                     # Audit R-P1-1: thread the fill-time trace_id through to
