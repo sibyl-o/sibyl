@@ -71,6 +71,18 @@ run_remote() {
     ssh -o BatchMode=yes -o ConnectTimeout=5 "$REMOTE_HOST" "$@" 2>/dev/null
 }
 
+# Portal endpoints require BOTH auth layers even on localhost
+# (ops_dashboard two-layer auth): the Bearer middleware
+# (SIBYL_DASHBOARD_TOKEN) and require_role's X-API-Key — ANALYST
+# (read-only) suffices for every gate this script reads. Both secrets
+# live in /etc/sibyl/env; source it ON the remote and send the headers
+# from there, so neither crosses the wire or lands in argv here.
+remote_portal_get() {
+    run_remote "set -a; . /etc/sibyl/env 2>/dev/null; set +a; \
+curl -fsS -m 5 -H \"Authorization: Bearer \$SIBYL_DASHBOARD_TOKEN\" \
+-H \"X-API-Key: \$SIBYL_DASHBOARD_ANALYST_KEY\" \"localhost:8271$1\""
+}
+
 # GNU (linux) or BSD (mac) date → epoch seconds for YYYY-MM-DD.
 epoch_of() {
     date -d "$1" +%s 2>/dev/null || date -j -f "%Y-%m-%d" "$1" +%s 2>/dev/null
@@ -143,7 +155,7 @@ check_c4() {
         record C4 SKIP "issue half PASS (0 P1-C); halt-streak half skipped (--no-remote)"
         return
     fi
-    clock=$(run_remote "curl -fsS -m 5 localhost:8271/api/portal/v1_release_clock")
+    clock=$(remote_portal_get /api/portal/v1_release_clock)
     if [ -z "$clock" ]; then
         record C4 SKIP "issue half PASS (0 P1-C); $REMOTE_HOST v1_release_clock unreachable (ssh/curl/auth)"
         return
@@ -287,13 +299,18 @@ check_c12() {
         return
     fi
     local halts tripped shadow
-    halts=$(run_remote "curl -fsS -m 5 localhost:8271/api/portal/halts/active | jq -r '.count'")
+    halts=$(remote_portal_get /api/portal/halts/active | jq -r '.count' 2>/dev/null)
     if [ -z "$halts" ] || [ "$halts" = "null" ]; then
         record C12 SKIP "$REMOTE_HOST halts/active unreachable (ssh/curl/auth)"
         return
     fi
-    tripped=$(run_remote "curl -fsS -m 5 localhost:8271/api/portal/risk-gates | jq -r '[.layers[] | select(.currently_tripped == true)] | length'")
-    shadow=$(run_remote "/home/sibyl/sibyl/.venv/bin/sibyl model list --status shadow_production 2>/dev/null | grep -c shadow_production")
+    tripped=$(remote_portal_get /api/portal/risk-gates | jq -r '[.layers[] | select(.currently_tripped == true)] | length' 2>/dev/null)
+    # Env must be sourced (SIBYL_REGISTRY_BACKEND=pg — without it the CLI
+    # falls back to the gitignored JSON registry and reports 0 models),
+    # and rich truncates the status column ("shadow_produ…") so match the
+    # prefix, not the full word.
+    shadow=$(run_remote "set -a; . /etc/sibyl/env 2>/dev/null; set +a; \
+/home/sibyl/sibyl/.venv/bin/sibyl model list --status shadow_production 2>/dev/null | grep -c shadow_prod")
     if [ "$halts" -eq 0 ] && [ "${tripped:-1}" -eq 0 ] && [ "${shadow:-0}" -ge 1 ]; then
         record C12 PASS "0 active halts; 0 tripped risk layers; ≥1 shadow_production model ($shadow)"
     else
