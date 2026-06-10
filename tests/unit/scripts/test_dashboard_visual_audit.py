@@ -10,6 +10,7 @@ audited surface.
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -70,3 +71,174 @@ def test_pages_directory_has_pages() -> None:
     """Sanity: the pages directory exists and has > 10 page fragments."""
     found = list(_PAGES_DIR.glob("*.html"))
     assert len(found) >= 10, f"expected ≥10 page fragments under {_PAGES_DIR}, got {len(found)}"
+
+
+# ─── Connection-refused → "incomplete" classification (2026-06-09 incident) ──
+#
+# A post-merge sibyl-dashboard restart landed mid-sweep; 13 pages recorded
+# net::ERR_CONNECTION_REFUSED in 4-19ms and the hourly audit fired a
+# 15-regression Telegram alert with zero real regressions. The harness now
+# classifies a connection-refused-only page as "incomplete" (not "error") and
+# excludes it from the regression count.
+
+
+def _detail(page_errors: list[str]) -> dict:
+    """A per-page ``*.detail.json`` payload, shaped like the real artifact
+    (e.g. gmk data/dashboard-audit/<ts>/festina.detail.json)."""
+    return {
+        "url": "http://127.0.0.1:8271/  (#festina via App.navigate)",
+        "console": [],
+        "page_errors": page_errors,
+        "network_failures": [],
+        "load_time_ms": 12,
+        "xhr_calls": 0,
+        "visible_chars": 0,
+        "assertions_run": 0,
+        "assertion_failures": [],
+    }
+
+
+# The exact failure shape the incident produced: page.goto() raised while the
+# dashboard socket was refused mid-restart.
+_CONN_REFUSED_ERR = (
+    "navigation failed: Page.goto: net::ERR_CONNECTION_REFUSED at "
+    "http://127.0.0.1:8271/?_audit=1749513776123\n"
+    'Call log:\n  - navigating to "http://127.0.0.1:8271/?_audit=1749513776123"'
+)
+
+
+def test_classify_connection_refused_detail_is_incomplete(visual_audit_module, tmp_path) -> None:
+    """A detail.json whose only page_error is ERR_CONNECTION_REFUSED must
+    classify "incomplete", not "error" (the core fix)."""
+    mod = visual_audit_module
+    detail = _detail([_CONN_REFUSED_ERR])
+    # Round-trip through a real file to mirror the on-disk artifact path.
+    p = tmp_path / "festina.detail.json"
+    p.write_text(json.dumps(detail, indent=2), encoding="utf-8")
+    loaded = json.loads(p.read_text(encoding="utf-8"))
+    assert mod.classify_page_detail(loaded) == "incomplete"
+
+
+def test_classify_real_page_error_is_error(visual_audit_module) -> None:
+    """A genuine page error (not connection-refused) still classifies "error"."""
+    mod = visual_audit_module
+    detail = _detail(["page-root never settled within 4000ms (still showing 'Loading…')"])
+    assert mod.classify_page_detail(detail) == "error"
+
+
+def test_classify_no_page_errors_is_ok(visual_audit_module) -> None:
+    mod = visual_audit_module
+    assert mod.classify_page_detail(_detail([])) == "ok"
+
+
+def test_classify_mixed_errors_is_error_not_incomplete(visual_audit_module) -> None:
+    """Connection-refused PLUS a real error is "error" — only an all-refused
+    page is incomplete, so a real regression hidden behind a flake isn't lost."""
+    mod = visual_audit_module
+    detail = _detail([_CONN_REFUSED_ERR, "screenshot failed: Timeout 30000ms exceeded"])
+    assert mod.classify_page_detail(detail) == "error"
+
+
+def test_severity_incomplete_for_connection_refused(visual_audit_module) -> None:
+    """PageResult.severity() rolls a connection-refused-only page up to
+    "incomplete" and surfaces it through to_dict()."""
+    mod = visual_audit_module
+    r = mod.PageResult(page="festina", url="x", page_errors=[_CONN_REFUSED_ERR])
+    assert r.severity() == "incomplete"
+    assert r.to_dict()["severity"] == "incomplete"
+
+
+def test_severity_error_for_real_page_error(visual_audit_module) -> None:
+    mod = visual_audit_module
+    r = mod.PageResult(page="models", url="x", page_errors=["text extract failed: boom"])
+    assert r.severity() == "error"
+
+
+def test_diff_excludes_incomplete_from_regressions(visual_audit_module) -> None:
+    """A page that went incomplete (connection-refused) is NOT a regression,
+    while a genuine ok→error page still is."""
+    mod = visual_audit_module
+    baseline = {
+        "timestamp": "B",
+        "pages": [
+            {"page": "festina", "severity": "ok", "load_time_ms": 100},
+            {"page": "models", "severity": "ok", "load_time_ms": 100},
+        ],
+    }
+    current = {
+        "timestamp": "C",
+        "pages": [
+            {"page": "festina", "severity": "incomplete", "load_time_ms": 5},
+            {"page": "models", "severity": "error", "load_time_ms": 120},
+        ],
+    }
+    diff = mod._diff_run_vs_baseline(current, baseline)
+    reg_pages = {r["page"] for r in diff["regressions"]}
+    assert "festina" not in reg_pages, "incomplete page must not count as a regression"
+    assert "models" in reg_pages, "a real ok→error regression must still be caught"
+    assert diff["incomplete_pages"] == ["festina"]
+
+
+# ─── Health-gate: retry once over the restart window, else abort ────────────
+
+
+def test_dashboard_reachable_connection_refused_is_false(visual_audit_module, monkeypatch) -> None:
+    mod = visual_audit_module
+
+    def _refused(*_a, **_k):
+        raise mod.urllib.error.URLError("Connection refused")
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", _refused)
+    assert mod._dashboard_reachable("http://127.0.0.1:8271") is False
+
+
+def test_dashboard_reachable_http_response_is_true(visual_audit_module, monkeypatch) -> None:
+    mod = visual_audit_module
+
+    class _Resp:
+        def close(self) -> None:  # urlopen result is closed by the helper
+            pass
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", lambda *_a, **_k: _Resp())
+    assert mod._dashboard_reachable("http://127.0.0.1:8271") is True
+
+
+def test_dashboard_reachable_5xx_still_reachable(visual_audit_module, monkeypatch) -> None:
+    """A 5xx /health means the socket is up — reachable, sweep proceeds."""
+    mod = visual_audit_module
+
+    def _http_error(*_a, **_k):
+        raise mod.urllib.error.HTTPError("http://x/health", 503, "Service Unavailable", {}, None)
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", _http_error)
+    assert mod._dashboard_reachable("http://127.0.0.1:8271") is True
+
+
+def test_ensure_reachable_immediate_no_wait(visual_audit_module, monkeypatch) -> None:
+    mod = visual_audit_module
+    slept: list[float] = []
+    monkeypatch.setattr(mod, "_dashboard_reachable", lambda *_a, **_k: True)
+    monkeypatch.setattr(mod.time, "sleep", lambda s: slept.append(s))
+    assert mod._ensure_reachable_or_wait("http://127.0.0.1:8271") is True
+    assert slept == [], "must not wait when the dashboard is already reachable"
+
+
+def test_ensure_reachable_recovers_after_one_wait(visual_audit_module, monkeypatch) -> None:
+    """Down on first probe, up after one restart-window wait → reachable."""
+    mod = visual_audit_module
+    seq = iter([False, True])
+    slept: list[float] = []
+    monkeypatch.setattr(mod, "_dashboard_reachable", lambda *_a, **_k: next(seq))
+    monkeypatch.setattr(mod.time, "sleep", lambda s: slept.append(s))
+    assert mod._ensure_reachable_or_wait("http://127.0.0.1:8271") is True
+    assert slept == [mod.RESTART_RETRY_WAIT_S], "must wait exactly one restart window"
+
+
+def test_ensure_reachable_still_down_after_retry_aborts(visual_audit_module, monkeypatch) -> None:
+    """Still down after the retry → False (caller aborts the sweep)."""
+    mod = visual_audit_module
+    slept: list[float] = []
+    monkeypatch.setattr(mod, "_dashboard_reachable", lambda *_a, **_k: False)
+    monkeypatch.setattr(mod.time, "sleep", lambda s: slept.append(s))
+    assert mod._ensure_reachable_or_wait("http://127.0.0.1:8271") is False
+    assert slept == [mod.RESTART_RETRY_WAIT_S], "retries exactly once before giving up"

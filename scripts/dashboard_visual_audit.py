@@ -48,6 +48,8 @@ import os
 import re
 import sys
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -127,6 +129,46 @@ DEFAULT_PAGES: list[str] = _discover_pages()
 IFRAME_HEAVY = {"markets", "cicd"}
 
 
+# ─── Page-failure classification ───────────────────────────────────────
+
+# Substring Chromium stamps into a navigation error when the dashboard
+# refuses the socket — i.e. the process is down or restarting. A restart
+# landing mid-sweep (e.g. a post-merge `sibyl-dashboard` bounce) makes
+# page.goto() fail with `net::ERR_CONNECTION_REFUSED`, which the capture loop
+# records as a "navigation failed: …" page_errors row. Such a page was never
+# actually reached, so it is *incomplete*, not *regressed* — telling the two
+# apart stops a restart from masquerading as a wall of ok→error regressions
+# (2026-06-09 20:02 EDT incident: 13 pages flagged, zero real findings).
+CONNECTION_REFUSED_MARKER = "ERR_CONNECTION_REFUSED"
+
+
+def _only_connection_refused(page_errors: list[str]) -> bool:
+    """True iff there is ≥1 page error and every one is a connection-refused."""
+    return bool(page_errors) and all(CONNECTION_REFUSED_MARKER in str(e) for e in page_errors)
+
+
+def classify_page_detail(detail: dict[str, Any]) -> str:
+    """Classify a per-page ``*.detail.json`` payload into a coarse status.
+
+    Operates on the persisted detail dict (its ``page_errors`` list in
+    particular), so a stored run can be reclassified without re-instantiating
+    a ``PageResult``. Shared by ``PageResult.severity()`` (the live path) and
+    the baseline diff (the historical path):
+
+      * ``"incomplete"`` — the page's *only* failures are connection-refused
+        (the dashboard was down/restarting). Excluded from regression counting.
+      * ``"error"`` — the page has other uncaught page errors.
+      * ``"ok"`` — no page errors. (The warn/skip nuance is layered on top by
+        ``PageResult.severity()``; the diff only needs incomplete-vs-not.)
+    """
+    page_errors = detail.get("page_errors") or []
+    if _only_connection_refused(page_errors):
+        return "incomplete"
+    if page_errors:
+        return "error"
+    return "ok"
+
+
 # ─── Per-page result ───────────────────────────────────────────────────
 
 
@@ -156,8 +198,12 @@ class PageResult:
         """Roll up findings into a single severity label."""
         if self.skipped:
             return "skip"
-        if self.page_errors:
-            return "error"
+        # page_errors dominate. A connection-refused-only failure means the
+        # dashboard was down (restart mid-sweep) and the page never loaded —
+        # classify "incomplete" (not a regression) rather than "error".
+        pe_class = classify_page_detail({"page_errors": self.page_errors})
+        if pe_class in ("incomplete", "error"):
+            return pe_class
         n_errors = sum(1 for c in self.console if c["type"] == "error")
         if n_errors > 0 or self.xhr_4xx_5xx > 2:
             return "warn"
@@ -555,7 +601,13 @@ def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one plac
 
 
 def _render_index_html(out_dir: Path, results: list[PageResult], meta: dict[str, Any]) -> None:
-    sev_color = {"ok": "#1a4d1a", "warn": "#665522", "error": "#7a1a1a", "skip": "#444"}
+    sev_color = {
+        "ok": "#1a4d1a",
+        "warn": "#665522",
+        "error": "#7a1a1a",
+        "skip": "#444",
+        "incomplete": "#553a66",
+    }
     rows = []
     for r in results:
         d = r.to_dict()
@@ -609,6 +661,7 @@ def _render_index_html(out_dir: Path, results: list[PageResult], meta: dict[str,
   .sev-warn  {{ background:#665522; color:#fec; }}
   .sev-error {{ background:#7a1a1a; color:#fcc; }}
   .sev-skip  {{ background:#444;    color:#bbb; }}
+  .sev-incomplete {{ background:#553a66; color:#ecf; }}
   a {{ color: #6cf; text-decoration: none; }}
   a:hover {{ text-decoration: underline; }}
   img {{ border-radius: 3px; margin-top: 6px; }}
@@ -620,7 +673,8 @@ def _render_index_html(out_dir: Path, results: list[PageResult], meta: dict[str,
   auth: {auth_status} ·
   pages: {len(results)} ·
   errors: {meta["totals"]["error"]} · warnings: {meta["totals"]["warn"]} ·
-  ok: {meta["totals"]["ok"]} · skipped: {meta["totals"]["skip"]}
+  ok: {meta["totals"]["ok"]} · skipped: {meta["totals"]["skip"]} ·
+  incomplete: {meta["totals"].get("incomplete", 0)}
 </div>
 <table>
   <thead><tr><th>page</th><th>load</th><th>findings</th><th>artifacts</th></tr></thead>
@@ -636,7 +690,12 @@ def _render_index_html(out_dir: Path, results: list[PageResult], meta: dict[str,
 # ─── Baseline diffing (WS-1b) ──────────────────────────────────────────
 
 
-SEVERITY_RANK = {"ok": 0, "warn": 1, "error": 2, "skip": -1}
+# "skip" and "incomplete" are negative-ranked: neither is a real severity on
+# the ok→warn→error ladder, so the diff never treats them as a regression. An
+# "incomplete" page (connection-refused — dashboard restarting mid-sweep) is
+# additionally excluded explicitly in _diff_run_vs_baseline so it can't even
+# register as a spurious improvement.
+SEVERITY_RANK = {"ok": 0, "warn": 1, "error": 2, "skip": -1, "incomplete": -1}
 
 
 def _read_baseline_summary(baseline_dir: Path | None) -> dict[str, Any] | None:
@@ -658,6 +717,10 @@ def _diff_run_vs_baseline(current: dict[str, Any], baseline: dict[str, Any]) -> 
     Returns a dict with:
       - regressions: pages whose severity worsened (ok→warn, warn→error, etc.)
       - improvements: pages whose severity improved
+      - incomplete_pages: pages excluded from the comparison because either
+        side was "incomplete" (connection-refused — dashboard restarting
+        mid-sweep). These are NEVER counted as regressions: a restart must not
+        masquerade as a wall of ok→error regressions.
       - new_pages: pages in current but not baseline
       - dropped_pages: pages in baseline but not current
       - load_time_outliers: pages where load_time_ms grew >50% AND >1000ms
@@ -667,6 +730,7 @@ def _diff_run_vs_baseline(current: dict[str, Any], baseline: dict[str, Any]) -> 
     base_pages = {p["page"]: p for p in baseline.get("pages") or []}
     regressions: list[dict[str, Any]] = []
     improvements: list[dict[str, Any]] = []
+    incomplete_pages: list[str] = []
     new_pages: list[str] = []
     dropped_pages: list[str] = []
     load_outliers: list[dict[str, Any]] = []
@@ -675,6 +739,14 @@ def _diff_run_vs_baseline(current: dict[str, Any], baseline: dict[str, Any]) -> 
         base = base_pages.get(name)
         if base is None:
             new_pages.append(name)
+            continue
+        # A page is "incomplete" when its only failure was connection-refused
+        # (the dashboard was down/restarting mid-sweep — it never loaded). Such
+        # a page was never reached, so a clean before/after comparison is
+        # impossible: exclude it from regressions AND improvements rather than
+        # let it register as a bogus ok→error regression (2026-06-09 incident).
+        if "incomplete" in (cur.get("severity"), base.get("severity")):
+            incomplete_pages.append(name)
             continue
         cs = SEVERITY_RANK.get(cur.get("severity", "ok"), 0)
         bs = SEVERITY_RANK.get(base.get("severity", "ok"), 0)
@@ -722,6 +794,7 @@ def _diff_run_vs_baseline(current: dict[str, Any], baseline: dict[str, Any]) -> 
         "current_timestamp": current.get("timestamp"),
         "regressions": regressions,
         "improvements": improvements,
+        "incomplete_pages": incomplete_pages,
         "new_pages": new_pages,
         "dropped_pages": dropped_pages,
         "load_time_outliers": load_outliers,
@@ -746,6 +819,61 @@ def _write_baseline_symlink(out_dir: Path, audit_root: Path) -> None:
         baseline_link.symlink_to(out_dir.resolve(), target_is_directory=True)
     except Exception as exc:  # noqa: BLE001
         print(f"[audit] WARNING: failed to update baseline symlink: {exc}", file=sys.stderr)
+
+
+# ─── Health gating (restart-aware sweep) ───────────────────────────────
+
+# Marker emitted to stderr when the dashboard goes unreachable mid-sweep and
+# does not recover within the restart window. ``dashboard_audit_runner.sh``
+# greps for this exact substring to send ONE distinct "unreachable" alert
+# instead of parsing the (bogus, connection-refused) per-page regressions.
+# Keep the literal in sync with the runner.
+UNREACHABLE_MARKER = "DASHBOARD UNREACHABLE MID-AUDIT"
+
+# Dashboard restart window: stop (~30s) + start (~15s). Mirrors the runner's
+# RESTART_WARMUP_S. If a restart lands mid-sweep we wait this long once, then
+# re-probe before giving up on the whole sweep.
+RESTART_RETRY_WAIT_S = 45
+
+
+def _dashboard_reachable(base_url: str, timeout_s: float = 5.0) -> bool:
+    """True if ``{base_url}/health`` answers at all, False on a refused socket.
+
+    We care about *connection-refused* (the dashboard process is down or
+    restarting), NOT the health payload — a 5xx still means the socket is up,
+    so the sweep can proceed. Mirrors the runner's pre-flight ``curl /health``,
+    which likewise ignores the HTTP status code. Stdlib urllib only (the audit
+    already drives its own browser; no extra dependency needed here).
+    """
+    health_url = base_url.rstrip("/") + "/health"
+    try:
+        urllib.request.urlopen(health_url, timeout=timeout_s).close()  # noqa: S310 — fixed http(s) URL
+        return True
+    except urllib.error.HTTPError:
+        return True  # got an HTTP response → socket is up → reachable
+    except Exception:  # noqa: BLE001 — URLError / ConnectionRefused / timeout → down
+        return False
+
+
+def _ensure_reachable_or_wait(base_url: str, *, wait_s: int = RESTART_RETRY_WAIT_S) -> bool:
+    """Health-gate a navigation, tolerating one restart window.
+
+    Returns True if the dashboard is reachable now, or becomes reachable after
+    one ``wait_s`` pause (the restart window). Returns False if it is still
+    unreachable after the retry — the caller should then abort the sweep and
+    emit ``UNREACHABLE_MARKER`` rather than record a connection-refused page
+    error for every remaining page.
+    """
+    if _dashboard_reachable(base_url):
+        return True
+    print(
+        f"[audit] dashboard unreachable (connection refused) — waiting {wait_s}s "
+        "for the restart window, then retrying once…",
+        file=sys.stderr,
+        flush=True,
+    )
+    time.sleep(wait_s)
+    return _dashboard_reachable(base_url)
 
 
 def _resolve_api_key(args_key: str | None) -> str | None:
@@ -829,6 +957,7 @@ def main() -> int:
         )
 
     results: list[PageResult] = []
+    sweep_aborted = False
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=not args.headed)
         context = browser.new_context(
@@ -837,6 +966,17 @@ def main() -> int:
         )
         page = context.new_page()
         _seed_storage(page, api_key)
+        # Health-gate the seeding visit too — a restart can land between the
+        # runner's pre-flight curl and here. Wait out the restart window once
+        # before declaring the dashboard down.
+        if not _ensure_reachable_or_wait(args.base_url):
+            print(
+                f"[audit] {UNREACHABLE_MARKER}: dashboard did not recover within "
+                f"{RESTART_RETRY_WAIT_S}s before any page loaded — aborting sweep.",
+                file=sys.stderr,
+            )
+            browser.close()
+            return 0
         # Visit "/" once so localStorage gets set on the right origin.
         try:
             page.goto(args.base_url.rstrip("/") + "/", wait_until="domcontentloaded", timeout=10000)
@@ -846,6 +986,20 @@ def main() -> int:
             return 1
 
         for name in pages:
+            # Health-gate every navigation. A dashboard restart mid-sweep would
+            # otherwise record net::ERR_CONNECTION_REFUSED for every remaining
+            # page and fire a wall of bogus ok→error regressions (2026-06-09
+            # 20:02 EDT). Tolerate one restart window; if still down, abort the
+            # sweep and let the runner send ONE distinct "unreachable" alert.
+            if not _ensure_reachable_or_wait(args.base_url):
+                print(
+                    f"[audit] {UNREACHABLE_MARKER}: dashboard did not recover within "
+                    f"{RESTART_RETRY_WAIT_S}s before page '{name}' — aborting sweep after "
+                    f"{len(results)} page(s).",
+                    file=sys.stderr,
+                )
+                sweep_aborted = True
+                break
             print(f"[audit] {name} …", file=sys.stderr, flush=True)
             r = _capture_page(
                 page,
@@ -878,7 +1032,7 @@ def main() -> int:
 
         browser.close()
 
-    totals = {"ok": 0, "warn": 0, "error": 0, "skip": 0}
+    totals = {"ok": 0, "warn": 0, "error": 0, "skip": 0, "incomplete": 0}
     for r in results:
         totals[r.severity()] = totals.get(r.severity(), 0) + 1
 
@@ -909,12 +1063,27 @@ def main() -> int:
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     _render_index_html(out_dir, results, summary)
 
-    if args.write_baseline:
+    # Never promote a partial (aborted) run to baseline — it would poison
+    # future diffs with dropped/incomplete pages.
+    if args.write_baseline and not sweep_aborted:
         _write_baseline_symlink(out_dir, audit_root)
         print(f"[audit] baseline → {out_dir.name}", file=sys.stderr)
 
     print(file=sys.stderr)
     print(f"[audit] DONE. {totals}", file=sys.stderr)
+    # Sweep aborted mid-run (dashboard unreachable): emit the single distinct
+    # marker the runner greps for, and skip per-page regression output entirely
+    # — the unreached pages are "dropped", not "regressed", and any captured
+    # connection-refused page is "incomplete", so there is nothing real to
+    # report. This is what turns 13 bogus regressions into one honest alert.
+    if sweep_aborted:
+        print(
+            f"[audit] {UNREACHABLE_MARKER} — sweep aborted after {len(results)} "
+            "page(s); emitting one distinct alert instead of per-page regressions.",
+            file=sys.stderr,
+        )
+        print(f"[audit] open {out_dir / 'index.html'}", file=sys.stderr)
+        return 0
     if diff is not None:
         regs = diff["regressions"]
         imps = diff["improvements"]
