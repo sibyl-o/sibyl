@@ -158,6 +158,41 @@ class ResearchQueue:
             )
             return int(ticket_id)
 
+    def find_open_by_payload(self, kind: str, match: dict[str, Any]) -> Ticket | None:
+        """Return the most-recent *open* ticket of ``kind`` whose payload
+        contains every key/value in ``match`` (JSONB ``@>`` containment), else
+        ``None``.
+
+        "Open" = any non-terminal status (queued / claimed / in_progress).
+        Once a ticket reaches a terminal status a fresh recurrence is allowed
+        to enqueue again, so this is dedup-while-unresolved, not permanent
+        suppression.
+
+        Used by idempotent producers — e.g. the kill-switch investigator's
+        gap ``OPS_TICKET``: a benign trip signature (the recurring
+        ``reconciliation_escalation`` paper-book false-positive) trips
+        repeatedly, and without this check every trip enqueues a duplicate
+        no-op ticket (20+ in a single 2026-06-04 replay burst). The producer
+        passes the signature (``origin`` + ``reason`` + ``domain``, *not* the
+        per-trip id) as ``match`` and skips the enqueue when an open ticket is
+        already on the operator's plate. Mirrors the dedup philosophy of
+        :class:`sibyl.learning.anomaly_to_ticket.AnomalyToTicketSubscriber`.
+        """
+        if kind not in VALID_KINDS:
+            raise ValueError(f"invalid kind: {kind!r} (valid: {sorted(VALID_KINDS)})")
+        if not isinstance(match, dict):
+            raise TypeError(f"match must be dict, got {type(match).__name__}")
+        open_statuses = sorted(VALID_STATUSES - TERMINAL_STATUSES)
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_COLUMNS} FROM research_queue "
+                "WHERE kind = %s AND status = ANY(%s) AND payload @> %s::jsonb "
+                "ORDER BY created_at DESC LIMIT 1",
+                (kind, open_statuses, json.dumps(match)),
+            )
+            row = cur.fetchone()
+        return Ticket.from_row(row) if row is not None else None
+
     def claim_next(
         self,
         kinds: Iterable[str] | None = None,

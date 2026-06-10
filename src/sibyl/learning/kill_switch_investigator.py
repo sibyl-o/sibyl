@@ -191,6 +191,7 @@ class KillSwitchInvestigatorSubscriber:
         subprocess_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
         telegram_lib_path: str = _TELEGRAM_LIB,
         chat_actions: Any | None = _DB_AUTORESOLVE,
+        research_queue: Any | None = _DB_AUTORESOLVE,
     ) -> None:
         self._repo_dir = Path(repo_dir)
         self._artifact_dir = Path(artifact_dir)
@@ -210,6 +211,13 @@ class KillSwitchInvestigatorSubscriber:
         # enabled on gmk; the row gets persisted either way so the chatops
         # portal can render it.
         self._chat_actions = chat_actions
+        # ``research_queue=None`` is an explicit opt-out (unit tests — keeps
+        # the gap OPS_TICKET path hermetic so a reachable dev/prod PG is never
+        # written during a test run; that pollution was the source of phantom
+        # gap tickets such as #1404). The default sentinel lazily wires a real
+        # ResearchQueue on the first gap-ticket enqueue. Mirrors ``db`` /
+        # ``chat_actions``.
+        self._research_queue = research_queue
 
         # Stats — exposed for ops visibility.
         self.invoked_count = 0
@@ -217,6 +225,8 @@ class KillSwitchInvestigatorSubscriber:
         self.deduped_count = 0
         self.pr_opened_count = 0
         self.investigation_only_count = 0
+        self.gap_ticket_enqueued_count = 0
+        self.gap_ticket_deduped_count = 0
 
     # ── public entrypoint ──────────────────────────────────────────
 
@@ -751,21 +761,79 @@ class KillSwitchInvestigatorSubscriber:
         except Exception:  # noqa: BLE001
             logger.debug("kill_switch_investigator: record applications skipped", exc_info=True)
 
-    def _enqueue_gap_ticket(self, *, trip_id: int, reason: str, domain: str | None) -> None:
-        """Enqueue an OPS_TICKET when a trip has no playbook and no fix. Fail-soft."""
+    def _resolve_research_queue(self) -> Any | None:
+        """Lazy-resolve ResearchQueue, mirroring :meth:`_resolve_db`.
+
+        ``research_queue=None`` is an explicit opt-out (tests). The default
+        sentinel constructs a real queue on first use; a construction failure
+        (no PG) degrades to ``None`` so the gap-ticket path stays fail-soft.
+        """
+        if self._research_queue is None:
+            return None  # explicit opt-out
+        if self._research_queue is not _DB_AUTORESOLVE:
+            return self._research_queue
         try:
             from sibyl.research.queue import ResearchQueue
 
-            ResearchQueue().enqueue(
+            self._research_queue = ResearchQueue()
+            return self._research_queue
+        except Exception as exc:  # noqa: BLE001
+            logger.info(
+                "kill_switch_investigator: ResearchQueue unavailable (%s); gap ticket skipped",
+                exc,
+            )
+            self._research_queue = None
+            return None
+
+    def _enqueue_gap_ticket(self, *, trip_id: int, reason: str, domain: str | None) -> None:
+        """Enqueue an OPS_TICKET when a trip has no playbook and no fix.
+
+        Idempotent + hermetic, both fail-soft:
+
+        * **Idempotent** — a benign signature (the recurring
+          ``reconciliation_escalation`` paper-book false-positive) trips
+          repeatedly across domains; without a dedup the research queue floods
+          with duplicate no-op tickets (20+ in the 2026-06-04 replay burst).
+          Skip the enqueue when an *open* (non-terminal) gap ticket for the
+          same ``(origin, reason, domain)`` signature is already on the
+          operator's plate — trip_id is deliberately excluded from the match
+          so per-trip ids don't defeat the dedup.
+        * **Hermetic** — the ResearchQueue is injected (``research_queue=None``
+          opt-out in unit tests) so the suite never writes phantom tickets to a
+          reachable PG. That pollution created phantom gap ticket #1404 (a unit
+          test calling ``handle(trip_id=301, domain="crypto")`` enqueued a real
+          row).
+        """
+        queue = self._resolve_research_queue()
+        if queue is None:
+            return
+        signature = {
+            "origin": "kill_switch_no_playbook",
+            "reason": reason,
+            "domain": domain,
+        }
+        try:
+            existing = queue.find_open_by_payload("OPS_TICKET", signature)
+            if existing is not None:
+                self.gap_ticket_deduped_count += 1
+                logger.info(
+                    "kill_switch_investigator: gap OPS_TICKET deduped trip_id=%d "
+                    "reason=%s domain=%s — open ticket #%s already tracks this signature",
+                    trip_id,
+                    reason,
+                    domain,
+                    existing.ticket_id,
+                )
+                return
+            queue.enqueue(
                 "OPS_TICKET",
                 {
-                    "origin": "kill_switch_no_playbook",
+                    **signature,
                     "trip_id": trip_id,
-                    "reason": reason,
-                    "domain": domain,
                     "note": "kill-switch trip had no prior playbook and produced no fix",
                 },
             )
+            self.gap_ticket_enqueued_count += 1
             logger.info(
                 "kill_switch_investigator: enqueued gap OPS_TICKET trip_id=%d reason=%s",
                 trip_id,

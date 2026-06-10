@@ -12,6 +12,7 @@ import json
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -69,8 +70,14 @@ def _make_subscriber(
     subprocess_returns: dict[str, subprocess.CompletedProcess[str]] | None = None,
     audit_jsonl: Path | None = None,
     trade_log: Path | None = None,
+    research_queue: Any | None = None,
 ) -> tuple[KillSwitchInvestigatorSubscriber, MagicMock, MagicMock]:
-    """Helper that injects a mock LLM caller + mock subprocess runner."""
+    """Helper that injects a mock LLM caller + mock subprocess runner.
+
+    ``research_queue`` defaults to ``None`` (opt-out) so the gap-ticket path is
+    hermetic — no test ever writes a real OPS_TICKET to a reachable PG. Tests
+    that exercise dedup/enqueue inject a fake queue.
+    """
 
     llm_caller = MagicMock(return_value=(llm_response, llm_provider))
 
@@ -114,6 +121,7 @@ def _make_subscriber(
         subprocess_runner=runner,
         db=None,  # explicit opt-out → no PG lookup attempted
         telegram_lib_path=str(repo / "nope.sh"),  # missing → telegram is no-op
+        research_queue=research_queue,  # default None → gap-ticket path hermetic
     )
     return sub, llm_caller, runner
 
@@ -448,6 +456,135 @@ class TestDispatch:
         as_dict = result.to_dict()
         assert as_dict["status"] == "investigation_only"
         assert as_dict["trip_id"] == 440
+
+
+# ────────────────────── gap OPS_TICKET (hermetic + idempotent) ─────────────
+#
+# Regression guard for phantom gap ticket #1404. The investigator enqueues a
+# gap OPS_TICKET when a trip has NO prior playbook AND the LLM produces no
+# fix. Two defects made that path noisy:
+#   1. NOT hermetic — `_enqueue_gap_ticket` built a real ResearchQueue() inline,
+#      so the unit suite (calling handle(trip_id=301, domain="crypto") etc.)
+#      wrote real OPS_TICKETs into any reachable dev/prod PG. The synthetic
+#      trip ids in this file map 1:1 to the phantom tickets observed in the
+#      live queue (e.g. #1404 ← trip 301, the 221→nhl ticket ← the nhl test).
+#   2. NOT idempotent — the recurring benign `reconciliation_escalation`
+#      paper-book false-positive trips repeatedly, and each no-playbook trip
+#      enqueued a fresh duplicate (20+ in one 2026-06-04 replay burst).
+#
+# The fix: inject the ResearchQueue (None opt-out → hermetic) and dedup on the
+# open (origin, reason, domain) signature. These tests pin both.
+
+
+class _FakeResearchQueue:
+    """Minimal stand-in for ResearchQueue — records enqueues, returns a
+    configurable open ticket from find_open_by_payload."""
+
+    def __init__(self, open_ticket: Any | None = None) -> None:
+        self._open_ticket = open_ticket
+        self.enqueued: list[tuple[str, dict[str, Any]]] = []
+        self.find_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def find_open_by_payload(self, kind: str, match: dict[str, Any]) -> Any | None:
+        self.find_calls.append((kind, match))
+        return self._open_ticket
+
+    def enqueue(self, kind: str, payload: dict[str, Any], **_kw: Any) -> int:
+        self.enqueued.append((kind, payload))
+        return 9999
+
+
+def _no_playbooks(sub: KillSwitchInvestigatorSubscriber, monkeypatch) -> None:
+    """Force the no-playbook branch so handle() reaches _enqueue_gap_ticket."""
+    monkeypatch.setattr(sub, "_lookup_playbooks", lambda packet: [])
+
+
+class TestGapTicketEnqueue:
+    def test_hermetic_by_default_no_pg_write(self, tmp_repo, artifact_dir, monkeypatch):
+        """With research_queue=None (the test default), the no-playbook + no-diff
+        path completes as investigation_only and NEVER constructs a real queue —
+        i.e. it cannot pollute a reachable PG (the cause of phantom #1404)."""
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response="benign, no fix\n"
+        )
+        _no_playbooks(sub, monkeypatch)
+        # Guard: if anything tried to lazily build a ResearchQueue, fail loudly.
+        import sibyl.research.queue as rq_mod
+
+        def _boom(*_a, **_k):
+            raise AssertionError("ResearchQueue must NOT be constructed when opted out")
+
+        monkeypatch.setattr(rq_mod, "ResearchQueue", _boom)
+        result = sub.handle(trip_id=301, payload=_trip_payload(), domain="crypto")
+        assert result.status == "investigation_only"
+        assert sub.gap_ticket_enqueued_count == 0
+        assert sub.gap_ticket_deduped_count == 0
+
+    def test_enqueues_when_no_open_ticket(self, tmp_repo, artifact_dir, monkeypatch):
+        fake = _FakeResearchQueue(open_ticket=None)
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo,
+            artifact_dir=artifact_dir,
+            llm_response="benign, no fix\n",
+            research_queue=fake,
+        )
+        _no_playbooks(sub, monkeypatch)
+        result = sub.handle(trip_id=301, payload=_trip_payload(), domain="crypto")
+        assert result.status == "investigation_only"
+        assert sub.gap_ticket_enqueued_count == 1
+        assert sub.gap_ticket_deduped_count == 0
+        assert len(fake.enqueued) == 1
+        kind, payload = fake.enqueued[0]
+        assert kind == "OPS_TICKET"
+        assert payload["origin"] == "kill_switch_no_playbook"
+        assert payload["reason"] == "reconciliation_escalation"
+        assert payload["domain"] == "crypto"
+        assert payload["trip_id"] == 301
+        # The dedup probe used the signature WITHOUT trip_id (else dedup never hits).
+        _fkind, fmatch = fake.find_calls[0]
+        assert "trip_id" not in fmatch
+        assert fmatch == {
+            "origin": "kill_switch_no_playbook",
+            "reason": "reconciliation_escalation",
+            "domain": "crypto",
+        }
+
+    def test_deduped_when_open_ticket_exists(self, tmp_repo, artifact_dir, monkeypatch):
+        existing = SimpleNamespace(ticket_id=1404)
+        fake = _FakeResearchQueue(open_ticket=existing)
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo,
+            artifact_dir=artifact_dir,
+            llm_response="benign, no fix\n",
+            research_queue=fake,
+        )
+        _no_playbooks(sub, monkeypatch)
+        result = sub.handle(trip_id=302, payload=_trip_payload(), domain="crypto")
+        assert result.status == "investigation_only"
+        # Open ticket already tracks this signature → no duplicate enqueue.
+        assert fake.enqueued == []
+        assert sub.gap_ticket_enqueued_count == 0
+        assert sub.gap_ticket_deduped_count == 1
+
+    def test_no_gap_ticket_when_playbook_matches(self, tmp_repo, artifact_dir, monkeypatch):
+        """A matched playbook means it's NOT a gap — never enqueue (or probe)."""
+        fake = _FakeResearchQueue(open_ticket=None)
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo,
+            artifact_dir=artifact_dir,
+            llm_response="benign, no fix\n",
+            research_queue=fake,
+        )
+        monkeypatch.setattr(
+            sub, "_lookup_playbooks", lambda packet: [{"id": 7, "title": "known", "steps": []}]
+        )
+        # Avoid a real PG write in _record_playbook_applications.
+        monkeypatch.setattr(sub, "_record_playbook_applications", lambda pbs, tid: None)
+        result = sub.handle(trip_id=303, payload=_trip_payload(), domain="crypto")
+        assert result.status == "investigation_only"
+        assert fake.enqueued == []
+        assert fake.find_calls == []
+        assert sub.gap_ticket_enqueued_count == 0
 
 
 # ────────────────────── _handle_notify observability ──────────────────────

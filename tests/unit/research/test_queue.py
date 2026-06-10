@@ -156,6 +156,58 @@ class TestEnqueue:
         assert args[2] == 7
 
 
+# ---------- find_open_by_payload --------------------------------------
+
+
+class TestFindOpenByPayload:
+    def test_invalid_kind_raises(self, fake_db) -> None:
+        mock_db, _ = fake_db
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            q = ResearchQueue()
+            with pytest.raises(ValueError, match="invalid kind"):
+                q.find_open_by_payload("BOGUS", {"origin": "x"})
+
+    def test_non_dict_match_raises(self, fake_db) -> None:
+        mock_db, _ = fake_db
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            q = ResearchQueue()
+            with pytest.raises(TypeError, match="match must be dict"):
+                q.find_open_by_payload("OPS_TICKET", ["nope"])  # type: ignore[arg-type]
+
+    def test_returns_none_when_no_open_match(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = None
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            q = ResearchQueue()
+            assert q.find_open_by_payload("OPS_TICKET", {"origin": "k"}) is None
+
+    def test_returns_ticket_and_filters_terminal_statuses(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = _ticket_row(
+            ticket_id=77, kind="OPS_TICKET", payload={"origin": "kill_switch_no_playbook"}
+        )
+        match = {
+            "origin": "kill_switch_no_playbook",
+            "reason": "reconciliation_escalation",
+            "domain": "crypto",
+        }
+        with patch("sibyl.research.queue.get_db", return_value=mock_db):
+            q = ResearchQueue()
+            t = q.find_open_by_payload("OPS_TICKET", match)
+        assert t is not None
+        assert t.ticket_id == 77
+        sql = mock_cursor.execute.call_args[0][0]
+        assert "payload @> %s::jsonb" in sql
+        assert "status = ANY(%s)" in sql
+        kind_arg, statuses_arg, match_json = mock_cursor.execute.call_args[0][1]
+        assert kind_arg == "OPS_TICKET"
+        # Only non-terminal statuses are searched — a resolved ticket must not
+        # suppress a fresh recurrence.
+        assert set(statuses_arg) == {"queued", "claimed", "in_progress"}
+        assert set(statuses_arg).isdisjoint(TERMINAL_STATUSES)
+        assert json.loads(match_json) == match
+
+
 # ---------- claim_next ------------------------------------------------
 
 
