@@ -9,7 +9,11 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-ExecStart=/usr/bin/env bash -lc 'uv run sibyl autopilot retrain --all --config configs/autopilot.toml'
+# Absolute venv binary, NOT `bash -lc 'uv run …'`: systemd units get a minimal
+# PATH with no ~/.local/bin, so `uv` wasn't found and the job exited 127 every
+# week (same class as the v8c-canary 127 fix). The venv's `sibyl` runs the CLI
+# directly; WorkingDirectory above makes the relative --config resolve.
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl autopilot retrain --all --config configs/autopilot.toml
 
 # Per-domain trainers are the slow leg. 6h budget covers the full
 # 7-domain sweep even if equities + crypto each take ~1h on ROCm.
