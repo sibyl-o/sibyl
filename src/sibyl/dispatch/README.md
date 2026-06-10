@@ -177,7 +177,8 @@ substrate). `pr_merge_consumer` then applies the ✅/❌ decision.
 |-----|---------|--------|
 | `SIBYL_DISPATCH_WORKER` | `0` | Must be `1` to enable the worker (or pass `--force`); guards against a stray `daemon-reload`. |
 | `SIBYL_AUTODEV_MAX_ITERS` | `4` | Iterate-to-green fix-up turns before handing off a `[needs-human]` draft PR. |
-| `SIBYL_AUTODEV_AUTOMERGE` | `0` | `1` enables conditional auto-merge (safe-path + green CI). The supervisor exports `1`; the gmk oneshot worker leaves it off. |
+| `SIBYL_AUTODEV_AUTOMERGE` | `0` | `1` enables conditional *silent* auto-merge (safe-path + green CI). The supervisor exports `1`; the gmk oneshot worker leaves it off. |
+| `SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL` | `1` | `0` makes autodev purely PR-opening: the PR opens and waits on GitHub as the review queue, but no `PR` chat-action / Telegram tap-to-approve nudge is emitted (nothing prompts a one-tap `chatops resolve --confirm` merge). PRs accumulate for batch review. Use during a release freeze. Independent of `AUTOMERGE`. |
 | `SIBYL_AUTODEV_PR_APPROVAL_EXPIRY_S` | `86400` | How long a Telegram PR-approval request stays actionable (24h). |
 | `SIBYL_DISPATCH_TIMEOUT_S` | `1800` | Timeout for a single `just pre-push` gate run. |
 | `SIBYL_DISPATCH_CLAUDE_BIN` | `claude` | `claude` binary used by the worker's binary preflight. |
