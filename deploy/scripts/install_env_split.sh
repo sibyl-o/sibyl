@@ -44,20 +44,22 @@ if [[ ! -f "$ENV_FILE" ]]; then
     exit 2
 fi
 
-# Assert the runtime copy's invariant BEFORE seeding the mirror, so we
-# never propagate a bad state into the backup chain. check_env_perms.sh
-# owns the invariant definition; reuse it when available.
-REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-if [[ -x "$REPO_ROOT/scripts/check_env_perms.sh" ]]; then
-    if ! "$REPO_ROOT/scripts/check_env_perms.sh" >/dev/null 2>&1; then
-        # The checker also asserts $BACKUP_COPY once this script has run —
-        # on first install that file is missing, which the checker treats
-        # as a skip, so a failure here means the RUNTIME copy is wrong.
-        echo "scripts/check_env_perms.sh reports a violation — fix" >&2
-        echo "$ENV_FILE to 0640 root:sibyl before installing the split:" >&2
-        echo "  sudo chown root:sibyl $ENV_FILE && sudo chmod 0640 $ENV_FILE" >&2
-        exit 3
-    fi
+# Assert the RUNTIME copy's invariant (0640 root:sibyl) BEFORE seeding the
+# mirror, so we never propagate a bad state into the backup chain. Check the
+# runtime file DIRECTLY rather than via scripts/check_env_perms.sh: that
+# checker also asserts $BACKUP_COPY (and borg.env), so once the mirror exists
+# and later drifts — e.g. etckeeper normalizes env.backup-only to 0644, the
+# exact drift class this split guards against — delegating would make this
+# installer refuse to run the very reseed that fixes it (the re-run wedge).
+# Re-running must stay a harmless refresh, as the header promises.
+runtime_perms=$(stat -c '%a %U:%G' "$ENV_FILE" 2>/dev/null \
+    || stat -f '%Mp%Lp %Su:%Sg' "$ENV_FILE" 2>/dev/null)
+runtime_perms="${runtime_perms#0}"  # stat -c may print 0640; compare against 640
+if [[ "$runtime_perms" != "640 root:sibyl" ]]; then
+    echo "$ENV_FILE is '$runtime_perms', expected '640 root:sibyl' — fix before" >&2
+    echo "installing the split (the runtime copy must be loadable by all units):" >&2
+    echo "  sudo chown root:sibyl $ENV_FILE && sudo chmod 0640 $ENV_FILE" >&2
+    exit 3
 fi
 
 install -m 0600 -o root -g root "$ENV_FILE" "$BACKUP_COPY"

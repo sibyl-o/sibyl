@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # ADR-006 v1.0 GA readiness scorecard — runs all 12 C-criteria verification
 # checks (docs/adr/006-v1.0-ga-readiness.md) and prints one PASS/FAIL/WARN/SKIP
-# row per gate. Strictly read-only and idempotent: no writes, no temp files.
+# row per gate. Read-only w.r.t. the working tree and repo content (C11 runs
+# `git fetch` to refresh the remote-tracking ref so it can't green-stamp a
+# stale main); no working-tree writes, no temp files.
 #
 # Usage:
 #   scripts/verify_release_criteria.sh [--remote HOST | --no-remote] [--full] [--at-cut]
@@ -17,28 +19,45 @@
 #   PASS — criterion verified green (a documented waiver counts: C8)
 #   FAIL — criterion verified red; the cut is blocked
 #   WARN — non-blocking caveat (e.g. C1's -dev version before the cut)
-#   SKIP — could not verify (remote unreachable / tooling missing). A SKIP is
-#          never treated as a PASS.
+#   SKIP — could not verify (remote unreachable / tooling missing / evidence
+#          file moved). A SKIP is NEVER treated as a PASS — every unverifiable
+#          state resolves to SKIP, never to a vacuous green.
 #
 # Exit codes: 0 = no FAIL and no SKIP · 1 = at least one FAIL · 2 = no FAILs
 # but SKIPs prevented a full verdict.
 #
-# Deliberate deviations from the ADR-006 table (2026-06-09, kept in sync with
-# the amended table cells in the ADR):
-#   C2 — the 2026-05-14 audit summary has no in-file closure annotations, so
-#        the mechanical form is: zero open p0-labeled issues AND zero
-#        MISSING/PARTIAL P0 rows in docs/audits/2026-05-14/01-postmortem-action-status.md.
+# Deliberate deviations from the ADR-006 table (kept in sync with the amended
+# table cells in the ADR):
+#   C2 — P0 *audit* items live in the ledger (docs/audits/2026-05-14/
+#        01-postmortem-action-status.md), not as GitHub issues — there is no
+#        `p0` label convention in this repo. Mechanical form: zero P0 rows with
+#        status MISSING/PARTIAL in the ledger. (The earlier "0 open p0-labeled
+#        issues" clause was vacuous — gh silently returns 0 for a nonexistent
+#        label — and was dropped 2026-06-10.)
 #   C3 — the postmortem has no checkbox ledger; mechanical form is: zero
 #        MISSING/PARTIAL P1 rows in the same status doc AND zero open
 #        '- [ ] **P1-B' boxes in TODOS.md.
-#   C4 — the streak half reads /api/portal/v1_release_clock (c4.days/c4.ready),
-#        the endpoint built for exactly this gate, instead of the runbook's
-#        defunct /opt/sibyl/state path.
+#   C4 — open P1-C issues counted via `gh issue list` (excludes PRs; the REST
+#        /issues endpoint returns PRs too) + the streak half reads
+#        /api/portal/v1_release_clock (c4.days/c4.ready), the endpoint built
+#        for this gate, not the runbook's defunct /opt/sibyl/state path.
+#   C5 — incident count uses the SEARCH API (`gh search issues`) with a
+#        `created:>=` qualifier and OR over the two severity labels via two
+#        calls. The REST /issues `labels=a,b` form is AND (no issue carries
+#        both → structurally 0) and `since=` filters updated_at (would count
+#        pre-tag issues that merely got a comment). PRs excluded via
+#        isPullRequest. Fixed 2026-06-10.
 #   C6 — pre-cut: '[Unreleased]' non-empty AND at most one '## [1.0.0]' heading
 #        (release.sh's own preconditions — a second heading means the promote
 #        step would corrupt the file); post-cut the dated heading satisfies it.
 #   C7 — the ADR's original grep ('Status: Accepted') never matched the actual
 #        markdown ('**Status:** Accepted'); 'Met' also accepted post-cut.
+#   C12 — the portal endpoints fail OPEN to benign-empty (ops_dashboard catches
+#        read errors and returns count=0 / no tripped layers), so "0 halts" and
+#        "halts unreadable" are indistinguishable from this side. C12 treats a
+#        reachable+parseable response as authoritative; a corrupted audit trail
+#        on gmk could still read as 0 (a known, documented limitation — the
+#        deeper fix is portal-side error surfacing, tracked separately).
 set -uo pipefail
 
 REMOTE_HOST="gmk"
@@ -47,7 +66,9 @@ FULL=0
 AT_CUT=0
 REPO="raold/sibyl"
 
-usage() { awk 'NR<3{next} /^set -uo/{exit} {sub(/^# ?/,""); print}' "$0"; }
+# Print the header comment block as help (skip only the shebang; stop at the
+# first non-comment line).
+usage() { awk 'NR<2{next} /^set -uo/{exit} {sub(/^# ?/,""); print}' "$0"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -71,21 +92,66 @@ run_remote() {
     ssh -o BatchMode=yes -o ConnectTimeout=5 "$REMOTE_HOST" "$@" 2>/dev/null
 }
 
-# Portal endpoints require BOTH auth layers even on localhost
-# (ops_dashboard two-layer auth): the Bearer middleware
-# (SIBYL_DASHBOARD_TOKEN) and require_role's X-API-Key — ANALYST
-# (read-only) suffices for every gate this script reads. Both secrets
-# live in /etc/sibyl/env; source it ON the remote and send the headers
-# from there, so neither crosses the wire or lands in argv here.
+# Run a remote command with /etc/sibyl/env sourced (DB creds, registry
+# backend, dashboard tokens). One helper so the env-load preamble can't
+# drift between the portal probes and the CLI probes.
+remote_with_env() {
+    run_remote "set -a; . /etc/sibyl/env 2>/dev/null; set +a; $1"
+}
+
+# Portal endpoints require BOTH auth layers even on localhost (ops_dashboard
+# two-layer auth): the Bearer middleware (SIBYL_DASHBOARD_TOKEN) and
+# require_role's X-API-Key — ANALYST (read-only) suffices for every gate this
+# script reads. Both secrets come from the sourced env, so neither crosses the
+# wire or lands in argv here.
 remote_portal_get() {
-    run_remote "set -a; . /etc/sibyl/env 2>/dev/null; set +a; \
-curl -fsS -m 5 -H \"Authorization: Bearer \$SIBYL_DASHBOARD_TOKEN\" \
+    remote_with_env "curl -fsS -m 5 \
+-H \"Authorization: Bearer \$SIBYL_DASHBOARD_TOKEN\" \
 -H \"X-API-Key: \$SIBYL_DASHBOARD_ANALYST_KEY\" \"localhost:8271$1\""
 }
 
 # GNU (linux) or BSD (mac) date → epoch seconds for YYYY-MM-DD.
 epoch_of() {
     date -d "$1" +%s 2>/dev/null || date -j -f "%Y-%m-%d" "$1" +%s 2>/dev/null
+}
+
+# Count ledger rows for prefix $2 (P0|P1) whose STATUS column (3rd markdown
+# column = awk $4 with the leading empty field) is MISSING/PARTIAL. Matching
+# only the status column means a notes column mentioning "MISSING" can't
+# false-positive a LANDED row. Prints "?" when the ledger file is absent — a
+# moved/renamed evidence file is UNVERIFIABLE, never a vacuous "0 stale rows".
+stale_ledger_rows() {
+    local ledger="$1" prefix="$2"
+    [ -f "$ledger" ] || { printf '?'; return; }
+    awk -F'|' -v p="$prefix" \
+        '$2 ~ ("^ *\\*{0,2}" p "-") && $4 ~ /MISSING|PARTIAL/' "$ledger" | grep -c .
+}
+
+# Count OPEN issues (NOT pull requests) carrying label $1. `gh issue list`
+# excludes PRs natively (the REST /issues endpoint does not). Prints "?" on
+# query failure (offline) so the caller maps it to SKIP.
+count_open_label_issues() {
+    gh issue list -R "$REPO" -l "$1" --state open --json number --jq length \
+        2>/dev/null || printf '?'
+}
+
+# Count issues (NOT PRs) CREATED since $1 carrying ANY of labels $2.. — OR via
+# one search per label, summed. Uses the search API: `created:>=` filters on
+# creation (REST `since=` filters updated_at), and isPullRequest excludes PRs.
+# Prints "?" if any sub-query fails (caller → SKIP). Over-counting an issue
+# that somehow carried two labels is safe-direction (FAIL), but in practice
+# severity labels are applied singly.
+count_incident_issues() {
+    local since="$1"; shift
+    local total=0 lab n
+    for lab in "$@"; do
+        n=$(gh search issues --repo "$REPO" --label "$lab" "created:>=$since" \
+            --limit 100 --json number,isPullRequest \
+            --jq '[.[] | select(.isPullRequest | not)] | length' 2>/dev/null) || { printf '?'; return; }
+        [ -z "$n" ] && { printf '?'; return; }
+        total=$((total + n))
+    done
+    printf '%s' "$total"
 }
 
 # --- C1: pyproject version matches latest tag ------------------------------
@@ -111,18 +177,14 @@ check_c1() {
 # --- C2: all P0 audit items closed -----------------------------------------
 check_c2() {
     local ledger="docs/audits/2026-05-14/01-postmortem-action-status.md"
-    local open_p0 stale
-    open_p0=$(gh issue list -l p0 --state open --json number --jq length 2>/dev/null || echo "?")
-    # Status lives in the 3rd markdown column ($4 with the leading empty
-    # field) — match only there, so a notes column mentioning "MISSING"
-    # doesn't false-positive an otherwise-LANDED row.
-    stale=$(awk -F'|' '$2 ~ /^ *\*{0,2}P0-/ && $4 ~ /MISSING|PARTIAL/' "$ledger" 2>/dev/null | grep -c .)
-    if [ "$open_p0" = "?" ]; then
-        record C2 SKIP "gh issue query failed (offline?)"
-    elif [ "$open_p0" -eq 0 ] && [ "${stale:-0}" -eq 0 ]; then
-        record C2 PASS "0 open p0-labeled issues; no MISSING/PARTIAL P0 rows in $ledger"
+    local stale
+    stale=$(stale_ledger_rows "$ledger" P0)
+    if [ "$stale" = "?" ]; then
+        record C2 SKIP "P0 audit ledger missing ($ledger) — cannot verify"
+    elif [ "$stale" -eq 0 ]; then
+        record C2 PASS "no MISSING/PARTIAL P0 rows in $ledger"
     else
-        record C2 FAIL "open p0 issues=$open_p0; stale P0 ledger rows=$stale ($ledger)"
+        record C2 FAIL "$stale MISSING/PARTIAL P0 row(s) in $ledger"
     fi
 }
 
@@ -130,9 +192,17 @@ check_c2() {
 check_c3() {
     local ledger="docs/audits/2026-05-14/01-postmortem-action-status.md"
     local stale todos
-    stale=$(awk -F'|' '$2 ~ /^ *\*{0,2}P1-/ && $4 ~ /MISSING|PARTIAL/' "$ledger" 2>/dev/null | grep -c .)
-    todos=$(grep -cE '^- \[ \] \*\*P1-B' TODOS.md 2>/dev/null)
-    if [ "${stale:-0}" -eq 0 ] && [ "${todos:-0}" -eq 0 ]; then
+    stale=$(stale_ledger_rows "$ledger" P1)
+    if [ ! -f TODOS.md ]; then
+        record C3 SKIP "TODOS.md missing — cannot verify P1-B closure"
+        return
+    fi
+    if [ "$stale" = "?" ]; then
+        record C3 SKIP "P1 audit ledger missing ($ledger) — cannot verify"
+        return
+    fi
+    todos=$(grep -cE '^- \[ \] \*\*P1-B' TODOS.md)
+    if [ "$stale" -eq 0 ] && [ "$todos" -eq 0 ]; then
         record C3 PASS "postmortem P1 ledger clean; no open P1-B boxes in TODOS.md"
     else
         record C3 FAIL "MISSING/PARTIAL P1 rows=$stale ($ledger); open P1-B TODOS boxes=$todos"
@@ -142,9 +212,9 @@ check_c3() {
 # --- C4: halt re-trip pattern eliminated ------------------------------------
 check_c4() {
     local p1c clock days ready active
-    p1c=$(gh api "repos/$REPO/issues?labels=P1-C&state=open" --jq length 2>/dev/null || echo "?")
+    p1c=$(count_open_label_issues P1-C)
     if [ "$p1c" = "?" ]; then
-        record C4 SKIP "gh P1-C issue query failed"
+        record C4 SKIP "gh P1-C issue query failed (offline?)"
         return
     fi
     if [ "$p1c" -gt 0 ]; then
@@ -184,14 +254,13 @@ check_c5() {
     fi
     pm_count=$(ls docs/postmortems/????-??-??-*.md 2>/dev/null | awk -F/ '{print $NF}' \
         | awk -v d="$tag_date" 'substr($0,1,10) > d' | grep -c .)
-    inc_count=$(gh api "repos/$REPO/issues?state=all&labels=incident-p0,incident-p1&since=${tag_date}T00:00:00Z" \
-        --jq length 2>/dev/null || echo "?")
+    inc_count=$(count_incident_issues "$tag_date" incident-p0 incident-p1)
     tag_s=$(epoch_of "$tag_date")
     now_s=$(date +%s)
     days=$(( (now_s - tag_s) / 86400 ))
     detail="soak day $days of 30 (v0.4.0 tagged $tag_date)"
     if [ "$inc_count" = "?" ]; then
-        record C5 SKIP "$detail; gh incident-label query failed"
+        record C5 SKIP "$detail; gh incident-issue search failed (offline?)"
     elif [ "${pm_count:-0}" -gt 0 ] || [ "$inc_count" -gt 0 ]; then
         record C5 FAIL "$detail; postmortems-since-tag=$pm_count, incident-p0/p1 issues=$inc_count — clock resets"
     elif [ "$days" -lt 30 ]; then
@@ -241,16 +310,22 @@ check_c8() {
 
 # --- C9: release tooling exists and exercised --------------------------------
 check_c9() {
-    local rel
-    if [ -x scripts/release.sh ] && bash -n scripts/release.sh 2>/dev/null; then
-        rel=$(gh release list --limit 50 2>/dev/null | grep -c 'v0\.4\.')
-        if [ "${rel:-0}" -ge 1 ]; then
-            record C9 PASS "release.sh executable + parses; v0.4.x GitHub release exists"
-        else
-            record C9 FAIL "release.sh OK but no v0.4.x GitHub release found (never exercised)"
-        fi
-    else
+    local releases rel
+    if ! { [ -x scripts/release.sh ] && bash -n scripts/release.sh 2>/dev/null; }; then
         record C9 FAIL "scripts/release.sh missing, not executable, or fails bash -n"
+        return
+    fi
+    # Capture gh output separately so an offline failure (non-zero exit) maps
+    # to SKIP, not to a vacuous "0 releases → never exercised" FAIL.
+    releases=$(gh release list --limit 50 2>/dev/null) || {
+        record C9 SKIP "release.sh OK; gh release list failed (offline?)"
+        return
+    }
+    rel=$(printf '%s\n' "$releases" | grep -c 'v0\.4\.')
+    if [ "${rel:-0}" -ge 1 ]; then
+        record C9 PASS "release.sh executable + parses; v0.4.x GitHub release exists"
+    else
+        record C9 FAIL "release.sh OK but no v0.4.x GitHub release found (never exercised)"
     fi
 }
 
@@ -269,7 +344,7 @@ check_c10() {
 
 # --- C11: integration tests pass ---------------------------------------------
 check_c11() {
-    local sha rc
+    local sha rc fresh
     if [ "$FULL" = 1 ]; then
         if uv run pytest tests/integration/ -m integration -q; then
             record C11 PASS "local integration suite green (--full)"
@@ -278,17 +353,30 @@ check_c11() {
         fi
         return
     fi
-    sha=$(git rev-parse origin/main 2>/dev/null)
+    # Refresh the remote-tracking ref before reading it — a stale checkout
+    # would otherwise green-stamp an old main that predates a red merge.
+    if git fetch -q origin main 2>/dev/null; then
+        sha=$(git rev-parse FETCH_HEAD 2>/dev/null)
+        fresh=1
+    else
+        sha=$(git rev-parse origin/main 2>/dev/null)
+        fresh=0
+    fi
     if [ -z "$sha" ]; then
-        record C11 SKIP "origin/main unresolvable"
+        record C11 SKIP "main tip unresolvable (fetch failed and no cached origin/main)"
+        return
+    fi
+    if [ "$fresh" = 0 ]; then
+        # Can't trust a possibly-stale ref for a green-stamp → SKIP.
+        record C11 SKIP "git fetch failed; cached origin/main ${sha:0:8} may be stale (can't verify CI is green for the real tip)"
         return
     fi
     scripts/ci_green_check.sh "$sha" "$REPO" >/dev/null 2>&1
     rc=$?
     case "$rc" in
-        0) record C11 PASS "CI gating workflows green for origin/main ${sha:0:8} (integration job included; --full for a local run)" ;;
-        1) record C11 FAIL "a gating workflow is red for origin/main ${sha:0:8}" ;;
-        *) record C11 SKIP "CI state unverifiable for origin/main ${sha:0:8} (run pending or no runs)" ;;
+        0) record C11 PASS "CI gating workflows green for main tip ${sha:0:8} (integration job included; --full for a local run)" ;;
+        1) record C11 FAIL "a gating workflow is red for main tip ${sha:0:8}" ;;
+        *) record C11 SKIP "CI state unverifiable for main tip ${sha:0:8} (run pending or no runs)" ;;
     esac
 }
 
@@ -304,17 +392,26 @@ check_c12() {
         record C12 SKIP "$REMOTE_HOST halts/active unreachable (ssh/curl/auth)"
         return
     fi
-    tripped=$(remote_portal_get /api/portal/risk-gates | jq -r '[.layers[] | select(.currently_tripped == true)] | length' 2>/dev/null)
-    # Env must be sourced (SIBYL_REGISTRY_BACKEND=pg — without it the CLI
-    # falls back to the gitignored JSON registry and reports 0 models),
-    # and rich truncates the status column ("shadow_produ…") so match the
-    # prefix, not the full word.
-    shadow=$(run_remote "set -a; . /etc/sibyl/env 2>/dev/null; set +a; \
-/home/sibyl/sibyl/.venv/bin/sibyl model list --status shadow_production 2>/dev/null | grep -c shadow_prod")
-    if [ "$halts" -eq 0 ] && [ "${tripped:-1}" -eq 0 ] && [ "${shadow:-0}" -ge 1 ]; then
+    tripped=$(remote_portal_get /api/portal/risk-gates \
+        | jq -r '[.layers[] | select(.currently_tripped == true)] | length' 2>/dev/null)
+    # Count rendered table BODY rows (rich body border '│'; the header row uses
+    # the heavy '┃'). With --status shadow_production every body row IS a shadow
+    # model, so the count is the model count — truncation-immune, unlike a
+    # grep on the (rich-truncated) status text. (A `--json` flag on `model
+    # list` would be the deeper fix; tracked separately.)
+    shadow=$(remote_with_env \
+        "/home/sibyl/sibyl/.venv/bin/sibyl model list --status shadow_production 2>/dev/null | grep -c '^│'")
+    # A blank tripped/shadow after the halts probe succeeded = a transient probe
+    # failure (ssh blip, dashboard restart between curls), NOT real 0 — SKIP, do
+    # not let ${:-1}/${:-0} defaults force a misleading FAIL.
+    if [ -z "$tripped" ] || [ -z "$shadow" ]; then
+        record C12 SKIP "$REMOTE_HOST partial read (halts=$halts, risk-gates/model probe blank — transient?)"
+        return
+    fi
+    if [ "$halts" -eq 0 ] && [ "$tripped" -eq 0 ] && [ "$shadow" -ge 1 ]; then
         record C12 PASS "0 active halts; 0 tripped risk layers; ≥1 shadow_production model ($shadow)"
     else
-        record C12 FAIL "halts=$halts tripped_layers=${tripped:-?} shadow_models=${shadow:-?} (need 0 / 0 / ≥1)"
+        record C12 FAIL "halts=$halts tripped_layers=$tripped shadow_models=$shadow (need 0 / 0 / ≥1)"
     fi
 }
 
