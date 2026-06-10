@@ -69,6 +69,7 @@ _MLFLOW_DECISION_MAP = {
     "no_production": ("promoted_to_production", "production"),
     "rejected": ("rejected", None),
     "train_failed": ("rejected", None),
+    "no_candidate": ("rejected", None),
 }
 
 
@@ -143,6 +144,12 @@ class _DomainConfig:
     canary_metric: str = "ic"
     retrain_cadence_days: int = 7
     backtest_window_days: int = 180
+    # When True, run_once does NOT train its own candidate — it evaluates the
+    # newest un-evaluated registry model the domain already produced elsewhere
+    # (e.g. crypto's ~6-hourly on-freshness retrain registers experimental
+    # models 3-4x/day with zero consumers — flywheel audit #5). Off by default
+    # so every other domain keeps training-its-own-candidate behaviour.
+    evaluate_newest: bool = False
 
     def __post_init__(self) -> None:
         if self.canary_metric not in _VALID_CANARY_METRICS:
@@ -228,6 +235,7 @@ class AutopilotConfig:
                 backtest_window_days=int(
                     overrides.get("backtest_window_days", cfg.backtest_window_days)
                 ),
+                evaluate_newest=bool(overrides.get("evaluate_newest", False)),
             )
         return cfg
 
@@ -385,6 +393,39 @@ def _detect_new_model_id(
         if entry.model_id not in pre_known_ids:
             return entry.model_id
     return None
+
+
+# Statuses that mean a model is already production, already shadow-soaking, or
+# already evaluated-and-rejected (autopilot deprecates losers) — so they are
+# NOT fresh candidates for the eval-newest path.
+_NON_CANDIDATE_STATUSES = frozenset({"production", "shadow_production", "deprecated"})
+
+
+def _select_newest_candidate(domain: str, registry: ModelRegistry) -> ModelEntry | None:
+    """Newest un-evaluated registry model for ``domain`` (eval-newest mode).
+
+    Picks the most-recently-registered experimental model that isn't already
+    production / shadow / deprecated — i.e. the freshest candidate the domain's
+    own retrain cadence produced (crypto's on-freshness loop registers one
+    every ~6h with no consumer). Returns None when nothing fresh exists.
+    """
+
+    def _ts(entry: ModelEntry) -> datetime:
+        raw = entry.registered_at or entry.trained_at or ""
+        try:
+            t = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            return t if t.tzinfo else t.replace(tzinfo=UTC)
+        except (TypeError, ValueError):
+            return datetime.min.replace(tzinfo=UTC)
+
+    candidates = [
+        e
+        for e in registry.list_all(domain=domain)
+        if getattr(e, "status", None) not in _NON_CANDIDATE_STATUSES
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=_ts)
 
 
 # ---------------------------------------------------------------------------
@@ -727,47 +768,70 @@ def run_once(
         dry_run=config.dry_run,
     )
 
-    # ── Step 1: train ──────────────────────────────────────────────
-    output_dir = Path(tempfile.gettempdir()) / f"sibyl_autopilot_{domain}_{int(now.timestamp())}"
-    train_result = _run_training_subprocess(
-        domain,
-        output_dir,
-        timeout_seconds=timeout_seconds,
-        runner=train_runner,
-    )
-    if train_result.returncode != 0:
-        outcome.decision = "train_failed"
-        outcome.reason = (
-            f"Training subprocess returned rc={train_result.returncode}: "
-            f"{train_result.stderr[-200:].strip()}"
+    if domain_cfg.evaluate_newest:
+        # ── Steps 1-2 (eval-newest): skip training; pick the newest model the
+        # domain's own retrain cadence already produced (flywheel audit #5 —
+        # crypto trains 3-4x/day on-freshness; training a duplicate here just
+        # burns compute and the fresh models never reach a gate). ──────────
+        cand = _select_newest_candidate(domain, registry)
+        if cand is None:
+            outcome.decision = "no_candidate"
+            outcome.reason = (
+                f"evaluate_newest: no fresh (non-prod/shadow/deprecated) "
+                f"{domain} model in registry to evaluate"
+            )
+            _append_audit(
+                audit,
+                {"event": "autopilot_retrain", "ts": outcome.timestamp, **outcome.to_dict()},
+            )
+            _log_mlflow(outcome, None, prod_entry)
+            return outcome
+        cand_id = cand.model_id
+    else:
+        # ── Step 1: train ──────────────────────────────────────────────
+        output_dir = (
+            Path(tempfile.gettempdir()) / f"sibyl_autopilot_{domain}_{int(now.timestamp())}"
         )
-        _append_audit(
-            audit,
-            {
-                "event": "autopilot_retrain",
-                "ts": outcome.timestamp,
-                **outcome.to_dict(),
-            },
+        train_result = _run_training_subprocess(
+            domain,
+            output_dir,
+            timeout_seconds=timeout_seconds,
+            runner=train_runner,
         )
-        _log_mlflow(outcome, None, prod_entry)
-        return outcome
+        if train_result.returncode != 0:
+            outcome.decision = "train_failed"
+            outcome.reason = (
+                f"Training subprocess returned rc={train_result.returncode}: "
+                f"{train_result.stderr[-200:].strip()}"
+            )
+            _append_audit(
+                audit,
+                {
+                    "event": "autopilot_retrain",
+                    "ts": outcome.timestamp,
+                    **outcome.to_dict(),
+                },
+            )
+            _log_mlflow(outcome, None, prod_entry)
+            return outcome
 
-    # ── Step 2: discover new model ID ──────────────────────────────
-    train_output = (train_result.stdout or "") + "\n" + (train_result.stderr or "")
-    cand_id = _detect_new_model_id(domain, train_output, registry, pre_known_ids)
-    if cand_id is None:
-        outcome.decision = "train_failed"
-        outcome.reason = "Trainer succeeded but no new model entry found in registry"
-        _append_audit(
-            audit,
-            {
-                "event": "autopilot_retrain",
-                "ts": outcome.timestamp,
-                **outcome.to_dict(),
-            },
-        )
-        _log_mlflow(outcome, None, prod_entry)
-        return outcome
+        # ── Step 2: discover new model ID ──────────────────────────────
+        train_output = (train_result.stdout or "") + "\n" + (train_result.stderr or "")
+        detected = _detect_new_model_id(domain, train_output, registry, pre_known_ids)
+        if detected is None:
+            outcome.decision = "train_failed"
+            outcome.reason = "Trainer succeeded but no new model entry found in registry"
+            _append_audit(
+                audit,
+                {
+                    "event": "autopilot_retrain",
+                    "ts": outcome.timestamp,
+                    **outcome.to_dict(),
+                },
+            )
+            _log_mlflow(outcome, None, prod_entry)
+            return outcome
+        cand_id = detected
 
     outcome.candidate_model_id = cand_id
     cand_entry = registry.get(cand_id)
