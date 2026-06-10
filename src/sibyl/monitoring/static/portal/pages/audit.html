@@ -28,20 +28,32 @@
   </div>
 </div>
 
-<!-- Aggregate strip (audit 2026-05-01): operators were scrolling
-     500-row tables to count overrides / kill-switches / rejections.
-     Strip computes those over the current filter result so the
-     question 'is anything alarming in this slice?' is glanceable. -->
+<!-- Aggregate strip — server-side window counts (dashboard audit 2026-06-09,
+     finding A1). These tiles were previously computed client-side over the
+     last 500 rows (~10 min at production volume), so they read ~0 even when
+     the gz archives held real kill-switch trips. They now come from
+     /api/audit-trail/summary?window=… which scans the whole live trail plus
+     overlapping archives, independent of the events table's row limit. The
+     strip is window-scoped (24h/7d) and NOT affected by the table filters. -->
+<div class="table-toolbar" style="margin: 6px 0 0; gap: 8px; align-items: center">
+  <span class="muted" style="font-size: 11px">Summary window</span>
+  <select id="audit-window">
+    <option value="24h">last 24h</option>
+    <option value="7d">last 7d</option>
+  </select>
+  <span id="audit-window-note" class="muted" style="font-size: 11px"></span>
+</div>
 <div class="grid cols-12" id="audit-strip" style="margin-top: 6px; margin-bottom: 8px; gap: 8px">
   <div class="span-2" data-stat="audit-total"></div>
-  <div class="span-3" data-stat="audit-kinds"></div>
+  <div class="span-2" data-stat="audit-kinds"></div>
   <div class="span-2" data-stat="audit-overrides"></div>
   <div class="span-2" data-stat="audit-kills"></div>
-  <div class="span-3" data-stat="audit-rejects"></div>
+  <div class="span-2" data-stat="audit-rejects"></div>
+  <div class="span-2" data-stat="audit-blocked"></div>
 </div>
 
 <div class="widget" style="margin-top: 6px" data-widget-id="audit-events">
-  <div class="widget-header"><span class="title">Events</span></div>
+  <div class="widget-header"><span class="title">Events</span><span class="muted" style="font-size: 11px; margin-left: 8px">latest 500 · filter-scoped (tiles above use the summary window)</span></div>
   <div class="widget-body"><div id="audit-results"></div></div>
 </div>
 
@@ -52,7 +64,10 @@
 
   App.pages.audit = function () {
     document.getElementById("audit-run").addEventListener("click", run);
-    run();
+    const win = document.getElementById("audit-window");
+    if (win) win.addEventListener("change", runSummary);
+    run();          // events table (filter-scoped tail)
+    runSummary();   // strip tiles (window-scoped server aggregate)
   };
 
   async function run() {
@@ -80,7 +95,6 @@
     try {
       const data = await App.fetchJSON("/api/audit-trail?" + params.toString());
       const rows = data.events || [];
-      renderStrip(rows);
       W.DenseTable.render(root, {
         rows,
         pageSize: 100,
@@ -107,43 +121,63 @@
     }
   }
 
-  function renderStrip(rows) {
+  // Strip tiles are sourced from the server-side window summary, NOT the
+  // 500-row table tail (which spans only ~10 min at production volume — the
+  // bug fixed in dashboard audit 2026-06-09). Window is the 24h/7d toggle.
+  async function runSummary() {
     const strip = document.getElementById("audit-strip");
     if (!strip) return;
+    const win = (document.getElementById("audit-window") || {}).value || "24h";
+    const note = document.getElementById("audit-window-note");
+    if (note) note.textContent = "loading…";
+    try {
+      const s = await App.fetchJSON(
+        "/api/audit-trail/summary?window=" + encodeURIComponent(win));
+      renderStrip(s, win);
+    } catch (err) {
+      if (note) note.textContent = "summary error: " + String(err);
+    }
+  }
 
-    const byKind = {};
-    rows.forEach(r => {
-      const k = r.event_type || "?";
-      byKind[k] = (byKind[k] || 0) + 1;
-    });
-    // Top 3 kinds excluding the omnipresent ones to show signal.
+  function renderStrip(s, win) {
+    const strip = document.getElementById("audit-strip");
+    if (!strip || !s) return;
+
+    const byKind = s.by_event_type || {};
+    // Server already sorts by_event_type by count desc; take the top 3.
     const topKinds = Object.entries(byKind)
-      .sort((a,b) => b[1] - a[1])
       .slice(0, 3)
-      .map(([k,n]) => `${k} ${n}`)
+      .map(([k, n]) => `${k} ${n}`)
       .join(" · ") || "—";
 
-    const overrides = byKind.OPERATOR_OVERRIDE || 0;
-    const kills = byKind.KILL_SWITCH || 0;
-    const rejects = byKind.ORDER_REJECTED || 0;
-    // Time span of the result set
-    const timestamps = rows
-      .map(r => r.timestamp)
-      .filter(t => t)
-      .sort();
-    const span = timestamps.length >= 2
-      ? `${timestamps[0].slice(11, 19)}–${timestamps[timestamps.length - 1].slice(11, 19)}`
-      : (timestamps[0] || "—");
+    const overrides = s.overrides || 0;
+    const kills = s.kill_switches || 0;
+    const rejects = s.rejected_orders || 0;
+    const blocked = s.blocked_risk_checks || 0;
+    // blocked_risk_checks_by_reason is sorted desc server-side; first key is
+    // the dominant block reason (e.g. "Liquidity block: spread_too_wide").
+    const topReason = Object.keys(s.blocked_risk_checks_by_reason || {})[0] || "";
+
+    const cov = s.window_covered;
+    const span = (cov && cov.length === 2 && cov[0] && cov[1])
+      ? `${cov[0].slice(0, 16).replace("T", " ")} → ${cov[1].slice(11, 19)}`
+      : "no events";
+    const note = document.getElementById("audit-window-note");
+    if (note) {
+      const arc = s.archives_scanned || 0;
+      note.textContent = `${s.total || 0} events · covered ${span}`
+        + (arc ? ` · +${arc} archive${arc === 1 ? "" : "s"}` : "");
+    }
 
     W.StatCard.render(strip.querySelector("[data-stat=audit-total]"), {
       title: "EVENTS",
-      value: String(rows.length),
-      delta: rows.length === 500 ? "limit hit, narrow filter" : "in result set",
-      valueClass: rows.length === 500 ? "warn" : "info",
+      value: String(s.total || 0),
+      delta: `last ${win}`,
+      valueClass: "info",
     });
     W.StatCard.render(strip.querySelector("[data-stat=audit-kinds]"), {
-      title: "TOP 3 KINDS",
-      value: Object.keys(byKind).length.toString(),
+      title: "EVENT KINDS",
+      value: String(Object.keys(byKind).length),
       delta: topKinds,
     });
     W.StatCard.render(strip.querySelector("[data-stat=audit-overrides]"), {
@@ -161,8 +195,14 @@
     W.StatCard.render(strip.querySelector("[data-stat=audit-rejects]"), {
       title: "REJECTED ORDERS",
       value: String(rejects),
-      delta: span,
+      delta: rejects > 0 ? "exchange rejects" : "none",
       valueClass: rejects > 0 ? "warn" : "muted",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=audit-blocked]"), {
+      title: "BLOCKED RISK CHECKS",
+      value: String(blocked),
+      delta: blocked > 0 ? (topReason || "approved=false") : "none",
+      valueClass: blocked > 0 ? "warn" : "muted",
     });
   }
 })();
