@@ -140,6 +140,13 @@ IFRAME_HEAVY = {"markets", "cicd"}
 # apart stops a restart from masquerading as a wall of ok→error regressions
 # (2026-06-09 20:02 EDT incident: 13 pages flagged, zero real findings).
 CONNECTION_REFUSED_MARKER = "ERR_CONNECTION_REFUSED"
+# Page-root settle timeout (see capture loop). When a per-page DATA fetch is
+# refused mid-sweep, the navigation to "/" itself succeeds but App.navigate()'s
+# fetch is refused — the refusal lands in ``network_failures`` (via
+# on_requestfailed) while the page never settles, producing THIS page_errors
+# string rather than a refusal string. It is a *symptom* of the refused socket,
+# not a real JS error, so it must not by itself force an "error" classification.
+NEVER_SETTLED_MARKER = "never settled"
 
 
 def _only_connection_refused(page_errors: list[str]) -> bool:
@@ -147,24 +154,52 @@ def _only_connection_refused(page_errors: list[str]) -> bool:
     return bool(page_errors) and all(CONNECTION_REFUSED_MARKER in str(e) for e in page_errors)
 
 
+def _network_connection_refused(network_failures: list[dict[str, Any]]) -> bool:
+    """True iff any captured network failure is a connection-refused."""
+    return any(CONNECTION_REFUSED_MARKER in str(nf.get("failure", "")) for nf in network_failures)
+
+
+def _is_refusal_artifact(page_error: str) -> bool:
+    """A page_error that is a *symptom* of a refused socket — the navigation
+    refusal itself, or the page-root settle timeout a refused fetch causes —
+    not a genuine JS/page error."""
+    s = str(page_error)
+    return CONNECTION_REFUSED_MARKER in s or NEVER_SETTLED_MARKER in s
+
+
 def classify_page_detail(detail: dict[str, Any]) -> str:
     """Classify a per-page ``*.detail.json`` payload into a coarse status.
 
-    Operates on the persisted detail dict (its ``page_errors`` list in
-    particular), so a stored run can be reclassified without re-instantiating
-    a ``PageResult``. Shared by ``PageResult.severity()`` (the live path) and
-    the baseline diff (the historical path):
+    Operates on the persisted detail dict (``page_errors`` + ``network_failures``),
+    so a stored run can be reclassified without re-instantiating a ``PageResult``.
+    Shared by ``PageResult.severity()`` (the live path) and the baseline diff
+    (the historical path):
 
-      * ``"incomplete"`` — the page's *only* failures are connection-refused
-        (the dashboard was down/restarting). Excluded from regression counting.
-      * ``"error"`` — the page has other uncaught page errors.
-      * ``"ok"`` — no page errors. (The warn/skip nuance is layered on top by
-        ``PageResult.severity()``; the diff only needs incomplete-vs-not.)
+      * ``"incomplete"`` — every failure traces to a refused socket (the
+        dashboard was down/restarting): the navigation goto was refused, OR a
+        per-page fetch was refused (``network_failures``) and the only page
+        errors are its symptoms (the settle timeout). Excluded from regression
+        counting — a restart must never masquerade as a regression.
+      * ``"error"`` — there is a genuine (non-refusal) page error.
+      * ``"ok"`` — no page errors and no refusal.
+
+    A refused fetch is judged from ``network_failures`` too, not only
+    ``page_errors`` — a mid-fetch refusal produces a "never settled" page error,
+    not a refusal string, and used to be mis-classified "error" (re-audit
+    2026-06-10). A genuine page error alongside a refusal still classifies
+    "error" — a real bug is never hidden behind a restart.
     """
     page_errors = detail.get("page_errors") or []
-    if _only_connection_refused(page_errors):
+    network_failures = detail.get("network_failures") or []
+    real_errors = [e for e in page_errors if not _is_refusal_artifact(e)]
+    if real_errors:
+        return "error"
+    refused = _only_connection_refused(page_errors) or _network_connection_refused(network_failures)
+    if refused:
         return "incomplete"
     if page_errors:
+        # Only refusal-artifact page errors (e.g. a settle timeout) but NO
+        # refusal was observed → a genuine hang, not a restart. Real error.
         return "error"
     return "ok"
 
@@ -200,8 +235,12 @@ class PageResult:
             return "skip"
         # page_errors dominate. A connection-refused-only failure means the
         # dashboard was down (restart mid-sweep) and the page never loaded —
-        # classify "incomplete" (not a regression) rather than "error".
-        pe_class = classify_page_detail({"page_errors": self.page_errors})
+        # classify "incomplete" (not a regression) rather than "error". Pass
+        # network_failures too: a mid-fetch refusal shows up there, not as a
+        # refusal string in page_errors (re-audit 2026-06-10).
+        pe_class = classify_page_detail(
+            {"page_errors": self.page_errors, "network_failures": self.network_failures}
+        )
         if pe_class in ("incomplete", "error"):
             return pe_class
         n_errors = sum(1 for c in self.console if c["type"] == "error")
@@ -830,10 +869,14 @@ def _write_baseline_symlink(out_dir: Path, audit_root: Path) -> None:
 # Keep the literal in sync with the runner.
 UNREACHABLE_MARKER = "DASHBOARD UNREACHABLE MID-AUDIT"
 
-# Dashboard restart window: stop (~30s) + start (~15s). Mirrors the runner's
-# RESTART_WARMUP_S. If a restart lands mid-sweep we wait this long once, then
-# re-probe before giving up on the whole sweep.
-RESTART_RETRY_WAIT_S = 45
+# Total budget to wait for a mid-sweep restart to recover before giving up on
+# the whole sweep. A migration-bearing deploy can take well over one stop+start
+# window, so we POLL (every RESTART_PROBE_INTERVAL_S) up to this budget and
+# resume the sweep the instant the socket returns — a fixed single 45s wait used
+# to false-alarm "unreachable" on any deploy slower than 45s (re-audit
+# 2026-06-10). Env-overridable for slower hosts.
+RESTART_RETRY_WAIT_S = int(os.environ.get("SIBYL_AUDIT_RESTART_WAIT_S", "150"))
+RESTART_PROBE_INTERVAL_S = 5
 
 
 def _dashboard_reachable(base_url: str, timeout_s: float = 5.0) -> bool:
@@ -856,24 +899,32 @@ def _dashboard_reachable(base_url: str, timeout_s: float = 5.0) -> bool:
 
 
 def _ensure_reachable_or_wait(base_url: str, *, wait_s: int = RESTART_RETRY_WAIT_S) -> bool:
-    """Health-gate a navigation, tolerating one restart window.
+    """Health-gate a navigation, polling until the dashboard recovers.
 
-    Returns True if the dashboard is reachable now, or becomes reachable after
-    one ``wait_s`` pause (the restart window). Returns False if it is still
-    unreachable after the retry — the caller should then abort the sweep and
-    emit ``UNREACHABLE_MARKER`` rather than record a connection-refused page
-    error for every remaining page.
+    Returns True if the dashboard is reachable now, or becomes reachable within
+    ``wait_s`` (probing every ``RESTART_PROBE_INTERVAL_S``). Returns False only
+    if it is still unreachable after the full budget — the caller should then
+    abort the sweep and emit ``UNREACHABLE_MARKER`` rather than record a
+    connection-refused page error for every remaining page.
+
+    Polling (vs a single fixed sleep) means a deploy that takes longer than one
+    restart window still resumes the sweep the moment the socket returns,
+    instead of false-alarming after a hard-coded wait.
     """
     if _dashboard_reachable(base_url):
         return True
     print(
-        f"[audit] dashboard unreachable (connection refused) — waiting {wait_s}s "
-        "for the restart window, then retrying once…",
+        f"[audit] dashboard unreachable (connection refused) — polling up to {wait_s}s "
+        f"(every {RESTART_PROBE_INTERVAL_S}s) for the restart to recover…",
         file=sys.stderr,
         flush=True,
     )
-    time.sleep(wait_s)
-    return _dashboard_reachable(base_url)
+    attempts = max(1, wait_s // RESTART_PROBE_INTERVAL_S)
+    for _ in range(attempts):
+        time.sleep(RESTART_PROBE_INTERVAL_S)
+        if _dashboard_reachable(base_url):
+            return True
+    return False
 
 
 def _resolve_api_key(args_key: str | None) -> str | None:
@@ -981,6 +1032,14 @@ def main() -> int:
         try:
             page.goto(args.base_url.rstrip("/") + "/", wait_until="domcontentloaded", timeout=10000)
         except Exception as exc:  # noqa: BLE001
+            # The health gate passed a moment ago; a refusal here means the
+            # dashboard dropped in the sub-second TOCTOU window. Treat it the
+            # same as the abort path (one distinct "unreachable" alert) instead
+            # of rc=1, which the runner reports as "audit script crashed".
+            if CONNECTION_REFUSED_MARKER in str(exc):
+                print(f"[audit] {UNREACHABLE_MARKER}: base URL refused during seed goto.", file=sys.stderr)
+                browser.close()
+                return 0
             print(f"[audit] base URL unreachable: {exc}", file=sys.stderr)
             browser.close()
             return 1
