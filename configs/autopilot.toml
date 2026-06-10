@@ -59,6 +59,13 @@ min_improvement_pct = 0.04
 min_shadow_weeks = 4
 canary_metric = "sharpe"
 backtest_window_days = 180
+# Evaluate the newest registry model instead of running a 6h retrain. The v17 DL
+# cohort already trained (crypto_tft_v17/mamba/… — train-and-forget, 0 consumers);
+# this points the weekly autopilot at the newest candidate so the cohort actually
+# gets scored against the gate, closing the crypto flywheel arm. Unblocked once
+# the autopilot-retrain exit-127 was fixed (#857); takes effect on the next
+# weekly fire. Cheaper + safer than a full retrain (skips training entirely).
+evaluate_newest = true
 
 [domains.economics]
 # Bayesian retrains — Brier score moves slower; canary is hit_rate.
