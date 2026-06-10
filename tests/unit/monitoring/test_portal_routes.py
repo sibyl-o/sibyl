@@ -2047,9 +2047,10 @@ class TestFestinaOcamlOutputs:
 
 
 class TestEquitiesHorizons:
-    """/api/portal/equities-horizons reads the real cohort checkpoint paths
-    (paper_equities_<H>d_state.json), not the never-written
-    equities_h<H>/paper_state.json. 2026-05-29 audit."""
+    """/api/portal/equities-horizons sources reader.read_paper_states() —
+    ledger-first per #811: value ledgers win, ADR-013 residual snapshots are
+    only a fallback when no ledger exists (2026-06-09 audit F#9; previously
+    the endpoint re-read the residual stubs and showed $2.49 everywhere)."""
 
     def _write_state(self, project_root: Path, name: str, equity_cents: int, n_pos: int) -> None:
         blob = {
@@ -2093,3 +2094,94 @@ class TestEquitiesHorizons:
             }
             or body["count"] == 0
         )
+
+    def _write_ledger(
+        self,
+        project_root: Path,
+        name: str,
+        *,
+        nav: float,
+        n_holdings: int,
+        max_holding_days: int,
+    ) -> None:
+        holdings = {
+            f"T{i}": {"shares": 1.0, "entry_price": 100.0, "entry_date": "2026-06-05"}
+            for i in range(n_holdings)
+        }
+        (project_root / "data" / name).write_text(
+            json.dumps(
+                {
+                    "cash": 1_000.0,
+                    "holdings": holdings,
+                    "nav_history": [
+                        {"ts": "2026-06-08T13:22:16+00:00", "nav": nav - 100.0, "cash": 900.0},
+                        {"ts": "2026-06-09T13:22:24+00:00", "nav": nav, "cash": 1_000.0},
+                    ],
+                    "realized_cents": 249,
+                    "max_holding_days": max_holding_days,
+                    "model_dir": "models/equities_v7",
+                }
+            )
+        )
+
+    def _write_residual_stub(self, project_root: Path, horizon: int) -> None:
+        # The ADR-013 residual snapshot — realized-only, NO equity/positions.
+        (project_root / "data" / f"paper_equities_{horizon}d_state.json").write_text(
+            json.dumps(
+                {
+                    "realized_pnl_cents": 249,
+                    "max_holding_days": horizon,
+                    "ts": "2026-06-09T13:22:24+00:00",
+                    "source": "equities_value_residual",
+                }
+            )
+        )
+
+    def test_value_ledger_preferred_over_residual_stub(self, client, project_root):
+        """Audit 2026-06-09 F#9: a residual-stub horizon with a value ledger
+        must render the ledger NAV, not the recomputed 249-cent equity."""
+        self._write_ledger(
+            project_root,
+            "equities_value_30d_ledger.json",
+            nav=24_929.15,
+            n_holdings=20,
+            max_holding_days=30,
+        )
+        self._write_residual_stub(project_root, 30)
+        body = client.get("/api/portal/equities-horizons").json()
+        horizons = {h["horizon_days"]: h for h in body["horizons"]}
+        assert set(horizons) == {30}
+        row = horizons[30]
+        assert row["equity_cents"] == 2_492_915  # ledger NAV, NOT 249
+        assert row["open_positions"] == 20
+        # Sparkline + samples populate, and entries carry ts for age derivation.
+        assert len(row["pnl_history"]) == 2
+        assert row["pnl_history"][-1]["ts"] == "2026-06-09T13:22:24+00:00"
+        assert row["pnl_history"][-1]["equity_cents"] == 2_492_915
+
+    def test_bare_ledger_surfaces_252d_horizon(self, client, project_root):
+        """The primary book's bare equities_value_ledger.json (no horizon token
+        in the filename) surfaces as the 252d horizon via max_holding_days."""
+        self._write_ledger(
+            project_root,
+            "equities_value_ledger.json",
+            nav=24_929.15,
+            n_holdings=20,
+            max_holding_days=252,
+        )
+        self._write_residual_stub(project_root, 252)
+        self._write_ledger(
+            project_root,
+            "equities_value_30d_ledger.json",
+            nav=25_034.06,
+            n_holdings=18,
+            max_holding_days=30,
+        )
+        body = client.get("/api/portal/equities-horizons").json()
+        horizons = {h["horizon_days"]: h for h in body["horizons"]}
+        assert set(horizons) == {30, 252}
+        assert horizons[252]["equity_cents"] == 2_492_915
+        assert horizons[252]["open_positions"] == 20
+        assert horizons[30]["equity_cents"] == 2_503_406
+        # Sorted ascending by horizon.
+        assert [h["horizon_days"] for h in body["horizons"]] == [30, 252]

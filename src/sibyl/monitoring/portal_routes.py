@@ -5344,60 +5344,51 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     async def api_portal_equities_horizons(
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
-        """Per-horizon equities paper-trader equity series.
+        """Per-horizon equities paper-book equity series.
 
-        Sources the cohort paper traders' checkpoints
-        ``data/paper_equities_<H>d_state.json`` for H in
-        30/60/90/120/250 (per ``configs/paper_equities_<H>d.toml``
-        ``checkpoint_path``). The 250d cohort IS the long-horizon book.
+        Sources ``reader.read_paper_states()`` — ledger-first per #811:
+        each equities horizon row comes from its value ledger
+        (``data/equities_value_<H>d_ledger.json`` for the 30/60/90/120/250d
+        cohorts, the bare ``data/equities_value_ledger.json`` for the
+        primary 252d book), with the ADR-013 residual snapshot
+        (``paper_equities_<H>d_state.json``) only as a fallback when no
+        ledger exists.
 
-        2026-05-29 audit: the previous probe used
-        ``data/equities_h<H>/paper_state.json`` and horizons
-        21/42/63/84/175 — paths no codepath ever writes — so the panel
-        was structurally always empty. (Cohort files appear once the
-        ``sibyl-paper-equities-<H>d`` services run.)
-        2026-06-04: dropped the bare ``paper_equities_state.json`` 252d
-        candidate — it's an orphan since PR #683 repointed the value
-        strategy to ``data/equities_value_ledger.json`` (it was the
-        dashboard's stale "Equities" zombie book).
+        2026-06-09 audit F#9: the previous implementation re-read the
+        residual snapshots directly and recomputed
+        initial(0)+realized(249)+unrealized(0) — every horizon rendered
+        $2.49 / 0 open / 0 samples while the real NAV + holdings +
+        nav_history lived in the value ledgers.
         """
-        data_dir = project_root / "data"
+        try:
+            states = reader.read_paper_states()
+        except Exception as exc:  # noqa: BLE001 — never crash the dashboard
+            logger.warning("equities-horizons: read_paper_states failed: %s", exc)
+            return {"horizons": [], "count": 0, "error": _safe_error(exc)}
         horizons: list[dict[str, Any]] = []
-        # The 30/60/90/120/250d cohort checkpoints the LiveTrader services write.
-        candidates: list[tuple[int, Path]] = []
-        for h in (30, 60, 90, 120, 250):
-            candidates.append((h, data_dir / f"paper_equities_{h}d_state.json"))
         seen: set[int] = set()
-        for horizon, path in candidates:
-            if horizon in seen:
+        for s in states:
+            if s.get("domain") != "equities":
                 continue
-            if not path.is_file():
+            # Label is "Equities <H>d" for both ledger- and residual-backed
+            # rows; the trailing token carries the horizon.
+            token = (s.get("label") or "").split()[-1]
+            if not token.endswith("d"):
                 continue
             try:
-                blob = json.loads(path.read_text())
-            except Exception:  # noqa: BLE001
+                horizon = int(token[:-1])
+            except ValueError:
                 continue
-            history = blob.get("pnl_history") or []
+            if horizon in seen:
+                continue
+            history = s.get("pnl_history") or []
             # Compact: keep at most last 252 points (1 trading year)
             history_compact = history[-252:] if len(history) > 252 else history
-            # Prefer the persisted equity_cents (broker portfolio_value —
-            # dividends/fees included) over the recompute, so the horizons strip
-            # agrees with the paper_trading strip on the same page (audit H5).
-            # This endpoint reads the raw blob (not read_paper_states), so older
-            # books without the field fall back to the recompute.
-            equity = (
-                int(blob["equity_cents"])
-                if blob.get("equity_cents") is not None
-                else int(blob.get("initial_equity_cents") or 0)
-                + int(blob.get("realized_pnl_cents") or 0)
-                + int(blob.get("unrealized_pnl_cents") or 0)
-            )
-            positions = blob.get("positions") or {}
             horizons.append(
                 {
                     "horizon_days": horizon,
-                    "equity_cents": equity,
-                    "open_positions": (len(positions) if isinstance(positions, dict) else 0),
+                    "equity_cents": int(s.get("equity_cents") or 0),
+                    "open_positions": int(s.get("open_positions") or 0),
                     "pnl_history": history_compact,
                 }
             )

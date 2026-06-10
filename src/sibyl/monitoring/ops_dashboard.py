@@ -410,6 +410,32 @@ class DashboardDataReader:
                 # leaves the residual visible as a fallback.
                 seen_files.add(residual)
 
+        # 2a-eq-bare. The primary 252d book writes data/equities_value_ledger.json
+        # (configs/paper_equities.toml state_path carries no horizon token), so
+        # the *d_ledger glob above never matches it — pre-fix the 252d row fell
+        # through to 2b and rendered the ADR-013 residual stub as NAV $2.49 /
+        # 0 pos / 0 trades (audit 2026-06-09 F#11). Probe the bare ledger,
+        # derive the horizon label from its max_holding_days field (252), and
+        # mark the residual seen so the stub is suppressed.
+        bare_ledger = data_dir / "equities_value_ledger.json"
+        if bare_ledger.is_file():
+            parsed = self._cached_read(
+                bare_ledger,
+                self._parse_equities_value_ledger,
+                cache_key=f"eqledger:{bare_ledger.name}",
+            )
+            if parsed is not None:
+                horizon = f"{int(parsed.get('max_holding_days') or 252)}d"
+                residual = f"paper_equities_{horizon}_state.json"
+                # Skip if a horizon-keyed ledger already claimed this horizon.
+                if residual not in seen_files:
+                    parsed["domain"] = "equities"
+                    parsed["label"] = f"Equities {horizon}"
+                    parsed["file"] = bare_ledger.name
+                    self._inject_state_extras(parsed, bare_ledger)
+                    results.append(parsed)
+                    seen_files.add(residual)
+
         # 2b. Equities horizon-soak variants: paper_equities_<horizon>_state.json
         # (e.g. _250d, _120d). CRITICAL-3 (audit 2026-05-30): these start with
         # `paper_equities_`, NOT `paper_state_`, and aren't in the registry, so
@@ -492,14 +518,24 @@ class DashboardDataReader:
         first_nav = nav_history[0].get("nav") if nav_history else None
         initial = int(round(float(first_nav) * 100)) if first_nav else equity_cents
         total_pnl = equity_cents - initial
-        # nav series → equity sparkline (bounded)
+        # nav series → equity sparkline (bounded). Carry each entry's ``ts``
+        # through — the Live page derives book age from pnl_history[-1].ts
+        # and counted every ts-less ledger row as STALE (audit 2026-06-09 F#12).
         pnl_history = [
-            {"equity_cents": int(round(float(h.get("nav") or 0.0) * 100))}
+            {"ts": h.get("ts"), "equity_cents": int(round(float(h.get("nav") or 0.0) * 100))}
             for h in nav_history[-64:]
             if h.get("nav") is not None
         ]
+        # Risk metrics over the nav-derived equity series — same helper the
+        # other paper books use, so SHARPE / MAX DD render instead of "—".
+        equity_series = [p["equity_cents"] for p in pnl_history]
+        metrics = _compute_metrics(equity_series, initial)
+        # MODEL column: the ledger carries model_dir ("models/equities_v7");
+        # its basename is the model id every other surface keys on.
+        model_dir = str(raw.get("model_dir") or "")
+        version = (Path(model_dir).name or None) if model_dir else None
         return {
-            "version": None,
+            "version": version,
             "initial_equity_cents": initial,
             "equity_cents": equity_cents,
             "cash_cents": cash_cents,
@@ -508,13 +544,23 @@ class DashboardDataReader:
             "total_pnl_cents": total_pnl,
             "total_pnl_pct": (total_pnl / initial * 100) if initial else 0.0,
             "trade_count": len(nav_history),  # rebalance cycles (activity proxy)
-            "winning_trades": 0,
-            "win_rate": 0.0,
+            # The ledger has no closed round-trip scoring — win-rate is not
+            # derivable. None renders "—"; a hardcoded 0 pinned WIN% at 0%
+            # forever (audit 2026-06-09 F#12).
+            "winning_trades": None,
+            "win_rate": None,
             "open_positions": len(holdings),
             "positions": holdings,
             "pnl_history": pnl_history,
             "start_time": None,
             "kill_switch": {},
+            "sharpe": metrics["sharpe"],
+            "sortino": metrics["sortino"],
+            "calmar": metrics["calmar"],
+            "max_drawdown_pct": metrics["max_drawdown_pct"],
+            # Holding horizon (252 for the primary book) — lets callers label
+            # the bare data/equities_value_ledger.json without re-reading it.
+            "max_holding_days": raw.get("max_holding_days"),
         }
 
     @staticmethod
@@ -2481,8 +2527,10 @@ def create_app(project_root: Path | None = None) -> Any:
 
         Replacement aggregates four sources of "running strategy":
 
-          1. Per-domain paper books (``data/paper_<domain>_state.json``):
-             give domain + activity counters + halted flag (via
+          1. Per-domain paper books via ``reader.read_paper_states()``
+             (ledger-first per #811 — equities horizon rows come from the
+             value ledgers, not the ADR-013 residual stubs): give domain +
+             activity counters + halted flag (via
              strategy_kill_switch.is_halted on the domain key).
           2. Festina (ADR-002 production strategy) — pulled from the
              latest ``festina_runs`` row + ``/api/risk`` halt state.
@@ -2515,27 +2563,37 @@ def create_app(project_root: Path | None = None) -> Any:
             except Exception:
                 pass
 
-            # 2. Per-domain paper books.
-            data_dir = reader.project_root / "data"
+            # 2. Per-domain paper books — derived from read_paper_states()
+            # (ledger-first per #811), NOT a raw data_dir glob. The old
+            # data_dir.glob("paper_*_state.json") parse was value-ledger-blind:
+            # every equities horizon row showed the ADR-013 residual stub's
+            # +$2.49 / FILLS 0, and the retired orphan paper_equities_state.json
+            # produced a zombie "paper_equities" row (audit 2026-06-09 F#10).
             try:
-                for f in sorted(data_dir.glob("paper_*_state.json")):
-                    name = f.stem.replace("paper_", "")  # paper_crypto_state -> crypto_state
-                    name = name.replace("_state", "")  # crypto_state -> crypto
-                    if not name:
+                for state in reader.read_paper_states():
+                    fname = state.get("file") or ""
+                    if fname.startswith("paper_") and fname.endswith("_state.json"):
+                        # paper_crypto_state.json -> crypto
+                        name = fname[len("paper_") : -len("_state.json")]
+                    elif fname.startswith("equities_value") and fname.endswith("ledger.json"):
+                        # Value-ledger book: key on the horizon label so the
+                        # strategy id matches the old residual-derived key
+                        # ("Equities 250d" -> equities_250d).
+                        token = (state.get("label") or "").split()[-1]
+                        name = f"equities_{token}" if token else ""
+                    else:
+                        # Versioned crypto/weather books (paper_state_v*.json)
+                        # + the DX checkpoint keep their own surfaces.
                         continue
-                    try:
-                        state = json.loads(f.read_text())
-                    except Exception:
+                    if not name:
                         continue
                     realized = state.get("realized_pnl_cents") or 0
                     unreal = state.get("unrealized_pnl_cents") or 0
+                    # Ledger rows: trade_count = nav_history rebalance cycles,
+                    # matching the paper-trading page.
                     trades = state.get("trade_count") or 0
-                    wins = state.get("winning_trades") or 0
-                    pos_count = (
-                        len(state.get("positions") or {})
-                        if isinstance(state.get("positions"), dict)
-                        else (state.get("open_positions") or 0)
-                    )
+                    wins = state.get("winning_trades")
+                    pos_count = state.get("open_positions") or 0
                     key = f"paper_{name}"
                     if key in seen:
                         continue
@@ -2577,7 +2635,10 @@ def create_app(project_root: Path | None = None) -> Any:
                         "last_fill_at": "",
                         "halted": halted_via_file or halted_via_state,
                         "source": "paper_book",
-                        "win_rate": (wins / trades) if trades else 0.0,
+                        # Fraction of wins over activity count; None when the
+                        # book can't score round-trips (value ledgers) — never
+                        # a fabricated 0.
+                        "win_rate": (wins / trades) if (wins is not None and trades) else None,
                         "open_positions": pos_count,
                         "unrealized_pnl_cents": unreal,
                     }
