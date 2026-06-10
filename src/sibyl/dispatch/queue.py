@@ -32,7 +32,19 @@ TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 # forever with no live worker to finish or fail it (dispatch #28 sat
 # in_progress ~16h this way — flywheel audit #4/bonus). claimed_at age is the
 # liveness proxy (mirrors ResearchQueue.reclaim_stale).
-_STALE_CLAIM_TIMEOUT_S = int(os.environ.get("SIBYL_DISPATCH_STALE_TIMEOUT_S", "7200"))  # 2h
+#
+# It MUST exceed a LIVE worker's max wall-clock, or the sweep requeues a task
+# that is still running — re-audit 2026-06-10 caught the old 2h default firing
+# on live gmk workers (retry_count bumped, "requeued after orphaned claim"),
+# which under two drainers would double-run the task. A single run can wait up
+# to SIBYL_AUTODEV_MAX_WAIT_S (default 8h) on a rate-limit reset plus a ~30m CI
+# watch, so default to that bound + a 2h safety margin and let the worker's own
+# limit drive it. claimed_at is NOT heartbeated during a run, so this age is the
+# only liveness signal — keep the margin generous. Explicit override wins.
+_AUTODEV_MAX_WAIT_S = int(os.environ.get("SIBYL_AUTODEV_MAX_WAIT_S", str(8 * 3600)))
+_STALE_CLAIM_TIMEOUT_S = int(
+    os.environ.get("SIBYL_DISPATCH_STALE_TIMEOUT_S", str(_AUTODEV_MAX_WAIT_S + 2 * 3600))
+)
 _MAX_RETRIES = int(os.environ.get("SIBYL_DISPATCH_MAX_RETRIES", "3"))
 
 
