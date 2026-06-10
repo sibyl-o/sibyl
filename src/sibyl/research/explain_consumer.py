@@ -258,6 +258,12 @@ def _act_on_verdict(
         detail=detail,
         confidence=verdict["confidence"],
         links={"ticket_id": int(ticket_id), "contract_id": contract},
+        # Close the trajectory loop (flywheel audit #7): caused_by_ticket_id
+        # is the FK PlaybookStore's diagnose→fix→verify distillation joins on.
+        # Without it every completion lesson was an orphan and the playbook
+        # table stayed empty forever. (links carries it for display; this is
+        # the queryable column.)
+        caused_by_ticket_id=int(ticket_id),
     )
 
     queue.complete(
