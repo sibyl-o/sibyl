@@ -20,6 +20,8 @@
       <div class="widget-header">
         <span class="title">Active positions</span>
         <span class="muted" id="futures-positions-summary">paper book</span>
+        <span class="warn" id="futures-positions-synthetic-note"
+              style="font-size:11px; display:none"></span>
       </div>
       <div class="widget-body">
         <div id="futures-positions-mount"></div>
@@ -113,6 +115,16 @@
   function renderPositions(positions) {
     const root = document.getElementById("futures-positions-mount");
     if (!root) return;
+    // Amber header note when any position is on the synthetic 50¢ paper
+    // book (futures price feed not yet wired — avg-entry/P&L are fictional).
+    const note = document.getElementById("futures-positions-synthetic-note");
+    const anySynthetic = (positions || []).some(p => p && p.synthetic_pricing);
+    if (note) {
+      note.textContent = anySynthetic
+        ? "⚠ synthetic 50¢ paper book — futures price feed not wired (prices not real)"
+        : "";
+      note.style.display = anySynthetic ? "" : "none";
+    }
     if (!positions || positions.length === 0) {
       root.innerHTML = `<div class="muted" style="font-size:11px">
         no open futures positions — data/paper_futures_state.json absent
@@ -133,8 +145,10 @@
           render: r => `<span class="badge">${App.escapeHtml(r.side)}</span>` },
         { key: "quantity", label: "Qty", num: true },
         { key: "avg_entry_cents", label: "Avg entry",
-          render: r => r.avg_entry_cents == null ? "—"
-            : `${(r.avg_entry_cents / 100).toFixed(2)}` },
+          render: r => r.synthetic_pricing
+            ? `<span class="muted" title="synthetic 50c paper book — futures price feed not wired (prices not real)">—</span>`
+            : (r.avg_entry_cents == null ? "—"
+              : `${(r.avg_entry_cents / 100).toFixed(2)}`) },
       ],
       rows: positions,
     });

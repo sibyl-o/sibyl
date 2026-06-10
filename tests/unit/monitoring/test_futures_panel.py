@@ -100,6 +100,8 @@ class TestReadPositions:
         assert es["avg_entry_cents"] == pytest.approx(528666.67, abs=0.5)
         assert es["side"] == "BUY"
         assert es["quantity"] == 3
+        # Real prices — not the 50¢ paper placeholder.
+        assert es["synthetic_pricing"] is False
 
     def test_handles_missing_fills_gracefully(
         self, project_root: Path, reader: FuturesPanelReader
@@ -131,6 +133,112 @@ class TestReadPositions:
     ) -> None:
         (project_root / "data" / "paper_futures_state.json").write_text("{not json")
         assert reader.read_positions() == []
+
+
+# ───────────────────── synthetic pricing ──────────────────────
+
+
+class TestSyntheticPricing:
+    """The futures paper book fills at the binary-market 50¢ placeholder
+    until a real CME price feed is wired (dashboard audit 2026-06-09 #52).
+    ``read_positions`` flags such books with ``synthetic_pricing`` so the
+    dashboard can label avg-entry "prices not real" instead of $0.50.
+    """
+
+    def test_all_50c_fills_flagged_synthetic(
+        self, project_root: Path, reader: FuturesPanelReader
+    ) -> None:
+        # Mirrors the real gmk shape: MESM26/VXM26 fill at 50¢, mark 50.
+        _write_paper_state(
+            project_root,
+            positions={
+                "MESM26": {
+                    "side": "BUY",
+                    "quantity": 2,
+                    "fills_fifo": [[50, 1], [50, 1]],
+                    "mark_cents": 50,
+                },
+                "VXM26": {
+                    "side": "BUY",
+                    "quantity": 5,
+                    "fills_fifo": [[50, 4], [50, 1]],
+                    "mark_cents": 50,
+                },
+            },
+        )
+        result = reader.read_positions()
+        assert len(result) == 2
+        assert all(p["synthetic_pricing"] is True for p in result)
+        # avg-entry still computes to 50 — the flag is what makes it honest.
+        assert all(p["avg_entry_cents"] == 50 for p in result)
+
+    def test_mixed_price_book_not_synthetic(
+        self, project_root: Path, reader: FuturesPanelReader
+    ) -> None:
+        _write_paper_state(
+            project_root,
+            positions={
+                "ESM26": {
+                    "side": "BUY",
+                    "quantity": 3,
+                    "fills_fifo": [[528000, 2], [530000, 1]],
+                    "mark_cents": 529000,
+                },
+            },
+        )
+        result = reader.read_positions()
+        assert len(result) == 1
+        assert result[0]["synthetic_pricing"] is False
+
+    def test_mark_and_avg_50_flagged_without_clean_all_50_fills(
+        self, project_root: Path, reader: FuturesPanelReader
+    ) -> None:
+        # Fills average to exactly 50 (49 + 51) and the mark is the 50¢
+        # placeholder → detector (2) catches it even though not all fills
+        # are literally 50.
+        _write_paper_state(
+            project_root,
+            positions={
+                "MESM26": {
+                    "side": "BUY",
+                    "quantity": 2,
+                    "fills_fifo": [[49, 1], [51, 1]],
+                    "mark_cents": 50,
+                },
+            },
+        )
+        result = reader.read_positions()
+        assert result[0]["synthetic_pricing"] is True
+
+    def test_no_fills_no_mark_not_synthetic(
+        self, project_root: Path, reader: FuturesPanelReader
+    ) -> None:
+        _write_paper_state(
+            project_root,
+            positions={"ESM26": {"side": "BUY", "quantity": 1}},
+        )
+        result = reader.read_positions()
+        assert result[0]["synthetic_pricing"] is False
+
+    def test_real_avg_with_placeholder_mark_not_flagged(
+        self, project_root: Path, reader: FuturesPanelReader
+    ) -> None:
+        # Defensive: a real-priced book that happens to carry mark_cents=50
+        # but whose avg entry is NOT ~50 must not be flagged (neither
+        # detector fires — fills aren't all 50 and avg doesn't round to 50).
+        _write_paper_state(
+            project_root,
+            positions={
+                "ESM26": {
+                    "side": "BUY",
+                    "quantity": 1,
+                    "fills_fifo": [[528000, 1]],
+                    "mark_cents": 50,
+                },
+            },
+        )
+        result = reader.read_positions()
+        assert result[0]["synthetic_pricing"] is False
 
 
 # ───────────────────── tsmom ──────────────────────
