@@ -33,6 +33,27 @@ from sibyl.trading.signal import Signal
 
 logger = logging.getLogger(__name__)
 
+# Layer names emitted on the ``LimitCheckResult.layer`` of each PositionLimits
+# sub-check when it fails (see ``PositionLimitChecker.check``). The risk-gates
+# dashboard panel imports this set so EVERY sub-check breach rolls up to the
+# single "PositionLimits" strip — historically only ``position_size`` was
+# mapped, so total_exposure / sector_concentration / correlation / cash_reserve
+# / expiry_concentration / per_contract_limit / futures_notional breaches were
+# silently dropped from the operator view (re-audit 2026-06-10). Keep this in
+# sync when adding a sub-check.
+POSITION_LIMIT_SUBCHECK_LAYERS = frozenset(
+    {
+        "position_size",
+        "total_exposure",
+        "correlation",
+        "sector_concentration",
+        "expiry_concentration",
+        "per_contract_limit",
+        "cash_reserve",
+        "futures_notional",
+    }
+)
+
 
 @dataclass
 class LimitConfig:

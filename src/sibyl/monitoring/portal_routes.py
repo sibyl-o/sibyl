@@ -3909,10 +3909,13 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
           ``PgEventBus.publish_kill_switch``), degrading to the audit-file
           tally when PG is unavailable.
         """
-        # Panel layers shown on the Live-page strip. The first seven mirror
-        # the RiskManager hierarchy + the pre-signal PredictionQualityGate
-        # (audit 2026-05-02 M11); VPINGate / MarginGate / CorrelationGate
-        # were firing invisibly until this fix surfaced them.
+        from sibyl.risk.position_limits import POSITION_LIMIT_SUBCHECK_LAYERS
+
+        # Panel layers shown on the Live-page strip. There is NO standalone
+        # "CorrelationGate" risk layer — ``correlation`` is a PositionLimits
+        # sub-check and now rolls up there, so the phantom strip is dropped
+        # (re-audit 2026-06-10). VPINGate / MarginGate were firing invisibly
+        # until the 2026-06-09 alias fix surfaced them.
         layers = [
             "PredictionQualityGate",
             "KillSwitch",
@@ -3923,26 +3926,38 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             "DriftGate",
             "VPINGate",
             "MarginGate",
-            "CorrelationGate",
         ]
+        # Layers with NO RISK_CHECK emit path today: DriftGate only SCALES (its
+        # outcome is folded into the all_passed row, never its own layer) and
+        # PredictionQualityGate blocks in directional.py via ``return None``
+        # without an audit write. An ``all_passed`` row therefore must NOT clear
+        # them to OK — that's the "permanently green" bug (re-audit 2026-06-10).
+        # They stay ``no-data`` until something actually emits a decisive row.
+        unsourced = {"DriftGate", "PredictionQualityGate"}
         # Raw RISK_CHECK ``layer`` value -> panel key. ``kill_switch`` (the
-        # RiskManager snake_case) AND ``KillSwitch`` (the AuditTrail
-        # companion) both roll up to KillSwitch. Raw layers absent from this
-        # map (PositionLimits' other sub-checks, tail-risk tiers, …) are not
-        # surfaced on the strip; ``all_passed`` is handled separately below.
+        # RiskManager snake_case) AND ``KillSwitch`` (the AuditTrail companion)
+        # both roll up to KillSwitch; every PositionLimits sub-check rolls up to
+        # PositionLimits; tail-risk tiers roll up to CVaRGate.
         alias = {
             "kill_switch": "KillSwitch",
             "KillSwitch": "KillSwitch",
-            "position_size": "PositionLimits",
             "liquidity": "LiquidityGate",
             "feature_health": "FeatureHealth",
             "cvar_gate": "CVaRGate",
+            # Tail-risk tiers are CVaR/tail-risk gate outputs (re-audit
+            # 2026-06-10) — without this an extreme-tail-risk block was invisible.
+            "extreme_tail_risk": "CVaRGate",
+            "elevated_tail_risk": "CVaRGate",
             "drift_gate": "DriftGate",
             "prediction_quality": "PredictionQualityGate",
             "vpin": "VPINGate",
             "margin_gate": "MarginGate",
-            "correlation": "CorrelationGate",
         }
+        # Roll every PositionLimits sub-check up to the PositionLimits strip —
+        # only position_size used to map, so total_exposure / correlation /
+        # sector_concentration / cash_reserve / … breaches were dropped.
+        for _sub in POSITION_LIMIT_SUBCHECK_LAYERS:
+            alias[_sub] = "PositionLimits"
         last_trip: dict[str, str] = {}
         last_count: dict[str, int] = {n: 0 for n in layers}
         currently_tripped: dict[str, bool] = dict.fromkeys(layers, False)
@@ -3955,16 +3970,16 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             )
             # Newest-first walk. The first decisive event we see for a panel
             # layer fixes its current state; an ``all_passed`` row clears
-            # every not-yet-decided layer (each gate passed at that instant).
-            # The same loop tallies historical rejections per layer — within
-            # the audit window only, so the PG override below replaces the
-            # KillSwitch count with the persistent one.
+            # every not-yet-decided SOURCED layer (each gate passed at that
+            # instant). The same loop tallies historical rejections per layer —
+            # within the audit window only, so the PG override below replaces
+            # the KillSwitch count with the persistent one.
             for evt in tail:
                 raw = str(evt.get("layer") or "")
                 approved = bool(evt.get("approved"))
                 if raw == "all_passed":
                     for name in layers:
-                        if name not in decided:
+                        if name not in decided and name not in unsourced:
                             decided.add(name)
                             currently_tripped[name] = False
                     continue
@@ -3983,17 +3998,29 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             logger.warning("risk-gates audit read failed: %s", exc)
 
         # KillSwitch history from the persistent store. Falls back to the
-        # (short-window) audit-file tally when PG is unavailable.
+        # (short-window) audit-file tally when PG is unavailable. The PG count
+        # is authoritative history, so it also marks KillSwitch as decided (we
+        # have data for it) — otherwise an empty audit window would render it
+        # no-data despite a known trip history.
         ks_count, ks_last = _kill_switch_history_from_pg()
         if ks_count is not None:
             last_count["KillSwitch"] = ks_count
+            decided.add("KillSwitch")
             if ks_last:
                 last_trip["KillSwitch"] = ks_last
+
+        def _layer_status(name: str) -> str:
+            """ok | tripped | no-data — no-data when nothing has ever reported
+            the layer (unsourced gate, or empty audit window)."""
+            if currently_tripped.get(name):
+                return "tripped"
+            return "ok" if name in decided else "no-data"
 
         return {
             "layers": [
                 {
                     "name": layer,
+                    "status": _layer_status(layer),
                     "currently_tripped": currently_tripped.get(layer, False),
                     "last_trip_ts": last_trip.get(layer),
                     "trips_recent": last_count.get(layer, 0),
