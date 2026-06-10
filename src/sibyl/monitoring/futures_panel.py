@@ -57,6 +57,39 @@ BETA_HEDGE_STATE_FILENAME = "data/equity_index_beta_hedge.json"
 PAPER_FUTURES_STATE_FILENAME = "data/paper_futures_state.json"
 PAPER_FUTURES_CONFIG_FILENAME = "configs/paper_futures.toml"
 
+# The futures paper book has no real price feed yet (ADR-003 gap, dashboard
+# audit 2026-06-09 finding #52). The binary-market PaperMarketClient defaults
+# every futures contract to mid=50¢ and clamps the book to 1-99¢, so CME ids
+# like MESM26/VXM26 fill at the 50¢ placeholder — making avg-entry and P&L
+# fictional. We flag such books as ``synthetic_pricing`` so the dashboard can
+# label the price column "prices not real" instead of rendering a fake $0.50.
+SYNTHETIC_PLACEHOLDER_CENTS = 50
+
+
+def _is_synthetic_pricing(
+    pos: dict[str, Any],
+    fill_prices: list[int],
+    avg_cents: float | None,
+) -> bool:
+    """True when a position's prices are the 50¢ paper placeholder, not a
+    real futures quote (see ``SYNTHETIC_PLACEHOLDER_CENTS``).
+
+    Either detector is sufficient:
+
+    1. Every FIFO fill is priced at exactly 50¢ — the clamp/default mid.
+    2. ``mark_cents == 50`` *and* the weighted avg entry rounds to 50¢ —
+       catches a marked-but-placeholder book whose fills weren't recorded
+       as a clean all-50 list.
+    """
+    if fill_prices and all(p == SYNTHETIC_PLACEHOLDER_CENTS for p in fill_prices):
+        return True
+    mark = pos.get("mark_cents")
+    return (
+        mark == SYNTHETIC_PLACEHOLDER_CENTS
+        and avg_cents is not None
+        and round(avg_cents) == SYNTHETIC_PLACEHOLDER_CENTS
+    )
+
 
 @dataclass
 class FuturesPanelPayload:
@@ -116,6 +149,11 @@ class FuturesPanelReader:
 
         Empty list when no state file exists — paper trader hasn't
         written yet.
+
+        Each row carries ``synthetic_pricing`` (bool): True when the book
+        is filled at the 50¢ paper placeholder rather than a real futures
+        quote (see ``_is_synthetic_pricing``), so the dashboard can label
+        the avg-entry column "prices not real" instead of showing $0.50.
         """
         path = self.project_root / PAPER_FUTURES_STATE_FILENAME
         if not path.is_file():
@@ -135,6 +173,7 @@ class FuturesPanelReader:
             qty = pos.get("quantity") or pos.get("local_qty") or 0
             fills = pos.get("fills_fifo") or []
             avg_cents: float | None = None
+            fill_prices: list[int] = []
             if isinstance(fills, list) and fills:
                 # FIFO entries are typically [price_cents, qty]; weight by qty
                 tot_qty = 0
@@ -143,10 +182,12 @@ class FuturesPanelReader:
                     if isinstance(entry, list | tuple) and len(entry) >= 2:
                         p, q = entry[0], entry[1]
                         try:
-                            tot_qty += int(q)
-                            tot_val += int(p) * int(q)
+                            ip, iq = int(p), int(q)
                         except (TypeError, ValueError):
                             continue
+                        tot_qty += iq
+                        tot_val += ip * iq
+                        fill_prices.append(ip)
                 if tot_qty > 0:
                     avg_cents = tot_val / tot_qty
             out.append(
@@ -155,6 +196,7 @@ class FuturesPanelReader:
                     "side": pos.get("side") or "?",
                     "quantity": qty,
                     "avg_entry_cents": avg_cents,
+                    "synthetic_pricing": _is_synthetic_pricing(pos, fill_prices, avg_cents),
                 }
             )
         out.sort(key=lambda p: p["contract_id"])
