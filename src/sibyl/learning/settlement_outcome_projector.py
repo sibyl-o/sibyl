@@ -68,15 +68,34 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _normalize_key(key: str) -> str:
+    """Reduce a checkpoint key to the contract-grained form.
+
+    Legacy checkpoints stored ``"<timestamp>|<contract_id>"`` keys (the old
+    ``_settlement_key`` grain). The contract-grained key is just the
+    contract_id, so a restart re-settlement — which carries a DIFFERENT
+    timestamp but the SAME contract — collapses to one outcome row instead of
+    N (the 11x economics duplication, flywheel audit #4). Normalizing on load
+    makes the new grain backward-compatible: legacy ``ts|cid`` entries map to
+    ``cid`` so already-projected contracts are NOT re-projected on changeover.
+    """
+    return key.rsplit("|", 1)[-1]
+
+
 def _load_checkpoint(path: Path) -> set[str]:
-    """Load the set of already-projected settlement keys (idempotency)."""
+    """Load the set of already-projected settlement keys (idempotency).
+
+    Keys are normalized to the contract-grained form so a checkpoint written
+    under the legacy ``ts|cid`` grain still dedups correctly.
+    """
     if not path.exists():
         return set()
     try:
-        return set(json.loads(path.read_text()).get("projected", []))
+        raw = json.loads(path.read_text()).get("projected", [])
     except (json.JSONDecodeError, OSError):
         logger.warning("Corrupt checkpoint %s — starting fresh", path)
         return set()
+    return {_normalize_key(str(k)) for k in raw}
 
 
 def _save_checkpoint(path: Path, projected: set[str]) -> None:
@@ -89,18 +108,20 @@ def _save_checkpoint(path: Path, projected: set[str]) -> None:
 
 
 def _settlement_key(row: dict[str, Any]) -> str | None:
-    """Stable idempotency key for one settlement row.
+    """Stable idempotency key for one settlement row — the contract_id.
 
-    ``settlements.jsonl`` rows are immutable (append-only) and a contract can
-    legitimately settle more than once (re-settlement / restatement), each with
-    a distinct ``timestamp`` — so ``(timestamp, contract_id)`` is the correct
-    grain: it dedups re-runs without collapsing genuine repeat settlements.
+    Kalshi binary prediction-market contracts settle EXACTLY once (YES or NO),
+    so a contract is the right idempotency grain. The old ``(timestamp,
+    contract_id)`` grain treated each restart-driven re-settlement — same
+    contract, fresh timestamp — as a new observation, projecting one economics
+    contract ~11x and inflating the Brier sample with duplicates (flywheel
+    audit #4). Contract-grained dedup collapses those to one row. Restatements
+    don't occur for one-shot binaries (outcomes come from the venue result).
     """
     cid = row.get("contract_id")
-    ts = row.get("timestamp")
-    if not cid or not ts:
+    if not cid:
         return None
-    return f"{ts}|{cid}"
+    return str(cid)
 
 
 def _resolve_model_id(domain: str, row: dict[str, Any], explicit: str | None) -> str | None:
@@ -148,19 +169,41 @@ def _build_outcome_row(domain: str, row: dict[str, Any], model_id: str | None) -
 
 
 def _iter_settlement_rows(settlements_path: Path) -> list[dict[str, Any]]:
-    """Read every JSON object from ``settlements.jsonl`` (skips blank/corrupt)."""
+    """Read every JSON object from ``settlements.jsonl`` AND its rotated siblings.
+
+    Nightly rotation truncates the live file and moves history to
+    ``settlements.jsonl.1`` / ``settlements.jsonl.1.gz`` etc. The projector ran
+    only the live file, so any contract that settled before a rotation but
+    wasn't projected yet was lost (e.g. MLB's 30 rows rotated into a .gz before
+    the poller shipped — flywheel audit #4). Read the live file plus every
+    rotated sibling (plain or gzip); contract-grained dedup makes overlap
+    between siblings harmless.
+    """
+    import glob
+    import gzip
+
     rows: list[dict[str, Any]] = []
-    if not settlements_path.is_file():
-        return rows
-    with settlements_path.open() as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+    # Live file first, then any rotated siblings (settlements.jsonl.1,
+    # settlements.jsonl.2.gz, …). Sorting is cosmetic — dedup is order-free.
+    siblings = sorted(glob.glob(str(settlements_path) + ".*"))
+    paths = [settlements_path, *(Path(p) for p in siblings)]
+    for path in paths:
+        if not path.is_file():
+            continue
+        try:
+            opener = gzip.open if path.suffix == ".gz" else open
+            with opener(path, "rt") as fh:  # type: ignore[operator]
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rows.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        continue
+        except OSError:
+            logger.warning("Could not read settlements file %s", path, exc_info=True)
+            continue
     return rows
 
 

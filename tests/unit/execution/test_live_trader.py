@@ -2304,3 +2304,83 @@ class TestApprovalGateInitFailClosed:
         src = inspect.getsource(LiveTrader.__init__)
         assert 'self._config.mode == "live"' in src
         assert "failed to initialise in live mode" in src
+
+
+# ============================================================
+# Canonical settlements.jsonl sink + settled-id persistence (flywheel audit #4)
+# ============================================================
+
+
+class TestCanonicalSettlementSink:
+    """Every settled contract must land in the canonical logs/trading sink,
+    regardless of the book's configured log_dir, so the per-domain poller sees
+    every domain (weather wrote to a custom dir; NFL wrote nowhere)."""
+
+    def _settle_one(self, trader, mocks, *, contract_id="KXNFL-EXPIRED"):
+        mocks["pnl_tracker"].open_position_ids = {contract_id}
+        mocks["pnl_tracker"].settle_contract.return_value = 500
+        trader._signal_registry[contract_id] = {
+            "model_prob": 0.7,
+            "side": "yes",
+            "price_cents": 55,
+            "domain": "nfl",
+        }
+        trader._contract_settler = MagicMock(return_value=[(contract_id, True)])
+        trader._settle_expired()
+
+    def test_canonical_sink_written_with_empty_log_dir(self, tmp_path, monkeypatch):
+        import sibyl.execution.live_trader as lt
+
+        canonical = tmp_path / "logs" / "trading" / "settlements.jsonl"
+        monkeypatch.setattr(lt, "_CANONICAL_SETTLEMENTS_PATH", canonical)
+        # with_logger=True → TradeLogger(log_dir="") — the NFL dark case.
+        trader, mocks = _make_trader(contract_ids=["KXNFL-EXPIRED"], with_logger=True)
+        self._settle_one(trader, mocks)
+        assert canonical.is_file(), "canonical sink not written for empty-log_dir book"
+        rows = [
+            __import__("json").loads(x) for x in canonical.read_text().splitlines() if x.strip()
+        ]
+        assert rows[0]["contract_id"] == "KXNFL-EXPIRED"
+        assert rows[0]["domain"] == "nfl"
+
+    def test_canonical_sink_written_without_trade_logger(self, tmp_path, monkeypatch):
+        import sibyl.execution.live_trader as lt
+
+        canonical = tmp_path / "logs" / "trading" / "settlements.jsonl"
+        monkeypatch.setattr(lt, "_CANONICAL_SETTLEMENTS_PATH", canonical)
+        trader, mocks = _make_trader(contract_ids=["KXNFL-EXPIRED"], with_logger=False)
+        self._settle_one(trader, mocks)
+        assert canonical.is_file()
+
+    def test_per_book_copy_also_written(self, tmp_path, monkeypatch):
+        import sibyl.execution.live_trader as lt
+
+        canonical = tmp_path / "logs" / "trading" / "settlements.jsonl"
+        monkeypatch.setattr(lt, "_CANONICAL_SETTLEMENTS_PATH", canonical)
+        trader, mocks = _make_trader(contract_ids=["KXW-EXPIRED"], with_logger=True)
+        # Weather-style custom log_dir.
+        per_book_dir = tmp_path / "logs" / "trading_weather_v2"
+        trader._trade_logger.config.log_dir = str(per_book_dir)
+        self._settle_one(trader, mocks, contract_id="KXW-EXPIRED")
+        assert canonical.is_file()
+        assert (per_book_dir / "settlements.jsonl").is_file()
+
+    def test_settled_ids_persist_and_restore(self, tmp_path):
+        trader, _mocks = _make_trader(contract_ids=["A", "B"])
+        trader._config.checkpoint_path = str(tmp_path / "state.json")
+        trader._settled_contract_ids.update({"KX-1", "KX-2"})
+        trader._save_settled_ids()
+        assert (tmp_path / "settled_contracts.json").is_file()
+
+        # A fresh trader with the same checkpoint dir restores the set.
+        trader2, _m2 = _make_trader(contract_ids=["A", "B"])
+        trader2._config.checkpoint_path = str(tmp_path / "state.json")
+        assert trader2._settled_contract_ids == set()
+        trader2._load_settled_ids()
+        assert trader2._settled_contract_ids == {"KX-1", "KX-2"}
+
+    def test_load_settled_ids_noop_without_checkpoint(self, tmp_path):
+        trader, _mocks = _make_trader()
+        trader._config.checkpoint_path = ""
+        trader._load_settled_ids()  # must not raise
+        assert trader._settled_contract_ids == set()
