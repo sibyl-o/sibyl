@@ -5,7 +5,7 @@ Input features: [log_returns, rolling_7d_vol, log_volume].
 Output: soft regime probabilities (bull/neutral/bear) matching HMM semantics.
 
 Trained via knowledge distillation: the HMMRegimeDetector provides hard labels
-(0=bull, 1=neutral, 2=bear) and the LSTM learns to approximate its posteriors
+(0=bear, 1=neutral, 2=bull) and the LSTM learns to approximate its posteriors
 while capturing temporal dependencies the HMM misses.
 
 Drop-in complement for HMMRegimeDetector -- same ``predict()`` dict format
@@ -298,7 +298,7 @@ class NeuralRegimeTrainer:
     """Train a NeuralRegimeDetector via knowledge distillation from HMM labels.
 
     Builds sliding-window sequences from returns/vol/volume and trains the
-    LSTM to predict HMM-assigned regime labels (0=bull, 1=neutral, 2=bear).
+    LSTM to predict HMM-assigned regime labels (0=bear, 1=neutral, 2=bull).
 
     Example::
 

@@ -98,16 +98,19 @@ class KellyConfig:
     wasserstein_default_radius: float = 0.05
     wasserstein_min_radius: float = 0.01
 
-    # HMM regime-dependent Kelly caps: maps regime index (0=bull, 1=neutral,
-    # 2=bear) to max Kelly fraction.  Enables sizing smaller in bear
+    # HMM regime-dependent Kelly caps: maps regime index (0=bear, 1=neutral,
+    # 2=bull) to max Kelly fraction.  Enables sizing smaller in bear
     # regimes and larger in bull regimes for ~5-10% Sharpe improvement.
+    # NB: the index convention is the detector's (0=bear..2=bull); a prior
+    # default had these values inverted (bear getting the biggest cap).
     regime_kelly_caps: dict[int, float] | None = field(
-        default_factory=lambda: {0: 0.33, 1: 0.25, 2: 0.15}
+        default_factory=lambda: {0: 0.15, 1: 0.25, 2: 0.33}
     )
 
     # Wasserstein-Kelly radius scaling per regime: maps regime index to
-    # multiplier applied to the DRO radius.  Bear = larger radius (more
-    # conservative), bull = smaller (more aggressive).  None = no scaling.
+    # multiplier applied to the DRO radius (0=bear, 1=neutral, 2=bull).
+    # Bear (0) = larger radius (more conservative), bull (2) = smaller (more
+    # aggressive).  None = no scaling.
     regime_radius_multipliers: dict[int, float] | None = None
 
 

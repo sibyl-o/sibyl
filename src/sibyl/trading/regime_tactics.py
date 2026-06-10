@@ -1,6 +1,6 @@
 """Regime-conditional execution tactics for min_edge and Kelly sizing.
 
-Maps HMM regime states (0=bull, 1=neutral, 2=bear) to execution
+Maps HMM regime states (0=bear, 1=neutral, 2=bull) to execution
 parameter multipliers.  Bull regimes widen min_edge (more selective,
 higher conviction required) and reduce Kelly cap (smaller bets in
 trending markets where reversals are costly).  Bear regimes tighten
@@ -13,7 +13,7 @@ Usage::
     min_edge, kelly_cap = tactics.adjust(
         base_min_edge_cents=8,
         base_kelly_cap=0.25,
-        hmm_regime=2,  # bear
+        hmm_regime=0,  # bear
     )
     # min_edge=6, kelly_cap=0.15
 
@@ -32,10 +32,18 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# HMM regime constants
-REGIME_BULL = 0
+# HMM regime constants.
+# MUST match HMMRegimeDetector.predict, which emits hmm_regime from
+# state_order sorted ASCENDING by mean return (hmm_regime.py:107-111):
+# the lowest-return state is 0 (bear), the highest is 2 (bull). This is
+# the same convention as conformal_prediction.py:479 and the trainer's
+# regime labels. directional.py feeds the raw detector integer straight
+# into adjust(), so an inverted mapping here silently sign-flips live
+# Kelly/min_edge sizing (regression guarded by
+# TestRegimeConventionMatchesDetectorOutput).
+REGIME_BEAR = 0
 REGIME_NEUTRAL = 1
-REGIME_BEAR = 2
+REGIME_BULL = 2
 
 
 @dataclass(frozen=True)

@@ -137,8 +137,8 @@ EWMA correlation scaling: reduce if |corr(BTC,ETH)| > 0.85
   │
   ▼
 Regime-dependent Kelly cap (if regime_kelly_caps configured):
-  kelly_cap = regime_kelly_caps[hmm_regime]  # 0=bull, 1=neutral, 2=bear
-  │                                           # e.g. {0: 0.30, 1: 0.20, 2: 0.10}
+  kelly_cap = regime_kelly_caps[hmm_regime]  # 0=bear, 1=neutral, 2=bull
+  │                                           # e.g. {0: 0.15, 1: 0.25, 2: 0.33}
   ▼
 Black-Litterman domain weight: scale by allocator.get_domain_weight()
   │

@@ -13,7 +13,7 @@ Usage:
         scores={"AAPL": 0.85, "MSFT": 0.78, ...},
         quality_data={"AAPL": {"piotroski_f": 7, "altman_z": 4.2}, ...},
         sector_map={"AAPL": "Technology", "MSFT": "Technology", ...},
-        regime_state=0,  # 0=bull, 1=neutral, 2=bear
+        regime_state=0,  # 0=bear, 1=neutral, 2=bull
     )
 """
 
@@ -40,7 +40,9 @@ class ValuePortfolioConfig:
     equal_weight: bool = True
     max_position_weight: float = 0.10
     min_position_weight: float = 0.02
-    regime_exposure: dict[int, float] = field(default_factory=lambda: {0: 1.0, 1: 0.8, 2: 0.5})
+    # Keyed by HMMRegimeDetector convention 0=bear, 1=neutral, 2=bull: smallest
+    # exposure in bear, full in bull. (A prior default had these inverted.)
+    regime_exposure: dict[int, float] = field(default_factory=lambda: {0: 0.5, 1: 0.8, 2: 1.0})
 
 
 @dataclass
@@ -53,7 +55,7 @@ class ValuePortfolio:
     excluded_sector: list[str]  # tickers excluded by sector cap
     n_candidates: int  # total tickers scored
     cash_weight: float = 0.0  # fraction held as cash/benchmark
-    regime_state: int | None = None  # 0=bull, 1=neutral, 2=bear
+    regime_state: int | None = None  # 0=bear, 1=neutral, 2=bull
 
 
 class ValuePortfolioBuilder:
@@ -75,7 +77,7 @@ class ValuePortfolioBuilder:
             scores: ticker -> model score (higher = better expected return).
             quality_data: ticker -> dict with 'piotroski_f' and 'altman_z' keys.
             sector_map: ticker -> GICS sector name.
-            regime_state: 0=bull, 1=neutral, 2=bear. When provided,
+            regime_state: 0=bear, 1=neutral, 2=bull. When provided,
                 scales portfolio exposure down in adverse regimes.
 
         Returns:

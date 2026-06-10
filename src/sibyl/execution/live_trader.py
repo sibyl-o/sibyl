@@ -3291,7 +3291,7 @@ class LiveTrader:
         if iv is not None:
             ctx["vol"] = float(iv)
 
-        # HMM regime state (0=bull, 1=neutral, 2=bear)
+        # HMM regime state (0=bear, 1=neutral, 2=bull)
         ctx["regime_state"] = float(self._get_regime_state())
 
         return ctx

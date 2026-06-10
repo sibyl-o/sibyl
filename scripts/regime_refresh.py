@@ -138,13 +138,16 @@ def _try_hmm(state: Any, prices: Any, data_dir: Path) -> None:
     except Exception as exc:  # noqa: BLE001
         logger.warning("HMM predict failed: %s", exc)
         return
-    reg = result.get("regime")
+    # HMMRegimeDetector.predict emits hmm_regime/hmm_bull_prob/hmm_bear_prob
+    # (hmm_regime.py:166-169). Reading the legacy regime/bull_prob/bear_prob
+    # keys silently left these snapshot fields None even with a fitted model.
+    reg = result.get("hmm_regime")
     if reg is not None and reg == reg:
         state.hmm_regime = int(reg)
-    bp = result.get("bull_prob")
+    bp = result.get("hmm_bull_prob")
     if bp is not None and bp == bp:
         state.hmm_bull_prob = float(bp)
-    br = result.get("bear_prob")
+    br = result.get("hmm_bear_prob")
     if br is not None and br == br:
         state.hmm_bear_prob = float(br)
 

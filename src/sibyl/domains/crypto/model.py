@@ -1169,20 +1169,31 @@ class CryptoPredictionModel(PredictionModel):
             except Exception:
                 logger.debug("HMM regime prediction failed", exc_info=True)
 
-        # Export regime state to OCaml DX via IPC bridge
+        # Export regime state to OCaml DX via IPC bridge.
+        # HMMRegimeDetector emits hmm_regime/hmm_bull_prob/hmm_bear_prob with
+        # 0=bear..2=bull; OCaml's regime router uses the mirror convention, so
+        # the direction is remapped at the boundary. Reading the legacy
+        # regime/bull_prob keys previously made this always export Neutral.
         if hmm_regime is not None and self._dx_bridge is not None:
             try:
-                direction = int(hmm_regime.get("regime", 1))
-                probs = [
-                    float(hmm_regime.get("bull_prob", 0.333)),
-                    float(hmm_regime.get("neutral_prob", 0.334)),
-                    float(hmm_regime.get("bear_prob", 0.333)),
-                ]
-                realized_vol = float(hmm_regime.get("realized_vol", 0.0))
+                from sibyl.ipc.bridge import hmm_regime_to_ocaml_direction
+
+                def _finite(key: str, default: float) -> float:
+                    try:
+                        v = float(hmm_regime.get(key))  # type: ignore[arg-type]
+                    except (TypeError, ValueError):
+                        return default
+                    return default if v != v else v  # NaN → default
+
+                direction = hmm_regime_to_ocaml_direction(hmm_regime.get("hmm_regime"))
+                bull_p = _finite("hmm_bull_prob", 0.333)
+                bear_p = _finite("hmm_bear_prob", 0.333)
+                # OCaml RegimeIPC.direction_probs = (P(bull), P(neutral), P(bear)).
+                neutral_p = max(0.0, 1.0 - bull_p - bear_p)
                 self._dx_bridge.write_regime(
                     direction=direction,
-                    probs=probs,
-                    realized_vol=realized_vol,
+                    probs=[bull_p, neutral_p, bear_p],
+                    realized_vol=_finite("realized_vol", 0.0),
                     source="hmm_v1",
                 )
             except Exception:

@@ -75,9 +75,9 @@ def estimate_radius(
     Priority: Venn-ABERS interval > ensemble std > default.
 
     When *regime_multipliers* is provided, the radius is scaled by the
-    multiplier for the current HMM regime (0=bull, 1=neutral, 2=bear).
-    Typical usage: ``{0: 0.7, 1: 1.0, 2: 1.5}`` — tighter in bull
-    (more aggressive), wider in bear (more conservative).
+    multiplier for the current HMM regime (0=bear, 1=neutral, 2=bull).
+    Typical usage: ``{0: 1.5, 1: 1.0, 2: 0.7}`` — wider in bear
+    (more conservative), tighter in bull (more aggressive).
     """
     radius: float | None = None
 

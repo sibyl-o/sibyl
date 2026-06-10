@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from sibyl.execution.smart_order_router import SmartOrderRouter
     from sibyl.markets.base import MarketClient
     from sibyl.monitoring.adversarial import AdversarialDetector
-    from sibyl.trading.regime_execution import RegimeExecutionTactics
+    from sibyl.trading.regime_tactics import RegimeExecutionTactics
     from sibyl.trading.vol_tracker import VolatilityTracker
 
 logger = logging.getLogger(__name__)

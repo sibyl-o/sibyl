@@ -127,14 +127,14 @@ class TestRegimeTacticsMinEdge:
         """Bull regime: 8 * 1.25 = 10 cents."""
         strat = _make_strategy(min_edge_cents=8, bull_min_edge_mult=1.25)
         assert strat._regime_tactics is not None
-        result = strat._regime_tactics.adjust_min_edge(8, 0)
+        result = strat._regime_tactics.adjust_min_edge(8, 2)  # 2 = bull
         assert result == 10
 
     def test_bear_regime_decreases_min_edge(self):
         """Bear regime: 8 * 0.75 = 6 cents."""
         strat = _make_strategy(min_edge_cents=8, bear_min_edge_mult=0.75)
         assert strat._regime_tactics is not None
-        result = strat._regime_tactics.adjust_min_edge(8, 2)
+        result = strat._regime_tactics.adjust_min_edge(8, 0)  # 0 = bear
         assert result == 6
 
     def test_neutral_regime_no_change(self):
@@ -206,7 +206,7 @@ class TestRegimeTacticsKellyCap:
             model_prob=0.80,
             price_cents=50,
             meta_prob=1.0,
-            full_output={"hmm_regime": 2},
+            full_output={"hmm_regime": 0},  # 0 = bear
         )
 
         strat_bull = _make_strategy(
@@ -218,7 +218,7 @@ class TestRegimeTacticsKellyCap:
             model_prob=0.80,
             price_cents=50,
             meta_prob=1.0,
-            full_output={"hmm_regime": 0},
+            full_output={"hmm_regime": 2},  # 2 = bull
         )
         assert qty_bear <= qty_bull
 
@@ -278,7 +278,7 @@ class TestRegimeTacticsEntryGating:
             min_edge_cents=8,
             bull_min_edge_mult=1.25,
         )
-        self._inject_prediction(strat, prob=0.59, confidence=0.9, regime=0)
+        self._inject_prediction(strat, prob=0.59, confidence=0.9, regime=2)  # 2 = bull
         md = _make_market_data(price=50)
         signals = await strat.on_market_data("TEST-123", md)
         # Edge 9 < regime-adjusted min_edge 10 -> blocked
@@ -290,7 +290,7 @@ class TestRegimeTacticsEntryGating:
             min_edge_cents=8,
             bear_min_edge_mult=0.75,
         )
-        self._inject_prediction(strat, prob=0.57, confidence=0.9, regime=2)
+        self._inject_prediction(strat, prob=0.57, confidence=0.9, regime=0)  # 0 = bear
         md = _make_market_data(price=50)
         signals = await strat.on_market_data("TEST-123", md)
         # Edge 7 >= regime-adjusted min_edge 6 -> allowed
@@ -467,10 +467,10 @@ class TestRegimeTacticsEdgeCases:
         )
         assert strat._regime_tactics is not None
         # Bull min_edge: 8 * 2.0 = 16
-        result = strat._regime_tactics.adjust_min_edge(8, 0)
+        result = strat._regime_tactics.adjust_min_edge(8, 2)  # 2 = bull
         assert result == 16
         # Bear kelly: 0.25 * 0.3 = 0.075
-        result_kelly = strat._regime_tactics.adjust_kelly_cap(0.25, 2)
+        result_kelly = strat._regime_tactics.adjust_kelly_cap(0.25, 0)  # 0 = bear
         assert abs(result_kelly - 0.075) < 1e-9
 
     def test_unknown_integer_regime_uses_fallback(self):
@@ -490,5 +490,5 @@ class TestRegimeTacticsEdgeCases:
         strat = _make_strategy(bear_kelly_scale=0.01)
         assert strat._regime_tactics is not None
         # 0.25 * 0.01 = 0.0025, floored to 0.01
-        kelly = strat._regime_tactics.adjust_kelly_cap(0.25, 2)
+        kelly = strat._regime_tactics.adjust_kelly_cap(0.25, 0)  # 0 = bear
         assert abs(kelly - 0.01) < 1e-9

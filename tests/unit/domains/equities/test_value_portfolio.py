@@ -59,6 +59,14 @@ class TestValuePortfolioConfig:
         assert cfg.rebalance_threshold == pytest.approx(0.15)
         assert cfg.equal_weight is True
 
+    def test_regime_exposure_default_sizes_bear_smallest(self) -> None:
+        """regime_exposure is keyed by the detector's 0=bear..2=bull
+        convention, so bear (0) must get the SMALLEST exposure and bull (2)
+        the largest. Guards the 2026-06-10 inverted default that gave bear
+        full exposure (1.0) and bull reduced (0.5)."""
+        cfg = ValuePortfolioConfig()
+        assert cfg.regime_exposure[0] < cfg.regime_exposure[1] < cfg.regime_exposure[2]
+
 
 # ============================================================
 # Basic portfolio build

@@ -62,3 +62,37 @@ def test_regime_refresh_no_prices(tmp_path: Path) -> None:
     snapshot = regime_refresh.run_refresh(data_dir=tmp_path, now=now)
     assert snapshot["hmm_regime"] is None
     assert (tmp_path / "regime" / "state.json").exists()
+
+
+def test_try_hmm_reads_detector_output_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``_try_hmm`` must read the keys ``HMMRegimeDetector.predict`` actually
+    emits — ``hmm_regime``/``hmm_bull_prob``/``hmm_bear_prob`` — not the legacy
+    ``regime``/``bull_prob``/``bear_prob``. Reading the wrong keys silently
+    leaves the nightly snapshot's HMM fields ``None`` even with a fitted model.
+    """
+    import sibyl.learning.hmm_regime as hmm_mod
+    from sibyl.learning.regime_state import RegimeState
+
+    class _FakeDetector:
+        @classmethod
+        def load(cls, _path: object) -> "_FakeDetector":
+            return cls()
+
+        def predict(self, _prices: object) -> dict[str, float]:
+            # Canonical detector output: 0=bear (lowest mean return).
+            return {"hmm_regime": 0.0, "hmm_bull_prob": 0.2, "hmm_bear_prob": 0.7}
+
+    monkeypatch.setattr(hmm_mod, "HMMRegimeDetector", _FakeDetector)
+
+    artifact = tmp_path / "regime" / "hmm_regime.json"
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_text("{}")  # presence is all the guard checks
+
+    state = RegimeState()
+    regime_refresh._try_hmm(state, [1.0] * 64, tmp_path)
+
+    assert state.hmm_regime == 0
+    assert state.hmm_bull_prob == pytest.approx(0.2)
+    assert state.hmm_bear_prob == pytest.approx(0.7)

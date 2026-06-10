@@ -30,7 +30,7 @@ class RegimeState:
     """
 
     # HMM direction (existing hmm_regime.py)
-    hmm_regime: int | None = None  # 0=bull, 1=neutral, 2=bear
+    hmm_regime: int | None = None  # 0=bear, 1=neutral, 2=bull
     hmm_bull_prob: float | None = None
     hmm_bear_prob: float | None = None
 
@@ -70,7 +70,7 @@ class RegimeState:
     hy_oas_zscore: float | None = None
 
     # Crypto HMM 4H (Item 2.8)
-    crypto_hmm_regime: int | None = None  # 0=bull, 1=neutral, 2=bear
+    crypto_hmm_regime: int | None = None  # 0=bear, 1=neutral, 2=bull
     crypto_hmm_confirmed: bool | None = None
 
     # VIX × Correlation character (2D regime classification)
@@ -91,10 +91,13 @@ class RegimeState:
 
         Returns a ``dict[int, float]`` keyed ``{0: bull, 1: neutral,
         2: bear}`` summing to 1.0, or ``None`` if no HMM posterior is
-        available. Convention matches ``RegimeAdaptiveCovariance.
-        adjust_state_conditional`` and the HMM detector's state ordering
-        (state index 0 = lowest mean return = bear in fit-time, then
-        mapped to semantic 0=bull / 2=bear by ``HMMRegimeDetector``).
+        available. This dict's 0=bull / 2=bear index convention matches
+        ``RegimeAdaptiveCovariance.adjust_state_conditional``. NB it is the
+        REVERSE of the ``hmm_regime`` int field above (0=bear, 2=bull — the
+        detector's semantic ordering); this method reads the explicitly
+        labelled ``hmm_bull_prob`` / ``hmm_bear_prob``, so its index choice
+        is independent of that field. (Flagged 2026-06-10: the covariance
+        consumer's convention has not been re-audited against the detector.)
 
         Implementation: derives neutral as ``max(0, 1 - bull - bear)``
         so callers don't need a third explicit field. If both bull and

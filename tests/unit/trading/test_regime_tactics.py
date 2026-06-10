@@ -292,22 +292,66 @@ class TestAdjustFromState:
         assert abs(kelly - 0.01) < 1e-9
 
 
+# ── End-to-end convention guard (regression: 2026-06-10 sign-flip) ───
+
+
+class TestRegimeConventionMatchesDetectorOutput:
+    """Guard that regime_tactics acts on the SAME integer convention the
+    HMM detector actually emits.
+
+    ``HMMRegimeDetector.predict`` builds ``hmm_regime`` from ``state_order``
+    sorted ASCENDING by mean return (hmm_regime.py:107-111), i.e.
+    **0=bear, 1=neutral, 2=bull** — matching conformal_prediction.py:479 and
+    the equities feature series. ``directional.py`` feeds that raw integer
+    straight into ``adjust()``, so regime_tactics MUST treat the literal 0 as
+    bear (capital preservation = smallest bets) and 2 as bull. Asserting the
+    end-to-end semantic (not the named constants) means a future re-inversion
+    of the constants is caught here even if the symbolic tests stay green.
+    """
+
+    DETECTOR_BEAR = 0
+    DETECTOR_BULL = 2
+
+    def test_detector_bear_value_sizes_smaller_than_bull(self):
+        tactics = RegimeExecutionTactics()
+        kelly_bear = tactics.adjust_kelly_cap(0.25, self.DETECTOR_BEAR)
+        kelly_bull = tactics.adjust_kelly_cap(0.25, self.DETECTOR_BULL)
+        # Bear = the worst regime = the smallest position sizing.
+        assert kelly_bear < kelly_bull
+
+    def test_detector_bear_value_uses_bear_kelly_scale(self):
+        tactics = RegimeExecutionTactics()
+        # bear_kelly_scale = 0.6 → 0.25 * 0.6 = 0.15
+        assert tactics.adjust_kelly_cap(0.25, self.DETECTOR_BEAR) == pytest.approx(0.15)
+
+    def test_detector_bull_value_uses_bull_kelly_scale(self):
+        tactics = RegimeExecutionTactics()
+        # bull_kelly_scale = 0.8 → 0.25 * 0.8 = 0.20
+        assert tactics.adjust_kelly_cap(0.25, self.DETECTOR_BULL) == pytest.approx(0.20)
+
+    def test_detector_bear_value_loosens_min_edge(self):
+        tactics = RegimeExecutionTactics()
+        # bear_min_edge_mult = 0.75 → 8 * 0.75 = 6 (accept smaller edges)
+        assert tactics.adjust_min_edge(8, self.DETECTOR_BEAR) == 6
+
+
 # ── Regime constants ─────────────────────────────────────────────────
 
 
 class TestRegimeConstants:
     def test_regime_values(self):
-        assert REGIME_BULL == 0
+        # Detector convention: 0=bear (lowest mean return), 2=bull.
+        assert REGIME_BEAR == 0
         assert REGIME_NEUTRAL == 1
-        assert REGIME_BEAR == 2
+        assert REGIME_BULL == 2
 
     def test_float_regime_coerced(self):
         """Float regime values are coerced to int."""
         tactics = RegimeExecutionTactics()
-        # 2.0 -> int(2) -> bear
-        assert tactics.adjust_min_edge(8, 2.0) == 6
-        # 0.0 -> int(0) -> bull
-        assert tactics.adjust_min_edge(8, 0.0) == 10
+        # 2.0 -> int(2) -> bull (widen min_edge ×1.25)
+        assert tactics.adjust_min_edge(8, 2.0) == 10
+        # 0.0 -> int(0) -> bear (tighten min_edge ×0.75)
+        assert tactics.adjust_min_edge(8, 0.0) == 6
 
 
 # ============================================================
