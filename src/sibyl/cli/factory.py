@@ -1367,6 +1367,190 @@ def _setup_crypto_price_service(
     return crypto_price_service
 
 
+# Kalshi weather series tracked by the paper weather books. Used by both the
+# startup discovery and the hourly contract refresher (audit 2026-06-09 F#15:
+# the universe was frozen at process start because only crypto wired a
+# refresher, so contract_refresh_interval_seconds was silently inert).
+_WEATHER_SERIES = [
+    "KXHIGHNY",
+    "KXHIGHCH",
+    "KXHIGHLA",
+    "KXHIGHDC",
+    "KXHIGHMI",
+    "KXHIGHDAL",
+    "KXHIGHHOU",
+    "KXHIGHDEN",
+    "KXHIGHSF",
+    "KXHIGHATL",
+    "KXHIGHPHL",
+    "KXHIGHBOS",
+    "KXHIGHSEA",
+    "KXHIGHSTL",
+    "KXLOWNY",
+    "KXLOWCH",
+    "KXLOWLA",
+    "KXLOWDC",
+    "KXRAINNY",
+    "KXRAINCH",
+    "KXRAINLA",
+]
+
+
+async def _discover_weather_contracts() -> list[str]:
+    """Discover open Kalshi weather markets across the tracked series.
+
+    Creates a fresh KalshiClient inside the current event loop (the httpx
+    async client is bound to its loop, so the startup scan client cannot be
+    reused from a later refresh loop/thread).
+    """
+    from sibyl.exchanges.kalshi.auth import KalshiAuth
+    from sibyl.exchanges.kalshi.client import KalshiClient
+
+    _wc = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
+    found: list[str] = []
+    for series in _WEATHER_SERIES:
+        try:
+            events = await _wc.get_events(series_ticker=series, limit=5, status="open")
+            for ev in events[:3]:
+                eticker = ev.get("event_ticker", "")
+                markets = await _wc.get_markets(event_ticker=eticker, limit=10)
+                for m in markets:
+                    t = m.get("ticker", "")
+                    if t:
+                        found.append(t)
+        except Exception:
+            pass
+    try:
+        await _wc.close()
+    except Exception:
+        pass
+    return found
+
+
+def _discover_weather_contracts_sync() -> list[str]:
+    """Run weather discovery in a fresh event loop.
+
+    Safe both from the sync factory startup path and from a worker thread
+    (LiveTrader._contract_refresh_loop invokes refreshers via
+    ``asyncio.to_thread``, where no event loop is running).
+    """
+    import asyncio
+
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(_discover_weather_contracts())
+    finally:
+        loop.close()
+
+
+def _make_weather_refresher() -> Callable[[], list[str]]:
+    """Build a sync weather-universe refresher for the contract refresh loop.
+
+    Mirrors the crypto ``_make_refresher`` pattern: a sync callable run via
+    ``asyncio.to_thread`` that re-discovers open Kalshi weather markets and
+    re-stamps the freshness sidecar (a 0-contract scan still means "the
+    scanner ran"). Returns [] on failure so the refresh loop keeps the
+    previous universe and fast-retries.
+    """
+
+    def _refresh() -> list[str]:
+        try:
+            found = _discover_weather_contracts_sync()
+        except Exception:
+            logger.warning("Weather Kalshi discovery failed", exc_info=True)
+            found = []
+        try:
+            from sibyl.monitoring.freshness_sidecar import write_last_check_sidecar
+
+            write_last_check_sidecar(
+                Path("data/weather"),
+                source="weather_scanner",
+                universe_size=len(found),
+                tickers_with_signals=len(found),
+            )
+        except Exception:
+            logger.debug("Weather freshness sidecar write failed", exc_info=True)
+        return found
+
+    return _refresh
+
+
+def _make_sports_refresher(domain: str) -> Callable[[], list[str]]:
+    """Build a sync NHL/MLB/NFL universe refresher for the refresh loop.
+
+    Each call creates a fresh KalshiClient inside a fresh event loop (the
+    startup ``_scan_client`` is bound to the startup loop, which is closed by
+    the time the refresh loop runs) and re-runs the domain's scanner-driven
+    contract generator. Returns [] on failure so the refresh loop keeps the
+    previous universe.
+    """
+
+    def _refresh() -> list[str]:
+        import asyncio
+
+        async def _scan() -> list[str]:
+            from sibyl.exchanges.kalshi.auth import KalshiAuth
+            from sibyl.exchanges.kalshi.client import KalshiClient
+
+            scan_client = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
+            try:
+                if domain == "nhl":
+                    from sibyl.domains.nhl.contract_generator import generate_nhl_contracts
+
+                    return await generate_nhl_contracts(scan_client, include_futures=True)
+                if domain == "mlb":
+                    from sibyl.domains.mlb.contract_generator import generate_mlb_contracts
+
+                    return await generate_mlb_contracts(scan_client)
+                from sibyl.domains.nfl.contract_generator import generate_nfl_contracts
+
+                return await generate_nfl_contracts(scan_client)
+            finally:
+                try:
+                    await scan_client.close()
+                except Exception:
+                    pass
+
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(_scan())
+        except Exception:
+            logger.warning("%s contract refresh failed", domain.upper(), exc_info=True)
+            return []
+        finally:
+            loop.close()
+
+    return _refresh
+
+
+def _compose_contract_refreshers(
+    refreshers: list[Callable[[], list[str]]],
+) -> Callable[[], list[str]]:
+    """Compose per-domain refreshers into LiveTrader's single refresher slot.
+
+    A single refresher is returned as-is (crypto-only books keep their
+    existing behavior byte-for-byte). Multiple refreshers are concatenated —
+    one failed/empty component contributes nothing while the others still
+    refresh — then passed through the same string-level correlated-bet dedup
+    the startup path applies.
+    """
+    if len(refreshers) == 1:
+        return refreshers[0]
+
+    def _refresh_all() -> list[str]:
+        from sibyl.exchanges.kalshi.dedup import dedupe_contract_ids_by_event
+
+        combined: list[str] = []
+        for part in refreshers:
+            try:
+                combined.extend(part())
+            except Exception:
+                logger.warning("Contract refresher component failed", exc_info=True)
+        return dedupe_contract_ids_by_event(combined)
+
+    return _refresh_all
+
+
 def _auto_generate_contracts(
     domain_names: list[str],
     config: SibylConfig,
@@ -1383,6 +1567,9 @@ def _auto_generate_contracts(
 
     tc = config.trader
     contract_refresher = None
+    # Per-domain refreshers collected here and composed into the single
+    # LiveTrader._contract_refresher slot at the end (audit 2026-06-09 F#15).
+    refreshers: list[Callable[[], list[str]]] = []
 
     # Auto-generate crypto contracts if enabled.
     # Bracket remediation: live-scan REAL Kalshi scalar-bracket markets (and
@@ -1439,7 +1626,7 @@ def _auto_generate_contracts(
 
                 return _refresh
 
-            contract_refresher = _make_refresher(crypto_price_service)
+            refreshers.append(_make_refresher(crypto_price_service))
 
     # Auto-generate economics contracts if enabled
     if paper and "economics" in domain_names:
@@ -1492,6 +1679,10 @@ def _auto_generate_contracts(
                     "Auto-generated %d NHL paper contracts via scanner",
                     len(nhl_contracts),
                 )
+            # Always wire the refresher (even on an empty initial scan) so
+            # the refresh loop can recover from a failed bootstrap and the
+            # universe tracks new game days instead of freezing at startup.
+            refreshers.append(_make_sports_refresher("nhl"))
 
     if paper and "mlb" in domain_names and _scan_client is not None:
         auto_gen = tc.auto_generate_contracts
@@ -1507,6 +1698,7 @@ def _auto_generate_contracts(
                     "Auto-generated %d MLB paper contracts via scanner",
                     len(mlb_contracts),
                 )
+            refreshers.append(_make_sports_refresher("mlb"))
 
     if paper and "nfl" in domain_names and _scan_client is not None:
         auto_gen = tc.auto_generate_contracts
@@ -1522,88 +1714,29 @@ def _auto_generate_contracts(
                     "Auto-generated %d NFL paper contracts via scanner",
                     len(nfl_contracts),
                 )
+            refreshers.append(_make_sports_refresher("nfl"))
 
     if paper and "weather" in domain_names and _scan_client is not None:
         auto_gen = tc.auto_generate_contracts
         if auto_gen or not contract_ids:
-            _WEATHER_SERIES = [
-                "KXHIGHNY",
-                "KXHIGHCH",
-                "KXHIGHLA",
-                "KXHIGHDC",
-                "KXHIGHMI",
-                "KXHIGHDAL",
-                "KXHIGHHOU",
-                "KXHIGHDEN",
-                "KXHIGHSF",
-                "KXHIGHATL",
-                "KXHIGHPHL",
-                "KXHIGHBOS",
-                "KXHIGHSEA",
-                "KXHIGHSTL",
-                "KXLOWNY",
-                "KXLOWCH",
-                "KXLOWLA",
-                "KXLOWDC",
-                "KXRAINNY",
-                "KXRAINCH",
-                "KXRAINLA",
-            ]
-
-            try:
-                # Create a fresh scan client inside the new loop
-                # (httpx async client is bound to its event loop)
-                async def _discover_weather_fresh() -> list[str]:
-                    from sibyl.exchanges.kalshi.auth import KalshiAuth
-                    from sibyl.exchanges.kalshi.client import KalshiClient
-
-                    _wc = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
-                    found: list[str] = []
-                    for series in _WEATHER_SERIES:
-                        try:
-                            events = await _wc.get_events(
-                                series_ticker=series, limit=5, status="open"
-                            )
-                            for ev in events[:3]:
-                                eticker = ev.get("event_ticker", "")
-                                markets = await _wc.get_markets(event_ticker=eticker, limit=10)
-                                for m in markets:
-                                    t = m.get("ticker", "")
-                                    if t:
-                                        found.append(t)
-                        except Exception:
-                            pass
-                    try:
-                        await _wc.close()
-                    except Exception:
-                        pass
-                    return found
-
-                _wloop = asyncio.new_event_loop()
-                weather_contracts = _wloop.run_until_complete(_discover_weather_fresh())
-                _wloop.close()
-            except Exception:
-                logger.warning("Weather Kalshi discovery failed", exc_info=True)
-                weather_contracts = []
+            # Discovery + refresh share one code path: _make_weather_refresher
+            # creates a fresh scan client inside a fresh event loop per call
+            # (httpx async client is bound to its event loop) and writes the
+            # freshness sidecar — the dashboard's "Weather scanner" row probes
+            # data/weather/.last_check; a 0-contract scan still means "the
+            # scanner ran".
+            weather_refresher = _make_weather_refresher()
+            weather_contracts = weather_refresher()
             if weather_contracts:
                 contract_ids = contract_ids + weather_contracts
                 logger.info(
                     "Auto-generated %d weather paper contracts via Kalshi",
                     len(weather_contracts),
                 )
-            # Freshness sidecar — the dashboard's "Weather scanner" row probes
-            # data/weather/.last_check ("scanner-driven: paper-weather"). The Kalshi
-            # auto-gen path never wrote it, so the row read "missing" even though the
-            # scan ran fine each cycle. Write it whenever discovery completes (a
-            # 0-contract scan still means "the scanner ran"), like the equity ingest.
-            from sibyl.monitoring.freshness_sidecar import write_last_check_sidecar
-
-            write_last_check_sidecar(
-                Path("data/weather"),
-                source="weather_scanner",
-                universe_size=len(weather_contracts),
-                tickers_with_signals=len(weather_contracts),
-            )
+            # Wire the refresher so contract_refresh_interval_seconds actually
+            # drives an hourly re-discovery instead of freezing the universe
+            # at the startup snapshot (audit 2026-06-09 F#15).
+            refreshers.append(weather_refresher)
 
     # Sync paper client with real Kalshi prices for NHL/MLB/Weather
     # Defense-in-depth: dedup unambiguously-formatted binary-game contracts
@@ -1668,6 +1801,9 @@ def _auto_generate_contracts(
                 _synced,
                 len(contract_ids),
             )
+
+    if refreshers:
+        contract_refresher = _compose_contract_refreshers(refreshers)
 
     return contract_ids, contract_refresher
 
@@ -2164,6 +2300,19 @@ def _wire_optional_modules(
 
     if contract_refresher is not None:
         trader._contract_refresher = contract_refresher
+    elif trader._config.contract_refresh_interval_seconds > 0:
+        # Configured-but-unwired refresh must never be silent (audit
+        # 2026-06-09 F#15: paper_weather.toml set
+        # contract_refresh_interval_seconds=3600 but only crypto built a
+        # refresher, so the universe froze at the startup snapshot and the
+        # books signaled only settled markets).
+        logger.warning(
+            "contract_refresh_interval_seconds=%.0f is configured but no "
+            "contract refresher was wired (domains=%s) — the contract "
+            "universe will stay frozen at its startup snapshot",
+            trader._config.contract_refresh_interval_seconds,
+            domain_names,
+        )
 
     # PPO strategy tuner (opt-in)
     if config.ppo_tuner.enabled:
