@@ -9,7 +9,7 @@
 
 **One new P0, one new P1, six stale-TODOs closed by inspection, no regressions in dashboard data flow.**
 
-- 🚨 **P0 — re-trip loop still firing**: `paper-crypto.service` and `paper-nhl.service` are on consecutive-critical-reconciliation rounds 14 and 7 respectively (today). PR #123 closed the *halt-panel surfacing* bug but did NOT stop the underlying reconciliation re-trip. MLB (different code path) is clean. **`reconciliation_escalation` halts re-fire every hour.**
+- 🚨 **P0 — re-trip loop still firing**: `paper-crypto.service` and `paper-nhl.service` are on consecutive-critical-reconciliation rounds 14 and 7 respectively (today). PR #123 closed the *halt-panel surfacing* bug but did NOT stop the underlying reconciliation re-trip. MLB (different code path) is clean. **`reconciliation_escalation` halts re-fire every hour.** *(RESOLVED 2026-06-06: false-positive escalation class — fixed by #668 auto-clear + #806 trigger_reason checkpoint persistence; see postmortem action item 6 + `2026-05-14/01-postmortem-action-status.md` §P1-6.)*
 - ⚠️ **P1 — fleet-wide `${err}` XSS sweep needed**: PR #141 protected `StatCard.render` (5 fields) but **20 sites in 11 pages** still interpolate raw `${err}` into `innerHTML`. The audit principle "all innerHTML interpolation escapes" was applied to one widget, not fleet-wide as PR #141 claimed.
 - ⚠️ **P1 — `trace_id` missing on recon-escalation trips**: MLB `daily_loss` halt has `trace_id` populated; crypto + nhl `reconciliation_escalation` halts have `trace_id=null`. Two code paths, inconsistent propagation.
 - ⚠️ **P1 — `sibyl-paper-futures.service` alive but inactive**: 2d 19h uptime, hourly CLEAN reconciliations, zero scan/signal/edge/bar/TSMOM activity. Confirmed the 2026-05-20 finding.
@@ -19,7 +19,7 @@
 
 | # | Finding | Severity | Workstream | Anchor |
 |---|---|---|---|---|
-| 1 | **Reconciliation re-trip loop unfixed** — crypto consecutive=14, nhl consecutive=7 today. Counter never resets after kill switch trips. | **P0** | T1-2 | `01-tier1-verifications.md` §2 |
+| 1 | **Reconciliation re-trip loop unfixed** — crypto consecutive=14, nhl consecutive=7 today. Counter never resets after kill switch trips. *(RESOLVED 2026-06-06 via #668 + #806.)* | **P0** | T1-2 | `01-tier1-verifications.md` §2 |
 | 2 | **Fleet-wide `${err}` XSS surface** — 20 unescaped innerHTML interpolations across 11 portal pages. PR #141 only fixed StatCard.render. | **P1** | T1-1 | `01-tier1-verifications.md` §1 |
 | 3 | **trace_id propagation gap** — `reconciliation_escalation` halts have null trace_id; `daily_loss` has it. | **P1** | T1-2 | `01-tier1-verifications.md` §2 |
 | 4 | **`sibyl-paper-futures.service` zero-rows — ROOT CAUSE: `TSMOMStrategy.generate_signals()` never called.** The ADR-003 "Phase 1 chunk D.5 wiring" referenced in `tsmom_strategy.py:155` never landed. ~30-50 LOC fix in LiveTrader._cycle(). | **P2** | T2-3 | `02-tier2-3-4-collapsed.md` §T2-3 |
