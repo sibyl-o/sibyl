@@ -512,10 +512,13 @@
     try {
       const data = await App.fetchJSON("/api/portal/risk-gates");
       root.innerHTML = (data.layers || []).map(l => {
-        const tripped = !!l.currently_tripped;
-        return `<div class="gate ${tripped ? "tripped" : "healthy"}">
+        // status: ok | tripped | no-data (fall back to the legacy boolean).
+        const status = l.status || (l.currently_tripped ? "tripped" : "ok");
+        const cls = status === "tripped" ? "tripped" : (status === "no-data" ? "nodata" : "healthy");
+        const label = status === "tripped" ? "TRIPPED" : (status === "no-data" ? "NO DATA" : "OK");
+        return `<div class="gate ${cls}">
           <div class="gate-name">${App.escapeHtml(l.name)}</div>
-          <div class="gate-state">${tripped ? "TRIPPED" : "OK"}</div>
+          <div class="gate-state">${label}</div>
           <div class="gate-meta">${l.trips_recent || 0} historical · ${l.last_trip_ts ? App.fmtAge((Date.now() - new Date(l.last_trip_ts).getTime()) / 1000) + " ago" : "never"}</div>
         </div>`;
       }).join("");

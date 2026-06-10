@@ -370,6 +370,8 @@ class TestPortalDataEndpoints:
         assert r.status_code == 200
         data = r.json()
         names = [layer["name"] for layer in data["layers"]]
+        # No "CorrelationGate" — correlation is a PositionLimits sub-check, not a
+        # standalone gate (re-audit 2026-06-10).
         assert names == [
             "PredictionQualityGate",
             "KillSwitch",
@@ -380,7 +382,6 @@ class TestPortalDataEndpoints:
             "DriftGate",
             "VPINGate",
             "MarginGate",
-            "CorrelationGate",
         ]
 
     @staticmethod
@@ -446,29 +447,77 @@ class TestPortalDataEndpoints:
         assert r.status_code == 200
         by_name = {layer["name"]: layer for layer in r.json()["layers"]}
 
-        # Each snake_case reject rolled up to the right CamelCase panel key,
-        # is currently tripped, and counted once.
-        for name in (
-            "PositionLimits",
-            "CVaRGate",
-            "FeatureHealth",
-            "CorrelationGate",
-            "VPINGate",
-            "MarginGate",
-        ):
+        # cvar/feature/vpin/margin each rolled up once and are currently tripped.
+        for name in ("CVaRGate", "FeatureHealth", "VPINGate", "MarginGate"):
             assert by_name[name]["currently_tripped"] is True, name
+            assert by_name[name]["status"] == "tripped", name
             assert by_name[name]["trips_recent"] == 1, name
             assert by_name[name]["last_trip_ts"] is not None, name
 
+        # position_size AND correlation both roll up to PositionLimits — the
+        # phantom CorrelationGate is gone, so PositionLimits counts BOTH.
+        assert by_name["PositionLimits"]["currently_tripped"] is True
+        assert by_name["PositionLimits"]["status"] == "tripped"
+        assert by_name["PositionLimits"]["trips_recent"] == 2
+        assert "CorrelationGate" not in by_name
+
         # The liquidity reject predates the all_passed, so LiquidityGate is
-        # cleared (not currently tripped) — but its historical count stays 1.
+        # cleared (OK) — but its historical count stays 1.
         assert by_name["LiquidityGate"]["currently_tripped"] is False
+        assert by_name["LiquidityGate"]["status"] == "ok"
         assert by_name["LiquidityGate"]["trips_recent"] == 1
 
-        # Layers with no matching events stay clean.
-        for name in ("KillSwitch", "DriftGate", "PredictionQualityGate"):
+        # KillSwitch was cleared by all_passed -> OK (sourced, just quiet).
+        assert by_name["KillSwitch"]["currently_tripped"] is False
+        assert by_name["KillSwitch"]["status"] == "ok"
+        assert by_name["KillSwitch"]["trips_recent"] == 0
+
+        # DriftGate / PredictionQualityGate have NO emit path, so all_passed
+        # must NOT clear them to OK — they read no-data (re-audit 2026-06-10).
+        for name in ("DriftGate", "PredictionQualityGate"):
             assert by_name[name]["currently_tripped"] is False, name
+            assert by_name[name]["status"] == "no-data", name
             assert by_name[name]["trips_recent"] == 0, name
+
+    def test_risk_gates_extra_subchecks_and_tail_risk_roll_up(self, client, project_root):
+        # re-audit 2026-06-10: the other PositionLimits sub-checks
+        # (total_exposure / cash_reserve / futures_notional / …) and the CVaR
+        # tail-risk tiers (extreme/elevated_tail_risk) were unmapped -> dropped.
+        self._seed_risk_checks(
+            project_root,
+            [
+                {
+                    "timestamp": "2026-06-10T10:00:00+00:00",
+                    "layer": "total_exposure",
+                    "approved": False,
+                },
+                {
+                    "timestamp": "2026-06-10T10:01:00+00:00",
+                    "layer": "cash_reserve",
+                    "approved": False,
+                },
+                {
+                    "timestamp": "2026-06-10T10:02:00+00:00",
+                    "layer": "futures_notional",
+                    "approved": False,
+                },
+                {
+                    "timestamp": "2026-06-10T10:03:00+00:00",
+                    "layer": "extreme_tail_risk",
+                    "approved": False,
+                },
+            ],
+        )
+        r = client.get("/api/portal/risk-gates")
+        assert r.status_code == 200
+        by_name = {layer["name"]: layer for layer in r.json()["layers"]}
+
+        # Three distinct PositionLimits sub-checks all surface on one strip.
+        assert by_name["PositionLimits"]["status"] == "tripped"
+        assert by_name["PositionLimits"]["trips_recent"] == 3
+        # A tail-risk tier surfaces on CVaRGate.
+        assert by_name["CVaRGate"]["status"] == "tripped"
+        assert by_name["CVaRGate"]["trips_recent"] == 1
 
     def test_risk_gates_pg_backed_killswitch_history(self, client, project_root, monkeypatch):
         # Audit 2026-06-09 §21 step 2: KillSwitch count + last-trip come from

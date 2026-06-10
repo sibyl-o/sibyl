@@ -414,6 +414,9 @@ table.dense .truncate {
 .gate.tripped .gate-state { color: var(--red); }
 .gate.warn { border-color: var(--amber); }
 .gate.warn .gate-state { color: var(--amber); }
+/* no-data: gate has no emit path / no events yet — neither OK nor tripped. */
+.gate.nodata { border-color: var(--muted); opacity: 0.6; }
+.gate.nodata .gate-state { color: var(--muted); }
 
 /* Heartbeats grid */
 .heartbeats {
