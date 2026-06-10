@@ -253,17 +253,54 @@ class ResearchQueue:
         error_message: str,
         *,
         retry: bool = False,
+        max_retries: int = _MAX_RETRIES,
     ) -> None:
-        """Mark ticket failed; if ``retry``, requeue with retry_count+1."""
+        """Mark ticket failed; if ``retry``, requeue UNTIL the retry budget.
+
+        ``retry=True`` requeues (retry_count+1) only while ``retry_count`` is
+        below ``max_retries``; once the budget is exhausted the ticket is
+        terminal-failed (``status='failed'``) instead of requeued. Before this
+        guard, ``fail(retry=True)`` requeued unconditionally, so a caller that
+        kept failing the same ticket spun it forever — the 50x/430x/43x retry
+        storms the flywheel audit found (e.g. hypothesis_to_tournament on a
+        non-retryable register_failed, EXPLAIN on a transient LLM outage). The
+        budget is SHARED with ``reclaim_stale`` (same ``_MAX_RETRIES`` /
+        ``SIBYL_RESEARCH_MAX_RETRIES``) so a ticket can't dodge it by mixing
+        explicit and crashed-worker failures. ``retry=False`` always
+        terminal-fails immediately.
+        """
         with self._db.transaction() as conn, conn.cursor() as cur:
             if retry:
+                # Atomic budget check: requeue only while retry_count+1 <
+                # max_retries, else dead-letter to 'failed'. Evaluated in SQL
+                # against the live row so concurrent claims can't race past it.
                 cur.execute(
-                    "UPDATE research_queue SET status='queued', "
-                    "retry_count=retry_count+1, claimed_by=NULL, claimed_at=NULL, "
-                    "error_message=%s WHERE ticket_id=%s",
-                    (error_message, ticket_id),
+                    "UPDATE research_queue SET "
+                    "  retry_count = retry_count + 1, "
+                    "  error_message = %(msg)s, "
+                    "  status = CASE WHEN retry_count + 1 >= %(cap)s "
+                    "                THEN 'failed' ELSE 'queued' END, "
+                    "  claimed_by = CASE WHEN retry_count + 1 >= %(cap)s "
+                    "                    THEN claimed_by ELSE NULL END, "
+                    "  claimed_at = CASE WHEN retry_count + 1 >= %(cap)s "
+                    "                    THEN claimed_at ELSE NULL END, "
+                    "  completed_at = CASE WHEN retry_count + 1 >= %(cap)s "
+                    "                      THEN now() ELSE completed_at END "
+                    "WHERE ticket_id = %(tid)s "
+                    "RETURNING status, retry_count",
+                    {"msg": error_message, "cap": max_retries, "tid": ticket_id},
                 )
-                logger.warning("retrying ticket %d: %s", ticket_id, error_message)
+                row = cur.fetchone()
+                if row is not None and row[0] == "failed":
+                    logger.error(
+                        "ticket %d dead-lettered after %d retries (budget %d): %s",
+                        ticket_id,
+                        row[1],
+                        max_retries,
+                        error_message,
+                    )
+                else:
+                    logger.warning("retrying ticket %d: %s", ticket_id, error_message)
             else:
                 cur.execute(
                     "UPDATE research_queue SET status='failed', completed_at=now(), "
