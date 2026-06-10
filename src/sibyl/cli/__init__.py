@@ -1985,6 +1985,36 @@ def model_promote(
     model_promote_impl(model_id, to_status)
 
 
+@model_app.command("promote-from-shadow")
+def model_promote_from_shadow(
+    domain: str = typer.Argument(help="Domain to sign off for live routing, e.g. crypto"),
+    model_id: str = typer.Option(
+        None, help="Override the shadow model id (default: the domain's shadow_production)"
+    ),
+    force: bool = typer.Option(
+        False, "--force", help="Approve even if the soak verdict is not READY/READY_FOR_APPROVAL"
+    ),
+    promote_registry: bool = typer.Option(
+        False,
+        "--promote-registry",
+        help="Also flip the shadow_production model to production in the registry",
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show what would be approved without recording it"
+    ),
+) -> None:
+    """Operator shadow→live sign-off (ADR-004 §7): records a PROMOTION_APPROVAL."""
+    from sibyl.cli.models_cli import model_promote_from_shadow_impl
+
+    model_promote_from_shadow_impl(
+        domain,
+        model_id=model_id,
+        force=force,
+        promote_registry=promote_registry,
+        dry_run=dry_run,
+    )
+
+
 @model_app.command("tag")
 def model_tag(
     model_id: str = typer.Argument(help="Model ID to tag"),

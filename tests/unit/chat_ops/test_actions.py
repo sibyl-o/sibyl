@@ -218,6 +218,63 @@ class TestRecordAutoExecuted:
         assert evt["kind"] == "PROMOTE"
 
 
+class TestRecordPromotionApproval:
+    def test_promotion_approval_kind_is_valid(self) -> None:
+        # The consumer (paper_soak) was written for this kind long before a
+        # producer or schema existed — guard against it being dropped again.
+        assert "PROMOTION_APPROVAL" in VALID_KINDS
+
+    def test_inserts_confirmed_not_consumed(self, fake_db) -> None:
+        """An operator approval is a human 'yes' → status='confirmed' (which
+        paper_soak reads as approved), NOT 'consumed'/auto_executed."""
+        db, cur = fake_db
+        cur.fetchone.return_value = (50,)
+        with patch("sibyl.chat_ops.actions.get_db", return_value=db):
+            ca = ChatActions()
+            action_id = ca.record_promotion_approval(
+                "crypto", model_id="crypto_v17", approved_by="dro"
+            )
+        assert action_id == 50
+        sql, args = cur.execute.call_args[0]
+        assert "INSERT INTO chat_actions" in sql
+        assert "'PROMOTION_APPROVAL'" in sql
+        assert "'confirmed'" in sql
+        assert "auto_executed" not in sql  # not an auto-execution
+        payload = json.loads(args[0])
+        assert payload["domain"] == "crypto"
+        assert payload["model_id"] == "crypto_v17"
+        assert args[1] == "dro"  # requested_by
+        assert args[2] == "dro"  # resolved_by
+
+    def test_payload_extra_merged(self, fake_db) -> None:
+        db, cur = fake_db
+        cur.fetchone.return_value = (51,)
+        with patch("sibyl.chat_ops.actions.get_db", return_value=db):
+            ca = ChatActions()
+            ca.record_promotion_approval(
+                "crypto",
+                model_id=None,
+                approved_by="dro",
+                payload_extra={"verdict_at_approval": "READY_FOR_APPROVAL", "forced": False},
+            )
+        payload = json.loads(cur.execute.call_args[0][1][0])
+        assert payload["model_id"] is None
+        assert payload["verdict_at_approval"] == "READY_FOR_APPROVAL"
+        assert payload["forced"] is False
+
+    def test_event_hook_fires_confirmed(self, fake_db) -> None:
+        db, cur = fake_db
+        cur.fetchone.return_value = (52,)
+        events: list[dict] = []
+        with patch("sibyl.chat_ops.actions.get_db", return_value=db):
+            ca = ChatActions(event_hook=lambda evt: events.append(evt))
+            ca.record_promotion_approval("nhl", model_id="nhl_v2", approved_by="dro")
+        assert len(events) == 1
+        assert events[0]["status"] == "confirmed"
+        assert events[0]["kind"] == "PROMOTION_APPROVAL"
+        assert events[0]["domain"] == "nhl"
+
+
 # ---- resolve (confirm / deny) --------------------------------------
 
 

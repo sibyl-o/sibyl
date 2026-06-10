@@ -42,6 +42,7 @@
 
   function verdictClass(v) {
     if (v === "READY") return "badge good";
+    if (v === "READY_FOR_APPROVAL") return "badge info";
     if (v === "LIVE") return "badge good";
     if (v === "WAITING") return "badge warn";
     if (v === "NOT_IN_SOAK") return "badge muted";
@@ -99,12 +100,15 @@
         ],
         rows,
       });
-      // "promotion-ready" = passed all four ADR-004 gates (verdict READY).
-      // "in soak" = a model is soaking but not yet through the gates (WAITING).
-      // Pre-fix the header counted in-soak domains as "ready" because
-      // registry status=production was misread as live routing.
-      const readyCount = rows.filter(r => r.verdict === "READY").length;
-      const inSoakCount = rows.filter(r => r.verdict === "WAITING" || r.verdict === "READY").length;
+      // "promotion-ready" = passed the measurable ADR-004 gates — verdict
+      // READY (operator already approved) OR READY_FOR_APPROVAL (only the
+      // operator sign-off is left). Both are "ready for the operator to act",
+      // so the header counts them together (audit F#60); pre-fix the header
+      // showed 0 while crypto was fully qualified but stuck behind a
+      // non-existent approval exit.
+      const isReady = v => v === "READY" || v === "READY_FOR_APPROVAL";
+      const readyCount = rows.filter(r => isReady(r.verdict)).length;
+      const inSoakCount = rows.filter(r => r.verdict === "WAITING" || isReady(r.verdict)).length;
       const waitingCount = rows.filter(r => r.verdict === "WAITING").length;
       const rc = document.getElementById("paper-soak-ready-count");
       const ic = document.getElementById("paper-soak-insoak-count");
