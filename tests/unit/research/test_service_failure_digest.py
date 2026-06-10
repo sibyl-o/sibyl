@@ -135,6 +135,47 @@ class TestIsFailure:
         # Transient state — leave it alone.
         assert is_failure({"ActiveState": "activating", "Type": "simple"}) is False
 
+    def test_inactive_disabled_is_not_failure(self) -> None:
+        # OPS_TICKET #1448: sync_system_units.sh copies every unit into
+        # /etc/systemd/system and daemon-reloads, but never enables them.
+        # A synced-but-unenabled daemon sits at disabled + inactive (dead) —
+        # intentional, not broken. Don't open a perpetual ticket for it.
+        props = {"ActiveState": "inactive", "Type": "simple", "UnitFileState": "disabled"}
+        assert is_failure(props) is False
+
+    def test_inactive_masked_is_not_failure(self) -> None:
+        props = {"ActiveState": "inactive", "Type": "simple", "UnitFileState": "masked"}
+        assert is_failure(props) is False
+
+    def test_inactive_enabled_is_failure(self) -> None:
+        # An *enabled* daemon that's inactive really is down — keep flagging it.
+        props = {"ActiveState": "inactive", "Type": "simple", "UnitFileState": "enabled"}
+        assert is_failure(props) is True
+
+    def test_inactive_unknown_unitfilestate_is_failure(self) -> None:
+        # Missing/blank UnitFileState (older systemd, or property unavailable)
+        # → conservative default: still a failure, never silently swallowed.
+        assert is_failure({"ActiveState": "inactive", "Type": "simple"}) is True
+        assert (
+            is_failure({"ActiveState": "inactive", "Type": "simple", "UnitFileState": ""}) is True
+        )
+
+    def test_disabled_oneshot_never_ran_is_not_failure(self) -> None:
+        # The disabled gate applies before the oneshot-grace logic: a disabled
+        # oneshot that never ran is idle on purpose, not a stale timer.
+        props = {
+            "ActiveState": "inactive",
+            "Type": "oneshot",
+            "UnitFileState": "disabled",
+            "InactiveExitTimestampMonotonic": "0",
+        }
+        assert is_failure(props, monotonic_now_s=10000.0) is False
+
+    def test_failed_disabled_is_still_failure(self) -> None:
+        # `failed` always wins, enabled or not — someone started it and it broke.
+        props = {"ActiveState": "failed", "Type": "simple", "UnitFileState": "disabled"}
+        assert is_failure(props) is True
+
 
 # ─── Stub queue ─────────────────────────────────────────────────────────
 
@@ -286,6 +327,20 @@ class TestEnqueueForFailures:
         assert summary["enqueued"] == 0
         assert summary["failures"] == 0
         assert queue.rows == []
+
+    def test_payload_carries_unit_file_state(self) -> None:
+        queue = _StubQueue()
+        failures = [
+            ServiceFailure(
+                unit="sibyl-options-chain.service",
+                active_state="inactive",
+                sub_state="dead",
+                is_oneshot=False,
+                unit_file_state="enabled",
+            )
+        ]
+        enqueue_for_failures(failures, queue=queue)
+        assert queue.rows[0].payload["unit_file_state"] == "enabled"
 
 
 class TestRunDigest:

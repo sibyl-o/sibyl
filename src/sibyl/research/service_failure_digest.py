@@ -5,6 +5,18 @@ gets one ``OPS_TICKET`` enqueued with the unit name, last-N journal
 lines, and a heuristic "suspected cause" sentence — so a Claude session
 or human can pick the ticket up and apply the fix.
 
+A non-oneshot unit only counts as "stuck inactive" if it is *enabled*
+(i.e. something asked it to run). ``scripts/sync_system_units.sh`` copies
+every ``deploy/systemd/*.service`` into ``/etc/systemd/system`` and
+daemon-reloads, but deliberately never enables them — so a
+synced-but-unenabled unit is *loaded* (and thus visible here) yet sits at
+``UnitFileState=disabled`` / ``inactive (dead)`` with an empty journal.
+That is its intended idle state, not a failure (see
+``deploy/SYSTEM_UNITS_TRIAGE.md`` for the situational units that stay
+off); flagging it would re-open a perpetual OPS_TICKET every run. We
+therefore consult ``UnitFileState`` and skip ``disabled`` / ``masked``
+units. A ``failed`` unit is still always reported, enabled or not.
+
 Idempotent: a service that's already represented by a queued / claimed
 ``OPS_TICKET`` (matched by unit name) does NOT get a duplicate. New
 failure → new ticket; same failure → existing ticket stays open.
@@ -34,6 +46,14 @@ _BROKEN_STATES = frozenset({"failed", "inactive"})
 # When a oneshot unit is listed inactive but its timer has fired recently,
 # that's normal. We treat oneshots specially via Type=oneshot detection.
 _ONESHOT_GRACE_S = 24 * 3600.0  # within a day of the last firing → fine
+
+# ``UnitFileState`` values that mean the operator never asked this unit to run.
+# A unit synced by ``scripts/sync_system_units.sh`` but never ``systemctl
+# enable``d sits at ``disabled`` + ``inactive (dead)`` — intentional, not a
+# failure. ``masked`` cannot run at all. Anything else inactive (``enabled``,
+# ``enabled-runtime``, or an unknown/blank state) is still treated as a failure
+# so we never silently swallow a genuinely-down daemon.
+_NOT_ENABLED_STATES = frozenset({"disabled", "masked"})
 
 # Default systemd unit pattern: anything starting with "sibyl-".
 DEFAULT_UNIT_PATTERN = "sibyl-*.service"
@@ -101,6 +121,7 @@ class ServiceFailure:
     is_oneshot: bool
     journal_tail: list[str] = field(default_factory=list)
     cause_hint: str = ""
+    unit_file_state: str = ""
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -110,6 +131,9 @@ class ServiceFailure:
             "is_oneshot": self.is_oneshot,
             "journal_tail": self.journal_tail,
             "cause_hint": self.cause_hint,
+            # Surfaced so the ticket reader can see the unit was *enabled* (and
+            # so genuinely down), not merely synced-but-unenabled.
+            "unit_file_state": self.unit_file_state,
         }
 
 
@@ -165,7 +189,7 @@ def _systemctl_show(unit: str) -> dict[str, str]:
                 "systemctl",
                 "show",
                 unit,
-                "--property=ActiveState,SubState,Type,Result,ExecMainStatus,InactiveExitTimestampMonotonic",
+                "--property=ActiveState,SubState,Type,Result,ExecMainStatus,UnitFileState,InactiveExitTimestampMonotonic",
                 "--no-pager",
             ],
             capture_output=True,
@@ -239,6 +263,8 @@ def is_failure(props: dict[str, str], *, monotonic_now_s: float | None = None) -
     """Decide whether a unit is currently broken.
 
     - ``ActiveState=failed`` → always a failure.
+    - ``ActiveState=inactive`` + ``UnitFileState`` disabled/masked → not a
+      failure (synced but never enabled; intentional idle state).
     - ``ActiveState=inactive`` for a non-oneshot → failure.
     - ``ActiveState=inactive`` for a oneshot → failure ONLY if it last
       exited > ``_ONESHOT_GRACE_S`` ago (or never).
@@ -247,6 +273,11 @@ def is_failure(props: dict[str, str], *, monotonic_now_s: float | None = None) -
     if active == "failed":
         return True
     if active != "inactive":
+        return False
+    # A unit that was synced to /etc/systemd/system but never `systemctl
+    # enable`d is idle on purpose, not broken. Only flag inactive units the
+    # operator actually expects to be running (enabled / unknown state).
+    if (props.get("UnitFileState") or "").strip().lower() in _NOT_ENABLED_STATES:
         return False
     is_oneshot = (props.get("Type") or "").lower() == "oneshot"
     if not is_oneshot:
@@ -301,6 +332,7 @@ def gather_failures(
                 is_oneshot=(props.get("Type") or "").lower() == "oneshot",
                 journal_tail=tail,
                 cause_hint=extract_cause_hint(tail),
+                unit_file_state=props.get("UnitFileState", ""),
             )
         )
     return failures

@@ -119,6 +119,7 @@ on gmk. Enable only after confirming the context fits.
 | Unit | Why situational |
 |---|---|
 | `sibyl-dx-paper.service`, `sibyl-dx-live.service` | OCaml DX engine paper/live traders. Conflict-check vs current options pipeline. |
+| `sibyl-dx-paper-{iron-condor,covered-call,vol-arb,earnings-straddle}.service` (+ `sibyl-earnings-calendar.{service,timer}` producer for the straddle) | OCaml DX per-strategy paper books, all on the one Alpaca paper account (added after this triage, PR #762). Enable the ones you want soaking; they need `sibyl-options-chain` + `sibyl-options-data` up. **Leaving one disabled is fine** — the service-failure digest only tickets *enabled* units, so a synced-but-unenabled book no longer files a spurious OPS_TICKET (#1448). |
 | `sibyl-lob-capture-{alpaca,bybit,kraken}.service` | LOB capture writes ~GB/day per exchange. Disk first. |
 | `sibyl-paper-kraken.service` | Needs KRAKEN_API_KEY (not in /etc/sibyl/env on gmk). |
 | `sibyl-copy-trader.service` | Polymarket copy-trader; needs POLYMARKET_* creds. |
