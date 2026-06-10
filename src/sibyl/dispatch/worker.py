@@ -443,6 +443,14 @@ def _make_worktree(repo_root: Path, tag: str) -> Path:
     helper = repo_root / "scripts" / "new-claude-session.sh"
     if not helper.is_file():
         raise RuntimeError(f"missing helper: {helper}")
+    # Retry robustness: a worker SIGTERM'd mid-run never ran its cleanup
+    # finally, so the `dispatch-<tag>` worktree+branch can linger. The helper
+    # fails if the worktree dir already exists, so pre-clean it (best-effort)
+    # before recreating — otherwise a reclaimed/orphaned task can never re-run.
+    stale = repo_root.parent / f"{repo_root.name}-{tag}"
+    if stale.exists():
+        logger.info("removing stale worktree before retry: %s", stale)
+        _cleanup_worktree(repo_root, stale)
     # Fork off a FRESH origin/main, not the local `main` (which can be many
     # commits stale on a long-lived checkout). A stale base balloons the
     # diff, makes pytest_changed/the PR include unrelated churn, and forces
@@ -644,20 +652,70 @@ def _open_pr(
         )
         cmd.append("--draft")
     cmd += ["--body", body]
-    result = subprocess.run(
-        cmd,
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+
+    # The briefs instruct the worker's claude session to open its own PR, so by
+    # the time we get here a PR for this branch often already exists. Adopt it
+    # rather than letting `gh pr create` fail and marking the whole task failed
+    # despite a real PR (tasks 23/27/29 — flywheel audit bonus). Check first,
+    # and also adopt on a create-time "already exists" race.
+    existing = _existing_pr_url(cwd, branch)
+    if existing:
+        logger.info("adopting existing PR for branch %s: %s", branch, existing)
+        return existing
+
+    try:
+        result = subprocess.run(
+            cmd, cwd=cwd, check=True, capture_output=True, text=True, timeout=120
+        )
+    except subprocess.CalledProcessError as exc:
+        # Race / pre-existing PR: gh exits non-zero with "already exists".
+        adopted = _existing_pr_url(cwd, branch)
+        if adopted:
+            logger.info("gh pr create failed but a PR exists; adopting %s", adopted)
+            return adopted
+        raise RuntimeError(
+            f"gh pr create failed and no existing PR found for {branch}: "
+            f"{(exc.stderr or '')[-300:].strip()}"
+        ) from exc
     # gh prints the PR URL as the last non-empty line of stdout.
     for line in reversed(result.stdout.splitlines()):
         line = line.strip()
         if line.startswith("http"):
             return line
     raise RuntimeError(f"gh pr create did not emit a URL; stdout:\n{result.stdout}")
+
+
+def _existing_pr_url(cwd: Path, branch: str) -> str | None:
+    """Return the URL of an existing open PR for ``branch``, or None.
+
+    Uses ``gh pr list`` (not ``gh pr view``, which errors when there's no PR)
+    so absence is a clean empty result, not an exception.
+    """
+    try:
+        result = subprocess.run(
+            [
+                DEFAULT_GH_BIN,
+                "pr",
+                "list",
+                "--head",
+                branch,
+                "--state",
+                "open",
+                "--json",
+                "url",
+                "--jq",
+                ".[0].url // empty",
+            ],
+            cwd=cwd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    url = result.stdout.strip()
+    return url or None
 
 
 def _truncate(s: str, n: int) -> str:

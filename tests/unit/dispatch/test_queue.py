@@ -196,7 +196,10 @@ class TestClaimNext:
         """SELECT ... FOR UPDATE SKIP LOCKED prevents concurrent workers from racing."""
         mock_db, mock_cursor = fake_db
         mock_cursor.fetchone.return_value = _task_row()
-        with patch("sibyl.dispatch.queue.get_db", return_value=mock_db):
+        with (
+            patch("sibyl.dispatch.queue.get_db", return_value=mock_db),
+            patch.object(DispatchQueue, "reclaim_stale"),  # isolate from opportunistic sweep
+        ):
             DispatchQueue().claim_next()
         first_sql = mock_cursor.execute.call_args_list[0][0][0]
         assert "FOR UPDATE SKIP LOCKED" in first_sql
@@ -204,7 +207,10 @@ class TestClaimNext:
     def test_orders_by_priority_then_created(self, fake_db) -> None:
         mock_db, mock_cursor = fake_db
         mock_cursor.fetchone.return_value = _task_row()
-        with patch("sibyl.dispatch.queue.get_db", return_value=mock_db):
+        with (
+            patch("sibyl.dispatch.queue.get_db", return_value=mock_db),
+            patch.object(DispatchQueue, "reclaim_stale"),
+        ):
             DispatchQueue().claim_next()
         first_sql = mock_cursor.execute.call_args_list[0][0][0]
         assert "ORDER BY priority DESC, created_at ASC" in first_sql
@@ -212,7 +218,10 @@ class TestClaimNext:
     def test_marks_claimed_with_worker_session(self, fake_db) -> None:
         mock_db, mock_cursor = fake_db
         mock_cursor.fetchone.return_value = _task_row()
-        with patch("sibyl.dispatch.queue.get_db", return_value=mock_db):
+        with (
+            patch("sibyl.dispatch.queue.get_db", return_value=mock_db),
+            patch.object(DispatchQueue, "reclaim_stale"),
+        ):
             t = DispatchQueue().claim_next(worker_session="worker-1")
         assert t is not None
         assert t.status == "claimed"
@@ -358,3 +367,62 @@ class TestWorkerId:
         monkeypatch.delenv("USER", raising=False)
         wid = _default_worker_id()
         assert "unknown" in wid
+
+
+class TestReclaimStale:
+    """Orphaned claimed/in_progress tasks (worker SIGTERM'd mid-run) must be
+    requeued, not stuck forever — the dispatch #28 wedge (flywheel audit bonus)."""
+
+    def test_requeues_orphans_under_budget(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        # 1st fetchall = dead-letter pass (none); 2nd = requeue pass (id 28).
+        mock_cursor.fetchall.side_effect = [[], [(28,)]]
+        with patch("sibyl.dispatch.queue.get_db", return_value=mock_db):
+            reclaimed = DispatchQueue().reclaim_stale()
+        assert reclaimed == [28]
+        # The requeue UPDATE resets status + bumps retry_count + clears claim.
+        requeue_sql = mock_cursor.execute.call_args_list[-1][0][0]
+        assert "status='queued'" in requeue_sql
+        assert "retry_count=retry_count+1" in requeue_sql
+        assert "claimed_at=NULL" in requeue_sql
+        assert "IN ('claimed','in_progress')" in requeue_sql
+
+    def test_dead_letters_over_budget(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        # Dead-letter pass returns id 99; requeue pass returns none.
+        mock_cursor.fetchall.side_effect = [[(99,)], []]
+        with patch("sibyl.dispatch.queue.get_db", return_value=mock_db):
+            reclaimed = DispatchQueue().reclaim_stale()
+        assert reclaimed == [99]
+        dead_sql = mock_cursor.execute.call_args_list[0][0][0]
+        assert "status='failed'" in dead_sql
+        assert "retry_count >= %s" in dead_sql
+
+    def test_timeout_and_budget_params_threaded(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchall.side_effect = [[], []]
+        with patch("sibyl.dispatch.queue.get_db", return_value=mock_db):
+            DispatchQueue().reclaim_stale(timeout_s=600, max_retries=5)
+        # Both passes get (timeout_s, max_retries).
+        for call in mock_cursor.execute.call_args_list:
+            assert call[0][1] == (600, 5)
+
+    def test_claim_next_sweeps_stale_first(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = None  # empty queue
+        with (
+            patch("sibyl.dispatch.queue.get_db", return_value=mock_db),
+            patch.object(DispatchQueue, "reclaim_stale") as m,
+        ):
+            DispatchQueue().claim_next()
+        m.assert_called_once()
+
+    def test_claim_next_survives_reclaim_failure(self, fake_db) -> None:
+        mock_db, mock_cursor = fake_db
+        mock_cursor.fetchone.return_value = None
+        with (
+            patch("sibyl.dispatch.queue.get_db", return_value=mock_db),
+            patch.object(DispatchQueue, "reclaim_stale", side_effect=RuntimeError("pg down")),
+        ):
+            # A sweep failure must not break claiming.
+            assert DispatchQueue().claim_next() is None
