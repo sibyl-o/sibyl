@@ -11,6 +11,7 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
@@ -18,6 +19,7 @@ import os
 import secrets
 import statistics
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -1977,6 +1979,50 @@ class SettlementToLiveBridge:
             pass
 
 
+async def _run_opportunities_refresh_loop(
+    get_cache_fn: Callable[[], Any],
+    *,
+    initial_delay_s: float = 5.0,
+    default_interval_s: int = 600,
+    log: logging.Logger | None = None,
+) -> None:
+    """Periodically refresh the Sports opportunities cache.
+
+    The Sports page reads a process-lifetime snapshot cache. Before this
+    loop the cache was only warmed *once*, ~5s after startup — a long-lived
+    dashboard then served an ever-staler snapshot until the operator clicked
+    Refresh. This task warms the cache and then re-runs ``cache.refresh()``
+    every ``stale_after_s`` seconds so a normal page visit always sees fresh
+    data without a process restart.
+
+    Each refresh is independently guarded: a scanner failure logs and the
+    loop continues rather than dying (a dead loop would silently freeze the
+    snapshot until the next restart). Runs until cancelled on lifespan
+    shutdown — ``asyncio.CancelledError`` is a ``BaseException`` so it
+    propagates past the ``except Exception`` guard and ends the coroutine.
+    """
+    log = log or logging.getLogger("sibyl.dashboard")
+    # Small initial delay so warm-up doesn't contend with the rest of
+    # startup for the event loop / external APIs.
+    await asyncio.sleep(initial_delay_s)
+    first = True
+    while True:
+        try:
+            await get_cache_fn().refresh()
+            log.info(
+                "Sports opportunities cache %s",
+                "warmed at startup" if first else "refreshed",
+            )
+        except Exception:  # noqa: BLE001 — a scanner failure must not kill the loop
+            log.warning("Sports opportunities cache refresh failed", exc_info=True)
+        first = False
+        # Re-read each iteration so a cache rebuilt with a different
+        # stale_after_s is honoured; fall back to the default if the cache
+        # doesn't expose the attribute.
+        interval = getattr(get_cache_fn(), "stale_after_s", default_interval_s)
+        await asyncio.sleep(interval)
+
+
 def _parse_timer_status(text: str) -> dict[str, Any]:
     """Parse `systemctl status <unit>.timer` output into {timer_active, next_trigger}.
 
@@ -2031,9 +2077,10 @@ def create_app(project_root: Path | None = None) -> Any:
     # teardown (after yield). Each is best-effort: PG missing → log,
     # never block startup. Holder dict carries the PgEventBus across
     # the yield so shutdown can stop it cleanly.
-    from contextlib import asynccontextmanager
+    from contextlib import asynccontextmanager, suppress
 
     _anomaly_bus_holder: dict[str, Any] = {}
+    _opportunities_task_holder: dict[str, Any] = {}
 
     @asynccontextmanager
     async def _lifespan(_app: Any):  # noqa: ANN202
@@ -2145,26 +2192,20 @@ def create_app(project_root: Path | None = None) -> Any:
                 "AnomalyToTicketSubscriber startup failed", exc_info=True
             )
 
-        # Warm the opportunities cache shortly after startup so the Sports
-        # tab shows data on first visit instead of an empty cache. Fire
-        # and forget — never blocks the app from accepting requests, and
-        # the operator can still trigger a manual refresh from the UI.
-        async def _warm_opportunities_cache() -> None:
-            await asyncio.sleep(5.0)
-            try:
-                from sibyl.monitoring.opportunities_endpoint import get_cache
-
-                await get_cache().refresh()
-                logging.getLogger("sibyl.dashboard").info(
-                    "Sports opportunities cache warmed at startup"
-                )
-            except Exception:  # noqa: BLE001 — never crash on warm-up
-                logging.getLogger("sibyl.dashboard").warning(
-                    "Sports opportunities cache warm-up failed", exc_info=True
-                )
-
+        # Warm the opportunities cache shortly after startup AND keep it
+        # fresh with a periodic background refresh, so the Sports tab never
+        # serves an indefinitely-stale snapshot on a long-lived process
+        # (previously it only refreshed at boot). Fire and forget — never
+        # blocks the app from accepting requests, and the operator can still
+        # trigger a manual refresh from the UI. The loop body is self-guarded
+        # (a scanner failure logs and the loop survives) and the task is
+        # cancelled cleanly on shutdown below.
         try:
-            asyncio.get_running_loop().create_task(_warm_opportunities_cache())
+            from sibyl.monitoring.opportunities_endpoint import get_cache
+
+            _opportunities_task_holder["task"] = asyncio.get_running_loop().create_task(
+                _run_opportunities_refresh_loop(get_cache)
+            )
         except Exception:  # noqa: BLE001
             pass
 
@@ -2191,6 +2232,18 @@ def create_app(project_root: Path | None = None) -> Any:
             if bus is not None and hasattr(bus, "stop"):
                 bus.stop()
             set_subscriber(None)
+        except Exception:  # noqa: BLE001
+            pass
+
+        # Stop the periodic opportunities-refresh loop. Cancel + await so the
+        # task unwinds before the lifespan exits (no "Task was destroyed but
+        # it is pending" warnings); CancelledError is expected and suppressed.
+        try:
+            task = _opportunities_task_holder.pop("task", None)
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
         except Exception:  # noqa: BLE001
             pass
 

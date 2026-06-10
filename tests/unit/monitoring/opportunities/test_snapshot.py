@@ -170,6 +170,11 @@ class TestSnapshotCache:
         assert "nhl" in snap.domains
         assert snap.domains["nhl"].opportunities[0]["contract_id"] == "A"
 
+    def test_stale_after_s_property_exposes_configured_value(self, tmp_path):
+        # The dashboard's periodic refresh loop reads this to set its cadence.
+        cache = SnapshotCache(lambda: [], stale_after_s=123, persist_path=tmp_path / "s.json")
+        assert cache.stale_after_s == 123
+
     @pytest.mark.asyncio
     async def test_concurrent_refreshes_serialise(self, tmp_path):
         # Two concurrent refresh() calls should not double-fan-out scanners.
