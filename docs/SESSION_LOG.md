@@ -2,19 +2,35 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (as of 2026-06-06)
+## Summary Stats (as of 2026-06-10)
 
-- 1074 Python source + 42 R + 7 SQL + 6 Stan + 224 OCaml (lib+test) + 396 deploy units (220 system + 176 user), ~347K LOC src
-- ~21,500 unit tests + integration (PR-gated + nightly on main tip per COR-9)
+- 1077 Python source + 42 R + 7 SQL + 6 Stan + 224 OCaml (lib+test) + 407 deploy units (system + user), ~349K LOC src
+- ~22,500 unit tests + integration (PR-gated + nightly on main tip per COR-9)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
-- ruff src/ tests/: 0 errors; bandit SAST gated (GAP-7)
+- ruff src/ tests/: 0 errors; bandit SAST gated (GAP-7); Sentry error reporting (`src/sibyl/observability.py`, #814, DSN-gated)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities (+ futures plugin, ADR-003)
 - 7 exchanges + paper: Kalshi (live), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary), Bybit
-- Production models (6): NFL v3 (418 ft, 61.8% acc), Crypto v16b (53 ft, 84.49% acc, 0.934 AUC), Equities v7 (97 ft, IC=0.139, LightGBM LambdaRank), Economics Bayesian v3, MLB v2, NHL v1 (+ NHLFuturesModel), Weather v2; Shadow (1): Equities v8c (102 ft, IC=0.112)
-- 36 alembic migrations · Research registry: 408 items across 22 categories
+- Production models (6): NFL v3 (418 ft, 61.8% acc), Crypto v16b (53 ft, 84.49% acc, 0.934 AUC), Equities v7 (97 ft, IC=0.139, LightGBM LambdaRank), Economics Bayesian v3, MLB v2, NHL v1 (+ NHLFuturesModel), Weather v2; Shadow (1): Equities v8_use_meta_features (147 ft, IC=0.158, IR=1.221, PBO=0.0 — v8c demoted)
+- 37 alembic migrations · Research registry: 408 items across 22 categories
 - 134 registered models (6 production + 1 shadow + experimental/deprecated)
+- **v1.0.0 GA cut targeted 2026-06-15** (ADR-006): 11/12 gates green, C5 soak the only open gate (calendar)
 
 ## Per-Session Changelog
+
+### 2026-06-10 — v1.0 GA-cut prep: release-check tooling, freeze hardening, gmk drift fix (PRs #816–#820, #827, #831, #833–#837, #846, #847, #856, #857)
+
+A large GA-readiness session driving toward the 2026-06-15 v1.0.0 cut (ADR-006). The 12 gates are now **11/12 green; C5 the only open gate (pure calendar, matures 6/15)**.
+
+- **GA release machinery (#816/#827/#831):** `just release-check` + `scripts/verify_release_criteria.sh` — a one-command PASS/FAIL/WARN/SKIP scorecard for all 12 ADR-006 C-criteria (gmk-side halves ssh-wrap, SKIP-not-fake-PASS). #827 added two-layer portal auth (Bearer + X-API-Key sourced on gmk) + PG-registry/rich-truncation fixes for C12. An **ultra code-review (#831)** found 8 false-PASS classes in the scorecard itself — C5's incident query was a structurally-dead AND-filter, C2/C3 missing-file→vacuous-pass, C2 phantom `p0` label, C4/C5 PRs-counted-as-issues, C11 stale-origin/main, C12 rich-truncation screen-scrape — all closed; ADR-006 verification cells de-drifted to match.
+- **C3 closure (#817/#820):** P1-5 env backup split — `/etc/sibyl/env.backup-only` (0600 root:root mirror, refreshed sync-on-backup) so borg archives the mirror and excludes the runtime `/etc/sibyl/env` (the 2026-05-13 102-unit outage class). #820 closed the postmortem P0/P1 ledger (P1-6 root cause = #668+#806).
+- **CHANGELOG + soak-metric (#818/#819):** #819 backfilled the `[Unreleased]` entry (674 commits) and defused a release.sh collision (stale `[1.0.0]` heading → duplicate headings/truncated notes). #818 added `metric` provenance to the v8c soak (never average raw + adjusted IC scales).
+- **/loop TODO reconciliation (#833/#834/#836/#837):** a self-paced loop closed the freeze-safe TODO backlog — the entire AD-1..20 auto-dev batch (verified-shipped, 98+22 tests green, #833), P2-D postmortem test coverage (#806 trigger_reason snapshot/restore round-trip + P1-8 timer parse, #834), GA C-criteria reconciliation (#836), and LV-2 (xlang parity harness already shipped via #512/#514, #837).
+- **Autodev freeze discipline (#846):** `SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL=0` — autodev opens PRs but emits no merge nudge (queue-for-review). Correction surfaced: the dispatch loop is already PR-only; #832/#835/#838 were `raold`-confirmed via chatops, not autonomous merges. Activated on gmk.
+- **Settlement hardening (#847):** flock both shared settlement sinks (`settlements.jsonl` + `validator_outcomes.jsonl`) against >PIPE_BUF cross-process interleave; pipe-safe `_normalize_key`. An adversarial self-review caught an incomplete fix (one of two sinks) + a vacuous test.
+- **gmk drift fix (#856/#857):** root-caused gmk's perpetual working-tree dirt (blocking the deploy-path `git pull`) as **.gitignore drift**, not divergence — the flywheel writes runtime state never gitignored, plus 5 `tournament_state` seeds tracked-and-runtime-mutated. #856 gitignored the runtime set + removed deprecated `equities_v8b`; the seeds stay tracked (committed cohort baselines, test-guarded) with `git update-index --skip-worktree` on gmk. #857 added an idempotent skip-worktree bootstrap (`scripts/git_skip_worktree_seeds.sh` + deploy-local Step 2.6) so re-clones self-heal, and fixed `sibyl-autopilot-retrain` exit 127 (`uv`-not-on-PATH → absolute venv binary). gmk reconciled **49 dirty → 2**.
+- **gmk ops:** Sentry activated (#814 — DSN + `uv sync --extra prod` to install sentry-sdk, `sentry_initialized environment=gmk-prod`); `tournament-materialize` fixed (stale root-owned `/tmp/sibyl-tournament`). Dashboard failed-batch-jobs **5→3** (remaining: sibyl-train/retrain-mlb/retrain-nhl trainer errors, flagged post-freeze).
+
+New artifacts: `scripts/verify_release_criteria.sh`, `scripts/git_skip_worktree_seeds.sh`, `deploy/scripts/install_env_split.sh`, `src/sibyl/observability.py` (#814), `tests/unit/deploy/test_ibgateway_pre_restart_timer.py`.
 
 ### 2026-06-06 — Equities dashboard $0 + binary-tournament 0-round gap + equities_alpaca recon retirement (PRs #811/#812/recon-retire)
 
