@@ -620,6 +620,27 @@ class Tournament:
                         )
                     )
                     continue
+            # Idempotency guard (audit 2026-06-09 F#31): repeated
+            # auto_promote_eligible calls over the same leaderboard
+            # re-promoted + re-emitted lessons/chat-actions for models
+            # already in shadow_production (the 8-model double burst of
+            # 2026-06-04). Duck-typed + fail-open: registries without
+            # get() (test doubles) just promote as before.
+            try:
+                current = registry.get(model_id) if hasattr(registry, "get") else None
+                current_status = getattr(current, "status", None)
+            except Exception:  # noqa: BLE001 — guard must never block promotion
+                current_status = None
+            if current_status == "shadow_production":
+                decisions.append(
+                    AutoPromoteDecision(
+                        challenger_name=entry.challenger_name,
+                        model_id=model_id,
+                        promoted=False,
+                        reason="already shadow_production (idempotent skip)",
+                    )
+                )
+                continue
             try:
                 registry.promote(model_id, to_status="shadow_production")
                 decisions.append(
@@ -639,6 +660,13 @@ class Tournament:
                 # Best-effort lesson row — Mac sessions can query
                 # "auto-promotions this week" via sibyl_lessons(kind=
                 # 'auto_promotion'). Never blocks the promotion path.
+                # Suppressed under SIBYL_TEST_MODE: unit-test fixtures
+                # running this path on a dev box with prod DB env wrote
+                # real auto_promotion lessons + PROMOTE chat-actions into
+                # prod PG (audit 2026-06-09 F#31 — m_plain/m_loose/
+                # v7-orphan pollution). tests/conftest.py sets it to "1".
+                if os.environ.get("SIBYL_TEST_MODE") == "1":
+                    continue
                 try:
                     from sibyl.learning.lessons import LessonsStore
 

@@ -375,3 +375,89 @@ class TestAdr005GateInAutoPromote:
         assert [d.challenger_name for d in promoted] == ["p2"]
         assert [d.challenger_name for d in held] == ["dl2"]
         registry.promote.assert_called_once_with("m_p2", to_status="shadow_production")
+
+
+# ── idempotency + test-mode telemetry suppression (audit 2026-06-09 F#31) ──
+
+
+class TestPromoteIdempotency:
+    def test_already_shadow_production_skipped(self, tournament):
+        """A model already in shadow_production is not re-promoted (the
+        2026-06-04 double-burst re-promoted 8 models within 36s)."""
+        registry = MagicMock()
+        registry.get.return_value = MagicMock(status="shadow_production")
+
+        decisions = tournament.auto_promote_eligible([_entry()], registry)
+
+        assert decisions[0].promoted is False
+        assert "idempotent skip" in decisions[0].reason
+        registry.promote.assert_not_called()
+
+    def test_other_status_still_promotes(self, tournament):
+        registry = MagicMock()
+        registry.get.return_value = MagicMock(status="experimental")
+
+        decisions = tournament.auto_promote_eligible([_entry()], registry)
+
+        assert decisions[0].promoted is True
+        registry.promote.assert_called_once()
+
+    def test_registry_without_get_fails_open(self, tournament):
+        """Duck-typed registries that only implement promote() still work."""
+
+        class _PromoteOnly:
+            def __init__(self):
+                self.calls = []
+
+            def promote(self, model_id, to_status):
+                self.calls.append((model_id, to_status))
+
+        registry = _PromoteOnly()
+        decisions = tournament.auto_promote_eligible([_entry()], registry)
+
+        assert decisions[0].promoted is True
+        assert registry.calls == [("v7-test", "shadow_production")]
+
+    def test_registry_get_raising_fails_open(self, tournament):
+        registry = MagicMock()
+        registry.get.side_effect = RuntimeError("PG down")
+
+        decisions = tournament.auto_promote_eligible([_entry()], registry)
+
+        assert decisions[0].promoted is True
+        registry.promote.assert_called_once()
+
+
+class TestTestModeTelemetrySuppression:
+    def test_no_lesson_or_chat_action_under_test_mode(self, tournament, monkeypatch):
+        """SIBYL_TEST_MODE=1 (always set by tests/conftest.py) must suppress
+        the best-effort LessonsStore/ChatActions writes — fixture runs on a
+        dev box with prod DB env polluted prod PG with PROMOTE bursts."""
+        monkeypatch.setenv("SIBYL_TEST_MODE", "1")
+        lessons = MagicMock()
+        actions = MagicMock()
+        monkeypatch.setattr("sibyl.learning.lessons.LessonsStore", lessons)
+        monkeypatch.setattr("sibyl.chat_ops.actions.ChatActions", actions)
+        registry = MagicMock()
+        registry.get.return_value = None
+
+        decisions = tournament.auto_promote_eligible([_entry()], registry)
+
+        assert decisions[0].promoted is True  # promotion itself still happens
+        lessons.assert_not_called()
+        actions.assert_not_called()
+
+    def test_telemetry_emitted_outside_test_mode(self, tournament, monkeypatch):
+        monkeypatch.setenv("SIBYL_TEST_MODE", "0")
+        lessons = MagicMock()
+        actions = MagicMock()
+        monkeypatch.setattr("sibyl.learning.lessons.LessonsStore", lessons)
+        monkeypatch.setattr("sibyl.chat_ops.actions.ChatActions", actions)
+        registry = MagicMock()
+        registry.get.return_value = None
+
+        decisions = tournament.auto_promote_eligible([_entry()], registry)
+
+        assert decisions[0].promoted is True
+        lessons.assert_called_once()
+        actions.assert_called_once()
