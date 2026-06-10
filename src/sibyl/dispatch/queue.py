@@ -27,6 +27,14 @@ logger = logging.getLogger(__name__)
 VALID_STATUSES = frozenset({"queued", "claimed", "in_progress", "completed", "failed", "cancelled"})
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
+# A task stuck in claimed/in_progress longer than this is presumed orphaned —
+# its worker was SIGTERM'd mid-run (e.g. a deploy restart), leaving it claimed
+# forever with no live worker to finish or fail it (dispatch #28 sat
+# in_progress ~16h this way — flywheel audit #4/bonus). claimed_at age is the
+# liveness proxy (mirrors ResearchQueue.reclaim_stale).
+_STALE_CLAIM_TIMEOUT_S = int(os.environ.get("SIBYL_DISPATCH_STALE_TIMEOUT_S", "7200"))  # 2h
+_MAX_RETRIES = int(os.environ.get("SIBYL_DISPATCH_MAX_RETRIES", "3"))
+
 
 @dataclass
 class DispatchTask:
@@ -127,6 +135,14 @@ class DispatchQueue:
         collide. Returns ``None`` if no queued tasks exist.
         """
         worker_session = worker_session or _default_worker_id()
+        # Opportunistically requeue orphaned claims before claiming. A worker
+        # SIGTERM'd mid-run never frees its task; without this sweep it sits
+        # in_progress forever (the dispatch #28 wedge). Best-effort — a sweep
+        # failure must never block claiming live work.
+        try:
+            self.reclaim_stale()
+        except Exception:  # noqa: BLE001
+            logger.debug("reclaim_stale sweep failed", exc_info=True)
         with self._db.transaction() as conn, conn.cursor() as cur:
             cur.execute(
                 f"""
@@ -214,6 +230,51 @@ class DispatchQueue:
                     (error_message, dispatch_id),
                 )
                 logger.error("failed dispatch %d: %s", dispatch_id, error_message)
+
+    def reclaim_stale(
+        self,
+        *,
+        timeout_s: int = _STALE_CLAIM_TIMEOUT_S,
+        max_retries: int = _MAX_RETRIES,
+    ) -> list[int]:
+        """Requeue (or dead-letter) tasks orphaned in claimed/in_progress.
+
+        A task whose ``claimed_at`` is older than ``timeout_s`` while still
+        non-terminal had its worker die mid-run (deploy SIGTERM, crash) — no
+        live worker will ever complete or fail it. Requeue it while under the
+        retry budget so a later worker picks it up; dead-letter to ``failed``
+        once the budget is exhausted (so a poison task can't loop forever).
+        Returns the reclaimed dispatch ids (requeued + dead-lettered).
+        """
+        reclaimed: list[int] = []
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            # Dead-letter the over-budget orphans first (so the requeue pass
+            # below doesn't bump them past the cap and immediately re-orphan).
+            cur.execute(
+                "UPDATE dispatch_tasks SET status='failed', completed_at=now(), "
+                "error_message='reclaim_stale: orphaned claim exceeded retry budget' "
+                "WHERE status IN ('claimed','in_progress') "
+                "AND claimed_at < now() - (%s * interval '1 second') "
+                "AND retry_count >= %s RETURNING dispatch_id",
+                (timeout_s, max_retries),
+            )
+            dead = [r[0] for r in cur.fetchall()]
+            cur.execute(
+                "UPDATE dispatch_tasks SET status='queued', retry_count=retry_count+1, "
+                "worker_session=NULL, claimed_at=NULL, "
+                "error_message='reclaim_stale: requeued after orphaned claim' "
+                "WHERE status IN ('claimed','in_progress') "
+                "AND claimed_at < now() - (%s * interval '1 second') "
+                "AND retry_count < %s RETURNING dispatch_id",
+                (timeout_s, max_retries),
+            )
+            requeued = [r[0] for r in cur.fetchall()]
+            reclaimed = requeued + dead
+        if requeued:
+            logger.warning("reclaim_stale requeued orphaned dispatch tasks: %s", requeued)
+        if dead:
+            logger.error("reclaim_stale dead-lettered over-budget orphans: %s", dead)
+        return reclaimed
 
     def cancel(self, dispatch_id: int) -> None:
         with self._db.transaction() as conn, conn.cursor() as cur:

@@ -341,3 +341,74 @@ def test_worktree_cleanup_runs_even_on_no_changes(mock_queue, tmp_path) -> None:
         result = run_once(repo_root=tmp_path)
     assert result.status == "no_changes"
     cleanup.assert_called_once()
+
+
+class TestOpenPrAdoptsExisting:
+    """The briefed claude session opens its own PR, so _open_pr must adopt an
+    existing one instead of failing the task (tasks 23/27/29 — audit bonus)."""
+
+    def test_adopts_pre_existing_pr_without_creating(self, tmp_path):
+        import subprocess
+
+        from sibyl.dispatch import worker
+
+        created = {"n": 0}
+
+        def fake_run(cmd, **kwargs):
+            if "list" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="https://gh/pr/777\n", stderr="")
+            created["n"] += 1  # gh pr create — must NOT be reached
+            return subprocess.CompletedProcess(cmd, 0, stdout="https://gh/pr/NEW\n", stderr="")
+
+        with patch.object(worker.subprocess, "run", side_effect=fake_run):
+            url = worker._open_pr(tmp_path, task=_task(), branch="claude/x", green=True)
+        assert url == "https://gh/pr/777"
+        assert created["n"] == 0  # adopted, did not create a duplicate
+
+    def test_adopts_on_create_already_exists_race(self, tmp_path):
+        import subprocess
+
+        from sibyl.dispatch import worker
+
+        calls = {"list": 0}
+
+        def fake_run(cmd, **kwargs):
+            if "list" in cmd:
+                calls["list"] += 1
+                # First check: none; after create races, second check finds it.
+                out = "" if calls["list"] == 1 else "https://gh/pr/888\n"
+                return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+            # gh pr create fails because a PR already exists.
+            raise subprocess.CalledProcessError(1, cmd, stderr="a pull request already exists")
+
+        with patch.object(worker.subprocess, "run", side_effect=fake_run):
+            url = worker._open_pr(tmp_path, task=_task(), branch="claude/x", green=True)
+        assert url == "https://gh/pr/888"
+
+    def test_raises_when_create_fails_and_no_pr(self, tmp_path):
+        import subprocess
+
+        from sibyl.dispatch import worker
+
+        def fake_run(cmd, **kwargs):
+            if "list" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            raise subprocess.CalledProcessError(1, cmd, stderr="boom")
+
+        with (
+            patch.object(worker.subprocess, "run", side_effect=fake_run),
+            pytest.raises(RuntimeError, match="no existing PR"),
+        ):
+            worker._open_pr(tmp_path, task=_task(), branch="claude/x", green=True)
+
+    def test_existing_pr_url_empty_is_none(self, tmp_path):
+        import subprocess
+
+        from sibyl.dispatch import worker
+
+        with patch.object(
+            worker.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess([], 0, stdout="\n", stderr=""),
+        ):
+            assert worker._existing_pr_url(tmp_path, "claude/x") is None
