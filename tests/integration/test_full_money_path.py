@@ -218,6 +218,22 @@ class TestFullMoneyPath:
     pipeline works with real (non-mocked) components.
     """
 
+    @pytest.fixture(autouse=True)
+    def _isolate_settlement_log(self, tmp_path, monkeypatch):
+        """Give each test its own canonical settlements log.
+
+        These tests reuse one module-level CONTRACT_ID, and one test settles it.
+        ``LiveTrader.start()`` now seeds ``_settled_contract_ids`` from the
+        canonical ``settlements.jsonl`` (per-book sidecar fix), so without
+        isolation a settle in one test would mark CONTRACT_ID settled for the
+        next, which then drops it from the universe before the fill (re-audit
+        2026-06-10). Pointing the log at a per-test tmp file keeps each test's
+        settle+seed self-contained.
+        """
+        import sibyl.execution.live_trader as lt
+
+        monkeypatch.setattr(lt, "_CANONICAL_SETTLEMENTS_PATH", tmp_path / "settlements.jsonl")
+
     async def test_buy_fill_settle_profitable(self):
         """Complete profitable trade lifecycle:
         1. Model predicts 70%, market at 50¢ → 20¢ edge → BUY signal
