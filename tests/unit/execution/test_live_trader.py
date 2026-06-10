@@ -1349,7 +1349,9 @@ class TestAutoSettlement:
         assert "KXBTC-ACTIVE" in trader._config.contract_ids
         await trader.stop()
 
-    async def test_settled_contract_not_resignaled_after_universe_readd(self):
+    async def test_settled_contract_not_resignaled_after_universe_readd(
+        self, tmp_path, monkeypatch
+    ):
         """Reproduce the settle→re-signal→re-fill churn and assert it's gone.
 
         Observed on gmk (audit 2026-06-09 F#18): KXHIGHDEN-26JUN07-B90.5
@@ -1358,6 +1360,11 @@ class TestAutoSettlement:
         listed the settled market as open). After the fix the settled-id set
         keeps it out of the scan universe even when a refresher re-adds it.
         """
+        import sibyl.execution.live_trader as lt
+
+        # Isolate from any canonical settlements log other tests leave in cwd —
+        # _load_settled_ids() now seeds from it, which would pre-drop the cid.
+        monkeypatch.setattr(lt, "_CANONICAL_SETTLEMENTS_PATH", tmp_path / "absent.jsonl")
         cid = "KXBTC-EXPIRED"
         sig = _make_signal(contract_id=cid)
         trader, mocks = _make_trader(contract_ids=[cid], signals=[sig])
@@ -2365,21 +2372,78 @@ class TestCanonicalSettlementSink:
         assert canonical.is_file()
         assert (per_book_dir / "settlements.jsonl").is_file()
 
-    def test_settled_ids_persist_and_restore(self, tmp_path):
+    def test_settled_ids_persist_and_restore(self, tmp_path, monkeypatch):
+        import sibyl.execution.live_trader as lt
+
+        # Isolate from any canonical log other tests leave in cwd.
+        monkeypatch.setattr(lt, "_CANONICAL_SETTLEMENTS_PATH", tmp_path / "absent.jsonl")
         trader, _mocks = _make_trader(contract_ids=["A", "B"])
         trader._config.checkpoint_path = str(tmp_path / "state.json")
         trader._settled_contract_ids.update({"KX-1", "KX-2"})
         trader._save_settled_ids()
-        assert (tmp_path / "settled_contracts.json").is_file()
+        # Sidecar is namespaced by the checkpoint stem, not a shared dir file.
+        assert (tmp_path / "state_settled_contracts.json").is_file()
+        assert not (tmp_path / "settled_contracts.json").exists()
 
-        # A fresh trader with the same checkpoint dir restores the set.
+        # A fresh trader with the same checkpoint restores the set.
         trader2, _m2 = _make_trader(contract_ids=["A", "B"])
         trader2._config.checkpoint_path = str(tmp_path / "state.json")
         assert trader2._settled_contract_ids == set()
         trader2._load_settled_ids()
         assert trader2._settled_contract_ids == {"KX-1", "KX-2"}
 
-    def test_load_settled_ids_noop_without_checkpoint(self, tmp_path):
+    def test_settled_ids_per_book_no_collision(self, tmp_path, monkeypatch):
+        """Two books sharing a data dir must not clobber each other's sidecar
+        (the gmk shared-file bug: re-audit 2026-06-10)."""
+        import sibyl.execution.live_trader as lt
+
+        monkeypatch.setattr(lt, "_CANONICAL_SETTLEMENTS_PATH", tmp_path / "absent.jsonl")
+        econ, _e = _make_trader(contract_ids=["KXCPI-1"])
+        econ._config.checkpoint_path = str(tmp_path / "paper_economics.json")
+        econ._settled_contract_ids.update({"KXCPI-1"})
+        econ._save_settled_ids()
+
+        weather, _w = _make_trader(contract_ids=["KXW-1"])
+        weather._config.checkpoint_path = str(tmp_path / "paper_weather.json")
+        weather._settled_contract_ids.update({"KXW-1"})
+        weather._save_settled_ids()
+
+        # Distinct files, no overwrite.
+        assert (tmp_path / "paper_economics_settled_contracts.json").is_file()
+        assert (tmp_path / "paper_weather_settled_contracts.json").is_file()
+
+        # Each book restores ONLY its own ids (canonical log absent here).
+        econ2, _e2 = _make_trader(contract_ids=["KXCPI-1"])
+        econ2._config.checkpoint_path = str(tmp_path / "paper_economics.json")
+        econ2._load_settled_ids()
+        assert econ2._settled_contract_ids == {"KXCPI-1"}
+
+    def test_load_settled_ids_seeds_from_canonical(self, tmp_path, monkeypatch):
+        """With no per-book sidecar yet (first restart post-migration), the set
+        is reconstructed from the canonical settlements.jsonl so the contract is
+        not re-settled."""
+        import sibyl.execution.live_trader as lt
+
+        canonical = tmp_path / "logs" / "trading" / "settlements.jsonl"
+        canonical.parent.mkdir(parents=True, exist_ok=True)
+        canonical.write_text(
+            '{"contract_id": "KXCPI-26APR-T3.1", "outcome_yes": true}\n'
+            '{"contract_id": "KXPAYROLLS-26APR-T200", "outcome_yes": false}\n'
+        )
+        monkeypatch.setattr(lt, "_CANONICAL_SETTLEMENTS_PATH", canonical)
+
+        trader, _m = _make_trader(contract_ids=["KXCPI-26APR-T3.1"])
+        trader._config.checkpoint_path = str(tmp_path / "paper_economics.json")
+        assert not (tmp_path / "paper_economics_settled_contracts.json").exists()
+        trader._load_settled_ids()
+        assert "KXCPI-26APR-T3.1" in trader._settled_contract_ids
+        assert "KXPAYROLLS-26APR-T200" in trader._settled_contract_ids
+
+    def test_load_settled_ids_noop_without_checkpoint(self, tmp_path, monkeypatch):
+        import sibyl.execution.live_trader as lt
+
+        # Point the canonical log at an empty path so the seed is a no-op too.
+        monkeypatch.setattr(lt, "_CANONICAL_SETTLEMENTS_PATH", tmp_path / "absent.jsonl")
         trader, _mocks = _make_trader()
         trader._config.checkpoint_path = ""
         trader._load_settled_ids()  # must not raise
