@@ -65,6 +65,25 @@ AUTOMERGE_ENABLED = os.environ.get("SIBYL_AUTODEV_AUTOMERGE", "0") == "1"
 # How long a Telegram PR-approval request stays actionable. A PR can wait
 # for the operator's next stoplight — default 24h.
 PR_APPROVAL_EXPIRY_S = int(os.environ.get("SIBYL_AUTODEV_PR_APPROVAL_EXPIRY_S", str(24 * 3600)))
+
+
+def _merge_approval_requests_enabled() -> bool:
+    """Whether the worker emits a merge-approval request after opening a PR.
+
+    Read at call time (not a module constant) so an operator can flip it via
+    ``/etc/sibyl/env`` without a code change, and so tests can monkeypatch it.
+
+    Default ON (preserves the tap-to-approve flow). Set
+    ``SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL=0`` — e.g. during a release freeze —
+    to make autodev *purely* PR-opening: the PR still opens and waits on GitHub
+    as the review queue, but no ``PR`` chat-action / Telegram nudge is emitted,
+    so nothing prompts a one-tap ``chatops resolve --confirm`` merge. PRs then
+    accumulate for batch review instead of being merged piecemeal. AUTOMERGE
+    (silent safe-path merge) is a separate, independently-OFF knob.
+    """
+    return os.environ.get("SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL", "1") == "1"
+
+
 # Tail of the gate output fed back to claude / embedded in the draft PR.
 _GATE_TAIL_CHARS = 4000
 
@@ -374,7 +393,19 @@ def _maybe_request_pr_approval(
 
     Fail-soft throughout: the PR is already open, so the worst case is no
     ping (it waits for a manual look) — never fail the task on a notify hiccup.
+
+    Suppressed entirely when ``SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL=0`` (freeze
+    mode): the PR stays open as the review queue, but no merge nudge fires.
     """
+    if not _merge_approval_requests_enabled():
+        logger.info(
+            "dispatch %d: PR opened (%s) — merge-approval request suppressed "
+            "(SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL=0); queued for manual review: %s",
+            task.dispatch_id,
+            reason,
+            pr_url,
+        )
+        return
     try:
         from sibyl.chat_ops.actions import ChatActions
 

@@ -323,6 +323,46 @@ def test_maybe_request_pr_approval_failsoft_on_enqueue_error(monkeypatch) -> Non
     )
 
 
+def test_maybe_request_pr_approval_suppressed_when_disabled(monkeypatch) -> None:
+    """Freeze mode: SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL=0 → the PR opens but
+    NO chat-action / Telegram nudge is emitted, so nothing prompts a one-tap
+    merge. The PR queues on GitHub for manual review."""
+    from sibyl.dispatch import worker
+
+    monkeypatch.setenv("SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL", "0")
+    called = {"ca": False, "send": False}
+
+    class _SpyCA:
+        def request(self, *a, **k):
+            called["ca"] = True
+            return 1
+
+    def _spy_send(*a, **k):
+        called["send"] = True
+
+    monkeypatch.setattr("sibyl.chat_ops.actions.ChatActions", lambda: _SpyCA())
+    monkeypatch.setattr("sibyl.chat_ops.telegram_sender.send_telegram_text", _spy_send)
+
+    worker._maybe_request_pr_approval(
+        _task(dispatch_id=99),
+        "https://github.com/raold/sibyl/pull/9",
+        reason="left_for_human",
+        green=True,
+    )
+    assert called["ca"] is False, "must not enqueue a PR chat-action when suppressed"
+    assert called["send"] is False, "must not send a Telegram merge nudge when suppressed"
+
+
+def test_merge_approval_requests_enabled_default_on(monkeypatch) -> None:
+    """Default (unset) keeps the tap-to-approve flow; only '0' disables it."""
+    from sibyl.dispatch import worker
+
+    monkeypatch.delenv("SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL", raising=False)
+    assert worker._merge_approval_requests_enabled() is True
+    monkeypatch.setenv("SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL", "0")
+    assert worker._merge_approval_requests_enabled() is False
+
+
 def test_worktree_cleanup_runs_even_on_no_changes(mock_queue, tmp_path) -> None:
     """The worktree must be removed on every outcome (here: no-changes)."""
     from contextlib import ExitStack
