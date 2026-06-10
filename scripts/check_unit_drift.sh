@@ -41,9 +41,12 @@ EOF
 fi
 
 # Patterns we consider in-scope. Conservative: only unit files we
-# actually manage (gh-runner-*, sibyl-*, sibyl-ci.slice). Avoids
-# false-positive drift on user-installed things like vscode-tunnels.
-MANAGED_GLOB='@(gh-runner*|sibyl-*).@(service|timer|slice)'
+# actually manage (gh-runner-*, sibyl-*, sibyl-ci.slice, plus the
+# un-prefixed ibgateway.service — checked into deploy/systemd-user/
+# after the 2026-06-09 audit so it stops rotting as a gmk-only orphan).
+# Avoids false-positive drift on user-installed things like
+# vscode-tunnels.
+MANAGED_GLOB='@(gh-runner*|sibyl-*|ibgateway).@(service|timer|slice)'
 
 # ── Pass 1: walk repo files, check each against installed copy ──
 modified=()
