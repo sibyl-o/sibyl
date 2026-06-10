@@ -2384,3 +2384,51 @@ class TestCanonicalSettlementSink:
         trader._config.checkpoint_path = ""
         trader._load_settled_ids()  # must not raise
         assert trader._settled_contract_ids == set()
+
+
+def test_append_jsonl_locked_takes_exclusive_lock(tmp_path, monkeypatch):
+    """Regression guard for the actual protection: the helper MUST acquire an
+    exclusive flock around the append (the whole point — serializes the 5
+    paper daemons writing the shared canonical sink so a >PIPE_BUF record
+    can't interleave). We assert the lock is taken+released rather than racing
+    threads: a same-process buffered write looks 'atomic' under the GIL and
+    would pass even with the lock removed, hiding the regression (adversarial
+    self-review 2026-06-10). This test fails the moment the flock is dropped."""
+    import fcntl
+    import json as _json
+
+    import sibyl.execution.live_trader as lt
+
+    ops: list[int] = []
+    real_flock = fcntl.flock
+
+    def _spy(fd, op):
+        ops.append(op)
+        return real_flock(fd, op)
+
+    monkeypatch.setattr(fcntl, "flock", _spy)
+    path = tmp_path / "logs" / "trading" / "settlements.jsonl"
+    lt._append_jsonl_locked(path, _json.dumps({"k": "v"}) + "\n")
+
+    assert fcntl.LOCK_EX in ops, "must acquire an exclusive lock around the append"
+    assert fcntl.LOCK_UN in ops, "must release the lock"
+    assert _json.loads(path.read_text().strip()) == {"k": "v"}
+
+
+def test_append_jsonl_locked_failsoft_writes_when_flock_unavailable(tmp_path, monkeypatch):
+    """If flock raises (an FS without lock support), the record is STILL
+    written — never drop a settlement over a locking hiccup. The bare append
+    is PIPE_BUF-atomic for the typical small record, i.e. no worse than the
+    pre-hardening behavior."""
+    import fcntl
+    import json as _json
+
+    import sibyl.execution.live_trader as lt
+
+    def _boom(fd, op):
+        raise OSError("no flock on this filesystem")
+
+    monkeypatch.setattr(fcntl, "flock", _boom)
+    path = tmp_path / "nested" / "settlements.jsonl"
+    lt._append_jsonl_locked(path, _json.dumps({"k": "v"}) + "\n")
+    assert _json.loads(path.read_text().strip()) == {"k": "v"}

@@ -68,6 +68,15 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _looks_like_timestamp(s: str) -> bool:
+    """True if ``s`` parses as an ISO-8601 datetime (the legacy key prefix)."""
+    try:
+        datetime.fromisoformat(s)
+        return True
+    except ValueError:
+        return False
+
+
 def _normalize_key(key: str) -> str:
     """Reduce a checkpoint key to the contract-grained form.
 
@@ -78,8 +87,16 @@ def _normalize_key(key: str) -> str:
     N (the 11x economics duplication, flywheel audit #4). Normalizing on load
     makes the new grain backward-compatible: legacy ``ts|cid`` entries map to
     ``cid`` so already-projected contracts are NOT re-projected on changeover.
+
+    Splits on the FIRST ``|`` and strips the prefix only when it parses as a
+    timestamp — so a contract_id that itself contains ``|`` (none today, but
+    defensive: a naive ``rsplit('|', 1)[-1]`` would silently truncate it and
+    alias two distinct contracts to the same key).
     """
-    return key.rsplit("|", 1)[-1]
+    head, sep, tail = key.partition("|")
+    if sep and _looks_like_timestamp(head):
+        return tail
+    return key
 
 
 def _load_checkpoint(path: Path) -> set[str]:
