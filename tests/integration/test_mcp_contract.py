@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 
 import httpx
 import pytest
@@ -66,9 +67,29 @@ def test_dashboard_reachable(base_url: str) -> None:
     block applies even to integration-marked tests; this is one of the
     rare tests that actually talks to a real HTTP endpoint
     (the live dashboard at ``base_url``).
+
+    Poll ``/health`` with a bounded retry rather than a single 2s timeout. On
+    the gmk self-hosted runners ``base_url`` is the PRODUCTION dashboard on
+    :8271, which under concurrent CI + production load can take >2s to answer —
+    so a single tight request was a ``httpx.ReadTimeout`` flake that failed the
+    whole integration suite (2026-06-10). A genuinely-down dashboard still fails
+    after the full window, preserving the pre-flight's intent.
     """
-    r = httpx.get(f"{base_url}/health", timeout=2)
-    assert r.status_code == 200, f"dashboard /health is {r.status_code}, not running"
+    deadline = time.monotonic() + 30.0
+    last_status: int | None = None
+    last_err: Exception | None = None
+    while time.monotonic() < deadline:
+        try:
+            r = httpx.get(f"{base_url}/health", timeout=5)
+            last_status = r.status_code
+            if r.status_code == 200:
+                return
+        except httpx.HTTPError as exc:  # timeout / connection reset under load
+            last_err = exc
+        time.sleep(2)
+    if last_err is not None:
+        pytest.fail(f"dashboard /health unreachable within 30s ({base_url}): {last_err!r}")
+    pytest.fail(f"dashboard /health is {last_status}, not running ({base_url}, polled 30s)")
 
 
 def test_every_zero_arg_read_tool_returns_2xx(mcp_tools: dict, base_url: str) -> None:
