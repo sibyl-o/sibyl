@@ -407,6 +407,16 @@ class TestReclaimStale:
         for call in mock_cursor.execute.call_args_list:
             assert call[0][1] == (600, 5)
 
+    def test_default_stale_timeout_exceeds_worker_max_wait(self) -> None:
+        """The reclaim sweep must never requeue a still-running worker: the
+        default stale timeout has to exceed a live run's max wall-clock, with a
+        margin for the CI watch (re-audit 2026-06-10 — the old 2h default fired
+        on live gmk workers mid rate-limit-wait)."""
+        from sibyl.dispatch import queue as q
+
+        assert q._STALE_CLAIM_TIMEOUT_S > q._AUTODEV_MAX_WAIT_S
+        assert q._STALE_CLAIM_TIMEOUT_S - q._AUTODEV_MAX_WAIT_S >= 1800
+
     def test_claim_next_sweeps_stale_first(self, fake_db) -> None:
         mock_db, mock_cursor = fake_db
         mock_cursor.fetchone.return_value = None  # empty queue
