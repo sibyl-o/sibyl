@@ -208,3 +208,42 @@ data/operator_model.json
 # explicit state_dir (none wired today). Was accidentally committed via a test
 # side-effect (#679) and shipped a fake "+$500M dollar beta" to the dashboard.
 data/equity_index_beta_hedge.json
+
+# ── Runtime state written by live daemons (the "gmk drift" fix, 2026-06-10) ──
+# These are produced/rewritten by paper traders, the flywheel, settlement
+# pollers, reconcilers, and sweeps at runtime. They must NOT be tracked, or the
+# production checkout's working tree is perpetually dirty and `git pull` (the
+# deploy path) fails. The repo tracks code + curated seeds/configs only; the
+# flywheel rebuilds state from settlement history (TournamentState.load returns
+# a fresh state when the file is absent). Audited against `git ls-files` so no
+# tracked product file is caught.
+# NOTE: .gitignore has no inline comments — keep each comment on its own line.
+# per-domain tournament state. This ignores UNTRACKED runtime instances
+# (e.g. crypto's, and any future domain). The 5 SEEDED domains
+# (economics/mlb/nfl/nhl/weather) are force-tracked (`git add -f`) because
+# they carry committed cohort-baseline challengers that bootstrap the
+# tournament and are guarded by tests/unit/research/test_nfl_bayesian_cohort_seed.py;
+# git tracks them despite this pattern. The runtime mutates those seeds in
+# place, which would dirty a production checkout — handle that on the prod
+# host with `git update-index --skip-worktree data/research/tournament_state_<d>.json`
+# (gmk-local; hides runtime writes without untracking). See deploy/README.
+data/research/tournament_state_*.json
+# settled-contract sets (#780/#838) — bare + per-book + per-horizon
+data/*settled_contracts.json
+# per-horizon equities paper checkpoints
+data/equities_value_*_checkpoint*.json
+# per-domain settlement-projector checkpoints
+data/settlement_outcomes_ckpt_*.json
+data/reconcile_heartbeat.json
+data/runner_health.json
+# paper-state backups (e.g. .bak-mesm26-*)
+data/paper_*_state.json.bak*
+data/festina_dispatch/
+# continuous-futures parquet (runtime; rebuilt by build_futures_continuous_parquet.py)
+data/futures/
+data/walkforward/
+data/kill_switch_investigations/
+data/trajectories_vector.lance/
+sweeps/
+# deep-hedger weights (runtime; cf. models/deep_hedger/ + *.pt above)
+models/deep_hedge/
