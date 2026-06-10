@@ -1,7 +1,9 @@
 /* Sibyl Ops Portal — top-level shell.
  *
  * Responsibilities:
- *   - SPA-ish hash-based routing across the 9 pages
+ *   - SPA-ish hash-based routing across the sidebar pages (derived from
+ *     index.html nav, which mirrors the server PAGES dict; deep links
+ *     support "#<page>?<key>=<val>" sub-locators)
  *   - Fetch page fragment HTML from /pages/<name> and inject
  *   - Initialize per-page widgets after fragment is mounted
  *   - WebSocket /ws/live client with auto-reconnect (backoff + jitter)
@@ -11,16 +13,28 @@
 (function () {
   "use strict";
 
-  const PAGES = ["tomorrow", "live", "strategies", "risk", "models", "markets", "audit", "chatops", "architect", "cicd", "settings"];
+  // Routable pages — derived from the sidebar nav so index.html (which is
+  // kept in lock-step with the server PAGES dict in portal_routes.py, and
+  // guarded by scripts/check_portal_pages_drift.py) stays the single source
+  // of truth. A hardcoded list here drifted to 11/20 pages once (audit
+  // 2026-06-09 F#2) and silently killed deep links for the other nine.
+  // This script tag sits after the sidebar markup, so the nav exists.
+  const PAGES = Array.from(document.querySelectorAll(".nav-link[data-page]"))
+    .map(a => a.dataset.page)
+    .filter(Boolean);
+  if (!PAGES.length) PAGES.push("live"); // catastrophic-DOM fallback only
   const PAGE_KEYS = { "1": "live", "2": "strategies", "3": "risk", "4": "models", "5": "markets",
                        "6": "audit", "7": "chatops", "8": "architect", "9": "cicd", "0": "settings" };
   const G_PAGE_KEYS = { "o": "tomorrow", "l": "live", "s": "strategies", "r": "risk", "m": "models",
                          "k": "markets", "a": "audit", "c": "chatops", "x": "architect",
-                         "d": "cicd", "u": "futures", "v": "risk-lens", "w": "positions", ",": "settings" };
+                         "d": "cicd", "u": "futures", "v": "risk-lens", "w": "positions", ",": "settings",
+                         // audit 2026-06-09: nav advertises these chords but they were never mapped
+                         "f": "festina", "t": "sports", "h": "alpha-health", "p": "paper-soak" };
 
   const App = window.SibylPortal = {
     state: {
       page: "live",
+      sub: null,            // active deep-link sub-locator ("ticket=1519")
       ws: null,
       wsConnected: false,
       wsBackoffMs: 1000,
@@ -44,12 +58,34 @@
       this.tickClock();
 
       // Initial route from hash or default to live
-      const initial = location.hash.replace("#", "") || "live";
-      this.navigate(PAGES.includes(initial) ? initial : "live", { replace: true });
+      const initial = this.parseHash(location.hash);
+      this.navigate(PAGES.includes(initial.page) ? initial.page : "live",
+                    { replace: true, sub: initial.sub });
       window.addEventListener("hashchange", () => {
-        const p = location.hash.replace("#", "");
-        if (PAGES.includes(p) && p !== this.state.page) this.navigate(p, { fromHash: true });
+        const { page, sub } = this.parseHash(location.hash);
+        if (!PAGES.includes(page)) return;
+        if (page === this.state.page && sub === this.state.sub) return;
+        this.navigate(page, { fromHash: true, sub });
       });
+    },
+
+    /* Parse "#<page>?<key>=<val>" (canonical deep-link form) into
+     * {page, sub}. Tolerates the legacy "#<page>#<fragment>" form the
+     * worklist used to emit — location.hash.replace("#", "") only strips
+     * the FIRST '#', which made every page#fragment link a dead click
+     * (audit 2026-06-09 F#1). sub is the raw locator ("ticket=1519" or
+     * legacy "ticket-1519") or null. */
+    parseHash(raw) {
+      let s = String(raw || "");
+      if (s.startsWith("#")) s = s.slice(1);
+      let cut = s.length;
+      for (const sep of ["?", "#"]) {
+        const i = s.indexOf(sep);
+        if (i !== -1 && i < cut) cut = i;
+      }
+      const page = s.slice(0, cut);
+      const sub = cut < s.length ? s.slice(cut + 1) : null;
+      return { page: page || "live", sub: sub || null };
     },
 
     /* ─────── Navigation ─────── */
@@ -66,12 +102,14 @@
     async navigate(page, opts) {
       opts = opts || {};
       this.state.page = page;
+      this.state.sub = opts.sub || null;
       // Update active style
       document.querySelectorAll(".nav-link").forEach(a => {
         a.classList.toggle("active", a.dataset.page === page);
       });
-      if (!opts.fromHash && !opts.replace) location.hash = page;
-      else if (opts.replace) history.replaceState(null, "", "#" + page);
+      const hashTarget = opts.sub ? `${page}?${opts.sub}` : page;
+      if (!opts.fromHash && !opts.replace) location.hash = hashTarget;
+      else if (opts.replace) history.replaceState(null, "", "#" + hashTarget);
 
       const root = document.getElementById("page-root");
       root.innerHTML = `<div class="page-section">Loading ${this.escapeHtml(String(page))}…</div>`;
@@ -113,28 +151,52 @@
           s.text = orig.textContent;
           orig.parentNode.replaceChild(s, orig);
         });
-        this.bootPage(page);
+        this.bootPage(page, opts.sub || null);
       } catch (err) {
         root.innerHTML = `<div class="page-error">Network error: ${App.escapeHtml(String(err))}</div>`;
       }
     },
 
     /* ─────── Page wiring — call out to per-page initializers ─────── */
-    bootPage(page) {
+    bootPage(page, sub) {
       // Each page fragment can declare a global initializer like
       //   window.SibylPortal.pages.live(root)
       // We tolerate missing initializers — pages with no JS still render
-      // server-side HTML.
+      // server-side HTML. `sub` is the deep-link sub-locator (e.g.
+      // "ticket=1519" from "#audit?ticket=1519") or null.
       const fn = (App.pages || {})[page];
       if (typeof fn === "function") {
         try {
-          fn(document.getElementById("page-root"));
+          fn(document.getElementById("page-root"), sub || null);
         } catch (err) {
           console.error("page init failed:", page, err);
         }
       }
+      if (sub) this.scrollToSub(sub);
     },
     pages: {},
+
+    /* Generic deep-link anchor: "ticket=1519" / legacy "ticket-1519" →
+     * element id "ticket-1519". Page data loads async, so retry briefly;
+     * pages whose initializer handles `sub` itself can simply not render
+     * a matching id and this no-ops. */
+    scrollToSub(sub) {
+      const m = String(sub).match(/^([A-Za-z][\w-]*?)[=\-]([\w.:-]+)$/);
+      if (!m) return;
+      const id = `${m[1]}-${m[2]}`;
+      let tries = 0;
+      const attempt = () => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.scrollIntoView({ block: "center" });
+          el.classList.add("sub-target-flash");
+          setTimeout(() => el.classList.remove("sub-target-flash"), 2400);
+          return;
+        }
+        if (++tries < 20) setTimeout(attempt, 250);
+      };
+      attempt();
+    },
 
     /* ─────── Auth header — API-key from localStorage if present ─────── */
     /* The dashboard runs two auth layers: a legacy Bearer middleware
@@ -580,7 +642,8 @@
       link.title = `${(item.kind || "").toUpperCase()}: ${summary}`;
       cell.title = link.title;
       // Link target — worklist items use either a page name ("strategies")
-      // or "page#fragment" for drill-through. Prepend # for hash routing.
+      // or "page?key=val" for drill-through (legacy "page#fragment" still
+      // parses — see parseHash). Prepend # for hash routing.
       const target = item.link || "";
       if (target) {
         link.setAttribute("href", target.startsWith("#") ? target : `#${target}`);

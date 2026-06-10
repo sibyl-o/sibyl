@@ -6469,7 +6469,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                         "kind": "recommendation",
                         "summary": f"approve {strategy} {ticker} (conf {conf:.0%})",
                         "action": "approve",
-                        "link": f"live#rec-{rid}",
+                        "link": f"live?rec={rid}",
                         "ts": (
                             created.isoformat()  # type: ignore[union-attr]
                             if hasattr(created, "isoformat")
@@ -6531,7 +6531,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                         "summary": summary_display,
                         "summary_full": summary,
                         "action": "investigate",
-                        "link": f"architect#lesson-{lesson.id}",
+                        "link": f"architect?lesson={lesson.id}",
                         "ts": lesson.created_at.isoformat() if lesson.created_at else None,
                         "lesson_id": lesson.id,
                         "dedup_key": dedup_key,
@@ -6605,7 +6605,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                         "kind": "service_failure",
                         "summary": f"{unit} failed ({cause})",
                         "action": "restart",
-                        "link": f"audit#ticket-{t.ticket_id}",
+                        "link": f"audit?ticket={t.ticket_id}",
                         "ts": t.created_at.isoformat() if t.created_at else None,
                         "ticket_id": t.ticket_id,
                     }

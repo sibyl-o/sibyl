@@ -778,7 +778,9 @@ class TestWorklist:
         assert "exit-code 1" in i["summary"]
         assert i["severity"] == "high"
         assert i["action"] == "restart"
-        assert i["link"].startswith("audit#ticket-")
+        # Canonical deep-link form "#<page>?<key>=<val>" — the legacy
+        # "audit#ticket-…" double-hash never routed (audit 2026-06-09 F#1).
+        assert i["link"] == "audit?ticket=42"
         assert i["ticket_id"] == 42
         assert i["ts"] is not None
 

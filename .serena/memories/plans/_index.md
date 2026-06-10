@@ -18,3 +18,4 @@
 - 2026-05-17 — [`v17-cohort-training`](2026-05-17_v17-cohort-training.md) — Plan — Train the v17 crypto cohort (TFT/Mamba/iTransformer/KAN/WaveNet)
 - 2026-05-18 — [`v17-stack-comprehensive-fix-plan`](2026-05-18_v17-stack-comprehensive-fix-plan.md) — Fix every issue surfaced during the v17 cohort merge + deploy session (20 items across 9 phases, nothing deferred)
 - 2026-06-02 2319Z — [`gleaming-hopping-hejlsberg`](2026-06-02_gleaming-hopping-hejlsberg.md) — Autonomous recursive dev loop for Sibyl
+- 2026-06-09 2200Z — [`dashboard-audit-p1`](2026-06-09_dashboard-audit-p1.md) — Dashboard audit P1 execution: 7 dispatch tasks + 5 direct PRs + gmk operator actions (docs/dashboard_audit_2026-06-09.md)
