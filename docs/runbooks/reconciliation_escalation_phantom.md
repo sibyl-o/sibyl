@@ -18,19 +18,29 @@ instances), spanning a wide equity range ($977–$10,655). It triages as
 `DISMISS`/`WATCH` and has **never** corresponded to real broker drift or a real
 loss.
 
-## TL;DR — this is a known benign phantom. Do **not** re-investigate from scratch.
+## TL;DR — RESOLVED (2026-06-11). Known benign phantom; do **not** re-investigate or add a code layer.
 
 If a dispatch session is handed one of these OPS_TICKETs, it is the same
-well-characterized pattern below. The correct outcome is *not* a new code PR —
-four downstream mitigations are already in flight (table below), and the one
-remaining real fix (source suppression) is an **operator decision reserved for
-Rich** because it changes risk-detection semantics that also guard live books.
+well-characterized pattern below, and **the full fix stack is now merged to
+`main`** (table below). The correct outcome is *not* a new code PR — every locus
+is already sealed, so a new layer only adds merge friction. Confirm the
+trip-id↔test mapping, then the action is **operator housekeeping: close the
+OPS_TICKET.** A ticket reaching a dispatch session *at all* now is residue that
+was **queued before #862's converter-drain merged**; #862 drains future ones
+before they ever spawn a session.
 
-This ticket has already recurred at least five times (OPS_TICKET #1371, #1388,
-#1393, #1404, #1460 — trip ids 440/221/301/461/…). `trip_id` is **not a stable
-cross-environment handle**: the same numeric id maps to unrelated `sibyl_events`
-rows in dev vs gmk (e.g. dev id 440 is a *settlement* event, not the recon trip).
-Key on **reason**, never on `trip_id`.
+Both source vectors are sealed in `main`: **#868** (`4fda2135`, test-pollution —
+an autouse `tests/unit/learning/conftest.py` fixture no-ops
+`ResearchQueue.enqueue` so no-diff unit tests can't write phantom rows) and
+**#886** (`da364399`, the real gmk paper-mode trip — `live_trader.py` no longer
+escalates a persistent recon-critical in paper mode).
+
+This phantom recurred ~10 times before resolution (OPS_TICKET #1371 / #1381 /
+#1388 / #1393 / #1404 / #1460 / #1674 / #1691 / #1694 / #1701 — trip ids
+210/221/301/320/440/461/…). `trip_id` is **not a stable cross-environment
+handle**: the same numeric id maps to unrelated `sibyl_events` rows in dev vs gmk
+(e.g. dev id 440 is a *settlement* event, not the recon trip). Key on **reason**,
+never on `trip_id`.
 
 ## Why it is benign — the `300%/300%` is a structural identity, not a 3× breach
 
@@ -59,88 +69,84 @@ never reconciled against the `PnLTracker` cash ledger (the two are different
 representations of the same paper money and never move in lockstep; see
 `src/sibyl/execution/reconciliation.py` ~160–171).
 
-### Open question (the part that needs gmk data + Rich)
+### The non-empty-book residual — root-caused and fixed for paper (#886)
 
-Even with the balance skip and the empty-book guard in place, the cluster still
-fires on **non-empty** books (e.g. the 2026-06-03 fire: 6 open positions, 6.3%
-drawdown from peak — still triaged WATCH/benign). The exact residual trigger on
-a non-empty paper book (a position- or fill-category critical discrepancy that is
-benign in paper mode) is **not yet root-caused** from gmk reconciliation-report
-data. That inspection, and any change to *stop the trip at the source*, is the
-operator decision in the last section — it is deliberately **not** auto-fixed
-because the same `Reconciler` protects live books, where a position/fill
-discrepancy is real drift that *must* halt trading.
+Even with the balance skip and the empty-book guard in place, the cluster also
+fired on **non-empty** books (e.g. the 2026-06-03 fire: 6 open positions, 6.3%
+drawdown from peak — still triaged WATCH/benign; and gmk trip 706 on 2026-06-11
+with positions_open=9). That residual trigger — a position/fill critical
+discrepancy that is benign in *paper* mode (the `PnLTracker` view vs the
+`PaperMarketClient` view, two representations of the same paper money never kept
+in lockstep) — is now fixed by **#886** for paper mode (see the source-suppression
+section below). The same `Reconciler` still protects **live** books, where a
+position/fill discrepancy is real drift that *must* halt trading — so the live
+escalation path is deliberately unchanged.
 
-## The four mitigation layers (all downstream of the trip)
+## The mitigation layers — all merged to `main` (2026-06-11)
 
-None of these silences the source trip; they stop the *noise* it generates. As
-of 2026-06-11 all four are **OPEN, not merged to `main`** — so on a fresh `main`
-checkout the raw flood behavior is still present until they land.
+Two layers seal the *source* (no more phantom rows are ever written); the rest
+stop residual *noise* and make the trip legible. All have landed on `main`:
 
-| PR | Branch | Layer | File | What it covers |
+| PR | Commit | Layer | File | What it covers |
 |----|--------|-------|------|----------------|
-| #854 | dispatch-31 | hermetic + idempotent enqueue | `learning/kill_switch_investigator.py` | `_enqueue_gap_ticket` injects `ResearchQueue` (no phantom test-pollution rows) + dedups open `(origin,reason,domain)` |
-| #861 | dispatch-34 | benign classification | `learning/kill_switch_investigator.py` | `BENIGN_NO_FIX_REASONS = {"reconciliation_escalation"}` → skip the gap OPS_TICKET on the no-diff path (a no-fix outcome is *expected* here) |
-| #862 | dispatch-35 | converter drains, doesn't route | `scripts/ops_tickets_to_dispatch.py` | `_is_benign_no_route` completes the already-queued ticket with a `benign_skip` outcome instead of burning a dispatch session |
-| #863 | dispatch-36 | surfacing / legibility | `risk/kill_switch.py` | `format_trigger_metric(reason, value)` renders counts as `"3"`, not `"300%"`, at repr/trigger-log/lessons-summary |
+| #861 | `5c914db4` | benign classification | `learning/kill_switch_investigator.py` | `BENIGN_NO_FIX_REASONS = {"reconciliation_escalation"}` → skip the gap OPS_TICKET on the no-diff path (a no-fix outcome is *expected* here) |
+| #862 | `cb36c0b2` | converter drains, doesn't route | `scripts/ops_tickets_to_dispatch.py` | `_is_benign_no_route` completes an already-queued ticket with a `benign_skip` outcome instead of burning a dispatch session |
+| #863 | `506a5a19` | surfacing / legibility | `risk/kill_switch.py` | `format_trigger_metric(reason, value)` renders counts as `"3"`, not `"300%"`, at repr/trigger-log/lessons-summary |
+| #867 | `0d550817` | this runbook | `docs/runbooks/…` | the triage doc you are reading |
+| **#868** | `4fda2135` | **test-pollution source seal** | `tests/unit/learning/conftest.py` | autouse fixture no-ops `ResearchQueue.enqueue` so no-diff unit tests can't write phantom rows |
+| **#886** | `da364399` | **real paper-trip source seal** | `execution/live_trader.py` | persistent recon-critical in paper mode no longer trips the kill switch |
+| #888 | `51f22e5a` | red-`main` fix | `tests/unit/learning/test_gap_ticket_isolation.py` | repoints #868's seal-characterization test off the now-benign recon path (resolves the #861↔#868 test conflict) |
 
-`#861` is the most direct fix for *this* ticket's symptom (the OPS_TICKET
-creation). It and `#854` edit the same no-diff block; `#862`/`#863` are different
-files. **Merging `#861` (and `#854`) is the durable resolution for the
-ticket-flood half of this issue.**
+PR **#854** (a hermetic/idempotent `_enqueue_gap_ticket` rewrite) was the
+original prod-source candidate but became **redundant** once #868 sealed the
+test source and #886 sealed the real source — it is stale/closeable. The
+investigator already 24h-dedups at the artifact layer, so the only unmerged-and-
+marginal bit (`ResearchQueue.find_open_by_payload`) is not needed.
 
 ## Decision tree — handed a `reconciliation_escalation` OPS_TICKET
 
 1. **Is `reason == "reconciliation_escalation"` and `origin ==
-   kill_switch_no_playbook`?** → It's this phantom. Do **not** open a new
+   kill_switch_no_playbook`?** → It's this phantom, and it is **already fixed in
+   `main`** (table above). Do **not** open a new
    `kill_switch_investigator.py` / `ops_tickets_to_dispatch.py` / `kill_switch.py`
-   PR — you will conflict with #854/#861/#862/#863. Go to 2.
-2. **Are #854 and #861 merged yet?** If not, the highest-value action is to get
-   them reviewed/merged (they are the design-appropriate fix), not to write a
-   fifth parallel layer.
-3. **Does the operator want the trip silenced at the source?** That is the only
-   genuinely new work, and it is Rich's call (next section). Without sign-off,
-   leave the source trip as-is — the auto-handler loop is doing its job.
-4. **Anything that looks different** (a *non*-paper book, a real balance/position
+   / `live_trader.py` PR — every locus is sealed; a new layer only adds merge
+   friction. Go to 2.
+2. **Confirm the trip-id↔test mapping** (sanity check): the no-diff
+   `handle(trip_id=<N>, …)` unit cases in
+   `tests/unit/learning/test_kill_switch_investigator.py` are the phantom source
+   (e.g. trip **221/nhl** = `test_different_domain_not_deduped`, **320/crypto** =
+   `test_packet_response_and_prompt_files_written`, **210/crypto** =
+   `TestDedup::test_force_bypasses_dedup`). If it maps, it's residue queued
+   **before #862's drain merged**. The action is **operator housekeeping: close
+   the OPS_TICKET** — no code. #862 drains future ones automatically.
+3. **Anything that looks different** (a *non*-paper book, a real balance/position
    discrepancy, equity actually falling) → that is *not* this phantom; investigate
    normally.
 
-## The one open decision (needs Rich — do not auto-apply)
+## Source suppression — landed for paper (#886), still gated for live
 
-Stopping the trip at the source means making the `Reconciler` *not* report
-`critical_count > 0` for the benign non-empty-paper-book case (or making
-`LiveTrader` not escalate it). Exact loci:
+Stopping the trip at the source means not *escalating* the benign
+non-empty-paper-book case. **#886 (`da364399`) did exactly this** — the
+paper-mode-only relaxation this runbook previously recommended as the safe shape,
+mirroring the `reconcile_balance=not paper` precedent. Loci:
 
-- `src/sibyl/execution/live_trader.py` ~2442–2535 — escalation counter + empty-book
-  guard (`positions==0 AND orders==0`). Extending the guard to the non-empty
-  benign case is the candidate change.
+- `src/sibyl/execution/live_trader.py` ~2475–2505 — the escalation counter now
+  branches on `paper_mode = self._config.mode == "paper"`: in paper mode a
+  persistent recon-critical is **warn-only** (logged, surfaced to the operator,
+  no trip); the `elif … >= threshold` **live** branch still latches the kill
+  switch. The empty-book guard (`positions==0 AND orders==0`) above is unchanged.
 - `src/sibyl/execution/reconciliation.py` ~519–548 (`_check_balance`) and the
-  position/fill checks — where a discrepancy is classified `critical` vs `warning`.
+  position/fill `critical`-vs-`warning` classification — **unchanged** (untouched
+  by #886).
 
-**Why it is gated:** the same `Reconciler` and escalation path run on **live**
-books, where a persistent position/fill mismatch is genuine broker drift that
-*must* latch the kill switch. Loosening the critical classification or the
-escalation guard risks masking real drift on a live book. This is a risk-gate
-semantics change, so it requires operator sign-off — it is explicitly out of
-scope for the autonomous investigator/flywheel.
-
-If/when Rich approves source suppression, the safest shape is a **paper-mode-only**
-relaxation (mirroring the existing `reconcile_balance=not paper` precedent):
-suppress the *escalation* for paper traders on a non-empty book when the only
-critical discrepancies are paper-ledger artifacts, while leaving real-exchange
-escalation untouched and preserving the independent drawdown / daily-loss / CVaR
-layers (which already protect against real loss).
-
-A complementary, lower-risk option that does **not** touch any gate: seed a
-`PlaybookStore` row (`trigger_kind="kill_switch"`, `signature="reconciliation_escalation"`)
-documenting the diagnose→verify→operator-clear procedure. Because the investigator
-only enqueues the gap ticket when `not playbooks`
-(`kill_switch_investigator.py` ~300), a matching playbook both suppresses the
-`kill_switch_no_playbook` ticket *and* gives the LLM consistent context. Caveat:
-a no-fix benign playbook never resolves to `succeeded`, so it would auto-deprecate
-after `DEPRECATE_MIN_APPLICATIONS` (3) applications — `#861`'s
-`BENIGN_NO_FIX_REASONS` is the more design-aligned mechanism for "this reason
-legitimately produces no fix."
+**Still correctly gated (live books):** on a *live* book a persistent
+position/fill mismatch is genuine broker drift that *must* latch the kill switch,
+so the live `elif` branch is deliberately untouched. Real-loss protection in
+paper mode still comes from the independent drawdown / daily-loss / CVaR layers;
+the counter + alert path still runs so the divergence stays visible. Any change
+to the *live* critical classification or escalation would be a risk-gate
+semantics change — operator sign-off, explicitly out of scope for the autonomous
+investigator/flywheel.
 
 ## See also
 
