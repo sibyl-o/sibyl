@@ -2475,7 +2475,31 @@ class LiveTrader:
                                 "reconciliation_escalation_threshold",
                                 3,
                             )
-                            if self._consecutive_recon_critical >= threshold:
+                            # Paper-mode guard (trip 706, 2026-06-11): in paper
+                            # mode the reconciler compares the PnLTracker view
+                            # against the PaperMarketClient view — two
+                            # representations of the same paper positions that
+                            # are never kept in lockstep (the same rationale as
+                            # reconcile_balance=not paper, reconciliation.py
+                            # 160-171). A persistent position/fill discrepancy
+                            # here is NOT real broker drift, so it must not trip
+                            # the kill switch. The empty-book guard above only
+                            # catches positions==0 AND orders==0; this catches
+                            # the non-empty variant (trip 706 had positions_open=9).
+                            # Real-loss protection still comes from the
+                            # drawdown/daily_loss/CVaR layers. The counter and
+                            # alert path below still run so the divergence stays
+                            # visible to the operator.
+                            paper_mode = self._config.mode == "paper"
+                            if self._consecutive_recon_critical >= threshold and paper_mode:
+                                logger.warning(
+                                    "Reconciliation: %d consecutive critical rounds "
+                                    "in PAPER mode — NOT tripping kill switch (no real "
+                                    "broker to drift against). Likely paper-ledger "
+                                    "divergence; surfaced for operator review.",
+                                    self._consecutive_recon_critical,
+                                )
+                            elif self._consecutive_recon_critical >= threshold:
                                 ks = self._risk_manager.kill_switch
                                 if not ks.is_triggered:
                                     # Audit 2026-05-21 AU-3: bind a trace_id to
