@@ -14,13 +14,13 @@ authors = [{ name = "dro" }]
 dependencies = [
     "httpx[http2]>=0.28.1",
     "websockets>=16.0",
-    "cryptography>=48.0.0",  # CVE-2026-39892 buffer-overflow fix landed 46.0.7
+    "cryptography>=48.0.1",  # CVE-2026-39892 buffer-overflow fix landed 46.0.7
     "typer>=0.26.7",
     "rich>=15.0.0",
     "tomli>=2.0; python_version < '3.11'",
     "pyarrow>=24.0.0",
     "river>=0.21",
-    "structlog>=25.5.0",
+    "structlog>=26.1.0",
     "pydantic>=2.13.4",
     "typing-extensions>=4.15.0",
     "yfinance>=1.4.1",
@@ -38,7 +38,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-claude = ["anthropic>=0.105.2"]
+claude = ["anthropic>=0.109.1"]
 nfl = [
     "xgboost>=3.2.0",
     "scikit-learn>=1.9.0",
@@ -53,11 +53,11 @@ nfl = [
     "feedparser>=6.0.12",
     "textblob>=0.20.0",
 ]
-prefect = ["prefect>=3.7.3", "pydocket>=0.21.1"]
+prefect = ["prefect>=3.7.4", "pydocket>=0.21.1"]
 # T3.2 scaffolding — pinned to the 2.x API surface. Prefect 2.20+ is the
 # last 2.x line; the flows use only @flow / @task / PREFECT_API_URL so they
 # also run under Prefect 3.x for forward compatibility.
-orchestration = ["prefect>=3.7.3", "pydocket>=0.21.1"]
+orchestration = ["prefect>=3.7.4", "pydocket>=0.21.1"]
 duckdb = ["duckdb>=1.5.3"]
 mlb = ["pybaseball>=2.2.7"]
 crypto-ml = ["hmmlearn>=0.3.3", "lightgbm>=4.6.0", "catboost>=1.2.10", "shap>=0.52.0"]
@@ -74,7 +74,7 @@ deep = [
 ]
 # transformers >=5.10.1 closes CVE-2025-14921 (TransformerXL checkpoint
 # deserialization → RCE on from_pretrained) plus CVE-2025-14926/14927.
-fomc-nlp = ["transformers>=5.10.1"]
+fomc-nlp = ["transformers>=5.11.0"]
 rl = [
     "stable-baselines3>=2.8.0",
     "gymnasium>=0.29.1",
@@ -83,7 +83,7 @@ dashboard = ["fastapi>=0.136.3", "uvicorn[standard]>=0.49.0", "prometheus-client
 visual-audit = ["playwright>=1.60.0"]
 openclaw = [
     "mcp>=1.27.2",
-    "python-multipart>=0.0.31",
+    "python-multipart>=0.0.32",
     "lancedb>=0.33.0",
     "pyarrow>=24.0.0",
 ]
@@ -107,7 +107,7 @@ rag = ["faiss-cpu>=1.14.2", "sentence-transformers>=5.5.1"]
 # Sentry error reporting + light tracing. Imported lazily and fail-soft in
 # sibyl.observability, so this extra is optional everywhere; enabled at runtime
 # only when SENTRY_DSN is set. The [fastapi] marker pulls the dashboard integration.
-observability = ["sentry-sdk[fastapi]>=2.20.0"]
+observability = ["sentry-sdk[fastapi]>=2.62.0"]
 prod = [
     # Single source of truth for production extras on NucBox.
     # /etc/sibyl/deploy.conf references only `--extra prod` so this list
@@ -146,8 +146,8 @@ dev = [
     # Integration tests (-m integration) bypass via the addopts split
     # already in place.
     "pytest-socket>=0.8.0",
-    "hypothesis>=6.155.1",
-    "ruff>=0.15.15",  # 2026-05-25: bumped to bust stale gmk-nucbox CI venv cache
+    "hypothesis>=6.155.2",
+    "ruff>=0.15.16",  # 2026-05-25: bumped to bust stale gmk-nucbox CI venv cache
     "mypy>=2.1.0",
     "sibyl[nfl]",
     "sibyl[ibkr]",
