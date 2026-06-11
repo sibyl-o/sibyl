@@ -95,7 +95,9 @@ class TestConvert:
         assert len(dq.enqueued) == 1
 
     def test_dedups_against_live_signature(self):
-        payload = {"origin": "kill_switch_no_playbook", "reason": "reconciliation_escalation"}
+        # A genuine, routable gap (cvar_breach) — not a benign-skip reason, so it
+        # exercises the live-signature dedup path in isolation.
+        payload = {"origin": "kill_switch_no_playbook", "reason": "cvar_breach"}
         sig = conv._signature(payload)  # domain-aware key, computed not hardcoded
         existing = [_live_task(conv._PARENT_SESSION, "queued", sig)]
         rq = _FakeResearchQueue([_ticket(7, payload)])
@@ -166,3 +168,93 @@ class TestHelpers:
         assert "boom" in brief
         assert "just pre-push" in brief
         assert "[needs-human]" in brief
+
+    def test_is_benign_no_route_predicate(self):
+        # The exact #1393 signature: kill_switch_no_playbook + reconciliation_escalation.
+        assert conv._is_benign_no_route(
+            {"origin": "kill_switch_no_playbook", "reason": "reconciliation_escalation"}
+        )
+        # Gated on origin AND reason — a benign reason from another origin is NOT skipped.
+        assert not conv._is_benign_no_route(
+            {"origin": "dashboard_audit", "reason": "reconciliation_escalation"}
+        )
+        # A real research gap (different reason) on the kill-switch origin is NOT skipped.
+        assert not conv._is_benign_no_route(
+            {"origin": "kill_switch_no_playbook", "reason": "cvar_breach"}
+        )
+        assert not conv._is_benign_no_route({})
+
+
+# Known operator-gated benign kill-switch false-positives (the recurring
+# reconciliation_escalation no-playbook trip, e.g. OPS_TICKET #1393 / trip 221)
+# must be DRAINED, never routed — routing burns a whole dispatch session on a
+# guaranteed no-op. The source-layer fix is the investigator's
+# BENIGN_NO_FIX_REASONS (stops new tickets); this is the complementary
+# consumer-side guard that clears the already-queued backlog.
+class TestBenignNoRoute:
+    _BENIGN = {
+        "origin": "kill_switch_no_playbook",
+        "reason": "reconciliation_escalation",
+        "domain": "nhl",
+        "trip_id": 221,
+    }
+
+    def test_benign_ticket_is_drained_not_routed(self):
+        rq = _FakeResearchQueue([_ticket(1393, dict(self._BENIGN))])
+        dq = _FakeDispatchQueue()
+        outs = conv.run(queue=rq, dispatch=dq, max_convert=3, max_active=5, dry_run=False)
+        # No dispatch task spawned …
+        assert dq.enqueued == []
+        # … but the ticket leaves the queue with an explicit, auditable outcome.
+        assert rq.completed and rq.completed[0][0] == 1393
+        outcome = rq.completed[0][1]
+        assert outcome["routed_to_dispatch"] is None
+        assert outcome["benign_skip"] == "reconciliation_escalation"
+        assert outs[0].skipped
+        assert outs[0].skip_reason.startswith("benign_no_route")
+
+    def test_kill_switch_other_reason_still_routes(self):
+        # A genuine kill-switch research gap (cvar_breach) must STILL become a task.
+        payload = {
+            "origin": "kill_switch_no_playbook",
+            "reason": "cvar_breach",
+            "domain": "equities",
+        }
+        rq = _FakeResearchQueue([_ticket(7, payload)])
+        dq = _FakeDispatchQueue()
+        conv.run(queue=rq, dispatch=dq, max_convert=3, max_active=5, dry_run=False)
+        assert len(dq.enqueued) == 1
+        assert dq.enqueued[0]["payload"]["ops_ticket_id"] == 7
+
+    def test_benign_reason_other_origin_still_routes(self):
+        # The skip is gated on origin too: reconciliation_escalation from a
+        # non-killswitch origin is left to route normally.
+        payload = {"origin": "dashboard_audit", "reason": "reconciliation_escalation"}
+        rq = _FakeResearchQueue([_ticket(8, payload)])
+        dq = _FakeDispatchQueue()
+        conv.run(queue=rq, dispatch=dq, max_convert=3, max_active=5, dry_run=False)
+        assert len(dq.enqueued) == 1
+
+    def test_benign_drain_does_not_consume_convert_budget(self):
+        # Two benign tickets + one real, budget of 1: the benign pair drains for
+        # free and the real ticket still gets routed within budget.
+        rq = _FakeResearchQueue(
+            [
+                _ticket(100, {"origin": "o", "reason": "real_gap"}),  # newest
+                _ticket(101, dict(self._BENIGN)),
+                _ticket(102, dict(self._BENIGN)),  # oldest → processed first
+            ]
+        )
+        dq = _FakeDispatchQueue()
+        conv.run(queue=rq, dispatch=dq, max_convert=1, max_active=5, dry_run=False)
+        assert len(dq.enqueued) == 1
+        assert dq.enqueued[0]["payload"]["ops_ticket_id"] == 100
+        # Both benign tickets were completed (drained), not left in the queue.
+        assert sorted(c[0] for c in rq.completed) == [100, 101, 102]
+
+    def test_dry_run_does_not_drain_benign(self):
+        rq = _FakeResearchQueue([_ticket(1393, dict(self._BENIGN))])
+        dq = _FakeDispatchQueue()
+        conv.run(queue=rq, dispatch=dq, max_convert=3, max_active=5, dry_run=True)
+        assert dq.enqueued == []
+        assert rq.completed == []  # mutates nothing in dry-run
