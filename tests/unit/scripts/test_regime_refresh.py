@@ -96,3 +96,82 @@ def test_try_hmm_reads_detector_output_keys(
     assert state.hmm_regime == 0
     assert state.hmm_bull_prob == pytest.approx(0.2)
     assert state.hmm_bear_prob == pytest.approx(0.7)
+
+
+def test_publish_transitions_emits_hmm_and_vol() -> None:
+    """``_publish_transitions`` maps a RegimeState into RegimeTransitionPublisher
+    .observe() calls — the regime->flywheel ingress that was never wired. HMM
+    confidence is the posterior prob of the asserted state (0=bear, 2=bull);
+    vol confidence is 2*|percentile-0.5| (suppresses near-boundary flapping)."""
+    from sibyl.learning.regime_state import RegimeState
+
+    calls: list[tuple] = []
+
+    class _RecordingPublisher:
+        def observe(self, *, domain: str, dimension: str, new_state: str, confidence: float):
+            calls.append((domain, dimension, new_state, round(float(confidence), 3)))
+            return None
+
+    state = RegimeState(
+        hmm_regime=0,  # bear
+        hmm_bull_prob=0.1,
+        hmm_bear_prob=0.8,
+        vol_regime=2,  # high
+        vol_percentile=0.9,
+    )
+    regime_refresh._publish_transitions(state, "crypto", publisher=_RecordingPublisher())
+
+    assert ("crypto", "hmm", "bear", 0.8) in calls  # bear -> hmm_bear_prob
+    assert ("crypto", "vol", "high", 0.8) in calls  # 2*|0.9-0.5| = 0.8
+
+
+def test_ensure_anomaly_subscriber_attaches_when_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """regime_refresh runs as a STANDALONE service that never goes through the
+    LiveTrader factory, so the publisher's get_subscriber() is None and every
+    regime_change silently no-ops (verified 2026-06-10). run_refresh must attach
+    a subscriber itself — otherwise the whole ingress is a dead end."""
+    import sibyl.learning.anomaly_to_ticket as att
+    import sibyl.research.queue as rq
+
+    att.set_subscriber(None)
+    monkeypatch.setattr(rq, "ResearchQueue", lambda *a, **k: object())
+    sentinel = object()
+    monkeypatch.setattr(att, "AnomalyToTicketSubscriber", lambda *a, **k: sentinel)
+    try:
+        regime_refresh._ensure_anomaly_subscriber()
+        assert att.get_subscriber() is sentinel
+    finally:
+        att.set_subscriber(None)
+
+
+def test_ensure_anomaly_subscriber_keeps_existing() -> None:
+    """An already-attached subscriber (e.g. shared process) is not clobbered."""
+    import sibyl.learning.anomaly_to_ticket as att
+
+    existing = object()
+    att.set_subscriber(existing)
+    try:
+        regime_refresh._ensure_anomaly_subscriber()
+        assert att.get_subscriber() is existing
+    finally:
+        att.set_subscriber(None)
+
+
+def test_publish_transitions_no_domain_is_noop() -> None:
+    """Empty domain → nothing published (the router would drop it anyway)."""
+    from sibyl.learning.regime_state import RegimeState
+
+    calls: list[tuple] = []
+
+    class _RecordingPublisher:
+        def observe(self, **kwargs):
+            calls.append(kwargs)
+
+    regime_refresh._publish_transitions(
+        RegimeState(hmm_regime=2, hmm_bull_prob=0.9, hmm_bear_prob=0.05),
+        "",
+        publisher=_RecordingPublisher(),
+    )
+    assert calls == []

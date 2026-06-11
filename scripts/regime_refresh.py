@@ -54,26 +54,31 @@ def _data_dir() -> Path:
     return Path(os.environ.get("SIBYL_DATA_DIR", "data"))
 
 
-def _load_reference_prices(data_dir: Path) -> Any:
+def _load_reference_prices(data_dir: Path) -> tuple[Any, str]:
     """Find a recent price series to feed price-based detectors.
 
     Tries in order:
       - ``data/crypto/BTC_1d.parquet`` (or any BTC parquet)
       - ``data/equities/SPY_1d.parquet``
-    Returns a numpy 1D array of close prices, or None.
+    Returns ``(prices, domain)`` where ``prices`` is a numpy 1D array of close
+    prices (or None) and ``domain`` is the source domain the series came from
+    ("crypto"/"equities", "" if none) — used to attribute regime-transition
+    events to a domain for the flywheel.
     """
     try:
         import numpy as np
     except ImportError:
         logger.warning("numpy missing; cannot run price-based regime detectors")
-        return None
+        return None, ""
 
     candidates = [
         data_dir / "crypto" / "BTC_1d.parquet",
         data_dir / "crypto" / "BTCUSDT_1d.parquet",
         data_dir / "equities" / "SPY_1d.parquet",
     ]
-    candidates.extend(sorted((data_dir / "crypto").glob("*1d*.parquet")) if (data_dir / "crypto").exists() else [])
+    crypto_dir = data_dir / "crypto"
+    if crypto_dir.exists():
+        candidates.extend(sorted(crypto_dir.glob("*1d*.parquet")))
     for path in candidates:
         if not path.exists():
             continue
@@ -86,8 +91,97 @@ def _load_reference_prices(data_dir: Path) -> Any:
             continue
         for col in ("close", "Close", "c", "price"):
             if col in table.column_names:
-                return np.asarray(table[col].to_pylist(), dtype=float)
-    return None
+                domain = "equities" if "equities" in path.parts else "crypto"
+                return np.asarray(table[col].to_pylist(), dtype=float), domain
+    return None, ""
+
+
+def _ensure_anomaly_subscriber() -> None:
+    """Attach an ``AnomalyToTicketSubscriber`` if this process has none.
+
+    ``regime_refresh`` runs as a standalone oneshot service that does NOT go
+    through the LiveTrader factory (``cli/factory.py``), so without this the
+    publisher's ``get_subscriber()`` is ``None`` and every ``regime_change``
+    silently no-ops — the ingress dead-ends before ``research_queue`` (verified
+    2026-06-10). Mirrors the factory's attach. Fail-soft: a missing DB just
+    leaves the subscriber unattached (publish degrades to a no-op, as before).
+    """
+    try:
+        from sibyl.learning.anomaly_to_ticket import (
+            AnomalyToTicketSubscriber,
+            get_subscriber,
+            set_subscriber,
+        )
+
+        if get_subscriber() is None:
+            from sibyl.research.queue import ResearchQueue
+
+            set_subscriber(AnomalyToTicketSubscriber(queue=ResearchQueue()))
+    except Exception:  # noqa: BLE001
+        logger.debug("anomaly subscriber attach skipped", exc_info=True)
+
+
+def _safe_observe(
+    publisher: Any, domain: str, dimension: str, new_state: str, confidence: float
+) -> None:
+    """Fail-soft call into RegimeTransitionPublisher.observe."""
+    try:
+        publisher.observe(
+            domain=domain,
+            dimension=dimension,
+            new_state=new_state,
+            confidence=float(confidence),
+        )
+    except Exception:  # noqa: BLE001
+        logger.debug("regime observe failed (%s/%s)", domain, dimension, exc_info=True)
+
+
+def _publish_transitions(state: Any, domain: str, *, publisher: Any = None) -> None:
+    """Emit regime-transition observations into the flywheel ingress.
+
+    Maps the freshly-computed ``RegimeState`` onto
+    ``RegimeTransitionPublisher.observe`` calls (the ingress that closes
+    regime-change → anomaly_router → research_queue, ADR-005). The publisher
+    tracks prior state, applies the confidence gate (0.7) and daily dedup, so
+    this only needs to map state → (dimension, label, confidence). It is
+    intentionally fail-soft and off any trading hot path.
+
+    HMM confidence = posterior probability of the *asserted* state
+    (0=bear→hmm_bear_prob, 2=bull→hmm_bull_prob, 1=neutral→1-bull-bear).
+    Vol confidence = ``2*|percentile-0.5|`` so near-boundary buckets (which the
+    detector flips on with low conviction) stay below the publisher's gate.
+    """
+    if not domain:
+        return  # router would drop a domain-less regime_change
+    if publisher is None:
+        try:
+            from sibyl.learning.regime_transition_publisher import get_publisher
+
+            publisher = get_publisher()
+        except Exception:  # noqa: BLE001
+            return
+
+    # HMM dimension (0=bear, 1=neutral, 2=bull)
+    if state.hmm_regime is not None:
+        reg = int(state.hmm_regime)
+        new_state = {0: "bear", 1: "neutral", 2: "bull"}.get(reg)
+        bull, bear = state.hmm_bull_prob, state.hmm_bear_prob
+        conf: float | None = None
+        if reg == 2 and bull is not None:
+            conf = float(bull)
+        elif reg == 0 and bear is not None:
+            conf = float(bear)
+        elif reg == 1 and bull is not None and bear is not None:
+            conf = max(0.0, 1.0 - float(bull) - float(bear))
+        if new_state is not None and conf is not None and conf == conf:  # not NaN
+            _safe_observe(publisher, domain, "hmm", new_state, conf)
+
+    # Vol dimension (0=low, 1=medium, 2=high)
+    if state.vol_regime is not None and state.vol_percentile is not None:
+        new_state = {0: "low", 1: "medium", 2: "high"}.get(int(state.vol_regime))
+        pct = float(state.vol_percentile)
+        if new_state is not None and pct == pct:  # not NaN
+            _safe_observe(publisher, domain, "vol", new_state, min(1.0, 2.0 * abs(pct - 0.5)))
 
 
 def _try_vol_regime(state: Any, prices: Any) -> None:
@@ -178,11 +272,27 @@ def run_refresh(
     now = now or datetime.now(UTC)
 
     state = RegimeState()
-    prices = _load_reference_prices(data_dir)
+    prices, ref_domain = _load_reference_prices(data_dir)
     if prices is not None and len(prices) >= 32:
         _try_vol_regime(state, prices)
         _try_hurst(state, prices)
         _try_hmm(state, prices, data_dir)
+        # Close the regime → flywheel ingress (ADR-005). The standalone service
+        # must attach its own anomaly subscriber (the publisher otherwise
+        # no-ops). Use a data_dir-scoped publisher so prior-state persistence
+        # stays beside the snapshot (and tests don't write the repo data/ dir).
+        try:
+            _ensure_anomaly_subscriber()
+            from sibyl.learning.regime_transition_publisher import (
+                RegimeTransitionPublisher,
+            )
+
+            pub = RegimeTransitionPublisher(
+                state_path=str(data_dir / "regime_transition_state.json")
+            )
+            _publish_transitions(state, ref_domain, publisher=pub)
+        except Exception:  # noqa: BLE001
+            logger.debug("regime transition publish skipped", exc_info=True)
     else:
         logger.info("no reference price series; price-based regimes skipped")
 
