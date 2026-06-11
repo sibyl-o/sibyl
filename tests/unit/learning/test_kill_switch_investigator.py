@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from sibyl.learning.kill_switch_investigator import (
+    BENIGN_NO_FIX_REASONS,
     CRITICAL_REASONS,
     InvestigationResult,
     KillSwitchInvestigatorSubscriber,
@@ -448,6 +449,93 @@ class TestDispatch:
         as_dict = result.to_dict()
         assert as_dict["status"] == "investigation_only"
         assert as_dict["trip_id"] == 440
+
+
+# ── benign no-fix gap-ticket suppression (OPS_TICKET #1388, trip 440) ──────
+#
+# reconciliation_escalation is a known benign / operator-gated false-positive:
+# the no-diff investigation outcome is EXPECTED (source suppression needs
+# operator sign-off, not an auto-PR), so it must NOT raise a recurring
+# kill_switch_no_playbook gap OPS_TICKET. The trip is still investigated; only
+# the redundant research-queue ticket is skipped.
+class TestBenignNoFixGapSuppression:
+    def test_benign_constant_is_subset_of_critical(self):
+        # Benign reasons must still be *investigated* (i.e. pass the
+        # CRITICAL_REASONS filter) — otherwise the skip never triggers.
+        assert BENIGN_NO_FIX_REASONS
+        assert BENIGN_NO_FIX_REASONS <= CRITICAL_REASONS
+        assert "reconciliation_escalation" in BENIGN_NO_FIX_REASONS
+
+    def test_benign_reason_no_diff_skips_gap_ticket(self, tmp_repo, artifact_dir):
+        sub, llm, _ = _make_subscriber(
+            repo=tmp_repo,
+            artifact_dir=artifact_dir,
+            # No fenced diff → investigation_only (no fix produced).
+            llm_response="Root cause: value==threshold==3 boundary identity.\n",
+        )
+        # Deterministic: no PG, force the no-playbook branch + observe enqueue.
+        sub._lookup_playbooks = MagicMock(return_value=[])
+        sub._enqueue_gap_ticket = MagicMock()
+        result = sub.handle(
+            trip_id=440,
+            payload=_trip_payload(reason="reconciliation_escalation"),
+            domain="crypto",
+        )
+        # Still fully investigated — status/note unchanged (no regression).
+        assert result.status == "investigation_only"
+        assert result.note == "no_diff_block"
+        assert llm.call_count == 1
+        # The gap OPS_TICKET is suppressed and the skip is observable.
+        sub._enqueue_gap_ticket.assert_not_called()
+        assert sub.benign_no_fix_count == 1
+
+    def test_non_benign_reason_no_diff_still_enqueues_gap_ticket(self, tmp_repo, artifact_dir):
+        # A genuine research gap (daily_loss, no playbook, no fix) must STILL
+        # enqueue — the benign skip is narrow, not a blanket disable.
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo,
+            artifact_dir=artifact_dir,
+            llm_response="Root cause: real unexplained loss.\n",
+        )
+        sub._lookup_playbooks = MagicMock(return_value=[])
+        sub._enqueue_gap_ticket = MagicMock()
+        result = sub.handle(
+            trip_id=441,
+            payload=_trip_payload(reason="daily_loss"),
+            domain="crypto",
+        )
+        assert result.status == "investigation_only"
+        sub._enqueue_gap_ticket.assert_called_once()
+        assert sub.benign_no_fix_count == 0
+
+    def test_benign_reason_with_clean_diff_still_opens_pr(self, tmp_repo, artifact_dir):
+        # The skip is scoped to the no-diff path: if the LLM *does* produce a
+        # valid fix for a benign-class trip, the PR path is unaffected.
+        target = tmp_repo / "TARGET.md"
+        original = target.read_text()
+        target.write_text("alpha\nBETA\ngamma\n")
+        diff = subprocess.run(
+            ["git", "diff", "HEAD"],
+            cwd=tmp_repo,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        target.write_text(original)
+        response = f"Root cause: BETA.\n\n```diff\n{diff}```\n\nTest plan: vibes\n"
+        sub, _, _ = _make_subscriber(
+            repo=tmp_repo, artifact_dir=artifact_dir, llm_response=response
+        )
+        sub._lookup_playbooks = MagicMock(return_value=[])
+        sub._enqueue_gap_ticket = MagicMock()
+        result = sub.handle(
+            trip_id=442,
+            payload=_trip_payload(reason="reconciliation_escalation"),
+            domain="crypto",
+        )
+        assert result.status == "pr_opened"
+        sub._enqueue_gap_ticket.assert_not_called()
+        assert sub.benign_no_fix_count == 0
 
 
 # ────────────────────── _handle_notify observability ──────────────────────

@@ -114,6 +114,32 @@ CRITICAL_REASONS: frozenset[str] = frozenset(
     }
 )
 
+# Critical reasons that are *known, well-characterized benign / operator-gated*
+# false-positives, for which an LLM "no fix produced" outcome is the EXPECTED
+# terminal state — NOT an unresolved research gap. These trips are still fully
+# investigated (packet + Claude turn + artifact + Telegram), but the no-diff
+# path must NOT enqueue a ``kill_switch_no_playbook`` OPS_TICKET: that ticket
+# misleadingly implies a code fix is owed, when in fact suppressing the trip at
+# source requires operator sign-off (it is a risk-layer change), not an
+# auto-drafted PR.
+#
+# ``reconciliation_escalation`` is the canonical case: in paper mode the
+# in-process paper-ledger balance and the PnLTracker cash ledger are two
+# representations of the same money that are never kept in lockstep, so the
+# reconciler reports a permanent critical balance mismatch that escalates at the
+# ``value == threshold == consecutive_recon_critical`` first-crossing identity
+# (see ``execution/reconciliation.py`` paper-mode ``reconcile_balance`` docstring
+# and the ``project_reconciliation_escalation_noise`` memory — 20+ benign trips
+# since 2026-05-14). The factory already disables the paper balance check and
+# ``live_trader`` guards the empty-book case; the residual non-empty-book trips
+# are the ones that reach here. Skipping the gap ticket converts recurring
+# research-queue noise into a single greppable log line + a stat counter.
+BENIGN_NO_FIX_REASONS: frozenset[str] = frozenset(
+    {
+        "reconciliation_escalation",
+    }
+)
+
 _DEDUP_WINDOW_S = 24 * 3600
 _ARTIFACT_DIR = Path("data/kill_switch_investigations")
 _TRADING_AUDIT_PATH = Path("data/audit/trading_audit.jsonl")
@@ -217,6 +243,11 @@ class KillSwitchInvestigatorSubscriber:
         self.deduped_count = 0
         self.pr_opened_count = 0
         self.investigation_only_count = 0
+        # Count of no-diff investigations whose reason is in
+        # BENIGN_NO_FIX_REASONS — i.e. expected-benign trips for which the gap
+        # OPS_TICKET was deliberately skipped (kept distinct from genuine
+        # research gaps so the suppression is observable, not silent).
+        self.benign_no_fix_count = 0
 
     # ── public entrypoint ──────────────────────────────────────────
 
@@ -297,7 +328,25 @@ class KillSwitchInvestigatorSubscriber:
             # with no prior playbook is a tracked research gap, not a
             # silent drop. Enqueue once; dedup is handled by the 24h
             # artifact window above.
-            if not playbooks:
+            #
+            # EXCEPTION (BENIGN_NO_FIX_REASONS): for known benign /
+            # operator-gated false-positives (e.g. reconciliation_escalation)
+            # a no-fix outcome is the *expected* terminal state — source
+            # suppression needs operator sign-off, not an auto-drafted PR — so
+            # a "no prior playbook and produced no fix" gap ticket is pure
+            # noise. Skip the enqueue, but record it on a dedicated counter +
+            # an INFO line so the suppression stays observable.
+            if reason in BENIGN_NO_FIX_REASONS:
+                self.benign_no_fix_count += 1
+                logger.info(
+                    "kill_switch_investigator: trip_id=%s reason=%r is a known "
+                    "benign/operator-gated false-positive — no code fix expected, "
+                    "skipping kill_switch_no_playbook gap ticket (see "
+                    "project_reconciliation_escalation_noise memory)",
+                    trip_id,
+                    reason,
+                )
+            elif not playbooks:
                 self._enqueue_gap_ticket(trip_id=trip_id, reason=reason, domain=dom)
             self._notify_telegram(
                 trip_id=trip_id,
