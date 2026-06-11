@@ -32,7 +32,7 @@ from sibyl.monitoring.alert_manager import AlertManager
 from sibyl.monitoring.pnl_tracker import PnLTracker
 from sibyl.monitoring.trade_logger import TradeLogger, TradeLoggerConfig
 from sibyl.risk.drawdown_monitor import DrawdownMonitor
-from sibyl.risk.kill_switch import KillSwitchConfig
+from sibyl.risk.kill_switch import KillSwitchConfig, format_trigger_metric
 from sibyl.risk.position_limits import LimitConfig
 from sibyl.risk.risk_manager import RiskManager, RiskManagerConfig
 from sibyl.trading.strategy import TradingStrategy
@@ -1317,7 +1317,8 @@ def _kill_switch_audit_callback() -> Callable[[Any], None]:
             store = LessonsStore()
             summary = (
                 f"kill_switch: {event.reason} "
-                f"(value={event.trigger_value:.2%}, threshold={event.threshold:.2%}, "
+                f"(value={format_trigger_metric(event.reason, event.trigger_value)}, "
+                f"threshold={format_trigger_metric(event.reason, event.threshold)}, "
                 f"equity=${event.equity_at_trigger_cents / 100:,.2f})"
             )
             detail = {
