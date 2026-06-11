@@ -11,9 +11,11 @@ Detectors invoked (all are skipped if the required input is missing):
 
   * ``VolPercentileRegime.classify(prices)``           → vol_regime, vol_percentile
   * ``HurstRegimeDetector.classify(prices)``           → hurst, hurst_regime
-  * ``HMMRegimeDetector`` — if a fitted model artifact is present,
-    ``.predict(prices)`` is called; otherwise skipped. We do NOT fit
-    inside the nightly runner — that's a heavier training job.
+  * ``HMMRegimeDetector`` — a lazy producer (``_ensure_hmm_artifact``) fits +
+    saves ``data/regime/hmm_regime.json`` for the reference series when it is
+    missing or stale (>7d), then ``.predict(prices)`` runs against it. An HMM
+    fit on a few hundred daily points is sub-second, so the refit is ~weekly;
+    without this nothing produced the artifact and the HMM regime stayed dark.
   * ``CorrelationRegimeDetector`` — same deal, load-if-available.
   * ``MacroRegimeDetector`` — same.
   * ``CreditRegimeDetector.classify(...)`` if credit series available.
@@ -216,6 +218,44 @@ def _try_hurst(state: Any, prices: Any) -> None:
         state.hurst_regime = int(reg)
 
 
+def _ensure_hmm_artifact(
+    prices: Any,
+    data_dir: Path,
+    *,
+    max_age_days: int = 7,
+    now: datetime | None = None,
+) -> None:
+    """Fit + save ``data/regime/hmm_regime.json`` for the reference series if it
+    is missing or stale.
+
+    The nightly ``_try_hmm`` only PREDICTS from this artifact, so without a
+    producer the HMM regime — and the regime→flywheel ingress — stays dark
+    (verified 2026-06-10: nothing in the repo writes this file; the crypto
+    trainer saves only to its model dir). An HMM fit on a few hundred daily
+    points is sub-second, so a lazy refit (only when missing or older than
+    ``max_age_days``) keeps the nightly job fast while keeping the artifact
+    fresh. Fail-soft: any error leaves the existing artifact untouched.
+    """
+    try:
+        from sibyl.learning.hmm_regime import HMMRegimeDetector
+    except ImportError as exc:
+        logger.info("skipping HMM artifact fit: %s", exc)
+        return
+    artifact = data_dir / "regime" / "hmm_regime.json"
+    if artifact.exists():
+        age = (now or datetime.now(UTC)) - datetime.fromtimestamp(artifact.stat().st_mtime, UTC)
+        if age.days < max_age_days:
+            return  # fresh enough — predict from it, don't refit
+    if prices is None or len(prices) < 60:
+        return  # HMMRegimeDetector.fit needs >= 60 observations
+    try:
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        HMMRegimeDetector(n_states=3).fit(prices).save(artifact)
+        logger.info("fit + saved reference HMM artifact: %s", artifact)
+    except Exception:  # noqa: BLE001 — never wedge the nightly on a fit failure
+        logger.warning("HMM artifact refit failed; leaving as-is", exc_info=True)
+
+
 def _try_hmm(state: Any, prices: Any, data_dir: Path) -> None:
     try:
         from sibyl.learning.hmm_regime import HMMRegimeDetector
@@ -276,6 +316,7 @@ def run_refresh(
     if prices is not None and len(prices) >= 32:
         _try_vol_regime(state, prices)
         _try_hurst(state, prices)
+        _ensure_hmm_artifact(prices, data_dir)  # produce the artifact _try_hmm reads
         _try_hmm(state, prices, data_dir)
         # Close the regime → flywheel ingress (ADR-005). The standalone service
         # must attach its own anomaly subscriber (the publisher otherwise

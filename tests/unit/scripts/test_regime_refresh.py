@@ -77,7 +77,7 @@ def test_try_hmm_reads_detector_output_keys(
 
     class _FakeDetector:
         @classmethod
-        def load(cls, _path: object) -> "_FakeDetector":
+        def load(cls, _path: object) -> _FakeDetector:
             return cls()
 
         def predict(self, _prices: object) -> dict[str, float]:
@@ -96,6 +96,90 @@ def test_try_hmm_reads_detector_output_keys(
     assert state.hmm_regime == 0
     assert state.hmm_bull_prob == pytest.approx(0.2)
     assert state.hmm_bear_prob == pytest.approx(0.7)
+
+
+def test_ensure_hmm_artifact_fits_when_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing in the repo produces data/regime/hmm_regime.json, so _try_hmm
+    always skips and the HMM regime (+ the flywheel ingress) is dark. The
+    producer must fit + save it when the artifact is absent."""
+    import sibyl.learning.hmm_regime as hmm_mod
+
+    saved: list[str] = []
+
+    class _FakeDet:
+        def __init__(self, *a, **k):
+            pass
+
+        def fit(self, prices):
+            return self
+
+        def save(self, path):
+            Path(path).write_text("{}")
+            saved.append(str(path))
+
+    monkeypatch.setattr(hmm_mod, "HMMRegimeDetector", _FakeDet)
+    regime_refresh._ensure_hmm_artifact([1.0] * 100, tmp_path)
+    assert (tmp_path / "regime" / "hmm_regime.json").exists()
+    assert saved
+
+
+def test_ensure_hmm_artifact_skips_when_fresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sibyl.learning.hmm_regime as hmm_mod
+
+    fits: list[int] = []
+
+    class _FakeDet:
+        def __init__(self, *a, **k):
+            pass
+
+        def fit(self, prices):
+            fits.append(1)
+            return self
+
+        def save(self, path):
+            pass
+
+    monkeypatch.setattr(hmm_mod, "HMMRegimeDetector", _FakeDet)
+    artifact = tmp_path / "regime" / "hmm_regime.json"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text("{}")  # just created → fresh
+    regime_refresh._ensure_hmm_artifact([1.0] * 100, tmp_path)
+    assert fits == []  # fresh artifact is not refit
+
+
+def test_ensure_hmm_artifact_refits_when_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import time
+
+    import sibyl.learning.hmm_regime as hmm_mod
+
+    fits: list[int] = []
+
+    class _FakeDet:
+        def __init__(self, *a, **k):
+            pass
+
+        def fit(self, prices):
+            fits.append(1)
+            return self
+
+        def save(self, path):
+            Path(path).write_text("{}")
+
+    monkeypatch.setattr(hmm_mod, "HMMRegimeDetector", _FakeDet)
+    artifact = tmp_path / "regime" / "hmm_regime.json"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text("{}")
+    old = time.time() - 30 * 86400  # 30 days old
+    os.utime(artifact, (old, old))
+    regime_refresh._ensure_hmm_artifact([1.0] * 100, tmp_path)
+    assert fits == [1]  # stale → refit
 
 
 def test_publish_transitions_emits_hmm_and_vol() -> None:
