@@ -28,6 +28,70 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
+def _sector_pooling_enabled() -> bool:
+    """SIBYL_EQUITIES_SECTOR_POOLING — nudge the value-portfolio ranking toward
+    names with a credibly-positive brms sector-pooled alpha posterior. Dark by
+    default; no-op without a posterior, so v7 selection is byte-identical when
+    off. (workstream-4)"""
+    import os
+
+    return os.environ.get("SIBYL_EQUITIES_SECTOR_POOLING", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
+def _apply_pooled_alpha_tilt(
+    ranked: list[tuple[str, float]],
+    pooled_alpha: Any,
+    *,
+    strength: float,
+) -> list[tuple[str, float]]:
+    """Blend the model-score ranking with a sector-pooled alpha prior in RANK
+    space (unit-safe — never adds return-units to LightGBM scores).
+
+    ``pooled_alpha`` is any provider with ``.get(ticker) -> (mean, confidence)``
+    or ``None``. Per ticker: ``adj_rank = (1-w)*raw_rank + w*prior_rank`` with
+    ``w = strength*confidence``. A ticker with no posterior (or zero confidence)
+    gets ``w=0`` → its order is unchanged, so the tilt only moves names with a
+    confident pooled prior. Returns the re-sorted ``[(ticker, score), ...]``.
+    """
+    n = len(ranked)
+    if n < 2 or pooled_alpha is None:
+        return ranked
+    tickers = [t for t, _ in ranked]
+    raw_rank = {t: float(i) for i, t in enumerate(tickers)}  # 0 = best (already desc)
+
+    prior_val: dict[str, float] = {}
+    conf: dict[str, float] = {}
+    for t in tickers:
+        info = pooled_alpha.get(t)
+        if info is None:
+            continue
+        mean, c = float(info[0]), float(info[1])
+        if c <= 0.0:
+            continue
+        prior_val[t] = mean
+        conf[t] = max(0.0, min(1.0, c))
+    if not prior_val:
+        return ranked
+
+    by_prior = sorted(prior_val, key=lambda t: prior_val[t], reverse=True)
+    k = len(by_prior)
+    prior_rank = {t: (i / max(k - 1, 1)) * (n - 1) for i, t in enumerate(by_prior)}
+
+    score_by_ticker = dict(ranked)
+    adj: dict[str, float] = {}
+    for t in tickers:
+        if t in prior_rank:
+            w = strength * conf[t]
+            adj[t] = (1.0 - w) * raw_rank[t] + w * prior_rank[t]
+        else:
+            adj[t] = raw_rank[t]  # zero tilt
+    return sorted(((t, score_by_ticker[t]) for t in tickers), key=lambda x: adj[x[0]])
+
+
 @dataclass
 class ValuePortfolioConfig:
     """Configuration for value portfolio construction."""
@@ -43,6 +107,9 @@ class ValuePortfolioConfig:
     # Keyed by HMMRegimeDetector convention 0=bear, 1=neutral, 2=bull: smallest
     # exposure in bear, full in bull. (A prior default had these inverted.)
     regime_exposure: dict[int, float] = field(default_factory=lambda: {0: 0.5, 1: 0.8, 2: 1.0})
+    # workstream-4: max rank-space mixing weight for the sector-pooled alpha tilt
+    # (only applied under SIBYL_EQUITIES_SECTOR_POOLING with a confident posterior).
+    pooling_strength: float = 0.3
 
 
 @dataclass
@@ -70,6 +137,7 @@ class ValuePortfolioBuilder:
         quality_data: dict[str, dict] | None = None,
         sector_map: dict[str, str] | None = None,
         regime_state: int | None = None,
+        pooled_alpha: Any = None,
     ) -> ValuePortfolio:
         """Build portfolio from model scores.
 
@@ -134,6 +202,11 @@ class ValuePortfolioBuilder:
 
         # Step 2: Rank by model score (descending)
         ranked = sorted(candidates.items(), key=lambda x: x[1], reverse=True)
+        # workstream-4 (dark, SIBYL_EQUITIES_SECTOR_POOLING): nudge the ranking
+        # toward names with a credibly-positive sector-pooled alpha posterior, in
+        # RANK space (unit-safe). No-op when off or no posterior → byte-identical v7.
+        if pooled_alpha is not None and _sector_pooling_enabled():
+            ranked = _apply_pooled_alpha_tilt(ranked, pooled_alpha, strength=cfg.pooling_strength)
 
         # Step 3: Select top-N with sector diversification
         selected: list[tuple[str, float]] = []
