@@ -538,6 +538,98 @@ class TestBenignNoFixGapSuppression:
         assert sub.benign_no_fix_count == 0
 
 
+class TestGapTicketTripIdDedup:
+    """``_enqueue_gap_ticket`` is idempotent per ``trip_id``.
+
+    Regression guard for the 2026-06-11 07:00 burst: ~136
+    ``reconciliation_escalation`` phantom OPS_TICKETs = 18 distinct trip_ids ×
+    ~8 duplicate tickets each. Belt-and-suspenders to the BENIGN_NO_FIX skip:
+    even a *non-benign* trip must only ever produce ONE
+    ``origin=kill_switch_no_playbook`` gap ticket per ``trip_id``, and a
+    replay/backfill must not re-enqueue.
+    """
+
+    @staticmethod
+    def _stub_queue(monkeypatch):
+        """A fake ResearchQueue whose enqueue feeds back into list_tickets.
+
+        Mirrors the recording pattern in ``test_gap_ticket_isolation.py`` but
+        backs the writes with an in-memory store that ``list_tickets`` /
+        ``recent_outcomes`` read from — so the second ``_enqueue_gap_ticket``
+        call for the same ``trip_id`` sees the first call's ticket and dedups.
+        Returns the list of enqueued ``(kind, payload)`` tuples.
+        """
+        import sibyl.research.queue as rq_mod
+
+        store: list[Any] = []
+        writes: list[tuple[str, dict]] = []
+
+        def _enqueue(self, kind, payload, **kw):  # noqa: ANN001
+            writes.append((kind, payload))
+            tid = len(store) + 1
+            store.append(
+                rq_mod.Ticket(
+                    ticket_id=tid,
+                    kind=kind,
+                    payload=dict(payload),
+                    status="queued",
+                    priority=kw.get("priority", 5),
+                    retry_count=0,
+                    created_at=datetime.now(UTC),
+                )
+            )
+            return tid
+
+        def _list_tickets(self, *, status=None, kind=None, limit=50):  # noqa: ANN001
+            return [
+                t
+                for t in store
+                if (status is None or t.status == status) and (kind is None or t.kind == kind)
+            ][:limit]
+
+        def _recent_outcomes(self, kind=None, *, hours=24):  # noqa: ANN001
+            return []
+
+        monkeypatch.setattr(rq_mod.ResearchQueue, "__init__", lambda self: None)
+        monkeypatch.setattr(rq_mod.ResearchQueue, "enqueue", _enqueue)
+        monkeypatch.setattr(rq_mod.ResearchQueue, "list_tickets", _list_tickets)
+        monkeypatch.setattr(rq_mod.ResearchQueue, "recent_outcomes", _recent_outcomes)
+        return writes
+
+    def test_same_trip_id_enqueues_only_once(self, tmp_repo, artifact_dir, monkeypatch):
+        writes = self._stub_queue(monkeypatch)
+        sub, _, _ = _make_subscriber(repo=tmp_repo, artifact_dir=artifact_dir)
+
+        sub._enqueue_gap_ticket(trip_id=900, reason="daily_loss", domain="crypto")
+        sub._enqueue_gap_ticket(trip_id=900, reason="daily_loss", domain="crypto")
+
+        assert len(writes) == 1, f"duplicate gap ticket for same trip_id: {writes}"
+        assert writes[0][1]["trip_id"] == 900
+        assert sub.gap_ticket_deduped_count == 1
+
+    def test_different_trip_ids_each_enqueue_once(self, tmp_repo, artifact_dir, monkeypatch):
+        writes = self._stub_queue(monkeypatch)
+        sub, _, _ = _make_subscriber(repo=tmp_repo, artifact_dir=artifact_dir)
+
+        sub._enqueue_gap_ticket(trip_id=910, reason="daily_loss", domain="crypto")
+        sub._enqueue_gap_ticket(trip_id=911, reason="daily_loss", domain="crypto")
+
+        assert {w[1]["trip_id"] for w in writes} == {910, 911}
+        assert len(writes) == 2
+        assert sub.gap_ticket_deduped_count == 0
+
+    def test_burst_same_trip_id_enqueues_only_once(self, tmp_repo, artifact_dir, monkeypatch):
+        # The actual incident shape: ~8 fan-out calls for one trip_id.
+        writes = self._stub_queue(monkeypatch)
+        sub, _, _ = _make_subscriber(repo=tmp_repo, artifact_dir=artifact_dir)
+
+        for _ in range(8):
+            sub._enqueue_gap_ticket(trip_id=920, reason="reconciliation_escalation", domain="nhl")
+
+        assert len(writes) == 1, f"burst must collapse to one ticket: {writes}"
+        assert sub.gap_ticket_deduped_count == 7
+
+
 # ────────────────────── _handle_notify observability ──────────────────────
 #
 # Regression guard for the 2026-05-25 silent-no-op investigation: the daemon
