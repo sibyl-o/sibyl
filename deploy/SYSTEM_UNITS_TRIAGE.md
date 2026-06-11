@@ -106,7 +106,10 @@ sudo systemctl enable --now sibyl-options-chain.service
 sudo systemctl enable --now sibyl-options-data.service
 sudo systemctl enable --now sibyl-spot-prices-service.service  # already running per /tmp/spot_prices.json mtimes
 sudo systemctl enable --now sibyl-ibkr-connectivity.service
-sudo systemctl enable --now sibyl-edge-scanner.service
+# sibyl-edge-scanner.service: do NOT enable standalone — it is consumer-coupled
+# (PartOf= + the consumer's Wants=) and starts on-demand with
+# sibyl-dx-deribit-paper.service. Enabling it standalone burned ~3.3 cores for
+# ~10 days re-pricing the full Kalshi universe with no live consumer (2026-06-11).
 ```
 
 ---
