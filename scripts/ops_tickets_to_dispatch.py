@@ -44,6 +44,38 @@ DEFAULT_MAX_CONVERT = 3
 DEFAULT_MAX_ACTIVE = 5
 _PARENT_SESSION = "auto:ops-tickets-to-dispatch"
 
+# Kill-switch reasons that are *known, well-characterized, operator-gated benign
+# false-positives*: a ``kill_switch_no_playbook`` gap ticket for one of these is
+# pure noise — the no-fix investigation outcome is the EXPECTED terminal state
+# (suppressing the trip at source is a risk-layer change that needs operator
+# sign-off, not an auto-drafted PR), so routing it into the autodev queue just
+# burns a whole dispatch session on a guaranteed no-op + ``[needs-human]``.
+#
+# ``reconciliation_escalation`` is the canonical case: in paper mode the trip
+# fires at the ``value == threshold == consecutive_recon_critical`` first-crossing
+# identity and has triaged DISMISS/WATCH continuously since 2026-05-14 (20+ trips;
+# see the ``project_reconciliation_escalation_noise`` memory). The source-layer
+# fix lives in the investigator itself (``BENIGN_NO_FIX_REASONS`` —
+# kill_switch_investigator.py) so new tickets stop being *created*; this set is
+# the complementary consumer-side guard that drains the *already-queued* backlog
+# those tickets left behind. Keep the two lists in sync.
+_BENIGN_KILLSWITCH_REASONS = frozenset({"reconciliation_escalation"})
+
+
+def _is_benign_no_route(payload: dict[str, Any]) -> bool:
+    """True for a ``kill_switch_no_playbook`` ticket whose reason is a known
+    operator-gated benign false-positive — these must be drained, not routed.
+
+    Gated on origin AND reason (not reason alone): the converter sees every
+    OPS_TICKET origin, so a ``reconciliation_escalation`` carried by some other
+    origin is left to route normally — only the kill-switch no-playbook gap
+    ticket is the known no-op.
+    """
+    return (
+        str(payload.get("origin") or "") == "kill_switch_no_playbook"
+        and str(payload.get("reason") or "") in _BENIGN_KILLSWITCH_REASONS
+    )
+
 
 @dataclass(frozen=True)
 class ConvertOutcome:
@@ -140,6 +172,32 @@ def convert_one(
     payload = ticket.payload if isinstance(ticket.payload, dict) else {}
     sig = _signature(payload)
 
+    if _is_benign_no_route(payload):
+        # Known operator-gated benign false-positive (e.g. reconciliation_
+        # escalation): never route — it would burn a dispatch session on a
+        # guaranteed no-op. Drain it with an explicit, greppable outcome so the
+        # disposition is auditable, not a silent drop.
+        reason = str(payload.get("reason") or "")
+        if not dry_run:
+            try:
+                queue.complete(
+                    ticket_id,
+                    {
+                        "routed_to_dispatch": None,
+                        "benign_skip": reason,
+                        "note": (
+                            "known operator-gated benign kill-switch false-positive; "
+                            "no code fix expected — source suppression needs operator "
+                            "sign-off (see kill_switch_investigator.BENIGN_NO_FIX_REASONS)"
+                        ),
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("benign complete failed for OPS_TICKET %d: %s", ticket_id, exc)
+        return ConvertOutcome(
+            ticket_id, None, skipped=True, skip_reason=f"benign_no_route:{reason}"
+        )
+
     if sig in live_sigs:
         # The same operational gap already has a live dispatch task — complete
         # this duplicate so it leaves the queue, don't spawn a second task.
@@ -228,15 +286,20 @@ def main() -> int:
         dry_run=args.dry_run,
     )
     n_converted = sum(1 for o in outcomes if o.dispatch_id is not None)
-    n_deduped = sum(1 for o in outcomes if o.skip_reason and o.skip_reason.startswith("deduped"))
+    n_deduped = sum(1 for o in outcomes if (o.skip_reason or "").startswith("deduped"))
+    n_benign = sum(1 for o in outcomes if (o.skip_reason or "").startswith("benign_no_route"))
     n_skipped = sum(
-        1 for o in outcomes if o.skipped and not (o.skip_reason or "").startswith("dedup")
+        1
+        for o in outcomes
+        if o.skipped and not (o.skip_reason or "").startswith(("dedup", "benign_no_route"))
     )
     for o in outcomes:
         if o.dispatch_id is not None:
             print(f"[ops→dispatch] OK ops_ticket={o.ticket_id} → dispatch={o.dispatch_id}")
-        elif o.skip_reason and o.skip_reason.startswith("deduped"):
+        elif (o.skip_reason or "").startswith("deduped"):
             print(f"[ops→dispatch] DEDUP ops_ticket={o.ticket_id} ({o.skip_reason})")
+        elif (o.skip_reason or "").startswith("benign_no_route"):
+            print(f"[ops→dispatch] BENIGN-SKIP ops_ticket={o.ticket_id} ({o.skip_reason})")
         elif o.skipped:
             print(f"[ops→dispatch] SKIP ops_ticket={o.ticket_id} ({o.skip_reason})")
     print(
@@ -245,6 +308,7 @@ def main() -> int:
                 "n_processed": len(outcomes),
                 "n_converted": n_converted,
                 "n_deduped": n_deduped,
+                "n_benign": n_benign,
                 "n_skipped": n_skipped,
                 "dry_run": args.dry_run,
             }
