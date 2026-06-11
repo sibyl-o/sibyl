@@ -248,6 +248,10 @@ class KillSwitchInvestigatorSubscriber:
         # OPS_TICKET was deliberately skipped (kept distinct from genuine
         # research gaps so the suppression is observable, not silent).
         self.benign_no_fix_count = 0
+        # Count of gap-ticket enqueues skipped because an OPS_TICKET with the
+        # same ``trip_id`` already existed (non-terminal or recent). Guards the
+        # burst/replay fan-out: one trip can only ever mint ONE gap ticket.
+        self.gap_ticket_deduped_count = 0
 
     # ── public entrypoint ──────────────────────────────────────────
 
@@ -800,12 +804,72 @@ class KillSwitchInvestigatorSubscriber:
         except Exception:  # noqa: BLE001
             logger.debug("kill_switch_investigator: record applications skipped", exc_info=True)
 
+    @staticmethod
+    def _gap_ticket_trip_ids(queue: Any) -> set[int]:
+        """Trip ids already represented by a ``kill_switch_no_playbook`` ticket.
+
+        De-dup substrate for :meth:`_enqueue_gap_ticket`: a trip should mint at
+        most one gap OPS_TICKET ever, so a burst / replay can't fan one trip out
+        into many identical tickets (the 2026-06-11 07:00 incident: 18 distinct
+        trip_ids → ~136 phantom tickets). Mirrors
+        :func:`service_failure_digest.open_units_in_queue` — read the queue,
+        filter by ``payload`` in Python — but keys on ``trip_id``+``origin`` and
+        also sweeps *recent* terminal outcomes so a just-completed/failed ticket
+        for the same trip still blocks a re-enqueue on replay.
+        """
+        seen: set[int] = set()
+
+        def _collect(tickets: Any) -> None:
+            for t in tickets:
+                payload = getattr(t, "payload", None) or {}
+                if payload.get("origin") != "kill_switch_no_playbook":
+                    continue
+                tid = payload.get("trip_id")
+                if isinstance(tid, int):
+                    seen.add(tid)
+
+        # Non-terminal: an open gap ticket is the common dup case.
+        try:
+            for status in ("queued", "claimed", "in_progress"):
+                _collect(queue.list_tickets(status=status, kind="OPS_TICKET", limit=500))
+        except Exception:  # noqa: BLE001 — fail OPEN: a query error must not
+            # suppress a legitimate enqueue (better one dup than a dropped gap).
+            logger.debug(
+                "kill_switch_investigator: gap-ticket open-queue sweep skipped",
+                exc_info=True,
+            )
+        # Recent terminal: idempotent across a replay/backfill of historical
+        # trips whose ticket already ran to completion.
+        try:
+            _collect(queue.recent_outcomes("OPS_TICKET", hours=_DEDUP_WINDOW_S // 3600))
+        except Exception:  # noqa: BLE001 — recent_outcomes is best-effort
+            logger.debug(
+                "kill_switch_investigator: gap-ticket recent_outcomes sweep skipped",
+                exc_info=True,
+            )
+        return seen
+
     def _enqueue_gap_ticket(self, *, trip_id: int, reason: str, domain: str | None) -> None:
-        """Enqueue an OPS_TICKET when a trip has no playbook and no fix. Fail-soft."""
+        """Enqueue an OPS_TICKET when a trip has no playbook and no fix. Fail-soft.
+
+        Idempotent per ``trip_id``: if a ``kill_switch_no_playbook`` ticket for
+        this trip already exists (non-terminal, or terminal within the dedup
+        window) the enqueue is skipped + counted, never duplicated.
+        """
         try:
             from sibyl.research.queue import ResearchQueue
 
-            ResearchQueue().enqueue(
+            queue = ResearchQueue()
+            if trip_id in self._gap_ticket_trip_ids(queue):
+                self.gap_ticket_deduped_count += 1
+                logger.info(
+                    "kill_switch_investigator: gap OPS_TICKET already exists for "
+                    "trip_id=%d reason=%s — skipping duplicate enqueue",
+                    trip_id,
+                    reason,
+                )
+                return
+            queue.enqueue(
                 "OPS_TICKET",
                 {
                     "origin": "kill_switch_no_playbook",
