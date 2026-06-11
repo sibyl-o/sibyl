@@ -584,3 +584,170 @@ class TestRiskBreachPublishing:
         checker.check(sig, [self._maxed_existing()])
         kwargs = bus.publish_risk_breach.call_args.kwargs
         assert kwargs["trace_id"] == "trace_pos_lim_abc"
+
+
+# ============================================================
+# Layer 4c: Scalar-bracket leg-count concentration (crypto)
+# ============================================================
+
+
+class TestBracketConcentration:
+    """Layer 4c — cap distinct legs held on one crypto scalar-bracket event.
+
+    Regression guard for kill-switch trip #382: a crypto book accumulated 8
+    ``no`` legs on one BTC price event (``KXBTC-26JUN0508``) that collapsed
+    together and drove a 10.1% drawdown. The legs of one scalar-bracket event
+    are one correlated exposure unit, not independent bets (CLAUDE.md Kalshi
+    scalar-bracket rule), so the leg count per event is capped at
+    ``max_same_expiry_contracts`` (default 3).
+    """
+
+    # Bankroll large enough that no other layer can bind — isolates Layer 4c.
+    _BANKROLL = 10_000_000
+
+    def _checker(self, **kw) -> PositionLimitChecker:
+        return PositionLimitChecker(bankroll_cents=self._BANKROLL, **kw)
+
+    def _legs(self, *contract_ids: str) -> list[Position]:
+        return [_position(contract_id=cid, side=Side.NO) for cid in contract_ids]
+
+    def test_fourth_leg_same_event_blocked(self):
+        """A 4th NEW leg on an event already holding 3 legs is rejected."""
+        held = self._legs(
+            "KXBTC-26JUN0508-B62050",
+            "KXBTC-26JUN0508-B62150",
+            "KXBTC-26JUN0508-B62250",
+        )
+        sig = _signal(contract_id="KXBTC-26JUN0508-B62350", side=Side.NO)
+        result = self._checker().check(sig, held)
+        assert not result.approved
+        assert result.layer == "bracket_concentration"
+        assert "KXBTC-26JUN0508" in result.reason
+
+    def test_third_leg_under_cap_approved(self):
+        """A 3rd leg (only 2 held) is within the cap and approved."""
+        held = self._legs("KXBTC-26JUN0508-B62050", "KXBTC-26JUN0508-B62150")
+        sig = _signal(contract_id="KXBTC-26JUN0508-B62250", side=Side.NO)
+        result = self._checker().check(sig, held)
+        assert result.approved
+
+    def test_different_event_not_blocked(self):
+        """Legs on a DIFFERENT event (different hour/day) are their own unit."""
+        held = self._legs(
+            "KXBTC-26JUN0508-B62050",
+            "KXBTC-26JUN0508-B62150",
+            "KXBTC-26JUN0508-B62250",
+        )
+        # Same asset, same calendar day, different hourly event → distinct bucket.
+        sig = _signal(contract_id="KXBTC-26JUN0511-B60050", side=Side.NO)
+        result = self._checker().check(sig, held)
+        assert result.approved
+
+    def test_tail_and_between_share_event_bucket(self):
+        """A ``T`` (tail) leg counts in the same event bucket as ``B`` legs."""
+        held = self._legs(
+            "KXBTC-26JUN0508-B62050",
+            "KXBTC-26JUN0508-B62150",
+            "KXBTC-26JUN0508-B62250",
+        )
+        sig = _signal(contract_id="KXBTC-26JUN0508-T54200", side=Side.NO)
+        result = self._checker().check(sig, held)
+        assert not result.approved
+        assert result.layer == "bracket_concentration"
+
+    def test_adding_to_existing_leg_allowed(self):
+        """Topping up a leg already held does not grow the correlated-leg count."""
+        held = self._legs(
+            "KXBTC-26JUN0508-B62050",
+            "KXBTC-26JUN0508-B62150",
+            "KXBTC-26JUN0508-B62250",
+        )
+        sig = _signal(contract_id="KXBTC-26JUN0508-B62050", side=Side.NO)
+        result = self._checker().check(sig, held)
+        assert result.approved
+
+    def test_non_crypto_multistrike_not_blocked(self):
+        """Independent economics multi-period strikes must NOT be collapsed.
+
+        ``KXGDP-26Q1/Q2/Q3`` are separate settlement events, not a partition —
+        the event-ticker fallback is gated to crypto so they get no bucket.
+        """
+        held = self._legs("KXGDP-26Q1", "KXGDP-26Q2", "KXGDP-26Q3")
+        sig = _signal(contract_id="KXGDP-26Q4", side=Side.NO)
+        result = self._checker().check(sig, held)
+        assert result.approved
+
+    def test_equities_ticker_noop(self):
+        """Bare equity tickers are not crypto → no bracket bucket, no block."""
+        held = self._legs("AAPL", "MSFT", "GOOGL")
+        sig = _signal(contract_id="NVDA", side=Side.YES, price_cents=50)
+        result = self._checker().check(sig, held)
+        assert result.approved
+
+    def test_max_same_expiry_zero_disables(self):
+        """``max_same_expiry_contracts <= 0`` turns the cap off entirely."""
+        cfg = LimitConfig(max_same_expiry_contracts=0)
+        held = self._legs(
+            "KXBTC-26JUN0508-B62050",
+            "KXBTC-26JUN0508-B62150",
+            "KXBTC-26JUN0508-B62250",
+            "KXBTC-26JUN0508-B62350",
+        )
+        sig = _signal(contract_id="KXBTC-26JUN0508-B62450", side=Side.NO)
+        result = self._checker(config=cfg).check(sig, held)
+        assert result.approved
+
+    def test_custom_cap_two(self):
+        """The cap honours a custom ``max_same_expiry_contracts``."""
+        cfg = LimitConfig(max_same_expiry_contracts=2)
+        held = self._legs("KXETH-26JUN0511-B1560", "KXETH-26JUN0511-B1580")
+        sig = _signal(contract_id="KXETH-26JUN0511-B1600", side=Side.NO)
+        result = self._checker(config=cfg).check(sig, held)
+        assert not result.approved
+        assert result.layer == "bracket_concentration"
+
+    def test_exit_signal_bypasses(self):
+        """Stop-loss / exit signals are never blocked — they reduce exposure."""
+        held = self._legs(
+            "KXBTC-26JUN0508-B62050",
+            "KXBTC-26JUN0508-B62150",
+            "KXBTC-26JUN0508-B62250",
+        )
+        sig = _signal(contract_id="KXBTC-26JUN0508-B62350", side=Side.NO)
+        sig.metadata = {"stop_loss": True}
+        result = self._checker().check(sig, held)
+        assert result.approved
+        assert result.layer == "exit_bypass"
+
+    def test_breach_publishes_to_event_bus(self):
+        """A bracket breach rolls up to the risk_breach event stream."""
+        bus = MagicMock()
+        held = self._legs(
+            "KXBTC-26JUN0508-B62050",
+            "KXBTC-26JUN0508-B62150",
+            "KXBTC-26JUN0508-B62250",
+        )
+        sig = _signal(contract_id="KXBTC-26JUN0508-B62350", side=Side.NO)
+        result = self._checker(event_bus=bus, domain="crypto").check(sig, held)
+        assert not result.approved
+        kwargs = bus.publish_risk_breach.call_args.kwargs
+        assert kwargs["layer"] == "bracket_concentration"
+
+    def test_reproduces_trip_382_accumulation(self):
+        """Feeding the trip-382 ladder leg-by-leg stops after 3 legs.
+
+        Before this layer, all 8 ``no`` legs on ``KXBTC-26JUN0508`` were
+        accepted as independent bets. Now only the first 3 enter; the rest are
+        blocked while those 3 are held.
+        """
+        checker = self._checker()
+        ladder = [f"KXBTC-26JUN0508-B62{n}50" for n in range(8)]
+        held: list[Position] = []
+        approved = 0
+        for cid in ladder:
+            result = checker.check(_signal(contract_id=cid, side=Side.NO), held)
+            if result.approved:
+                approved += 1
+                held.append(_position(contract_id=cid, side=Side.NO))
+        assert approved == 3
+        assert len(held) == 3

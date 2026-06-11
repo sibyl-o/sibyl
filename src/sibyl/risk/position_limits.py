@@ -48,6 +48,7 @@ POSITION_LIMIT_SUBCHECK_LAYERS = frozenset(
         "correlation",
         "sector_concentration",
         "expiry_concentration",
+        "bracket_concentration",
         "per_contract_limit",
         "cash_reserve",
         "futures_notional",
@@ -244,6 +245,16 @@ class PositionLimitChecker:
             self._publish_breach(signal, result)
             return result
 
+        # Layer 4c: Scalar-bracket leg-count concentration (crypto). Caps the
+        # number of correlated bracket legs held on one price event — Layer 4b
+        # can't see crypto events (they live in the ticker, not expiry metadata),
+        # so without this a single event can accumulate an unbounded ladder of
+        # legs that stop out together (trip #382).
+        result = self._check_bracket_concentration(signal, positions)
+        if not result.approved:
+            self._publish_breach(signal, result)
+            return result
+
         # Layer 5: Cash reserve
         result = self._check_cash_reserve(signal, positions)
         if not result.approved:
@@ -402,6 +413,44 @@ class PositionLimitChecker:
             parser = FuturesContractParser()
             self._fut_parser = parser
         return parser
+
+    def _crypto_parser(self) -> Any:
+        """Lazy-cached CryptoContractParser (kept off the import path).
+
+        Mirrors :meth:`_futures_parser` — the risk layer stays domain-agnostic
+        until a contract id actually needs scalar-bracket classification.
+        """
+        parser = getattr(self, "_cr_parser", None)
+        if parser is None:
+            from sibyl.domains.crypto.parser import CryptoContractParser
+
+            parser = CryptoContractParser()
+            self._cr_parser = parser
+        return parser
+
+    def _bracket_event_id(self, contract_id: str) -> str | None:
+        """Scalar-bracket event id for a crypto leg, else ``None``.
+
+        A Kalshi crypto price event (e.g. ``KXBTC-26JUN0508``) is an
+        exhaustive, mutually-exclusive bracket partition — one ``less`` tail,
+        many ``between`` brackets, one ``greater`` tail — and every leg settles
+        off the SAME underlying print. The legs are therefore one correlated
+        exposure unit, not independent bets (CLAUDE.md Kalshi scalar-bracket
+        rule; ``BracketExposure`` in ``exchanges/kalshi/dedup.py``). The event
+        ticker — the contract id minus its trailing strike segment — is that
+        unit's key, and ``between``/``greater``/``less`` legs of one event all
+        map to it.
+
+        Returns ``None`` for every non-crypto contract, so the bracket-
+        concentration check is a no-op for equities / economics / sports /
+        futures (whose multi-strike or multi-period markets are *independent*
+        events that must not be collapsed into one bucket).
+        """
+        if not self._crypto_parser().can_handle(contract_id):
+            return None
+        from sibyl.exchanges.kalshi.dedup import event_ticker_of
+
+        return event_ticker_of(contract_id)
 
     def _check_futures_notional(
         self, signal: Signal, positions: list[Position]
@@ -665,6 +714,58 @@ class PositionLimitChecker:
             reduced=signal.quantity != original_qty,
             layer="expiry_concentration",
         )
+
+    def _check_bracket_concentration(
+        self, signal: Signal, positions: list[Position]
+    ) -> LimitCheckResult:
+        """Layer 4c: cap the number of distinct legs on one crypto scalar-bracket event.
+
+        A crypto price event (e.g. ``KXBTC-26JUN0508``) is an exhaustive,
+        mutually-exclusive bracket partition whose legs settle off one
+        underlying print, so they move — and stop out — together: one
+        correlated exposure unit, not independent bets. Sizing each leg as its
+        own bet lets a single event accumulate a deep ladder of positively-
+        correlated legs. This is the documented cause of recurring crypto
+        ``drawdown`` kill-switch trips: in trip #382 the book held 8 ``no`` legs
+        on ``KXBTC-26JUN0508`` filled ~55¢ that collapsed to ~6¢ together,
+        driving a 10.1% drawdown that correctly tripped the kill switch — with
+        no per-event count cap to stop the accumulation.
+
+        Layer 4b (:meth:`_check_expiry_concentration`) was built for exactly
+        this ("10 'BTC above $X' for same day") but can't see crypto events:
+        the expiry lives in the ticker, not in signal/position metadata, so it
+        silently no-ops. This layer keys on the parsed event ticker instead and
+        caps the leg COUNT per event at ``max_same_expiry_contracts`` (the same
+        knob). Aggregate dollar exposure stays bounded by Layers 1/2/3. Adding
+        to an already-held leg is allowed — only NEW legs beyond the cap are
+        blocked. Non-crypto contracts get no event id, so this is a no-op for
+        them.
+        """
+        event = self._bracket_event_id(signal.contract_id)
+        if event is None:
+            return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
+
+        max_legs = self.config.max_same_expiry_contracts
+        if max_legs <= 0:
+            return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
+
+        held_legs = {
+            pos.contract_id for pos in positions if self._bracket_event_id(pos.contract_id) == event
+        }
+        # Adding to a leg already held doesn't grow the correlated-leg count.
+        if signal.contract_id not in held_legs and len(held_legs) >= max_legs:
+            return LimitCheckResult(
+                approved=False,
+                signal=signal,
+                original_quantity=signal.quantity,
+                reason=(
+                    f"Bracket concentration: event '{event}' already holds "
+                    f"{len(held_legs)} legs, max {max_legs} per scalar-bracket event"
+                ),
+                layer="bracket_concentration",
+            )
+
+        return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
 
     def _check_cash_reserve(self, signal: Signal, positions: list[Position]) -> LimitCheckResult:
         """Ensure minimum cash reserve is maintained."""
