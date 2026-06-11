@@ -1,0 +1,237 @@
+{
+  "summary": "Adversarial re-audit of today's flywheel + dashboard PRs against the merged code; validate the 3 punch-list items",
+  "agentCount": 7,
+  "logs": [
+    "6/6 review units returned"
+  ],
+  "result": {
+    "units": [
+      {
+        "unit": "PR #828 risk-gates panel (src/sibyl/monitoring/portal_routes.py api_portal_risk_gates), commit b84e234f on branch claude/dispatch-27-2026-06-09",
+        "verdict": "has_real_issue",
+        "findings": [
+          {
+            "severity": "risk",
+            "issue": "AUDIT-TARGET LOCATION: The #828 fix (alias map, all_passed handling, PG kill-switch history, line numbers ~3873-4003) is NOT on origin/main. It lives only on branch claude/dispatch-27-2026-06-09 as commit b84e234f. origin/main still has the OLD broken code (no alias map, no PG override, CamelCase-only match at lines 3863-3914). So the operator's punch-list describes the PROPOSED fix, not merged production code; main today still shows every gate OK/0/never.",
+            "evidence": "`git merge-base --is-ancestor b84e234f origin/main` -> NOT on origin/main; `git branch -a --contains b84e234f` -> remotes/origin/claude/dispatch-27-2026-06-09 only. origin/main:portal_routes.py has no `alias = {` and no `_kill_switch_history_from_pg`. Current checkout lines 3863-3914 = pre-fix CamelCase list.",
+            "fix": "State explicitly in the PR/audit that the panel fix is unmerged. Land it; the two correctness gaps below should be fixed in the same PR before merge."
+          },
+          {
+            "severity": "bug",
+            "issue": "CLAIM (1) CONFIRMED: drift_gate and prediction_quality aliases are permanently dead -> their panel rows (DriftGate, PredictionQualityGate) read OK forever. No code path EVER emits a RISK_CHECK row with layer='drift_gate' or layer='prediction_quality'. DriftGate only SCALES (risk_manager.py:668-691) and its outcome is folded into the all_passed row (layer='all_passed', drift_result=...), never its own row. PredictionQualityGate.check() returns QualityCheckResult (passed=, no .layer field) and the only caller (directional.py:1605-1618) blocks by `return None` + logger.warning — it never calls log_risk_check. Showing these as OK is misleading (a tripped quality gate / drifting model looks healthy on the strip).",
+            "evidence": "grep `layer=\"drift_gate\"` and `layer=\"prediction_quality\"` over src/ -> ZERO hits. risk_manager.py:723 emits drift outcome only as layer='all_passed'. directional.py:1611-1618 (return None on qc.passed False, no audit write). Production audit trail (gmk, 11,213 RISK_CHECK rows, full 50MB trading_audit.jsonl) layer distribution: all_passed=7741, liquidity=2428, correlation=1044 — zero drift_gate, zero prediction_quality. Test test_risk_gates_rolls_up_snake_case_layers line 469-471 even ASSERTS DriftGate/PredictionQualityGate 'stay clean' trips_recent==0, enshrining the dead rows as expected. Proposed fix (render no-data/unknown not OK) is correct.",
+            "fix": "Either drop drift_gate/prediction_quality rows entirely, or mark them status='no-data'/'unknown' (no event source) instead of OK. To make PredictionQualityGate live, wire directional.py's qc-block path to AuditTrail.log_risk_check with a real layer name; for DriftGate, emit a row when drift_sub.is_drifting (it currently scales silently)."
+          },
+          {
+            "severity": "bug",
+            "issue": "CLAIM (2) CONFIRMED: PositionLimits sub-checks don't roll up to the strip. PositionLimits.check() returns the FIRST failing sub-check's LimitCheckResult whose .layer is the sub-check name; risk_manager.py:458 passes that verbatim as the RISK_CHECK layer. Of the 7 sub-check layers (position_size, total_exposure, correlation, sector_concentration, expiry_concentration/per_contract_limit, cash_reserve), the alias map maps ONLY position_size->PositionLimits. The other six are absent -> a real breach on total_exposure/sector_concentration/cash_reserve/expiry/per_contract is silently dropped (panel None -> invisible), and correlation is MIS-ROUTED to a phantom 'CorrelationGate' instead of PositionLimits. There is no separate CorrelationGate risk layer — 'correlation' is a PositionLimits sub-check (position_limits.py:463/473, _check_correlation_group). In production this is the 2nd-most-common block: 1044 correlation trips would show under CorrelationGate while the PositionLimits strip reads clean.",
+            "evidence": "position_limits.py:178-219 returns first-failing sub-check result; layer values: position_size(329/345), total_exposure(410/420), correlation(463/473), sector_concentration(287/297), expiry_concentration(539)/per_contract_limit(530), cash_reserve(564/574). risk_manager.py:454-458 layer=limit_sub.layer. Branch alias map (lines 3933-3945) contains only position_size, plus correlation->CorrelationGate (wrong target). Production: correlation=1044 trips. Simulation: cash_reserve/expiry_concentration/per_contract_limit/sector_concentration/total_exposure all DROPPED; correlation->CorrelationGate. Proposed fix (roll all PositionLimits sub-checks up to PositionLimits) is correct.",
+            "fix": "Map all PositionLimits sub-check layer names (position_size, total_exposure, correlation, sector_concentration, expiry_concentration, per_contract_limit, cash_reserve) -> 'PositionLimits'. Remove the phantom 'CorrelationGate' panel row (or drop the correlation->CorrelationGate alias). A canonical fix: import the sub-check name set from position_limits instead of hardcoding, so new sub-checks auto-roll-up."
+          },
+          {
+            "severity": "gap",
+            "issue": "Tail-risk tier layers also dropped. CVaR tail-risk emits layer='extreme_tail_risk'/'elevated_tail_risk' (tail_risk.py:810), neither in the alias map, so an extreme-tail-risk block is invisible on the CVaRGate strip. The branch comment at lines 3930-3932 even acknowledges 'tail-risk tiers' are unsurfaced — i.e. a known but unfixed gap, not just the PositionLimits one the operator flagged.",
+            "evidence": "src/sibyl/risk/tail_risk.py:810 layer=\"extreme_tail_risk\" if result.is_extreme else \"elevated_tail_risk\"; alias map (b84e234f lines 3933-3945) has neither. Branch comment: 'Raw layers absent from this map (PositionLimits' other sub-checks, tail-risk tiers, ...) are not surfaced'.",
+            "fix": "Map extreme_tail_risk/elevated_tail_risk -> CVaRGate (they are CVaR/tail-risk gate outputs) so a tail-risk block surfaces on the right strip."
+          },
+          {
+            "severity": "nit",
+            "issue": "PG kill-switch history fix is sound but partial. _kill_switch_history_from_pg() queries only channel='kill_switch' (publish_kill_switch path) — verified working: gmk sibyl_events has 77 kill_switch rows, last 2026-06-08, fetch_one_dict exists, created_at column present, isoformat/None handling is correct, fails soft to audit tally on PG error. However PositionLimits/liquidity/correlation history is NOT persisted to a queryable store the panel reads — publish_risk_breach writes channel='risk_breach' (pg_event_bus.py:238), and production has ZERO risk_breach rows; those trips_recent counts still come only from the ~1h audit window. Not a regression and not claimed-fixed, but the panel's non-KillSwitch 'historical' counts remain near-meaningless.",
+            "evidence": "portal_routes branch _kill_switch_history_from_pg queries WHERE channel='kill_switch' only. gmk docker psql: kill_switch=77 rows (last 2026-06-08 11:42); risk_breach group-by returned no rows (0). pg_event_bus.py:238 publish_risk_breach uses channel='risk_breach'. db.py:331 fetch_one_dict exists.",
+            "fix": "Optional follow-up: extend the PG-history override to channel='risk_breach' for the non-KillSwitch layers, or document that non-KillSwitch trips_recent is audit-window-only. Verify PositionLimits' _publish_breach is actually wired with an event_bus in the live trader (production has 0 risk_breach rows despite 1044 correlation audit trips — the PG breach persistence may itself be unwired)."
+          }
+        ]
+      },
+      {
+        "unit": "PR #829 — synthetic 50¢ futures paper book flag (src/sibyl/monitoring/futures_panel.py, futures.html, test_futures_panel.py)",
+        "verdict": "minor_gaps",
+        "findings": [
+          {
+            "severity": "gap",
+            "issue": "PR #829 is OPEN, not merged. The audit brief says it 'merged today (2026-06-10)', but it is not in origin/main and not in the working-tree HEAD. The 'incidental weighted-average bug fix' the operator credits to #829 therefore is NOT in production — the production futures_panel.py still has the buggy loop.",
+            "evidence": "`gh pr view 829` → {\"state\":\"OPEN\",\"mergedAt\":null,\"mergeCommit\":null,\"headRefName\":\"claude/dispatch-29-2026-06-09\"}. Commit b6181c1d is only on origin/claude/dispatch-29-2026-06-09; `git merge-base --is-ancestor b6181c1d origin/main` → NO; HEAD=0e4cdbb9 grep of futures_panel.py:146-147 still shows the old `tot_qty += int(q)` / `tot_val += int(p)*int(q)` order.",
+            "fix": "Merge PR #829 (or rebase it onto current main; it branched off an older main, the tip is now 83574f23). Until merged, do not treat the weighted-avg fix or the synthetic flag as live on gmk."
+          },
+          {
+            "severity": "gap",
+            "issue": "The operator's CENTRAL premise is factually wrong: paper futures fills do NOT clamp to 49/51. The futures book uses paper_spread_cents=1, and _default_half_spread = paper_spread_cents // 2 = 1//2 = 0, so best_bid == best_ask == mid == 50. Fills land at EXACTLY 50, never 49/51. The 49/51 book the operator says 'slips through unflagged' cannot be produced by the futures paper engine. The 1-99¢ clamp the operator cites only bites at price extremes (near 0/100), not near 50.",
+            "evidence": "configs/paper_futures.toml:55 `paper_spread_cents = 1`; cli/factory.py:338 passes it as default_spread_cents; paper_client.py:137 `self._default_half_spread = default_spread_cents // 2` (=0); paper_client.py:71-76 best_bid=max(1,50-0)=50, best_ask=min(99,50+0)=50; fill price = best_ask/best_bid = 50 (paper_client.py:484/492). Live gmk data/paper_futures_state.json: MESM26 fills_fifo=[[50,1],[50,1]], VXM26=[[50,4],[50,1]] — all exactly 50.",
+            "fix": "Do NOT widen Detector 1 to {49,50,51} on the stated rationale — it is solving a non-existent failure mode. If a future change raises paper_spread_cents to ≥2 (half-spread ≥1, giving 49/51), Detector 2 already covers any book whose weighted avg rounds to 50; only a degenerate all-49 or all-51 book would escape, and that still cannot occur because all fills share one mid."
+          },
+          {
+            "severity": "nit",
+            "issue": "The operator's specific worry — 'a 49/51 book slips through unflagged, Detector 2 should widen to {49,50,51}' — is already handled. A [[49,1],[51,1]] book has weighted avg = 50.0 and (placeholder) mark_cents=50, so the EXISTING Detector 2 (mark==50 AND round(avg)==50) already returns True. There is even a passing test for exactly this case. No widening is needed for the 49/51 case.",
+            "evidence": "futures_panel.py (branch) lines 87-90: `mark == 50 and avg_cents is not None and round(avg_cents) == 50`; tests/unit/monitoring/test_futures_panel.py (branch) test_mark_and_avg_50_flagged_without_clean_all_50_fills uses fills_fifo=[[49,1],[51,1]], mark=50, asserts synthetic_pricing is True. Reproduced: detector returns True for [[49,1],[51,1]]/mark=50.",
+            "fix": "Drop the punch-list item. If genuinely paranoid about a degenerate all-49/all-51 book under a future spread change, widen Detector 1's set check rather than Detector 2 — but it has no current trigger."
+          },
+          {
+            "severity": "nit",
+            "issue": "The operator's false-positive assessment ('real futures prices in this paper book are the 50¢ placeholder, so near-50 == synthetic') is wrong in its reasoning even though the {49,50,51} widening would in fact be near-zero false-positive. Real futures fills in the state file are 5-digit cents (e.g. 528000 = $5,280), NOT clamped near 50 — the 1-99¢ clamp is internal to SimulatedMarket for binary contracts and the state-file fills carry the real magnitude. So a real ES/NQ price is nowhere near 49-51 and would never trip a {49,50,51} check; the operator's 'near-50 == synthetic' equivalence does not hold.",
+            "evidence": "tests/unit/monitoring/test_futures_panel.py:87 real-price fixture fills_fifo=[[528000,2],[530000,1]] with avg 528666.67; test_real_avg_with_placeholder_mark_not_flagged keeps a 528000-cent book unflagged even with mark_cents=50. Detector reproduced: real ES book → synthetic=False.",
+            "fix": "Correct the rationale in any follow-up: real futures live at ~528000¢, so the false-positive surface of a {49,50,51} check is empty — not because 'near-50 == synthetic' but because real fills are never near 50."
+          },
+          {
+            "severity": "nit",
+            "issue": "On the parts that ARE in the diff, the work is sound: the weighted-average fix is correct, and the HTML render is safe.",
+            "evidence": "Branch futures_panel.py:185-190 parses `ip, iq = int(p), int(q)` inside the try BEFORE mutating tot_qty/tot_val/fill_prices — old code (HEAD:146-147) incremented tot_qty via int(q) first, so an unparseable price (int(p) raising after int(q) succeeded) skewed the avg; the fix is genuine and correct. futures.html (branch) line 124-125 sets the note via textContent with a static string; line 149 interpolates only the boolean synthetic_pricing flag, no user data → no XSS.",
+            "fix": "No change needed to these portions; just merge the PR to land them."
+          }
+        ]
+      },
+      {
+        "unit": "PR #830 — dashboard-audit mid-restart tolerance (scripts/dashboard_visual_audit.py + scripts/dashboard_audit_runner.sh + tests/unit/scripts/test_dashboard_visual_audit.py), merge commit 83574f23 on origin/main",
+        "verdict": "minor_gaps",
+        "findings": [
+          {
+            "severity": "gap",
+            "issue": "Operator claim (2) CONFIRMED and is the most serious gap: the incomplete-classification only catches a connection-refused on the SPA SHELL goto, NOT a refusal captured during a per-page DATA fetch mid-flicker. classify_page_detail()/_only_connection_refused() inspect ONLY page_errors (/tmp/dva_830.py:145-167, severity() at 197-216 calls classify with self.page_errors only, never network_failures). When the dashboard refuses the socket during App.navigate()'s per-page fetch, on_requestfailed records 'net::ERR_CONNECTION_REFUSED' into result.network_failures (line 447-459) while the page-root-never-settled string (NO marker) lands in page_errors (line 527-529). Result classifies 'error', not 'incomplete', so it IS counted as a regression — re-opening the exact phantom-regression class the PR set out to kill. The shipped test even PINS this: test_classify_real_page_error_is_error asserts 'page-root never settled ...' -> 'error' (test_830.py:122-126).",
+            "evidence": "Reproduced against the origin/main module: shell-goto-refused -> severity 'incomplete' (excluded); but per-page-fetch-refused (page_errors=['page-root never settled...'], network_failures=[{'failure':'net::ERR_CONNECTION_REFUSED'}]) -> severity 'error' -> _diff_run_vs_baseline regressions=['festina'], incomplete_pages=[] (script output above). classify_page_detail never reads network_failures (/tmp/dva_830.py:164).",
+            "fix": "Make incomplete-detection also consult network_failures: treat a page whose only signals are connection-refused (in page_errors OR network_failures 'failure' fields) AND whose page_errors are limited to the synthetic 'never settled' string as 'incomplete'. Concretely, in classify_page_detail/severity, if any network_failure.failure contains ERR_CONNECTION_REFUSED and there are no non-refused real page_errors (a 'never settled' caused by the same refusal counts as refused), classify 'incomplete'. Add a test with the network_failures shape."
+          },
+          {
+            "severity": "gap",
+            "issue": "Operator claim (1) CONFIRMED: the fix tolerates exactly ONE fixed 45s restart window (RESTART_RETRY_WAIT_S=45, _ensure_reachable_or_wait sleeps once then re-probes once — /tmp/dva_830.py:836,858-882). A deploy that keeps the dashboard down >45s (slow sibyl import / port bind under load, or stacked daemon-reload) fails the single retry and aborts the sweep, sending a distinct 'unreachable' alert. This is much better than the 15-phantom-regression wall, but it is still a notification for a routine slow deploy, and the value is neither configurable nor a poll-until-ready loop. Note TimeoutStopSec=30 + RestartSec=5 (deploy/systemd-user/sibyl-dashboard.service:15,13) means 45s is already a tight envelope for the common case.",
+            "evidence": "Reproduced: a deploy that never recovers within 45s -> _ensure_reachable_or_wait returns False after probes=2, sleeps=[45] (script output above). Single time.sleep(wait_s) then one re-probe; no env override, no bounded poll. RESTART_RETRY_WAIT_S=45 hardcoded at /tmp/dva_830.py:836.",
+            "fix": "Replace the single sleep+reprobe with a bounded poll-until-ready: probe /health every ~5s up to a configurable cap (env SIBYL_AUDIT_RESTART_WAIT_S, default e.g. 150s) before aborting. Returns as soon as the socket is back, so a 90s deploy resumes the sweep instead of aborting; only a genuinely-stuck dashboard hits the cap."
+          },
+          {
+            "severity": "nit",
+            "issue": "TOCTOU edge: after the health-gate passes (line 972), the seeding visit page.goto('/') at /tmp/dva_830.py:981-986 can still hit connection-refused if the dashboard drops in that sub-millisecond window; it returns 1, which the runner treats as AUDIT_RC!=0 -> '🚨 audit script crashed (rc=1)' alert (runner 100-110) instead of the intended single distinct UNREACHABLE_MARKER 'unreachable' alert. Honest (not phantom regressions) but inconsistent with the PR's stated single-alert design.",
+            "evidence": "/tmp/dva_830.py:983-986 'except Exception ... return 1' for the seeding goto, vs the per-page loop which emits UNREACHABLE_MARKER + return 0 (lines 994-1001). Runner branch at /tmp/runner_830.sh:100-110.",
+            "fix": "In the seeding goto except, if str(exc) contains ERR_CONNECTION_REFUSED, emit UNREACHABLE_MARKER and return 0 (same as the per-page abort path) rather than return 1."
+          },
+          {
+            "severity": "nit",
+            "issue": "_dashboard_reachable docstring over-claims 'False on a refused socket' but the broad 'except Exception' also catches a 5s urlopen TIMEOUT (and DNS/URLError). A momentarily-slow-but-alive dashboard under load is misread as down -> triggers the 45s wait and can abort an otherwise-fine sweep. Minor robustness gap, not a regression.",
+            "evidence": "/tmp/dva_830.py:849-855 — urlopen(timeout=5.0); 'except Exception: return False' with comment 'URLError / ConnectionRefused / timeout -> down'. So timeout==down by design, despite the docstring on line 840 saying 'False on a refused socket'.",
+            "fix": "Either reconcile the docstring (timeout/DNS also count as unreachable) or, if you only want to gate on true connection-refused, catch URLError and inspect e.reason for ConnectionRefusedError specifically, letting a slow-but-alive socket through."
+          },
+          {
+            "severity": "nit",
+            "issue": "Marker string is duplicated as a hardcoded literal in two files (Python UNREACHABLE_MARKER and the runner grep). The fix is correct today (both exactly 'DASHBOARD UNREACHABLE MID-AUDIT') and the comments flag the coupling, but a future rename in one place silently breaks the runner's single-alert path (it would fall through to per-page regression parsing again).",
+            "evidence": "Python: /tmp/dva_830.py UNREACHABLE_MARKER = \"DASHBOARD UNREACHABLE MID-AUDIT\"; Runner: /tmp/runner_830.sh:120 grep -qF \"DASHBOARD UNREACHABLE MID-AUDIT\". Confirmed byte-identical via grep above.",
+            "fix": "Add a guard test (or a tiny shared constant the runner sources) asserting the runner's grep literal == the Python UNREACHABLE_MARKER so a rename can't silently desync."
+          }
+        ]
+      },
+      {
+        "unit": "PRs #832 (promote-from-shadow) + #839 (baseline + eval-newest) — flywheel operator-exit and retrain-to-eval wiring",
+        "verdict": "solid",
+        "findings": [
+          {
+            "severity": "nit",
+            "issue": "PR839: prune_underperformers docstring is stale — says a challenger is pruned when 'mean IC strictly below baseline_ic', but the code now compares against the dynamic _baseline_reference_ic(). Pure doc drift; the code is correct (self-consistent — the baseline challenger's own mean_ic equals the reference, so it is never self-pruned).",
+            "evidence": "origin/main src/sibyl/research/tournament.py:354 docstring vs line 373 `if entry.mean_ic is None or entry.mean_ic >= self._baseline_reference_ic(): continue`",
+            "fix": "Update the docstring at line 354 to reference the live baseline reference rather than the static baseline_ic constant."
+          },
+          {
+            "severity": "nit",
+            "issue": "PR839: _baseline_reference_ic docstring claims 'trailing mean IC' but the implementation averages ALL recorded rounds for the baseline challenger (no trailing window). This is harmless because the challengers it is compared against also use all-time mean_ic (aggregate_rounds), so the comparison is apples-to-apples — but the word 'trailing' overstates the implementation.",
+            "evidence": "origin/main src/sibyl/research/tournament.py:516 `ics = [r.ic for r in self.rounds_for(name) if r.ic is not None]; return sum(ics)/len(ics)` — no window; vs docstring lines 502/510 saying 'measured trailing mean IC'",
+            "fix": "Either implement an explicit trailing window or change the docstring to say 'mean IC over all scored rounds'."
+          },
+          {
+            "severity": "nit",
+            "issue": "PR839: _baseline_reference_ic iterates self.state.challengers WITHOUT filtering on the active flag, so a deactivated baseline challenger's rounds would still anchor the bar; _select_newest_candidate excludes {production,shadow_production,deprecated} but NOT 'staging', so a staging model is eval-eligible. Both are latent edge cases — no production path deactivates a baseline challenger (only prune_underperformers, which self-protects it) and crypto registers no staging models — so neither fires today.",
+            "evidence": "tournament.py:513 `for name in self.state.challengers:` (no active check); retrain_loop.py _NON_CANDIDATE_STATUSES = {'production','shadow_production','deprecated'} (omits 'staging' which is in registry VALID_STATUSES per src/sibyl/models/registry.py:34)",
+            "fix": "If a deactivated/stale baseline anchoring the bar is undesirable, skip inactive baseline challengers; consider whether 'staging' should be excluded from eval-newest candidates."
+          },
+          {
+            "severity": "gap",
+            "issue": "PR832: record_promotion_approval has only MagicMock-based unit tests (tests/unit/chat_ops/test_actions.py asserts the SQL string literals, not execution), so the unit suite alone cannot catch a kind/status CHECK-constraint mismatch. I closed this gap manually: migration 037 is applied on gmk (alembic version_num=037) and an end-to-end INSERT (status='confirmed') + the exact _approval_status SELECT round-trips correctly against the live production schema. So there is no actual bug — just no automated integration coverage guarding the producer↔schema contract.",
+            "evidence": "test_actions.py:50-55 uses MagicMock cursor; gmk live check: `pg_get_constraintdef` returns CHECK(kind = ANY(ARRAY[...,'PROMOTION_APPROVAL'])); BEGIN; INSERT ... 'PROMOTION_APPROVAL' ... 'confirmed' RETURNING -> 247|PROMOTION_APPROVAL|confirmed; SELECT status ... -> confirmed; ROLLBACK",
+            "fix": "Add an @pytest.mark.integration test that applies migrations and exercises record_promotion_approval -> _approval_status against a real PG, to guard the schema contract going forward."
+          }
+        ]
+      },
+      {
+        "unit": "PRs #835 (tournament unjam + per-challenger scoring) and #838 (settlement plumbing) — flywheel, merged 2026-06-10, deployed to gmk (HEAD #842).",
+        "verdict": "has_real_issue",
+        "findings": [
+          {
+            "severity": "bug",
+            "issue": "#838 settled-state persistence is DEFEATED in production by a shared-sidecar collision — the exact re-settlement / duplicate-PnL bug it claims to fix is still occurring (now 4x, not the cited 3x). Every paper book derives the sidecar path as `checkpoint_path.parent / 'settled_contracts.json'`, and ~20 paper books all use distinct checkpoint files inside the SAME `data/` directory, so they ALL write/read the single shared `data/settled_contracts.json`. Each `_save_settled_ids()` overwrites the file with ONLY its own `_settled_contract_ids`, clobbering other books. economics loads an empty/foreign set on restart, forgets what it settled, re-fills and re-settles.",
+            "evidence": "gmk `data/settled_contracts.json` = `{\"settled\": []}` (mtime 11:55) despite economics having settled KXCPI/KXPAYROLLS at 00:39. `logs/trading/settlements.jsonl`: 16 rows, 4 distinct contracts, EACH settled 4x with duplicate PnL (KXPAYROLLS-26APR-T200 +1638 at 00:39 AND again at 15:07; KXCPI-26APR-T3.1 -2035 repeated). `grep checkpoint_path configs/paper_*.toml` shows every book under `data/` → identical sidecar. live_trader.py:2698 `Path(self._config.checkpoint_path).parent / 'settled_contracts.json'`.",
+            "fix": "Namespace the sidecar to the book: derive it from the checkpoint STEM not the parent dir, e.g. `checkpoint_path.with_name(checkpoint_path.stem + '_settled_contracts.json')`, so each book has its own settled-id file. (Verify the same on the per-book copy targets.)"
+          },
+          {
+            "severity": "bug",
+            "issue": "#835's capacity-stop requeue collides with same-day #840's retry budget, violating the 'no hypothesis lost' claim. On `register_failed:max_active` the converter does `fail(retry=True)` then breaks; #840 made `fail(retry=True)` dead-letter to status='failed' once retry_count+1 >= _MAX_RETRIES (=3). The converter runs DAILY (04:30 UTC) but slots only free on the WEEKLY Monday prune, so the oldest convertible equities HYPOTHESIS is re-claimed and budget-bumped each day and is dead-lettered after 3 days — before any slot frees.",
+            "evidence": "hypothesis_to_tournament.py:462-468 (capacity → fail(retry=True) + break). queue.py:281 `status = CASE WHEN retry_count + 1 >= cap THEN 'failed'`, `_MAX_RETRIES=3`. gmk: `sibyl-hypothesis-to-tournament.timer` OnCalendar=daily 04:30 UTC; `sibyl-tournament-round@equities.timer` weekly (next Mon 06-15); board 10/10 active; 50+ queued HYPOTHESIS incl. equities tids 1480/1481/1482/1532.",
+            "fix": "On capacity-stop, requeue without consuming retry budget — either `fail(retry=True)` with a capacity-specific path that does NOT increment retry_count, or release the claim (status='queued', retry_count unchanged), or trigger prune from the converter so slots free same-day instead of weekly."
+          },
+          {
+            "severity": "gap",
+            "issue": "#835's keystone (#3) per-challenger feature_subset ablation is mechanically correct but a NO-OP for every challenger on the production board — the 'byte-identical IC across all challengers' bug it claims to fix remains 100% present. All 10 active equities challengers have feature_subset=None and feature_additions=[], so they all hit the 'no overlap / no subset → scored as baseline' path and still produce byte-identical IC. The fix only helps subset-bearing specs the upstream materializer doesn't currently emit (the commit defers feature_additions variants to a follow-up).",
+            "evidence": "gmk `data/research/tournament_state.json`: 10/10 challengers `subset=None additions=[]`; IC series byte-identical across challengers (pe_ratio_trend / dividend_yield_change / short_interest_ratio all = [0.131,0.137,0.083,-0.126,0.049]; hyp-2xx all = [None,-0.126,0.049,-0.127]). I verified the mechanism IS valid on the real equities_v7 LightGBM booster: NaN-ing non-subset features yields different, non-erroring predictions (sub[:5]=-0.5128 vs full=-0.1019; different subsets differ; all-allowed==full).",
+            "fix": "None required for correctness (mechanism is sound). But the PR title/claim 'make the tournament functional / per-challenger scoring' overstates production impact; the byte-identical-IC condition persists until the materializer emits subset specs or the deferred feature_additions trainer ships."
+          },
+          {
+            "severity": "gap",
+            "issue": "#835 title-dedup can drop a legitimately-distinct hypothesis via 50-char slug truncation. `title_slug()` truncates to 50 chars, so two distinct titles sharing a 50-char prefix (e.g. a trailing quarter/date/sector differentiator) collapse to the same slug and the second is silently completed as a no-op 'dedup' against the first — never registered, never scored.",
+            "evidence": "hypothesis_to_tournament.py:130 `return s[:50].rstrip('-')`. Verified: title_slug('short interest squeeze on small cap technology stocks Q1 2026') == title_slug('...Q2 2026') == 'short-interest-squeeze-on-small-cap-technology-sto' (both truncate at the same 50 chars); end-to-end `_existing_title_slug(name1) == title_slug(t2)` is True. Synthesizer-generated titles are exactly the verbose-with-suffix shape at risk.",
+            "fix": "Dedup on the full (untruncated) slug, or include a content hash; keep the 50-char cap only for the stored display name, not for the dedup key."
+          },
+          {
+            "severity": "risk",
+            "issue": "#835 wires prune_underperformers() into the GENERIC weekly round runner for ALL domains, but the prune bar `_baseline_reference_ic()` falls back to the static per-domain baseline_ic (crypto 0.75, weather 0.80, economics 0.65) when a domain lacks a SCORED `_baseline` challenger. Those static bars are the same impossibly-high Brier bars flywheel audit #5 flagged (live skill ~0.51), so prune could deactivate near-baseline binary-domain challengers with >=4 rounds. The leader is protected (board can't fully empty) and deactivation is recoverable, which bounds the blast radius.",
+            "evidence": "tournament_round.py:697 `tournament.prune_underperformers()` runs for `args.domain` (any of 9 domains). tournament.py:513-519 falls back to `self.baseline_ic` when no `_baseline` challenger has scored rounds; subclass defaults crypto=0.75/weather=0.80/economics=0.65 (tournament.py:863/985/1014). prune deactivates when `mean_ic < _baseline_reference_ic()` (tournament.py:373).",
+            "fix": "Gate prune so it only fires when `_baseline_reference_ic()` is the MEASURED baseline-challenger value (not the static fallback), or restrict the auto-prune wiring to equities until each binary domain has a scored `_baseline` challenger seeded."
+          },
+          {
+            "severity": "nit",
+            "issue": "#835 score_round_for_challenger never sets RoundResult.pred_std for equities, so the D2 degeneracy guard (AUTO_PROMOTE_MIN_PRED_STD, which fails OPEN on None) cannot catch a heavily-ablated subset that collapses many tickers to tied predictions. Pre-existing (not introduced by #835), but the new ablation feature increases the chance of degenerate cross-sectional predictions that go unguarded.",
+            "evidence": "tournament.py:1247-1255 RoundResult(...) omits pred_std; is_auto_promotable fails open on None pred_std (tournament.py:538 only rejects when pred_std is not None). compute_leaderboard pred_std is therefore None for all equities entries.",
+            "fix": "Compute and set pred_std (std of the cross-sectional scores) in score_round_for_challenger so the D2 guard can reject degenerate ablations."
+          }
+        ]
+      },
+      {
+        "unit": "Queue/dispatch/meta flywheel PRs #840–#844 (ResearchQueue retry budget, meta hygiene, dispatch resilience, OPS_TICKET converter, httpx-quiet)",
+        "verdict": "minor_gaps",
+        "findings": [
+          {
+            "severity": "risk",
+            "issue": "#842 DispatchQueue.reclaim_stale uses claimed_at age (2h, SIBYL_DISPATCH_STALE_TIMEOUT_S=7200) as the ONLY liveness proxy, but a single dispatch task can legitimately run far longer than 2h. mark_in_progress (dispatch/queue.py:175-179) does NOT refresh claimed_at, and run_claude_resilient waits up to SIBYL_AUTODEV_MAX_WAIT_S = 8*3600 (8h) on a rate-limit reset (claude_resilient.py:54) plus a 1800s `gh pr checks --watch`. So a still-alive worker mid-rate-limit-wait crosses the 2h fence and its task is requeued. If a SECOND drainer claims it (the deploy explicitly warns 'run ONE driver' but enforces no mutex — no advisory lock, only FOR UPDATE SKIP LOCKED at claim time which does not protect an in-flight task), the same task double-runs (double PR, double commits, wasted rate-limit budget).",
+            "evidence": "src/sibyl/dispatch/queue.py reclaim_stale WHERE `claimed_at < now() - timeout` with timeout default 7200; mark_in_progress only sets status, not claimed_at (/tmp/dq_main.py:175-179); claude_resilient _DEFAULT_MAX_WAIT_S=8*3600 (/tmp/cr_main.py:54); deploy/systemd-user/sibyl-dispatch-listener.service comment 'Run ONE driver... two drainers → two concurrent claude turns'. gmk live: 2 tasks in_progress with distinct worker_session (gmk:2853488, gmk:2910023) and retry_count=1/error='reclaim_stale: requeued after orphaned claim' — reclaim is actively firing in prod.",
+            "fix": "Either refresh claimed_at as a heartbeat during the run (e.g. periodic touch from run_once / each gate iteration) so age tracks real liveness, or set SIBYL_DISPATCH_STALE_TIMEOUT_S above the worker max wall-clock (>8h, i.e. > SIBYL_AUTODEV_MAX_WAIT_S + CI watch), or add a pg advisory lock / worker_session-liveness check so a reclaimed task can't be double-run. Production currently safe only because gmk runs the listener alone (oneshot worker inactive)."
+          },
+          {
+            "severity": "nit",
+            "issue": "#840 boundary off-by-one BETWEEN fail() and reclaim_stale, plus a wrong fail() docstring. fail(retry=True) dead-letters on the POST-increment test `retry_count+1 >= cap` (so at retry_count=cap-1 it fails immediately), but reclaim_stale REQUEUES on the PRE-increment test `retry_count < cap` (so at retry_count=cap-1 it grants one MORE attempt, then dead-letters at retry_count=cap). A crashed-worker (reclaim) path thus gets one extra attempt vs an explicit fail(retry=True). The docstring 'requeues only while retry_count is below max_retries' (pre-increment) contradicts the SQL it documents (post-increment). Both paths still terminate, so no storm — the audit's stated goal (kill the 50x/430x storms) holds.",
+            "evidence": "/tmp/queue_main.py:281 `status = CASE WHEN retry_count + 1 >= %(cap)s THEN 'failed'` (fail, post-increment) vs :411 `AND retry_count < %(max_retries)s` (reclaim requeue, pre-increment) and :378 `AND retry_count >= %(max_retries)s` (reclaim dead-letter); docstring :260-261.",
+            "fix": "Make the two gates consistent (use retry_count+1 >= cap in reclaim's requeue/dead-letter split too, or pre-increment in fail), and correct the fail() docstring to say retry_count+1 < max_retries."
+          },
+          {
+            "severity": "nit",
+            "issue": "#841 reconcile heartbeat rollup is correct on the asked points (a breach/error cycle ALWAYS bypasses the rollup — _write_outcome_lesson returns early to _record_clean_heartbeat only when n_errors==0 and n_breaches==0, else writes a verbatim lesson and never touches heartbeat state) but the daily state file has minor robustness gaps: the read-modify-write of data/reconcile_heartbeat.json is non-atomic with no lock, so two overlapping reconcile runs (timer + manual) lose an increment or double-flush; a backward NTP step across UTC midnight can produce a premature/duplicate daily lesson; and a day's accumulated count is only flushed LAZILY on the next clean cycle, so the final day's count is never emitted if clean cycles stop. All failure modes are non-fatal (lesson noise / undercount).",
+            "evidence": "scripts/positions_reconcile.py _record_clean_heartbeat (/tmp/recon_main.py:109-145) reads then write_text with no atomic rename/lock; flush only in the `prev_date != today` branch (:135-140); breach bypass confirmed at :156-157.",
+            "fix": "Write via tmp-file + os.replace for atomicity, and consider a per-day cron-style flush (or flush on shutdown) so the final day isn't stranded. Low priority — single-instance 10-min timer makes the race rare."
+          },
+          {
+            "severity": "gap",
+            "issue": "#843 (OPS_TICKET→dispatch converter, OPEN PR) dedup signature is domain-blind and collapses on empty reason. _signature = `origin:reason`[:200] with reason falling back origin→reason→unit→note→''. KSI gap tickets carry origin='kill_switch_no_playbook'+reason=<trip reason> but NOT domain in the signature, so a cvar_breach on equities and a cvar_breach on crypto collapse to one dispatch task (the second is completed-as-deduped, dropping a genuinely distinct domain issue). Two different ops issues sharing origin with empty reason/unit/note also collide to 'origin:'. Separately, the dry-run plan over-reports: in dry-run convert_one returns dispatch_id=None so `converted` never increments and the max_convert cap never trips — dry-run iterates the whole fetched batch (up to max(max_convert*4,20)=20) instead of the real 3. And _live_ops_tasks reads list_tasks(limit=200) without a status filter, so once >200 lifetime ops tasks exist the live ones paginate out and the max_active ceiling can be breached.",
+            "evidence": "scripts/ops_tickets_to_dispatch.py:56-65 (_signature, no domain); src/sibyl/learning/kill_switch_investigator.py:761-767 (gap payload has domain but reason may repeat across domains); dry-run path :148-149 returns dispatch_id=None, converted only bumps on `out.dispatch_id is not None` :201; fetch limit :183; _live_ops_tasks list_tasks(limit=200) :107.",
+            "fix": "Include domain in _signature; treat empty reason as non-dedupable (fall back to ticket_id or trip_id so distinct gaps don't collapse); in dry-run increment a planned-counter so the cap is honored; filter list_tasks to live statuses in SQL (or count via stats) instead of a 200-row Python slice."
+          },
+          {
+            "severity": "nit",
+            "issue": "#844 (httpx-quiet, OPEN PR — not yet merged despite the task framing) is sound: setting httpx/httpcore/urllib3 to WARNING at `import sibyl` is level-only (no handlers/basicConfig), matches what log_config.configure_logging already sets (src/sibyl/log_config.py:147-158) so they don't fight, and no test asserts httpx/httpcore/urllib3 at INFO or captures their INFO records (the only httpx test references are HTTP-client usage and one HTTPStatusError propagation test, none logger-level). The only theoretical downside is a process-wide side effect silencing httpx INFO for any downstream that wants it, but that is recoverable by re-setting the level and is the explicit intent (apikey-leak suppression).",
+            "evidence": "PR #844 head 2893c902 NOT an ancestor of origin/main (open); change in __init__.py loops the three loggers to WARNING; log_config.py:147-158 sets the same three to WARNING; `git grep httpx/httpcore/urllib3 tests/` shows only client usage + tests/unit/domains/nhl/test_fetcher.py:783 HTTPStatusError propagation, no logger-level assertion.",
+            "fix": "No change needed. (Optional) note in the PR that this is a deliberate global side effect at import."
+          }
+        ]
+      }
+    ],
+    "verdict": {
+      "bug_count": 3,
+      "gap_count": 6,
+      "nit_count": 14,
+      "most_important_fix": "The #838/#835 shared-sidecar settled-state collision (live_trader.py `_settled_ids_path()` = `Path(checkpoint_path).parent / \"settled_contracts.json\"`). All ~20 paper books resolve `.parent` to `data/`, so they ALL read/write ONE `data/settled_contracts.json`, and every `_save_settled_ids()` overwrites it with only its own set. I verified this is LIVE on gmk: `data/settled_contracts.json` = `{\"settled\":[]}` (clobbered empty) and `logs/trading/settlements.jsonl` = 16 rows, 4 distinct contracts each settled 4x with duplicate PnL (KXCPI/KXPAYROLLS). The very re-settlement/duplicate-PnL bug #838 claimed to fix is still occurring (4x, worse than the cited 3x). Fix: namespace the sidecar per book via the checkpoint STEM (`checkpoint_path.with_name(checkpoint_path.stem + \"_settled_contracts.json\")`). This is the only finding in the wave that is actively corrupting money-state in production right now.",
+      "punchlist_confirmed": "Item 1 (#828 risk-gates panel — drift_gate/prediction_quality permanently OK + PositionLimits sub-checks not rolled up): CONFIRMED-REAL, both. Verified on merged main: zero code emits layer='drift_gate' or 'prediction_quality' yet both are in the alias map (→ dead OK rows); of 7 PositionLimits sub-checks only position_size→PositionLimits, the other 5 (total_exposure/sector_concentration/expiry_concentration/per_contract_limit/cash_reserve) are unmapped→dropped, and 'correlation' is mis-routed to a phantom CorrelationGate. Proposed fixes (render no-data/unknown for unsourced rows; roll all PositionLimits sub-checks up to PositionLimits; drop the phantom CorrelationGate) are RIGHT. Plus an admitted bonus gap: tail-risk tiers (extreme/elevated_tail_risk) also unmapped→CVaRGate strip blind. Item 2 (#838 settled-state persistence): CONFIRMED-REAL and is the worst bug in the wave (see most_important_fix); the operator was right that re-settlement persists, and the reviewer's STEM-namespacing fix is correct — but note the operator under-counted (4x in prod, not 3x). Item 3 (#829 futures synthetic 50c flag / widen detector to {49,50,51}): NOT REAL — should be DROPPED. The premise is factually wrong: futures paper book uses paper_spread_cents=1 → half_spread = 1//2 = 0 → bid=ask=mid=50, so fills land at EXACTLY 50, never 49/51 (verified config + paper_client.py + gmk state files all show fills at 50). The 49/51 book the operator fears cannot be produced, and even if it could, the EXISTING Detector 2 (mark==50 AND round(avg)==50) already flags [[49,1],[51,1]]. No widening needed.",
+      "reviewers_missed": "Two reviewer errors worth flagging. (1) The #828 and #829 reviewers asserted the fixes are \"NOT on origin/main / unmerged\" — STALE. Both merged at 15:52Z on 2026-06-10 and I confirmed the alias map, _kill_switch_history_from_pg, and the weighted-avg fix are all on main; the reviewers audited the pre-merge branch. Their correctness conclusions still hold, but the \"main shows every gate OK/never\" framing is no longer true. (2) The #835 retry-budget-collision reviewer OVER-STATED production impact: claimed the board was 10/10 full and the oldest equities HYPOTHESIS gets budget-bumped daily and dead-lettered in 3 days. On gmk the named tids (1480/1481/1482/1532) are all queued, retry_count=0; only 4 HYPOTHESIS are dead-lettered and ALL 4 are unsupported_origin/unsupported_domain, NOT capacity/retry-exhaustion; the TOURNAMENT_RUN board currently shows 0 active. The mechanism is plausible but is not manifesting as described. Several reviewer file paths/line numbers were imprecise (scripts/hypothesis_to_tournament.py cited bare; live_trader sidecar cited at :2698 but it's a new method; reclaim_stale uses _STALE_CLAIM_TIMEOUT_S not the cited constant) — conclusions survived but the citations don't pinpoint. Nothing material was MISSED by the panel collectively; the #842 single-listener-mutex risk, the #835 pred_std omission (equities scorer at line 1102 genuinely omits it), and the #843 domain-blind dedup are all real and correctly characterized.",
+      "bottom_line": "Today's wave is partially trustworthy but ships with one genuinely production-damaging bug that must be fixed before this is relied on. The flywheel/queue/dispatch hardening (#840-#844), the #832 promote-from-shadow path (migration 037 + PROMOTION_APPROVAL constraint verified live on gmk), and the #839 baseline-eval wiring are solid — mostly doc-drift nits. The #828 panel and #830 audit-tolerance fixes are real improvements that land their stated goals but ship with the operator-flagged blind spots still open (panel shows dead OK rows; audit still mis-classifies a per-page-fetch refusal as a regression). The honest weakest spot is #838's settled-state persistence: it advertises closing the re-settlement loop but, via a shared `data/settled_contracts.json` sidecar across all ~20 paper books, it DEFEATS itself — gmk is actively double-to-quadruple-counting settlement PnL right now (4 contracts each settled 4x). That single one-line path-derivation bug undermines the credibility of the \"settlement plumbing fixed\" claim and is the thing to fix first; everything else is correct-but-cosmetic or a latent edge case bounded by gmk running a single worker. Net: trust the infra PRs, do NOT trust settlement PnL numbers until the sidecar is namespaced, and drop the #829 futures-detector punch-list item as a non-issue.",
+      "bottom_line_unused": ""
+    }
+  }
+}
