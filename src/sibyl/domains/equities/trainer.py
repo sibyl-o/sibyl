@@ -1555,7 +1555,7 @@ class EquitiesModelTrainer:
     ) -> dict[str, float]:
         """Compute Rank IC per regime for regime-conditional Kelly sizing.
 
-        Splits the test set by regime_state (0=bull, 1=neutral, 2=bear)
+        Splits the test set by regime_state (0=bear, 1=neutral, 2=bull)
         and computes IC in each slice.  Saved to metadata so the
         portfolio can scale Kelly by regime-specific IC.
         """

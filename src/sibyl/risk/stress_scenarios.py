@@ -33,6 +33,16 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+
+def _dcc_stress_corr_enabled() -> bool:
+    """SIBYL_DCC_STRESS_CORR — use a DCC time-varying conditional correlation in
+    the stress scenarios instead of the static Spearman matrix. Dark by default;
+    falls back to Spearman on any degeneracy. (workstream-4)"""
+    import os
+
+    return os.environ.get("SIBYL_DCC_STRESS_CORR", "").strip().lower() in ("1", "true", "yes")
+
+
 # Known historical crisis approximate window sizes (trading days).
 # Used as fallback window lengths when replaying named events.
 _HISTORICAL_WINDOWS: dict[str, int] = {
@@ -40,6 +50,62 @@ _HISTORICAL_WINDOWS: dict[str, int] = {
     "gfc": 30,
     "dot_com": 25,
 }
+
+# Liquid cross-asset basket for the CVaR copula stress floor (equity / size /
+# rates / gold / credit) — diverse enough to carry joint-tail co-movement.
+DEFAULT_COPULA_BASKET: tuple[str, ...] = ("SPY", "QQQ", "IWM", "TLT", "GLD", "HYG")
+
+
+def build_basket_returns_matrix(
+    *,
+    data_dir: str,
+    basket: tuple[str, ...] = DEFAULT_COPULA_BASKET,
+    lookback_days: int = 180,
+    now: Any = None,
+    min_history_days: int = 30,
+) -> tuple[Any, list[str]] | None:
+    """Build a cross-asset daily-returns matrix for the CVaR copula stress floor.
+
+    Loads each basket name's close series from the equities price store, aligns
+    on dates, and returns ``(returns_matrix [n_days x n_assets], asset_names)``.
+    Returns ``None`` when fewer than 2 names have ``>= min_history_days`` aligned
+    history (e.g. the equities price store is empty off-gmk) — the caller then
+    leaves the stress floor unchanged. Fail-soft: any error returns ``None``.
+
+    Shared by the live CVaR refit path and the dashboard Risk-Lens panel so both
+    build the matrix identically (same basket, lookback, alignment).
+    """
+    try:
+        from datetime import UTC, datetime, timedelta
+
+        import pandas as pd
+
+        from sibyl.domains.equities.data.store import EquityDataStore
+
+        now = now or datetime.now(UTC)
+        start = now - timedelta(days=lookback_days)
+        store = EquityDataStore(str(data_dir))
+        series: dict[str, Any] = {}
+        for ticker in basket:
+            try:
+                df = store.load_prices(ticker, start, now)
+            except Exception:  # noqa: BLE001 — missing parquet for this name
+                continue
+            if df is None or getattr(df, "empty", True) or "close" not in df:
+                continue
+            s = df.set_index("date")["close"].astype(float)
+            if len(s) >= min_history_days:
+                series[ticker] = s
+        if len(series) < 2:
+            return None
+        prices = pd.DataFrame(series).sort_index().dropna()
+        returns = prices.pct_change().dropna().to_numpy()
+        if returns.shape[0] < min_history_days:
+            return None
+        return returns, list(prices.columns)
+    except Exception:  # noqa: BLE001 — never break the caller on a data error
+        logger.debug("build_basket_returns_matrix failed", exc_info=True)
+        return None
 
 
 @dataclass(frozen=True)
@@ -251,6 +317,17 @@ class StressScenarioGenerator:
             # Ensure symmetry
             corr = (corr + corr.T) / 2.0
             np.fill_diagonal(corr, 1.0)
+
+            # workstream-4 (dark, SIBYL_DCC_STRESS_CORR): swap the static Spearman
+            # correlation for a DCC time-varying conditional correlation — richer
+            # joint co-movement under stress, monotone-safe for the CVaR floor.
+            # Falls back to this Spearman matrix on any degeneracy. Off by default.
+            if _dcc_stress_corr_enabled():
+                from sibyl.risk.dcc import dcc_correlation
+
+                dyn = dcc_correlation(returns)
+                if dyn is not None:
+                    corr = dyn
 
         # 2. Stress correlation toward 1
         stressed_corr = self._stress_correlation(corr, self.config.correlation_stress)

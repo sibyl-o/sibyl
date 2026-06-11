@@ -99,7 +99,7 @@ class HybridConfig(StrategyConfig):
     domain_price_bucket_overrides: dict[str, dict[str, float]] = field(default_factory=dict)
 
     # HMM regime-dependent Kelly caps (mirrors DirectionalConfig).
-    # Maps regime index (0=bull, 1=neutral, 2=bear) to max Kelly fraction.
+    # Maps regime index (0=bear, 1=neutral, 2=bull) to max Kelly fraction.
     # None = disabled (uses static kelly_fraction_cap).
     regime_kelly_caps: dict[int, float] | None = None
 

@@ -5,7 +5,7 @@ on sector ETF returns to produce point-in-time regime features for the
 equities feature extractor.
 
 Features produced:
-    regime_state        : 0 (bull), 1 (neutral), 2 (bear)
+    regime_state        : 0 (bear), 1 (neutral), 2 (bull)
     regime_prob_bull    : posterior probability of bull state
     regime_prob_bear    : posterior probability of bear state
     regime_duration_days: consecutive days in current regime
@@ -243,7 +243,7 @@ class EquitiesRegimeFeatureProvider:
             # Single pass: get Viterbi path for all states
             raw_states = self._hmm._model.predict(X)
 
-            # Map raw HMM states to semantic states (0=bull, 1=neutral, 2=bear)
+            # Map raw HMM states to semantic states (0=bear, 1=neutral, 2=bull)
             state_order = self._hmm._state_order
             states = [NAN]  # First date has no return
             for raw in raw_states:

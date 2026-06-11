@@ -31,8 +31,10 @@ class HMMRegimeDetector:
     1. Log returns (1-day)
     2. Rolling volatility (7-day realized vol)
 
-    States are always sorted so state 0 = bull, 1 = neutral, 2 = bear
-    (by descending mean return of each state).
+    States are always sorted so state 0 = bear, 1 = neutral, 2 = bull
+    (by ASCENDING mean return of each state) — matching
+    conformal_prediction.py and the trainer's regime labels. Downstream
+    consumers (regime_tactics, equities features) rely on this ordinal.
     """
 
     def __init__(
@@ -127,7 +129,7 @@ class HMMRegimeDetector:
 
         Returns:
             Dict with:
-                hmm_regime: 0 (bull), 1 (neutral), 2 (bear), or NaN
+                hmm_regime: 0 (bear), 1 (neutral), 2 (bull), or NaN
                 hmm_bull_prob: P(bull state)
                 hmm_bear_prob: P(bear state)
         """

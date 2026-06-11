@@ -89,6 +89,32 @@ def _parse_iso(ts: str) -> datetime:
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
+def hmm_regime_to_ocaml_direction(hmm_regime: float | int | None) -> int:
+    """Map a Python HMM regime label to OCaml's regime-router direction code.
+
+    Python ``HMMRegimeDetector.predict`` emits ``hmm_regime`` from
+    ``state_order`` sorted ASCENDING by mean return (hmm_regime.py:107-111):
+    ``0=bear, 1=neutral, 2=bull``. OCaml ``Regime.direction_of_int`` uses the
+    OPPOSITE ordinal — ``0=Bull, 1=Neutral, 2=Bear`` (regime.ml:25). The two
+    are mirror images, so ``direction = 2 - regime``.
+
+    ``None``/NaN/out-of-range coerce to ``1`` (Neutral) so a missing or
+    malformed regime never silently ships a wrong-direction signal to the
+    OCaml strategies (which scale live delta-hedge / MM / vol-arb params on it).
+    """
+    if hmm_regime is None:
+        return 1
+    if isinstance(hmm_regime, float) and hmm_regime != hmm_regime:  # NaN
+        return 1
+    try:
+        r = int(hmm_regime)
+    except (TypeError, ValueError):
+        return 1
+    if r not in (0, 1, 2):
+        return 1
+    return 2 - r
+
+
 class DXBridge:
     """File-based IPC bridge to OCaml Sibyl-DX derivatives engine."""
 

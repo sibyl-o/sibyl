@@ -45,6 +45,20 @@ def _tournament_adr005_bypass() -> bool:
     )
 
 
+def _posterior_gate_enabled() -> bool:
+    """True if SIBYL_TOURNAMENT_POSTERIOR_GATE is truthy — enables the ADR-016
+    carry-forward NIG posterior confidence floor in the auto-promote gate.
+
+    Default OFF: the gate is byte-identical to the point check until an operator
+    opts in (computing the posterior is harmless; *reading* it into the decision
+    is the behaviour change, so it ships dark)."""
+    return os.environ.get("SIBYL_TOURNAMENT_POSTERIOR_GATE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
 # Default leaderboard location — under data/research/ which is gitignored
 # for runtime state files (matches existing patterns like data/festina/).
 # The bare path is the equities legacy default, kept for backward compat
@@ -586,6 +600,11 @@ class Tournament:
     # ~0.18-0.34. 0.05 sits 3-4x above the hollow band and well below the
     # healthy band, so it rejects degeneracy without clipping real signal.
     AUTO_PROMOTE_MIN_PRED_STD = 0.05
+    # ADR-016: when SIBYL_TOURNAMENT_POSTERIOR_GATE is on, a leader must ALSO
+    # clear P(IC > baseline+delta) >= this family-wise confidence (Šidák-split
+    # across active challengers) under a carry-forward NIG posterior. Conjunctive
+    # with the IC point check below — it can only make promotion harder.
+    AUTO_PROMOTE_P_THRESHOLD = 0.90
 
     def is_auto_promotable(
         self,
@@ -595,6 +614,7 @@ class Tournament:
         streak_required: int | None = None,
         ic_delta_required: float | None = None,
         min_pred_std: float | None = None,
+        n_active: int | None = None,
     ) -> tuple[bool, str]:
         """Strict gate decision for one leaderboard entry.
 
@@ -632,6 +652,16 @@ class Tournament:
                 f"mean_ic {entry.mean_ic:.4f} below baseline+delta "
                 f"({baseline_ref:.4f}+{ic_delta_required:.4f})",
             )
+        # ADR-016 conjunctive posterior floor (dark by default). ADDS a
+        # confidence requirement on top of the IC point check above — never
+        # removes it — so the combined gate is provably never looser than today.
+        # A cold or errored posterior defers to the (already-passed) point check.
+        if _posterior_gate_enabled():
+            ok, _p, p_reason = self._posterior_floor(
+                entry, baseline_ref + ic_delta_required, n_active
+            )
+            if not ok:
+                return False, p_reason
         if entry.consecutive_lead_rounds < streak_required:
             return (
                 False,
@@ -648,6 +678,36 @@ class Tournament:
                 f"{min_pred_std:.4f} (hollow expert — pinned predictions)",
             )
         return True, "auto:strict_gates"
+
+    def _posterior_floor(
+        self, entry: LeaderboardEntry, bar: float, n_active: int | None
+    ) -> tuple[bool, float, str]:
+        """ADR-016 carry-forward NIG posterior confidence floor for one entry.
+
+        Reconstructs the posterior by folding this challenger's round history
+        (the persisted ``TournamentState.rounds`` SoT — no separate state) and
+        requires ``P(IC > bar) >= AUTO_PROMOTE_P_THRESHOLD`` Šidák-split across
+        the active roster. Fail-soft: any error (or a cold posterior) defers to
+        the already-passed point check, so a posterior fault can never move the
+        gate beyond today's behaviour.
+        """
+        try:
+            from sibyl.research import tournament_posteriors as _tp
+
+            rounds = [
+                (r.round_at, r.ic, r.n_observations) for r in self.rounds_for(entry.challenger_name)
+            ]
+            return _tp.posterior_confidence(
+                self.domain,
+                self._baseline_reference_ic(),
+                rounds,
+                bar=bar,
+                n_active=max(1, n_active or 1),
+                p_family=self.AUTO_PROMOTE_P_THRESHOLD,
+            )
+        except Exception:  # noqa: BLE001 — never let a posterior fault move the gate
+            logger.debug("posterior floor errored; deferring to point check", exc_info=True)
+            return True, float("nan"), "posterior_error:defer_to_point_check"
 
     def auto_promote_eligible(
         self,
@@ -673,6 +733,7 @@ class Tournament:
                 dsr_floor=dsr_floor,
                 streak_required=streak_required,
                 ic_delta_required=ic_delta_required,
+                n_active=len(leaderboard),
             )
             if not eligible:
                 decisions.append(

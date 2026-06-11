@@ -587,3 +587,45 @@ def test_foreign_owner_rejected(tmp_path: Path) -> None:
     with patch("sibyl.ipc.bridge.os.getuid", return_value=fake_uid):
         with pytest.raises(RuntimeError, match="owned by"):
             DXBridge(base_dir=str(ipc))
+
+
+class TestHmmRegimeToOcamlDirection:
+    """Python ``HMMRegimeDetector`` emits 0=bear, 1=neutral, 2=bull; OCaml
+    ``Regime.direction_of_int`` uses 0=Bull, 1=Neutral, 2=Bear (regime.ml:25).
+    The IPC boundary must mirror the ordinal: direction = 2 - regime, with
+    NaN/None/out-of-range coerced to Neutral (1)."""
+
+    def test_python_bear_maps_to_ocaml_bear(self):
+        from sibyl.ipc.bridge import hmm_regime_to_ocaml_direction
+
+        assert hmm_regime_to_ocaml_direction(0) == 2  # bear → OCaml Bear
+
+    def test_python_bull_maps_to_ocaml_bull(self):
+        from sibyl.ipc.bridge import hmm_regime_to_ocaml_direction
+
+        assert hmm_regime_to_ocaml_direction(2) == 0  # bull → OCaml Bull
+
+    def test_neutral_maps_to_neutral(self):
+        from sibyl.ipc.bridge import hmm_regime_to_ocaml_direction
+
+        assert hmm_regime_to_ocaml_direction(1) == 1
+
+    def test_float_input_coerced(self):
+        from sibyl.ipc.bridge import hmm_regime_to_ocaml_direction
+
+        assert hmm_regime_to_ocaml_direction(0.0) == 2
+
+    def test_none_is_neutral(self):
+        from sibyl.ipc.bridge import hmm_regime_to_ocaml_direction
+
+        assert hmm_regime_to_ocaml_direction(None) == 1
+
+    def test_nan_is_neutral(self):
+        from sibyl.ipc.bridge import hmm_regime_to_ocaml_direction
+
+        assert hmm_regime_to_ocaml_direction(float("nan")) == 1
+
+    def test_out_of_range_is_neutral(self):
+        from sibyl.ipc.bridge import hmm_regime_to_ocaml_direction
+
+        assert hmm_regime_to_ocaml_direction(7) == 1

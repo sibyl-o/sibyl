@@ -55,6 +55,21 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+def _regime_state_throttle_enabled() -> bool:
+    """SIBYL_REGIME_STATE_THROTTLE — overlay the nightly macro/credit/VIX regime
+    onto the per-signal HMM Kelly throttle via ``adjust_from_state``. Dark by
+    default; flag-off keeps the per-signal-HMM-only ``adjust()`` behaviour
+    byte-identical. (workstream-4: the live consumer of the nightly regime.)"""
+    import os
+
+    return os.environ.get("SIBYL_REGIME_STATE_THROTTLE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
 # Default production model directory (legacy — kept for config compat)
 DEFAULT_MODEL_DIR = "models/production/game_outcome_v2"
 
@@ -98,16 +113,19 @@ class KellyConfig:
     wasserstein_default_radius: float = 0.05
     wasserstein_min_radius: float = 0.01
 
-    # HMM regime-dependent Kelly caps: maps regime index (0=bull, 1=neutral,
-    # 2=bear) to max Kelly fraction.  Enables sizing smaller in bear
+    # HMM regime-dependent Kelly caps: maps regime index (0=bear, 1=neutral,
+    # 2=bull) to max Kelly fraction.  Enables sizing smaller in bear
     # regimes and larger in bull regimes for ~5-10% Sharpe improvement.
+    # NB: the index convention is the detector's (0=bear..2=bull); a prior
+    # default had these values inverted (bear getting the biggest cap).
     regime_kelly_caps: dict[int, float] | None = field(
-        default_factory=lambda: {0: 0.33, 1: 0.25, 2: 0.15}
+        default_factory=lambda: {0: 0.15, 1: 0.25, 2: 0.33}
     )
 
     # Wasserstein-Kelly radius scaling per regime: maps regime index to
-    # multiplier applied to the DRO radius.  Bear = larger radius (more
-    # conservative), bull = smaller (more aggressive).  None = no scaling.
+    # multiplier applied to the DRO radius (0=bear, 1=neutral, 2=bull).
+    # Bear (0) = larger radius (more conservative), bull (2) = smaller (more
+    # aggressive).  None = no scaling.
     regime_radius_multipliers: dict[int, float] | None = None
 
 
@@ -2042,6 +2060,31 @@ class DirectionalStrategy(TradingStrategy):
         total *= dp
         return total / (p_upper - p_lower)
 
+    def _nightly_regime_state(self) -> Any:
+        """Cached nightly ``RegimeState`` for the ``adjust_from_state`` throttle.
+
+        Returns ``None`` when ``SIBYL_REGIME_STATE_THROTTLE`` is off, the
+        snapshot is missing, or on any error (→ the per-signal ``adjust()`` path
+        runs unchanged). Loads ``data/regime/state.json`` at most every 300s so
+        the per-signal hot path never does disk I/O.
+        """
+        if not _regime_state_throttle_enabled():
+            return None
+        import time
+
+        now = time.monotonic()
+        if now - getattr(self, "_nightly_regime_ts", 0.0) < 300.0:
+            return getattr(self, "_nightly_regime", None)
+        try:
+            from sibyl.learning.regime_state import load_nightly_regime_state
+
+            state = load_nightly_regime_state()
+        except Exception:  # noqa: BLE001 — never let regime loading break sizing
+            state = None
+        self._nightly_regime = state
+        self._nightly_regime_ts = now
+        return state
+
     def _compute_quantity(
         self,
         model_prob: float,
@@ -2161,11 +2204,31 @@ class DirectionalStrategy(TradingStrategy):
         kelly_cap = self._config.kelly_fraction_cap
         if self._regime_tactics is not None and full_output is not None:
             hmm_regime = full_output.get("hmm_regime")
-            _, kelly_cap = self._regime_tactics.adjust(
-                self._config.min_edge_cents,
-                kelly_cap,
-                hmm_regime,
-            )
+            nightly = self._nightly_regime_state()
+            if nightly is not None:
+                # Overlay the nightly macro/credit/VIX regime on top of the
+                # per-signal HMM (which is more current for crypto). adjust_from_state
+                # compounds crisis/risk-off/panic Kelly reductions the per-signal
+                # adjust() can't see. Dark flag; merge keeps the live HMM authority.
+                from dataclasses import replace
+
+                merged_hmm = (
+                    int(hmm_regime)
+                    if hmm_regime is not None
+                    and not (isinstance(hmm_regime, float) and hmm_regime != hmm_regime)
+                    else nightly.hmm_regime
+                )
+                _, kelly_cap = self._regime_tactics.adjust_from_state(
+                    self._config.min_edge_cents,
+                    kelly_cap,
+                    replace(nightly, hmm_regime=merged_hmm),
+                )
+            else:
+                _, kelly_cap = self._regime_tactics.adjust(
+                    self._config.min_edge_cents,
+                    kelly_cap,
+                    hmm_regime,
+                )
 
         # Regime-dependent Kelly cap: absolute caps constrain further (take min)
         if self._config.regime_kelly_caps is not None and full_output is not None:

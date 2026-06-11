@@ -176,7 +176,7 @@ class VRPRegimeStrategy:
 
         Args:
             hmm_state: Dict from :meth:`HMMRegimeDetector.predict` containing
-                at minimum ``"hmm_regime"`` (float: 0=bull, 1=neutral, 2=bear).
+                at minimum ``"hmm_regime"`` (float: 0=bear, 1=neutral, 2=bull).
                 May also include ``"hmm_bull_prob"`` and ``"hmm_bear_prob"``.
             vrp_state: Current VRPState from :class:`VRPCalculator`.
 
