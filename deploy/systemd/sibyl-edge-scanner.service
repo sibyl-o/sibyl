@@ -5,6 +5,16 @@ StartLimitIntervalSec=300
 After=network-online.target
 Wants=network-online.target
 
+# On-demand, consumer-coupled. PartOf= ties this scanner's lifecycle to its
+# only consumer, sibyl-dx-deribit-paper.service: stopping/restarting the
+# consumer stops/restarts the scanner too. The consumer already pulls it in via
+# Wants=sibyl-edge-scanner.service, so the scanner runs ONLY while the consumer
+# is active. There is deliberately NO [Install] WantedBy below — the scanner
+# must NOT boot-autostart standalone: doing so burned ~3.3 cores for ~10 days
+# re-pricing the full Kalshi universe while the consumer sat inactive
+# (2026-06-11). Pricing is also result-cached now (prediction_cache_seconds).
+PartOf=sibyl-dx-deribit-paper.service
+
 # Persistent loop (poll_interval_seconds in config, default 30s) that
 # scans Kalshi/Polymarket/Deribit, computes per-contract edges using the
 # loaded ML models, and writes /tmp/sibyl-dx/{contract_edges,heartbeat}.json
@@ -34,5 +44,6 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-edge-scanner
 
-[Install]
-WantedBy=default.target
+# No [Install] section by design: this unit is started on-demand by its
+# consumer (sibyl-dx-deribit-paper.service Wants= it), never enabled to
+# boot-autostart standalone. See the PartOf= note in [Unit] above.
