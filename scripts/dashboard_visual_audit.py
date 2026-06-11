@@ -285,9 +285,9 @@ def _load_assertions(path: Path | None) -> dict[str, list[dict[str, Any]]]:
 
         pages:
           live:
-            - selector: "[data-widget-id=live-worklist] .widget-body"
+            - selector: "[data-widget-id=live-traders] .widget-body"
               min_chars: 20
-              label: "worklist body has content"
+              label: "what's-trading body has content"
             - selector: "[id=live-stat-strip] [data-stat]"
               min_count: 5
               label: "5 stat cards"
@@ -1037,7 +1037,10 @@ def main() -> int:
             # same as the abort path (one distinct "unreachable" alert) instead
             # of rc=1, which the runner reports as "audit script crashed".
             if CONNECTION_REFUSED_MARKER in str(exc):
-                print(f"[audit] {UNREACHABLE_MARKER}: base URL refused during seed goto.", file=sys.stderr)
+                print(
+                    f"[audit] {UNREACHABLE_MARKER}: base URL refused during seed goto.",
+                    file=sys.stderr,
+                )
                 browser.close()
                 return 0
             print(f"[audit] base URL unreachable: {exc}", file=sys.stderr)

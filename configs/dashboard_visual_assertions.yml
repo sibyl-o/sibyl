@@ -18,9 +18,14 @@
 
 pages:
   live:
-    - selector: "[data-widget-id=live-worklist] .widget-body"
+    # `live-worklist` was deleted in PR #685 (Live-page rewrite); the always-on
+    # money-first "What's trading" widget (live-traders) is its successor — it
+    # renders a header row even with zero books, so its body is reliably ≥20
+    # chars. (live-recs lives in a display:none section until there are pending
+    # recs, so a min_chars check there would flap — don't use it.)
+    - selector: "[data-widget-id=live-traders] .widget-body"
       min_chars: 20
-      label: "worklist body has content"
+      label: "what's-trading body has content"
 
     - selector: "[id=live-stat-strip] [data-stat]"
       min_count: 5

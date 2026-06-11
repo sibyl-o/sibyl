@@ -11,6 +11,7 @@ audited surface.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -18,7 +19,9 @@ from unittest.mock import MagicMock
 import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_PAGES_DIR = _REPO_ROOT / "src" / "sibyl" / "monitoring" / "static" / "portal" / "pages"
+_PORTAL_DIR = _REPO_ROOT / "src" / "sibyl" / "monitoring" / "static" / "portal"
+_PAGES_DIR = _PORTAL_DIR / "pages"
+_ASSERTIONS_YML = _REPO_ROOT / "configs" / "dashboard_visual_assertions.yml"
 
 
 def _expected_pages_sorted_pinned() -> list[str]:
@@ -316,3 +319,64 @@ def test_ensure_reachable_still_down_after_budget_aborts(visual_audit_module, mo
     expected_polls = max(1, mod.RESTART_RETRY_WAIT_S // mod.RESTART_PROBE_INTERVAL_S)
     assert len(slept) == expected_polls
     assert all(s == mod.RESTART_PROBE_INTERVAL_S for s in slept)
+
+
+# ─── Assertion-config widget-id staleness guard ─────────────────────────────
+#
+# The live page's `live-worklist` widget was deleted in PR #685 (Live-page
+# rewrite), but configs/dashboard_visual_assertions.yml kept asserting on it —
+# a selector that can never match, so the hourly visual audit flapped ok→warn
+# on every run. This guard keeps every `data-widget-id=...` referenced by the
+# assertions config grounded in a widget that actually ships in the portal
+# source, so a future widget rename/removal fails a fast unit test instead of
+# silently degrading the audit signal.
+
+_WIDGET_ID_IN_SELECTOR = re.compile(r"data-widget-id\s*=\s*['\"]?([A-Za-z0-9_-]+)")
+
+
+def _asserted_widget_ids() -> dict[str, set[str]]:
+    """Map page-name → set of widget-ids referenced in its assertion selectors."""
+    import yaml
+
+    data = yaml.safe_load(_ASSERTIONS_YML.read_text(encoding="utf-8")) or {}
+    pages = data.get("pages") or {}
+    out: dict[str, set[str]] = {}
+    for page, checks in pages.items():
+        ids: set[str] = set()
+        for check in checks or []:
+            selector = str(check.get("selector", ""))
+            ids.update(_WIDGET_ID_IN_SELECTOR.findall(selector))
+        if ids:
+            out[page] = ids
+    return out
+
+
+def _shipped_widget_ids() -> set[str]:
+    """Every `data-widget-id="..."` attribute present anywhere in the portal source."""
+    ids: set[str] = set()
+    pat = re.compile(r"data-widget-id\s*=\s*['\"]([A-Za-z0-9_-]+)['\"]")
+    for path in _PORTAL_DIR.rglob("*.html"):
+        ids.update(pat.findall(path.read_text(encoding="utf-8")))
+    return ids
+
+
+def test_asserted_widget_ids_exist_in_portal_source() -> None:
+    """Every widget-id referenced in dashboard_visual_assertions.yml must ship.
+
+    A selector against a deleted widget can never match → a permanent
+    assertion failure that flaps the hourly visual audit ok→warn (the #685
+    `live-worklist` staleness). Catch it here, not in production.
+    """
+    shipped = _shipped_widget_ids()
+    assert shipped, "found no data-widget-id attributes in the portal source — globbing broke?"
+
+    missing: dict[str, set[str]] = {}
+    for page, ids in _asserted_widget_ids().items():
+        gone = {wid for wid in ids if wid not in shipped}
+        if gone:
+            missing[page] = gone
+
+    assert not missing, (
+        "dashboard_visual_assertions.yml references widget-ids absent from the "
+        f"portal source (deleted/renamed?): {missing}"
+    )
