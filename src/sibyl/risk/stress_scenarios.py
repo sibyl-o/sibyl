@@ -33,6 +33,16 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+
+def _dcc_stress_corr_enabled() -> bool:
+    """SIBYL_DCC_STRESS_CORR — use a DCC time-varying conditional correlation in
+    the stress scenarios instead of the static Spearman matrix. Dark by default;
+    falls back to Spearman on any degeneracy. (workstream-4)"""
+    import os
+
+    return os.environ.get("SIBYL_DCC_STRESS_CORR", "").strip().lower() in ("1", "true", "yes")
+
+
 # Known historical crisis approximate window sizes (trading days).
 # Used as fallback window lengths when replaying named events.
 _HISTORICAL_WINDOWS: dict[str, int] = {
@@ -307,6 +317,17 @@ class StressScenarioGenerator:
             # Ensure symmetry
             corr = (corr + corr.T) / 2.0
             np.fill_diagonal(corr, 1.0)
+
+            # workstream-4 (dark, SIBYL_DCC_STRESS_CORR): swap the static Spearman
+            # correlation for a DCC time-varying conditional correlation — richer
+            # joint co-movement under stress, monotone-safe for the CVaR floor.
+            # Falls back to this Spearman matrix on any degeneracy. Off by default.
+            if _dcc_stress_corr_enabled():
+                from sibyl.risk.dcc import dcc_correlation
+
+                dyn = dcc_correlation(returns)
+                if dyn is not None:
+                    corr = dyn
 
         # 2. Stress correlation toward 1
         stressed_corr = self._stress_correlation(corr, self.config.correlation_stress)
