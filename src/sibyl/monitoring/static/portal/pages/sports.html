@@ -309,6 +309,26 @@
   #sports-page .sp-tstart[data-state="done"] { color: var(--sp-text-dim); }
   #sports-page .sp-tstart[data-state="imminent"] { color: var(--sp-amber); }
 
+  /* finished games — dim the row + drop a "finished" divider above the DONE
+     block (default status-grouped sort). See deriveStatus() + dashboard audit
+     2026-06-09 finding #7. */
+  #sports-page .sp-table tbody tr.row[data-derived-status="done"] { opacity: 0.42; }
+  #sports-page .sp-table tbody tr.row[data-derived-status="done"]:hover { opacity: 0.72; }
+  #sports-page .sp-table tbody tr.finished-divider td {
+    padding: 3px 8px;
+    text-align: left;
+    background: rgba(0, 0, 0, 0.28);
+    border-top: 1px solid var(--sp-grid-strong);
+    border-bottom: 1px solid var(--sp-grid-strong);
+  }
+  #sports-page .sp-finished-label {
+    font-family: var(--sp-mono);
+    font-size: 8.5px;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: var(--sp-text-dim);
+  }
+
   /* ASK / SBK / MDL — primary number columns */
   #sports-page .sp-num { color: var(--sp-text); }
   #sports-page .sp-num.dim { color: var(--sp-text-dim); }
@@ -568,9 +588,11 @@
 
   const _state = {
     snapshot: null,
-    sort: { nhl: { key: "edge_vs_reference_cents", dir: "desc" },
-            mlb: { key: "edge_vs_reference_cents", dir: "desc" },
-            nfl: { key: "edge_vs_reference_cents", dir: "desc" } },
+    // Default order groups by time-derived status (LIVE → scheduled → DONE);
+    // see sortOpportunities. Clicking a column header overrides per-domain.
+    sort: { nhl: { key: "_status_group", dir: "asc" },
+            mlb: { key: "_status_group", dir: "asc" },
+            nfl: { key: "_status_group", dir: "asc" } },
     expanded: new Set(),
   };
   let _countdownTimer = null;
@@ -823,7 +845,16 @@
 
     // body
     const tbody = document.createElement("tbody");
-    opps.forEach(op => {
+    const grouped = _state.sort[domain].key === "_status_group";
+    const now = Date.now();
+    let dividerDone = false;
+    opps.forEach((op, i) => {
+      // In the default status-grouped order, drop a "finished" divider above the
+      // first DONE row (which sorts last) so live/upcoming games read first.
+      if (grouped && !dividerDone && deriveStatus(op, now) === "done") {
+        if (i > 0) tbody.appendChild(buildFinishedDivider());
+        dividerDone = true;
+      }
       const expanded = _state.expanded.has(op.contract_id);
       const row = buildRow(domain, op, expanded);
       tbody.appendChild(row);
@@ -834,10 +865,25 @@
     return wrap;
   }
 
+  function buildFinishedDivider() {
+    const tr = document.createElement("tr");
+    tr.className = "finished-divider";
+    const td = document.createElement("td");
+    td.colSpan = COLUMNS.length;
+    td.innerHTML = `<span class="sp-finished-label">finished</span>`;
+    tr.appendChild(td);
+    return tr;
+  }
+
   function buildRow(domain, op, expanded) {
     const tr = document.createElement("tr");
     tr.className = "row" + (expanded ? " expanded" : "");
     tr.dataset.contract = op.contract_id;
+    // Time-derived status drives dimming of finished rows (CSS keys off this).
+    tr.dataset.derivedStatus = deriveStatus(op, Date.now());
+    // uniform_prior = futures placeholder (no trained model). Its 0.5 "model"
+    // prob is meaningless, so Mdl / model-derived edge pips / EV all em-dash.
+    const isUniform = op.model_notes === "uniform_prior";
 
     // 1. status rail
     const railTd = document.createElement("td");
@@ -871,9 +917,9 @@
     sTd.innerHTML = formatProbCell(op.reference_prob);
     tr.appendChild(sTd);
 
-    // 6. Model implied
+    // 6. Model implied — em-dash for the uniform_prior placeholder (no model)
     const mdlTd = document.createElement("td");
-    mdlTd.innerHTML = formatProbCell(op.model_prob);
+    mdlTd.innerHTML = isUniform ? `<span class="sp-num dim">—</span>` : formatProbCell(op.model_prob);
     tr.appendChild(mdlTd);
 
     // 7. Triple edge cell
@@ -889,10 +935,13 @@
       : `<span class="sp-num" style="color:${eRef>0?'var(--sp-pos)':eRef<0?'var(--sp-neg)':'var(--sp-text-dim)'}">${(eRef>0?'+':'')}${eRef.toFixed(1)}</span>`;
     tr.appendChild(dTd);
 
-    // 9. EV %
+    // 9. EV % — gated on the SAME reference availability as EV ¢ (col 8) so the
+    // two columns stay source-consistent: futures rows (no sportsbook ref, and
+    // the uniform_prior placeholder) show em-dash in both. See audit finding #8.
     const evTd = document.createElement("td");
     const ev = op.ev_per_dollar;
-    evTd.innerHTML = (ev == null)
+    const evShown = op.edge_vs_reference_cents != null && ev != null && !isNaN(ev);
+    evTd.innerHTML = (!evShown)
       ? `<span class="sp-num dim">—</span>`
       : `<span class="sp-num" style="color:${ev>0?'var(--sp-pos)':ev<0?'var(--sp-neg)':'var(--sp-text-dim)'}">${(ev>0?'+':'')}${(ev*100).toFixed(1)}%</span>`;
     tr.appendChild(evTd);
@@ -942,45 +991,116 @@
     return span;
   }
 
+  // ────────────────────────────────────────────────────────────────
+  // TIME-AWARE STATUS
+  //
+  // The server stamps op.status once at scan time; the snapshot then ages on
+  // the client (the cache only refreshes at dashboard boot). So a game that was
+  // "scheduled" at scan time used to render LIVE forever once its start passed,
+  // and a finished game never flipped to DONE. deriveStatus() re-derives the
+  // status from starts_at on every render + ticker pass:
+  //   now < start                              → scheduled (T-Xh; imminent <30m)
+  //   start ≤ now < start + duration           → live
+  //   now ≥ start + duration, or past closes_at → done
+  // Duration is per-domain (MLB/NHL ~4h, mirroring the scanners; NFL ~3.5h).
+  // See docs/dashboard_audit_2026-06-09.md finding #7.
+  // ────────────────────────────────────────────────────────────────
+  function startMsOf(op) {
+    if (op.starts_at_ms != null) return op.starts_at_ms;
+    if (op.starts_at) {
+      const t = new Date(op.starts_at).getTime();
+      return isNaN(t) ? null : t;
+    }
+    return null;
+  }
+
+  function gameDurationMs(domain) {
+    // Mirrors the scanner-side windows: MLB/NHL settle ~4h after start
+    // (mlb.py:500 / nhl.py:565); NFL games run ~3.5h.
+    return (String(domain || "").toLowerCase() === "nfl") ? 3.5 * 3600 * 1000 : 4 * 3600 * 1000;
+  }
+
+  // Core derivation from raw milliseconds — shared by deriveStatus (op-based,
+  // used at render/sort/rail) and the countdown ticker (DOM-dataset-based).
+  function statusFromMs(startMs, durMs, closesMs, serverStatus, now) {
+    if (startMs == null || isNaN(startMs)) {
+      if (serverStatus === "in_progress") return "live";
+      if (serverStatus === "completed" || serverStatus === "settled") return "done";
+      return "unknown";
+    }
+    if (now < startMs) return "scheduled";
+    if (closesMs != null && !isNaN(closesMs) && now > closesMs) return "done";
+    if (now < startMs + durMs) return "live";
+    return "done";
+  }
+
+  function deriveStatus(op, now) {
+    if (now == null) now = Date.now();
+    const closesMs = op.closes_at ? new Date(op.closes_at).getTime() : null;
+    return statusFromMs(startMsOf(op), gameDurationMs(op.domain), closesMs, op.status, now);
+  }
+
+  // Sort/transition group for a derived status: live(0) → scheduled(1) → done(2).
+  function statusGroupRank(status) {
+    return (status === "live") ? 0 : (status === "done") ? 2 : 1;
+  }
+
+  // Best available edge (reference first, then model-vs-market) for tiebreaks.
+  function bestEdgeOf(op) {
+    const e = (op.edge_vs_reference_cents != null) ? op.edge_vs_reference_cents
+            : (op.edge_vs_market_cents != null) ? op.edge_vs_market_cents : null;
+    return (e == null || isNaN(e)) ? -Infinity : e;
+  }
+
+  // Paint a T- cell's text/state for a derived status. Strips the ticker
+  // datasets once DONE so a finished game stops being re-processed.
+  function paintTimeCell(el, status, startMs, now) {
+    if (status === "live") {
+      el.textContent = "LIVE";
+      el.dataset.state = "live";
+    } else if (status === "done") {
+      el.textContent = "DONE";
+      el.dataset.state = "done";
+      delete el.dataset.startMs;
+      delete el.dataset.durMs;
+      delete el.dataset.closesMs;
+    } else if (status === "unknown" || startMs == null) {
+      el.textContent = "—";
+      el.dataset.state = "unknown";
+    } else {
+      const delta = Math.max(0, startMs - now);
+      el.textContent = "T-" + fmtCountdown(delta);
+      el.dataset.state = (delta < 30 * 60 * 1000) ? "imminent" : "scheduled";
+    }
+  }
+
   function buildTimeCell(op) {
     const span = document.createElement("span");
     span.className = "sp-tstart";
-    const startMs = op.starts_at_ms != null ? op.starts_at_ms
-                  : op.starts_at ? new Date(op.starts_at).getTime() : null;
-
-    if (op.status === "in_progress") {
-      span.textContent = "LIVE";
-      span.dataset.state = "live";
-      return span;
+    const now = Date.now();
+    const startMs = startMsOf(op);
+    const closesMs = op.closes_at ? new Date(op.closes_at).getTime() : null;
+    // Stash what the 30s ticker needs to re-derive status in place so a game
+    // can flip scheduled → LIVE → DONE without a re-fetch.
+    if (startMs != null) {
+      span.dataset.startMs = String(startMs);
+      span.dataset.durMs = String(gameDurationMs(op.domain));
+      if (closesMs != null && !isNaN(closesMs)) span.dataset.closesMs = String(closesMs);
     }
-    if (op.status === "completed" || op.status === "settled") {
-      span.textContent = "DONE";
-      span.dataset.state = "done";
-      return span;
-    }
-    if (startMs == null) {
-      span.textContent = "—";
-      span.dataset.state = "unknown";
-      return span;
-    }
-    const deltaMs = startMs - Date.now();
-    if (deltaMs <= 0) {
-      span.textContent = "LIVE";
-      span.dataset.state = "live";
-      return span;
-    }
-    span.textContent = "T-" + fmtCountdown(deltaMs);
-    span.dataset.state = (deltaMs < 30 * 60 * 1000) ? "imminent" : "scheduled";
-    span.dataset.startMs = String(startMs);
+    paintTimeCell(span, deriveStatus(op, now), startMs, now);
     return span;
   }
 
   function buildEdgesCell(op) {
+    const isUniform = op.model_notes === "uniform_prior";
     const wrap = document.createElement("span");
     wrap.className = "sp-edges";
+    // K↔S is reference-vs-Kalshi (model-independent). K↔M and M↔S both lean on
+    // the model probability, which is a meaningless 0.5 placeholder for
+    // uniform_prior futures — suppress those so a fake edge can't show.
     wrap.appendChild(buildEdgePip("K↔S", op.edge_vs_reference_cents));
-    wrap.appendChild(buildEdgePip("K↔M", op.edge_vs_market_cents));
-    wrap.appendChild(buildEdgePip("M↔S", deriveEdgeMS(op)));
+    wrap.appendChild(buildEdgePip("K↔M", isUniform ? null : op.edge_vs_market_cents));
+    wrap.appendChild(buildEdgePip("M↔S", isUniform ? null : deriveEdgeMS(op)));
     return wrap;
   }
 
@@ -1130,6 +1250,26 @@
   // SORT
   // ────────────────────────────────────────────────────────────────
   function sortOpportunities(opps, sort) {
+    // Default order: group by time-derived status (LIVE → scheduled → DONE),
+    // scheduled ascending by start, with best-edge then OI as tiebreaks. A
+    // column-header click sets sort.key to a real column and falls through.
+    if (sort.key === "_status_group") {
+      const now = Date.now();
+      opps.sort((a, b) => {
+        const ga = statusGroupRank(deriveStatus(a, now));
+        const gb = statusGroupRank(deriveStatus(b, now));
+        if (ga !== gb) return ga - gb;
+        const sa = startMsOf(a), sb = startMsOf(b);
+        const an = (sa == null), bn = (sb == null);
+        if (!an && !bn && sa !== sb) return sa - sb;   // soonest start first
+        if (an && !bn) return 1;
+        if (!an && bn) return -1;
+        const de = bestEdgeOf(b) - bestEdgeOf(a);       // higher edge first
+        if (de !== 0) return de;
+        return (b.open_interest || 0) - (a.open_interest || 0);
+      });
+      return;
+    }
     const key = sort.key;
     const dir = sort.dir === "asc" ? 1 : -1;
     const accessor = (op) => {
@@ -1166,8 +1306,9 @@
   // HELPERS
   // ────────────────────────────────────────────────────────────────
   function railQuality(op) {
-    if (op.status === "in_progress") return "live";
-    if (op.status === "completed" || op.status === "settled") return "dead";
+    const st = deriveStatus(op, Date.now());
+    if (st === "live") return "live";
+    if (st === "done") return "dead";
     const eRef = op.edge_vs_reference_cents;
     const eMkt = op.edge_vs_market_cents;
     // Use reference edge primarily; fall back to model-vs-market.
@@ -1251,21 +1392,28 @@
   function startCountdownTicker() {
     if (_countdownTimer) clearInterval(_countdownTimer);
     _countdownTimer = setInterval(() => {
-      // Update visible countdown cells in place.
+      const now = Date.now();
+      let transitioned = false;
+      // Re-derive each live/upcoming cell in place. A game that crosses its
+      // start (scheduled → LIVE) or its end (LIVE → DONE) flips here — fixing
+      // the old bug where the ticker only ever flipped T-x → LIVE, so a
+      // finished game pulsed LIVE forever.
       document.querySelectorAll('#sports-page .sp-tstart[data-start-ms]').forEach(el => {
         const startMs = parseInt(el.dataset.startMs, 10);
         if (!startMs) return;
-        const delta = startMs - Date.now();
-        if (delta <= 0) {
-          el.textContent = "LIVE";
-          el.dataset.state = "live";
-          delete el.dataset.startMs;
-        } else {
-          el.textContent = "T-" + fmtCountdown(delta);
-          el.dataset.state = (delta < 30 * 60 * 1000) ? "imminent" : "scheduled";
-        }
+        const durMs = el.dataset.durMs ? parseInt(el.dataset.durMs, 10) : 4 * 3600 * 1000;
+        const closesMs = el.dataset.closesMs ? parseInt(el.dataset.closesMs, 10) : null;
+        const prevState = el.dataset.state;
+        const prevGroup = statusGroupRank(prevState === "live" ? "live"
+                            : prevState === "done" ? "done" : "scheduled");
+        const status = statusFromMs(startMs, durMs, closesMs, null, now);
+        paintTimeCell(el, status, startMs, now);
+        if (statusGroupRank(status) !== prevGroup) transitioned = true;
       });
-      // Also tick last-updated label.
+      // A status-group change reorders rows + flips the rail/divider, so do a
+      // full re-render (cheap; expansion state is preserved via _state.expanded).
+      if (transitioned) { renderAll(); return; }
+      // Otherwise just tick the last-updated label.
       const luEl = document.getElementById("sp-last-updated");
       if (luEl && _state.snapshot) {
         const ageS = computeAge(_state.snapshot.last_updated);

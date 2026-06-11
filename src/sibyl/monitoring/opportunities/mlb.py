@@ -228,7 +228,16 @@ class MLBOpportunityScanner:
             return None
 
         model_prob = full.get("probability")
-        if model_prob is None or model_prob <= 0 or model_prob >= 1:
+        # MLB futures (world_series/pennant/division) have no trained model, so
+        # the branch above hardcodes a uniform 0.5 placeholder. Letting that 0.5
+        # flow into compute_edges produced absurd dashboard numbers — a 1-2¢ ask
+        # vs a 50% "model" rendered +2400-4900% EV and a fake +48¢ K↔M edge.
+        # Emit the row for visibility but drop the probability to None so the
+        # derived edge/EV metrics stay None and the Sports page renders Mdl /
+        # edges / EV as em-dash. See docs/dashboard_audit_2026-06-09.md finding #6.
+        if full.get("model_type") == "uniform_prior":
+            model_prob = None
+        elif model_prob is None or model_prob <= 0 or model_prob >= 1:
             return None
 
         # Reference (sportsbook) — only for game-level moneylines with
@@ -280,7 +289,7 @@ class MLBOpportunityScanner:
             yes_last_cents=last,
             volume=int(market.get("volume", 0) or 0),
             open_interest=float(market.get("open_interest_fp") or market.get("open_interest") or 0),
-            model_prob=float(model_prob),
+            model_prob=float(model_prob) if model_prob is not None else None,
             model_confidence=float(full.get("confidence", 0.0) or 0.0),
             model_prob_lower=full.get("prob_lower"),
             model_prob_upper=full.get("prob_upper"),
