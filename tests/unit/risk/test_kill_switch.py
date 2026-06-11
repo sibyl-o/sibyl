@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from sibyl.risk.kill_switch import KillSwitch, KillSwitchConfig
+from sibyl.risk.kill_switch import (
+    KillSwitch,
+    KillSwitchConfig,
+    KillSwitchEvent,
+    format_trigger_metric,
+)
 
 
 class TestKillSwitchInit:
@@ -323,6 +328,71 @@ class TestEventHistory:
         assert "equity=$900.00" in repr_str
 
 
+class TestTriggerMetricRendering:
+    """``format_trigger_metric`` honors each reason's metric semantics.
+
+    Regression for the recurring "300%/300%" misread: a
+    ``reconciliation_escalation`` trip carries value==threshold==3 — a
+    consecutive-round COUNT, not a fraction. The old blanket ``:.2%`` rendered
+    that structural identity as a bogus 300% breach in logs and the gmk
+    anomaly-triage lessons, confounding triage of this benign cluster
+    (OPS_TICKET #1460 and siblings). Counts must render as plain integers;
+    genuine fraction reasons (daily_loss/drawdown) must keep the percent form.
+    """
+
+    def test_count_reasons_render_as_integers(self):
+        for reason in (
+            "reconciliation_escalation",
+            "consecutive_errors",
+            "velocity_losing_streak",
+        ):
+            assert format_trigger_metric(reason, 3.0) == "3"
+            assert format_trigger_metric(reason, 10.0) == "10"
+
+    def test_fraction_reasons_keep_percent(self):
+        assert format_trigger_metric("daily_loss", 0.05) == "5.00%"
+        assert format_trigger_metric("drawdown", 0.123) == "12.30%"
+        assert format_trigger_metric("rolling_realized_loss", 0.08) == "8.00%"
+
+    def test_ratio_reason_renders_as_decimal(self):
+        assert format_trigger_metric("velocity_low_sharpe", 0.42) == "0.42"
+        assert format_trigger_metric("velocity_low_sharpe", -0.5) == "-0.50"
+
+    def test_unknown_reason_defaults_to_percent(self):
+        # Manual halts (value==threshold==0) and any future reason fall through
+        # to the percent form — preserves pre-existing behavior.
+        assert format_trigger_metric("manual: operator", 0.0) == "0.00%"
+
+    def test_reconciliation_escalation_repr_is_not_300_percent(self):
+        # The exact shape that recurred on gmk (anomaly 5833: equity $9,352.59,
+        # 6 open positions, value==threshold==3).
+        event = KillSwitchEvent(
+            reason="reconciliation_escalation",
+            trigger_value=3.0,
+            threshold=3.0,
+            equity_at_trigger_cents=935_259,
+            peak_equity_cents=1_000_000,
+            positions_open=6,
+            orders_open=0,
+        )
+        repr_str = repr(event)
+        assert "value=3, threshold=3" in repr_str
+        assert "300.00%" not in repr_str
+        assert "equity=$9352.59" in repr_str
+
+    def test_daily_loss_repr_still_percent(self):
+        event = KillSwitchEvent(
+            reason="daily_loss",
+            trigger_value=0.05,
+            threshold=0.04,
+            equity_at_trigger_cents=90_000,
+            peak_equity_cents=100_000,
+            positions_open=0,
+            orders_open=0,
+        )
+        assert "value=5.00%, threshold=4.00%" in repr(event)
+
+
 # ============================================================
 # Crash recovery: snapshot / restore
 # ============================================================
@@ -623,8 +693,6 @@ class TestRebaseForPaperReset:
         comparison. The trigger path is never entered. Mirrors the audit
         contract: paper-mode reset must not produce phantom trip events
         in sibyl_events."""
-        from sibyl.risk.kill_switch import KillSwitchEvent
-
         tripped = self._make_tripped_ks()
         snap = tripped.snapshot_state()
 

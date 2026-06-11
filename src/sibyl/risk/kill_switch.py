@@ -94,6 +94,47 @@ class KillSwitchConfig:
             )
 
 
+# ── trigger-metric rendering ──────────────────────────────────────────────
+# ``KillSwitchEvent.trigger_value`` / ``threshold`` are a semantic UNION (see
+# the field comment): a FRACTION for loss/drawdown reasons (0.05 == 5%), a raw
+# COUNT for the escalation / streak / error reasons (3 consecutive rounds), and
+# a RATIO (Sharpe) for the velocity-sharpe reason. Formatting every reason with
+# ``:.2%`` mislabels the count reasons — a ``reconciliation_escalation`` trip
+# fires the first time ``consecutive >= threshold`` so value == threshold, and
+# ``:.2%`` renders that structural identity as a bogus "300%/300%" breach. That
+# misread has confounded operator/LLM triage of this benign cluster repeatedly
+# since 2026-05-14. Render per-semantic so logs and the gmk anomaly-triage
+# lessons read the trip correctly. Presentation ONLY — this changes no trigger
+# condition, threshold, or gate.
+
+#: Reasons whose value/threshold are raw counts (consecutive rounds/days/errors).
+_COUNT_METRIC_REASONS: frozenset[str] = frozenset(
+    {
+        "reconciliation_escalation",
+        "consecutive_errors",
+        "velocity_losing_streak",
+    }
+)
+#: Reasons whose value is a ratio (e.g. rolling Sharpe) — decimals, no percent.
+_RATIO_METRIC_REASONS: frozenset[str] = frozenset({"velocity_low_sharpe"})
+
+
+def format_trigger_metric(reason: str, value: float) -> str:
+    """Render a :class:`KillSwitchEvent` ``trigger_value``/``threshold`` for
+    humans, honoring the reason's metric semantics.
+
+    Count reasons → plain integer (``"3"``); ratio reasons → 2 decimals
+    (``"0.42"``); everything else (loss/drawdown fractions, manual halts) keeps
+    the percent form (``"5.00%"``). See the module note above for why a blanket
+    ``:.2%`` is wrong for the count reasons.
+    """
+    if reason in _COUNT_METRIC_REASONS:
+        return f"{value:.0f}"
+    if reason in _RATIO_METRIC_REASONS:
+        return f"{value:.2f}"
+    return f"{value:.2%}"
+
+
 @dataclass
 class KillSwitchEvent:
     """Record of a kill switch activation."""
@@ -110,7 +151,8 @@ class KillSwitchEvent:
     def __repr__(self) -> str:
         return (
             f"KillSwitchEvent(reason={self.reason}, "
-            f"value={self.trigger_value:.2%}, threshold={self.threshold:.2%}, "
+            f"value={format_trigger_metric(self.reason, self.trigger_value)}, "
+            f"threshold={format_trigger_metric(self.reason, self.threshold)}, "
             f"equity=${self.equity_at_trigger_cents / 100:.2f})"
         )
 
@@ -680,10 +722,10 @@ class KillSwitch:
         self._events.append(event)
 
         logger.critical(
-            "KILL SWITCH TRIGGERED: %s (value=%.2f%%, threshold=%.2f%%, equity=$%.2f)",
+            "KILL SWITCH TRIGGERED: %s (value=%s, threshold=%s, equity=$%.2f)",
             reason,
-            value * 100 if value < 1 else value,
-            threshold * 100 if threshold < 1 else threshold,
+            format_trigger_metric(reason, value),
+            format_trigger_metric(reason, threshold),
             self._current_equity_cents / 100,
         )
 
