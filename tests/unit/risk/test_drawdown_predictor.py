@@ -12,6 +12,21 @@ from sibyl.risk.drawdown_predictor import (
     DrawdownPredictorConfig,
 )
 
+# Every test here trains a real XGBClassifier. Each train is sub-second in
+# isolation (conftest pins SIBYL_TEST_MODE=1 → n_estimators=10 and
+# OMP_NUM_THREADS=1), but under pytest-xdist (-n 4) on a box contended by
+# concurrent sessions the workers starve of cores and individual trains blow
+# even a 180s timeout — spurious red unrelated to the code under test. Raising
+# the timeout further is the wrong axis (it only delays detection of a real
+# hang); the fix is to stop these trains from running 4-at-a-time. Two markers:
+#   • `serial` → the runner executes these on a single worker (`-n 0`), the
+#     configuration that runs green even under heavy external load (CI's
+#     nightly.yml and pre-push's pytest_changed.sh both split serial out of the
+#     `-n 4` pass). This removes the worker-vs-worker XGBoost contention.
+#   • `slow`   → the root conftest grants every `slow` test timeout(180),
+#     headroom for the single-worker pass under external load.
+pytestmark = [pytest.mark.slow, pytest.mark.serial]
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

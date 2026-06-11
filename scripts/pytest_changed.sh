@@ -76,16 +76,28 @@ mapfile -t unique_dirs < <(printf '%s\n' "${test_dirs[@]}" | sort -u)
 
 echo "  pytest_changed: ${#unique_dirs[@]} dir(s) — ${unique_dirs[*]}"
 
-# pytest exit code 5 == "no tests collected" — happens when a scoped dir holds
-# only integration tests (filtered out by -m 'not integration'). Treat it as a
-# no-op pass, matching the "pre-push stays green when there's nothing to run"
-# intent documented above.
+# Two passes, mirroring CI (.github/workflows/nightly.yml): `serial`-marked
+# tests run on a single worker (-n 0); everything else runs under the addopts
+# -n 4. Serial tests are marked because they MUST NOT share an xdist worker —
+# either process-state contamination, or (drawdown_predictor) XGBoost trains
+# that starve each other for cores under xdist on a contended box. The old
+# single -n 4 pass ran serial tests in parallel anyway, reintroducing exactly
+# the flake the marker exists to prevent.
+#
+# pytest exit code 5 == "no tests collected" — happens when the scoped dirs hold
+# nothing matching a marker expression (e.g. no serial tests, or only
+# integration tests). Treat it as a no-op pass, matching the "pre-push stays
+# green when there's nothing to run" intent documented above.
 set +e
-uv run pytest "${unique_dirs[@]}" -q -m 'not integration'
-rc=$?
+uv run pytest "${unique_dirs[@]}" -q -m 'not integration and not serial'
+par_rc=$?
+uv run pytest "${unique_dirs[@]}" -q -m 'not integration and serial' -n 0
+ser_rc=$?
+[[ $par_rc -eq 5 ]] && par_rc=0
+[[ $ser_rc -eq 5 ]] && ser_rc=0
 set -e
-if [[ $rc -eq 5 ]]; then
-    echo "  pytest_changed: no non-integration tests in ${unique_dirs[*]} — skipping"
-    exit 0
+
+if [[ $par_rc -ne 0 ]]; then
+    exit "$par_rc"
 fi
-exit "$rc"
+exit "$ser_rc"
