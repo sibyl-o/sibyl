@@ -2912,6 +2912,12 @@ def create_app(project_root: Path | None = None) -> Any:
             if s["version"] in deprecated:
                 continue
             domain = s.get("domain", "unknown")
+            # Equities books are read authoritatively from the value ledgers
+            # below (audit 2026-06-09 F#20): their holdings use a
+            # {shares, entry_price} schema this fills_fifo loop can't size, and
+            # their nav series would be pooled twice if also taken from here.
+            if domain == "equities":
+                continue
             # Each paper state represents a strategy with open positions
             for _cid, pos in (s.get("positions") or {}).items():
                 if isinstance(pos, dict):
@@ -2944,6 +2950,59 @@ def create_app(project_root: Path | None = None) -> Any:
             ]
             if strat_equity:
                 per_strategy_equity.append(strat_equity)
+
+        # Equities value books — the dominant paper book (~6 × ~$25k NAV), and
+        # the one the loop above can't see. PR #683 repointed the value strategy
+        # to data/equities_value_*ledger.json, whose holdings carry
+        # {shares, entry_price, entry_date} (no fills_fifo) and whose equity is a
+        # dollar NAV rather than a paper-state checkpoint, so VaR/stress/
+        # concentration/domain-exposure saw only the ~$852 of priced
+        # prediction-market contracts (audit 2026-06-09 F#20). Read the ledgers
+        # directly. The single glob matches both the horizon ledgers
+        # (equities_value_<H>d_ledger.json) and the bare 252d book
+        # (equities_value_ledger.json — '*' matches the empty horizon token).
+        eq_data_dir = reader.project_root / "data"
+        for ledger_path in sorted(eq_data_dir.glob("equities_value_*ledger.json")):
+            try:
+                raw = json.loads(ledger_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            # (a) One VaR position per holding. value = shares × mark; the ledger
+            #     persists only entry_price (cost basis), so prefer any live mark
+            #     and fall back to entry_price. Cents — never floats-for-money.
+            holdings = raw.get("holdings") or {}
+            if isinstance(holdings, dict):
+                for _ticker, lot in holdings.items():
+                    if not isinstance(lot, dict):
+                        continue
+                    try:
+                        shares = float(lot.get("shares") or 0.0)
+                    except (TypeError, ValueError):
+                        continue
+                    mark = lot.get("mark") or lot.get("mark_price") or lot.get("entry_price") or 0.0
+                    try:
+                        price = float(mark)
+                    except (TypeError, ValueError):
+                        continue
+                    if shares == 0.0 or price <= 0.0:
+                        continue
+                    positions.append(
+                        {
+                            "value_cents": round(abs(shares) * price * 100),
+                            "domain": "equities",
+                        }
+                    )
+            # (b) nav_history → one pooled equity series (cents) for VaR. nav is
+            #     in dollars; ×100 → cents. One ledger == one strategy curve.
+            nav_series: list[int | float] = [
+                round(float(h["nav"]) * 100)
+                for h in (raw.get("nav_history") or [])
+                if isinstance(h, dict) and isinstance(h.get("nav"), (int, float))
+            ]
+            if len(nav_series) > 1:
+                per_strategy_equity.append(nav_series)
 
         report = risk_analyzer.daily_report(
             positions, equity_series_by_strategy=per_strategy_equity or None

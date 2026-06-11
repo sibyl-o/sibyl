@@ -2388,3 +2388,90 @@ class TestEquitiesHorizons:
         assert horizons[30]["equity_cents"] == 2_503_406
         # Sorted ascending by horizon.
         assert [h["horizon_days"] for h in body["horizons"]] == [30, 252]
+
+
+class TestRiskSeriesEquitiesLedgers:
+    """Audit 2026-06-09 F#20: /api/portal/risk/series must plot the equities
+    value books (data/equities_value_*ledger.json), whose dollar NAV lives
+    outside the paper_*_state.json checkpoints the equity-curves panel globs.
+    Before the fix only the retired Alpaca-mirror stub showed (a 1-pt tile)."""
+
+    def _write_value_ledger(
+        self,
+        project_root: Path,
+        name: str,
+        *,
+        navs: list[float],
+        max_holding_days: int,
+    ) -> None:
+        # nav_history with recent (now-relative) timestamps so the rows stay
+        # inside the default 30d risk-series window regardless of run date.
+        from datetime import datetime, timedelta
+
+        now = datetime.now(UTC)
+        nav_history = [
+            {
+                "date": (now - timedelta(days=len(navs) - i)).date().isoformat(),
+                "ts": (now - timedelta(days=len(navs) - i)).isoformat(),
+                "nav": nav,
+                "cash": 1_000.0,
+                "n_holdings": 20,
+            }
+            for i, nav in enumerate(navs)
+        ]
+        (project_root / "data" / name).write_text(
+            json.dumps(
+                {
+                    "cash": 1_000.0,
+                    "holdings": {
+                        "AAPL": {
+                            "shares": 10.0,
+                            "entry_price": 150.0,
+                            "entry_date": "2026-06-05",
+                        },
+                    },
+                    "nav_history": nav_history,
+                    "realized_cents": 249,
+                    "max_holding_days": max_holding_days,
+                    "model_dir": "models/equities_v7",
+                }
+            )
+        )
+
+    def test_horizon_ledger_appears_as_strategy_series(self, client, project_root):
+        from sibyl.monitoring.portal_routes import _reset_risk_series_cache
+
+        self._write_value_ledger(
+            project_root,
+            "equities_value_30d_ledger.json",
+            navs=[24_800.0, 24_929.15],
+            max_holding_days=30,
+        )
+        _reset_risk_series_cache()
+        body = client.get("/api/portal/risk/series").json()
+        strategies = {s["strategy"]: s for s in body["strategies"]}
+        assert "equities_value_30d" in strategies
+        row = strategies["equities_value_30d"]
+        # nav $24,929.15 → 2_492_915 cents (dollars × 100), not the $852 of
+        # prediction-market contracts the panel used to be limited to.
+        assert row["equity_cents"] == 2_492_915
+        assert row["first_equity_cents"] == 2_480_000
+        assert row["n_points"] == 2
+        assert len(row["points"]) == 2
+
+    def test_bare_ledger_labelled_by_max_holding_days(self, client, project_root):
+        from sibyl.monitoring.portal_routes import _reset_risk_series_cache
+
+        # The bare 252d book has no horizon token in its filename — its label
+        # is derived from max_holding_days so it isn't just "equities_value".
+        self._write_value_ledger(
+            project_root,
+            "equities_value_ledger.json",
+            navs=[24_900.0, 25_000.0],
+            max_holding_days=252,
+        )
+        _reset_risk_series_cache()
+        body = client.get("/api/portal/risk/series").json()
+        strategies = {s["strategy"]: s for s in body["strategies"]}
+        assert "equities_value_252d" in strategies
+        assert strategies["equities_value_252d"]["equity_cents"] == 2_500_000

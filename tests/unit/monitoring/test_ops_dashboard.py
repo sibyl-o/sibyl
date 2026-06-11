@@ -2048,3 +2048,96 @@ class TestParseTimerStatus:
         from sibyl.monitoring.ops_dashboard import _parse_timer_status
 
         assert _parse_timer_status("") == {}
+
+
+class TestRiskReportEquitiesLedgers:
+    """Audit 2026-06-09 F#20: /api/risk-report must include the equities value
+    books. Their holdings ({shares, entry_price, entry_date}) live in
+    data/equities_value_*ledger.json — not the paper-state checkpoints — so the
+    risk surface (VaR base, domain exposure, concentration) excluded the
+    dominant ~$25k books and computed VaR on ~$852 of contracts."""
+
+    @pytest.fixture()
+    def client(self, project_root: Path, monkeypatch: pytest.MonkeyPatch):
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError:
+            pytest.skip("fastapi not installed")
+        monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
+        from sibyl.monitoring.ops_dashboard import create_app
+
+        return TestClient(create_app(project_root))
+
+    @staticmethod
+    def _write_value_ledger(
+        project_root: Path,
+        name: str,
+        *,
+        holdings: dict[str, dict[str, Any]],
+        navs: list[float],
+        max_holding_days: int,
+    ) -> None:
+        (project_root / "data" / name).write_text(
+            json.dumps(
+                {
+                    "cash": 1_000.0,
+                    "holdings": holdings,
+                    "nav_history": [
+                        {
+                            "ts": "2026-06-08T13:22:16+00:00",
+                            "nav": navs[0],
+                            "cash": 900.0,
+                            "n_holdings": len(holdings),
+                        },
+                        {
+                            "ts": "2026-06-09T13:22:24+00:00",
+                            "nav": navs[1],
+                            "cash": 1_000.0,
+                            "n_holdings": len(holdings),
+                        },
+                    ],
+                    "realized_cents": 249,
+                    "max_holding_days": max_holding_days,
+                    "model_dir": "models/equities_v7",
+                }
+            )
+        )
+
+    def test_holdings_enter_domain_exposure_and_var_base(self, client, project_root: Path):
+        self._write_value_ledger(
+            project_root,
+            "equities_value_30d_ledger.json",
+            holdings={
+                "AAPL": {"shares": 10.0, "entry_price": 150.0, "entry_date": "2026-06-05"},
+                "MSFT": {"shares": 5.0, "entry_price": 400.0, "entry_date": "2026-06-05"},
+            },
+            navs=[24_800.0, 24_929.15],
+            max_holding_days=30,
+        )
+        data = client.get("/api/risk-report").json()
+        # Domain exposure now carries an equities row...
+        assert "equities" in data["domain_exposure"]
+        # ...summing both holdings at cost basis: 10×$150 + 5×$400 = $3,500.
+        assert data["domain_exposure"]["equities"] == 350_000
+        # Both holdings counted as positions and folded into the VaR base.
+        assert data["position_count"] >= 2
+        assert data["portfolio_value_cents"] >= 350_000
+
+    def test_bare_252d_ledger_counted(self, client, project_root: Path):
+        # The bare equities_value_ledger.json (252d book, no horizon token) is
+        # matched by the same glob as the horizon ledgers.
+        self._write_value_ledger(
+            project_root,
+            "equities_value_ledger.json",
+            holdings={"NVDA": {"shares": 2.0, "entry_price": 1_000.0, "entry_date": "2026-06-05"}},
+            navs=[24_900.0, 25_000.0],
+            max_holding_days=252,
+        )
+        data = client.get("/api/risk-report").json()
+        assert data["domain_exposure"].get("equities") == 200_000  # 2×$1,000
+
+    def test_no_ledger_means_no_equities_exposure(self, client, project_root: Path):
+        # Without a value ledger the risk report has no equities row (guards
+        # against the fix fabricating exposure out of nothing).
+        data = client.get("/api/risk-report").json()
+        assert "equities" not in data["domain_exposure"]

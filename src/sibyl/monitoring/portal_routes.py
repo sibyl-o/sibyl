@@ -878,6 +878,65 @@ def _compute_sortino(returns: list[float], periods_per_year: float = 252.0) -> f
     return sortino_ratio(returns, periods_per_year=periods_per_year, min_obs=30)
 
 
+def _risk_series_entry_from_points(
+    strategy_name: str,
+    points: list[dict[str, Any]],
+    cutoff: datetime,
+    mtime: float | None,
+    now_epoch: float,
+) -> dict[str, Any] | None:
+    """Window a ``[{ts, equity_cents}]`` series to ≥ ``cutoff`` and build one
+    risk-page strategy entry (equity, drawdown, Sortino, downsampled points).
+
+    Returns ``None`` when no in-window points survive so the caller drops the
+    strategy. Shared by the paper-state loop and the equities-value-ledger loop
+    in ``_compute_risk_series`` so both emit a byte-identical entry shape.
+    """
+    windowed: list[dict[str, Any]] = []
+    for h in points:
+        if not isinstance(h, dict):
+            continue
+        ts = h.get("ts") or h.get("timestamp")
+        eq = h.get("equity_cents")
+        if not isinstance(ts, str) or not isinstance(eq, (int, float)):
+            continue
+        try:
+            t = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=UTC)
+        if t < cutoff:
+            continue
+        windowed.append({"ts": t.isoformat(), "equity_cents": int(eq)})
+
+    if not windowed:
+        return None
+
+    equities = [float(p["equity_cents"]) for p in windowed]
+    # Period returns for Sortino — equity_cents → fractional change vs the
+    # prior sample. Skips zero-base anomalies.
+    returns: list[float] = []
+    for prev, curr in zip(equities, equities[1:]):
+        if prev > 0:
+            returns.append((curr - prev) / prev)
+    sortino = _compute_sortino(returns)
+    dd = _compute_drawdown(equities)
+    return {
+        "strategy": strategy_name,
+        "equity_cents": int(equities[-1]),
+        "first_equity_cents": int(equities[0]),
+        "delta_cents": int(equities[-1] - equities[0]),
+        "dd_pct": round(dd * 100.0, 2),
+        "sortino_30d": round(sortino, 3) if sortino is not None else None,
+        "n_points": len(windowed),
+        # Age of this strategy's source file (s); lets the page grey out
+        # individual stale books rather than trusting a global as_of.
+        "state_age_s": (round(now_epoch - mtime, 1) if mtime is not None else None),
+        "points": _downsample(windowed, max_n=200),
+    }
+
+
 def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any]:
     """Build the risk-page series payload from paper_*_state.json files.
 
@@ -912,62 +971,62 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
         if not isinstance(history, list) or not history:
             continue
 
-        # Filter by ts ≥ cutoff. Tolerate string + dict formats; skip
-        # rows that don't parse rather than crashing the whole strategy.
-        windowed: list[dict[str, Any]] = []
-        for h in history:
-            if not isinstance(h, dict):
-                continue
-            ts = h.get("ts") or h.get("timestamp")
-            eq = h.get("equity_cents")
-            if not isinstance(ts, str) or not isinstance(eq, (int, float)):
-                continue
-            try:
-                t = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-            except ValueError:
-                continue
-            if t.tzinfo is None:
-                t = t.replace(tzinfo=UTC)
-            if t < cutoff:
-                continue
-            windowed.append({"ts": t.isoformat(), "equity_cents": int(eq)})
-
-        if not windowed:
-            continue
-
-        equities = [float(p["equity_cents"]) for p in windowed]
-        # Period returns for Sortino — equity_cents → fractional change
-        # vs the prior sample. Skips zero-base anomalies.
-        returns: list[float] = []
-        for prev, curr in zip(equities, equities[1:]):
-            if prev > 0:
-                returns.append((curr - prev) / prev)
-        sortino = _compute_sortino(returns)
-        dd = _compute_drawdown(equities)
-
         try:
             mtime = state_path.stat().st_mtime
         except OSError:
             mtime = None
+
+        # strip "paper_<name>_state" → "<name>"; windowing + metrics shared
+        # with the equities-ledger loop below via _risk_series_entry_from_points.
+        strategy_name = state_path.stem.removeprefix("paper_").removesuffix("_state")
+        entry = _risk_series_entry_from_points(strategy_name, history, cutoff, mtime, now_epoch)
+        if entry is None:
+            continue
         if mtime is not None:
             mtimes.append(mtime)
+        strategies_out.append(entry)
 
-        strategy_name = state_path.stem.removeprefix("paper_").removesuffix("_state")
-        strategies_out.append(
-            {
-                "strategy": strategy_name,
-                "equity_cents": int(equities[-1]),
-                "first_equity_cents": int(equities[0]),
-                "delta_cents": int(equities[-1] - equities[0]),
-                "dd_pct": round(dd * 100.0, 2),
-                "sortino_30d": round(sortino, 3) if sortino is not None else None,
-                "n_points": len(windowed),
-                # Age of this strategy's state file (s); lets the page grey out
-                # individual stale books rather than trusting a global as_of.
-                "state_age_s": (round(now_epoch - mtime, 1) if mtime is not None else None),
-                "points": _downsample(windowed, max_n=200),
-            }
-        )
+    # Equities value books — the equity-curves panel globs paper_*_state.json,
+    # which never matches the value ledgers (data/equities_value_*ledger.json,
+    # PR #683), so the six real ~$25k books were invisible while the retired
+    # Alpaca-mirror stub rendered as a 1-point tile. Plot the ledgers' dollar
+    # NAV (×100 → cents) so the panel shows the real books (audit 2026-06-09
+    # F#20). One glob matches the horizon ledgers + the bare 252d book.
+    for ledger_path in sorted(data_dir.glob("equities_value_*ledger.json")):
+        try:
+            raw = json.loads(ledger_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        nav_history = raw.get("nav_history") or []
+        if not isinstance(nav_history, list) or not nav_history:
+            continue
+        # nav_history rows are {date, ts, nav, cash, n_holdings}; nav is dollars.
+        # Fall back to ``date`` for older rows that predate the ``ts`` field.
+        points = [
+            {"ts": h.get("ts") or h.get("date"), "equity_cents": round(float(h["nav"]) * 100)}
+            for h in nav_history
+            if isinstance(h, dict) and isinstance(h.get("nav"), (int, float))
+        ]
+        try:
+            mtime = ledger_path.stat().st_mtime
+        except OSError:
+            mtime = None
+        # equities_value_30d_ledger → "equities_value_30d"; the bare book
+        # (equities_value_ledger) takes its horizon from max_holding_days (252).
+        stem = ledger_path.stem.removesuffix("_ledger")
+        if stem == "equities_value":
+            mhd = raw.get("max_holding_days")
+            strategy_name = f"equities_value_{int(mhd)}d" if mhd else stem
+        else:
+            strategy_name = stem
+        entry = _risk_series_entry_from_points(strategy_name, points, cutoff, mtime, now_epoch)
+        if entry is None:
+            continue
+        if mtime is not None:
+            mtimes.append(mtime)
+        strategies_out.append(entry)
 
     # Sort biggest book first so the chart shows meaningful series.
     strategies_out.sort(key=lambda s: s["equity_cents"], reverse=True)
@@ -3570,11 +3629,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         days: int = Query(default=30, ge=1, le=365),
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
-        """Per-strategy equity / drawdown / Sortino series from paper_state.
+        """Per-strategy equity / drawdown / Sortino series from paper books.
 
         Reads ``data/paper_*_state.json`` directly (the same source the
-        Strategies and Live pages already use), filters each
-        ``pnl_history`` to the last ``days``, and computes:
+        Strategies and Live pages already use) plus the equities value
+        ledgers ``data/equities_value_*ledger.json`` (the dominant ~$25k
+        books, whose dollar NAV lives outside the paper-state checkpoints —
+        audit 2026-06-09 F#20), filters each series to the last ``days``,
+        and computes:
           - equity points (downsampled to ≤200 per series for chart UI)
           - peak-to-trough drawdown over the window
           - per-strategy 30d annualised Sortino (downside deviation only)
