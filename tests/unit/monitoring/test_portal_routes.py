@@ -21,8 +21,9 @@ flips SIBYL_AUTH_DISABLED off + sets ADMIN/ANALYST keys.
 
 from __future__ import annotations
 
+import gzip
 import json
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -225,6 +226,222 @@ class TestAuditTrail:
         r = client.get("/api/audit-trail")
         assert r.status_code == 200
         assert r.json()["count"] == 0
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Audit trail summary (window-scoped server-side counts) — A1 fix
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestAuditTrailSummary:
+    """Server-side window summary that backs the Audit-page tiles.
+
+    Reproduces the dashboard audit 2026-06-09 (A1) shape: a live trail with
+    recent rows plus a gz archive holding older kill-switch trips, asserting
+    the rolling window includes/excludes archive rows by timestamp (not by the
+    500-row table tail) and groups blocked RISK_CHECKs by reason prefix.
+    """
+
+    NOW = datetime(2026, 6, 10, 12, 0, 0, tzinfo=UTC)
+
+    @staticmethod
+    def _ts(dt: datetime) -> str:
+        # Match AuditTrail._write's exact ISO format so lexicographic
+        # timestamp comparison in the reader is apples-to-apples.
+        return dt.isoformat(timespec="microseconds")
+
+    def _seed(self, project_root: Path) -> None:
+        """Live file (today) + one gz archive (yesterday) like production."""
+        from sibyl.monitoring.portal_routes import _reset_audit_summary_cache
+
+        _reset_audit_summary_cache()
+        audit = project_root / "data" / "audit"
+        (audit / "archive").mkdir(parents=True, exist_ok=True)
+        now = self.NOW
+
+        live_rows = [
+            {
+                "timestamp": self._ts(now - timedelta(minutes=10)),
+                "event_type": "SIGNAL",
+                "contract_id": "BTC-1",
+            },
+            {
+                "timestamp": self._ts(now - timedelta(minutes=9)),
+                "event_type": "RISK_CHECK",
+                "approved": False,
+                "reason": "Liquidity block: spread_too_wide (12% > 5%)",
+            },
+            {
+                "timestamp": self._ts(now - timedelta(minutes=8)),
+                "event_type": "RISK_CHECK",
+                "approved": False,
+                "reason": "Liquidity block: spread_too_wide (8% > 5%)",
+            },
+            {
+                "timestamp": self._ts(now - timedelta(minutes=7)),
+                "event_type": "RISK_CHECK",
+                "approved": True,
+                "reason": "all_passed",
+            },
+            {
+                "timestamp": self._ts(now - timedelta(minutes=6)),
+                "event_type": "RISK_CHECK",
+                "approved": False,
+                "reason": "Position limit: BTC-1 would be 1234¢ (12%), max 500¢ (5%)",
+            },
+            {
+                "timestamp": self._ts(now - timedelta(minutes=5)),
+                "event_type": "ORDER_REJECTED",
+                "contract_id": "BTC-1",
+            },
+            {"timestamp": self._ts(now - timedelta(minutes=4)), "event_type": "OPERATOR_OVERRIDE"},
+            {"timestamp": self._ts(now - timedelta(minutes=3)), "event_type": "KILL_SWITCH"},
+        ]
+        with (audit / "trading_audit.jsonl").open("w") as f:
+            for r in live_rows:
+                f.write(json.dumps(r) + "\n")
+            f.write("{ this is not json\n")  # malformed → skipped
+            f.write(json.dumps([1, 2, 3]) + "\n")  # non-dict JSON → skipped
+
+        # Archive day 2026-06-09: two rows ~30h old (outside 24h, inside 7d)
+        # and three rows ~20h old (inside both windows).
+        arc_rows = [
+            {"timestamp": self._ts(now - timedelta(hours=30)), "event_type": "KILL_SWITCH"},
+            {
+                "timestamp": self._ts(now - timedelta(hours=30)),
+                "event_type": "RISK_CHECK",
+                "approved": False,
+                "reason": "Liquidity block: spread_too_wide (9% > 5%)",
+            },
+            {"timestamp": self._ts(now - timedelta(hours=20)), "event_type": "KILL_SWITCH"},
+            {
+                "timestamp": self._ts(now - timedelta(hours=20)),
+                "event_type": "RISK_CHECK",
+                "approved": False,
+                "reason": "KillSwitch",
+                "layer": "KillSwitch",
+            },
+            {"timestamp": self._ts(now - timedelta(hours=20)), "event_type": "ORDER_REJECTED"},
+        ]
+        with gzip.open(audit / "archive" / "2026-06-09.jsonl.gz", "wt") as f:
+            for r in arc_rows:
+                f.write(json.dumps(r) + "\n")
+
+    # -- reason-prefix + window-parse helpers -------------------------------
+
+    def test_reason_prefix_collapses_parenthetical_detail(self):
+        from sibyl.monitoring.portal_routes import _risk_reason_prefix
+
+        assert (
+            _risk_reason_prefix("Liquidity block: spread_too_wide (12.3% > 5%)")
+            == "Liquidity block: spread_too_wide"
+        )
+        assert _risk_reason_prefix("es_breach") == "es_breach"
+        assert _risk_reason_prefix("") == "(no reason)"
+        assert _risk_reason_prefix("x" * 200) == "x" * 80  # length-bounded
+
+    def test_parse_window(self):
+        from sibyl.monitoring.portal_routes import _parse_audit_window
+
+        assert _parse_audit_window("24h") == 86_400
+        assert _parse_audit_window("7d") == 7 * 86_400
+        assert _parse_audit_window(" 48H ") == 48 * 3600
+        for bad in ("", "abc", "0h", "5m", "-3h", "100d"):
+            with pytest.raises(ValueError):
+                _parse_audit_window(bad)
+
+    # -- reader: counts across live + gz archive ----------------------------
+
+    def test_counts_live_plus_archive_24h(self, project_root):
+        from sibyl.monitoring.portal_routes import summarize_audit_trail
+
+        self._seed(project_root)
+        s = summarize_audit_trail(project_root, window_seconds=86_400, now=self.NOW)
+
+        # live: 8 valid rows (2 malformed/non-dict skipped); archive: the 3
+        # rows ~20h old are inside 24h, the 2 rows ~30h old are excluded.
+        assert s["total"] == 8 + 3
+        assert s["live_scanned"] is True
+        assert s["archives_scanned"] == 1
+        assert s["overrides"] == 1
+        assert s["kill_switches"] == 2  # live 1 + archive 1 (the ~20h trip)
+        assert s["rejected_orders"] == 2  # live 1 + archive 1
+        # blocked: live 3 (2 liquidity + 1 position) + archive 1 (KillSwitch row)
+        assert s["blocked_risk_checks"] == 4
+        by_reason = s["blocked_risk_checks_by_reason"]
+        assert by_reason["Liquidity block: spread_too_wide"] == 2
+        assert by_reason["KillSwitch"] == 1
+        assert any(k.startswith("Position limit") for k in by_reason)
+        # the approved=True RISK_CHECK is NOT counted as blocked
+        assert s["by_event_type"]["RISK_CHECK"] == 5  # 4 live + 1 archive
+
+    def test_window_filtering_7d_includes_older_archive_rows(self, project_root):
+        from sibyl.monitoring.portal_routes import summarize_audit_trail
+
+        self._seed(project_root)
+        s = summarize_audit_trail(project_root, window_seconds=7 * 86_400, now=self.NOW)
+
+        # 7d pulls in the whole archive (5 rows) → live 8 + archive 5.
+        assert s["total"] == 8 + 5
+        assert s["kill_switches"] == 3  # live 1 + archive 2
+        assert s["rejected_orders"] == 2
+        # blocked: live 3 + archive 2 (liquidity ~30h + KillSwitch ~20h)
+        assert s["blocked_risk_checks"] == 5
+        assert s["blocked_risk_checks_by_reason"]["Liquidity block: spread_too_wide"] == 3
+
+    def test_window_covered_and_empty(self, project_root):
+        from sibyl.monitoring.portal_routes import summarize_audit_trail
+
+        # No files at all → all-zero, no coverage span, nothing scanned.
+        empty = summarize_audit_trail(project_root, window_seconds=86_400, now=self.NOW)
+        assert empty["total"] == 0
+        assert empty["blocked_risk_checks"] == 0
+        assert empty["window_covered"] is None
+        assert empty["live_scanned"] is False
+        assert empty["archives_scanned"] == 0
+
+        self._seed(project_root)
+        s = summarize_audit_trail(project_root, window_seconds=86_400, now=self.NOW)
+        assert s["window_covered"] is not None
+        first, last = s["window_covered"]
+        assert first <= last
+        # span stays within the requested window
+        assert first >= s["since"]
+
+    def test_archive_aggregate_is_cached(self, project_root):
+        from sibyl.monitoring import portal_routes as pr
+
+        self._seed(project_root)
+        arc = (project_root / "data" / "audit" / "archive" / "2026-06-09.jsonl.gz").resolve()
+        pr.summarize_audit_trail(project_root, window_seconds=7 * 86_400, now=self.NOW)
+        assert str(arc) in pr._AUDIT_ARCHIVE_CACHE
+        # A second call returns identical counts (served from the cache).
+        again = pr.summarize_audit_trail(project_root, window_seconds=7 * 86_400, now=self.NOW)
+        assert again["total"] == 8 + 5
+
+    # -- endpoint -----------------------------------------------------------
+
+    def test_endpoint_returns_summary_shape(self, client, project_root):
+        self._seed(project_root)
+        r = client.get("/api/audit-trail/summary?window=7d")
+        assert r.status_code == 200
+        data = r.json()
+        for key in (
+            "total",
+            "by_event_type",
+            "overrides",
+            "kill_switches",
+            "rejected_orders",
+            "blocked_risk_checks",
+            "blocked_risk_checks_by_reason",
+        ):
+            assert key in data
+        assert data["kill_switches"] >= 2
+        assert data["blocked_risk_checks"] >= 1
+
+    def test_endpoint_rejects_bad_window(self, client):
+        r = client.get("/api/audit-trail/summary?window=bogus")
+        assert r.status_code == 400
 
 
 # ─────────────────────────────────────────────────────────────────────

@@ -2897,6 +2897,31 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuditTrailResponse'
 
+  /api/audit-trail/summary:
+    get:
+      tags: [audit]
+      summary: Server-side audit counts over an explicit window (row-limit-independent)
+      description: >-
+        Counts overrides / kill switches / rejected orders / blocked risk
+        checks over a rolling window, scanning the live trail plus overlapping
+        gz archives so the Audit-page tiles no longer depend on the 500-row
+        table tail (~10 min at production volume). See dashboard audit
+        2026-06-09, finding A1.
+      parameters:
+        - in: query
+          name: window
+          description: Rolling window ending now, e.g. '24h' or '7d' (max 31d)
+          schema:
+            type: string
+            default: 24h
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+
   # ──────────────────────────────────────────────────────────────────────
   # Architect
   # ──────────────────────────────────────────────────────────────────────

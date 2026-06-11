@@ -36,14 +36,16 @@ optional ``dashboard`` extra. Sibling agents own Grafana embed config
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import logging
 import os
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 # Strict charset for operator-supplied strategy names. Audit 2026-05-02
 # C1 / W2 HIGH: the un-validated strategy field on /halt-strategy was
@@ -526,6 +528,265 @@ def read_audit_trail(
             continue
         out.append(evt)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Audit trail summary — used by /api/audit-trail/summary
+# ---------------------------------------------------------------------------
+#
+# The Audit page's summary tiles (OVERRIDES / KILL SWITCH / REJECTED / BLOCKED)
+# were historically computed client-side over the last 500 audit rows. At
+# production volume the live trail emits ~366 rows/min (≈87% MARKET_SNAPSHOT),
+# so 500 rows ≈ 10 minutes — the tiles read ~0 even when the archives held
+# real kill-switch trips (dashboard audit 2026-06-09, finding A1). This
+# computes the counts server-side over an explicit rolling window, scanning
+# BOTH the live ``trading_audit.jsonl`` (truncated nightly by
+# ``scripts/rotate_audit_log.sh``) AND any ``archive/YYYY-MM-DD.jsonl.gz``
+# whose rows overlap the window. Per-archive aggregates are memoized because
+# archives are immutable once rotated.
+
+# event_type → response tile key for the direct-count tiles.
+_AUDIT_EVENT_TILES = {
+    "OPERATOR_OVERRIDE": "overrides",
+    "KILL_SWITCH": "kill_switches",
+    "ORDER_REJECTED": "rejected_orders",
+}
+
+# Per-archive aggregate cache: resolved-path → {"sig": (mtime_ns, size), "counts": {...}}.
+# Reused until the file's mtime/size changes (never, in normal operation).
+_AUDIT_ARCHIVE_CACHE: dict[str, dict[str, Any]] = {}
+
+_ARCHIVE_NAME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.jsonl\.gz$")
+_AUDIT_WINDOW_RE = re.compile(r"^\s*(\d+)\s*([hd])\s*$", re.IGNORECASE)
+_AUDIT_WINDOW_MAX_S = 31 * 86400
+
+
+def _reset_audit_summary_cache() -> None:
+    """Drop the per-archive aggregate cache (tests only)."""
+    _AUDIT_ARCHIVE_CACHE.clear()
+
+
+def _parse_audit_window(window: str) -> int:
+    """Parse a window like ``24h`` or ``7d`` into seconds (raises ValueError)."""
+    m = _AUDIT_WINDOW_RE.match(window or "")
+    if m is None:
+        raise ValueError(f"invalid window {window!r}; expected e.g. '24h' or '7d'")
+    secs = int(m.group(1)) * (3600 if m.group(2).lower() == "h" else 86400)
+    if not 0 < secs <= _AUDIT_WINDOW_MAX_S:
+        raise ValueError(f"window {window!r} out of range (max 31d)")
+    return secs
+
+
+def _risk_reason_prefix(reason: str) -> str:
+    """Collapse a RISK_CHECK ``reason`` to a stable grouping key.
+
+    Block reasons embed variable detail in a trailing parenthetical, e.g.
+    ``"Liquidity block: spread_too_wide (12.3% > 5%)"``. We group on the text
+    before that parenthetical so the high-cardinality numeric tails collapse
+    into one bucket (the example becomes ``"Liquidity block: spread_too_wide"``).
+    Reasons without a parenthetical are returned whole — they are already
+    low-cardinality (e.g. ``"es_breach"``). The key is length-bounded so a
+    pathological reason can't blow up the response.
+    """
+    head = (reason or "").split("(", 1)[0].strip().rstrip(",;:-").strip()
+    return (head or "(no reason)")[:80]
+
+
+def _new_audit_counts() -> dict[str, Any]:
+    return {
+        "total": 0,
+        "by_event_type": {},
+        "overrides": 0,
+        "kill_switches": 0,
+        "rejected_orders": 0,
+        "blocked_risk_checks": 0,
+        "blocked_by_reason": {},
+        "min_ts": None,
+        "max_ts": None,
+    }
+
+
+def _count_audit_event(counts: dict[str, Any], evt: dict[str, Any], ts: str) -> None:
+    counts["total"] += 1
+    et = evt.get("event_type") or "?"
+    counts["by_event_type"][et] = counts["by_event_type"].get(et, 0) + 1
+    tile = _AUDIT_EVENT_TILES.get(et)
+    if tile is not None:
+        counts[tile] += 1
+    # A blocked risk check is a RISK_CHECK row with approved=false (written by
+    # AuditTrail.log_risk_check). KillSwitch trips emit a companion such row.
+    if et == "RISK_CHECK" and evt.get("approved") is False:
+        counts["blocked_risk_checks"] += 1
+        pfx = _risk_reason_prefix(str(evt.get("reason", "")))
+        counts["blocked_by_reason"][pfx] = counts["blocked_by_reason"].get(pfx, 0) + 1
+    if ts:
+        if counts["min_ts"] is None or ts < counts["min_ts"]:
+            counts["min_ts"] = ts
+        if counts["max_ts"] is None or ts > counts["max_ts"]:
+            counts["max_ts"] = ts
+
+
+def _merge_audit_counts(dst: dict[str, Any], src: dict[str, Any]) -> None:
+    for key in ("total", "overrides", "kill_switches", "rejected_orders", "blocked_risk_checks"):
+        dst[key] += src[key]
+    for sub in ("by_event_type", "blocked_by_reason"):
+        bucket = dst[sub]
+        for k, v in src[sub].items():
+            bucket[k] = bucket.get(k, 0) + v
+    for key, better in (("min_ts", min), ("max_ts", max)):
+        s = src[key]
+        if s is None:
+            continue
+        d = dst[key]
+        dst[key] = s if d is None else better(d, s)
+
+
+def _scan_audit_lines(
+    lines: Iterable[str], counts: dict[str, Any], *, cutoff_iso: str | None
+) -> None:
+    """Accumulate ``counts`` over JSONL ``lines``, keeping rows with ts >= cutoff.
+
+    ISO-8601 UTC timestamps from the audit writer are fixed-width with a
+    ``+00:00`` offset, so a lexicographic compare against ``cutoff_iso`` is a
+    valid time compare (the same trick :func:`read_audit_trail` uses).
+    """
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            evt = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        # Non-dict JSON (lists/scalars) parse but lack .get — skip so one bad
+        # line can't 500 the summary.
+        if not isinstance(evt, dict):
+            continue
+        ts = str(evt.get("timestamp", ""))
+        if cutoff_iso is not None and (not ts or ts < cutoff_iso):
+            # No timestamp ⇒ can't be placed in the window; drop rather than
+            # silently inflate the count.
+            continue
+        _count_audit_event(counts, evt, ts)
+
+
+def _archive_full_counts(path: Path) -> dict[str, Any]:
+    """Full (unfiltered) aggregate for an immutable gz archive, memoized."""
+    try:
+        st = path.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return _new_audit_counts()
+    key = str(path.resolve())
+    cached = _AUDIT_ARCHIVE_CACHE.get(key)
+    if cached is not None and cached["sig"] == sig:
+        return cast("dict[str, Any]", cached["counts"])
+    counts = _new_audit_counts()
+    try:
+        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
+            _scan_audit_lines(fh, counts, cutoff_iso=None)
+    except OSError as exc:
+        logger.warning("portal_routes: audit archive read failed (%s): %s", path.name, exc)
+        return _new_audit_counts()
+    _AUDIT_ARCHIVE_CACHE[key] = {"sig": sig, "counts": counts}
+    return counts
+
+
+def summarize_audit_trail(
+    project_root: Path,
+    *,
+    window_seconds: int,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Server-side audit counts over a rolling window, independent of row limit.
+
+    Scans the live ``trading_audit.jsonl`` plus every overlapping
+    ``archive/YYYY-MM-DD.jsonl.gz`` (per-archive aggregates are memoized — the
+    files are immutable). Returns the tile counts the Audit page needs
+    (overrides / kill switches / rejected orders / blocked risk checks), a
+    per-event-type breakdown, and the blocked-reason grouping.
+    """
+    now = now or datetime.now(UTC)
+    cutoff = now - timedelta(seconds=window_seconds)
+    cutoff_iso = cutoff.isoformat(timespec="microseconds")
+
+    grand = _new_audit_counts()
+    archives_scanned = 0
+
+    # 1. Live file — scanned in full (NO 5 MB tail cap: that cap is the
+    #    ~10-minute window bug this endpoint exists to fix). Bounded by nightly
+    #    rotation, so it is one day of rows at most under normal operation.
+    live = _audit_path(project_root)
+    live_scanned = live.is_file()
+    if live_scanned:
+        try:
+            with live.open("r", encoding="utf-8", errors="replace") as fh:
+                _scan_audit_lines(fh, grand, cutoff_iso=cutoff_iso)
+        except OSError as exc:
+            logger.warning("portal_routes: audit live read failed: %s", exc)
+            live_scanned = False
+
+    # 2. Archives overlapping the window. The filename date is only a coarse
+    #    pre-filter (a 2-day margin absorbs rotation/timezone slop); exact
+    #    membership is decided by each row's timestamp and the per-archive
+    #    [min_ts, max_ts] bounds, so a whole-day archive inside the window
+    #    reuses the cached aggregate and only the straddling day is re-scanned.
+    archive_dir = project_root / "data" / "audit" / "archive"
+    if archive_dir.is_dir():
+        floor_date = cutoff.date() - timedelta(days=2)
+        for path in sorted(archive_dir.glob("*.jsonl.gz")):
+            m = _ARCHIVE_NAME_RE.match(path.name)
+            if m is None:
+                continue
+            try:
+                file_date = date.fromisoformat(m.group(1))
+            except ValueError:
+                continue
+            if file_date < floor_date:
+                continue
+            full = _archive_full_counts(path)
+            if full["total"] == 0:
+                continue
+            max_ts, min_ts = full["max_ts"], full["min_ts"]
+            if max_ts is not None and max_ts < cutoff_iso:
+                continue  # entirely before the window
+            archives_scanned += 1
+            if min_ts is not None and min_ts >= cutoff_iso:
+                _merge_audit_counts(grand, full)  # entirely inside — cache hit
+                continue
+            # Straddles the cutoff — re-scan this one day with the ts filter.
+            partial = _new_audit_counts()
+            try:
+                with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
+                    _scan_audit_lines(fh, partial, cutoff_iso=cutoff_iso)
+            except OSError as exc:
+                logger.warning("portal_routes: audit archive read failed (%s): %s", path.name, exc)
+                continue
+            _merge_audit_counts(grand, partial)
+
+    def _sorted_desc(d: dict[str, int]) -> dict[str, int]:
+        return dict(sorted(d.items(), key=lambda kv: (-kv[1], kv[0])))
+
+    covered = (
+        [grand["min_ts"], grand["max_ts"]]
+        if grand["min_ts"] is not None and grand["max_ts"] is not None
+        else None
+    )
+    return {
+        "window_seconds": window_seconds,
+        "since": cutoff_iso,
+        "until": now.isoformat(timespec="microseconds"),
+        "total": grand["total"],
+        "by_event_type": _sorted_desc(grand["by_event_type"]),
+        "overrides": grand["overrides"],
+        "kill_switches": grand["kill_switches"],
+        "rejected_orders": grand["rejected_orders"],
+        "blocked_risk_checks": grand["blocked_risk_checks"],
+        "blocked_risk_checks_by_reason": _sorted_desc(grand["blocked_by_reason"]),
+        "window_covered": covered,
+        "archives_scanned": archives_scanned,
+        "live_scanned": live_scanned,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -2488,6 +2749,34 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             overrides_only=overrides_only,
         )
         return {"events": events, "count": len(events)}
+
+    # -- Audit trail summary (window-scoped, row-limit-independent) ----------
+
+    @router.get("/api/audit-trail/summary")
+    async def api_audit_trail_summary(
+        window: str = Query(
+            default="24h",
+            description="Rolling window ending now, e.g. '24h' or '7d' (max 31d).",
+        ),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Server-side audit counts over an explicit window.
+
+        The Audit-page tiles (overrides / kill switches / rejected orders /
+        blocked risk checks) are computed here over the whole live trail plus
+        any overlapping gz archives, so they no longer depend on the 500-row
+        table tail that spans only ~10 minutes at production volume (dashboard
+        audit 2026-06-09, finding A1).
+        """
+        try:
+            window_seconds = _parse_audit_window(window)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # Scanning the live file + gz archives is blocking IO/CPU — keep it off
+        # the event loop.
+        return await asyncio.to_thread(
+            summarize_audit_trail, project_root, window_seconds=window_seconds
+        )
 
     # -- LLM ask -------------------------------------------------------------
 
