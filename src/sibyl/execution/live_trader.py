@@ -975,6 +975,10 @@ class LiveTrader:
             self._tasks.append(asyncio.create_task(self._contract_refresh_loop()))
         if getattr(self._config, "ipc_heartbeat_interval_seconds", 0) > 0:
             self._tasks.append(asyncio.create_task(self._ipc_heartbeat_loop()))
+        import os as _os
+
+        if _os.environ.get("SIBYL_CVAR_STRESS_FLOOR", "").strip().lower() in ("1", "true", "yes"):
+            self._tasks.append(asyncio.create_task(self._stress_floor_loop()))
 
         # Kick the heartbeat loop (feeds the systemd watchdog on its own
         # clock, decoupled from poll_interval_seconds). Without this a
@@ -2352,6 +2356,47 @@ class LiveTrader:
                 break
             except Exception:
                 logger.debug("Equity snapshot error", exc_info=True)
+
+    async def _stress_floor_loop(self) -> None:
+        """Periodic Student-t copula CVaR stress-floor refit (workstream 3, dark).
+
+        Only launched when ``SIBYL_CVAR_STRESS_FLOOR`` is truthy (cadence from
+        ``SIBYL_CVAR_STRESS_FLOOR_INTERVAL_S``, default 600s). Builds a
+        cross-asset basket returns matrix from the equities price store and
+        refits the CVaR gate's stress floor on a slow cadence — an R copula fit
+        is serialized through the warm worker, so this runs as a DEDICATED loop
+        (a slow fit can never stall equity checkpointing). Fail-soft end to end:
+        the floor only ever tightens the gate (``check`` uses
+        ``max(historical, floor)``); any data/R fault leaves the floor unchanged.
+        """
+        import os as _os
+
+        try:
+            interval = int(_os.environ.get("SIBYL_CVAR_STRESS_FLOOR_INTERVAL_S", "600"))
+        except ValueError:
+            interval = 600
+        if self._risk_manager is None or not hasattr(self._risk_manager, "refit_cvar_stress_floor"):
+            return
+        data_dir = _os.path.join(_os.environ.get("SIBYL_DATA_DIR", "data"), "equities")
+        while self._running:
+            try:
+                await asyncio.sleep(interval)
+                if not self._running:
+                    break
+                from sibyl.risk.stress_scenarios import build_basket_returns_matrix
+
+                built = build_basket_returns_matrix(data_dir=data_dir)
+                if built is None:
+                    continue  # price store empty (off-gmk) → leave the floor as-is
+                returns, names = built
+                # weights keyed in column order (refit applies them positionally)
+                weights = {name: 1.0 / len(names) for name in names}
+                floor = self._risk_manager.refit_cvar_stress_floor(returns, weights)
+                logger.info("CVaR stress floor refit: %s cents (basket=%s)", floor, names)
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                logger.debug("stress floor refit tick failed", exc_info=True)
 
     async def _reconciliation_loop(self) -> None:
         """Periodic position verification against exchange."""

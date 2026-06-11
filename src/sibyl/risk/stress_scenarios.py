@@ -41,6 +41,62 @@ _HISTORICAL_WINDOWS: dict[str, int] = {
     "dot_com": 25,
 }
 
+# Liquid cross-asset basket for the CVaR copula stress floor (equity / size /
+# rates / gold / credit) — diverse enough to carry joint-tail co-movement.
+DEFAULT_COPULA_BASKET: tuple[str, ...] = ("SPY", "QQQ", "IWM", "TLT", "GLD", "HYG")
+
+
+def build_basket_returns_matrix(
+    *,
+    data_dir: str,
+    basket: tuple[str, ...] = DEFAULT_COPULA_BASKET,
+    lookback_days: int = 180,
+    now: Any = None,
+    min_history_days: int = 30,
+) -> tuple[Any, list[str]] | None:
+    """Build a cross-asset daily-returns matrix for the CVaR copula stress floor.
+
+    Loads each basket name's close series from the equities price store, aligns
+    on dates, and returns ``(returns_matrix [n_days x n_assets], asset_names)``.
+    Returns ``None`` when fewer than 2 names have ``>= min_history_days`` aligned
+    history (e.g. the equities price store is empty off-gmk) — the caller then
+    leaves the stress floor unchanged. Fail-soft: any error returns ``None``.
+
+    Shared by the live CVaR refit path and the dashboard Risk-Lens panel so both
+    build the matrix identically (same basket, lookback, alignment).
+    """
+    try:
+        from datetime import UTC, datetime, timedelta
+
+        import pandas as pd
+
+        from sibyl.domains.equities.data.store import EquityDataStore
+
+        now = now or datetime.now(UTC)
+        start = now - timedelta(days=lookback_days)
+        store = EquityDataStore(str(data_dir))
+        series: dict[str, Any] = {}
+        for ticker in basket:
+            try:
+                df = store.load_prices(ticker, start, now)
+            except Exception:  # noqa: BLE001 — missing parquet for this name
+                continue
+            if df is None or getattr(df, "empty", True) or "close" not in df:
+                continue
+            s = df.set_index("date")["close"].astype(float)
+            if len(s) >= min_history_days:
+                series[ticker] = s
+        if len(series) < 2:
+            return None
+        prices = pd.DataFrame(series).sort_index().dropna()
+        returns = prices.pct_change().dropna().to_numpy()
+        if returns.shape[0] < min_history_days:
+            return None
+        return returns, list(prices.columns)
+    except Exception:  # noqa: BLE001 — never break the caller on a data error
+        logger.debug("build_basket_returns_matrix failed", exc_info=True)
+        return None
+
 
 @dataclass(frozen=True)
 class StressConfig:

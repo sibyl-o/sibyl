@@ -756,6 +756,31 @@ class RiskManager:
                 self._cvar_gate.update_equity(current_equity_cents)
             return event
 
+    def refit_cvar_stress_floor(self, returns_matrix: Any, weights: dict[str, float]) -> int | None:
+        """Recompute the CVaR gate's Student-t copula stress floor (workstream 3).
+
+        Mirrors :meth:`update_equity`'s propagation to the CVaR gate. The floor
+        can only TIGHTEN the gate (``check()`` thresholds on
+        ``max(historical CVaR, floor)``) and is fail-soft, so a stress-fit fault
+        (R worker down, degenerate matrix) leaves the gate exactly as it was.
+        Returns the floor now in effect (cents), or ``None`` if no CVaR gate is
+        wired.
+
+        Call on a SLOW cadence only — an R copula fit is serialized through the
+        warm worker, so this must never sit on the per-signal ``check_signal``
+        path.
+        """
+        with self._lock:
+            if self._cvar_gate is None:
+                return None
+            try:
+                from sibyl.ipc.r_bridge import get_rbridge
+
+                rbridge = get_rbridge()
+            except Exception:  # noqa: BLE001 — R optional; Gaussian fallback
+                rbridge = None
+            return self._cvar_gate.refit_stress_floor(returns_matrix, weights, rbridge=rbridge)
+
     def update_bankroll(self, bankroll_cents: int) -> None:
         """Update bankroll for position limit calculations.
 
