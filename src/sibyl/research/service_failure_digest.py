@@ -121,7 +121,13 @@ class ServiceFailure:
     is_oneshot: bool
     journal_tail: list[str] = field(default_factory=list)
     cause_hint: str = ""
+    # systemd load/enable state. ``unit_file_state`` lets the ticket reader see
+    # the unit was *enabled* (genuinely down), not merely synced-but-unenabled;
+    # together with ``load_state`` it also lets a never-started unit (empty
+    # journal, so ``extract_cause_hint`` finds nothing) carry an actionable
+    # cause. "" when systemctl didn't report the property.
     unit_file_state: str = ""
+    load_state: str = ""
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -129,11 +135,10 @@ class ServiceFailure:
             "active_state": self.active_state,
             "sub_state": self.sub_state,
             "is_oneshot": self.is_oneshot,
+            "unit_file_state": self.unit_file_state,
+            "load_state": self.load_state,
             "journal_tail": self.journal_tail,
             "cause_hint": self.cause_hint,
-            # Surfaced so the ticket reader can see the unit was *enabled* (and
-            # so genuinely down), not merely synced-but-unenabled.
-            "unit_file_state": self.unit_file_state,
         }
 
 
@@ -189,7 +194,7 @@ def _systemctl_show(unit: str) -> dict[str, str]:
                 "systemctl",
                 "show",
                 unit,
-                "--property=ActiveState,SubState,Type,Result,ExecMainStatus,UnitFileState,InactiveExitTimestampMonotonic",
+                "--property=ActiveState,SubState,Type,Result,ExecMainStatus,InactiveExitTimestampMonotonic,UnitFileState,LoadState",
                 "--no-pager",
             ],
             capture_output=True,
@@ -256,6 +261,58 @@ def extract_cause_hint(journal_lines: list[str]) -> str:
             return template.format(*groups) if groups else template
         except (IndexError, KeyError):
             return template
+    return ""
+
+
+def synthesize_cause_hint(
+    *,
+    props: dict[str, str],
+    journal_tail: list[str],
+    unit: str,
+) -> str:
+    """Best-effort one-line cause for a broken unit.
+
+    Prefers a concrete hint extracted from the journal. When the journal is
+    empty — the common "the unit never actually started" case, where
+    ``extract_cause_hint`` has nothing to match — fall back to the unit's
+    systemd load/enable state so the ticket is still actionable instead of
+    blank. This is what turns an "inactive (dead), empty journal" report into
+    "unit is disabled — ``systemctl enable --now <unit>``" (OPS_TICKET #1713:
+    ``sibyl-dx-paper-earnings-straddle.service`` was added to the repo but
+    never enabled on gmk, so it had zero journal history to diagnose from).
+
+    Returns ``""`` only when the journal *has* content but matched no known
+    pattern and the unit is otherwise loaded+enabled — there the operator
+    should read the attached journal tail directly.
+    """
+    journal_hint = extract_cause_hint(journal_tail)
+    if journal_hint:
+        return journal_hint
+
+    load_state = (props.get("LoadState") or "").strip().lower()
+    unit_file_state = (props.get("UnitFileState") or "").strip().lower()
+    active_state = (props.get("ActiveState") or "").strip().lower()
+
+    if load_state == "masked":
+        return f"Unit is masked — `sudo systemctl unmask {unit}`, then enable it if it should run"
+    if load_state in ("not-found", "error", "bad-setting"):
+        return (
+            f"systemd can't load the unit (LoadState={load_state}) — reinstall the unit "
+            f"file and `systemctl daemon-reload`"
+        )
+    if unit_file_state == "disabled":
+        return (
+            f"Unit is disabled — it won't start at boot. "
+            f"`sudo systemctl enable --now {unit}` if it should be running."
+        )
+    if not journal_tail and active_state == "inactive":
+        return (
+            f"No journal history and ActiveState=inactive — the unit has never started "
+            f"(UnitFileState={unit_file_state or 'unknown'}). Verify it's enabled "
+            f"(`systemctl is-enabled {unit}`) and that its ExecStart binary exists."
+        )
+    if not journal_tail:
+        return f"No journal lines captured — inspect `systemctl status {unit}` directly."
     return ""
 
 
@@ -331,8 +388,9 @@ def gather_failures(
                 sub_state=props.get("SubState", "?"),
                 is_oneshot=(props.get("Type") or "").lower() == "oneshot",
                 journal_tail=tail,
-                cause_hint=extract_cause_hint(tail),
+                cause_hint=synthesize_cause_hint(props=props, journal_tail=tail, unit=unit),
                 unit_file_state=props.get("UnitFileState", ""),
+                load_state=props.get("LoadState", ""),
             )
         )
     return failures
@@ -422,4 +480,5 @@ __all__ = [
     "is_failure",
     "open_units_in_queue",
     "run_digest",
+    "synthesize_cause_hint",
 ]
