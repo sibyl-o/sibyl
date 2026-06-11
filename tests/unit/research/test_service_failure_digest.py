@@ -23,6 +23,7 @@ from sibyl.research.service_failure_digest import (
     extract_cause_hint,
     is_failure,
     run_digest,
+    synthesize_cause_hint,
 )
 
 
@@ -175,6 +176,118 @@ class TestIsFailure:
         # `failed` always wins, enabled or not — someone started it and it broke.
         props = {"ActiveState": "failed", "Type": "simple", "UnitFileState": "disabled"}
         assert is_failure(props) is True
+
+
+class TestSynthesizeCauseHint:
+    """A broken unit must never yield a blank cause when one can be inferred."""
+
+    def test_journal_hint_wins(self) -> None:
+        # A concrete journal match always beats the state-based fallback.
+        props = {"ActiveState": "failed", "UnitFileState": "enabled", "LoadState": "loaded"}
+        tail = ["ModuleNotFoundError: No module named 'pandas'"]
+        hint = synthesize_cause_hint(props=props, journal_tail=tail, unit="sibyl-foo.service")
+        assert "pandas" in hint
+        assert hint.startswith("Missing Python module")
+
+    def test_ticket_1713_shape_disabled_unit(self) -> None:
+        # The exact OPS_TICKET #1713 shape: a non-oneshot unit that is
+        # inactive/dead with NO journal history because it was never
+        # enabled. Previously cause_hint came back "" — now it's actionable.
+        props = {
+            "ActiveState": "inactive",
+            "SubState": "dead",
+            "Type": "simple",
+            "UnitFileState": "disabled",
+            "LoadState": "loaded",
+        }
+        hint = synthesize_cause_hint(
+            props=props,
+            journal_tail=[],
+            unit="sibyl-dx-paper-earnings-straddle.service",
+        )
+        assert hint, "must not be blank for a never-started unit"
+        assert "disabled" in hint.lower()
+        assert "enable" in hint.lower()
+        assert "sibyl-dx-paper-earnings-straddle.service" in hint
+
+    def test_enabled_but_never_started(self) -> None:
+        props = {
+            "ActiveState": "inactive",
+            "SubState": "dead",
+            "Type": "simple",
+            "UnitFileState": "enabled",
+            "LoadState": "loaded",
+        }
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-foo.service")
+        assert hint
+        assert "started" in hint.lower()  # "has never started"
+        assert "sibyl-foo.service" in hint
+
+    def test_masked_unit(self) -> None:
+        props = {"ActiveState": "inactive", "LoadState": "masked"}
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-foo.service")
+        assert "masked" in hint.lower()
+        assert "unmask" in hint.lower()
+
+    def test_not_found_unit(self) -> None:
+        props = {"ActiveState": "inactive", "LoadState": "not-found"}
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-foo.service")
+        assert "daemon-reload" in hint.lower()
+
+    def test_empty_journal_no_state_info_still_actionable(self) -> None:
+        # Even with nothing else to go on, never return blank for an empty journal.
+        props = {"ActiveState": "inactive"}
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-foo.service")
+        assert hint
+        assert "sibyl-foo.service" in hint
+
+    def test_nonempty_journal_no_match_stays_blank(self) -> None:
+        # Journal had content but nothing recognizable, and the unit is
+        # loaded+enabled → leave cause blank so the operator reads the tail.
+        # (Preserves the prior behaviour; we only enrich the empty-journal case.)
+        props = {"ActiveState": "failed", "UnitFileState": "enabled", "LoadState": "loaded"}
+        tail = ["Service started normally.", "Some unstructured chatter."]
+        hint = synthesize_cause_hint(props=props, journal_tail=tail, unit="sibyl-foo.service")
+        assert hint == ""
+
+
+class TestServiceFailurePayload:
+    def test_payload_includes_load_and_enable_state(self) -> None:
+        f = ServiceFailure(
+            unit="sibyl-dx-paper-earnings-straddle.service",
+            active_state="inactive",
+            sub_state="dead",
+            is_oneshot=False,
+            journal_tail=[],
+            cause_hint="Unit is disabled — `sudo systemctl enable --now ...`",
+            unit_file_state="disabled",
+            load_state="loaded",
+        )
+        p = f.to_payload()
+        assert p["unit_file_state"] == "disabled"
+        assert p["load_state"] == "loaded"
+        assert p["cause_hint"]
+        # Backward-compat: the original keys are all still present.
+        assert {
+            "unit",
+            "active_state",
+            "sub_state",
+            "is_oneshot",
+            "journal_tail",
+            "cause_hint",
+        } <= set(p)
+
+    def test_payload_defaults_blank_state(self) -> None:
+        # Callers that don't pass the new fields still construct + serialise.
+        f = ServiceFailure(
+            unit="sibyl-foo.service",
+            active_state="failed",
+            sub_state="failed",
+            is_oneshot=False,
+        )
+        p = f.to_payload()
+        assert p["unit_file_state"] == ""
+        assert p["load_state"] == ""
 
 
 # ─── Stub queue ─────────────────────────────────────────────────────────
@@ -365,3 +478,51 @@ class TestRunDigest:
         assert len(queue.rows) == 1
         assert queue.rows[0].kind == "OPS_TICKET"
         assert queue.rows[0].payload["cause_hint"] == "Missing module: pandas"
+
+
+class TestGatherFailuresEnrichment:
+    """End-to-end (mocked systemctl) regression for the OPS_TICKET #1713 shape."""
+
+    def test_never_started_unit_gets_actionable_payload(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import sibyl.research.service_failure_digest as mod
+
+        monkeypatch.setattr(
+            mod,
+            "_systemctl_list_units",
+            lambda pattern: ["sibyl-dx-paper-earnings-straddle.service"],
+        )
+        # `enabled` (not `disabled`): #855's UnitFileState gate filters
+        # synced-but-unenabled (`disabled`/`masked`) inactive units upstream in
+        # `is_failure`, so the never-started case that actually reaches the
+        # cause-synthesis path is an *enabled* unit the operator expects to run
+        # that never started and left no journal — the #1713 blank-ticket shape.
+        monkeypatch.setattr(
+            mod,
+            "_systemctl_show",
+            lambda unit: {
+                "ActiveState": "inactive",
+                "SubState": "dead",
+                "Type": "simple",
+                "UnitFileState": "enabled",
+                "LoadState": "loaded",
+            },
+        )
+        # Empty journal — exactly the #1713 payload (`journal_tail: []`).
+        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
+
+        failures = mod.gather_failures()
+        assert len(failures) == 1
+        f = failures[0]
+        assert f.unit == "sibyl-dx-paper-earnings-straddle.service"
+        assert f.unit_file_state == "enabled"
+        assert f.load_state == "loaded"
+        # The blank-ticket defect is fixed: cause_hint is now actionable.
+        assert f.cause_hint
+        assert "enable" in f.cause_hint.lower()
+
+        payload = f.to_payload()
+        assert payload["cause_hint"]
+        assert payload["unit_file_state"] == "enabled"
+        assert payload["load_state"] == "loaded"
