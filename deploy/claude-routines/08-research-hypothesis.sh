@@ -7,8 +7,18 @@
 # Each ticket payload includes a paper URL or arxiv ID + the existing
 # v7 feature pool path. The feature-engineer subagent reads the paper
 # and proposes 1-3 feature variants regularized for originality
-# (cosine distance to the existing pool). Output gets queued as
-# TOURNAMENT_RUN tickets — the tournament runner then evaluates them.
+# (cosine distance to the existing pool). Each accepted candidate gets
+# re-queued as a *HYPOTHESIS* ticket carrying the structured payload that
+# scripts/hypothesis_to_tournament.py understands (origin/title/domain/
+# feature_additions). That materializer registers a real ChallengerSpec
+# AND enqueues the scoreable TOURNAMENT_RUN (with a challenger_name) —
+# so the tournament runner can actually score it.
+#
+# NOTE: this routine must NOT enqueue TOURNAMENT_RUN tickets directly.
+# A raw candidate payload (feature_name/extractor_target_file/...) has no
+# challenger_name and no registered ChallengerSpec, so the all-active
+# drainer in tournament_round.py terminally fails it as
+# `challenger_not_active:(missing)` — un-scoreable, dead on arrival.
 
 set -euo pipefail
 
@@ -108,34 +118,58 @@ if ! echo "$OUTCOME_JSON" | jq -e . >/dev/null 2>&1; then
     exit 3
 fi
 
-# ─── 3. Queue accepted candidates as TOURNAMENT_RUN tickets ───────────
+# ─── 3. Queue accepted candidates as HYPOTHESIS tickets ───────────────
+# The hypothesis_to_tournament materializer (sibyl-hypothesis-to-tournament
+# timer) claims these, registers a ChallengerSpec, and enqueues the
+# scoreable TOURNAMENT_RUN. We map each candidate into the materializer's
+# structured payload:
+#   origin            = "weekly_synthesis"  (a SUPPORTED_ORIGIN; the
+#                       structured-payload arm the materializer expects)
+#   title             = feature_name        (slugified into challenger name)
+#   domain            = "equities"          (this routine is equities-only)
+#   rationale         = originality_argument + method (→ ChallengerSpec.notes)
+#   feature_additions = [feature_name]      (bare name; the prose method is
+#                       free-text, not the strict DSL, so a bare name is the
+#                       safe valid entry — extractor work lives in source_candidate)
+#   source_candidate  = the full raw spec   (extractor_target_file etc. so the
+#                       feature-build flow / operator can still act on it)
 ACCEPTED=$(echo "$OUTCOME_JSON" | jq -c '[.candidates[]? | select(.recommend_backtest == true)]')
 N_ACCEPTED=$(echo "$ACCEPTED" | jq 'length')
-log "accepted $N_ACCEPTED candidates for tournament backtest"
+log "accepted $N_ACCEPTED candidates → HYPOTHESIS tickets (materializer registers the challenger)"
 
 CHILD_TICKETS="[]"
 if [ "${N_ACCEPTED:-0}" -gt 0 ]; then
     while IFS= read -r CAND; do
         FEATURE_NAME=$(echo "$CAND" | jq -r '.feature_name')
-        TOURNEY_PAYLOAD=$(echo "$CAND" | jq --arg pid "$TICKET_ID" \
-            '. + {parent_ticket: ($pid | tonumber), source: "hypothesis"}')
-        if CHILD=$(uv run sibyl research queue enqueue TOURNAMENT_RUN "$TOURNEY_PAYLOAD" --priority 6 2>&1); then
-            log "  + queued tournament for $FEATURE_NAME"
+        HYP_PAYLOAD=$(echo "$CAND" | jq --arg pid "$TICKET_ID" '{
+            origin: "weekly_synthesis",
+            domain: "equities",
+            title: .feature_name,
+            rationale: ([.originality_argument, .formula_or_method]
+                        | map(select(. != null and . != "")) | join(" | ")),
+            feature_additions: [.feature_name],
+            feature_subset: null,
+            parent_ticket: ($pid | tonumber),
+            source: "hypothesis",
+            source_candidate: .
+        }')
+        if CHILD=$(uv run sibyl research queue enqueue HYPOTHESIS "$HYP_PAYLOAD" --priority 6 2>&1); then
+            log "  + queued HYPOTHESIS for $FEATURE_NAME (materializer will register challenger)"
             CHILD_TICKETS=$(echo "$CHILD_TICKETS" | jq --arg n "$FEATURE_NAME" '. + [$n]')
         else
-            log "  ! failed to queue tournament for $FEATURE_NAME: $CHILD"
+            log "  ! failed to queue HYPOTHESIS for $FEATURE_NAME: $CHILD"
         fi
     done < <(echo "$ACCEPTED" | jq -c '.[]')
 fi
 
 # ─── 4. Mark ticket completed ─────────────────────────────────────────
-ENRICHED=$(echo "$OUTCOME_JSON" | jq --argjson c "$CHILD_TICKETS" '. + {child_tournament_features: $c}')
+ENRICHED=$(echo "$OUTCOME_JSON" | jq --argjson c "$CHILD_TICKETS" '. + {child_hypothesis_features: $c}')
 uv run sibyl research queue complete "$TICKET_ID" --outcome "$ENRICHED" --evidence "$CLAUDE_OUT"
-log "completed ticket=$TICKET_ID; spawned $N_ACCEPTED tournament tickets"
+log "completed ticket=$TICKET_ID; spawned $N_ACCEPTED HYPOTHESIS tickets"
 
 # ─── Emit lesson row ──────────────────────────────────────────────────
-ROUTINE_SUMMARY="08-hypothesis ticket=$TICKET_ID spawned $N_ACCEPTED tournament features"
-ROUTINE_DETAIL_JSON=$(echo "$OUTCOME_JSON" | jq -c --argjson tid "$TICKET_ID" --argjson n "$N_ACCEPTED" --argjson c "$CHILD_TICKETS" '. + {ticket_id: $tid, n_accepted: $n, child_tournament_features: $c}')
+ROUTINE_SUMMARY="08-hypothesis ticket=$TICKET_ID spawned $N_ACCEPTED hypothesis features"
+ROUTINE_DETAIL_JSON=$(echo "$OUTCOME_JSON" | jq -c --argjson tid "$TICKET_ID" --argjson n "$N_ACCEPTED" --argjson c "$CHILD_TICKETS" '. + {ticket_id: $tid, n_accepted: $n, child_hypothesis_features: $c}')
 LESSON_DOMAIN="equities"
 LESSON_LINKS_JSON=$(jq -nc --argjson tid "$TICKET_ID" --argjson c "$CHILD_TICKETS" --arg log "$LOG" --arg out "$CLAUDE_OUT" '{ticket_id: $tid, child_ticket_ids: $c, log_path: $log, claude_output: $out}')
 emit_lesson_routine_outcome

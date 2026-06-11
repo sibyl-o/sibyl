@@ -739,3 +739,77 @@ class TestAnomalyOriginMaterialization:
         assert outcome.skipped is False
         assert t.register_challenger.called is False
         assert q.enqueue.called is False
+
+
+class TestRoutine08FeatureProposalClosesLoop:
+    """End-to-end proof that the routine-08 fix closes the loop.
+
+    The ``08-research-hypothesis.sh`` routine used to enqueue feature
+    proposals as raw ``TOURNAMENT_RUN`` tickets with NO ``challenger_name``,
+    which the tournament runner terminally fails as
+    ``challenger_not_active:(missing)``. The fix re-routes them as
+    ``HYPOTHESIS`` tickets carrying this materializer-shaped payload. Here we
+    feed that exact payload through ``materialize_one`` and assert the loop
+    now closes: a ChallengerSpec is registered AND a scoreable
+    ``TOURNAMENT_RUN`` (with a ``challenger_name``) is enqueued.
+    """
+
+    @staticmethod
+    def _routine08_hypothesis_payload(*, feature_name: str, ticket_id: int) -> dict:
+        """Mirror the jq object the routine builds for one accepted candidate."""
+        return {
+            "origin": "weekly_synthesis",
+            "domain": "equities",
+            "title": feature_name,
+            "rationale": "captures volume-confirmed momentum | ratio(volume_30d, volume_90d)",
+            "feature_additions": [feature_name],
+            "feature_subset": None,
+            "parent_ticket": 4242,
+            "source": "hypothesis",
+            "source_candidate": {
+                "feature_name": feature_name,
+                "extractor_target_file": f"src/sibyl/domains/equities/features/{feature_name}.py",
+                "formula_or_method": "ratio(volume_30d, volume_90d) * sign(ret_5d)",
+                "data_dependencies": ["ohlcv_daily"],
+                "originality_argument": "not covered by current pool",
+                "recommend_backtest": True,
+            },
+        }
+
+    def test_feature_proposal_registers_challenger_and_scoreable_run(self):
+        feature_name = "momentum_volume_lifecycle"
+        payload = self._routine08_hypothesis_payload(feature_name=feature_name, ticket_id=88)
+        ticket = MagicMock()
+        ticket.ticket_id = 88
+        ticket.payload = payload
+
+        t = _fake_tournament()
+        q = _fake_queue()
+        outcome = mod.materialize_one(ticket, tournament=t, queue=q, rounds=8, dry_run=False)
+
+        assert outcome.skipped is False, f"unexpected skip: {outcome.skip_reason}"
+        # A real ChallengerSpec was registered (the missing piece that caused
+        # challenger_not_active failures).
+        assert len(t.registered) == 1
+        spec = t.registered[0]
+        assert spec.source_ticket_id == 88
+        assert feature_name in spec.feature_additions
+
+        # The enqueued TOURNAMENT_RUN now carries a challenger_name that
+        # matches the registered challenger — so tournament_round.py can score
+        # it instead of failing it as challenger_not_active:(missing).
+        assert len(q.enqueued) == 1
+        kind, run_payload = q.enqueued[0]
+        assert kind == "TOURNAMENT_RUN"
+        assert run_payload.get("challenger_name"), "TOURNAMENT_RUN must carry a challenger_name"
+        assert run_payload["challenger_name"] == spec.name
+        assert run_payload["challenger_name"] in t.state.challengers
+        assert run_payload["domain"] == "equities"
+
+    def test_proposal_is_not_skipped_as_unsupported_origin(self):
+        """The routine's chosen origin must be in SUPPORTED_ORIGINS — else the
+        re-routed HYPOTHESIS would itself be skipped and the loop stays open."""
+        payload = self._routine08_hypothesis_payload(
+            feature_name="volume_imbalance_ratio", ticket_id=89
+        )
+        assert payload["origin"] in mod.SUPPORTED_ORIGINS
