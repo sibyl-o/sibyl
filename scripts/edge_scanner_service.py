@@ -57,6 +57,25 @@ class EdgeScannerService:
             "contract_refresh_interval_seconds", 1800.0,
         )
 
+        # Per-contract prediction-RESULT cache (perf). domain.predict() runs the
+        # full ML stack (XGBoost on 170+ features + BS baseline + a fresh BAW
+        # American-option solver). Without this, the whole Kalshi universe
+        # (~830 contracts) is re-priced every cycle even when the mid is
+        # unchanged. Keyed on (domain, ticker, mid quantized to the nearest
+        # cent) so a tiny tick is a hit but a real price move re-prices; TTL
+        # bounds staleness. 0/absent disables. NOTE: distinct from each
+        # DomainAdapter's `_ctx_cache` (macro/options-chain CONTEXT, cleared
+        # per cycle) — this is the expensive model OUTPUT.
+        strategy = config.get("strategy", {}).get("directional", {})
+        self._pred_cache_seconds = float(
+            strategy.get("prediction_cache_seconds", 300) or 0,
+        )
+        self._pred_cache_max_entries = int(
+            strategy.get("prediction_cache_max_entries", 500),
+        )
+        # (domain_name, ticker, mid_bucket) -> (expires_monotonic, prediction)
+        self._pred_cache: dict[tuple[str, str, int], tuple[float, dict]] = {}
+
         self._running = True
         self._cycle_count = 0
         self._arb_enabled = arb_enabled
@@ -200,6 +219,50 @@ class EdgeScannerService:
         except Exception:
             return None
 
+    def _cached_predict(
+        self, domain: DomainAdapter, ticker: str, mid_cents: float
+    ) -> dict[str, Any] | None:
+        """Run domain.predict(), reusing a recent result when the mid is stable.
+
+        The cache key quantizes ``mid_cents`` to the nearest cent so sub-cent
+        ticks reuse the prior prediction but a real price move re-prices. A
+        non-positive ``prediction_cache_seconds`` disables caching entirely
+        (always recompute). The cache is per-process and bounded: expired
+        entries are dropped on access and the whole map is size-capped.
+        """
+        if self._pred_cache_seconds <= 0:
+            return domain.predict(ticker)
+
+        now = time.monotonic()
+        bucket = int(round(mid_cents))
+        key = (domain.name, ticker, bucket)
+
+        entry = self._pred_cache.get(key)
+        if entry is not None:
+            expires, cached = entry
+            if now < expires:
+                return cached
+            # Stale — drop it.
+            del self._pred_cache[key]
+
+        pred = domain.predict(ticker)
+        if pred is not None:
+            self._evict_pred_cache(now)
+            self._pred_cache[key] = (now + self._pred_cache_seconds, pred)
+        return pred
+
+    def _evict_pred_cache(self, now: float) -> None:
+        """Bound the prediction cache: drop expired entries, then size-cap."""
+        expired = [k for k, (exp, _) in self._pred_cache.items() if exp <= now]
+        for k in expired:
+            del self._pred_cache[k]
+        # Size cap (insertion-ordered FIFO) — evict oldest until under the cap,
+        # leaving room for the entry about to be inserted.
+        max_entries = self._pred_cache_max_entries
+        while len(self._pred_cache) >= max_entries and self._pred_cache:
+            oldest = next(iter(self._pred_cache))
+            del self._pred_cache[oldest]
+
     async def _scan_cycle(self) -> int:
         """Single scan cycle. Returns number of edges written."""
         from sibyl.ipc.message import ContractEdge
@@ -226,7 +289,12 @@ class EdgeScannerService:
                 if mkt["yes_bid"] == 0 and mkt["yes_ask"] == 0 and mkt["last_price"] == 0:
                     continue
 
-                pred = domain.predict(ticker)
+                mid_cents = mkt["mid"] if mkt["mid"] > 0 else float(mkt["last_price"])
+                if mid_cents <= 0:
+                    continue
+
+                # Result cache keyed on the quantized mid (see _cached_predict).
+                pred = self._cached_predict(domain, ticker, mid_cents)
                 if pred is None:
                     continue
 
@@ -241,9 +309,6 @@ class EdgeScannerService:
 
                 model_prob = pred["probability"]
                 model_cents = model_prob * 100.0
-                mid_cents = mkt["mid"] if mkt["mid"] > 0 else float(mkt["last_price"])
-                if mid_cents <= 0:
-                    continue
 
                 gross_edge = model_cents - mid_cents
                 rt_cost = kalshi_rt_cost_cents(mid_cents)
