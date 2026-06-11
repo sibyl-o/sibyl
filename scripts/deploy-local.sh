@@ -66,9 +66,17 @@ fi
 log "Running smoke tests..."
 uv run pytest tests/unit/markets/ tests/unit/config/ -q -p no:randomly || fail "Smoke tests failed"
 
-# Step 2: Sync environment
-log "Syncing Python environment..."
-uv sync --extra dashboard
+# Step 2: Sync environment.
+# MUST be `--extra prod` (the deploy.conf source-of-truth set), NOT just
+# `dashboard`: a bare `--extra dashboard` is declarative and STRIPS every prod
+# extra (torch/xgboost/sqlalchemy/alembic/db/deep/crypto-ml/...), which then
+# (a) breaks Step 2.5 `alembic upgrade` — alembic lives in the db extra — and
+# (b) crash-loops the paper daemons restarted in Step 3 (they import torch et al).
+# `prod` is a superset of `dashboard` (pyproject prod bundles dashboard). `dev`
+# adds pytest for Step 1's smoke test + alembic-via-`uv run`. Recovered from a
+# live break of exactly this on gmk, 2026-06-11.
+log "Syncing Python environment (prod + dev)..."
+uv sync --extra prod --extra dev
 
 # Step 2.5: Apply DB migrations (GAP-1 / DEP-5 — new code must not meet old
 # schema). `heads` (plural) for the branched migration tree, matching CI.
