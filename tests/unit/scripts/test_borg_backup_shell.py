@@ -143,3 +143,141 @@ class TestBorgBackupShell:
             f"stderr: {result.stderr}"
         )
         assert "BORG_PASSPHRASE" in result.stderr
+
+
+class TestBorgExitCodePolicy:
+    """The live path must honor borg's tri-state exit codes.
+
+    borg returns 0 = success, 1 = WARNING (the archive/prune still completed —
+    e.g. a source file changed or vanished mid-read, which is routine on a live
+    box where the paper trader writes data/ and many Claude sessions churn
+    .claude/), and >=2 = a real error. The original `if ! borg ...; then abort`
+    treated warnings as fatal, so the backup spuriously "failed" with status 2
+    and skipped prune/compact whenever any file moved under a multi-minute
+    create — the recurring sibyl-borg-backup[-external] trips.
+
+    These tests stub `borg` and `docker` on PATH with controllable exit codes,
+    so the full live path runs hermetically — no real borg, docker, or repo.
+    """
+
+    def _make_fake_bin(self, tmp_path: Path) -> Path:
+        bindir = tmp_path / "fakebin"
+        bindir.mkdir()
+        # Fake borg: append each subcommand to FAKE_BORG_CALLS, then exit with
+        # the per-subcommand code (default 0). list/info return plausible
+        # output so the post-create steps (size check, archive count) succeed.
+        borg = bindir / "borg"
+        borg.write_text(
+            "#!/bin/bash\n"
+            'sub="$1"\n'
+            '[ -n "${FAKE_BORG_CALLS:-}" ] && echo "$sub" >> "$FAKE_BORG_CALLS"\n'
+            'case "$sub" in\n'
+            '  create) exit "${FAKE_BORG_CREATE_RC:-0}" ;;\n'
+            '  prune)  exit "${FAKE_BORG_PRUNE_RC:-0}" ;;\n'
+            '  compact) exit "${FAKE_BORG_COMPACT_RC:-0}" ;;\n'
+            '  list) echo "sibyl-archive-1"; exit "${FAKE_BORG_LIST_RC:-0}" ;;\n'
+            '  info) echo \'{"cache":{"stats":{"unique_csize":1024}}}\'; exit 0 ;;\n'
+            "  *) exit 0 ;;\n"
+            "esac\n"
+        )
+        borg.chmod(0o755)
+        # Fake docker: `docker exec sibyl-db-1 pg_dump ...` emits a fake dump
+        # to stdout (the script redirects it to the dump file).
+        docker = bindir / "docker"
+        docker.write_text(
+            '#!/bin/bash\nif [ "$1" = "exec" ]; then echo "FAKE_PG_DUMP"; exit 0; fi\nexit 0\n'
+        )
+        docker.chmod(0o755)
+        return bindir
+
+    def _run_live(
+        self,
+        tmp_path: Path,
+        *,
+        create_rc: int = 0,
+        prune_rc: int = 0,
+        list_rc: int = 0,
+    ) -> tuple[subprocess.CompletedProcess, list[str]]:
+        """Run the live path against fake borg/docker; return (result, calls)."""
+        bindir = self._make_fake_bin(tmp_path)
+        repo = tmp_path / "repo"
+        repo.mkdir()  # local repo path -> step 5 uses `du`, not ssh `borg info`
+        env_file = tmp_path / "borg.env"
+        env_file.write_text(f"BORG_REPO={repo}\nBORG_PASSPHRASE=testonly\nBACKUP_SIZE_WARN_GB=50\n")
+        env_file.chmod(0o600)
+        calls = tmp_path / "calls.log"
+        env = {
+            "PATH": f"{bindir}:/usr/bin:/bin:/usr/local/bin",
+            "SIBYL_BORG_ENV": str(env_file),
+            "SIBYL_BORG_LOG_FILE": str(tmp_path / "summary.jsonl"),
+            "FAKE_BORG_CALLS": str(calls),
+            "FAKE_BORG_CREATE_RC": str(create_rc),
+            "FAKE_BORG_PRUNE_RC": str(prune_rc),
+            "FAKE_BORG_LIST_RC": str(list_rc),
+        }
+        # The live path writes a timestamped dump to /tmp; the prune-error
+        # branch aborts before cleaning it up. Sweep any new dumps so the test
+        # leaves /tmp as it found it.
+        before = set(Path("/tmp").glob("sibyl-pg-dump-*.dump"))
+        try:
+            result = _run([], env=env)
+        finally:
+            for leaked in set(Path("/tmp").glob("sibyl-pg-dump-*.dump")) - before:
+                leaked.unlink(missing_ok=True)
+        called = calls.read_text().split() if calls.exists() else []
+        return result, called
+
+    def test_create_warning_exit1_is_not_fatal(self, tmp_path: Path):
+        """borg create exit 1 (warning) -> backup succeeds, prune+compact run."""
+        result, called = self._run_live(tmp_path, create_rc=1)
+        assert result.returncode == 0, (
+            f"create warning treated as fatal (rc={result.returncode})\nstderr: {result.stderr}"
+        )
+        assert "create" in called and "prune" in called and "compact" in called, (
+            f"prune/compact skipped after a benign create warning: {called}"
+        )
+        assert "warnings (exit 1)" in result.stderr
+
+    def test_create_error_exit2_is_fatal(self, tmp_path: Path):
+        """borg create exit 2 (error) -> abort with code 2, prune NOT reached."""
+        result, called = self._run_live(tmp_path, create_rc=2)
+        assert result.returncode == 2, f"expected abort 2 on create error, got {result.returncode}"
+        assert "borg create failed" in result.stderr
+        assert "prune" not in called, f"prune ran after a fatal create: {called}"
+
+    def test_prune_warning_exit1_is_not_fatal(self, tmp_path: Path):
+        """borg prune exit 1 (warning) -> backup succeeds, compact still runs."""
+        result, called = self._run_live(tmp_path, prune_rc=1)
+        assert result.returncode == 0, (
+            f"prune warning treated as fatal (rc={result.returncode})\nstderr: {result.stderr}"
+        )
+        assert "compact" in called, f"compact skipped after prune warning: {called}"
+
+    def test_prune_error_exit2_is_fatal(self, tmp_path: Path):
+        """borg prune exit 2 (error) -> abort with code 3."""
+        result, called = self._run_live(tmp_path, prune_rc=2)
+        assert result.returncode == 3, f"expected abort 3 on prune error, got {result.returncode}"
+        assert "borg prune failed" in result.stderr
+
+    def test_archive_count_list_nonzero_is_not_fatal(self, tmp_path: Path):
+        """A non-zero `borg list` at the count step must NOT fail the backup.
+
+        create/prune/compact already succeeded by then; under `set -o pipefail`
+        a bare `VAR=$(borg list | wc -l)` would propagate borg's non-zero and
+        abort with the misleading "backup" failure. The `|| true` guard keeps
+        the run successful (count falls back to 0).
+        """
+        result, called = self._run_live(tmp_path, list_rc=2)
+        assert result.returncode == 0, (
+            f"non-zero borg list aborted a successful backup (rc={result.returncode})\n"
+            f"stderr: {result.stderr}"
+        )
+        assert "compact" in called
+
+    def test_happy_path_all_zero_runs_full_pipeline(self, tmp_path: Path):
+        """All borg steps exit 0 -> create, prune, compact run in order; rc 0."""
+        result, called = self._run_live(tmp_path)
+        assert result.returncode == 0, (
+            f"happy path failed (rc={result.returncode})\nstderr: {result.stderr}"
+        )
+        assert called[:3] == ["create", "prune", "compact"], f"unexpected borg call order: {called}"

@@ -49,6 +49,35 @@ abort() {
 }
 
 # ---------------------------------------------------------------------------
+# borg exit-code policy.
+#
+# borg's exit status is tri-state: 0 = success, 1 = WARNING (the operation
+# still completed — typically a source file changed or vanished mid-read,
+# which is routine on a live box where the paper trader writes data/ and many
+# Claude sessions churn .claude/ during the multi-minute create), and >=2 = a
+# real error (the operation did NOT complete). The original `if ! borg ...;
+# then abort` treated warnings as fatal, so the backup spuriously "failed"
+# (exit 2) and skipped prune/compact whenever any file moved under it — the
+# recurring sibyl-borg-backup[-external] status-2 trips.
+#
+# run_borg runs `borg "$@"`, logs+swallows exit 1, and returns the borg exit
+# code (>=2) on a real error so the caller can abort. Call it guarded so
+# `set -e` doesn't fire before we inspect the code:
+#     rc=0; run_borg "borg create" create ... || rc=$?
+# ---------------------------------------------------------------------------
+run_borg() {
+    local label="$1"; shift
+    local rc=0
+    borg "$@" || rc=$?
+    if [ "$rc" -ge 2 ]; then
+        return "$rc"
+    elif [ "$rc" -eq 1 ]; then
+        log WARN "${label} completed with warnings (exit 1) — a source file likely changed or vanished mid-backup; the operation still completed"
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # Env loading.
 # ---------------------------------------------------------------------------
 # Capture any BORG_REPO already resolved in the environment (systemd merges
@@ -112,7 +141,9 @@ PG_DUMP_FILE="/tmp/sibyl-pg-dump-${TS}.dump"
 ARCHIVE_NAME="sibyl-${TS}"
 
 # Log destination (jsonl). Fall back to data/logs if /var/log not writable.
-LOG_FILE="/var/log/sibyl-borg-backup.jsonl"
+# SIBYL_BORG_LOG_FILE overrides the path (mirrors SIBYL_BORG_ENV — lets tests
+# redirect the summary line to a temp file instead of /var/log).
+LOG_FILE="${SIBYL_BORG_LOG_FILE:-/var/log/sibyl-borg-backup.jsonl}"
 if ! { [ -w "$(dirname "$LOG_FILE")" ] || [ -w "$LOG_FILE" ]; } 2>/dev/null; then
     LOG_FILE="/home/sibyl/sibyl/data/logs/borg-backup.jsonl"
     mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
@@ -174,23 +205,29 @@ for p in "${SOURCE_PATHS[@]}"; do
 done
 CREATE_SOURCES+=("$PG_DUMP_FILE")
 
-# 2) borg create.
+# 2) borg create. Exit 1 (warning, e.g. a source file changed mid-read) is
+# non-fatal — the archive was still created; only >=2 aborts. See run_borg.
 log INFO "step 2/6 borg create"
 CREATE_START=$(date +%s)
-if ! borg create --stats --compression zstd,6 \
-        "${BORG_REPO}::${ARCHIVE_NAME}" \
-        "${CREATE_SOURCES[@]}"; then
+CREATE_RC=0
+run_borg "borg create" create --stats --compression zstd,6 \
+    "${BORG_REPO}::${ARCHIVE_NAME}" \
+    "${CREATE_SOURCES[@]}" || CREATE_RC=$?
+if [ "$CREATE_RC" -ne 0 ]; then
     rm -f "$PG_DUMP_FILE"
-    abort "borg create failed" 2
+    abort "borg create failed (exit ${CREATE_RC})" 2
 fi
 CREATE_DURATION=$(( $(date +%s) - CREATE_START ))
 log INFO "borg create complete (dur=${CREATE_DURATION}s)"
 
-# 3) borg prune.
+# 3) borg prune. Same tri-state exit handling as create: exit 1 is a warning
+# (prune still ran), >=2 is a real failure.
 log INFO "step 3/6 borg prune (keep 7d/4w/6m)"
 PRUNE_START=$(date +%s)
-if ! borg prune --keep-daily=7 --keep-weekly=4 --keep-monthly=6 "$BORG_REPO"; then
-    abort "borg prune failed" 3
+PRUNE_RC=0
+run_borg "borg prune" prune --keep-daily=7 --keep-weekly=4 --keep-monthly=6 "$BORG_REPO" || PRUNE_RC=$?
+if [ "$PRUNE_RC" -ne 0 ]; then
+    abort "borg prune failed (exit ${PRUNE_RC})" 3
 fi
 PRUNE_DURATION=$(( $(date +%s) - PRUNE_START ))
 log INFO "borg prune complete (dur=${PRUNE_DURATION}s)"
@@ -227,8 +264,12 @@ if [ "$OVER_CAP" = "1" ]; then
     log WARN "repo (${REPO_GB} GB) exceeds soft cap (${BACKUP_SIZE_WARN_GB} GB) — consider tightening retention"
 fi
 
-# Count archives after prune.
-ARCHIVES_AFTER=$(borg list --short "$BORG_REPO" 2>/dev/null | wc -l | tr -d ' ')
+# Count archives after prune. The backup already succeeded by here, so a
+# non-zero `borg list` (warning, or a transient remote hiccup) must NOT fail
+# the whole run — `|| true` neutralizes it before pipefail propagates, same
+# spirit as the `|| echo 0` size-check guards above. Falls back to 0.
+ARCHIVES_AFTER=$( (borg list --short "$BORG_REPO" 2>/dev/null || true) | wc -l | tr -d ' ')
+ARCHIVES_AFTER="${ARCHIVES_AFTER:-0}"
 
 # 6) Cleanup the pg dump.
 log INFO "step 6/6 cleanup tmp dump"
