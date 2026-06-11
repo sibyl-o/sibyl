@@ -295,7 +295,7 @@ Concurrent sessions share ONE git checkout by default (branch/stage/commit all g
 | `scripts/new-claude-session.sh <tag> [base]` | Create `../sibyl-<tag>/` worktree on `claude/<tag>-DATE` (off `main`). Installs pre-commit + pre-push guards, sets per-worktree `commit.gpgsign=false`, registers in active-sessions.json. |
 | `scripts/end-claude-session.sh <tag> [--pr] [--keep-branch]` | Push, remove worktree, delete local branch (work stays on origin), deregister. `--pr` opens a draft PR. |
 | `just pre-push` | Local CI mirror: ruff check/format + mypy/pytest on the branch diff + config/OpenAPI/guard drift. ~2 min vs ~25 min CI. |
-| `just session-gc [-- --apply]` | Sweep dead worktree entries from active-sessions.json. |
+| `just session-gc [--apply]` | Sweep dead worktree entries from active-sessions.json. |
 
 **Escape vars — per-command, NEVER export globally** (a leaked export silently disables all protection): `SIBYL_SESSION_GUARD_DISABLE=1` (master kill-switch) and `SIBYL_ALLOW_MAIN_GIT=1 <git cmd>` (deliberate main maintenance). The pre-commit guard (`_session-guard.sh`) also refuses commits on a branch/cwd mismatch (bypass `--no-verify`). Signing: `gpgsign=true` on main, `false` in `claude/*` worktrees (re-sign at squash-merge). Guard regression test: `scripts/test-session-guards.sh` (in `just pre-push` + CI).
 
