@@ -8,6 +8,14 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# Run as sibyl with an explicit HOME + PATH: as root this system-scope unit
+# had no $HOME, so retrain_sports_weekly.sh aborted under `set -u` reading
+# $HOME, and uv was absent from PATH (audit 2026-06-09 #37). User=sibyl also
+# stops root-owned model/data files.
+User=sibyl
+Group=sibyl
+Environment=HOME=/home/sibyl
+Environment="PATH=/home/sibyl/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 # Sports trainers run on CPU (XGBoost-ROCm broken on AMD per CLAUDE.md;

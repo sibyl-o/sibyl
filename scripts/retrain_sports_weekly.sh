@@ -40,6 +40,13 @@
 
 set -euo pipefail
 
+# System-scope systemd units run as root with no $HOME; under `set -u` the
+# UV_BIN default below ($HOME/.local/bin/uv) would abort with an unbound
+# variable. Default HOME so the script is safe in that context too — the
+# retrain units now also set HOME explicitly (belt-and-suspenders). Matches
+# the deploy/ systemd-root-no-HOME pattern.
+: "${HOME:=/home/sibyl}"
+
 DOMAIN="${1:-}"
 if [[ -z "$DOMAIN" ]]; then
     echo "usage: $0 <mlb|nhl>" >&2

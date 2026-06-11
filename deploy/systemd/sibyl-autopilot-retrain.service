@@ -7,6 +7,13 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# Run as sibyl with an explicit HOME + PATH: as root this system-scope unit
+# had no $HOME and no uv on PATH, so the bare `uv` below exited 127 (audit
+# 2026-06-09 #37). User=sibyl also stops root-owned files landing in the repo.
+User=sibyl
+Group=sibyl
+Environment=HOME=/home/sibyl
+Environment="PATH=/home/sibyl/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 # Absolute venv binary, NOT `bash -lc 'uv run …'`: systemd units get a minimal
