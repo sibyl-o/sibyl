@@ -539,7 +539,7 @@ configs/
 
 ### Deployment
 
-400 systemd units (233 system-scope + 167 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
+407 systemd units (226 system-scope + 181 user-scope) manage ingestion, monitoring, paper trading, live trading, and IB Gateway. User-scope is the active growth lane.
 
 ```
 deploy/systemd/        (system-scope)
@@ -567,18 +567,18 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | 1069 files, ~345K LOC |
-| R scripts | 43 files |
+| Python source | ~1077 files, ~349K LOC |
+| R scripts | 42 files |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 224 files lib+test (~16K + ~18.5K LOC) |
 | Unit tests | ~22K Python + ~1160 OCaml |
 | Integration tests | 613 |
-| Alembic migrations | 36 |
+| Alembic migrations | 37 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
 | Research items | 408 (across 22 categories) |
-| Trained models | 134 registered (6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v1 + NHL v1 + Weather v2; 1 shadow: Equities v8c soaking against v7 since 2026-04-23). Retention policy: `models/CLEANUP_POLICY.md` |
+| Trained models | 134 registered (6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v2 + NHL v1 + Weather v2; 1 shadow: Equities v8_use_meta_features IC=0.158/IR=1.221/PBO=0.0 soaking vs v7; v8c demoted). Retention policy: `models/CLEANUP_POLICY.md` |
 | Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist) |
-| Systemd units | 400 (233 system-scope + 167 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
+| Systemd units | 407 (226 system-scope + 181 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
 | Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
 | Latest release | v0.4.0 (2026-05-16); v1.0 GA in progress per ADR-006 (12 mechanical criteria, soak-gated) |
 

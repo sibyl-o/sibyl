@@ -60,6 +60,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `exchanges/kraken/` — Kraken implementation (HMAC-SHA512 nonce auth, REST client, public/private rate limiting)
 - `exchanges/ibkr/` — IBKR TWS implementation (socket auth to IB Gateway, equities/CME futures/ForecastEx, BUY-only exit conversion, 3.83% APY tracking)
 - `exchanges/public/` — Public.com implementation (SDK-wrapped, Bearer token auth, equities/options/crypto/ETF/bonds, commission-free, fractional shares, price streaming, strategy preflight)
+- `exchanges/bybit/` — Bybit implementation (HMAC auth via `BYBIT_API_KEY`/`BYBIT_API_SECRET`/`BYBIT_TESTNET`; standalone `BybitClient` — NOT a `MarketClient` subclass; perp/derivatives + LOB capture feeding the crypto funding-harvest strategy)
 - `markets/paper_client.py` — Paper trading (exchange-agnostic)
 
 ## Module Map
@@ -112,7 +113,12 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/db.py` | PG connection pool (SibylDatabase). |
 | `src/sibyl/cache.py` | TTLCache (monotonic). |
 | `src/sibyl/log_config.py` | structlog config + log_timing() context manager. |
-| `deploy/` | 398 systemd units (220 system + 178 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
+| `src/sibyl/pricing/` | Black-Scholes pricing primitives (`bs.py`) — Python-side analytic option pricer. |
+| `src/sibyl/push/` | APNs push notifications (iOS companion app): client, notifier, device store, PnL digest. |
+| `src/sibyl/orchestration/` | Prefect/flow orchestration entrypoints (`flows.py`). |
+| `src/sibyl/tracking/` | MLflow experiment-tracking hook (`mlflow_hook.py`). |
+| `src/sibyl/compat/` | Copy-on-write guard (`cow_guard.py`) — defensive shared-state isolation. |
+| `deploy/` | 407 systemd units (226 system + 181 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
 
 ## Key ABCs & Hierarchies
 
@@ -323,10 +329,11 @@ When making code changes, keep these in sync:
 - `README.md` — CLI commands, architecture description, usage examples
 - `research/README.md` — research registry summary — sync against `research/categories/*.json`
 - `models/README.md` — model registry summary — sync against `models/registry.json`
-- Directory READMEs (20 files) — component tables, architecture diagrams, thresholds:
+- Directory READMEs (~49 files; threshold-based per "Project Organization") — component tables, architecture diagrams, thresholds:
   - Infrastructure: `deploy/`, `configs/`, `tests/`, `scripts/`, `docs/`
   - Core systems: `src/sibyl/risk/`, `learning/`, `trading/`, `execution/`, `monitoring/`
   - Domains: `src/sibyl/domains/` (base), `nfl/`, `crypto/`, `mlb/`, `nhl/`, `weather/`, `economics/`, `shared/`
   - Exchange: `src/sibyl/markets/`, `src/sibyl/exchanges/`
+  - Subsystems (Module Map rows): `src/sibyl/agents/`, `architect/`, `auditing/`, `autopilot/`, `backtesting/`, `chat_ops/`, `cli/`, `config/`, `dispatch/`, `ipc/`, `llm/`, `mcp/`, `optim/`, `positions/`, `serving/`, `supervisor/` — plus newer `compat/`, `orchestration/`, `pricing/`, `push/`, `tracking/`
 
 A `Stop` hook automatically reminds you to check at session end. Run `/sync` for a thorough manual audit.
