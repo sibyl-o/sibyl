@@ -57,19 +57,38 @@ if (grepl("renv/library", target, fixed = TRUE)) {
 # package 'copula'". Installing a fresh gsl into the USER lib (recompiled against
 # the running R) shadows the stale site copy and lets copula load. Keep gsl
 # BEFORE copula in this vector so it's present when copula installs.
-pkgs <- c("jsonlite", "evd", "rugarch", "gsl", "copula", "urca")
-for (p in pkgs) {
-  if (requireNamespace(p, quietly = TRUE)) {
-    cat(sprintf("✓ %-9s already installed (%s)\n", p, packageVersion(p)))
+# Pinned versions — reproducibility for the worker accelerators (#758). These
+# match the gmk-tested USER lib (captured 2026-06-11); pinning stops a clean
+# re-install (or a fresh host) from silently pulling a *different* CRAN version
+# than the one the R-accelerated paths were validated against. Bump
+# deliberately. `remotes::install_version` fetches the exact version (from the
+# CRAN archive once it's no longer latest). gsl stays BEFORE copula (ABI note).
+versions <- c(
+  jsonlite = "2.0.0",
+  evd      = "2.3.7.1",
+  rugarch  = "1.5.5",
+  gsl      = "2.1.9",
+  copula   = "1.1.7",
+  urca     = "1.3.4"
+)
+if (!requireNamespace("remotes", quietly = TRUE)) {
+  cat("→ installing remotes (needed for pinned install_version) …\n")
+  install.packages("remotes")
+}
+for (p in names(versions)) {
+  want <- versions[[p]]
+  if (requireNamespace(p, quietly = TRUE) &&
+      identical(as.character(packageVersion(p)), want)) {
+    cat(sprintf("✓ %-9s already at pinned %s\n", p, want))
     next
   }
-  cat(sprintf("→ installing %s …\n", p))
-  install.packages(p, dependencies = TRUE)
+  cat(sprintf("→ installing %s == %s …\n", p, want))
+  remotes::install_version(p, version = want, dependencies = TRUE, upgrade = "never")
 }
 
 cat("\n── final state (USER lib) ──\n")
 ok <- TRUE
-for (p in pkgs) {
+for (p in names(versions)) {
   present <- requireNamespace(p, quietly = TRUE)
   ok <- ok && present
   cat(sprintf("  %-9s %s\n", p,
