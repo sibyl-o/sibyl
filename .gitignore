@@ -142,6 +142,10 @@ models/crypto_2026[0-9]*_[0-9]*/
 models/equities_v9_2026[0-9]*/
 !models/crypto_20260504_1200/
 !models/crypto_20260504_1900/
+# v17 DL cohort (TFT/Mamba/iTransformer/...) training artifacts — regenerable
+# runtime state consumed by sibyl-paper-crypto-v17-cohort.service, not git.
+# Was showing as untracked on gmk and dirtying `git status` every deploy.
+models/crypto_tft_v17/
 
 # Large binary files
 *.pdf
