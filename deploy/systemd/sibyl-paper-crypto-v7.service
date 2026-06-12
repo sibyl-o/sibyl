@@ -2,8 +2,12 @@
 Description=Sibyl crypto paper trader (v7 A/B experiment)
 StartLimitBurst=5
 StartLimitIntervalSec=300
-After=network-online.target sibyl-dx-paper.service
-Wants=network-online.target sibyl-dx-paper.service
+# No dep on the user-scope sibyl-dx-paper.service: a system→user Wants= can't
+# resolve cross-manager and leaves a not-found phantom the service-failure
+# digest tickets (OPS #1736). DX outputs are read from /tmp/sibyl-dx (file IPC),
+# so no unit ordering is needed.
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=notify
