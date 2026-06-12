@@ -324,6 +324,16 @@ def synthesize_cause_hint(
     ``sibyl-dx-paper-earnings-straddle.service`` was added to the repo but
     never enabled on gmk, so it had zero journal history to diagnose from).
 
+    A ``static`` unit (no ``[Install]`` block) is special-cased so the hint
+    points at the sibling ``.timer`` rather than advising the *impossible*
+    ``systemctl enable`` — a static unit cannot be enabled at all (OPS_TICKET
+    #1738: ``sibyl-festina-backfill.service``, a timer-driven oneshot, whose
+    stale-code ticket told the operator to "Verify it's enabled"). ``is_failure``
+    already skips ``static`` + ``inactive`` (PR #908) so such a unit is not
+    ticketed in the normal flow; this branch is the defensive twin of the
+    ``disabled`` one — it keeps the exported hint honest for a direct caller,
+    and for the day someone narrows that skip.
+
     Returns ``""`` only when the journal *has* content but matched no known
     pattern and the unit is otherwise loaded+enabled — there the operator
     should read the attached journal tail directly.
@@ -347,6 +357,15 @@ def synthesize_cause_hint(
         return (
             f"Unit is disabled — it won't start at boot. "
             f"`sudo systemctl enable --now {unit}` if it should be running."
+        )
+    if unit_file_state == "static" and active_state == "inactive":
+        timer = unit.removesuffix(".service") + ".timer"
+        return (
+            f"Unit is `static` (no [Install] block) so it cannot be `systemctl enable`d. "
+            f"A static unit runs only when fired by a sibling .timer or pulled in as a "
+            f"dependency, so inactive is its intended idle state — a timer-driven oneshot "
+            f"between fires, or an ADR-002-deprecated daemon. If it should run on a "
+            f"schedule, check its timer (`systemctl is-enabled {timer}`), not the service."
         )
     if not journal_tail and active_state == "inactive":
         return (
