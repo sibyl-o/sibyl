@@ -3,9 +3,16 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import patch
+import time
+from unittest.mock import MagicMock, patch
 
-from sibyl.supervisor.analyst import SupervisorAnalyst, _build_state_summary
+import pytest
+
+from sibyl.supervisor.analyst import (
+    SupervisorAnalyst,
+    _build_state_summary,
+    _run_with_timeout,
+)
 from sibyl.supervisor.config import SupervisorConfig
 from sibyl.supervisor.state import PendingRefit, SupervisorState
 
@@ -108,6 +115,58 @@ class TestBuildStateSummary:
             # Should not raise
             summary = _build_state_summary(state, tmp_path)
         assert isinstance(summary, str)
+
+    def test_lessons_hang_does_not_block_summary(self, tmp_path, caplog):
+        """A wedged lessons DB (SELECT stuck on a table lock, no
+        statement_timeout) must NOT hang the digest past its systemd start
+        timeout — it degrades to a digest without lessons (OPS #1354).
+
+        The pre-fix bare-except caught an *outage* but not a *hang*: this is
+        the regression guard for the wall-clock bound.
+        """
+        state = SupervisorState()
+        fake_store = MagicMock()
+
+        def _slow_list_recent(*, days, kinds, limit, **kwargs):
+            time.sleep(5.0)  # simulate a SELECT blocked on ACCESS EXCLUSIVE
+            return []
+
+        fake_store.list_recent.side_effect = _slow_list_recent
+
+        with (
+            patch("sibyl.learning.lessons.LessonsStore", return_value=fake_store),
+            patch("sibyl.supervisor.analyst._LESSONS_ENRICHMENT_TIMEOUT_S", 0.05),
+            caplog.at_level("WARNING"),
+        ):
+            started = time.monotonic()
+            summary = _build_state_summary(state, tmp_path)
+            elapsed = time.monotonic() - started
+
+        # Returned promptly (bounded), well before the fake's 5s sleep.
+        assert elapsed < 2.0
+        assert isinstance(summary, str)
+        assert "Recent lessons" not in summary
+        assert "lessons enrichment exceeded" in caplog.text
+
+
+class TestRunWithTimeout:
+    def test_returns_value(self):
+        assert _run_with_timeout(lambda: 42, 1.0) == 42
+
+    def test_raises_timeout_on_slow_call(self):
+        with pytest.raises(TimeoutError):
+            _run_with_timeout(lambda: time.sleep(5.0), 0.05)
+
+    def test_propagates_exception(self):
+        def boom():
+            raise ValueError("kaboom")
+
+        with pytest.raises(ValueError, match="kaboom"):
+            _run_with_timeout(boom, 1.0)
+
+    def test_non_positive_timeout_runs_inline(self):
+        """timeout<=0 disables the bound (runs in-thread, no watchdog)."""
+        assert _run_with_timeout(lambda: "ok", 0) == "ok"
 
 
 class TestSupervisorAnalyst:

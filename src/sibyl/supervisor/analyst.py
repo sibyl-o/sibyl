@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -50,6 +52,52 @@ _ANALYST_PROMPT = (
     '"daily_summary": "<2-3 sentence overview>", '
     '"meta_observations": "<what the intervention history teaches us>"}}'
 )
+
+# Wall-clock bound for the best-effort lessons PG enrichment in
+# _build_state_summary. psycopg2 honors a connect_timeout (db.py) but has NO
+# statement_timeout, so a SELECT blocked on a table lock — e.g. a 6 AM
+# maintenance op (VACUUM FULL / migration) holding ACCESS EXCLUSIVE while this
+# timer-driven digest fires at 06:00 — would hang the oneshot until systemd
+# SIGTERMs it past TimeoutStartSec (OPS #1354). 20s is generous for three small
+# indexed SELECTs; override via env for ops tuning, set <=0 to disable.
+_LESSONS_ENRICHMENT_TIMEOUT_S = float(os.environ.get("SIBYL_DIGEST_LESSONS_TIMEOUT", "20"))
+
+
+def _run_with_timeout(fn: Callable[[], Any], timeout_s: float) -> Any:
+    """Run ``fn()`` in a daemon thread, returning its result or raising.
+
+    Bounds a best-effort call on a wall clock. Unlike ``signal.alarm`` this
+    works mid-``libpq`` call: psycopg2 query execution is a blocking C call that
+    ignores Python signals, so a ``SELECT`` stuck on a table lock can only be
+    abandoned by leaving it on a thread we stop waiting for. The daemon thread
+    is reaped at interpreter exit; for the digest oneshot that is seconds away,
+    so the orphaned pooled connection is harmless.
+
+    A non-positive ``timeout_s`` disables the bound and runs ``fn`` inline.
+
+    Raises:
+        TimeoutError: if ``fn`` does not finish within ``timeout_s``.
+        BaseException: whatever ``fn`` raised, re-raised in the caller.
+    """
+    if timeout_s <= 0:
+        return fn()
+
+    box: dict[str, Any] = {}
+
+    def _target() -> None:
+        try:
+            box["result"] = fn()
+        except BaseException as exc:  # noqa: BLE001 — surfaced to caller below
+            box["error"] = exc
+
+    worker = threading.Thread(target=_target, daemon=True)
+    worker.start()
+    worker.join(timeout_s)
+    if worker.is_alive():
+        raise TimeoutError(f"operation exceeded {timeout_s}s")
+    if "error" in box:
+        raise box["error"]
+    return box.get("result")
 
 
 def _build_state_summary(state: SupervisorState, data_dir: Path) -> str:
@@ -121,16 +169,30 @@ def _build_state_summary(state: SupervisorState, data_dir: Path) -> str:
     # Closes the lessons → analyst feedback gap so prior week's
     # synthesizer output + auto-promotes + anomalies inform the
     # next-cycle diagnostic prompt.
-    try:
+    #
+    # These are the ONLY PG reads in the digest path. The bare except below
+    # catches a lessons-store *outage* but not a *hang*: psycopg2 has a
+    # connect_timeout but no statement_timeout, so a SELECT blocked on a table
+    # lock would stall the digest oneshot until systemd SIGTERMs it past
+    # TimeoutStartSec (OPS #1354). Bound the fetch on a wall clock so a wedged
+    # DB degrades to "digest without lessons" instead of a failed unit.
+    def _fetch_lessons() -> tuple[list[Any], list[Any], list[Any]]:
         from sibyl.learning.lessons import LessonsStore
 
         store = LessonsStore()
         # Window: 7 days. Caps per kind balance prompt-context budget
         # against signal density. Synthesis is once-weekly and
         # high-information; anomalies fire frequently so cap tighter.
-        synth = store.list_recent(days=7, kinds=["synthesis"], limit=1)
-        anomalies = store.list_recent(days=7, kinds=["anomaly"], limit=5)
-        auto_promotes = store.list_recent(days=7, kinds=["auto_promotion"], limit=3)
+        return (
+            store.list_recent(days=7, kinds=["synthesis"], limit=1),
+            store.list_recent(days=7, kinds=["anomaly"], limit=5),
+            store.list_recent(days=7, kinds=["auto_promotion"], limit=3),
+        )
+
+    try:
+        synth, anomalies, auto_promotes = _run_with_timeout(
+            _fetch_lessons, _LESSONS_ENRICHMENT_TIMEOUT_S
+        )
         if synth or anomalies or auto_promotes:
             lines.append("\nRecent lessons (7d):")
             for lesson in synth:
@@ -141,6 +203,12 @@ def _build_state_summary(state: SupervisorState, data_dir: Path) -> str:
             for lesson in auto_promotes:
                 dom = lesson.domain or "?"
                 lines.append(f"  auto-promote[{dom}]: {lesson.summary[:120]}")
+    except TimeoutError:
+        logger.warning(
+            "lessons enrichment exceeded %.0fs (DB likely wedged on a table "
+            "lock); digest proceeding without lessons context",
+            _LESSONS_ENRICHMENT_TIMEOUT_S,
+        )
     except Exception:  # noqa: BLE001 — never block digest on lessons-side outage
         pass
 
