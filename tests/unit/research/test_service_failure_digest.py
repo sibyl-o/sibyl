@@ -268,6 +268,51 @@ class TestSynthesizeCauseHint:
         assert "enable" in hint.lower()
         assert "sibyl-dx-paper-earnings-straddle.service" in hint
 
+    def test_ticket_1738_shape_static_timer_oneshot(self) -> None:
+        # The exact OPS_TICKET #1738 shape: sibyl-festina-backfill.service is a
+        # `static` timer-driven oneshot (fired by sibyl-festina-backfill.timer),
+        # inactive/dead with an empty journal between fires. is_failure already
+        # skips static+inactive (PR #908) so it isn't ticketed — but if it ever
+        # reaches the hint, that hint must NOT advise the impossible: a static
+        # unit has no [Install] block and cannot be `systemctl enable`d. The
+        # stale-code ticket literally said "Verify it's enabled (`systemctl
+        # is-enabled <service>`)". The honest hint points at the sibling .timer.
+        props = {
+            "ActiveState": "inactive",
+            "SubState": "dead",
+            "Type": "oneshot",
+            "UnitFileState": "static",
+            "LoadState": "loaded",
+        }
+        hint = synthesize_cause_hint(
+            props=props,
+            journal_tail=[],
+            unit="sibyl-festina-backfill.service",
+        )
+        assert hint, "must not be blank for a static never-run unit"
+        assert "static" in hint.lower()
+        # Points at the sibling .timer, not an impossible service-enable.
+        assert "sibyl-festina-backfill.timer" in hint
+        # Must never tell the operator to enable a unit with no [Install] block.
+        assert "is-enabled sibyl-festina-backfill.service" not in hint
+        assert "enable --now sibyl-festina-backfill.service" not in hint
+
+    def test_failed_static_unit_is_not_called_idle(self) -> None:
+        # Guard the active_state condition: a `static` unit that actually
+        # *failed* (e.g. missing ExecStart binary, empty journal) must not be
+        # described as "idle on purpose". It falls through to the generic
+        # empty-journal hint instead.
+        props = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "static",
+            "LoadState": "loaded",
+        }
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-foo.service")
+        assert hint
+        assert "intended idle state" not in hint
+
     def test_enabled_but_never_started(self) -> None:
         props = {
             "ActiveState": "inactive",
