@@ -115,10 +115,13 @@ class LimitConfig:
                 "max_futures_gross_notional_mult must be > 0, "
                 f"got {self.max_futures_gross_notional_mult}"
             )
-        # Fraction-of-bankroll, but <= 0 is a valid "disable" sentinel.
-        if self.max_bracket_event_pct > 1:
+        # Fraction-of-bankroll, but <= 0 is a valid "disable" sentinel. Written
+        # as `not (x <= 1)` rather than `x > 1` so a NaN is REJECTED here (every
+        # sibling pct band rejects NaN too): NaN would pass `x > 1` (False) at
+        # config time, then crash the per-signal gate at `int(bankroll * nan)`.
+        if not (self.max_bracket_event_pct <= 1):
             raise ValueError(
-                f"max_bracket_event_pct must be <= 1 (<= 0 disables), "
+                f"max_bracket_event_pct must be <= 1 (<= 0 disables, not NaN), "
                 f"got {self.max_bracket_event_pct}"
             )
 
@@ -775,15 +778,22 @@ class PositionLimitChecker:
         if event is None:
             return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
 
-        # Resolve the event's held legs once — both controls key off it.
+        # Resolve the event's held legs once — both controls key off it. Keys
+        # are upper-cased to match the case-insensitive event id (so a held leg
+        # seen in a different case than the signal isn't miscounted as a new leg
+        # — the same normalization scalar_bracket_event_id applies to the event).
         event_positions = [
             pos for pos in positions if self._bracket_event_id(pos.contract_id) == event
         ]
-        held_legs = {pos.contract_id for pos in event_positions}
+        held_legs = {pos.contract_id.upper() for pos in event_positions}
 
         # 1. Leg COUNT cap. Adding to a leg already held doesn't grow the count.
         max_legs = self.config.max_same_expiry_contracts
-        if max_legs > 0 and signal.contract_id not in held_legs and len(held_legs) >= max_legs:
+        if (
+            max_legs > 0
+            and signal.contract_id.upper() not in held_legs
+            and len(held_legs) >= max_legs
+        ):
             return LimitCheckResult(
                 approved=False,
                 signal=signal,

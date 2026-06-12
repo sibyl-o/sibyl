@@ -1149,3 +1149,50 @@ class TestBracketConcentration:
     def test_bracket_event_pct_above_one_rejected(self):
         with pytest.raises(ValueError, match="max_bracket_event_pct"):
             LimitConfig(max_bracket_event_pct=1.5)
+
+    def test_bracket_event_pct_nan_rejected(self):
+        """NaN must be rejected at config time, not crash the hot path later.
+
+        `nan > 1` is False, so a naive `> 1` check would let NaN through and then
+        blow up at `int(bankroll * nan)` on the first scalar-bracket signal.
+        """
+        with pytest.raises(ValueError, match="max_bracket_event_pct"):
+            LimitConfig(max_bracket_event_pct=float("nan"))
+
+    def test_count_membership_is_case_insensitive(self):
+        """Re-adding a held leg in a different case is NOT counted as a new leg.
+
+        The event key is case-insensitive (upper-cased); the count membership
+        test must match. 3 uppercase legs held, a lowercase re-add of leg 1 must
+        be allowed (add-to-held), not rejected as a phantom 4th leg.
+        """
+        held = self._legs(
+            "KXBTC-26JUN0508-B62050",
+            "KXBTC-26JUN0508-B62150",
+            "KXBTC-26JUN0508-B62250",
+        )
+        sig = _signal(contract_id="kxbtc-26jun0508-b62050", side=Side.NO)  # same leg, lowercase
+        assert self._checker().check(sig, held).approved
+
+    def test_dollar_ceiling_binds_when_count_cap_disabled(self):
+        """Disabling the COUNT cap (max_same_expiry_contracts<=0) must NOT disable
+        the $ ceiling — the two controls are independent (FU-2 narrowed the old
+        layer-wide <=0 off-switch to count-only)."""
+        cfg = LimitConfig(
+            max_same_expiry_contracts=0,  # count cap OFF
+            max_position_pct=1.0,
+            max_exposure_pct=1.0,
+            max_correlation_pct=1.0,
+            min_bankroll_reserve_pct=0.0,
+            max_bracket_event_pct=0.10,  # $ ceiling still ON
+        )
+        checker = PositionLimitChecker(bankroll_cents=1_000_000, config=cfg)
+        held = [_position("KXBTC-26JUN0508-B62050", quantity=2000, avg_entry_cents=50)]  # at 10%
+        result = checker.check(
+            _signal(
+                contract_id="KXBTC-26JUN0508-B62150", side=Side.NO, quantity=10, price_cents=50
+            ),
+            held,
+        )
+        assert not result.approved  # $ ceiling blocks even with count cap off
+        assert result.layer == "bracket_concentration"
