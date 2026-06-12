@@ -1,5 +1,7 @@
 """Tests for the decision engine."""
 
+from datetime import UTC, datetime
+
 from sibyl.architect.decision_engine import DecisionEngine
 from sibyl.architect.state_collector import DomainSnapshot, SystemSnapshot
 
@@ -11,9 +13,22 @@ def _make_snapshot(**kwargs):
     return SystemSnapshot(domains=domains)
 
 
+def _suppress_daily_digest(engine: DecisionEngine) -> None:
+    """Neutralize the orthogonal 06:00-UTC daily-digest trigger (decision_engine
+    Trigger 6) so these data-driven "no trigger" assertions aren't flipped to
+    True when CI happens to run during the 06:00 UTC hour. Pre-seeding
+    ``_last_digest_day`` to today makes the ``today != _last_digest_day`` guard
+    False, so Trigger 6 short-circuits regardless of ``now.hour`` — removing the
+    sole wall-clock dependency in ``needs_reasoning``. (Was an intermittent CI
+    flake that red-barred any PR whose test-non-domains shard ran at 06:xx UTC.)
+    """
+    engine._last_digest_day = datetime.now(UTC).strftime("%Y-%m-%d")
+
+
 class TestNeedsReasoning:
     def test_no_triggers(self):
         engine = DecisionEngine()
+        _suppress_daily_digest(engine)
         snap = _make_snapshot(crypto={"trade_count": 10})
         result = engine.needs_reasoning(snap, {}, {})
         assert result is False
@@ -26,6 +41,7 @@ class TestNeedsReasoning:
 
     def test_below_threshold_no_trigger(self):
         engine = DecisionEngine(pnl_correlation_threshold=0.6)
+        _suppress_daily_digest(engine)
         cross = {"correlated_pairs": [["crypto", "economics", 0.5]]}
         snap = _make_snapshot(crypto={"trade_count": 10})
         assert engine.needs_reasoning(snap, cross, {}) is False
@@ -50,6 +66,7 @@ class TestNeedsReasoning:
 
     def test_single_risk_flag_no_trigger(self):
         engine = DecisionEngine()
+        _suppress_daily_digest(engine)
         cross = {"risk_flags": ["flag1"]}
         snap = _make_snapshot(crypto={"trade_count": 10})
         assert engine.needs_reasoning(snap, cross, {}) is False
