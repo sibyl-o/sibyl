@@ -34,6 +34,16 @@ DEFAULT_MODEL = "claude-haiku-4-5-20251001"
 DEFAULT_MAX_TOKENS = 1024
 DEFAULT_TEMPERATURE = 0.0
 
+# Circuit breaker. Once this many LLM calls fail back-to-back, the backend is
+# clearly down or hung (e.g. Ollama accepting the TCP connection but never
+# answering, so every call eats its full read timeout). Continuing only burns
+# the rest of the batch against a dead server — for an overnight oneshot that
+# means grinding past ``TimeoutStartSec`` until systemd SIGTERMs it, producing
+# *zero* output. We instead stop early and return the untried items as
+# ``aborted`` results (one per input item, never silently dropped). A single
+# success resets the counter. 0 disables the breaker. See OPS_TICKET #1301.
+DEFAULT_MAX_CONSECUTIVE_FAILURES = 5
+
 # Match the first balanced JSON object (``{...}``) in a response. The
 # 70B sometimes wraps its answer in prose or markdown code fences; we
 # strip both.
@@ -141,6 +151,7 @@ def run_batch(
     *,
     model: str = DEFAULT_MODEL,
     max_concurrency: int = 1,
+    max_consecutive_failures: int = DEFAULT_MAX_CONSECUTIVE_FAILURES,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     temperature: float = DEFAULT_TEMPERATURE,
     system: str | None = None,
@@ -165,6 +176,12 @@ def run_batch(
     max_concurrency:
         Currently 1 (serial). The param is present for forward-compat
         but parallelism is not wired — overnight tokens/s is irrelevant.
+    max_consecutive_failures:
+        Circuit breaker. After this many LLM calls fail in a row, stop and
+        return the remaining items as ``aborted`` results instead of
+        hammering a backend that's clearly down/hung (which, for an overnight
+        oneshot, otherwise grinds past its systemd ``TimeoutStartSec``). A
+        success resets the run. ``0`` disables the breaker. Default 5.
     max_tokens, temperature, system:
         Passed through to ``messages.create``.
     client:
@@ -190,7 +207,36 @@ def run_batch(
     results: list[BatchResult] = []
     items_list = list(items)
     total = len(items_list)
+    consecutive_failures = 0
     for idx, item in enumerate(items_list, start=1):
+        # Circuit breaker: a down/hung backend fails every call, so once we've
+        # seen enough in a row, stop and mark the rest aborted rather than
+        # grind the whole batch against a dead server (one result per item is
+        # preserved — nothing is silently dropped).
+        if max_consecutive_failures and consecutive_failures >= max_consecutive_failures:
+            remaining = items_list[idx - 1 :]
+            logger.warning(
+                "run_batch: backend appears down (%d consecutive failures); "
+                "aborting remaining %d/%d item(s)",
+                consecutive_failures,
+                len(remaining),
+                total,
+            )
+            abort_msg = (
+                f"aborted: backend unavailable after {consecutive_failures} consecutive failures"
+            )
+            for skipped in remaining:
+                results.append(
+                    BatchResult(
+                        item=skipped,
+                        raw="",
+                        parsed=None,
+                        error=abort_msg,
+                        extra={"aborted": True},
+                    )
+                )
+            break
+
         try:
             prompt = _format_prompt(prompt_template, item)
         except Exception as exc:  # pragma: no cover - trivial
@@ -211,6 +257,7 @@ def run_batch(
             )
         except Exception as exc:
             elapsed = time.monotonic() - started
+            consecutive_failures += 1
             logger.exception("LLM call failed for item %d/%d", idx, total)
             results.append(
                 BatchResult(
@@ -219,6 +266,7 @@ def run_batch(
             )
             continue
 
+        consecutive_failures = 0
         elapsed = time.monotonic() - started
         try:
             text = resp.content[0].text if resp.content else ""

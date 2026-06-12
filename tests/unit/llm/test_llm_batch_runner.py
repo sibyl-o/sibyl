@@ -155,3 +155,86 @@ def test_run_batch_empty_items() -> None:
     results = run_batch(items=[], prompt_template="{x}", client=client)
     assert results == []
     assert client.messages.calls == []
+
+
+@dataclass
+class _CountingBoomProxy:
+    """messages proxy that raises on every call and counts attempts."""
+
+    calls: int = 0
+
+    def create(self, **_kw: Any) -> Any:
+        self.calls += 1
+        raise RuntimeError("ollama-down")
+
+
+class _CountingBoomClient:
+    def __init__(self) -> None:
+        self.messages = _CountingBoomProxy()
+
+
+def test_run_batch_circuit_breaker_trips_after_consecutive_failures() -> None:
+    # A backend that's hard-down must not make us grind the whole batch — the
+    # overnight oneshot would otherwise hit its systemd TimeoutStartSec.
+    client = _CountingBoomClient()
+    items = [{"x": i} for i in range(20)]
+    results = run_batch(
+        items=items,
+        prompt_template="x={x}",
+        client=client,
+        max_consecutive_failures=3,
+    )
+    # One result per input item — nothing silently dropped.
+    assert len(results) == 20
+    # Only 3 LLM calls were attempted before the breaker tripped.
+    assert client.messages.calls == 3
+    # First 3 carry the real call error; the remainder are flagged aborted.
+    assert all(r.error and "ollama-down" in r.error for r in results[:3])
+    assert all(r.extra.get("aborted") for r in results[3:])
+    assert all(r.error and "aborted" in r.error for r in results[3:])
+    assert all(r.parsed is None for r in results)
+
+
+def test_run_batch_circuit_breaker_resets_on_success() -> None:
+    # fail, fail, success, fail, fail — never 3 in a row, so it must not trip.
+    class _FlakyProxy:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def create(self, **_kw: Any) -> Any:
+            self.calls += 1
+            if self.calls == 3:
+                return _FakeResponse(content=[_FakeTextBlock(text='{"ok": 1}')])
+            raise RuntimeError("flaky")
+
+    class _FlakyClient:
+        def __init__(self) -> None:
+            self.messages = _FlakyProxy()
+
+    client = _FlakyClient()
+    items = [{"x": i} for i in range(5)]
+    results = run_batch(
+        items=items,
+        prompt_template="x={x}",
+        client=client,
+        max_consecutive_failures=3,
+    )
+    # All five attempted — the success at call 3 reset the counter.
+    assert client.messages.calls == 5
+    assert len(results) == 5
+    assert not any(r.extra.get("aborted") for r in results)
+
+
+def test_run_batch_circuit_breaker_disabled_processes_all() -> None:
+    # max_consecutive_failures=0 preserves the legacy "grind through" behavior.
+    client = _CountingBoomClient()
+    items = [{"x": i} for i in range(10)]
+    results = run_batch(
+        items=items,
+        prompt_template="x={x}",
+        client=client,
+        max_consecutive_failures=0,
+    )
+    assert client.messages.calls == 10
+    assert len(results) == 10
+    assert not any(r.extra.get("aborted") for r in results)
