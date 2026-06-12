@@ -4,6 +4,15 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-06-12 (PR #866 deep-dive follow-ups)
+
+Provenance: 24-agent adversarial review of PR #866 (crypto scalar-bracket leg cap, Layer 4c). Verdict MERGE_WITH_NITS, no blockers; these are the two should-fix items deferred past the merge. **Deliberately NOT `(auto-dev)`** — both touch the risk/strategy money-path (needs_human), so they are operator-scoped, not safe-path auto-merge.
+
+- [ ] **866-FU-1 (P2, was-major) — Extend the bracket-leg cap to weather scalar-brackets.** Layer 4c (`_check_bracket_concentration` / `_bracket_event_id` in `src/sibyl/risk/position_limits.py`) gates on `CryptoContractParser.can_handle`, so weather threshold ladders (`KXHIGH*` / `KXLOW*`) — which `CLAUDE.md` and `.claude/rules/kalshi-betting.md` classify as the SAME scalar-bracket partition — get no leg cap (a 20-leg weather ladder is currently uncapped). Weather is paper-only (ADR-004) so no live capital is exposed today. Fix: introduce a shared `is_scalar_bracket(contract_id)` covering crypto + weather and key Layer 4c on it instead of the crypto-only parser; verify weather temperature markets are genuinely partitions (not independent binaries) before bucketing; add a weather analogue of `test_reproduces_trip_382_accumulation`. (PR #866 review, finding GB1)
+- [ ] **866-FU-2 (P2) — Joint-Kelly / aggregate-$ sizing of crypto scalar-bracket legs as one exposure unit.** PR #866 caps the COUNT of correlated legs (the trip-#382 vector) but not their joint dollar correlation; the aggregate-$ bound currently leans on Layer 3's correlation cap, which only binds when a `group_resolver` is wired. Make Layer 4c self-sufficient (an aggregate per-event cost-basis ceiling) and/or add strategy-side joint-Kelly sizing so the legs are sized as one unit. (PR #866 review, findings DE2/SP1; the PR body's "strategy-side joint-Kelly sizing remains the larger follow-up")
+
+---
+
 ## Auto-dev eval batch (2026-06-02)
 
 Twenty safe-path items seeded for the autonomous dev loop (PR #626) as a graded strength
