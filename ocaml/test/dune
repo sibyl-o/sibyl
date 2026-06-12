@@ -108,7 +108,12 @@
   test_weights_loader
   test_festina_writer
   test_live_surface
-  test_es_surface)
+  test_es_surface
+  test_pricing_model_invariants
+  test_surface_state
+  test_futures_curve
+  test_perp_math
+  test_perp_registry)
  (libraries
   alcotest
   core

@@ -752,7 +752,12 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                     [%compare.equal: instrument] ob.instrument sig_.instrument)
                 in
                 Result.bind (Gated.data_quality g4 data_quality_gate ~orderbook:ob)
-                  ~f:(fun g5 -> Gated.cvar g5 cvar_gate)))
+                  ~f:(fun g5 ->
+                    (* Perp funding + liquidation gates (observe-mode; live perp
+                       data not yet wired => None pass-through). T2c. *)
+                    Result.bind (Gated.funding_cost g5 Gated.Observe None) ~f:(fun g5a ->
+                      Result.bind (Gated.liq_distance g5a Gated.Observe None) ~f:(fun g5b ->
+                        Gated.cvar g5b cvar_gate)))))
           in
           (match chain with
            | Error msg ->

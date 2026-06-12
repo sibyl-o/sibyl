@@ -41,6 +41,8 @@ let methods =
   [ "ping"; "nn.forward"; "price.bs"; "iv.bs"; "price.heston"; "iv.heston"
   ; "svi.total_variance"; "svi.iv"; "price.sabr"; "iv.sabr"; "price.american"
   ; "price.bates"; "price.rough_heston"
+  ; "perp.funding"; "perp.liq_assess"
+  ; "futures.carry"; "futures.spread_fairvalue"
   ]
 
 let handle_ping (_params : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
@@ -330,6 +332,126 @@ let handle_rough_heston (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result 
   | Some price -> Ok (`Assoc [ "price", `Float price ])
   | None -> Error "rough_heston.price returned None (check params / tte)"
 
+(** Perpetual funding (Deribit premium-with-dampener). params: \{mark_cents,
+    index_cents, damp?, interest_8h?, cap?, notional_cents?, hold_hours?, is_long?\}.
+    Returns \{funding_8h\}, plus \{expected_funding_cents\} when notional_cents is
+    given (positive funding => longs pay). Pure (T2a). *)
+let handle_perp_funding (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  let open Result.Let_syntax in
+  let%bind mark_cents = req_float "mark_cents" json in
+  let%bind index_cents = req_float "index_cents" json in
+  let damp = opt_float "damp" ~default:0.0005 json in
+  let interest_8h = opt_float "interest_8h" ~default:0.0 json in
+  let cap = opt_float "cap" ~default:0.05 json in
+  match
+    Perp_math.deribit_funding_8h ~mark_cents:(Int.of_float mark_cents)
+      ~index_cents:(Int.of_float index_cents) ~damp ~interest_8h ~cap
+  with
+  | None -> Error "perp.funding: index_cents must be non-zero"
+  | Some funding_8h ->
+    let extra =
+      match Yojson.Safe.Util.member "notional_cents" json with
+      | `Null -> []
+      | _ ->
+        let notional_cents = Int.of_float (opt_float "notional_cents" ~default:0.0 json) in
+        let hold_hours = opt_float "hold_hours" ~default:8.0 json in
+        let is_long = opt_bool "is_long" ~default:true json in
+        [ ( "expected_funding_cents"
+          , `Int (Perp_math.funding_pnl_cents ~funding_8h ~notional_cents ~hold_hours ~is_long) )
+        ]
+    in
+    Ok (`Assoc (("funding_8h", `Float funding_8h) :: extra))
+
+(** Perpetual liquidation assessment. params: \{entry_cents, mark_cents, lev,
+    settlement?, is_long?, mm_base?, size_increment?, pos_coin?, taker_fee_rate?\}.
+    Returns \{settlement, mmr_eff, liq_cents, bankruptcy_cents, liq_distance_pct\}
+    (liq/bankruptcy/distance null when leverage is singular for the side, e.g.
+    inverse short at L<=1 — caller must then source the exchange value). Pure (T2a);
+    the gate thresholds live in T2b. *)
+let handle_perp_liq_assess (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  let open Result.Let_syntax in
+  let%bind entry_cents = req_float "entry_cents" json in
+  let%bind mark_cents = req_float "mark_cents" json in
+  let%bind lev = req_float "lev" json in
+  let settlement =
+    match Yojson.Safe.Util.member "settlement" json with
+    | `String s -> Perp_math.settlement_of_string s
+    | _ -> Perp_math.Linear
+  in
+  let is_long = opt_bool "is_long" ~default:true json in
+  let mm_base = opt_float "mm_base" ~default:0.005 json in
+  let size_increment = opt_float "size_increment" ~default:0.0 json in
+  let pos_coin = opt_float "pos_coin" ~default:0.0 json in
+  let taker_fee = opt_float "taker_fee_rate" ~default:0.0 json in
+  let entry_c = Int.of_float entry_cents in
+  let mark_c = Int.of_float mark_cents in
+  let mmr_eff = Perp_math.mm_rate ~mm_base ~size_increment ~pos_coin +. taker_fee in
+  let liq = Perp_math.liq_price_cents ~settlement ~entry_cents:entry_c ~lev ~mmr_eff ~is_long in
+  let bank = Perp_math.bankruptcy_cents ~settlement ~entry_cents:entry_c ~lev ~is_long in
+  let int_or_null = function
+    | Some i -> `Int i
+    | None -> `Null
+  in
+  let dist =
+    match liq with
+    | Some l -> `Float (Perp_math.liq_distance_pct ~mark_cents:mark_c ~liq_cents:l)
+    | None -> `Null
+  in
+  Ok
+    (`Assoc
+       [ "settlement", `String (Perp_math.settlement_to_string settlement)
+       ; "mmr_eff", `Float mmr_eff
+       ; "liq_cents", int_or_null liq
+       ; "bankruptcy_cents", int_or_null bank
+       ; "liq_distance_pct", dist
+       ])
+
+(** Futures roll yield / carry between a near and a far maturity. params:
+    \{near_cents, far_cents, near_days, far_days\}. Term-structure math OCaml owns;
+    Python keeps the TSMOM/beta alpha model (futures-into-ocaml.md). *)
+let handle_futures_carry (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  let open Result.Let_syntax in
+  let%bind near_cents = req_float "near_cents" json in
+  let%bind far_cents = req_float "far_cents" json in
+  let%bind near_days = req_float "near_days" json in
+  let%bind far_days = req_float "far_days" json in
+  let near_cents = Int.of_float near_cents in
+  let far_cents = Int.of_float far_cents in
+  let near_days = Int.of_float near_days in
+  let far_days = Int.of_float far_days in
+  match Futures_curve.roll_yield_ann ~near_cents ~far_cents ~near_days ~far_days with
+  | None -> Error "futures.carry: degenerate inputs (need far_days>near_days, prices>0)"
+  | Some roll_yield_ann ->
+    let regime = Futures_curve.regime_of ~near_cents ~far_cents in
+    Ok
+      (`Assoc
+         [ "roll_yield_ann", `Float roll_yield_ann
+         ; "regime", `String (Futures_curve.regime_to_string regime)
+         ])
+
+(** Calendar-spread cost-of-carry fair value. params: \{spot_cents, r_bps?, q_bps?,
+    t1_days, t2_days\} with t1 < t2. Rates in basis points; days are calendar days.
+    Returns \{fair_cents, slope\}. NB the flat-q discrete-dividend caveat documented
+    in {!Calendar_spread}. *)
+let handle_futures_spread_fairvalue (json : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
+  let open Result.Let_syntax in
+  let%bind spot_cents = req_float "spot_cents" json in
+  let%bind t1_days = req_float "t1_days" json in
+  let%bind t2_days = req_float "t2_days" json in
+  let r_bps = opt_float "r_bps" ~default:0.0 json in
+  let q_bps = opt_float "q_bps" ~default:0.0 json in
+  let spot_cents = Int.of_float spot_cents in
+  let rate = r_bps /. 10000.0 in
+  let div_yield = q_bps /. 10000.0 in
+  let t1_years = t1_days /. 365.0 in
+  let t2_years = t2_days /. 365.0 in
+  match Calendar_spread.spread_fair_cents ~spot_cents ~rate ~div_yield ~t1_years ~t2_years with
+  | None ->
+    Error "futures.spread_fairvalue: degenerate inputs (need t2_days>t1_days, spot_cents>0)"
+  | Some fair_cents ->
+    let slope = Calendar_spread.slope ~rate ~div_yield ~t1_years ~t2_years in
+    Ok (`Assoc [ "fair_cents", `Int fair_cents; "slope", `Float slope ])
+
 (** Dispatch one request by method name. Unknown methods are a clean error,
     never an exception. *)
 let dispatch (meth : string) (params : Yojson.Safe.t) : (Yojson.Safe.t, string) result =
@@ -347,4 +469,8 @@ let dispatch (meth : string) (params : Yojson.Safe.t) : (Yojson.Safe.t, string) 
   | "price.american" -> handle_american params
   | "price.bates" -> handle_bates params
   | "price.rough_heston" -> handle_rough_heston params
+  | "perp.funding" -> handle_perp_funding params
+  | "perp.liq_assess" -> handle_perp_liq_assess params
+  | "futures.carry" -> handle_futures_carry params
+  | "futures.spread_fairvalue" -> handle_futures_spread_fairvalue params
   | other -> Error (sprintf "unknown method: %s" other)
