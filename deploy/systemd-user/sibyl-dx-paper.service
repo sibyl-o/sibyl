@@ -1,7 +1,12 @@
 [Unit]
 Description=Sibyl-DX OCaml derivatives engine (paper, Alpaca options)
-After=network-online.target sibyl-options-chain.service sibyl-options-data.service
-Wants=network-online.target sibyl-options-chain.service sibyl-options-data.service
+# No systemd dep on the system-scope sibyl-options-{chain,data}.service: this is
+# a user-scope unit, and a user→system Wants= can't resolve cross-manager (it
+# leaves a not-found phantom). Options chain/data are read from disk; missing
+# data falls back to IV-inversion (live_surface.ml), so ordering isn't required
+# (OPS #1736). If strict ordering is ever wanted, co-scope the units first.
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
