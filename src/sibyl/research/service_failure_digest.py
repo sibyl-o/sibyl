@@ -14,8 +14,11 @@ synced-but-unenabled unit is *loaded* (and thus visible here) yet sits at
 That is its intended idle state, not a failure (see
 ``deploy/SYSTEM_UNITS_TRIAGE.md`` for the situational units that stay
 off); flagging it would re-open a perpetual OPS_TICKET every run. We
-therefore consult ``UnitFileState`` and skip ``disabled`` / ``masked``
-units. A ``failed`` unit is still always reported, enabled or not.
+therefore consult ``UnitFileState`` and skip ``disabled`` / ``masked`` /
+``static`` units — ``static`` means the unit has no ``[Install]`` block, so
+it *cannot* be ``systemctl enable``d at all (e.g. the ADR-002-deprecated
+``sibyl-dx-live.service``, OPS_TICKET #1734). A ``failed`` unit is still
+always reported, enabled or not.
 
 Idempotent: a service that's already represented by a queued / claimed
 ``OPS_TICKET`` (matched by unit name) does NOT get a duplicate. New
@@ -50,10 +53,18 @@ _ONESHOT_GRACE_S = 24 * 3600.0  # within a day of the last firing → fine
 # ``UnitFileState`` values that mean the operator never asked this unit to run.
 # A unit synced by ``scripts/sync_system_units.sh`` but never ``systemctl
 # enable``d sits at ``disabled`` + ``inactive (dead)`` — intentional, not a
-# failure. ``masked`` cannot run at all. Anything else inactive (``enabled``,
-# ``enabled-runtime``, or an unknown/blank state) is still treated as a failure
-# so we never silently swallow a genuinely-down daemon.
-_NOT_ENABLED_STATES = frozenset({"disabled", "masked"})
+# failure. ``masked`` cannot run at all. ``static`` units have no ``[Install]``
+# block by design, so ``systemctl enable`` is impossible — they only run when
+# pulled in as a dependency or started by hand, so an inactive ``static`` unit
+# is its intended idle state too (OPS_TICKET #1734: the ADR-002-deprecated
+# ``sibyl-dx-live.service``, plus ``sibyl-trader``/``sibyl-trader-debian`` and
+# the consumer-coupled ``sibyl-edge-scanner`` are all deliberately
+# ``[Install]``-less). Anything else inactive (``enabled``, ``enabled-runtime``,
+# or an unknown/blank state) is still treated as a failure so we never silently
+# swallow a genuinely-down daemon. A ``static`` unit that actually crashed while
+# running surfaces as ``failed`` (always reported below), not ``inactive``, so
+# no real signal is lost.
+_NOT_ENABLED_STATES = frozenset({"disabled", "masked", "static"})
 
 # Default systemd unit pattern: anything starting with "sibyl-".
 DEFAULT_UNIT_PATTERN = "sibyl-*.service"
@@ -336,8 +347,9 @@ def is_failure(props: dict[str, str], *, monotonic_now_s: float | None = None) -
     """Decide whether a unit is currently broken.
 
     - ``ActiveState=failed`` → always a failure.
-    - ``ActiveState=inactive`` + ``UnitFileState`` disabled/masked → not a
-      failure (synced but never enabled; intentional idle state).
+    - ``ActiveState=inactive`` + ``UnitFileState`` disabled/masked/static →
+      not a failure (never enabled, or has no ``[Install]`` block at all and
+      so can't be enabled; intentional idle state).
     - ``ActiveState=inactive`` for a non-oneshot → failure.
     - ``ActiveState=inactive`` for a oneshot → failure ONLY if it last
       exited > ``_ONESHOT_GRACE_S`` ago (or never).
@@ -348,8 +360,9 @@ def is_failure(props: dict[str, str], *, monotonic_now_s: float | None = None) -
     if active != "inactive":
         return False
     # A unit that was synced to /etc/systemd/system but never `systemctl
-    # enable`d is idle on purpose, not broken. Only flag inactive units the
-    # operator actually expects to be running (enabled / unknown state).
+    # enable`d — or a `static` unit with no `[Install]` block that can't be
+    # enabled at all — is idle on purpose, not broken. Only flag inactive units
+    # the operator actually expects to be running (enabled / unknown state).
     if (props.get("UnitFileState") or "").strip().lower() in _NOT_ENABLED_STATES:
         return False
     is_oneshot = (props.get("Type") or "").lower() == "oneshot"

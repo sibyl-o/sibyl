@@ -125,7 +125,7 @@ on gmk. Enable only after confirming the context fits.
 
 | Unit | Why situational |
 |---|---|
-| `sibyl-dx-paper.service`, `sibyl-dx-live.service` | OCaml DX engine paper/live traders. Conflict-check vs current options pipeline. |
+| `sibyl-dx-paper.service` | OCaml DX engine paper trader. Conflict-check vs current options pipeline. (`sibyl-dx-live.service` is **not** here — it's ADR-002-deprecated; see "Skip" below.) |
 | `sibyl-dx-paper-{iron-condor,covered-call,vol-arb,earnings-straddle}.service` (+ `sibyl-earnings-calendar.{service,timer}` producer for the straddle) | OCaml DX per-strategy paper books, all on the one Alpaca paper account (added after this triage, PR #762). Enable the ones you want soaking; they need `sibyl-options-chain` + `sibyl-options-data` up. **Leaving one disabled is fine** — the service-failure digest only tickets *enabled* units, so a synced-but-unenabled book no longer files a spurious OPS_TICKET (#1448). |
 | `sibyl-lob-capture-{alpaca,bybit,kraken}.service` | LOB capture writes ~GB/day per exchange. Disk first. |
 | `sibyl-paper-kraken.service` | Needs KRAKEN_API_KEY (not in /etc/sibyl/env on gmk). |
@@ -164,7 +164,8 @@ Decommissioned, dev-only, or duplicate.
 | `sibyl-codeserver.service` | Interactive dev IDE (code-server). Operator runs manually if needed. |
 | `sibyl-tmux.service` | Interactive tmux for ad-hoc ops. Operator-attached only. |
 | `sibyl-architect.service` | Legacy supervisor daemon, superseded by per-component digests. |
-| `sibyl-trader.service`, `sibyl-trader-debian.service` | Monolithic trader. Replaced by per-domain paper-* services. |
+| `sibyl-trader.service`, `sibyl-trader-debian.service` | Monolithic trader. Replaced by per-domain paper-* services. ADR-002-deprecated: no `[Install]` block, so `UnitFileState=static` — cannot be `systemctl enable`d. |
+| `sibyl-dx-live.service` | OCaml DX engine **live** trader (Deribit/Kalshi/Polymarket). ADR-002-deprecated — prediction markets are not a sanctioned production destination. No `[Install]` block (`static`), so it cannot be enabled; it stays `inactive (dead)` by design. The service-failure digest skips `static` inactive units, so this no longer files a spurious OPS_TICKET (#1734, same class as the #1448 fix for synced-but-unenabled units). |
 | `sibyl-openclaw-poller.service` | Installed user-scope as `openclaw-poller`. The system-scope copy is obsolete. |
 | `sibyl-ingest-bulk.service` | One-shot bulk-ingest helper, operator-triggered. |
 | `sibyl-pretrain-{crypto,...}.service` paired-with-timer entries above | Service files only run via their timer; no need to enable directly. |

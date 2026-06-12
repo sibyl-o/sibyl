@@ -187,6 +187,25 @@ class TestIsFailure:
         props = {"ActiveState": "inactive", "Type": "simple", "UnitFileState": "masked"}
         assert is_failure(props) is False
 
+    def test_inactive_static_is_not_failure(self) -> None:
+        # OPS_TICKET #1734: sibyl-dx-live.service is `static` — it has no
+        # [Install] block by design (ADR-002 deprecation), so `systemctl enable`
+        # is impossible and it sits at static + inactive (dead) forever. That's
+        # its intended idle state, exactly like disabled/masked. Flagging it
+        # would re-open a perpetual, *unactionable* OPS_TICKET every run
+        # (the synthesized hint even tells the operator to "enable" a unit that
+        # cannot be enabled). Same class: sibyl-trader[-debian], sibyl-edge-scanner.
+        props = {"ActiveState": "inactive", "Type": "simple", "UnitFileState": "static"}
+        assert is_failure(props) is False
+
+    def test_failed_static_is_still_failure(self) -> None:
+        # A `static` unit that actually crashed while running (pulled in as a
+        # dependency, or started by hand) surfaces as `failed`, not `inactive` —
+        # and `failed` always wins. So skipping static+inactive loses no real
+        # signal: a genuinely-broken static unit is still reported.
+        props = {"ActiveState": "failed", "Type": "simple", "UnitFileState": "static"}
+        assert is_failure(props) is True
+
     def test_inactive_enabled_is_failure(self) -> None:
         # An *enabled* daemon that's inactive really is down — keep flagging it.
         props = {"ActiveState": "inactive", "Type": "simple", "UnitFileState": "enabled"}
@@ -565,3 +584,26 @@ class TestGatherFailuresEnrichment:
         assert payload["cause_hint"]
         assert payload["unit_file_state"] == "enabled"
         assert payload["load_state"] == "loaded"
+
+    def test_static_deprecated_unit_is_not_gathered(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The exact OPS_TICKET #1734 shape: sibyl-dx-live.service is
+        # static + inactive (dead) with an empty journal — ADR-002-deprecated,
+        # no [Install] block, never started. It must NOT be gathered as a
+        # failure, so no perpetual unactionable ticket is enqueued.
+        import sibyl.research.service_failure_digest as mod
+
+        monkeypatch.setattr(mod, "_systemctl_list_units", lambda pattern: ["sibyl-dx-live.service"])
+        monkeypatch.setattr(
+            mod,
+            "_systemctl_show",
+            lambda unit: {
+                "ActiveState": "inactive",
+                "SubState": "dead",
+                "Type": "simple",
+                "UnitFileState": "static",
+                "LoadState": "loaded",
+            },
+        )
+        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
+
+        assert mod.gather_failures() == []
