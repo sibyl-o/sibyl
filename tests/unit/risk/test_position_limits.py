@@ -751,3 +751,72 @@ class TestBracketConcentration:
                 held.append(_position(contract_id=cid, side=Side.NO))
         assert approved == 3
         assert len(held) == 3
+
+    def test_default_cap_is_three(self):
+        """The default cap the count tests above silently depend on is 3 (TC5).
+
+        Pins ``max_same_expiry_contracts`` so a change to the default produces
+        one clear failure here rather than scattered off-by-N failures across
+        the count tests (and the efficacy bound below).
+        """
+        assert LimitConfig().max_same_expiry_contracts == 3
+
+    def test_trip_382_collapse_stays_under_drawdown_threshold(self):
+        """Efficacy regression (DE5): the surviving legs' worst-case collapse
+        stays well under the crypto kill-switch drawdown gate — at the REAL
+        production config, not a toy bankroll.
+
+        The 12 count tests assert leg-count blocking; none assert the
+        load-bearing property that what the ladder ALLOWS, if it all stops out,
+        cannot by itself re-trip the 10% crypto drawdown gate that fired on
+        trip #382. This pins that. Modeled on ``configs/paper_crypto.toml``
+        (bankroll $10k; max_drawdown_pct / max_position_pct / max_correlation_pct
+        = 0.10). Run WITH and WITHOUT the correlation ``group_resolver`` to show
+        the COUNT cap — not Layer 3 — is the operative control at production
+        sizing (the alarming "unsafe without the resolver" figures only appear
+        at an unrealistic ~$1k bankroll). Aggregate-dollar self-sufficiency
+        without the resolver is the deferred joint-Kelly follow-up tracked in
+        ``TODOS.md``.
+        """
+        BANKROLL = 1_000_000  # configs/paper_crypto.toml bankroll_cents ($10k)
+        MAX_DRAWDOWN_PCT = 0.10  # configs/paper_crypto.toml max_drawdown_pct
+        ENTRY, COLLAPSE_EXIT, QTY = 55, 6, 100  # the trip-382 ladder shape
+        cfg = LimitConfig(max_position_pct=0.10, max_correlation_pct=0.10)
+        ladder = [f"KXBTC-26JUN0508-B62{n}50" for n in range(8)]
+
+        def _btc_group(cid: str) -> str | None:
+            return "BTC" if cid.upper().startswith("KXBTC") else None
+
+        def _run(group_resolver) -> tuple[int, int]:
+            checker = PositionLimitChecker(
+                bankroll_cents=BANKROLL, config=cfg, group_resolver=group_resolver
+            )
+            held: list[Position] = []
+            approved_qty = 0
+            for cid in ladder:
+                sig = _signal(contract_id=cid, side=Side.NO, quantity=QTY, price_cents=ENTRY)
+                result = checker.check(sig, held)
+                if result.approved:
+                    # check() reduces signal.quantity in place when a layer trims it.
+                    approved_qty += result.signal.quantity
+                    held.append(
+                        _position(
+                            contract_id=cid,
+                            side=Side.NO,
+                            quantity=result.signal.quantity,
+                            avg_entry_cents=ENTRY,
+                        )
+                    )
+            return len(held), approved_qty
+
+        # Production wires a resolver mapping every BTC leg to one group; the
+        # default checker does not. Both must keep the collapse under threshold.
+        for resolver in (_btc_group, None):
+            n_legs, total_qty = _run(resolver)
+            assert n_legs == 3, f"count cap should admit exactly 3 legs (resolver={resolver})"
+            collapse_loss = total_qty * (ENTRY - COLLAPSE_EXIT)
+            assert collapse_loss < MAX_DRAWDOWN_PCT * BANKROLL, (
+                f"surviving legs' collapse {collapse_loss}¢ must stay under the "
+                f"{MAX_DRAWDOWN_PCT:.0%} drawdown gate "
+                f"({int(MAX_DRAWDOWN_PCT * BANKROLL)}¢); resolver={resolver}"
+            )

@@ -441,16 +441,30 @@ class PositionLimitChecker:
         unit's key, and ``between``/``greater``/``less`` legs of one event all
         map to it.
 
-        Returns ``None`` for every non-crypto contract, so the bracket-
-        concentration check is a no-op for equities / economics / sports /
-        futures (whose multi-strike or multi-period markets are *independent*
-        events that must not be collapsed into one bucket).
+        Returns ``None`` for every non-crypto contract. For equities /
+        economics / sports / futures that is correct on the merits: their
+        multi-strike or multi-period markets are *independent* events that must
+        NOT be collapsed into one bucket. Weather is the deliberate exception —
+        its threshold ladders (``KXHIGH*`` / ``KXLOW*``) ARE scalar-bracket
+        partitions of the same shape (CLAUDE.md "crypto/weather partitions";
+        ``.claude/rules/kalshi-betting.md``), so this crypto-only gate leaves
+        them UNGUARDED on purpose: trip #382 was crypto, weather is paper-only
+        (ADR-004) so no live capital is exposed, and extending the cap to
+        weather via a shared ``is_scalar_bracket`` classifier is tracked in
+        ``TODOS.md``. Weather is named here so a future reader can tell this
+        intentional deferral apart from the genuinely-independent domains.
+
+        The returned key is opaque — used only for grouping and the human
+        reason string, never sent to the exchange — so it is upper-cased:
+        ``can_handle`` is case-insensitive but ``event_ticker_of`` is not, and
+        without normalization a case-mismatched held leg would land in a
+        different bucket and slip past the cap.
         """
         if not self._crypto_parser().can_handle(contract_id):
             return None
         from sibyl.exchanges.kalshi.dedup import event_ticker_of
 
-        return event_ticker_of(contract_id)
+        return event_ticker_of(contract_id).upper()
 
     def _check_futures_notional(
         self, signal: Signal, positions: list[Position]
@@ -726,20 +740,27 @@ class PositionLimitChecker:
         correlated exposure unit, not independent bets. Sizing each leg as its
         own bet lets a single event accumulate a deep ladder of positively-
         correlated legs. This is the documented cause of recurring crypto
-        ``drawdown`` kill-switch trips: in trip #382 the book held 8 ``no`` legs
-        on ``KXBTC-26JUN0508`` filled ~55¢ that collapsed to ~6¢ together,
-        driving a 10.1% drawdown that correctly tripped the kill switch — with
-        no per-event count cap to stop the accumulation.
+        ``drawdown`` kill-switch trips: in trip #382 the book accumulated 8
+        ``no`` legs on ``KXBTC-26JUN0508`` (filled in the ~50–60¢ range) that
+        collapsed toward zero together when the BTC print settled against them —
+        the dominant driver of the realized 10.09% drawdown that correctly
+        tripped the kill switch, with no per-event count cap to stop the
+        accumulation. (Exact per-leg fills/sizing live in the trip-382 ledger;
+        the load-bearing point here is the COUNT of correlated legs, which had
+        no cap — not a precise P&L reconstruction.)
 
         Layer 4b (:meth:`_check_expiry_concentration`) was built for exactly
         this ("10 'BTC above $X' for same day") but can't see crypto events:
         the expiry lives in the ticker, not in signal/position metadata, so it
         silently no-ops. This layer keys on the parsed event ticker instead and
         caps the leg COUNT per event at ``max_same_expiry_contracts`` (the same
-        knob). Aggregate dollar exposure stays bounded by Layers 1/2/3. Adding
-        to an already-held leg is allowed — only NEW legs beyond the cap are
-        blocked. Non-crypto contracts get no event id, so this is a no-op for
-        them.
+        knob). Aggregate dollar exposure stays bounded by Layers 1/2/3 — but
+        note the per-asset *correlation* cap (Layer 3) only binds when a
+        ``group_resolver`` is wired (the production factory wires one, mapping
+        every leg of an asset to a single group); this count cap is the control
+        that holds even when it is not. Adding to an already-held leg is allowed
+        — only NEW legs beyond the cap are blocked. Non-crypto contracts get no
+        event id, so this is a no-op for them.
         """
         event = self._bracket_event_id(signal.contract_id)
         if event is None:
