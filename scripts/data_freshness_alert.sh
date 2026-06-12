@@ -60,10 +60,18 @@ except Exception:
     print(0)
 ')
 
-# Pull names of stale sources for the alert body.
-# Use a quoted heredoc so bash doesn't try to interpret embedded
-# escape sequences inside the python source.
-STALE_SOURCES=$(printf '%s' "$PAYLOAD" | python3 <<'PYEOF'
+# Pull names of stale sources for the alert body. Feed the payload on
+# stdin to `python3 -c` (same idiom as STALE_COUNT/TOTAL above) — NOT a
+# heredoc. `printf … | python3 <<'EOF'` is broken: python can't take a
+# program (heredoc) AND data (pipe) on the same stdin, so it parses the
+# JSON payload as its program (SyntaxError) and/or printf hits EPIPE
+# ("write error: Broken pipe") once the payload outgrows the 64 KB pipe
+# buffer. Under `set -o pipefail` that intermittently fails the whole
+# unit on otherwise-healthy polls — and left STALE_SOURCES always empty,
+# so alerts never listed the stale source names (OPS #1519). `-c` keeps
+# stdin = the pipe; the single-quoted program still stops bash from
+# interpreting the embedded source.
+STALE_SOURCES=$(printf '%s' "$PAYLOAD" | python3 -c '
 import sys, json
 try:
     d = json.loads(sys.stdin.read())
@@ -76,8 +84,7 @@ try:
         print(f"  - {name}: {age_h:.1f}h stale (threshold {thresh_d:.1f}d, cadence {cadence})")
 except Exception:
     pass
-PYEOF
-)
+')
 
 # Two-cycle gate: only alert if previous poll ALSO had stale_count > 0.
 PREV_STALE=0
