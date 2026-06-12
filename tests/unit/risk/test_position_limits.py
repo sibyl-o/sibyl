@@ -820,3 +820,142 @@ class TestBracketConcentration:
                 f"{MAX_DRAWDOWN_PCT:.0%} drawdown gate "
                 f"({int(MAX_DRAWDOWN_PCT * BANKROLL)}¢); resolver={resolver}"
             )
+
+    # ------------------------------------------------------------------
+    # Weather scalar-bracket ladders (FU-1). KX{HIGH,LOW,SNOW,RAIN,WIND}
+    # legs settle off one (city, date, metric) print, so a deep ladder
+    # collapses together — the same correlated-leg trap as crypto. The cap
+    # now keys on the shared is_scalar_bracket classifier, so these are
+    # capped per event, while distinct city/date/metric stay independent.
+    # ------------------------------------------------------------------
+
+    def test_weather_fourth_leg_same_event_blocked(self):
+        """A 4th NY daily-high threshold leg is blocked when 3 are held."""
+        held = self._legs(
+            "KXHIGHNY-26JUN12-T75",
+            "KXHIGHNY-26JUN12-T80",
+            "KXHIGHNY-26JUN12-T85",
+        )
+        sig = _signal(contract_id="KXHIGHNY-26JUN12-T90", side=Side.NO)
+        result = self._checker().check(sig, held)
+        assert not result.approved
+        assert result.layer == "bracket_concentration"
+        assert "WX:DAILY_HIGH:2026-06-12:NY" in result.reason
+
+    def test_weather_uncapped_ladder_reproduced(self):
+        """GB1 regression: a 20-leg one-event weather ladder caps at 3.
+
+        Before FU-1 the crypto-only gate left this fully uncapped (20/20
+        approved); now only the first 3 legs of the event enter.
+        """
+        checker = self._checker()
+        ladder = [f"KXHIGHNY-26JUN12-T{60 + n}" for n in range(20)]
+        held: list[Position] = []
+        approved = 0
+        for cid in ladder:
+            result = checker.check(_signal(contract_id=cid, side=Side.NO), held)
+            if result.approved:
+                approved += 1
+                held.append(_position(contract_id=cid, side=Side.NO))
+        assert approved == 3
+        assert len(held) == 3
+
+    def test_weather_distinct_city_independent(self):
+        """A different city's daily-high event is its own exposure unit."""
+        held = self._legs(
+            "KXHIGHNY-26JUN12-T75",
+            "KXHIGHNY-26JUN12-T80",
+            "KXHIGHNY-26JUN12-T85",
+        )
+        sig = _signal(contract_id="KXHIGHCHI-26JUN12-T70", side=Side.NO)
+        assert self._checker().check(sig, held).approved
+
+    def test_weather_high_and_low_independent(self):
+        """Daily-high and daily-low settle off different prints → distinct events."""
+        held = self._legs(
+            "KXHIGHNY-26JUN12-T75",
+            "KXHIGHNY-26JUN12-T80",
+            "KXHIGHNY-26JUN12-T85",
+        )
+        sig = _signal(contract_id="KXLOWNY-26JUN12-T40", side=Side.NO)
+        assert self._checker().check(sig, held).approved
+
+    def test_weather_legacy_form_buckets_by_city(self):
+        """Legacy ``KXHIGH-DATE-CITY-T`` form buckets by city, not just date."""
+        held = self._legs(
+            "KXHIGH-26JAN15-CHI-T30",
+            "KXHIGH-26JAN15-CHI-T35",
+            "KXHIGH-26JAN15-CHI-T40",
+        )
+        blocked = self._checker().check(
+            _signal(contract_id="KXHIGH-26JAN15-CHI-T45", side=Side.NO), held
+        )
+        assert not blocked.approved
+        assert blocked.layer == "bracket_concentration"
+        # A different city on the same date is an independent event.
+        other_city = self._checker().check(
+            _signal(contract_id="KXHIGH-26JAN15-NYC-T45", side=Side.NO), held
+        )
+        assert other_city.approved
+
+    def test_weather_snowfall_ladder_capped(self):
+        """A non-temperature metric (snowfall) ladder is capped too."""
+        held = self._legs(
+            "KXSNOW-26JAN15-CHI-S2",
+            "KXSNOW-26JAN15-CHI-S4",
+            "KXSNOW-26JAN15-CHI-S6",
+        )
+        sig = _signal(contract_id="KXSNOW-26JAN15-CHI-S8", side=Side.NO)
+        result = self._checker().check(sig, held)
+        assert not result.approved
+        assert result.layer == "bracket_concentration"
+
+    def test_weather_subzero_daily_low_ladder_capped(self):
+        """WS1 regression: a sub-zero daily-low ladder caps at 3, not 9.
+
+        Negative strikes (``-T-5``) must land in the SAME event bucket as the
+        positive legs — before the parser-field key fix they split into separate
+        ``…-T`` buckets and a 9-leg winter ladder admitted all 9 (3× the cap).
+        """
+        checker = self._checker()
+        ladder = [f"KXLOWCHI-26JAN15-T{t}" for t in (-10, -8, -6, -4, -2, 0, 2, 4, 6)]
+        held: list[Position] = []
+        approved = 0
+        for cid in ladder:
+            result = checker.check(_signal(contract_id=cid, side=Side.NO), held)
+            if result.approved:
+                approved += 1
+                held.append(_position(contract_id=cid, side=Side.NO))
+        assert approved == 3
+
+    def test_weather_wind_and_rain_ladders_capped(self):
+        """The remaining metrics (wind, rain) are capped per event too."""
+        for fam, strike in (("KXWIND", "W"), ("KXRAIN", "R")):
+            held = self._legs(
+                f"{fam}-26JAN15-CHI-{strike}10",
+                f"{fam}-26JAN15-CHI-{strike}20",
+                f"{fam}-26JAN15-CHI-{strike}30",
+            )
+            sig = _signal(contract_id=f"{fam}-26JAN15-CHI-{strike}40", side=Side.NO)
+            result = self._checker().check(sig, held)
+            assert not result.approved, f"{fam} 4th leg should be blocked"
+            assert result.layer == "bracket_concentration"
+
+    def test_weather_two_events_in_held_set_isolated(self):
+        """Two distinct weather events in one book are capped independently."""
+        held = self._legs(
+            "KXHIGHNY-26JUN12-T75",
+            "KXHIGHNY-26JUN12-T80",
+            "KXHIGHNY-26JUN12-T85",
+            "KXHIGHCHI-26JUN12-T70",
+            "KXHIGHCHI-26JUN12-T75",
+        )
+        # 3rd CHI leg (only 2 held) is within cap …
+        chi = self._checker().check(
+            _signal(contract_id="KXHIGHCHI-26JUN12-T80", side=Side.NO), held
+        )
+        assert chi.approved
+        # … but a 4th NY leg (3 held) is blocked — events don't pool.
+        ny = self._checker().check(_signal(contract_id="KXHIGHNY-26JUN12-T90", side=Side.NO), held)
+        assert not ny.approved
+        assert ny.layer == "bracket_concentration"
