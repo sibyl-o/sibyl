@@ -173,6 +173,46 @@ Decommissioned, dev-only, or duplicate.
 
 ---
 
+## A `static` `.service` is idle by design — don't open an OPS_TICKET for it
+
+`systemctl --failed` and the service-failure digest scan `.service` units. A
+`.service` with **no `[Install]` block** reports `UnitFileState=static`: it
+*cannot* be `systemctl enable`d and runs only when fired by a sibling `.timer`,
+pulled in as a dependency, or started by hand. Between those events it sits
+`inactive (dead)` with an empty journal — its **intended idle state**, not a
+failure. Two populations are `static` + `inactive` on purpose:
+
+1. **Timer-driven oneshots** — the dominant class (~19 units). The `.timer`
+   carries the `[Install]` (that's what Batch 1 enables); the `.service` is left
+   `static`. Examples: `sibyl-festina-run.service` (weekly, fired by
+   `sibyl-festina-run.timer`), `sibyl-festina-backfill.service`,
+   `sibyl-equities-rebalance.service` (monthly), plus the `sibyl-ingest-*` /
+   `sibyl-pretrain-*` / `sibyl-train` families.
+2. **ADR-002-deprecated daemons** left deliberately `[Install]`-less —
+   `sibyl-dx-live`, `sibyl-trader[-debian]` (see the Skip table above).
+
+The digest's `is_failure` skips `static` + `inactive` (PR #908), so on current
+code these never file a ticket. **An OPS_TICKET for one of these units —
+payload `{sub_state: dead, active_state: inactive, unit_file_state: static}` —
+means gmk is running pre-#908 digest code.** OPS #1734 / #1737 / #1738 / #1739
+were all this same class. Remediation is **operational, not a code change**:
+
+- Deploy the merged digest fix to gmk (`scripts/deploy-local.sh`, or sync
+  `sibyl-service-failure-digest.{service,timer}` **and** restart the daemons that
+  imported the stale `sibyl` package — see `.claude/rules/deployment.md`
+  "Persistent daemons run stale code after `git pull`").
+- Then close the ticket; the unit is healthy. To confirm a timer-oneshot is
+  actually firing on schedule, check its **timer**, not the service:
+  `systemctl is-enabled sibyl-festina-run.timer && systemctl list-timers sibyl-festina-run.timer`.
+  (The digest scans `.service` units only — a dead *timer* is a scheduling fault
+  it does not catch.)
+
+`tests/unit/deploy/test_static_timer_oneshots.py` locks the premise that these
+`.service` units stay `static` with an enable-able sibling `.timer`, so a future
+edit can't silently turn one back into a perpetual false-positive.
+
+---
+
 ## How to verify after enabling
 
 ```bash
