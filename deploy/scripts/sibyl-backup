@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Sibyl nightly backup: pg_dump → borg → prune → check → emit lesson.
+#
+# This is the script installed to /usr/local/bin/sibyl-backup by
+# deploy/scripts/install_sibyl_backup.sh and run by sibyl-backup.service.
+# It lives as a standalone, testable file (not an installer heredoc) so the
+# borg exit-code policy below is covered by
+# tests/unit/scripts/test_sibyl_backup_shell.py — the SAME contract that
+# scripts/borg_backup.sh (its sibling) is held to. Keeping the twin embedded
+# in a heredoc is exactly why it missed the PR #869 fix and kept failing.
+#
+# Intended invocation: ``sudo systemctl start sibyl-backup.service``,
+# which loads /etc/sibyl/env via the unit's EnvironmentFile= directive.
+# The runtime /etc/sibyl/env is 0640 root:sibyl (postmortem 2026-05-13
+# P0-1); direct ``./sibyl-backup`` from a non-sibyl user would hit
+# "Permission denied" on the env source. We don't source it here —
+# systemd already injected it.
+set -euo pipefail
+
+# borg's exit status is tri-state: 0 = success, 1 = WARNING (the operation
+# still completed — e.g. a source file changed or vanished mid-read, or a
+# path under a source tree was unreadable; routine on a live box where the
+# paper traders write data/ and ~40 Claude sessions churn files during the
+# multi-minute create), and >=2 = a real error (the operation did NOT
+# complete). A bare ``borg create`` under ``set -euo pipefail`` treats the
+# exit-1 warning as fatal and aborts the whole backup — skipping prune +
+# check — even though the archive was created. That is the recurring
+# sibyl-backup.service failure (the digest surfaces the borg "Permission
+# denied" traversal warning as the cause_hint; the real fix is here).
+#
+# run_borg runs ``borg "$@"``, logs+swallows exit 1, and returns the borg
+# exit code (>=2) on a real error so the caller can abort. Call it guarded
+# so ``set -e`` doesn't fire before we inspect the code:
+#     rc=0; run_borg "borg create" create ... || rc=$?
+# Mirrors scripts/borg_backup.sh::run_borg (PR #869).
+run_borg() {
+    local label="$1"; shift
+    local rc=0
+    borg "$@" || rc=$?
+    if [ "$rc" -ge 2 ]; then
+        return "$rc"
+    elif [ "$rc" -eq 1 ]; then
+        echo "WARN: ${label} completed with warnings (exit 1) — a source file likely changed or was unreadable mid-backup; the operation still completed" >&2
+    fi
+    return 0
+}
+
+# BorgWarehouse endpoint. systemd's EnvironmentFile injection provides
+# BORG_PASSPHRASE + any operator overrides for BORG_REPO_URL and
+# BORG_SSH_PORT. Defaults below cover the current BorgWarehouse install.
+#
+# UserKnownHostsFile pins the known_hosts location to sibyl's, where
+# the host key fingerprint was first accepted. Without this, ssh
+# (running as the root user under systemd) looks at /root/.ssh/
+# known_hosts (empty) and refuses with "Host key verification failed".
+# accept-new lets the first run also work cleanly on a fresh host;
+# strict afterwards.
+export BORG_RSH="ssh -i /home/sibyl/.ssh/borg_backup -p ${BORG_SSH_PORT:-30407} -o UserKnownHostsFile=/home/sibyl/.ssh/known_hosts -o StrictHostKeyChecking=accept-new"
+export BORG_REPO="${BORG_REPO_URL:-ssh://borgwarehouse@truenas-scale/./c3d6d02a}"
+export HOME=/home/sibyl
+
+# SIBYL_BACKUP_DUMP_DIR overrides the local pg-dump staging dir (default
+# /home/sibyl/backups). Mirrors borg_backup.sh's SIBYL_BORG_* hooks — lets
+# the shell test stage dumps in a temp dir instead of the real /home path.
+DUMP_DIR="${SIBYL_BACKUP_DUMP_DIR:-/home/sibyl/backups}"
+mkdir -p "$DUMP_DIR"
+TS=$(date -u +%FT%H%M)
+DUMP="$DUMP_DIR/pg-$TS.dump"
+
+# 1. Postgres logical dump (custom format — portable + restorable per-table).
+# /etc/sibyl/env supplies DB_PASSWORD; pg_dump reads PGPASSWORD (or
+# ~/.pgpass). Map between the two with a one-liner; alternative would
+# be writing a .pgpass file but the env-var mapping is simpler and
+# means there's no extra file to rotate when the password changes.
+# Hostname/port/user default to localhost:5432/sibyl matching the
+# Docker-compose Postgres on gmk, but accept env overrides for
+# portability to other hosts.
+#
+# NB: pg_dump warns about circular FK constraints on the TimescaleDB
+# hypertable catalog — that is a benign warning (exit 0), NOT the failure.
+export PGPASSWORD="${PGPASSWORD:-${DB_PASSWORD:-}}"
+pg_dump \
+    --host="${DB_HOST:-127.0.0.1}" --port="${DB_PORT:-5432}" \
+    --username="${DB_USER:-sibyl}" \
+    --no-owner --no-acl \
+    --format=custom --file="$DUMP" "${DB_NAME:-sibyl}"
+
+# 2. Borg archive.
+#
+# Env split (postmortem 2026-05-13 P1-5): the archive carries
+# /etc/sibyl/env.backup-only (0600 root:root), NEVER the runtime
+# /etc/sibyl/env (0640 root:sibyl, loaded by 100+ units — archiving
+# it is what motivated the perms change that caused the outage).
+# Refresh the backup copy here, sync-on-backup, so it can never go
+# stale and no operator dual-write discipline is needed. We run as
+# root (unit User=root), so the install is free.
+if [ -f /etc/sibyl/env ]; then
+    install -m 0600 -o root -g root /etc/sibyl/env /etc/sibyl/env.backup-only
+fi
+# Exit 1 (warning — e.g. a source file changed mid-read or a path was
+# unreadable) is non-fatal: the archive was still created; only >=2 aborts.
+rc=0
+run_borg "borg create" create --stats --compression zstd,6 \
+    "::gmk-$TS" \
+    "$DUMP_DIR" \
+    /home/sibyl/sibyl/models \
+    /home/sibyl/sibyl/data \
+    /etc/sibyl \
+    /etc/systemd/system \
+    --exclude '*.tmp' \
+    --exclude '/etc/sibyl/env' \
+    --exclude '/home/sibyl/sibyl/data/research/scratch' || rc=$?
+if [ "$rc" -ne 0 ]; then
+    echo "ERROR: borg create failed (exit $rc)" >&2
+    exit "$rc"
+fi
+
+# 3. Retain 7 daily / 4 weekly / 6 monthly. Same tri-state handling: exit 1
+# is a warning (prune still ran), >=2 is a real failure.
+rc=0
+run_borg "borg prune" prune --stats \
+    --keep-daily=7 --keep-weekly=4 --keep-monthly=6 || rc=$?
+if [ "$rc" -ne 0 ]; then
+    echo "ERROR: borg prune failed (exit $rc)" >&2
+    exit "$rc"
+fi
+
+# 4. Cheap consistency check on the repo metadata. A real inconsistency is
+# exit >=2 (must surface to the operator); exit 1 is a non-fatal warning.
+rc=0
+run_borg "borg check" check --repository-only || rc=$?
+if [ "$rc" -ne 0 ]; then
+    echo "ERROR: borg check failed (exit $rc)" >&2
+    exit "$rc"
+fi
+
+# 5. Local hygiene: keep only the 3 most recent pg dumps on /home
+ls -t "$DUMP_DIR"/pg-*.dump 2>/dev/null | tail -n +4 | xargs -r rm
+
+# 6. Emit a lesson for the dashboard. The backup already succeeded by here,
+# so a non-zero ``borg list`` (warning, or a transient remote hiccup) must
+# NOT abort under ``set -e`` — `|| true` neutralizes it. SIBYL_BACKUP_SIBYL_BIN
+# overrides the CLI path (default the gmk prod venv) so the test can point it
+# at a stub instead of emitting a real lesson.
+SUMMARY="borg backup OK — last archive: $(borg list --short --last 1 || true)"
+SIBYL_BIN="${SIBYL_BACKUP_SIBYL_BIN:-/home/sibyl/sibyl/.venv/bin/sibyl}"
+"$SIBYL_BIN" lessons emit \
+    --source gmk:sibyl-backup --kind routine_outcome \
+    --summary "$SUMMARY" \
+    --domain meta 2>/dev/null || true
+
+echo "$SUMMARY"

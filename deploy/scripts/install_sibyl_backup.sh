@@ -171,94 +171,14 @@ if ! sudo -u sibyl env \
 fi
 
 # ── 5. Install the backup script ───────────────────────────────────
-install -m 0755 /dev/stdin /usr/local/bin/sibyl-backup <<'EOF'
-#!/usr/bin/env bash
-# Sibyl nightly backup: pg_dump → borg → prune → check → emit lesson.
-#
-# Intended invocation: ``sudo systemctl start sibyl-backup.service``,
-# which loads /etc/sibyl/env via the unit's EnvironmentFile= directive.
-# The runtime /etc/sibyl/env is 0640 root:sibyl (postmortem 2026-05-13
-# P0-1); direct ``./sibyl-backup`` from a non-sibyl user would hit
-# "Permission denied" on the env source. We don't source it here —
-# systemd already injected it.
-set -euo pipefail
-
-# BorgWarehouse endpoint. systemd's EnvironmentFile injection provides
-# BORG_PASSPHRASE + any operator overrides for BORG_REPO_URL and
-# BORG_SSH_PORT. Defaults below cover the current BorgWarehouse install.
-#
-# UserKnownHostsFile pins the known_hosts location to sibyl's, where
-# the host key fingerprint was first accepted. Without this, ssh
-# (running as the root user under systemd) looks at /root/.ssh/
-# known_hosts (empty) and refuses with "Host key verification failed".
-# accept-new lets the first run also work cleanly on a fresh host;
-# strict afterwards.
-export BORG_RSH="ssh -i /home/sibyl/.ssh/borg_backup -p ${BORG_SSH_PORT:-30407} -o UserKnownHostsFile=/home/sibyl/.ssh/known_hosts -o StrictHostKeyChecking=accept-new"
-export BORG_REPO="${BORG_REPO_URL:-ssh://borgwarehouse@truenas-scale/./c3d6d02a}"
-export HOME=/home/sibyl
-
-DUMP_DIR=/home/sibyl/backups
-mkdir -p "$DUMP_DIR"
-TS=$(date -u +%FT%H%M)
-DUMP="$DUMP_DIR/pg-$TS.dump"
-
-# 1. Postgres logical dump (custom format — portable + restorable per-table).
-# /etc/sibyl/env supplies DB_PASSWORD; pg_dump reads PGPASSWORD (or
-# ~/.pgpass). Map between the two with a one-liner; alternative would
-# be writing a .pgpass file but the env-var mapping is simpler and
-# means there's no extra file to rotate when the password changes.
-# Hostname/port/user default to localhost:5432/sibyl matching the
-# Docker-compose Postgres on gmk, but accept env overrides for
-# portability to other hosts.
-export PGPASSWORD="${PGPASSWORD:-${DB_PASSWORD:-}}"
-pg_dump \
-    --host="${DB_HOST:-127.0.0.1}" --port="${DB_PORT:-5432}" \
-    --username="${DB_USER:-sibyl}" \
-    --no-owner --no-acl \
-    --format=custom --file="$DUMP" "${DB_NAME:-sibyl}"
-
-# 2. Borg archive.
-#
-# Env split (postmortem 2026-05-13 P1-5): the archive carries
-# /etc/sibyl/env.backup-only (0600 root:root), NEVER the runtime
-# /etc/sibyl/env (0640 root:sibyl, loaded by 100+ units — archiving
-# it is what motivated the perms change that caused the outage).
-# Refresh the backup copy here, sync-on-backup, so it can never go
-# stale and no operator dual-write discipline is needed. We run as
-# root (unit User=root), so the install is free.
-if [ -f /etc/sibyl/env ]; then
-    install -m 0600 -o root -g root /etc/sibyl/env /etc/sibyl/env.backup-only
-fi
-borg create --stats --compression zstd,6 \
-    "::gmk-$TS" \
-    "$DUMP_DIR" \
-    /home/sibyl/sibyl/models \
-    /home/sibyl/sibyl/data \
-    /etc/sibyl \
-    /etc/systemd/system \
-    --exclude '*.tmp' \
-    --exclude '/etc/sibyl/env' \
-    --exclude '/home/sibyl/sibyl/data/research/scratch'
-
-# 3. Retain 7 daily / 4 weekly / 6 monthly
-borg prune --stats \
-    --keep-daily=7 --keep-weekly=4 --keep-monthly=6
-
-# 4. Cheap consistency check on the repo metadata
-borg check --repository-only
-
-# 5. Local hygiene: keep only the 3 most recent pg dumps on /home
-ls -t "$DUMP_DIR"/pg-*.dump 2>/dev/null | tail -n +4 | xargs -r rm
-
-# 6. Emit a lesson for the dashboard
-SUMMARY="borg backup OK — last archive: $(borg list --short --last 1)"
-/home/sibyl/sibyl/.venv/bin/sibyl lessons emit \
-    --source gmk:sibyl-backup --kind routine_outcome \
-    --summary "$SUMMARY" \
-    --domain meta 2>/dev/null || true
-
-echo "$SUMMARY"
-EOF
+# The script body lives in deploy/scripts/sibyl-backup — a standalone,
+# shell-test-covered file (tests/unit/scripts/test_sibyl_backup_shell.py)
+# rather than an inline heredoc. Embedding it here is exactly what let the
+# twin drift from scripts/borg_backup.sh and miss the borg exit-1 fix
+# (#869). root copies it to a root-owned 0755 path — same privilege
+# boundary as the old heredoc.
+install -m 0755 /home/sibyl/sibyl/deploy/scripts/sibyl-backup \
+    /usr/local/bin/sibyl-backup
 
 # ── 6. Install systemd units + enable timer ────────────────────────
 install -m 0644 /home/sibyl/sibyl/deploy/systemd/sibyl-backup.service \
