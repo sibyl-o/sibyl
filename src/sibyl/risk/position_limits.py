@@ -70,6 +70,23 @@ class LimitConfig:
     # Prevent correlated exposure across same-expiry contracts
     max_per_contract_pct: float = 0.20  # Max 20% per individual contract
     max_same_expiry_contracts: int = 3  # Max 3 contracts with same expiry date
+    # Max aggregate cost-basis on ONE scalar-bracket event (crypto/weather),
+    # as a fraction of bankroll (Layer 4c $-ceiling). Resolver-independent — it
+    # bounds a correlated event's total $ even when no Layer-3 group_resolver is
+    # wired, so the count cap × per-position cap can't compound to a large
+    # correlated bet (866-FU-2 / DE2). <= 0 disables the $-ceiling.
+    #
+    # Default 0.10 deliberately matches max_correlation_pct (a scalar-bracket
+    # event IS a correlated group). Note it also equals the crypto
+    # max_drawdown_pct (configs/paper_crypto.toml): a single event at the ceiling
+    # whose NO legs collapse approaches — but stays under — the drawdown gate,
+    # because (a) the realized collapse is < cost-basis (legs retain residual
+    # value), (b) the leg-COUNT cap is the primary trip-#382 control, and (c) in
+    # production Layer 3's per-asset cap also binds. Lower it for more headroom.
+    # Like max_same_expiry_contracts, this is a fixed dataclass backstop — not yet
+    # threaded from a RiskConfig TOML field (factory.py builds LimitConfig with
+    # only the pct/exposure/correlation knobs); tune in code until plumbed.
+    max_bracket_event_pct: float = 0.10
 
     # Futures gross-notional cap as a MULTIPLE of bankroll (leverage backstop).
     # A multiple — NOT a (0,1] fraction — because one futures contract's
@@ -97,6 +114,15 @@ class LimitConfig:
             raise ValueError(
                 "max_futures_gross_notional_mult must be > 0, "
                 f"got {self.max_futures_gross_notional_mult}"
+            )
+        # Fraction-of-bankroll, but <= 0 is a valid "disable" sentinel. Written
+        # as `not (x <= 1)` rather than `x > 1` so a NaN is REJECTED here (every
+        # sibling pct band rejects NaN too): NaN would pass `x > 1` (False) at
+        # config time, then crash the per-signal gate at `int(bankroll * nan)`.
+        if not (self.max_bracket_event_pct <= 1):
+            raise ValueError(
+                f"max_bracket_event_pct must be <= 1 (<= 0 disables, not NaN), "
+                f"got {self.max_bracket_event_pct}"
             )
 
 
@@ -730,29 +756,44 @@ class PositionLimitChecker:
         this ("10 'BTC above $X' for same day") but can't see crypto/weather
         events: the expiry lives in the ticker, not in signal/position metadata,
         so it silently no-ops. This layer keys on the parsed event ticker instead
-        and caps the leg COUNT per event at ``max_same_expiry_contracts`` (the
-        same knob). Aggregate dollar exposure stays bounded by Layers 1/2/3 — but
-        note the per-asset *correlation* cap (Layer 3) only binds when a
-        ``group_resolver`` is wired (the production factory wires one, mapping
-        every leg of an asset to a single group); this count cap is the control
-        that holds even when it is not. Adding to an already-held leg is allowed
-        — only NEW legs beyond the cap are blocked. Non-scalar-bracket contracts
-        (binary games, independent multi-strike, futures) get no event id, so
-        this is a no-op for them.
+        and enforces TWO independent per-event controls (Non-scalar-bracket
+        contracts — binary games, independent multi-strike, futures — get no
+        event id, so both are a no-op for them):
+
+        1. **Leg COUNT cap** (``max_same_expiry_contracts``, the same knob as 4b):
+           at most N distinct legs per event. Adding to an already-held leg is
+           allowed — only NEW legs beyond the cap are blocked. ``<= 0`` disables.
+
+        2. **Aggregate $ ceiling** (``max_bracket_event_pct``, 866-FU-2): the
+           total net cost-basis across all legs of one event is capped at a
+           fraction of bankroll, reducing the signal to fit (or blocking if no
+           room) exactly like Layer 3. Crucially this is **resolver-independent**
+           — it bounds a correlated event's dollars even with no Layer-3
+           ``group_resolver``, so the count cap (N) and the per-position cap
+           (Layer 1) can't compound into an N×(per-position) correlated bet
+           (DE2). In production Layer 3's per-asset cap also applies; this is the
+           floor that holds without it. ``<= 0`` disables the $ ceiling.
         """
         event = self._bracket_event_id(signal.contract_id)
         if event is None:
             return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
 
-        max_legs = self.config.max_same_expiry_contracts
-        if max_legs <= 0:
-            return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
+        # Resolve the event's held legs once — both controls key off it. Keys
+        # are upper-cased to match the case-insensitive event id (so a held leg
+        # seen in a different case than the signal isn't miscounted as a new leg
+        # — the same normalization scalar_bracket_event_id applies to the event).
+        event_positions = [
+            pos for pos in positions if self._bracket_event_id(pos.contract_id) == event
+        ]
+        held_legs = {pos.contract_id.upper() for pos in event_positions}
 
-        held_legs = {
-            pos.contract_id for pos in positions if self._bracket_event_id(pos.contract_id) == event
-        }
-        # Adding to a leg already held doesn't grow the correlated-leg count.
-        if signal.contract_id not in held_legs and len(held_legs) >= max_legs:
+        # 1. Leg COUNT cap. Adding to a leg already held doesn't grow the count.
+        max_legs = self.config.max_same_expiry_contracts
+        if (
+            max_legs > 0
+            and signal.contract_id.upper() not in held_legs
+            and len(held_legs) >= max_legs
+        ):
             return LimitCheckResult(
                 approved=False,
                 signal=signal,
@@ -763,6 +804,38 @@ class PositionLimitChecker:
                 ),
                 layer="bracket_concentration",
             )
+
+        # 2. Aggregate $ ceiling (resolver-independent; mirrors Layer 3 keyed on
+        #    the scalar-bracket event). Reduce the signal to fit, or block at 0.
+        max_event_cents = int(self.bankroll_cents * self.config.max_bracket_event_pct)
+        if max_event_cents > 0:
+            event_exposure = self._net_exposure(event_positions)
+            signal_cost = signal.price_cents * signal.quantity
+            if event_exposure + signal_cost > max_event_cents:
+                available = max(0, max_event_cents - event_exposure)
+                max_qty = available // signal.price_cents if signal.price_cents > 0 else 0
+                if max_qty <= 0:
+                    return LimitCheckResult(
+                        approved=False,
+                        signal=signal,
+                        original_quantity=signal.quantity,
+                        reason=(
+                            f"Bracket concentration: event '{event}' $ exposure would be "
+                            f"{event_exposure + signal_cost}¢ "
+                            f"({(event_exposure + signal_cost) / self.bankroll_cents:.1%}), "
+                            f"max {max_event_cents}¢ ({self.config.max_bracket_event_pct:.0%})"
+                        ),
+                        layer="bracket_concentration",
+                    )
+                original = signal.quantity
+                signal.quantity = max_qty
+                return LimitCheckResult(
+                    approved=True,
+                    signal=signal,
+                    original_quantity=original,
+                    reduced=True,
+                    layer="bracket_concentration",
+                )
 
         return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
 
