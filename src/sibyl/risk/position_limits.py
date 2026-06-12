@@ -414,57 +414,32 @@ class PositionLimitChecker:
             self._fut_parser = parser
         return parser
 
-    def _crypto_parser(self) -> Any:
-        """Lazy-cached CryptoContractParser (kept off the import path).
-
-        Mirrors :meth:`_futures_parser` — the risk layer stays domain-agnostic
-        until a contract id actually needs scalar-bracket classification.
-        """
-        parser = getattr(self, "_cr_parser", None)
-        if parser is None:
-            from sibyl.domains.crypto.parser import CryptoContractParser
-
-            parser = CryptoContractParser()
-            self._cr_parser = parser
-        return parser
-
     def _bracket_event_id(self, contract_id: str) -> str | None:
-        """Scalar-bracket event id for a crypto leg, else ``None``.
+        """Scalar-bracket event id for a crypto/weather leg, else ``None``.
 
-        A Kalshi crypto price event (e.g. ``KXBTC-26JUN0508``) is an
-        exhaustive, mutually-exclusive bracket partition — one ``less`` tail,
-        many ``between`` brackets, one ``greater`` tail — and every leg settles
-        off the SAME underlying print. The legs are therefore one correlated
-        exposure unit, not independent bets (CLAUDE.md Kalshi scalar-bracket
-        rule; ``BracketExposure`` in ``exchanges/kalshi/dedup.py``). The event
-        ticker — the contract id minus its trailing strike segment — is that
-        unit's key, and ``between``/``greater``/``less`` legs of one event all
-        map to it.
+        Thin wrapper over
+        :func:`sibyl.domains.shared.scalar_bracket.scalar_bracket_event_id` — the
+        shared classifier for legs that settle off ONE underlying print and are
+        therefore a single correlated exposure unit, not independent bets:
 
-        Returns ``None`` for every non-crypto contract. For equities /
-        economics / sports / futures that is correct on the merits: their
-        multi-strike or multi-period markets are *independent* events that must
-        NOT be collapsed into one bucket. Weather is the deliberate exception —
-        its threshold ladders (``KXHIGH*`` / ``KXLOW*``) ARE scalar-bracket
-        partitions of the same shape (CLAUDE.md "crypto/weather partitions";
-        ``.claude/rules/kalshi-betting.md``), so this crypto-only gate leaves
-        them UNGUARDED on purpose: trip #382 was crypto, weather is paper-only
-        (ADR-004) so no live capital is exposed, and extending the cap to
-        weather via a shared ``is_scalar_bracket`` classifier is tracked in
-        ``TODOS.md``. Weather is named here so a future reader can tell this
-        intentional deferral apart from the genuinely-independent domains.
+          * crypto price events — an exhaustive, mutually-exclusive partition
+            (``KXBTC-26JUN0508-B62050`` / ``-T54200`` → ``KXBTC-26JUN0508``);
+          * weather threshold ladders — ``KX{HIGH,LOW,SNOW,RAIN,WIND}`` per
+            (city, date, metric), cumulative but same-print correlated
+            (``KXHIGHNY-26JUN12-T75`` / ``-T80`` → ``KXHIGHNY-26JUN12``).
 
-        The returned key is opaque — used only for grouping and the human
-        reason string, never sent to the exchange — so it is upper-cased:
-        ``can_handle`` is case-insensitive but ``event_ticker_of`` is not, and
-        without normalization a case-mismatched held leg would land in a
-        different bucket and slip past the cap.
+        Returns ``None`` for every other contract — binary 2-sided games and
+        independent multi-strike / multi-period markets (equities, economics
+        ``KXGDP-26Q1``/``Q2``, futures) are *independent* events that must NOT
+        be collapsed into one bucket — so the bracket-concentration check is a
+        no-op for them. The key is upper-cased and opaque (grouping + the human
+        reason string only, never sent to the exchange), so letter-case can
+        never split the partition. (Imported lazily to keep the risk layer off
+        the domain import path.)
         """
-        if not self._crypto_parser().can_handle(contract_id):
-            return None
-        from sibyl.exchanges.kalshi.dedup import event_ticker_of
+        from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
 
-        return event_ticker_of(contract_id).upper()
+        return scalar_bracket_event_id(contract_id)
 
     def _check_futures_notional(
         self, signal: Signal, positions: list[Position]
@@ -732,14 +707,16 @@ class PositionLimitChecker:
     def _check_bracket_concentration(
         self, signal: Signal, positions: list[Position]
     ) -> LimitCheckResult:
-        """Layer 4c: cap the number of distinct legs on one crypto scalar-bracket event.
+        """Layer 4c: cap the distinct legs on one crypto/weather scalar-bracket event.
 
-        A crypto price event (e.g. ``KXBTC-26JUN0508``) is an exhaustive,
-        mutually-exclusive bracket partition whose legs settle off one
-        underlying print, so they move — and stop out — together: one
-        correlated exposure unit, not independent bets. Sizing each leg as its
-        own bet lets a single event accumulate a deep ladder of positively-
-        correlated legs. This is the documented cause of recurring crypto
+        A scalar-bracket event — a crypto price event (e.g. ``KXBTC-26JUN0508``,
+        an exhaustive mutually-exclusive partition) or a weather threshold ladder
+        (e.g. ``KXHIGHNY-26JUN12`` daily-high ``T``/``B`` legs, cumulative but
+        same-print) — has legs that settle off one underlying print, so they move
+        — and stop out — together: one correlated exposure unit, not independent
+        bets. Sizing each leg as its own bet lets a single event accumulate a
+        deep ladder of positively-correlated legs. This is the documented cause
+        of recurring crypto
         ``drawdown`` kill-switch trips: in trip #382 the book accumulated 8
         ``no`` legs on ``KXBTC-26JUN0508`` (filled in the ~50–60¢ range) that
         collapsed toward zero together when the BTC print settled against them —
@@ -750,17 +727,18 @@ class PositionLimitChecker:
         no cap — not a precise P&L reconstruction.)
 
         Layer 4b (:meth:`_check_expiry_concentration`) was built for exactly
-        this ("10 'BTC above $X' for same day") but can't see crypto events:
-        the expiry lives in the ticker, not in signal/position metadata, so it
-        silently no-ops. This layer keys on the parsed event ticker instead and
-        caps the leg COUNT per event at ``max_same_expiry_contracts`` (the same
-        knob). Aggregate dollar exposure stays bounded by Layers 1/2/3 — but
+        this ("10 'BTC above $X' for same day") but can't see crypto/weather
+        events: the expiry lives in the ticker, not in signal/position metadata,
+        so it silently no-ops. This layer keys on the parsed event ticker instead
+        and caps the leg COUNT per event at ``max_same_expiry_contracts`` (the
+        same knob). Aggregate dollar exposure stays bounded by Layers 1/2/3 — but
         note the per-asset *correlation* cap (Layer 3) only binds when a
         ``group_resolver`` is wired (the production factory wires one, mapping
         every leg of an asset to a single group); this count cap is the control
         that holds even when it is not. Adding to an already-held leg is allowed
-        — only NEW legs beyond the cap are blocked. Non-crypto contracts get no
-        event id, so this is a no-op for them.
+        — only NEW legs beyond the cap are blocked. Non-scalar-bracket contracts
+        (binary games, independent multi-strike, futures) get no event id, so
+        this is a no-op for them.
         """
         event = self._bracket_event_id(signal.contract_id)
         if event is None:
