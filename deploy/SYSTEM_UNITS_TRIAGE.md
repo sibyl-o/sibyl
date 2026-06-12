@@ -76,6 +76,10 @@ sudo systemctl enable --now sibyl-pretrain-weather.timer
 sudo systemctl enable --now sibyl-retrain-dl-experts.timer
 sudo systemctl enable --now sibyl-retrain-equities.timer
 sudo systemctl enable --now sibyl-train.timer
+# sibyl-backtest-sweep.timer: safe to enable unconfigured — the sweep is opt-in.
+# With SIBYL_SWEEP_CONFIG unset in /etc/sibyl/env the nightly run is a clean no-op
+# (exit 0, --skip-if-unset), NOT a failure. Set SIBYL_SWEEP_CONFIG (and optionally
+# SIBYL_SWEEP_OUTPUT_DIR) to point at a configs/sweeps/*.yaml to actually run sweeps.
 sudo systemctl enable --now sibyl-backtest-sweep.timer
 ```
 

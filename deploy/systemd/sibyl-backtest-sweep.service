@@ -15,6 +15,9 @@ Wants=network-online.target
 #     SIBYL_SWEEP_WORKERS=8
 #     SIBYL_SWEEP_OUTPUT_DIR=/home/sibyl/sibyl/sweeps/nightly
 #     SIBYL_SWEEP_TIMEOUT_S=1800
+#
+# SIBYL_SWEEP_CONFIG is opt-in: with it unset the timer fires but the run is a
+# clean no-op (exit 0 via --skip-if-unset below), not a failure.
 
 [Service]
 Type=oneshot
@@ -23,18 +26,20 @@ Environment=SIBYL_SWEEP_WORKERS=4
 Environment=SIBYL_SWEEP_TIMEOUT_S=3600
 WorkingDirectory=/home/sibyl/sibyl
 
-# The wrapper lets operators override output-dir via env. If
-# SIBYL_SWEEP_OUTPUT_DIR is empty we defer to the YAML's own
-# output_dir: key.
-ExecStart=/bin/bash -c '\
-  test -n "${SIBYL_SWEEP_CONFIG}" || { echo "SIBYL_SWEEP_CONFIG is required" >&2; exit 64; }; \
-  OUT_ARG=""; \
-  if [ -n "${SIBYL_SWEEP_OUTPUT_DIR}" ]; then OUT_ARG="--output-dir ${SIBYL_SWEEP_OUTPUT_DIR}"; fi; \
-  /home/sibyl/sibyl/.venv/bin/python scripts/backtest_sweep.py from-yaml "${SIBYL_SWEEP_CONFIG}" \
-    --workers "${SIBYL_SWEEP_WORKERS}" \
-    --timeout-s "${SIBYL_SWEEP_TIMEOUT_S}" \
-    ${OUT_ARG} \
-'
+# The CLI reads SIBYL_SWEEP_CONFIG and SIBYL_SWEEP_OUTPUT_DIR straight from the
+# environment (both flow through EnvironmentFile=), so there is no inline
+# /bin/bash wrapper. The previous wrapper hit two systemd footguns:
+#   * systemd expands ${OUT_ARG} (a shell local it cannot know) to "" before bash
+#     runs, so the SIBYL_SWEEP_OUTPUT_DIR override never actually reached python; and
+#   * referencing operator-optional ${SIBYL_SWEEP_CONFIG}/${SIBYL_SWEEP_OUTPUT_DIR}
+#     on the ExecStart line logged "Referenced but unset environment variable" each
+#     night, and the `exit 64` guard turned an unconfigured run into a hard failure.
+# --skip-if-unset makes an enabled-but-unconfigured timer a clean no-op (exit 0);
+# output-dir is honored from $SIBYL_SWEEP_OUTPUT_DIR, else the YAML's output_dir: wins.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/backtest_sweep.py from-yaml \
+  --skip-if-unset \
+  --workers ${SIBYL_SWEEP_WORKERS} \
+  --timeout-s ${SIBYL_SWEEP_TIMEOUT_S}
 
 # Overall job budget: workers × per-cell timeout. 8 workers × 3600s =
 # 8h worst-case for a fully-serialized single-worker sweep. 6h caps the

@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import re
 import sys
 from pathlib import Path
@@ -100,22 +101,46 @@ def _build_configs(spec: dict[str, Any], *, default_output_dir: Path | None) -> 
 
 
 def _cmd_from_yaml(args: argparse.Namespace) -> int:
-    raw = getattr(args, "config_yaml", None) or getattr(args, "config_flag", None)
+    # Config resolution order: positional CONFIG_YAML → --config → $SIBYL_SWEEP_CONFIG.
+    # The env fallback lets the systemd unit hand the operator-set config to the CLI
+    # directly, with no inline /bin/bash wrapper (and none of systemd's own ${VAR}
+    # expansion landmines). Empty strings are falsy, so an EnvironmentFile that sets
+    # `SIBYL_SWEEP_CONFIG=` is treated the same as unset.
+    raw = (
+        getattr(args, "config_yaml", None)
+        or getattr(args, "config_flag", None)
+        or os.environ.get("SIBYL_SWEEP_CONFIG")
+    )
     if not raw:
+        # An opt-in nightly sweep with nothing configured is a clean no-op, not a
+        # failure. The timer fires unconditionally, but operators enable a sweep by
+        # setting $SIBYL_SWEEP_CONFIG in /etc/sibyl/env. --skip-if-unset (passed by
+        # the timer) turns "nothing to do" into exit 0 so an enabled-but-unconfigured
+        # timer does not fail nightly. Manual/Prefect callers omit the flag and still
+        # get a usage error.
+        if getattr(args, "skip_if_unset", False):
+            print("[sweep] no sweep configured (SIBYL_SWEEP_CONFIG unset); skipping")
+            return 0
         print(
-            "[sweep] config YAML required (positional CONFIG_YAML or --config PATH)",
+            "[sweep] config YAML required "
+            "(positional CONFIG_YAML, --config PATH, or $SIBYL_SWEEP_CONFIG)",
             file=sys.stderr,
         )
         return 2
     yaml_path = Path(raw)
     if not yaml_path.is_file():
+        # A *set* config pointing at a missing file is a real misconfiguration the
+        # operator opted into — surface it (exit 2) even under --skip-if-unset, which
+        # only forgives an *unset* config, never a broken one.
         print(f"[sweep] config file not found: {yaml_path}", file=sys.stderr)
         return 2
 
     spec = _load_yaml(yaml_path)
-    default_out = Path(args.output_dir) if args.output_dir else None
+    # Output-dir override: --output-dir flag → $SIBYL_SWEEP_OUTPUT_DIR → YAML's own.
+    out_override = args.output_dir or os.environ.get("SIBYL_SWEEP_OUTPUT_DIR") or None
+    default_out = Path(out_override) if out_override else None
     configs = _build_configs(spec, default_output_dir=default_out)
-    output_dir = Path(args.output_dir) if args.output_dir else configs[0].output_dir
+    output_dir = Path(out_override) if out_override else configs[0].output_dir
 
     print(f"[sweep] loaded {len(configs)} cells from {yaml_path}")
     print(
@@ -199,12 +224,26 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Path to sweep YAML spec (alias for the positional argument).",
     )
     p_yaml.add_argument("--workers", type=int, default=4, help="Max parallel worker processes.")
-    p_yaml.add_argument("--output-dir", default=None, help="Override output directory.")
+    p_yaml.add_argument(
+        "--output-dir",
+        default=None,
+        help="Override output directory (falls back to $SIBYL_SWEEP_OUTPUT_DIR, then the YAML).",
+    )
     p_yaml.add_argument(
         "--timeout-s",
         type=float,
         default=3600.0,
         help="Per-cell wall-clock timeout in seconds (default: 3600 = 1h).",
+    )
+    p_yaml.add_argument(
+        "--skip-if-unset",
+        action="store_true",
+        help=(
+            "Exit 0 (clean no-op) instead of erroring when no config resolves from "
+            "the positional arg, --config, or $SIBYL_SWEEP_CONFIG. The nightly systemd "
+            "timer passes this so an enabled-but-unconfigured sweep does not fail every "
+            "night; a config that is set but points at a missing file still errors."
+        ),
     )
     p_yaml.set_defaults(func=_cmd_from_yaml)
 
