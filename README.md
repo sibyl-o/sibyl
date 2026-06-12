@@ -14,11 +14,38 @@
 
 </div>
 
-## Architecture
-
 Sibyl is a domain-agnostic prediction market and equity trading system supporting seven domains via a plugin architecture and six exchanges (Kalshi, Public.com, IBKR, Alpaca, Kraken, Polymarket) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing, Greeks, and vol-arb strategies via file-based IPC.
 
-The canonical primary production strategy is **Equities v7** — a LightGBM LambdaRank cross-sectional ranker (252d horizon, Rank IC=0.139, IR=1.056) operated under the **Festina** discipline (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate). Six non-equity domains run autonomous paper-trading flywheels and may promote to live routing via the per-domain ADR-004 gate. A parallel **derivatives & hedging** layer (Phase 3 / WS-D) runs a canonical position book (`src/sibyl/ipc/book_state.py`), an Intent-Ack option-execution engine (OCaml computes order intents, Python validates + executes), and a multi-leg net-Greeks risk check — all paper-first behind fail-closed gates. Current release is **v0.4.0** (2026-05-16); **v1.0 GA is in progress**, gated on the twelve mechanical criteria in [`docs/adr/006-v1.0-ga-readiness.md`](docs/adr/006-v1.0-ga-readiness.md) (mostly soak-gated — 30 days incident-free). See [`docs/adr/`](docs/adr/) for the strategic ADRs (002 Festina · 003 futures overlay · 004 multi-domain fan-out · 005 autonomous learning loop · 006 GA readiness · 007–010 OCaml kernel + cross-language parity · 011 registry→PG cutover · 012 deep-hedger unfreeze + addendum · 013 canonical paper ledger · 015 continuous-strategy flywheel).
+**Status:** **Equities v7** (LightGBM LambdaRank, Rank IC=0.139) under the **Festina** weekly discipline is the canonical production strategy; six other domains run autonomous paper-trading flywheels. Latest release **v0.4.0** (2026-05-16) · **v1.0 GA in progress** ([ADR-006](docs/adr/006-v1.0-ga-readiness.md), soak-gated).
+
+**Contents:** [Install](#install) · [Quick Start](#quick-start) · [Architecture](#architecture) · [CLI Reference](#cli-reference) · [Stats](#stats) · [Development](#development)
+
+## Install
+
+```bash
+# Python (lockfile-based, via uv.lock)
+uv sync --extra dev
+
+# OCaml derivatives engine (optional)
+cd ocaml && eval $(opam env) && dune build
+```
+
+## Quick Start
+
+```bash
+sibyl run --strategy directional --domain crypto --paper   # paper-trade a domain
+sibyl festina run                                          # weekly equities production pipeline (Equities v7)
+sibyl paper status                                         # one row per paper book
+sibyl model list                                           # registered models
+sibyl backtest crypto --start-year 2022 --end-year 2025
+
+# OCaml derivatives engine
+cd ocaml && dune exec sibyl_dx -- paper --strategy vol_arb --surface-model heston
+```
+
+## Architecture
+
+The canonical primary production strategy is **Equities v7** — a LightGBM LambdaRank cross-sectional ranker (252d horizon, Rank IC=0.139, IR=1.056) operated under the **Festina** discipline (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate). Six non-equity domains run autonomous paper-trading flywheels and may promote to live routing via the per-domain ADR-004 gate. A parallel **derivatives & hedging** layer (Phase 3 / WS-D) runs a canonical position book (`src/sibyl/ipc/book_state.py`), an Intent-Ack option-execution engine (OCaml computes order intents, Python validates + executes), and a multi-leg net-Greeks risk check — all paper-first behind fail-closed gates. Current release is **v0.4.0** (2026-05-16); **v1.0 GA is in progress**, gated on the twelve mechanical criteria in [`docs/adr/006-v1.0-ga-readiness.md`](docs/adr/006-v1.0-ga-readiness.md) (mostly soak-gated — 30 days incident-free). See [`docs/adr/`](docs/adr/) for the strategic ADRs (001 exception discipline · 002 Festina · 003 futures overlay · 004 multi-domain fan-out · 005 autonomous learning loop · 006 GA readiness · 007–010 OCaml kernel + cross-language parity · 011 registry→PG cutover · 012 deep-hedger unfreeze + addendum · 013 canonical paper ledger · 015 continuous-strategy flywheel · 016 carry-forward Bayesian tournament).
 
 ### System Overview
 
@@ -58,10 +85,10 @@ Seven domains route through a shared plugin architecture. Each domain implements
       NFL    Crypto    Econ    MLB      NHL      Weather  Equities
         │        │       │       │        │          │         │
         ▼        ▼       ▼       ▼        ▼          ▼         ▼
-     XGBoost  XGB+BS   Rule   XGB      XGB     GFS+Bias   Claude
-     5-seed   +Diri   based   3-way    3-way   Corrected  LLM+XGB
-     ensem.   Stack   17 ft   w/s/t    w/p/t   31-member  90 ft
-     418 ft   31 ft   FRED    ~80 ft   ~80 ft  42 ft     Alpaca
+     XGBoost  XGB+BS   Rule   XGB      XGB     GFS+Bias   LightGBM
+     5-seed   +Diri   based   3-way    3-way   Corrected  LambdaRank
+     ensem.   Stack   65 ft   w/s/t    w/p/t   31-member  +Claude
+     418 ft   53 ft   FRED    ~151 ft  ~80 ft  42 ft      97 ft
 ```
 
 | Domain | Parser Patterns | Model | Data Source |
@@ -133,9 +160,9 @@ Seven domains route through a shared plugin architecture. Each domain implements
      EWMA vol scaling for Kelly fractions
 ```
 
-### Risk Hierarchy (7 Layers)
+### Risk Hierarchy
 
-Every trade signal passes through 7 sequential layers. The pre-signal `PredictionQualityGate` (added post-2026-05-13 audit) chokepoints on data freshness, feature completeness, dead-zone signals, and expert health before the trade even reaches the kill switch. Layers 1-5 fail-closed on exception (block the trade). Layer 6 (DriftGate) fails open (scale-only, safe to skip).
+Every trade signal passes through six sequential layers (plus the opt-in VPIN gate, shown as Layer 2.5). The pre-signal `PredictionQualityGate` (added post-2026-05-13 audit) chokepoints on data freshness, feature completeness, dead-zone signals, and expert health before the trade even reaches the kill switch. Layers 1-5 fail-closed on exception (block the trade). Layer 6 (DriftGate) fails open (scale-only, safe to skip).
 
 ```
               RISK HIERARCHY
@@ -493,9 +520,9 @@ The OCaml engine runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`). Py
 
 | Metric | Value |
 |--------|-------|
-| Source files | 88 lib + 83 test (199+ total .ml files) |
-| LOC | ~16K lib + ~18.5K test |
-| Tests | ~1153 across 83 suites |
+| Source files | 124 lib + 110 test (235 total .ml files) |
+| LOC | ~24K lib + ~25K test |
+| Tests | ~1380 across 108 suites |
 | Pricing models | BS, SVI, SABR, Heston, Rough Heston |
 | Risk gates | 8 (vs Python's 7) |
 | Strategies | delta hedge, deep hedger (NN), vol arb, market maker (Avellaneda-Stoikov), edge harvester, arb executor, copy trader |
@@ -528,11 +555,11 @@ TOML configs drive paper and live trading. See `configs/README.md` for schema de
 
 ```
 configs/
-  paper_crypto_v11.toml    # Production crypto (31 features)
+  paper_crypto.toml        # Production crypto (v16b, 53 features)
   paper_nfl.toml           # NFL directional
   paper_mlb.toml           # MLB win/spread/total
   paper_all_domains.toml   # All 7 prediction market domains
-  paper_equities.toml      # Equities via Alpaca
+  paper_equities.toml      # Equities v7 / Festina (isolated paper book)
   paper_weather_v1.toml    # Weather bias-corrected
   live_crypto.toml         # Live trading
 ```
@@ -567,16 +594,16 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | ~1077 files, ~349K LOC |
+| Python source | ~1080 files, ~350K LOC |
 | R scripts | 42 files |
 | SQL/Stan | 7 SQL + 6 Stan |
-| OCaml source | 224 files lib+test (~16K + ~18.5K LOC) |
-| Unit tests | ~22K Python + ~1160 OCaml |
-| Integration tests | 613 |
+| OCaml source | 235 files (124 lib + 110 test, ~24K + ~25K LOC) |
+| Unit tests | ~23.3K Python + ~1380 OCaml |
+| Integration tests | 722 |
 | Alembic migrations | 37 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
 | Research items | 408 (across 22 categories) |
-| Trained models | 134 registered (6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v2 + NHL v1 + Weather v2; 1 shadow: Equities v8_use_meta_features IC=0.158/IR=1.221/PBO=0.0 soaking vs v7; v8c demoted). Retention policy: `models/CLEANUP_POLICY.md` |
+| Trained models | 134 registered (PG registry is source of truth, ADR-011; 6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v2 + NHL v1 + Weather v2; 1 shadow: Equities v8_use_meta_features IC=0.158/IR=1.221/PBO=0.0 soaking vs v7; v8c demoted). Retention policy: `models/CLEANUP_POLICY.md` |
 | Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist) |
 | Systemd units | 407 (226 system-scope + 181 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
 | Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
@@ -584,30 +611,25 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 See [CLAUDE.md](CLAUDE.md) for the complete module map, key classes, and implementation details.
 
-## Install
-
-```bash
-# Python
-uv pip install -e ".[dev]"
-
-# OCaml derivatives engine (optional)
-cd ocaml && eval $(opam env) && dune build
-```
-
-## Quick Start
-
-```bash
-sibyl run --strategy directional --domain crypto --paper
-sibyl compare --asset BTC --min-diff 3
-sibyl train crypto --data-dir data/crypto --val-season 2025
-sibyl backtest crypto --start-year 2022 --end-year 2025
-sibyl model list
-
-# OCaml derivatives engine
-cd ocaml && dune exec sibyl_dx -- paper --strategy vol_arb --surface-model heston
-```
-
 ## CLI Reference
+
+> Full top-level group list: `sibyl --help`. The production-primary groups are below.
+
+### Production (Festina · Equities · Paper · Autopilot)
+
+```bash
+sibyl festina run                              # weekly Equities v7 pipeline, end-to-end
+sibyl festina gate                             # interactive HOLD/WATCH/TRIM/EXIT review
+sibyl festina allocate                         # optimize target weights from conviction scores
+sibyl festina execute                          # execute orders for a Festina run
+sibyl festina briefing                         # print the latest weekly briefing
+sibyl equities revalidate                      # Equities v7 revalidation gate (ADR-002 §5.1)
+sibyl paper status                             # one-row-per-book status across all paper books
+sibyl paper reconcile                          # audit each paper book's accounting self-consistency
+sibyl autopilot status                         # production + shadow per domain, with key metrics
+sibyl autopilot retrain --all --config configs/autopilot.toml   # candidates → backtest → promote to shadow
+sibyl autopilot canary --domain equities       # promote shadow → production once gates clear
+```
 
 ### Trading
 
@@ -617,7 +639,7 @@ sibyl run --strategy arbitrage --exchange kalshi
 sibyl run --paper --config configs/paper_multi.toml --domain nfl,crypto
 sibyl run --log-level DEBUG --log-format json --paper
 sibyl arb --paper --scan-interval 15
-sibyl monitor --dashboard
+sibyl dashboard                              # ops portal web UI on :8271
 sibyl validate '{"contract_id":"KXNFL-26-WIN-KC","price_cents":55}'
 sibyl compare --asset BTC --min-diff 3 -o results.json
 sibyl calibrate crypto
@@ -687,8 +709,8 @@ sibyl flow crypto-train --val-year 2025 --output models/crypto_v17
 sibyl flow crypto-daily
 sibyl report --checkpoint data/paper_state.json
 sibyl soak --config configs/paper_crypto.toml --duration-hours 24
-sibyl execution-report --config configs/paper_crypto_v11.toml
-sibyl pnl-dashboard --state-file data/paper_state.json
+sibyl execution-report --config configs/paper_crypto.toml
+sibyl dashboard                              # ops portal on :8271 (was: pnl-dashboard)
 ```
 
 ### Logs & Observability
@@ -722,7 +744,7 @@ cd ocaml && dune exec sibyl_dx -- backtest --data data/options.csv
 ### System
 
 ```bash
-sibyl config --show
+sibyl config show
 sibyl db status
 sibyl version
 ```
@@ -730,11 +752,11 @@ sibyl version
 ## Development
 
 ```bash
-uv run pytest tests/ -q                         # Unit tests (19,902)
-uv run pytest tests/ -o "addopts=" -q            # Unit + integration (19,902 + 613)
+uv run pytest tests/ -q                         # Unit tests (~23.3K)
+uv run pytest tests/ -o "addopts=" -q            # Unit + integration (~23.3K + 722)
 uv run ruff check src/ tests/                    # Lint (must also pass `ruff format --check`)
 uv run mypy src/sibyl/ --ignore-missing-imports  # Type check
-cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1153)
+cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1380)
 just pre-push                                    # Local mirror of CI gates (~2 min)
 ```
 
