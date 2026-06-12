@@ -206,6 +206,24 @@ class TestIsFailure:
         props = {"ActiveState": "failed", "Type": "simple", "UnitFileState": "static"}
         assert is_failure(props) is True
 
+    def test_inactive_static_oneshot_is_not_failure(self) -> None:
+        # OPS_TICKET #1737: sibyl-equities-rebalance.service is a *timer-driven*
+        # oneshot — the dominant static-inactive class (~19 units: ingest-*,
+        # train, monitor, festina-run, …). The `.timer` carries the [Install]
+        # and is what's enabled; the `.service` is `static` and sits inactive
+        # (dead) between scheduled fires. The static skip must apply to oneshots
+        # too, and must win *before* the oneshot-grace logic — so a never-run
+        # (InactiveExitTimestampMonotonic=0) static oneshot is still idle, not a
+        # stale-timer failure. Guards against narrowing the skip to "non-oneshot
+        # static", which would re-ticket every scheduled oneshot between fires.
+        props = {
+            "ActiveState": "inactive",
+            "Type": "oneshot",
+            "UnitFileState": "static",
+            "InactiveExitTimestampMonotonic": "0",
+        }
+        assert is_failure(props, monotonic_now_s=10000.0) is False
+
     def test_inactive_enabled_is_failure(self) -> None:
         # An *enabled* daemon that's inactive really is down — keep flagging it.
         props = {"ActiveState": "inactive", "Type": "simple", "UnitFileState": "enabled"}
@@ -602,6 +620,36 @@ class TestGatherFailuresEnrichment:
                 "Type": "simple",
                 "UnitFileState": "static",
                 "LoadState": "loaded",
+            },
+        )
+        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
+
+        assert mod.gather_failures() == []
+
+    def test_static_timer_oneshot_is_not_gathered(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The exact OPS_TICKET #1737 shape: sibyl-equities-rebalance.service is a
+        # `static` oneshot fired monthly by sibyl-equities-rebalance.timer. The
+        # ticket payload was {Type=oneshot, UnitFileState=static, inactive/dead,
+        # journal_tail=[]} — a stale (pre-#908) digest re-flagged it, and the
+        # cause_hint even told the operator to "verify it's enabled" a unit that
+        # cannot be enabled. At HEAD it must NOT be gathered: a timer-driven
+        # oneshot idle between fires is not a failure, so no perpetual
+        # unactionable ticket is enqueued.
+        import sibyl.research.service_failure_digest as mod
+
+        monkeypatch.setattr(
+            mod, "_systemctl_list_units", lambda pattern: ["sibyl-equities-rebalance.service"]
+        )
+        monkeypatch.setattr(
+            mod,
+            "_systemctl_show",
+            lambda unit: {
+                "ActiveState": "inactive",
+                "SubState": "dead",
+                "Type": "oneshot",
+                "UnitFileState": "static",
+                "LoadState": "loaded",
+                "InactiveExitTimestampMonotonic": "0",
             },
         )
         monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
