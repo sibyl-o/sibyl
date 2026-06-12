@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from sibyl.markets.base import Position, Side
 from sibyl.risk.position_limits import LimitConfig, PositionLimitChecker
 from sibyl.trading.signal import Signal
@@ -774,9 +776,10 @@ class TestBracketConcentration:
         = 0.10). Run WITH and WITHOUT the correlation ``group_resolver`` to show
         the COUNT cap — not Layer 3 — is the operative control at production
         sizing (the alarming "unsafe without the resolver" figures only appear
-        at an unrealistic ~$1k bankroll). Aggregate-dollar self-sufficiency
-        without the resolver is the deferred joint-Kelly follow-up tracked in
-        ``TODOS.md``.
+        at an unrealistic ~$1k bankroll). Resolver-independent aggregate-dollar
+        bounding is now ALSO enforced directly by Layer 4c's per-event $ ceiling
+        (866-FU-2, ``max_bracket_event_pct``); only the strategy-side joint-Kelly
+        *sizing* (SP1) remains deferred.
         """
         BANKROLL = 1_000_000  # configs/paper_crypto.toml bankroll_cents ($10k)
         MAX_DRAWDOWN_PCT = 0.10  # configs/paper_crypto.toml max_drawdown_pct
@@ -959,3 +962,190 @@ class TestBracketConcentration:
         ny = self._checker().check(_signal(contract_id="KXHIGHNY-26JUN12-T90", side=Side.NO), held)
         assert not ny.approved
         assert ny.layer == "bracket_concentration"
+
+    # ------------------------------------------------------------------
+    # Aggregate $ ceiling (866-FU-2 / DE2). A scalar-bracket event's total
+    # cost-basis is capped per event (max_bracket_event_pct), reduce-to-fit
+    # like Layer 3 but RESOLVER-INDEPENDENT — so the count cap × per-position
+    # cap can't compound into a large correlated bet when no group_resolver
+    # is wired. Uses a $10k bankroll so the percentages are legible.
+    # ------------------------------------------------------------------
+
+    def test_default_bracket_event_pct_is_ten_percent(self):
+        assert LimitConfig().max_bracket_event_pct == 0.10
+
+    def test_event_dollar_ceiling_reduces_to_fit(self):
+        """A leg that would push event $ over the ceiling is reduced, not blocked."""
+        cfg = LimitConfig(max_bracket_event_pct=0.10)
+        checker = PositionLimitChecker(
+            bankroll_cents=1_000_000, config=cfg
+        )  # $10k → ceiling 100_000¢
+        held = [
+            _position("KXBTC-26JUN0508-B62050", quantity=1600, avg_entry_cents=50)
+        ]  # 80_000¢ = 8%
+        # Wants 2000 @ 50¢ = 100_000¢; only 20_000¢ of room → 400 contracts.
+        sig = _signal(
+            contract_id="KXBTC-26JUN0508-B62150", side=Side.NO, quantity=2000, price_cents=50
+        )
+        result = checker.check(sig, held)
+        assert result.approved
+        assert result.reduced
+        assert sig.quantity == 400
+
+    def test_event_dollar_ceiling_blocks_when_full(self):
+        """When the event is already at the $ ceiling, a new leg is blocked."""
+        cfg = LimitConfig(max_bracket_event_pct=0.10)
+        checker = PositionLimitChecker(bankroll_cents=1_000_000, config=cfg)
+        held = [
+            _position("KXBTC-26JUN0508-B62050", quantity=2000, avg_entry_cents=50)
+        ]  # 100_000¢ = 10%
+        sig = _signal(
+            contract_id="KXBTC-26JUN0508-B62150", side=Side.NO, quantity=10, price_cents=50
+        )
+        result = checker.check(sig, held)
+        assert not result.approved
+        assert result.layer == "bracket_concentration"
+        assert "$ exposure" in result.reason
+
+    def test_event_dollar_ceiling_resolver_independent(self):
+        """DE2: without a Layer-3 resolver, per-event $ is bounded to the ceiling
+        via reduce-to-fit on the COMPOUNDING path.
+
+        Each leg is sized at 4% (under the 10% per-position cap), so all 3 clear
+        the count cap AND Layer 1 — naively 12% on one correlated event. Pre-FU-2,
+        with no group_resolver, nothing bounded the sum. The $ ceiling reduces the
+        3rd leg so the event total lands at EXACTLY max_bracket_event_pct (not the
+        naive 12%, and not the worst-case 3×10%=30%).
+        """
+        bank = 1_000_000  # $10k → 4%/leg = 40_000¢ = qty 800 @ 50¢; ceiling 100_000¢
+        cfg = LimitConfig(max_position_pct=0.10, max_bracket_event_pct=0.10)  # no group_resolver
+        checker = PositionLimitChecker(bankroll_cents=bank, config=cfg)
+        held: list[Position] = []
+        total = 0
+        any_reduced = False
+        for n in range(3):
+            cid = f"KXBTC-26JUN0508-B62{n}50"
+            r = checker.check(
+                _signal(contract_id=cid, side=Side.NO, quantity=800, price_cents=50), held
+            )
+            assert r.approved  # count + Layer 1 admit all three
+            any_reduced = any_reduced or r.reduced
+            total += r.signal.quantity * 50
+            held.append(
+                _position(cid, side=Side.NO, quantity=r.signal.quantity, avg_entry_cents=50)
+            )
+        assert any_reduced  # the 3rd leg was reduced-to-fit, not blocked
+        assert total == int(bank * cfg.max_bracket_event_pct)  # exactly 10%, not 12% / 30%
+
+    def test_event_dollar_ceiling_blocks_maxed_single_leg(self):
+        """A single leg already at the per-position cap consumes the whole event
+        ceiling, so a 2nd leg on the event is blocked (the maxed-leg path)."""
+        bank = 1_000_000
+        cfg = LimitConfig(max_position_pct=0.10, max_bracket_event_pct=0.10)
+        checker = PositionLimitChecker(bankroll_cents=bank, config=cfg)
+        held = [_position("KXBTC-26JUN0508-B62050", quantity=2000, avg_entry_cents=50)]  # 10%
+        r = checker.check(
+            _signal(
+                contract_id="KXBTC-26JUN0508-B62150", side=Side.NO, quantity=10, price_cents=50
+            ),
+            held,
+        )
+        assert not r.approved
+        assert r.layer == "bracket_concentration"
+
+    def test_event_dollar_ceiling_per_event_independent(self):
+        """One event at its $ ceiling does not constrain a different event."""
+        cfg = LimitConfig(max_bracket_event_pct=0.10)
+        checker = PositionLimitChecker(bankroll_cents=1_000_000, config=cfg)
+        held = [
+            _position("KXBTC-26JUN0508-B62050", quantity=2000, avg_entry_cents=50)
+        ]  # event at 10%
+        sig = _signal(  # different date → different event → own ceiling
+            contract_id="KXBTC-26JUN0511-B60050", side=Side.NO, quantity=10, price_cents=50
+        )
+        assert checker.check(sig, held).approved
+
+    def test_max_bracket_event_pct_zero_disables_dollar_ceiling(self):
+        """max_bracket_event_pct <= 0 turns off the $ ceiling (count cap unaffected)."""
+        cfg = LimitConfig(  # open Layers 1/2/3 so only the bracket layer could bind
+            max_position_pct=1.0,
+            max_exposure_pct=1.0,
+            max_correlation_pct=1.0,
+            min_bankroll_reserve_pct=0.0,
+            max_bracket_event_pct=0.0,
+        )
+        checker = PositionLimitChecker(bankroll_cents=1_000_000, config=cfg)
+        held = [
+            _position("KXBTC-26JUN0508-B62050", quantity=2000, avg_entry_cents=50)
+        ]  # event at 10%
+        # A 2nd NEW leg would push the event to 20%, but the $ ceiling is off.
+        sig = _signal(
+            contract_id="KXBTC-26JUN0508-B62150", side=Side.NO, quantity=2000, price_cents=50
+        )
+        result = checker.check(sig, held)
+        assert result.approved
+        assert not result.reduced
+
+    def test_weather_event_dollar_ceiling_reduces_to_fit(self):
+        """TC2: the $ ceiling covers WEATHER events too, not just crypto.
+
+        A sub-zero KXLOW ladder (the WS1 negative-strike case) shares one event
+        key; a leg that would push the event over the ceiling is reduced to fit.
+        """
+        cfg = LimitConfig(max_bracket_event_pct=0.10)
+        checker = PositionLimitChecker(bankroll_cents=1_000_000, config=cfg)  # ceiling 100_000¢
+        held = [
+            _position("KXLOWCHI-26JAN15-T-5", quantity=1600, avg_entry_cents=50)
+        ]  # 80_000¢ = 8%
+        sig = _signal(  # different (sub-zero) leg of the SAME event; wants 100_000¢, room 20_000¢
+            contract_id="KXLOWCHI-26JAN15-T-10", side=Side.NO, quantity=2000, price_cents=50
+        )
+        result = checker.check(sig, held)
+        assert result.approved
+        assert result.reduced
+        assert sig.quantity == 400  # 20_000¢ room / 50¢
+
+    def test_event_dollar_ceiling_reduce_reports_all_passed_layer(self):
+        """TC4: a 4c reduction does NOT short-circuit check() — it surfaces as
+        reduced=True with the terminal layer label, distinct from a block."""
+        cfg = LimitConfig(max_bracket_event_pct=0.10)
+        checker = PositionLimitChecker(bankroll_cents=1_000_000, config=cfg)
+        held = [_position("KXBTC-26JUN0508-B62050", quantity=1600, avg_entry_cents=50)]  # 8%
+        sig = _signal(
+            contract_id="KXBTC-26JUN0508-B62150", side=Side.NO, quantity=2000, price_cents=50
+        )
+        result = checker.check(sig, held)
+        assert result.approved and result.reduced
+        assert result.layer == "all_passed"  # not "bracket_concentration" (that's the block label)
+
+    def test_count_and_dollar_ceilings_compose(self):
+        """TC6: both controls bind in one book — count blocks a 4th NEW leg while
+        the $ ceiling reduces a 3rd that's within count but over the $ ceiling."""
+        cfg = LimitConfig(max_position_pct=0.10, max_bracket_event_pct=0.10)
+        checker = PositionLimitChecker(bankroll_cents=1_000_000, config=cfg)
+        # 2 legs at 4.5% each (90_000¢ of the 100_000¢ ceiling used, count=2).
+        held = [
+            _position("KXBTC-26JUN0508-B62050", quantity=900, avg_entry_cents=50),
+            _position("KXBTC-26JUN0508-B62150", quantity=900, avg_entry_cents=50),
+        ]
+        # 3rd NEW leg: within count (3 ≤ 3) but $ ceiling has only 10_000¢ room → reduced to 200.
+        third = checker.check(
+            _signal(
+                contract_id="KXBTC-26JUN0508-B62250", side=Side.NO, quantity=900, price_cents=50
+            ),
+            held,
+        )
+        assert third.approved and third.reduced and third.signal.quantity == 200
+
+    def test_bracket_event_pct_validation_boundaries(self):
+        """TC5: > 1 rejected; 1.0 / 0.0 / negative (disable) all accepted."""
+        with pytest.raises(ValueError, match="max_bracket_event_pct"):
+            LimitConfig(max_bracket_event_pct=1.01)
+        # boundary + disable sentinels are valid
+        assert LimitConfig(max_bracket_event_pct=1.0).max_bracket_event_pct == 1.0
+        assert LimitConfig(max_bracket_event_pct=0.0).max_bracket_event_pct == 0.0
+        assert LimitConfig(max_bracket_event_pct=-0.5).max_bracket_event_pct == -0.5
+
+    def test_bracket_event_pct_above_one_rejected(self):
+        with pytest.raises(ValueError, match="max_bracket_event_pct"):
+            LimitConfig(max_bracket_event_pct=1.5)
