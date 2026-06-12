@@ -1746,3 +1746,52 @@ New artifacts:
 No new migration: the trigger from migration 003 already emits `NOTIFY
 sibyl_kill_switch` for every `kill_switch/*` row written by
 `PgEventBus.publish_kill_switch`.
+
+## Session 2026-06-11/12 — Bayesian/regime + 20-PR merge campaign + gmk load remediation
+
+Three arcs in one long Mac session. Full per-PR detail: Serena `handoff/session_handoff_2026-06-11_12_merge-campaign-gmk-load-fix`.
+
+**Arc 1 — Bayesian/regime/flywheel (PR #884).** Fixed a LIVE inverted HMM regime
+convention in `trading/regime_tactics.py` (canonical `0=bear,1=neutral,2=bull`,
+ASC by mean return — was sign-flipping crypto Kelly in paper). Added the
+carry-forward Bayesian tournament (ADR-016, Normal-Inverse-Gamma posterior over
+per-round IC, conjunctive gate, `research/tournament_posteriors.py`); DCC-GARCH
+CVaR stress floor (`risk/dcc.py`, Engle 2002 in NumPy); brms sector-pooled alpha
+tilt; nightly regime→Kelly throttle. All behind dark flags (off by default,
+byte-identical when off): `SIBYL_TOURNAMENT_POSTERIOR_GATE`, `SIBYL_CVAR_STRESS_FLOOR`,
+`SIBYL_DCC_STRESS_CORR`, `SIBYL_EQUITIES_SECTOR_POOLING`, `SIBYL_REGIME_STATE_THROTTLE`.
+A state-space consumer-seam was proposed then DECLINED (adversarial review: net-negative).
+
+**Arc 2 — 20-PR merge campaign + gmk deploy.** Merged the ready backlog
+collision-safely via a per-file collision graph. Caught + fixed a RED MAIN
+mid-campaign: #868 (a gap-ticket test) and #861 (kill-switch benign-skip for
+`reconciliation_escalation`) were a semantic conflict — #868's test pinned the old
+leak #861 fixed at source → non-domains shard `assert 0 == 1`; hotfix **#888**
+reconciled it. Dependabot batch **#887** consolidated 9 colliding pyproject/uv.lock
+bumps (structlog 25→26 major verified). **#892** fixed a latent prod-deploy hazard:
+`deploy-local.sh` Step 2 ran `uv sync --extra dashboard`, which (uv is declarative)
+**stripped every prod extra** (torch/alembic/db) → broke `alembic upgrade` + would
+crash-loop paper daemons; now syncs `--extra prod --extra dev`. **#891** committed
+the v8c-canary decision doc + gitignored `models/crypto_tft_v17/`.
+
+**Arc 3 — OpenClaw dashboard-audit + research-digest alerts → load root-cause.**
+gmk load spiking to 116 (16 cores) was **memory, not CPU**: a 767-tab, 50 GB
+headless-leftover Chromium swap-thrashing the 60 GB box (58% iowait). Operator
+confirmed headless → killed it (777 procs→0, ~19.5 GB freed, load→~2). Steady ~3.3
+cores was `sibyl-edge-scanner.service` boot-autostarting standalone (`WantedBy=`)
+re-pricing the full Kalshi universe for an **inactive** consumer; stopped+disabled
+it, then **#898** makes it on-demand (`PartOf=sibyl-dx-deribit-paper.service`, no
+standalone `[Install]`) + **#896** wires the dead `prediction_cache_seconds` result
+cache (~3.3→~0.8 cores). OPS_TICKET backlog 186→6 bulk-cleared (136 recon-phantoms +
+44 stale oneshot tickets; kept 6 real, all since recovered). **#895** dedups gap
+tickets per `trip_id`. **#894** fixed a stale dashboard assertion (`live-worklist`
+deleted in #685 → repointed to `live-traders` + a guard test). **#897** routes
+research feature-proposals as HYPOTHESIS (→ ChallengerSpec) instead of un-scoreable
+TOURNAMENT_RUN; root cause was the gmk bash routine `08-research-hypothesis.sh`.
+
+**Lessons:** (1) "load high" → check `free`/`vmstat` swap+iowait, not just CPU. (2)
+gmk's default shell is zsh → wrap multi-token/glob `ssh gmk` commands in
+`bash -s <<'EOF'`. (3) A backgrounded restart-loop over `ssh gmk` dies when the
+controlling connection closes — use synchronous foreground batches. (4) A systemd
+producer with `WantedBy=default.target` but a stop/start-coupled consumer should be
+`PartOf=` + no standalone `[Install]`, else it runs forever for a dead consumer.
