@@ -332,6 +332,10 @@ class TestSynthesizeCauseHint:
         assert "intended idle state" not in hint
 
     def test_enabled_but_never_started(self) -> None:
+        # OPS_TICKET #1735: an enabled (operator opted-in) daemon that never
+        # started. The hint must give the *actual* remediation — `systemctl
+        # start` — not the redundant "verify it's enabled" (we already know
+        # UnitFileState=enabled), so the ticket is resolvable in one command.
         props = {
             "ActiveState": "inactive",
             "SubState": "dead",
@@ -339,9 +343,34 @@ class TestSynthesizeCauseHint:
             "UnitFileState": "enabled",
             "LoadState": "loaded",
         }
-        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-foo.service")
+        hint = synthesize_cause_hint(
+            props=props, journal_tail=[], unit="sibyl-dx-paper-earnings-straddle.service"
+        )
         assert hint
         assert "started" in hint.lower()  # "has never started"
+        assert "systemctl start sibyl-dx-paper-earnings-straddle.service" in hint
+        # The redundant/circular "verify it's enabled" wording is gone here —
+        # we already reported the unit is enabled.
+        assert "is-enabled" not in hint
+
+    def test_enabled_runtime_but_never_started(self) -> None:
+        # `enabled-runtime` (transient enable) is the same actionable case.
+        props = {
+            "ActiveState": "inactive",
+            "Type": "simple",
+            "UnitFileState": "enabled-runtime",
+        }
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-foo.service")
+        assert "systemctl start sibyl-foo.service" in hint
+
+    def test_unknown_unitfilestate_never_started_stays_generic(self) -> None:
+        # Blank/unknown UnitFileState (older systemd, property unavailable):
+        # we genuinely don't know if it's enabled, so keep the conservative
+        # "verify it's enabled" hint rather than asserting a `start` command.
+        props = {"ActiveState": "inactive", "Type": "simple"}
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-foo.service")
+        assert hint
+        assert "is-enabled" in hint
         assert "sibyl-foo.service" in hint
 
     def test_masked_unit(self) -> None:

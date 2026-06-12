@@ -368,6 +368,20 @@ def synthesize_cause_hint(
             f"schedule, check its timer (`systemctl is-enabled {timer}`), not the service."
         )
     if not journal_tail and active_state == "inactive":
+        if unit_file_state.startswith("enabled"):
+            # Enabled (the operator opted it in) but never started — the
+            # half-completed ``systemctl enable`` *without* ``--now`` state, or
+            # enabled-awaiting-a-reboot-that-hasn't-happened. The unit file is
+            # fine; it just needs starting. Don't tell the reader to "verify
+            # it's enabled" (we already report UnitFileState=enabled) — give the
+            # actual remediation so the ticket is resolvable in one command.
+            # (OPS_TICKET #1735: sibyl-dx-paper-earnings-straddle.service.)
+            return (
+                f"Unit is enabled but has never started (inactive/dead, empty journal) — "
+                f"likely `systemctl enable` without `--now`. Start it: "
+                f"`sudo systemctl start {unit}`. If it then fails, check "
+                f"`systemctl status {unit}` and that its ExecStart binary is built/present."
+            )
         return (
             f"No journal history and ActiveState=inactive — the unit has never started "
             f"(UnitFileState={unit_file_state or 'unknown'}). Verify it's enabled "
