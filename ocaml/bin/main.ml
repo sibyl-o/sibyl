@@ -2230,7 +2230,7 @@ let nn_forward_command =
 
     Request : \{ "id": <any>, "method": "<name>", "params": \{...\} \}
     Response: \{ "id": <same>, "result": \{...\} \}  | \{ "id": <same>, "error": "<msg>" \} *)
-let kernel_handle_line line : Yojson.Safe.t =
+let kernel_handle_line ~surface_state ~surface_mutex line : Yojson.Safe.t =
   match Or_error.try_with (fun () -> Yojson.Safe.from_string line) with
   | Error e ->
     `Assoc
@@ -2248,7 +2248,18 @@ let kernel_handle_line line : Yojson.Safe.t =
      | `String meth ->
        (* Defense in depth: even if a handler raises, never kill the loop. *)
        let result =
-         try Sibyl_kernel.Handlers.dispatch meth params with
+         try
+           if String.is_prefix meth ~prefix:"surface."
+           then (
+             (* Stateful: serialize all Surface_state / Incremental access. The
+                socket serve loop is thread-per-connection and Incremental is not
+                thread-safe; the pure Handlers.dispatch path needs no lock. *)
+             Caml_threads.Mutex.lock surface_mutex;
+             Exn.protect
+               ~f:(fun () -> Sibyl_trading.Surface_state.handle_rpc surface_state meth params)
+               ~finally:(fun () -> Caml_threads.Mutex.unlock surface_mutex))
+           else Sibyl_kernel.Handlers.dispatch meth params
+         with
          | exn -> Error (sprintf "handler raised: %s" (Exn.to_string exn))
        in
        (match result with
@@ -2297,6 +2308,11 @@ let serve_on_socket socket_path =
   Out_channel.output_string Out_channel.stderr
     (sprintf "sibyl-dx serve: listening on unix:%s\n" socket_path);
   Out_channel.flush Out_channel.stderr;
+  (* One shared Incremental surface-state graph for the whole daemon; the mutex
+     serializes all access because connections are served on separate threads and
+     Incremental is single-threaded (Phase B, incremental-live-risk.md). *)
+  let surface_state = Sibyl_trading.Surface_state.create () in
+  let surface_mutex = Caml_threads.Mutex.create () in
   (* Bound concurrent connection threads so a buggy/abusive same-user client
      that opens connections without closing can't grow threads unbounded. *)
   let conn_mutex = Caml_threads.Mutex.create () in
@@ -2329,7 +2345,8 @@ let serve_on_socket socket_path =
         | None -> () (* client closed: clean per-connection shutdown *)
         | Some line ->
           let line = String.strip line in
-          if not (String.is_empty line) then respond (kernel_handle_line line);
+          if not (String.is_empty line) then
+            respond (kernel_handle_line ~surface_state ~surface_mutex line);
           loop ()
       in
       (try loop () with _ -> ());
@@ -2401,6 +2418,8 @@ let serve_command =
        match socket_path with
        | Some path -> serve_on_socket path
        | None ->
+         let surface_state = Sibyl_trading.Surface_state.create () in
+         let surface_mutex = Caml_threads.Mutex.create () in
          let respond json =
            Out_channel.output_string Out_channel.stdout (Yojson.Safe.to_string json);
            Out_channel.newline Out_channel.stdout;
@@ -2411,7 +2430,8 @@ let serve_command =
            | None -> () (* EOF: clean shutdown *)
            | Some line ->
              let line = String.strip line in
-             if not (String.is_empty line) then respond (kernel_handle_line line);
+             if not (String.is_empty line) then
+               respond (kernel_handle_line ~surface_state ~surface_mutex line);
              loop ()
          in
          loop ())

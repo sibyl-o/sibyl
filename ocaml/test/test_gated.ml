@@ -41,7 +41,9 @@ let run_chain ?(base_scale = 1.0) ?(vpin_scale = 1.0) ~pl ~greeks signal =
     Result.bind (G.position_limits g2 pl) ~f:(fun g3 ->
       let g4 = G.scale_vpin g3 ~scale:vpin_scale in
       Result.bind (G.data_quality g4 None ~orderbook:None) ~f:(fun g5 ->
-        G.cvar g5 None)))
+        Result.bind (G.funding_cost g5 G.Observe None) ~f:(fun g5a ->
+          Result.bind (G.liq_distance g5a G.Observe None) ~f:(fun g5b ->
+            G.cvar g5b None)))))
 
 (* qty 100 -> poslimit replaces with 80 -> VPIN 0.5 re-rounds to 40 -> base
    scale 0.9 (liquidity x margin) -> round(40 x 0.9) = 36. Mirrors the legacy
@@ -107,6 +109,78 @@ let test_final_quantity_floored_at_one () =
   | Error e -> Alcotest.failf "expected Ok, got Error %s" e
   | Ok g -> Alcotest.(check int) "floored at 1" 1 (G.final_quantity g)
 
+(* Run the chain up to the data-quality stage, to exercise the perp gates (which
+   sit between data_quality and cvar) in isolation. *)
+let to_dq signal =
+  let g1 = G.of_signal signal ~base_scale:1.0 in
+  Result.bind (G.greeks g1 no_greeks limits) ~f:(fun g2 ->
+    Result.bind (G.position_limits g2 None) ~f:(fun g3 ->
+      let g4 = G.scale_vpin g3 ~scale:1.0 in
+      G.data_quality g4 None ~orderbook:None))
+
+let test_funding_enforce_blocks () =
+  match to_dq (mk_signal ()) with
+  | Error e -> Alcotest.failf "setup: %s" e
+  | Ok g5 ->
+    (match G.funding_cost g5 G.Enforce (Some { G.net_edge_cents = 1; edge_hurdle_cents = 5 }) with
+     | Ok _ -> Alcotest.fail "expected funding block (net 1 <= hurdle 5)"
+     | Error e ->
+       Alcotest.(check bool) "mentions funding" true (String.is_substring e ~substring:"funding_cost"))
+
+let test_funding_observe_passes () =
+  match to_dq (mk_signal ()) with
+  | Error e -> Alcotest.failf "setup: %s" e
+  | Ok g5 ->
+    (match G.funding_cost g5 G.Observe (Some { G.net_edge_cents = 1; edge_hurdle_cents = 5 }) with
+     | Ok _ -> ()
+     | Error _ -> Alcotest.fail "observe must never block")
+
+let test_funding_passes_when_edge_ok () =
+  match to_dq (mk_signal ()) with
+  | Error e -> Alcotest.failf "setup: %s" e
+  | Ok g5 ->
+    (match G.funding_cost g5 G.Enforce (Some { G.net_edge_cents = 10; edge_hurdle_cents = 5 }) with
+     | Ok _ -> ()
+     | Error e -> Alcotest.failf "edge above hurdle should pass: %s" e)
+
+let test_liq_enforce_blocks () =
+  match to_dq (mk_signal ()) with
+  | Error e -> Alcotest.failf "setup: %s" e
+  | Ok g5 ->
+    (match G.funding_cost g5 G.Observe None with
+     | Error e -> Alcotest.failf "setup funding: %s" e
+     | Ok g5a ->
+       (match
+          G.liq_distance g5a G.Enforce (Some { G.liq_distance_pct = 0.05; min_buffer_pct = 0.15 })
+        with
+        | Ok _ -> Alcotest.fail "expected liq block (0.05 < 0.15)"
+        | Error e ->
+          Alcotest.(check bool) "mentions liq" true (String.is_substring e ~substring:"liq_distance")))
+
+let test_liq_passes_with_buffer () =
+  match to_dq (mk_signal ()) with
+  | Error e -> Alcotest.failf "setup: %s" e
+  | Ok g5 ->
+    (match G.funding_cost g5 G.Observe None with
+     | Error e -> Alcotest.failf "setup funding: %s" e
+     | Ok g5a ->
+       (match
+          G.liq_distance g5a G.Enforce (Some { G.liq_distance_pct = 0.30; min_buffer_pct = 0.15 })
+        with
+        | Ok _ -> ()
+        | Error e -> Alcotest.failf "distance above buffer should pass: %s" e))
+
+let test_perp_gates_none_passthrough () =
+  match to_dq (mk_signal ()) with
+  | Error e -> Alcotest.failf "setup: %s" e
+  | Ok g5 ->
+    (match G.funding_cost g5 G.Enforce None with
+     | Error _ -> Alcotest.fail "None must pass through even in Enforce"
+     | Ok g5a ->
+       (match G.liq_distance g5a G.Enforce None with
+        | Ok _ -> ()
+        | Error _ -> Alcotest.fail "None must pass through even in Enforce"))
+
 let () =
   Alcotest.run "gated"
     [ ( "pipeline"
@@ -119,5 +193,13 @@ let () =
         ; Alcotest.test_case "poslimit blocks" `Quick test_poslimit_block
         ; Alcotest.test_case "to_order carries signal" `Quick test_to_order_carries_signal
         ; Alcotest.test_case "final qty floored at 1" `Quick test_final_quantity_floored_at_one
+        ] )
+    ; ( "perp_gates"
+      , [ Alcotest.test_case "funding enforce blocks" `Quick test_funding_enforce_blocks
+        ; Alcotest.test_case "funding observe passes" `Quick test_funding_observe_passes
+        ; Alcotest.test_case "funding passes when edge ok" `Quick test_funding_passes_when_edge_ok
+        ; Alcotest.test_case "liq enforce blocks" `Quick test_liq_enforce_blocks
+        ; Alcotest.test_case "liq passes with buffer" `Quick test_liq_passes_with_buffer
+        ; Alcotest.test_case "perp gates none passthrough" `Quick test_perp_gates_none_passthrough
         ] )
     ]

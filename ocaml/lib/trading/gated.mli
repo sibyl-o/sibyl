@@ -41,6 +41,8 @@ type 'a greeks_checked
 type 'a poslimit_checked
 type 'a vpin_scaled
 type 'a dq_checked
+type 'a funding_checked
+type 'a liq_checked
 type 'a cvar_checked
 
 (** A signal under risk review. ['stage] records which gates have run. *)
@@ -84,10 +86,50 @@ val data_quality
   -> orderbook:orderbook option
   -> ('a dq_checked t, string) result
 
-(** Layer: CVaR gate. [None] gate passes at scale 1.0; an approved gate folds
-    its scale in; a rejected gate blocks. *)
-val cvar
+(** Gate enforcement mode. [Observe] never blocks (the would-reject is logged at
+    the call site; the stage still advances); [Enforce] returns [Error] on a
+    breach. The perp gates ship in [Observe] (crypto-derivatives-depth.md). *)
+type gate_mode =
+  | Observe
+  | Enforce
+
+(** Funding-cost-adjusted edge: [net_edge_cents] = gross model edge minus expected
+    funding cost and fees (computed by the caller via {!Sibyl_pricing.Perp_math}).
+    A perp whose edge is eaten by carry is rejected at/below [edge_hurdle_cents]. *)
+type funding_check =
+  { net_edge_cents : int
+  ; edge_hurdle_cents : int
+  }
+
+(** Liquidation-distance buffer: [liq_distance_pct] = |mark-liq|/mark (primary from
+    the exchange estimate, fallback {!Sibyl_pricing.Perp_math}); a position whose
+    liquidation is within [min_buffer_pct] of mark is rejected. *)
+type liq_check =
+  { liq_distance_pct : float
+  ; min_buffer_pct : float
+  }
+
+(** Layer: perp funding-cost gate. [None] (non-perp / no data) passes through.
+    [Observe] always advances; [Enforce] blocks when net edge <= hurdle. *)
+val funding_cost
   :  'a dq_checked t
+  -> gate_mode
+  -> funding_check option
+  -> ('a funding_checked t, string) result
+
+(** Layer: perp liquidation-distance gate. [None] passes through. [Observe] always
+    advances; [Enforce] blocks when liquidation distance < buffer. *)
+val liq_distance
+  :  'a funding_checked t
+  -> gate_mode
+  -> liq_check option
+  -> ('a liq_checked t, string) result
+
+(** Layer: CVaR gate. [None] gate passes at scale 1.0; an approved gate folds
+    its scale in; a rejected gate blocks. Consumes the perp-gated stage, so the
+    funding + liquidation gates are unskippable for every signal. *)
+val cvar
+  :  'a liq_checked t
   -> Sibyl_risk.Cvar_gate.t option
   -> ('a cvar_checked t, string) result
 

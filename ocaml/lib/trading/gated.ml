@@ -8,6 +8,8 @@ type 'a greeks_checked
 type 'a poslimit_checked
 type 'a vpin_scaled
 type 'a dq_checked
+type 'a funding_checked
+type 'a liq_checked
 type 'a cvar_checked
 
 (* The phantom parameter ['stage] does not appear in the fields, so a record
@@ -72,7 +74,51 @@ let data_quality (o : 'a vpin_scaled t)
        if r.approved then Ok { (recast o) with scale = o.scale *. r.scale }
        else Error (sprintf "data_quality: %s" r.reason))
 
-let cvar (o : 'a dq_checked t) (gate : Sibyl_risk.Cvar_gate.t option)
+type gate_mode =
+  | Observe
+  | Enforce
+
+type funding_check =
+  { net_edge_cents : int
+  ; edge_hurdle_cents : int
+  }
+
+type liq_check =
+  { liq_distance_pct : float
+  ; min_buffer_pct : float
+  }
+
+let funding_cost (o : 'a dq_checked t) (mode : gate_mode) (check : funding_check option)
+    : ('a funding_checked t, string) result =
+  match check with
+  | None -> Ok (recast o)
+  | Some c ->
+    if c.net_edge_cents <= c.edge_hurdle_cents
+    then (
+      match mode with
+      | Observe -> Ok (recast o)
+      | Enforce ->
+        Error
+          (sprintf "funding_cost: net edge %dc <= hurdle %dc (%s)" c.net_edge_cents
+             c.edge_hurdle_cents o.signal.reason))
+    else Ok (recast o)
+
+let liq_distance (o : 'a funding_checked t) (mode : gate_mode) (check : liq_check option)
+    : ('a liq_checked t, string) result =
+  match check with
+  | None -> Ok (recast o)
+  | Some c ->
+    if Float.(c.liq_distance_pct < c.min_buffer_pct)
+    then (
+      match mode with
+      | Observe -> Ok (recast o)
+      | Enforce ->
+        Error
+          (sprintf "liq_distance: %.3f < buffer %.3f (%s)" c.liq_distance_pct c.min_buffer_pct
+             o.signal.reason))
+    else Ok (recast o)
+
+let cvar (o : 'a liq_checked t) (gate : Sibyl_risk.Cvar_gate.t option)
     : ('a cvar_checked t, string) result =
   match gate with
   | None -> Ok (recast o)
