@@ -68,6 +68,22 @@ DEFAULT_JOURNAL_TAIL = 50
 # Each entry: (regex over journal text, one-line hint).
 _CAUSE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
+        # The borg backup scripts (scripts/borg_backup.sh + deploy/scripts/sibyl-backup,
+        # units sibyl-borg-backup[-external] + sibyl-backup) log an explicit
+        # "<step> failed (exit N)" line before aborting. Surface that precise
+        # step instead of letting a stray benign "Permission denied" borg
+        # directory-traversal warning match the generic permission hint below
+        # (the documented red herring — these units' failures are not a perms
+        # problem) or falling through to "Exited with status N". Kept first so
+        # it wins over both. Benign borg exit-1 warnings are already non-fatal
+        # (run_borg, PR #869), so a trip reaching here is a real error worth the
+        # precise hint.
+        re.compile(r"(pg_dump failed|borg (?:create|prune|check) failed)"),
+        "Sibyl backup step failed: {0} — check the journal; usual real causes "
+        "are a stale remote-repo lock (`borg break-lock`), TrueNAS/SSH "
+        "connectivity, or pg_dump/sibyl-db-1",
+    ),
+    (
         re.compile(r"ModuleNotFoundError: No module named ['\"]([^'\"]+)['\"]"),
         "Missing Python module: {0} — check uv sync or extras in service exec",
     ),

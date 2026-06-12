@@ -67,6 +67,45 @@ class TestExtractCauseHint:
         hint = extract_cause_hint(lines)
         assert "status 2" in hint
 
+    def test_borg_create_failure_surfaces_step(self) -> None:
+        # OPS #1344-class trip: scripts/borg_backup.sh logs the failing step
+        # explicitly. The digest must surface "borg create failed" rather than
+        # the useless generic "Exited with status 2 — see journal tail".
+        lines = [
+            "2026-06-01T07:33:14Z [INFO] step 2/6 borg create",
+            "2026-06-01T07:35:02Z [ERROR] borg create failed (exit 2) 2",
+            "sibyl-borg-backup.service: Main process exited, code=exited, status=2/INVALIDARGUMENT",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "borg create failed" in hint
+        assert hint.startswith("Sibyl backup step failed")
+        assert "status 2" not in hint  # the precise step beats the generic fallback
+
+    def test_pg_dump_failure_surfaces_step(self) -> None:
+        lines = ["2026-06-01T07:33:14Z [ERROR] pg_dump failed 1"]
+        hint = extract_cause_hint(lines)
+        assert "pg_dump failed" in hint
+        assert hint.startswith("Sibyl backup step failed")
+
+    def test_borg_check_failure_surfaces_step(self) -> None:
+        # The sibyl-backup (TrueNAS) twin emits "ERROR: borg check failed (exit N)".
+        lines = ["ERROR: borg check failed (exit 2)"]
+        hint = extract_cause_hint(lines)
+        assert "borg check failed" in hint
+        assert hint.startswith("Sibyl backup step failed")
+
+    def test_borg_failure_beats_permission_denied_red_herring(self) -> None:
+        # A benign borg directory-traversal "Permission denied" WARNING in the
+        # tail must NOT mislabel the trip as a perms problem (the documented
+        # red herring). The backup-step pattern is first, so it wins.
+        lines = [
+            "/home/sibyl/.claude/some-socket: Permission denied",
+            "2026-06-01T07:35:02Z [ERROR] borg create failed (exit 2) 2",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "borg create failed" in hint
+        assert "ReadWritePaths" not in hint
+
     def test_unhandled_exception_class(self) -> None:
         lines = [
             "Traceback (most recent call last):",
