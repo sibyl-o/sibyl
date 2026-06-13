@@ -24,7 +24,10 @@ operator-triggered (manual) oneshots with no sibling ``.timer`` at all
 (OPS_TICKET #1740: ``sibyl-ingest-bulk.service``); and ADR-002-deprecated
 daemons left deliberately ``[Install]``-less (OPS_TICKET #1734:
 ``sibyl-dx-live.service``). A ``failed`` unit is still always reported,
-enabled or not.
+enabled or not — and when its journal has aged out, the hint is synthesized from
+the last run's systemd ``Result`` / ``ExecMainStatus`` (which survive rotation)
+rather than punting to "inspect systemctl status" (OPS_TICKET #1743:
+``sibyl-train.service``, the weekly NFL retrain, failed with an empty journal).
 
 Idempotent: a service that's already represented by a queued / claimed
 ``OPS_TICKET`` (matched by unit name) does NOT get a duplicate. New
@@ -101,6 +104,29 @@ DEFAULT_UNIT_PATTERN = "sibyl-*.service"
 # context for a Claude session to diagnose, not so much that the ticket
 # payload bloats the JSONB column.
 DEFAULT_JOURNAL_TAIL = 50
+
+# A ``failed`` unit whose journal has aged out (journald is size- and
+# time-capped; a oneshot holds ``failed`` until its next run or a
+# ``reset-failed``) leaves only its last run's systemd ``Result`` to diagnose
+# from — that property survives journal rotation. Map the common results to a
+# one-line diagnosis + remediation. ``exit-code`` is handled separately so it can
+# fold in ``ExecMainStatus`` (the exit code). OPS_TICKET #1743:
+# ``sibyl-train.service`` (weekly NFL retrain) failed with an empty journal, so
+# the only honest hint is "the last run hit ``Result=<x>`` — re-run to see why".
+_RESULT_HINTS: dict[str, str] = {
+    "timeout": (
+        "the run exceeded its `TimeoutStartSec=` and systemd killed it (SIGTERM); "
+        "raise `TimeoutStartSec=` in the unit or make the job process less / finish faster"
+    ),
+    "oom-kill": "the OOM killer killed it; raise `MemoryMax=` in the unit or shrink the workload",
+    "signal": "it was killed by a signal — an external kill, or a crash",
+    "core-dump": "the process dumped core — a native crash",
+    "watchdog": "the systemd watchdog fired — the job hung without a `WATCHDOG=1` keep-alive",
+    "start-limit-hit": (
+        "it hit the start rate-limit after repeated quick failures; fix the underlying "
+        "crash, then `systemctl reset-failed`"
+    ),
+}
 
 # Heuristic root-cause patterns. First match wins. Tuned for the
 # failure modes we've actually seen on this box; expand as needed.
@@ -183,6 +209,13 @@ class ServiceFailure:
     # cause. "" when systemctl didn't report the property.
     unit_file_state: str = ""
     load_state: str = ""
+    # The last run's systemd ``Result`` (e.g. ``timeout`` / ``exit-code`` /
+    # ``oom-kill``) and ``ExecMainStatus`` (the exit code). Unlike the journal,
+    # these survive log rotation, so they're the one diagnostic left when a
+    # ``failed`` unit's journal has aged out (OPS_TICKET #1743). "" when systemctl
+    # didn't report the property.
+    result: str = ""
+    exec_main_status: str = ""
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -192,6 +225,8 @@ class ServiceFailure:
             "is_oneshot": self.is_oneshot,
             "unit_file_state": self.unit_file_state,
             "load_state": self.load_state,
+            "result": self.result,
+            "exec_main_status": self.exec_main_status,
             "journal_tail": self.journal_tail,
             "cause_hint": self.cause_hint,
         }
@@ -406,6 +441,33 @@ def synthesize_cause_hint(
             f"(UnitFileState={unit_file_state or 'unknown'}). Verify it's enabled "
             f"(`systemctl is-enabled {unit}`) and that its ExecStart binary exists."
         )
+    if not journal_tail and active_state == "failed":
+        # The unit ran and FAILED, but its journal has aged/rotated out (journald
+        # is size- and time-capped; a oneshot holds ``failed`` until its next run
+        # or a ``reset-failed``, so a weekly/monthly timer oneshot ticketed days
+        # after the bad run routinely reaches here with an empty tail —
+        # OPS_TICKET #1743: ``sibyl-train.service``, the weekly NFL retrain). The
+        # journal text is gone, but the last run's systemd ``Result`` /
+        # ``ExecMainStatus`` survive in unit runtime state and name the failure
+        # class, so build the hint from those instead of punting to the generic
+        # "inspect systemctl status" fallback below.
+        result = (props.get("Result") or "").strip().lower()
+        exec_status = (props.get("ExecMainStatus") or "").strip()
+        rerun = f"re-run it to capture fresh logs (`sudo systemctl start {unit}`)"
+        if result == "exit-code":
+            status = f" (status {exec_status})" if exec_status and exec_status != "0" else ""
+            return (
+                f"Unit's ExecStart exited non-zero{status} but its journal has aged out, "
+                f"so the traceback is gone — {rerun}."
+            )
+        diagnosis = _RESULT_HINTS.get(result)
+        if diagnosis:
+            return f"Unit failed — {diagnosis}; its journal has aged out, so {rerun}."
+        return (
+            f"Unit is in a failed state but its journal has aged out (no lines captured). "
+            f"Read the failure class with `systemctl show {unit} -p Result -p ExecMainStatus`, "
+            f"then {rerun}."
+        )
     if not journal_tail:
         return f"No journal lines captured — inspect `systemctl status {unit}` directly."
     return ""
@@ -513,6 +575,8 @@ def gather_failures(
                 cause_hint=synthesize_cause_hint(props=props, journal_tail=tail, unit=unit),
                 unit_file_state=props.get("UnitFileState", ""),
                 load_state=props.get("LoadState", ""),
+                result=props.get("Result", ""),
+                exec_main_status=props.get("ExecMainStatus", ""),
             )
         )
     return failures
