@@ -315,6 +315,38 @@ class TestSynthesizeCauseHint:
         assert "is-enabled sibyl-festina-backfill.service" not in hint
         assert "enable --now sibyl-festina-backfill.service" not in hint
 
+    def test_ticket_1740_shape_static_manual_oneshot(self) -> None:
+        # The exact OPS_TICKET #1740 shape: sibyl-ingest-bulk.service is a
+        # `static` oneshot with NO sibling .timer — operator-/manually-triggered
+        # (the lone such unit of ~21 static oneshots; all the others are
+        # timer-driven). is_failure already skips static+inactive (PR #908) so it
+        # isn't ticketed; the gmk ticket is pre-#908 stale-code. But if the hint
+        # is reached, it must NOT imply a timer that doesn't exist — the old
+        # branch advised only "check its timer", sending the operator to chase a
+        # non-existent `sibyl-ingest-bulk.timer`. The honest hint names the
+        # manual-trigger case and says inactive is correct when there is no timer.
+        props = {
+            "ActiveState": "inactive",
+            "SubState": "dead",
+            "Type": "oneshot",
+            "UnitFileState": "static",
+            "LoadState": "loaded",
+        }
+        hint = synthesize_cause_hint(
+            props=props,
+            journal_tail=[],
+            unit="sibyl-ingest-bulk.service",
+        )
+        assert hint, "must not be blank for a static never-run unit"
+        assert "static" in hint.lower()
+        # Names the manual/operator-triggered sub-class, not just timer/daemon.
+        assert "manual" in hint.lower()
+        # Acknowledges that a manual oneshot has no timer to chase.
+        assert "no timer" in hint.lower()
+        # Never advise the impossible service-enable (no [Install] block).
+        assert "is-enabled sibyl-ingest-bulk.service" not in hint
+        assert "enable --now sibyl-ingest-bulk.service" not in hint
+
     def test_failed_static_unit_is_not_called_idle(self) -> None:
         # Guard the active_state condition: a `static` unit that actually
         # *failed* (e.g. missing ExecStart binary, empty journal) must not be

@@ -1,8 +1,16 @@
 """Sibyl — domain-agnostic prediction market trading system."""
 
 import logging as _logging
+from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
+from importlib.metadata import version as _pkg_version
 
-__version__ = "0.1.0"
+# Single source of truth = the installed distribution metadata (pyproject's
+# version). Hardcoding this drifts silently: it sat at "0.1.0" through the
+# entire v0.2–v0.4 release line, so `sibyl version` lied for months.
+try:
+    __version__ = _pkg_version("sibyl")
+except _PackageNotFoundError:  # running from a source tree with no installed dist
+    __version__ = "0.0.0+unknown"
 
 # Quiet noisy HTTP-client loggers at import, for EVERY entrypoint — not just the
 # ones that call configure_logging(). 132 scripts use bare logging.basicConfig
