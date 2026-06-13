@@ -17,6 +17,17 @@
 
 ## Per-Session Changelog
 
+### 2026-06-11/12 — Doc-sync round 2, PR-backlog freeze triage, OCaml engine extension (PRs #859, #865, #893, #902–#906; closes #881/#882/#889/#854)
+
+Continuation of the GA-cut run, holding the soft merge-freeze (only freeze-safe PRs land until the 2026-06-15 v1.0.0 cut; C5 soak is the one open gate).
+
+- **Doc-sync (#859, #893):** #859 added the 2026-06-10 SESSION_LOG entry + refreshed the CLAUDE.md/SESSION_LOG stats. A second `/sync` audit (7 read-only auditors) found the headline stats already accurate and surfaced enumeration drift, fixed in #893 — CLAUDE.md gained the `exchanges/bybit/` row + 5 Module Map rows (`compat`/`orchestration`/`pricing`/`push`/`tracking`), `deploy/` count 398→407, README list 20→~49; README/deploy-README unit counts → 407 (226 system / 181 user); scripts/README +`verify_release_criteria.sh`/+`git_skip_worktree_seeds.sh`; KEY_CLASSES +`observability.py` (Sentry) +`settlement_outcome_projector`; TODOS reconciliation (LV-1 note, E1-OP-2 de-stub, obsolete E1-OP-1/2/3 struck).
+- **PR-backlog freeze triage:** **#865** merged — sports-dashboard display fix (drops the fake +4900% EV placeholder + stale "LIVE forever" games; dashboard-audit findings #6/7/8; read-only scanner, freeze-safe). Closed **#881/#882/#889** — three `[needs-human]` recon-escalation investigation docs whose merge-maps had already executed (#861/#862/#863/#867/#868 merged). Held **#866** (new live risk gate, Layer 4c crypto bracket-leg cap — trading-path, resets C5) for post-cut.
+- **OCaml engine extension (#905):** consolidated merge — Incremental live-risk, futures term-structure, perp risk + gates ladder (observe-mode), 9 pricing invariants (23 files). Only T2c live-perp-data→gates wiring remains.
+- **OPS fixes (#902/#903/#904):** digest borg-step cause_hint, supervisor lessons-PG enrichment timeout bound, freshness-alert heredoc broken-pipe crash. **#854** (killswitch-investigator dedup) closed; **#906** (architect decision-engine test de-flake) opened.
+
+gmk: Sentry active; both GA-cut crons armed + verified (Sat 6/13 09:07 ET gate check, Mon 6/15 08:37 ET GO/NO-GO preflight). GA gates: 11/12 PASS, C5 soak matures ~6/15.
+
 ### 2026-06-10 — v1.0 GA-cut prep: release-check tooling, freeze hardening, gmk drift fix (PRs #816–#820, #827, #831, #833–#837, #846, #847, #856, #857)
 
 A large GA-readiness session driving toward the 2026-06-15 v1.0.0 cut (ADR-006). The 12 gates are now **11/12 green; C5 the only open gate (pure calendar, matures 6/15)**.

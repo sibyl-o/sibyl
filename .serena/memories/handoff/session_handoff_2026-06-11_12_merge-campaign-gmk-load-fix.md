@@ -1,0 +1,41 @@
+# Session Handoff — 2026-06-11/12 (merge campaign → gmk deploy hardening → dashboard-audit & load remediation)
+
+Long Mac-side session in worktree `.claude/worktrees/moonlit-orbiting-toast`. Three arcs: (1) Bayesian/regime/flywheel implementation (PR #884), (2) a 20-PR merge campaign + gmk deploy with two latent-bug fixes, (3) an OpenClaw-alert-driven load investigation that root-caused gmk's load to a 50 GB headless browser and shipped 6 fix PRs. All work merged + deployed; gmk clean + healthy at close.
+
+## Arc 1 — Bayesian/regime/flywheel (PR #884, merged)
+8 commits investigating + improving the Bayesian/HMM infra:
+- **Fixed a LIVE HMM sign-flip** in `trading/regime_tactics.py` — constants were inverted; canonical convention is `state_order` ASC by mean return → **0=bear, 1=neutral, 2=bull** (matches `HMMRegimeDetector.predict` + `conformal_prediction.py`; OCaml `regime.ml` mirrors 0=Bull and needs a 2−x remap). The inversion was sign-flipping crypto Kelly sizing in paper.
+- **Carry-forward Bayesian tournament** (ADR-016, `research/tournament_posteriors.py` + `tournament.py`): Normal-Inverse-Gamma posterior over per-round IC, reconstructed by folding `TournamentState.rounds` (no new persistence), CONJUNCTIVE gate (never looser), Šidák-split p-threshold; DSR kept (NIG ≠ PSR multiplicity). Behind `SIBYL_TOURNAMENT_POSTERIOR_GATE` (off by default).
+- **DCC-GARCH CVaR stress floor** (`risk/dcc.py` + `stress_scenarios.py`): Engle(2002) in pure NumPy/scipy, wired the dead t-copula CVaR floor; behind `SIBYL_CVAR_STRESS_FLOOR`/`SIBYL_DCC_STRESS_CORR`.
+- **brms sector-pooled alpha** (`domains/equities/pooled_alpha.py` + `bayesian/train_pooled_alpha.R`): rank-space tilt, behind `SIBYL_EQUITIES_SECTOR_POOLING`.
+- **Nightly regime → live Kelly throttle** (`live_trader._nightly_regime_state` + `learning/regime_state.py` + `scripts/regime_refresh.py`), behind `SIBYL_REGIME_STATE_THROTTLE`.
+- All dark flags off by default → byte-identical when off. State-space consumer-seam was PROPOSED then DECLINED (adversarial agent + analysis: portfolio-regime labels vs market-regime weights mismatch = net-negative).
+
+## Arc 2 — 20-PR merge campaign + gmk deploy
+Merged the ready PR backlog collision-safely (built a per-file collision graph). 17 in the main campaign: #867 #868 #869 #862 #863 #861 #864 #855 #886 #885 #888 #887 #883 #845 #848 #884 #890.
+- **Caught + fixed a RED MAIN mid-campaign:** #868 (added `test_gap_ticket_isolation.py`) and #861 (kill_switch_investigator benign-skip for `reconciliation_escalation`) each merged green alone but formed a **semantic conflict** — #868's test pinned the OLD gap-ticket leak that #861 fixed at source. Non-domains shard went red (`assert 0 == 1`). Hotfix **#888** reconciled: repurposed the characterization test onto a still-enqueuing non-benign reason (`drawdown`) + added a benign-skip test.
+- **Dependabot batch #887**: consolidated 9 mutually-colliding bumps (all touch pyproject/uv.lock) into one lock-regen; closed #872–880,878. structlog 25→26 major verified clean.
+- **Two collision pairs rebased**: #855↔#883 (service_failure_digest — real policy reconcile: #855's UnitFileState gate filters `disabled`+inactive; retargeted #883's fixture to `enabled`-but-never-started), #886↔#884 (live_trader, non-overlapping).
+- **#886** captured an uncommitted gmk fix (paper-mode recon guard, trip 706) before it could be lost.
+- **gmk deploy**: ff-pull → `uv sync` → full daemon restart (version skew). LESSON: the staggered restart-loop over `ssh gmk` in BACKGROUND died partway (controlling ssh closed when foreground returned) — use a synchronous foreground call or batches; also gmk's default shell is **zsh** → wrap multi-token/glob commands in `ssh gmk bash -s <<'EOF'`.
+- **#892 — `deploy-local.sh` strips prod (latent prod-deploy hazard, fixed).** Its Step 2 ran `uv sync --extra dashboard`, which (uv is declarative) **removed every prod extra** (torch/alembic/db/...), then Step 2.5 `alembic upgrade` failed (alembic gone) and Step 3 would crash-loop the paper daemons. Hit + recovered it live; fix syncs `--extra prod --extra dev`. The post-merge hook now points operators at deploy-local.sh, so the hazard was live.
+- **#891 cleanup**: committed the autopilot v8c-canary decision doc (tracked `docs/decisions/`) + gitignored runtime `models/crypto_tft_v17/`. Installed #848's 3 system-scope retrain units (`sudo cp` + daemon-reload), cleared their stale failed-state.
+- 6 drafts left open per operator (#854/#865/#866/#881/#882/#889 — the recon-phantom `[needs-human]` ones are now obsolete since #861/#888).
+
+## Arc 3 — OpenClaw dashboard-audit + research-digest alerts → load root-cause + 6 fix PRs
+Alerts: dashboard pages 60–86% slower vs the 2026-05-29 baseline + `live` ok→warn assert-fail; research digest OPS_TICKET queued=151, TOURNAMENT_RUN failed=2. Ran two parallel forensic Workflows (4 agents each).
+- **LOAD ROOT CAUSE = MEMORY, not CPU.** gmk has 16 cores + 60 GB RAM. The 116 load spikes were a **767-tab, 50.3 GB headless-leftover Chromium** (interactive Sway/Wayland desktop session on a headless box) swap-thrashing the box 20 GB into swap (58% iowait, ~210k ctx-switches/s). Operator confirmed gmk is headless → killed the chromium tree (777 procs → 0), freeing ~19.5 GB RAM; load 116 → ~2, iowait 58% → 1%. **Lesson: "load high" → check `free`/`vmstat` swap+iowait, not just CPU; a heavy leaked browser is a load driver.**
+- **edge-scanner runaway (steady ~3.3-core baseline).** `sibyl-edge-scanner.service` (system scope) had `[Install] WantedBy=default.target` → boot-autostarted standalone + ran 10 days re-pricing the full ~830-contract Kalshi universe (XGBoost+BS+BAW ×4) every ~180s with no result cache — **producing for a consumer (`sibyl-dx-deribit-paper`) that was inactive**. Fixed: stopped+disabled it live, then **#898** makes it on-demand (`PartOf=sibyl-dx-deribit-paper.service` + removed standalone `[Install]`; now `inactive/static`) and **#896** wires the dead `prediction_cache_seconds` into a per-contract result cache (~3.3→~0.8 cores when it next runs).
+- **OPS backlog 186→6 (bulk-cleared, operator-approved).** 136 recon-phantoms (`kill_switch_no_playbook`/`reconciliation_escalation`; a 07:00 burst = 18 trip_ids × ~8 dupes, ran PRE-#861 code) + 44 stale empty-journal oneshot tickets resolved via one PG transaction; kept 6 real unit-failures (which had all since recovered). Backup: `gmk:/tmp/ops_queued_backup_20260611.csv`. **#895** makes `_enqueue_gap_ticket` idempotent per trip_id (fail-open) to stop the fan-out.
+- **`live` assert-fail = STALE assertion, not a regression.** `live-worklist` widget deleted in PR #685 (Live-page rewrite); `configs/dashboard_visual_assertions.yml` still asserted on it. **#894** repointed to `live-traders` (chose it over `live-recs` which is `display:none` until recs exist → would itself flap) + added a guard test (every asserted widget-id must exist in portal source).
+- **TOURNAMENT_RUN fails = un-scoreable tickets.** The gmk bash routine `deploy/claude-routines/08-research-hypothesis.sh` (LLM-runtime, not `src/` — that's why payload keys weren't in the codebase) minted TOURNAMENT_RUN tickets with no ChallengerSpec → `challenger_not_active:(missing)`. **#897** routes them as HYPOTHESIS → materializer registers a ChallengerSpec → scoreable.
+
+## gmk final state (verified)
+git latest (`46db4a0b`+), 0 behind, 0 dirty; load ~2 (was 116); 30+ user daemons running / 0 failed; chromium 0; edge-scanner inactive/static; dashboard HTTP 200. Swap draining.
+
+## Open / deferred (operator)
+- Dashboard alerts should self-clear on the next hourly audit (#894 fixes the assert-fail; load-time outliers should fall back vs baseline now load is normal — a baseline re-cut likely isn't needed; re-cut only if outliers persist).
+- 6 historical unit-failure OPS tickets (backup/perms, overnight-log-review/Ollama, borg/backtest/freshness exit codes) — all recovered, left as operator record.
+- 6 already-failed TOURNAMENT_RUN tickets not auto-re-routed (#897 stops new ones).
+- If the gmk Sway/Chromium autologin desktop isn't needed on a headless box, disabling it prevents the 50 GB browser recurring.
+- ADR-016 (carry-forward tournament) + the dark flags from Arc 1 await a soak before any default-on.
