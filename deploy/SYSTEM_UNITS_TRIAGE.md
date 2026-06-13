@@ -258,6 +258,41 @@ so the ordering directive was the only possible source).
 
 ---
 
+## A boot-triggered oneshot is idle between boots — don't open an OPS_TICKET for it
+
+The `static` section above covers oneshots whose `[Install]` lives on a sibling
+`.timer`. A **distinct** class is the *enabled* boot-triggered oneshot: `Type=oneshot`
+with its **own** `[Install] WantedBy=` a boot target (`multi-user.target` /
+`default.target`) and **no timer**. The operator enables the *service* itself, and
+it fires **once per boot**, then exits to `inactive (dead)` — its normal terminal
+state. Examples: `sibyl-network-postboot.service` (the post-boot LAN/Tailscale/sshd
+reachability probe, gmk-only via `ConditionPathExists=/etc/sibyl`), `sibyl-kill-switch`,
+`sibyl-gh-metrics`, `sibyl-gh-runner-log-rotate`, `sibyl-mlflow`.
+
+Because these are `enabled` (not `static`), the static skip does **not** catch them.
+The hazard is the oneshot age grace: a oneshot that last ran more than 24h ago used
+to be flagged as a stale-timer failure — but a boot-oneshot's last run is the last
+*boot*, so **any box with >24h uptime perpetually re-tickets it** (OPS_TICKET #1742:
+`sibyl-network-postboot`, `inactive/dead`, empty journal because the boot logs
+rotated out). The same trap hits weekly/monthly *timer* oneshots if their `.service`
+is itself `enabled`.
+
+The digest's `is_failure` now decides an inactive oneshot by its last run's
+**`Result`**, not its age (PR for OPS #1742): `Result=success` (the clean-exit or
+never-run case) is intended idle, so it isn't ticketed; a real failure still surfaces
+as `ActiveState=failed`. (For `sibyl-network-postboot` specifically, `SuccessExitStatus=0 1`
+means even a probe FAIL exits `Result=success` — the `data/network_postboot.json`
+record + `post_boot_sanity.sh` raise the alarm, not a unit failure, by design.)
+
+**An OPS_TICKET for one of these — payload `{is_oneshot: true, active_state: inactive,
+sub_state: dead, unit_file_state: enabled, journal_tail: []}` — means gmk is running
+a pre-#1742 digest.** Remediation is **operational, not a code change**: deploy the
+merged digest fix and restart `sibyl-service-failure-digest` (see the `static`
+section above and `.claude/rules/deployment.md` "Persistent daemons run stale code
+after `git pull`"), then close the ticket — the unit ran fine at boot.
+
+---
+
 ## How to verify after enabling
 
 ```bash

@@ -52,8 +52,13 @@ logger = logging.getLogger(__name__)
 # it's installed to do. ``activating`` is excluded — that's a transient.
 _BROKEN_STATES = frozenset({"failed", "inactive"})
 
-# When a oneshot unit is listed inactive but its timer has fired recently,
-# that's normal. We treat oneshots specially via Type=oneshot detection.
+# Fallback only. ``is_failure`` judges an inactive oneshot by its last run's
+# ``Result`` (a cleanly-exited oneshot is idle by design, however long ago it
+# ran). This time-since-last-exit grace is the degraded path used only when
+# systemd doesn't report ``Result`` (older versions / property unavailable).
+# Do NOT make it the primary signal: boot-triggered oneshots fire once per boot
+# and weekly/monthly timer oneshots sit idle for days, so an age check
+# perpetually re-tickets healthy units (OPS_TICKET #1742).
 _ONESHOT_GRACE_S = 24 * 3600.0  # within a day of the last firing → fine
 
 # ``UnitFileState`` values that mean the operator never asked this unit to run
@@ -414,8 +419,11 @@ def is_failure(props: dict[str, str], *, monotonic_now_s: float | None = None) -
       not a failure (never enabled, or has no ``[Install]`` block at all and
       so can't be enabled; intentional idle state).
     - ``ActiveState=inactive`` for a non-oneshot → failure.
-    - ``ActiveState=inactive`` for a oneshot → failure ONLY if it last
-      exited > ``_ONESHOT_GRACE_S`` ago (or never).
+    - ``ActiveState=inactive`` for a oneshot → decided by the last run's
+      ``Result``: ``success`` (the clean-exit / never-run case) is intended idle
+      — a oneshot's terminal state is ``inactive (dead)`` — while a non-success
+      ``Result`` is a failure. When ``Result`` is unreported, fall back to the
+      time-since-last-exit grace.
     """
     active = props.get("ActiveState", "")
     if active == "failed":
@@ -431,7 +439,29 @@ def is_failure(props: dict[str, str], *, monotonic_now_s: float | None = None) -
     is_oneshot = (props.get("Type") or "").lower() == "oneshot"
     if not is_oneshot:
         return True
-    # Oneshot inactive — when did it last exit?
+    # A oneshot's terminal state is ``inactive (dead)`` — it runs to completion
+    # and exits; it does not stay up. Whether that idle is healthy or broken is
+    # decided by the LAST RUN's ``Result``, not by how long ago it ran. A clean
+    # exit (or one matched by the unit's ``SuccessExitStatus=``) is
+    # ``Result=success``; a real failure flips ``ActiveState=failed`` (handled
+    # above) or leaves ``Result`` at exit-code/signal/timeout/etc.
+    #
+    # Key off ``Result``, not a time-since-last-exit grace, because legitimate
+    # oneshots fire far less often than the 24h grace assumes:
+    #   * boot-triggered oneshots (``WantedBy`` a boot target, no timer — e.g.
+    #     ``sibyl-network-postboot``) fire ONCE per boot, so on any box with
+    #     >24h uptime the age check perpetually re-tickets them (OPS_TICKET #1742);
+    #   * weekly / monthly timer oneshots sit idle for days between fires.
+    # The age grace only ever fit a *broken timer*, which this scan explicitly
+    # does not police and whose services are ``static`` (skipped above).
+    result = (props.get("Result") or "").strip().lower()
+    if result == "success":
+        return False
+    if result and result != "success":
+        return True
+    # ``Result`` unreported (older systemd / property unavailable): fall back to
+    # the time-since-last-exit heuristic so a genuinely-stuck oneshot on a host
+    # that can't tell us the run result is still surfaced.
     raw = props.get("InactiveExitTimestampMonotonic", "0")
     try:
         last_exit_us = int(raw)

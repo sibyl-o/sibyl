@@ -164,12 +164,79 @@ class TestIsFailure:
         assert is_failure(props, monotonic_now_s=60 + 25 * 3600.0) is True
 
     def test_oneshot_never_ran(self) -> None:
+        # Fallback path (no ``Result`` reported): a never-run oneshot on a host
+        # that can't tell us the run result is still flagged conservatively.
         props = {
             "ActiveState": "inactive",
             "Type": "oneshot",
             "InactiveExitTimestampMonotonic": "0",
         }
         assert is_failure(props, monotonic_now_s=10000.0) is True
+
+    def test_oneshot_inactive_success_result_is_not_failure(self) -> None:
+        # OPS_TICKET #1742: sibyl-network-postboot.service is a *boot-triggered*
+        # oneshot (Type=oneshot, WantedBy=multi-user.target, no timer). It fires
+        # once per boot and then sits inactive (dead). Its last exit is routinely
+        # far older than the 24h grace (uptime >> 24h), but Result=success means
+        # it ran cleanly — that's its intended terminal state, NOT a stale-timer
+        # failure. Result must win over the age grace so it isn't perpetually
+        # re-ticketed. (With SuccessExitStatus=0 1 even a probe FAIL exits 0/1 →
+        # Result=success; the JSON is the record, not an alarm — by design.)
+        props = {
+            "ActiveState": "inactive",
+            "SubState": "dead",
+            "Type": "oneshot",
+            "UnitFileState": "enabled",
+            "Result": "success",
+            # 60s after a boot that was 25h ago → age grace would say "failure".
+            "InactiveExitTimestampMonotonic": str(int(60 * 1_000_000)),
+        }
+        assert is_failure(props, monotonic_now_s=60 + 25 * 3600.0) is False
+
+    def test_oneshot_success_result_never_ran_is_not_failure(self) -> None:
+        # A boot-oneshot that hasn't fired yet (box not rebooted since enable)
+        # reports Result=success + timestamp 0. It will run at its next trigger;
+        # inactive is benign, not a failure — Result short-circuits before the
+        # never-ran fallback.
+        props = {
+            "ActiveState": "inactive",
+            "Type": "oneshot",
+            "UnitFileState": "enabled",
+            "Result": "success",
+            "InactiveExitTimestampMonotonic": "0",
+        }
+        assert is_failure(props, monotonic_now_s=10000.0) is False
+
+    def test_oneshot_inactive_nonsuccess_result_is_failure(self) -> None:
+        # The conservative tail: an inactive oneshot whose last run did NOT
+        # succeed (e.g. Result=exit-code without ActiveState flipping to failed)
+        # is still surfaced.
+        props = {
+            "ActiveState": "inactive",
+            "Type": "oneshot",
+            "UnitFileState": "enabled",
+            "Result": "exit-code",
+            "InactiveExitTimestampMonotonic": str(int(60 * 1_000_000)),
+        }
+        assert is_failure(props, monotonic_now_s=120.0) is True
+
+    def test_oneshot_blank_result_falls_back_to_grace(self) -> None:
+        # When ``Result`` is unreported (older systemd / property unavailable),
+        # behaviour is unchanged: the time-since-last-exit grace decides. Recent
+        # → ok, stale → failure. Locks the fallback so the Result short-circuit
+        # is purely additive.
+        recent = {
+            "ActiveState": "inactive",
+            "Type": "oneshot",
+            "InactiveExitTimestampMonotonic": str(int(3600 * 1_000_000)),
+        }
+        assert is_failure(recent, monotonic_now_s=7200.0) is False
+        stale = {
+            "ActiveState": "inactive",
+            "Type": "oneshot",
+            "InactiveExitTimestampMonotonic": str(int(60 * 1_000_000)),
+        }
+        assert is_failure(stale, monotonic_now_s=60 + 25 * 3600.0) is True
 
     def test_activating_is_not_failure(self) -> None:
         # Transient state — leave it alone.
@@ -756,6 +823,39 @@ class TestGatherFailuresEnrichment:
                 "UnitFileState": "static",
                 "LoadState": "loaded",
                 "InactiveExitTimestampMonotonic": "0",
+            },
+        )
+        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
+
+        assert mod.gather_failures() == []
+
+    def test_boot_oneshot_success_is_not_gathered(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The exact OPS_TICKET #1742 shape: sibyl-network-postboot.service is an
+        # *enabled* boot-triggered oneshot (WantedBy=multi-user.target, no timer)
+        # that fired at boot and now sits inactive/dead with an empty journal
+        # (boot logs rotated out). Unlike the #1734/#1737 static cases it is
+        # `enabled`, so the static skip does NOT catch it, and the old 24h
+        # oneshot grace re-ticketed it on every >24h-uptime box. Result=success
+        # (modern systemd reports it) now marks it intended idle, so it must NOT
+        # be gathered as a failure.
+        import sibyl.research.service_failure_digest as mod
+
+        monkeypatch.setattr(
+            mod, "_systemctl_list_units", lambda pattern: ["sibyl-network-postboot.service"]
+        )
+        monkeypatch.setattr(
+            mod,
+            "_systemctl_show",
+            lambda unit: {
+                "ActiveState": "inactive",
+                "SubState": "dead",
+                "Type": "oneshot",
+                "UnitFileState": "enabled",
+                "LoadState": "loaded",
+                "Result": "success",
+                # Last exit ~weeks ago (high-uptime box) — the age grace alone
+                # would (wrongly) flag this.
+                "InactiveExitTimestampMonotonic": str(int(60 * 1_000_000)),
             },
         )
         monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
