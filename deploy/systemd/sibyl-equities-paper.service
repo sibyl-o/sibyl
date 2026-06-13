@@ -4,7 +4,9 @@ StartLimitBurst=5
 StartLimitIntervalSec=300
 After=network-online.target
 Wants=network-online.target
-Before=sibyl-dx-live.service sibyl-dx-paper.service
+# sibyl-dx-paper.service (user-scope) omitted: a cross-manager ordering ref
+# phantoms a not-found unit the digest tickets (OPS #1755); coupling is /tmp/sibyl-dx IPC.
+Before=sibyl-dx-live.service
 
 [Service]
 Type=notify
