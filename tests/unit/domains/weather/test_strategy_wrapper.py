@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
+
+# The wrapper drops contracts older than today-2 days (strategy_wrapper.py
+# recency cutoff), so the observed target_date must be RECENT relative to the
+# run, not a hardcoded calendar date — a fixed date silently ages out and
+# red-bars test (domains) once it falls past the cutoff (time-bomb test).
+_RECENT_DATE = datetime.now(UTC).date().isoformat()
 
 
 class _Parser:
     def parse(self, cid):
-        # "KXHIGHNY-..." -> city NY, date 2026-06-10, type high
+        # "KXHIGHNY-..." -> city NY, recent date, type high
         class M:
-            extra = {"city": "NY", "target_date": "2026-06-10"}
+            extra = {"city": "NY", "target_date": _RECENT_DATE}
             contract_type = "high"
 
         return M() if cid.startswith("KX") else None
@@ -74,7 +82,7 @@ async def test_observes_contracts_then_feeds_before_delegating():
     assert "NYC" in cities  # normalized city set for refresh
     assert child.strategies[0] in strategies  # ensemble children unwrapped
     # 4-tuple: (raw_city, norm_city, date, contract_type)
-    assert ("NY", "NYC", "2026-06-10", "high") in contracts
+    assert ("NY", "NYC", _RECENT_DATE, "high") in contracts
 
 
 @pytest.mark.asyncio
@@ -109,7 +117,7 @@ async def test_wrapper_stores_raw_and_norm_city():
     raw, norm, date, ctype = contracts[0]
     assert raw == "NY", f"expected raw 'NY', got {raw!r}"
     assert norm == "NYC", f"expected norm 'NYC', got {norm!r}"
-    assert date == "2026-06-10"
+    assert date == _RECENT_DATE
     assert ctype == "high"
 
 
