@@ -430,6 +430,87 @@ class TestSynthesizeCauseHint:
         assert hint
         assert "intended idle state" not in hint
 
+    def test_failed_empty_journal_timeout_names_timeoutstartsec(self) -> None:
+        # OPS_TICKET #1743: sibyl-train.service (weekly NFL retrain, oneshot)
+        # failed with an empty journal — the journal aged out before the digest
+        # ran. The last run's Result survives; Result=timeout must yield a hint
+        # that names TimeoutStartSec instead of the useless "No journal lines
+        # captured — inspect systemctl status directly" generic fallback.
+        props = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "static",
+            "LoadState": "loaded",
+            "Result": "timeout",
+        }
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-train.service")
+        assert "TimeoutStartSec" in hint
+        assert "SIGTERM" in hint
+        # Not the generic punt.
+        assert "No journal lines captured" not in hint
+        # Actionable: tells the operator how to capture fresh logs.
+        assert "systemctl start sibyl-train.service" in hint
+
+    def test_failed_empty_journal_oom_names_memorymax(self) -> None:
+        props = {
+            "ActiveState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "static",
+            "LoadState": "loaded",
+            "Result": "oom-kill",
+        }
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-train.service")
+        assert "MemoryMax" in hint
+        assert "oom" in hint.lower()
+        assert "No journal lines captured" not in hint
+
+    def test_failed_empty_journal_exit_code_folds_in_status(self) -> None:
+        # Result=exit-code carries the exit status in ExecMainStatus — surface it.
+        props = {
+            "ActiveState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "static",
+            "LoadState": "loaded",
+            "Result": "exit-code",
+            "ExecMainStatus": "2",
+        }
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-train.service")
+        assert "exited non-zero" in hint
+        assert "status 2" in hint
+        assert "systemctl start sibyl-train.service" in hint
+
+    def test_failed_empty_journal_signal_is_named(self) -> None:
+        props = {
+            "ActiveState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "static",
+            "LoadState": "loaded",
+            "Result": "signal",
+        }
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-train.service")
+        assert "signal" in hint.lower()
+        assert "No journal lines captured" not in hint
+
+    def test_failed_empty_journal_unknown_result_points_at_show(self) -> None:
+        # Result unreported (older systemd, property unavailable) but the unit is
+        # `failed` with an empty journal: don't punt to "inspect systemctl status"
+        # — point the operator at the precise `systemctl show` that reveals the
+        # surviving failure class, and offer the re-run.
+        props = {
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "Type": "oneshot",
+            "UnitFileState": "static",
+            "LoadState": "loaded",
+        }
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-train.service")
+        assert hint
+        assert "Result" in hint
+        assert "ExecMainStatus" in hint
+        assert "systemctl start sibyl-train.service" in hint
+        assert "No journal lines captured" not in hint
+
     def test_enabled_but_never_started(self) -> None:
         # OPS_TICKET #1735: an enabled (operator opted-in) daemon that never
         # started. The hint must give the *actual* remediation — `systemctl
@@ -537,6 +618,30 @@ class TestServiceFailurePayload:
         p = f.to_payload()
         assert p["unit_file_state"] == ""
         assert p["load_state"] == ""
+        # The Result/ExecMainStatus diagnostic fields default blank too.
+        assert p["result"] == ""
+        assert p["exec_main_status"] == ""
+
+    def test_payload_carries_result_and_exec_status(self) -> None:
+        # OPS_TICKET #1743: the surviving diagnostic for a failed unit whose
+        # journal aged out is its last run's Result/ExecMainStatus — the payload
+        # must carry the raw values so the ticket reader sees them without
+        # shelling onto the box.
+        f = ServiceFailure(
+            unit="sibyl-train.service",
+            active_state="failed",
+            sub_state="failed",
+            is_oneshot=True,
+            journal_tail=[],
+            cause_hint="Unit failed — the run exceeded its `TimeoutStartSec=` ...",
+            unit_file_state="static",
+            load_state="loaded",
+            result="timeout",
+            exec_main_status="0",
+        )
+        p = f.to_payload()
+        assert p["result"] == "timeout"
+        assert p["exec_main_status"] == "0"
 
 
 # ─── Stub queue ─────────────────────────────────────────────────────────
@@ -798,6 +903,46 @@ class TestGatherFailuresEnrichment:
         monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
 
         assert mod.gather_failures() == []
+
+    def test_failed_oneshot_rotated_journal_surfaces_result(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The exact OPS_TICKET #1743 shape: sibyl-train.service (weekly NFL
+        # retrain oneshot) is `failed` + `static`, journal aged out (empty tail).
+        # Unlike the #1734/#1737 static-INACTIVE idle class, a `failed` static
+        # unit is a genuine failure and MUST be gathered — but its payload must
+        # carry the surviving Result/ExecMainStatus and an actionable hint, not
+        # the useless "No journal lines captured" punt.
+        import sibyl.research.service_failure_digest as mod
+
+        monkeypatch.setattr(mod, "_systemctl_list_units", lambda pattern: ["sibyl-train.service"])
+        monkeypatch.setattr(
+            mod,
+            "_systemctl_show",
+            lambda unit: {
+                "ActiveState": "failed",
+                "SubState": "failed",
+                "Type": "oneshot",
+                "UnitFileState": "static",
+                "LoadState": "loaded",
+                "Result": "timeout",
+                "ExecMainStatus": "0",
+            },
+        )
+        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
+
+        failures = mod.gather_failures()
+        assert len(failures) == 1
+        f = failures[0]
+        assert f.unit == "sibyl-train.service"
+        assert f.result == "timeout"
+        assert "TimeoutStartSec" in f.cause_hint
+        assert "No journal lines captured" not in f.cause_hint
+
+        payload = f.to_payload()
+        assert payload["result"] == "timeout"
+        assert payload["exec_main_status"] == "0"
+        assert "TimeoutStartSec" in payload["cause_hint"]
 
     def test_static_timer_oneshot_is_not_gathered(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # The exact OPS_TICKET #1737 shape: sibyl-equities-rebalance.service is a

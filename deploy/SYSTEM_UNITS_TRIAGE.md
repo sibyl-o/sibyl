@@ -291,6 +291,33 @@ merged digest fix and restart `sibyl-service-failure-digest` (see the `static`
 section above and `.claude/rules/deployment.md` "Persistent daemons run stale code
 after `git pull`"), then close the ticket — the unit ran fine at boot.
 
+## A `failed` `static` oneshot IS a real failure — read `Result`, not the empty journal
+
+Do **not** mistake a *`failed`* static oneshot for the idle class above. The
+idle class is `active_state: inactive` / `sub_state: dead`; a payload of
+`{active_state: failed, sub_state: failed, unit_file_state: static}` means the
+unit **ran and failed** — `is_failure` reports `failed` unconditionally, by
+design, and that is correct (OPS_TICKET #1743: `sibyl-train.service`, the weekly
+NFL retrain, failed under its `TimeoutStartSec=1800`).
+
+These tickets often arrive with `journal_tail: []` even though the unit really
+failed: journald is size/time-capped, and a oneshot holds `failed` until its
+next run (or a `systemctl reset-failed`), so a **weekly** oneshot ticketed days
+after the bad run has long since had its logs rotated out. The diagnostic that
+**survives rotation** is the last run's `Result=` / `ExecMainStatus=`:
+
+```bash
+systemctl show <unit> -p Result -p ExecMainStatus -p ExecMainExitTimestamp
+sudo systemctl start <unit>   # re-run to capture a fresh journal
+```
+
+The digest now synthesizes the `cause_hint` from `Result` (e.g. `timeout` →
+"raise `TimeoutStartSec=`", `oom-kill` → "raise `MemoryMax=`", `exit-code` →
+the exit status) and carries `result` / `exec_main_status` in the ticket payload,
+so the ticket is actionable even with an empty journal. Remediation is
+unit-specific (fix the timeout/OOM/data issue, then re-run); after a clean run
+the `failed` state clears on its own.
+
 ---
 
 ## How to verify after enabling
