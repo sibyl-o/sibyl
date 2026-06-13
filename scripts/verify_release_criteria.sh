@@ -381,19 +381,33 @@ check_c11() {
 }
 
 # --- C12: production runs the designed strategies ----------------------------
+# C12 is "product evidence": the designed strategies are running and ≥1 domain
+# sits in shadow. The authoritative "is the system halted" signal is
+# `halts/active` (the KillSwitch latch) — NOT the per-layer `currently_tripped`
+# flag. That flag is derived from the most-recent decisive RISK_CHECK per layer
+# (portal_routes.py), so a designed per-signal screen — LiquidityGate rejecting a
+# thin, wide-spread crypto scalar-bracket, or the weather correlation group just
+# over its cap — sets it, and it flickers (or stays set through a rejection
+# burst) as the live scanner walks the book. A tripped screen is the strategy
+# WORKING, which is exactly what C12 wants to confirm — not a halt. So C12 gates
+# on `halts==0 && shadow>=1`; `risk-gates` is sampled only to ANNOTATE which
+# layers are screening (a genuine stuck latch still surfaces via halts/active +
+# C4's clean-streak gate). ADR-006 C12 verification text amended to match (same
+# de-drift practice as the 2026-06-02 C4/C5 amendment). The risk-gates read is
+# now best-effort: a flaky sample no longer flips C12's verdict either way.
+C12_RISK_SAMPLES="${C12_RISK_SAMPLES:-5}"
+C12_RISK_SAMPLE_GAP="${C12_RISK_SAMPLE_GAP:-1}"
 check_c12() {
     if [ "$USE_REMOTE" = 0 ]; then
         record C12 SKIP "production-evidence checks skipped (--no-remote)"
         return
     fi
-    local halts tripped shadow
+    local halts shadow
     halts=$(remote_portal_get /api/portal/halts/active | jq -r '.count' 2>/dev/null)
     if [ -z "$halts" ] || [ "$halts" = "null" ]; then
         record C12 SKIP "$REMOTE_HOST halts/active unreachable (ssh/curl/auth)"
         return
     fi
-    tripped=$(remote_portal_get /api/portal/risk-gates \
-        | jq -r '[.layers[] | select(.currently_tripped == true)] | length' 2>/dev/null)
     # Count rendered table BODY rows (rich body border '│'; the header row uses
     # the heavy '┃'). With --status shadow_production every body row IS a shadow
     # model, so the count is the model count — truncation-immune, unlike a
@@ -401,17 +415,35 @@ check_c12() {
     # list` would be the deeper fix; tracked separately.)
     shadow=$(remote_with_env \
         "/home/sibyl/sibyl/.venv/bin/sibyl model list --status shadow_production 2>/dev/null | grep -c '^│'")
-    # A blank tripped/shadow after the halts probe succeeded = a transient probe
-    # failure (ssh blip, dashboard restart between curls), NOT real 0 — SKIP, do
-    # not let ${:-1}/${:-0} defaults force a misleading FAIL.
-    if [ -z "$tripped" ] || [ -z "$shadow" ]; then
-        record C12 SKIP "$REMOTE_HOST partial read (halts=$halts, risk-gates/model probe blank — transient?)"
+    if [ -z "$shadow" ]; then
+        record C12 SKIP "$REMOTE_HOST model probe blank (transient?)"
         return
     fi
-    if [ "$halts" -eq 0 ] && [ "$tripped" -eq 0 ] && [ "$shadow" -ge 1 ]; then
-        record C12 PASS "0 active halts; 0 tripped risk layers; ≥1 shadow_production model ($shadow)"
+    # Best-effort annotation only: sample risk-gates N times to surface which
+    # layers are screening (persistent across all samples vs flickering). Does
+    # NOT gate — a dropped/flaky read just yields no note.
+    local i raw nlayers all_names counts persistent flicker risk_note=""
+    all_names=""
+    for i in $(seq 1 "$C12_RISK_SAMPLES"); do
+        [ "$i" -gt 1 ] && sleep "$C12_RISK_SAMPLE_GAP"
+        raw=$(remote_portal_get /api/portal/risk-gates)
+        nlayers=$(printf '%s' "$raw" | jq -r '.layers | length' 2>/dev/null)
+        if [ -z "$nlayers" ] || [ "$nlayers" = "null" ]; then all_names=""; break; fi
+        all_names="$all_names$(printf '%s' "$raw" \
+            | jq -r '.layers[] | select(.currently_tripped == true) | .name' 2>/dev/null)
+"
+    done
+    if [ -n "$all_names" ]; then
+        counts=$(printf '%s' "$all_names" | grep -v '^$' | sort | uniq -c)
+        persistent=$(printf '%s\n' "$counts" | awk -v n="$C12_RISK_SAMPLES" '$1 == n {print $2}' | paste -sd ',' -)
+        flicker=$(printf '%s\n' "$counts" | awk -v n="$C12_RISK_SAMPLES" '$1 > 0 && $1 < n {print $2}' | paste -sd ',' -)
+        [ -n "$persistent" ] && risk_note="$risk_note; screening persistent: $persistent"
+        [ -n "$flicker" ] && risk_note="$risk_note; screening flicker: $flicker"
+    fi
+    if [ "$halts" -eq 0 ] && [ "$shadow" -ge 1 ]; then
+        record C12 PASS "0 active halts (KillSwitch latch); ≥1 shadow_production model ($shadow)$risk_note"
     else
-        record C12 FAIL "halts=$halts tripped_layers=$tripped shadow_models=$shadow (need 0 / 0 / ≥1)"
+        record C12 FAIL "halts=$halts shadow_models=$shadow (need 0 / ≥1)$risk_note"
     fi
 }
 
