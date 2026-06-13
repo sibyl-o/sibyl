@@ -1,9 +1,16 @@
 [Unit]
 Description=Sibyl weekly MLB retrain (XGBoost + Glicko-2, Phase 1 auto-retrain)
-After=network-online.target sibyl-ingest-mlb.service
+After=network-online.target
 Wants=network-online.target
-# Chained After ingest so Sunday's training reads Saturday's fresh data.
-# Failure here is non-fatal — production mlb_v1 stays in place until
+# No After= on the MLB ingest unit: this is a *system*-scope unit and the daily
+# MLB ingest (sibyl-ingest-mlb.service) is *user*-scope. systemd's system and
+# per-user managers are separate namespaces, so a cross-scope ordering ref is
+# silently lost AND materializes a LoadState=not-found phantom in the system
+# manager that the service-failure digest tickets (OPS_TICKET #1741). Freshness
+# is guaranteed by cadence instead: the daily ingest (07:30 UTC) lands ~16h
+# before this weekly Sun 02:00 UTC retrain. (Contrast sibyl-retrain-nhl.service,
+# whose sibyl-ingest-nhl.service IS system-scope, so its After= resolves.)
+# Failure here is non-fatal — production mlb_v1 stays in place until the
 # operator manually promotes a candidate (Phase 2 will gate this).
 
 [Service]

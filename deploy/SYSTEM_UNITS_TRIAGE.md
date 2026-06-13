@@ -227,6 +227,37 @@ behaviour is guarded by `test_ticket_1740_shape_static_manual_oneshot` in
 
 ---
 
+## A `not-found` unit that *exists in the repo* is a cross-scope phantom
+
+An OPS_TICKET whose payload is `{load_state: not-found, unit_file_state: "",
+active_state: inactive}` for a unit that **does** exist in `deploy/` is almost
+never a genuinely missing file — it's a **cross-scope phantom**. systemd's
+system manager and each per-user manager are separate namespaces; when a
+`deploy/systemd/` (system-scope) unit names a `deploy/systemd-user/` (user-scope)
+unit — or vice versa — in *any* dependency directive, systemd materializes a
+`LoadState=not-found` placeholder in the *referencing* manager that the digest
+then tickets. This holds for **strong** deps (`Wants=`/`Requires=`/… — OPS #1736,
+`sibyl-dx-paper.service`) **and** ordering deps (`After=`/`Before=` — OPS #1741,
+`sibyl-ingest-mlb.service`, which the system-scope `sibyl-retrain-mlb.service`
+ordered `After=` cross-scope; the user-scope unit never existed at system scope,
+so the ordering directive was the only possible source).
+
+- **Triage:** the cause_hint says "reinstall the unit file" — *ignore it*. Do
+  **not** install the unit at the other scope. Find the **referrer** (the unit
+  in the *other* scope that names it) and remove or co-scope the cross-scope
+  reference. `python3 scripts/check_systemd_scope_crossing.py` lists every such
+  crossing. (Correct shape: order against a *same-scope* sibling — e.g.
+  `sibyl-retrain-nhl.service` → system-scope `sibyl-ingest-nhl.service` — or rely
+  on the daily ingest timer's wall-clock cadence, as `sibyl-retrain-mlb.service`
+  now does.)
+- **Remediation after the repo fix lands:** operational — `sync_system_units.sh`
+  (or `scripts/sync_user_units.sh` for the user scope) + `sudo systemctl
+  daemon-reload` drops the phantom from the live manager.
+- `tests/unit/deploy/test_no_cross_scope_phantom_deps.py` enforces no strong
+  crossing and pins the known ordering ones.
+
+---
+
 ## How to verify after enabling
 
 ```bash
