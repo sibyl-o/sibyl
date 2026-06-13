@@ -42,6 +42,12 @@ UNIT_DIR = REPO_ROOT / "deploy" / "systemd"
 # #1739 run). The non-festina static timer-oneshots (equities-rebalance,
 # ingest-*, pretrain-*, train) share the shape but are covered narratively in
 # the triage doc; keep this list in sync with that doc's named examples.
+#
+# Do NOT add ``sibyl-ingest-bulk`` here: despite the ``sibyl-ingest-*`` prefix it
+# is timer-LESS (operator/manual-triggered, OPS_TICKET #1740), so it has no
+# sibling ``.timer`` and would fail ``test_sibling_timer_carries_install``. Its
+# digest-hint behaviour is guarded by ``test_ticket_1740_shape_static_manual_oneshot``
+# in ``tests/unit/research/test_service_failure_digest.py`` instead.
 STATIC_TIMER_ONESHOTS = ["sibyl-festina-run", "sibyl-festina-backfill"]
 
 
