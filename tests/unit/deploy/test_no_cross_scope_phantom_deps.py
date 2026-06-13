@@ -17,12 +17,20 @@ non-oneshot inactive ⇒ failure). The symmetric trap fired in reverse on
 ``sibyl-dx-paper.service`` itself, which ``Wants=``'d the system-scope
 ``sibyl-options-{chain,data}.service``.
 
-Ordering-only ``After=`` / ``Before=`` directives are a *silent no-op*
-cross-scope and do NOT materialize a placeholder, so they don't trip the digest;
-``scripts/check_systemd_scope_crossing.py`` lints those (plus the strong ones)
-separately. This test enforces the narrow, digest-relevant invariant: no unit
-pulls a unit from the *other* manager scope into existence via a strong
-dependency directive.
+*Strong* dependency directives (the set below) always materialize a placeholder
+cross-scope, so the broad sweep enforces them for every unit. Ordering-only
+``After=`` / ``Before=`` directives were once assumed to be a silent no-op
+cross-scope — but OPS_TICKET #1741 disproved that: the system-scope
+``sibyl-retrain-mlb.service`` declared ``After=sibyl-ingest-mlb.service`` (a
+user-scope unit that *never* existed at system scope, so the ordering directive
+was the only possible source), and the system manager still materialized a
+``LoadState=not-found`` phantom that the service-failure digest ticketed. The
+broad sweep below is deliberately *not* widened to ordering directives: several
+pre-existing cross-scope ``After=``/``Before=`` crossings exist
+(``scripts/check_systemd_scope_crossing.py`` lints all of them) and each needs
+its own per-unit review. Instead the #1741 crossing gets a pinned regression
+test (``test_no_system_unit_references_user_scope_ingest_mlb``); the broad guard
+here stays focused on the strong directives, which phantom unconditionally.
 
 An ``# allow-cross-scope:`` comment cannot make a *strong* crossing safe — the
 exemption only silences the lint, while systemd still materializes the phantom —
@@ -38,9 +46,11 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 # Directives that pull the named unit into the start transaction, so a
-# cross-scope reference materializes a ``LoadState=not-found`` placeholder in the
-# referencing manager. Ordering-only ``After=``/``Before=`` do not, and are
-# linted by scripts/check_systemd_scope_crossing.py rather than enforced here.
+# cross-scope reference *unconditionally* materializes a ``LoadState=not-found``
+# placeholder in the referencing manager. Ordering-only ``After=``/``Before=``
+# can also phantom (OPS #1741), but only when the referencing unit is loaded;
+# they are linted by scripts/check_systemd_scope_crossing.py and pinned per-unit
+# rather than swept here (see the module docstring).
 _STRONG_DEPENDENCY_DIRECTIVES = frozenset(
     {"Requires", "Requisite", "Wants", "BindsTo", "PartOf", "Upholds"}
 )
@@ -134,4 +144,37 @@ def test_dx_paper_does_not_strong_depend_on_system_scope_options():
     assert not offenders, (
         "sibyl-dx-paper.service must not strong-depend on system-scope units "
         f"(OPS #1736): {offenders}"
+    )
+
+
+def test_no_system_unit_references_user_scope_ingest_mlb():
+    """Pinned OPS #1741 regression: no *system*-scope unit may name the
+    *user*-scope ``sibyl-ingest-mlb.service`` in any directive.
+
+    ``sibyl-ingest-mlb.service`` lives only in ``deploy/systemd-user/`` and never
+    existed at system scope. The system-scope ``sibyl-retrain-mlb.service`` had
+    ``After=sibyl-ingest-mlb.service`` to order itself after the daily MLB ingest
+    — but cross-scope ordering is silently lost *and* (the ordering directive
+    being the only possible source) materialized a ``LoadState=not-found``
+    phantom in the system manager that the service-failure digest ticketed.
+    Unlike #1736 this was an *ordering*, not a *strong*, crossing, so the broad
+    sweep above does not catch it; this pins it directly. The correct shape is
+    the NHL sibling — ``sibyl-ingest-nhl.service`` is itself system-scope, so
+    ``sibyl-retrain-nhl.service``'s ``After=`` resolves in-scope.
+    """
+    mod = _load_checker()
+    system_dir = _REPO_ROOT / "deploy" / "systemd"
+    offenders: list[str] = []
+    for path in sorted(system_dir.iterdir()):
+        if not (path.is_file() and path.suffix in mod.UNIT_SUFFIXES):
+            continue
+        for lineno, directive, ref, _exempt in mod.parse_unit_references(
+            path.read_text(encoding="utf-8")
+        ):
+            if ref == "sibyl-ingest-mlb.service":
+                offenders.append(f"{path.name}:{lineno} {directive}={ref}")
+    assert not offenders, (
+        "No system-scope unit may reference the user-scope sibyl-ingest-mlb.service "
+        f"(OPS #1741) — cross-scope refs materialize a not-found phantom the "
+        f"service-failure digest tickets: {offenders}"
     )
