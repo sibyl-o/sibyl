@@ -212,7 +212,7 @@ All bootstraps:
 | `sibyl-festina-analyst.timer` | timer | `daily 02:45 UTC` | Analyst revision-momentum → `analyst.json` (#43.2) |
 | `sibyl-festina-fundamentals.timer` | timer | `Sun 06:00 UTC` | FMP value/quality → `fundamentals.json` (#43.3) |
 
-> **Festina source producers must be enabled on gmk.** `sibyl-festina-run.service` reads one `data/festina/<source>.json` artifact per source in `DEFAULT_WEIGHTS` (10 sources). `sync_system_units.sh` installs the unit files but **never enables timers** — and only prints an `enable --now` hint for *newly-installed* timers, so a producer copied in an earlier sync but never enabled stays silently off. A missing artifact isn't fatal (the composite's `missing_source_policy='redistribute'` silently rescales that source's weight across the others) — so a dead producer degrades signal **without any error**. After a sync, enable the full set:
+> **Festina source producers must be enabled on gmk.** `sibyl-festina-run.service` reads one `data/festina/<source>.json` artifact per source in `DEFAULT_WEIGHTS` (10 sources). `sync_system_units.sh` installs the unit files but **never enables timers** — and only prints an `enable --now` hint for units it installs *for the first time* (newly-installed timers, and daemonized services with their own `[Install]` section), so a producer copied in an earlier sync but never enabled stays silently off. A missing artifact isn't fatal (the composite's `missing_source_policy='redistribute'` silently rescales that source's weight across the others) — so a dead producer degrades signal **without any error**. After a sync, enable the full set:
 >
 > ```bash
 > for u in v7-bootstrap uw-scoring ocaml-scoring accumulation analyst fundamentals; do
