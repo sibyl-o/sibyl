@@ -16,12 +16,14 @@ That is its intended idle state, not a failure (see
 off); flagging it would re-open a perpetual OPS_TICKET every run. We
 therefore consult ``UnitFileState`` and skip ``disabled`` / ``masked`` /
 ``static`` units — ``static`` means the unit has no ``[Install]`` block, so
-it *cannot* be ``systemctl enable``d at all. Two populations sit ``static`` +
+it *cannot* be ``systemctl enable``d at all. Three populations sit ``static`` +
 ``inactive`` on purpose: timer-driven oneshots, whose ``.timer`` carries the
 ``[Install]`` and whose ``.service`` lies dormant between scheduled fires
-(OPS_TICKET #1737: ``sibyl-equities-rebalance.service``, monthly), and
-ADR-002-deprecated daemons left deliberately ``[Install]``-less (OPS_TICKET
-#1734: ``sibyl-dx-live.service``). A ``failed`` unit is still always reported,
+(OPS_TICKET #1737: ``sibyl-equities-rebalance.service``, monthly);
+operator-triggered (manual) oneshots with no sibling ``.timer`` at all
+(OPS_TICKET #1740: ``sibyl-ingest-bulk.service``); and ADR-002-deprecated
+daemons left deliberately ``[Install]``-less (OPS_TICKET #1734:
+``sibyl-dx-live.service``). A ``failed`` unit is still always reported,
 enabled or not.
 
 Idempotent: a service that's already represented by a queued / claimed
@@ -60,17 +62,22 @@ _ONESHOT_GRACE_S = 24 * 3600.0  # within a day of the last firing → fine
 # intentional, not a failure. ``masked`` cannot run at all. ``static`` units
 # have no ``[Install]`` block by design, so ``systemctl enable`` is impossible;
 # they only run when pulled in as a dependency, started by hand, or fired by a
-# sibling ``.timer``. Two populations are ``static`` + ``inactive`` on purpose:
+# sibling ``.timer``. Three populations are ``static`` + ``inactive`` on purpose:
 #   1. Timer-driven oneshots — the dominant class (~19 units: ``sibyl-train``,
 #      ``sibyl-ingest-*``, ``sibyl-monitor``, ``sibyl-festina-run``,
 #      ``sibyl-equities-rebalance``, …). The ``.timer`` carries the ``[Install]``
 #      and is what the operator enables; the ``.service`` is ``static`` and sits
 #      ``inactive (dead)`` between scheduled fires (OPS_TICKET #1737:
 #      ``sibyl-equities-rebalance.service``, monthly).
-#   2. ADR-002-deprecated daemons left deliberately ``[Install]``-less
+#   2. Operator-triggered (manual) oneshots with NO sibling ``.timer`` — run only
+#      by hand (``systemctl start``) or pulled in as a dependency, so they sit
+#      ``inactive (dead)`` until an operator invokes them (OPS_TICKET #1740:
+#      ``sibyl-ingest-bulk.service``, NFL bulk R ingest, the lone ``sibyl-ingest-*``
+#      member that is timer-less rather than timer-driven).
+#   3. ADR-002-deprecated daemons left deliberately ``[Install]``-less
 #      (OPS_TICKET #1734: ``sibyl-dx-live``, plus ``sibyl-trader``/
 #      ``sibyl-trader-debian`` and the consumer-coupled ``sibyl-edge-scanner``).
-# Both are an intended idle state, so we skip ``static`` + ``inactive``. Do NOT
+# All three are an intended idle state, so we skip ``static`` + ``inactive``. Do NOT
 # narrow this to "non-oneshot static" or a hard-coded daemon list — that would
 # re-open a perpetual, unactionable OPS_TICKET for every scheduled oneshot in
 # (1) between fires. (A broken or disabled *timer* is a scheduling fault this
@@ -325,14 +332,19 @@ def synthesize_cause_hint(
     never enabled on gmk, so it had zero journal history to diagnose from).
 
     A ``static`` unit (no ``[Install]`` block) is special-cased so the hint
-    points at the sibling ``.timer`` rather than advising the *impossible*
-    ``systemctl enable`` — a static unit cannot be enabled at all (OPS_TICKET
-    #1738: ``sibyl-festina-backfill.service``, a timer-driven oneshot, whose
-    stale-code ticket told the operator to "Verify it's enabled"). ``is_failure``
-    already skips ``static`` + ``inactive`` (PR #908) so such a unit is not
-    ticketed in the normal flow; this branch is the defensive twin of the
-    ``disabled`` one — it keeps the exported hint honest for a direct caller,
-    and for the day someone narrows that skip.
+    explains the idle state rather than advising the *impossible* ``systemctl
+    enable`` — a static unit cannot be enabled at all (OPS_TICKET #1738:
+    ``sibyl-festina-backfill.service``, a timer-driven oneshot, whose stale-code
+    ticket told the operator to "Verify it's enabled"). The hint names all three
+    static-idle sub-classes and suggests checking a sibling ``.timer`` only
+    *conditionally*, because not every static unit has one: a manually-triggered
+    oneshot (OPS_TICKET #1740: ``sibyl-ingest-bulk.service``, NFL bulk R ingest)
+    has no timer at all, so an unconditional "check its timer" would send the
+    operator chasing a ``.timer`` that does not exist. ``is_failure`` already
+    skips ``static`` + ``inactive`` (PR #908) so such a unit is not ticketed in
+    the normal flow; this branch is the defensive twin of the ``disabled`` one —
+    it keeps the exported hint honest for a direct caller, and for the day
+    someone narrows that skip.
 
     Returns ``""`` only when the journal *has* content but matched no known
     pattern and the unit is otherwise loaded+enabled — there the operator
@@ -362,10 +374,12 @@ def synthesize_cause_hint(
         timer = unit.removesuffix(".service") + ".timer"
         return (
             f"Unit is `static` (no [Install] block) so it cannot be `systemctl enable`d. "
-            f"A static unit runs only when fired by a sibling .timer or pulled in as a "
-            f"dependency, so inactive is its intended idle state — a timer-driven oneshot "
-            f"between fires, or an ADR-002-deprecated daemon. If it should run on a "
-            f"schedule, check its timer (`systemctl is-enabled {timer}`), not the service."
+            f"A static unit runs only when fired by a sibling .timer, pulled in as a "
+            f"dependency, or started by hand — so inactive is its intended idle state: a "
+            f"timer-driven oneshot between fires, an operator-triggered (manual) oneshot, "
+            f"or an ADR-002-deprecated daemon. If it runs on a schedule, verify the "
+            f"sibling timer (`systemctl is-enabled {timer}`), not the service; a "
+            f"manual/dependency-pulled oneshot has no timer and inactive is correct."
         )
     if not journal_tail and active_state == "inactive":
         if unit_file_state.startswith("enabled"):
