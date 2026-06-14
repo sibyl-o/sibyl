@@ -109,8 +109,8 @@ Seven domains route through a shared plugin architecture. Each domain implements
 
                   MarketClient (ABC)
                         │
-      ┌─────────┬───────┼───────┬─────────┬────────┬────────┬────────┐
-      ▼         ▼       ▼       ▼         ▼        ▼        ▼        ▼
+      ┌─────────┬───────┼───────┬─────────┬────────┬────────┐
+      ▼         ▼       ▼       ▼         ▼        ▼        ▼
    Kalshi  Polymarket Alpaca  Kraken    IBKR    Public    Paper
    Client    Client   Client  Client   Client   Client   Client
       ·         ·       ·       ·         ·        ·        ·
