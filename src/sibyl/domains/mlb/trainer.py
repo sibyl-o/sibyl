@@ -195,6 +195,14 @@ class MLBModelTrainer:
         total = len(games_df)
         lock = threading.Lock()
         thread_local = threading.local()
+        # Journal heartbeat: the rich Progress bar (progress_cb) renders
+        # nothing under systemd's non-TTY journal, so a slow extraction over
+        # ~10k games looks like a silent hang and a TimeoutStartSec kill is
+        # undiagnosable from journalctl (OPS #1790). Emit ~10 logger lines
+        # across the run so progress -- and where a timeout struck -- stays
+        # visible to journalctl and the service-failure digest.
+        processed = 0
+        log_interval = max(1, total // 10)
 
         def _extract_one(row: pd.Series) -> dict[str, Any] | None:
             # One extractor per thread -- avoid cross-thread cache issues
@@ -237,10 +245,17 @@ class MLBModelTrainer:
             for future in as_completed(futures):
                 result = future.result()
                 with lock:
+                    processed += 1
                     if result is not None:
                         all_features.append(result)
                     if progress_cb:
                         progress_cb(len(all_features), total)
+                    if processed % log_interval == 0 or processed == total:
+                        logger.info(
+                            "Feature extraction progress: %d/%d games",
+                            processed,
+                            total,
+                        )
 
         skipped = total - len(all_features)
         if skipped > 0:

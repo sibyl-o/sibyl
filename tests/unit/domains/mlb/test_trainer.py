@@ -607,6 +607,43 @@ class TestExtractFeaturesBatch:
         # One game failed, so 2 out of 3 should succeed
         assert len(result) == 2
 
+    def test_emits_throttled_journal_heartbeat(self, caplog):
+        """Extraction logs throttled progress to the journal (OPS #1790).
+
+        The rich Progress bar (progress_cb) renders nothing under systemd's
+        non-TTY journal, so without an explicit logger heartbeat a slow
+        extraction looks like a hang and a TimeoutStartSec kill is
+        undiagnosable from journalctl. Assert progress lines are emitted,
+        throttled (not one-per-game), and end with an all-games line.
+        """
+        import logging
+
+        from sibyl.domains.mlb.trainer import MLBModelTrainer
+
+        games_df = _make_games_df(n_per_season=25, seasons=[2024])  # 25 games
+        db = MockDB(games_df)
+        trainer = MLBModelTrainer(db=db)
+        supporting = _make_supporting_data()
+
+        with (
+            patch("sibyl.domains.mlb.trainer.MLBFeatureExtractor") as MockExtractor,
+            caplog.at_level(logging.INFO, logger="sibyl.domains.mlb.trainer"),
+        ):
+            MockExtractor.return_value.extract.side_effect = lambda game, **kw: {"feat_a": 1.0}
+            result = trainer._extract_features_batch(games_df, supporting)
+
+        assert len(result) == 25
+        progress = [
+            r.getMessage()
+            for r in caplog.records
+            if "Feature extraction progress" in r.getMessage()
+        ]
+        # Heartbeats emitted, but throttled to ~10 lines (not one per game).
+        assert progress, "expected journal heartbeat lines during extraction"
+        assert len(progress) < 25, progress
+        # Final heartbeat reports every game processed.
+        assert any("25/25 games" in m for m in progress), progress
+
 
 class TestTuneHyperparams:
     """Test grid search tuning."""
