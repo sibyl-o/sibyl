@@ -4,6 +4,14 @@ Operator-visible todo list. Update by checking off items as they ship, not by de
 
 ---
 
+## Open — Session 2026-06-14 (pre-GA pristine sweep → post-cut follow-ups)
+
+Provenance: night-before-v1.0.0 pristine sweep. All Sibyl unit failures cleared (digest would-ticket=0); #938 fixed the retrain-equities prod→main push (exit-128) + the MLB retrain timeout; #934 train + straddle-disable applied. These three are **deliberately deferred to AFTER the GA cut** (none gates C5) and are **needs_human** (money-path / prod-git-surface), NOT `(auto-dev)`.
+
+- [ ] **GA-FU-1 (P2) — Untrack the `models/` gitignore-drift.** `models/` has ~423 TRACKED git files but the codebase assumes they're gitignored (ADR-011 PG-SoT); this perpetually dirties the gmk prod tree and aborts the deploy `git pull` — and is what made the equities retrain try to `git push origin main` model dirs from prod (the #938 root cause). Plan = `.gitignore` + `git rm --cached` PR (index-only; ~409 untrack / 14 seeds kept incl. 11 Stan posteriors), merge, deploy with the gmk pull-conflict handling. **Full 14-step runbook: `~/.claude/plans/models-untrack-post-ga-2026-06-14.md`.** Run only AFTER `gh release view v1.0.0` exists. (memory `project_pre_ga_pristine_sweep_2026-06-14`)
+- [ ] **GA-FU-2 (P2) — Earnings-aware overlay reframe** (ADR-018 P1). The standalone `earnings_straddle_strategy.ml` is ADR-017 class B (retired) AND a stub (no exit, dead FMP feed). Salvage its substrate into the sanctioned short-premium overlays: (a) fix the dead earnings feed (`scripts/earnings_calendar_service.py` FMP→Finnhub/AlphaVantage, fail-closed); (b) `covered_call_strategy.ml` — suppress writing a call across an earnings date on a HOLD (serves the `assignment_rate<25%` soak gate); (c) `csp_strategy.ml` — earnings-proximity + implied-move skip/widen of the premium threshold. Class C ⇒ no override. Draft PR opened this session (`claude/earnings-overlay-2026-06-14`); merge post-cut. (workflow `wf_be4dc694-36a`, ADR-017/018)
+- [ ] **GA-FU-3 (P3) — Volatility strategy-suite soaks** (ADR-018 P2–P4). Under ADR-017 class D, paper-soak-gated, off by default: VRP harvest (`VRPHarvestStrategy` exists), dispersion (`dispersion_strategy.ml` exists), defined-width gamma scalp (`gamma_scalp_strategy.ml` exists). Each: wire to engine surfaces → soak behind `SIBYL_ADR002_OVERRIDE` → ADR-005 asymmetry (paper→shadow auto, live needs `/promote_from_shadow`). Sequential, lower priority than GA-FU-2.
+
 ## Open — Session 2026-06-12 (PR #866 deep-dive follow-ups)
 
 Provenance: 24-agent adversarial review of PR #866 (crypto scalar-bracket leg cap, Layer 4c). Verdict MERGE_WITH_NITS, no blockers; these are the two should-fix items deferred past the merge. **Deliberately NOT `(auto-dev)`** — both touch the risk/strategy money-path (needs_human), so they are operator-scoped, not safe-path auto-merge.
