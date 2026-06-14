@@ -323,8 +323,11 @@ Do **not** mistake a *`failed`* static oneshot for the idle class above. The
 idle class is `active_state: inactive` / `sub_state: dead`; a payload of
 `{active_state: failed, sub_state: failed, unit_file_state: static}` means the
 unit **ran and failed** — `is_failure` reports `failed` unconditionally, by
-design, and that is correct (OPS_TICKET #1743: `sibyl-train.service`, the weekly
-NFL retrain, failed under its `TimeoutStartSec=1800`).
+design, and that is correct (OPS_TICKET #1743/#1762: `sibyl-train.service`, the
+weekly NFL retrain, exited non-zero in ~4 min — `Result=exit-code`, **not** the
+`TimeoutStartSec=1800` timeout the failure-class hints might suggest; see the
+NFL-retrain recurrence note at the end of this section for the real cause + its
+shipped fix).
 
 These tickets often arrive with `journal_tail: []` even though the unit really
 failed: journald is size/time-capped, and a oneshot holds `failed` until its
@@ -343,6 +346,31 @@ the exit status) and carries `result` / `exec_main_status` in the ticket payload
 so the ticket is actionable even with an empty journal. Remediation is
 unit-specific (fix the timeout/OOM/data issue, then re-run); after a clean run
 the `failed` state clears on its own.
+
+**The NFL-retrain recurrence (OPS #1743 / #1762 / #1791) is already fixed in
+code — a fresh `sibyl-train.service` ticket is deployment-lag, not a new bug.**
+Root cause: `sibyl train nfl` (the unit's `ExecStart`, no `--val-season`)
+defaulted the validation holdout to the calendar year, which leads the data by a
+full season during the NFL offseason (Jan–Aug; the season starts ~September). The
+temporal-validation split was then empty → `ValueError: Validation set is empty`
+→ **exit 1 in ~4 min, memory fine — never the 30-min timeout.** Fixed by the
+`val_season` clamp in `src/sibyl/cli/training.py` (`_clamp_val_season`, PR #806),
+hardened so a *transient* max-season-lookup `None` for a seasonal domain steps
+back one season instead of falling back to the empty calendar year (PR #934). NFL
+is covered: `nfl ∈ _COMPLETED_SEASON_QUERY` ⇒ `seasonal=True`.
+
+So an OPS ticket for `sibyl-train.service` whose `cause_hint` is the bare
+"No journal lines captured — inspect `systemctl status` directly" **and** whose
+payload lacks the `result` / `exec_main_status` keys is a **stale pre-PR-#920
+digest on gmk** reporting a **pre-PR-#934 retrain failure** — the same stale-code
+tells as the `sibyl-network-postboot` / OPS #1761 case above. Remediation is
+operational: confirm gmk's venv `sibyl` is past PR #934 (a plain `git pull` on
+gmk; the digest is itself a oneshot and re-imports `sibyl` fresh on its next
+fire), then close the ticket — the next Tuesday 04:00 retrain resolves
+`val_season` to the latest completed season and succeeds, clearing the `failed`
+state on its own. Only if a *fresh-code* digest (payload now carries `result` /
+`exec_main_status`) still reports `sibyl-train.service` failing is it a genuinely
+new cause — read `Result` per above.
 
 ---
 
