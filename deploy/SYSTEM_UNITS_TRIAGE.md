@@ -201,13 +201,23 @@ The digest's `is_failure` skips `static` + `inactive` (PR #908), so on current
 code these never file a ticket. **An OPS_TICKET for one of these units —
 payload `{sub_state: dead, active_state: inactive, unit_file_state: static}` —
 means gmk is running pre-#908 digest code.** OPS #1734 / #1737 / #1738 / #1739 /
-#1740 were all this same class. Remediation is **operational, not a code
-change**:
+#1740 / #1756 were all this same class — and #1756 re-ticketed
+`sibyl-equities-rebalance.service`, the very #1737 unit, which is the tell that
+the deploy below still has not reached gmk. Remediation is **operational, not a
+code change**:
 
-- Deploy the merged digest fix to gmk (`scripts/deploy-local.sh`, or sync
-  `sibyl-service-failure-digest.{service,timer}` **and** restart the daemons that
-  imported the stale `sibyl` package — see `.claude/rules/deployment.md`
-  "Persistent daemons run stale code after `git pull`").
+- Deploy the merged digest fix to gmk — the operative step is a plain `git pull`
+  on gmk so the venv `sibyl` source is past PR #908/#913 (those fixes changed
+  `src/sibyl/research/service_failure_digest.py`, **not** the
+  `sibyl-service-failure-digest.{service,timer}` files, so syncing the unit files
+  does nothing for the staleness). The digest is itself a `Type=oneshot`, so it
+  re-imports `sibyl` fresh on its **next** timer fire — no daemon restart needed
+  *for the digest*. (`git pull` first; `scripts/deploy-local.sh` then does the
+  `uv sync` + migrate + persistent-daemon restarts, but does not itself `git
+  pull`.) The "restart the daemons that imported the stale `sibyl` package"
+  caveat in `.claude/rules/deployment.md` is for the long-running daemons the
+  digest *reports on* — dashboard, paper-*, listener — not the digest oneshot
+  itself.
 - Then close the ticket; the unit is healthy. To confirm a timer-oneshot is
   actually firing on schedule, check its **timer**, not the service:
   `systemctl is-enabled sibyl-festina-run.timer && systemctl list-timers sibyl-festina-run.timer`.
