@@ -397,6 +397,17 @@ def synthesize_cause_hint(
     it keeps the exported hint honest for a direct caller, and for the day
     someone narrows that skip.
 
+    A ``LoadState=not-found`` unit is special-cased away from the naive "reinstall
+    the unit file" advice, because in Sibyl that state is almost always a
+    *cross-scope phantom* — a unit in the other systemd manager (system vs
+    per-user) names it in a dependency/ordering directive, materializing a
+    not-found placeholder the digest tickets — not a deleted file (OPS_TICKET
+    #1736/#1741/#1755/#1760). Reinstalling such a unit at the ticketing scope
+    would double-fire it (the #317 trap), so the hint points at the referrer and
+    ``scripts/check_systemd_scope_crossing.py`` first and keeps reinstall only as
+    the genuinely-missing fallback. ``error`` / ``bad-setting`` (a present but
+    malformed unit file) keep the fix-the-file guidance.
+
     Returns ``""`` only when the journal *has* content but matched no known
     pattern and the unit is otherwise loaded+enabled — there the operator
     should read the attached journal tail directly.
@@ -411,10 +422,44 @@ def synthesize_cause_hint(
 
     if load_state == "masked":
         return f"Unit is masked — `sudo systemctl unmask {unit}`, then enable it if it should run"
-    if load_state in ("not-found", "error", "bad-setting"):
+    if load_state == "not-found":
+        # In Sibyl a ``not-found`` unit is almost never a deleted file — it is
+        # overwhelmingly a *cross-scope phantom*: a unit in the OTHER systemd
+        # manager (system vs per-user) names this one in a dependency or ordering
+        # directive. The two managers are separate namespaces, so the reference
+        # never resolves, yet systemd still materializes a ``LoadState=not-found``
+        # / ``inactive (dead)`` placeholder in the referencing scope that this
+        # digest tickets. Every recent not-found OPS_TICKET was exactly this:
+        # #1736 (``sibyl-dx-paper`` Wants='d by the system crypto units),
+        # #1741/#1760 (``sibyl-ingest-mlb`` After='d by system
+        # ``sibyl-retrain-mlb``), #1755 (``sibyl-dx-paper`` Before='d). The
+        # remediation is to drop the cross-scope referrer (or, when the repo is
+        # already fixed and the ticket is a recurrence, sync the fix to the live
+        # manager), NEVER to install this unit at the ticketing scope — a
+        # user-scope unit installed at system scope (or vice versa) double-fires
+        # (the #317 trap). So lead with that and keep the genuinely-missing
+        # reinstall as the fallback. The old hint bare-advised "reinstall the unit
+        # file", which the triage doc had to tell operators to ignore — see
+        # ``deploy/SYSTEM_UNITS_TRIAGE.md`` §"A not-found unit that exists in the
+        # repo is a cross-scope phantom".
         return (
-            f"systemd can't load the unit (LoadState={load_state}) — reinstall the unit "
-            f"file and `systemctl daemon-reload`"
+            "Unit won't load (LoadState=not-found). In Sibyl this is almost always a "
+            "cross-scope phantom, not a deleted file: a unit in the *other* systemd scope "
+            "(system vs --user) names it in a dependency/ordering directive, which never "
+            "resolves cross-manager but still materializes this not-found stub. Check "
+            f"whether {unit} exists in the repo at the other scope (deploy/systemd/ vs "
+            "deploy/systemd-user/); if so, find the referrer with `python "
+            "scripts/check_systemd_scope_crossing.py`, drop the cross-scope reference (or, "
+            "if the repo is already fixed, sync units to the live manager), then `systemctl "
+            "daemon-reload` — do NOT reinstall it at this scope (double-fires it, #317). "
+            "Only if it is genuinely absent everywhere: reinstall the unit file + "
+            "`systemctl daemon-reload`."
+        )
+    if load_state in ("error", "bad-setting"):
+        return (
+            f"systemd can't load the unit (LoadState={load_state}) — the unit file is "
+            f"present but malformed; fix the unit file (or reinstall) and `systemctl "
+            f"daemon-reload`"
         )
     if unit_file_state == "disabled":
         return (
