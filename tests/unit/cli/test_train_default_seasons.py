@@ -286,6 +286,27 @@ def test_resolve_max_completed_season_unsupported_domain() -> None:
     assert _resolve_max_completed_season("equities") is None
 
 
+def test_sports_domains_are_seasonal_for_offseason_clamp() -> None:
+    """NFL/MLB/NHL must be flagged seasonal so the offseason val_season clamp
+    steps back a season for them.
+
+    The clamp only applies the offseason step-back to domains the dispatcher
+    flags seasonal — `seasonal=domain in _COMPLETED_SEASON_QUERY` in
+    `train_impl`. NFL is the unit that actually recurs (OPS #1743/#1762/#1791:
+    `sibyl-train.service` = `sibyl train nfl`), yet its training path is inline
+    in `train_impl` (no mockable `_train_nfl`), so the other regression tests
+    here exercise the shared clamp via the MLB/NHL seam and the pure resolver.
+    None of them fail if a refactor drops a domain from `_COMPLETED_SEASON_QUERY`
+    — which would silently revert that domain to `seasonal=False`, i.e. back to
+    the empty-calendar-year fallback that emptied the validation split and
+    crashed the retrain (`ValueError: Validation set is empty` → exit 1). Pin the
+    membership so that regression is caught here instead of on a 04:00 Tuesday.
+    """
+    from sibyl.cli.training import _COMPLETED_SEASON_QUERY
+
+    assert {"nfl", "mlb", "nhl"} <= set(_COMPLETED_SEASON_QUERY)
+
+
 def test_offseason_clamps_val_season_and_window(monkeypatch) -> None:
     """The regression (driven via the MLB path since the clamp lives in shared
     train_impl code): an offseason calendar year 2026 with data only to 2025
