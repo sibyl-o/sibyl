@@ -117,12 +117,21 @@ json.dump(r, open("models/registry.json", "w"), indent=2)
 print(f"Registered {entry['path']} as candidate")
 PYEOF
 
-    # Phase 4: ADR-011 Phase 1 — registry.json is gitignored + PG is the
-    # registry source of truth, so do not commit it. (The model dir is
-    # gitignored too.) Auto-commit the rest via the safety-railed helper.
-    "$REPO/deploy/claude-routines/auto_commit.sh" \
-        "Auto-retrained equities_v9_$DATE (candidate); IC ratio vs v7 in log $LOG" \
-        "models/equities_v9_$DATE" 2>&1 | tee -a "$LOG"
+    # Phase 4: ADR-011 — PG is the registry source of truth. The train step
+    # above already registered the candidate in Postgres; the model dir is
+    # served from gmk's local disk. We deliberately do NOT git-commit/push the
+    # model artifacts from prod:
+    #   1. Pushing model dirs to origin/main from gmk is the prod↔main
+    #      divergence ADR-011 explicitly ended (registry → PG cutover).
+    #   2. The auto_commit path FAILED the whole retrain (exit 128,
+    #      "git --local: not inside a git repository") on a transient .git state
+    #      *after* a successful train+promote — turning a green retrain into a
+    #      false unit failure that ticketed the service-failure digest. A
+    #      best-effort artifact commit must never fail the job that produced it.
+    # The earlier comment here claimed the model dir was gitignored; it is not
+    # (423 model files are tracked), so auto_commit would have actually pushed
+    # it. Untracking model artifacts is the separate models/-gitignore cleanup.
+    echo "[retrain] registered equities_v9_$DATE in PG (candidate); model dir kept on local disk, not committed (ADR-011 PG-SoT)" | tee -a "$LOG"
   else
     echo "[retrain] not promoting; new model kept at $NEW_MODEL_DIR for inspection"
   fi
