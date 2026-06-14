@@ -9,8 +9,8 @@
 #   scripts/new-claude-session.sh <tag> [base-branch]
 #
 # Examples:
-#   scripts/new-claude-session.sh dashboard           # off main
-#   scripts/new-claude-session.sh audit main          # off main, explicit
+#   scripts/new-claude-session.sh dashboard           # off origin/main (fetched, default)
+#   scripts/new-claude-session.sh audit main          # off LOCAL main, explicit
 #   scripts/new-claude-session.sh hotfix origin/main  # off latest origin/main
 #
 # Creates:
@@ -23,12 +23,16 @@
 set -euo pipefail
 
 tag="${1:-}"
-base="${2:-main}"
+# Default base is origin/main, not local main: the primary checkout is
+# session-read-only and nobody owns a `git pull` on it, so local main drifts
+# behind origin (63 commits, this session) and every worktree forked off it
+# silently inherits stale code. Pass an explicit base (e.g. `main`) to override.
+base="${2:-origin/main}"
 
 if [[ -z "$tag" ]]; then
     echo "usage: new-claude-session.sh <tag> [base-branch]" >&2
     echo "  <tag>: short slug (alphanumeric + dash), e.g. 'dashboard' or 'audit-2'" >&2
-    echo "  [base-branch]: branch to fork from (default: main)" >&2
+    echo "  [base-branch]: branch to fork from (default: origin/main, auto-fetched)" >&2
     exit 2
 fi
 
@@ -60,6 +64,11 @@ if [[ -e "$worktree_dir" ]]; then
 fi
 
 cd "$main_repo"
+# Freshen origin so the default base (origin/main) is current. Best-effort:
+# offline → fall back to whatever origin ref we already have. fetch is read-only
+# (the session guards allow it). Parity with the dispatch worker, which already
+# bases off origin/main for exactly this reason.
+git fetch origin --quiet 2>/dev/null || true
 if git show-ref --verify --quiet "refs/heads/$branch_name"; then
     echo "ERROR: branch already exists: $branch_name" >&2
     echo "       pick a different tag or delete the existing branch first" >&2
