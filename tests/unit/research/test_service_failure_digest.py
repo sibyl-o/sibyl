@@ -593,6 +593,15 @@ class TestSynthesizeCauseHint:
         # The redundant/circular "verify it's enabled" wording is gone here —
         # we already reported the unit is enabled.
         assert "is-enabled" not in hint
+        # OPS_TICKET #1785 (the same unit's THIRD recurrence): the remediation is
+        # an operator action on the deploy host, not a repository change. The hint
+        # must say so explicitly and tell a worker that can't run host commands to
+        # hand off rather than close it with a code PR — otherwise the ticket is
+        # "resolved" while the unit stays dead and re-fires next digest cycle.
+        low = hint.lower()
+        assert "operator action on the host" in low
+        assert "hand this off" in low
+        assert "not a repository change" in low
 
     def test_enabled_runtime_but_never_started(self) -> None:
         # `enabled-runtime` (transient enable) is the same actionable case.
@@ -959,6 +968,11 @@ class TestGatherFailuresEnrichment:
         # The blank-ticket defect is fixed: cause_hint is now actionable.
         assert f.cause_hint
         assert "enable" in f.cause_hint.lower()
+        # OPS_TICKET #1785 (this unit's third recurrence, same payload shape):
+        # the synthesized cause routes it as an operator-host action with no code
+        # fix, so a worker hands off instead of closing it with a surfacing PR.
+        assert "operator action on the host" in f.cause_hint.lower()
+        assert "hand this off" in f.cause_hint.lower()
 
         payload = f.to_payload()
         assert payload["cause_hint"]
