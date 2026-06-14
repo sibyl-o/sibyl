@@ -296,10 +296,19 @@ record + `post_boot_sanity.sh` raise the alarm, not a unit failure, by design.)
 
 **An OPS_TICKET for one of these — payload `{is_oneshot: true, active_state: inactive,
 sub_state: dead, unit_file_state: enabled, journal_tail: []}` — means gmk is running
-a pre-#1742 digest.** Remediation is **operational, not a code change**: deploy the
-merged digest fix and restart `sibyl-service-failure-digest` (see the `static`
-section above and `.claude/rules/deployment.md` "Persistent daemons run stale code
-after `git pull`"), then close the ticket — the unit ran fine at boot.
+a pre-#1742 digest** (OPS #1761 re-ticketed `sibyl-network-postboot` this way: its
+`cause_hint` was the pre-#909 "verify it's enabled" generic text, and the payload
+lacked the `result` / `exec_main_status` keys PR #920 added — both tells of stale
+code). Remediation is **operational, not a code change**: a plain `git pull` on gmk so
+its venv `sibyl` is past the OPS #1742 fix, which changed
+`src/sibyl/research/service_failure_digest.py` (Python), **not** the
+`sibyl-service-failure-digest.{service,timer}` files — so syncing the unit files does
+nothing for the staleness. The digest is itself a `Type=oneshot` (daily timer), so it
+re-imports `sibyl` fresh on its **next** fire — no daemon restart needed *for the
+digest* (the "Persistent daemons run stale code after `git pull`" rule in
+`.claude/rules/deployment.md` is for the long-running daemons the digest *reports on*
+— dashboard, paper-*, listener — not the digest oneshot itself). Then close the ticket
+— the unit ran fine at boot.
 
 ## A `failed` `static` oneshot IS a real failure — read `Result`, not the empty journal
 
