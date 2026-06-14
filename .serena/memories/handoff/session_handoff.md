@@ -1,51 +1,28 @@
-# Session Handoff — v1.0.0 GA-cut prep + doc-sync + PR-backlog triage (2026-06-07 → 2026-06-12)
-
-> ⚠ This file was twice reverted to a stale 2026-06-04 baseline by a parallel
-> dashboard-audit session sharing `.serena/` (a `git checkout`/commit there clobbers
-> uncommitted memory writes). Rewritten 2026-06-12. If it reverts again, the durable
-> record is the home auto-memory index (`~/.claude/projects/-Users-dro-rice-sibyl/memory/MEMORY.md`)
-> + `docs/SESSION_LOG.md` 2026-06-10 entry.
+# Session Handoff — eve of v1.0.0: digest-spiral kill + pre-GA pristine sweep + vol ADRs + dev-infra refresh (2026-06-13/14)
 
 ## TL;DR
-Drove Sibyl to the **v1.0.0 GA cut line** (ADR-006, target **Mon 2026-06-15**). **11/12
-mechanical gates PASS; C5 (30-day soak) is the only open gate — pure calendar, matures
-~6/15.** Built the release scorecard, closed C3, hardened the freeze, durably fixed gmk
-drift, ran two `/sync` passes, and triaged the PR backlog under freeze discipline.
+The night before the **v1.0.0 GA cut** (ADR-006, **Mon 2026-06-15**). **C5 (30-day soak) is the only open gate — pure calendar, matures ~6/15;** all mechanical gates pass. This session: killed the service-failure-digest over-ticketing spiral, swept gmk to **pristine (digest would-ticket=0)**, shipped the options/vol-strategy ADRs, and fixed the daily git-flow friction. Nothing touched the trading path or the soak. Prior handoff archived → `mem:handoff/_archive/session_handoff_2026-06-07_12_ga-cut-prep`.
 
-## GA gate state (verified live on gmk)
-- **C1** WARN-by-design (`0.4.x-dev`; release.sh bumps to 1.0.0 at the cut)
-- **C2/C3** ✅ closed (#820 ledger; P1-5 env split #817)
-- **C4** ✅ halt-free streak 7/7 (recon-latch root cause #668+#806)
-- **C5** ⏳ ONLY open gate — calendar, ~6/15
-- **C6–C12** ✅ PASS (C10 OpenAPI 117=117; C12: halts=0, 7 risk gates clear, shadow=`equities_v8_use_meta_features`)
-- Measuring stick: **`just release-check`** (`scripts/verify_release_criteria.sh`).
-- **Cut is landmine-free** (verified): `release.sh v1.0.0` sound — one `[Unreleased]`, zero pre-existing `[1.0.0]`, notes-extraction OK, signing config present. Sole operator step: `git pull --ff-only origin main` before running it. Post-cut: `pyproject → 1.1.0-dev`, ADR-006 Accepted→Met.
+## The cut (unchanged, still landmine-free)
+`release.sh v1.0.0` on Mon 6/15. Sole operator step: `git pull --ff-only origin main` first. Post-cut: `pyproject → 1.1.0-dev`, ADR-006 Accepted→Met. Measuring stick: `just release-check`.
 
-## Shipped this session (merged to origin/main)
-- **Release machinery:** #816 scorecard + just recipe; #827 two-layer portal auth + C12 fixes; **#831** ultra-review hardening (8 false-PASS classes closed).
-- **C3 / env split:** #817 `/etc/sibyl/env.backup-only` (closes the 2026-05-13 102-unit outage class); #820 postmortem ledger.
-- **CHANGELOG/soak:** #819 `[Unreleased]` backfill + release.sh collision fix; #818 v8c soak metric provenance.
-- **/loop TODO reconciliation:** #833 (AD-1..20), #834 (P2-D tests), #836 (C-criteria), #837 (LV-2 xlang parity).
-- **Autodev freeze knob:** #846 `SIBYL_AUTODEV_REQUEST_MERGE_APPROVAL=0` (PRs opened, no merge nudge).
-- **Settlement hardening:** #847 flock both shared sinks + pipe-safe `_normalize_key`.
-- **gmk drift fix (durable):** #856 gitignored runtime-state + removed `equities_v8b`; #857 skip-worktree bootstrap + autopilot-retrain exit-127 fix. See `mem:reference_gmk_git_runtime_state_architecture`.
-- **Sentry:** #814 activated on gmk (`sentry_initialized environment=gmk-prod`).
-- **/sync pass 1 (#859):** SESSION_LOG 2026-06-10 GA-cut entry + CLAUDE.md/SESSION_LOG stats refresh.
-- **/sync pass 2 (#893):** drift fixes — CLAUDE.md (+`exchanges/bybit/`, 5 Module Map rows compat/orchestration/pricing/push/tracking, deploy 398→407, README list 20→~49), README/deploy unit counts→407, scripts/README (+verify_release_criteria.sh +git_skip_worktree_seeds.sh), KEY_CLASSES (+observability.py Sentry, +settlement_outcome_projector), TODOS reconciliation.
+## Shipped this session (all merged green to origin/main, HEAD ~3a0679ba)
+- **Digest spiral (root cause = gmk stale code):** #917/#919/#920/#927/#933/#932/#936 (judge oneshots by `Result` not age; Result-based + cross-scope-phantom cause_hints; don't-ticket not-found phantoms); #937 closed (superseded).
+- **Pre-GA pristine sweep:** **#938** (equities retrain exit-128 = it `git push origin main`'d model dirs from prod after a successful train+promote → dropped the call; + MLB `TimeoutStartSec` 30m→2h); #934 (train offseason empty-val clamp); #935 (copy-trade silent-IPC fix); straddle disabled (ADR-002 not on allowlist). gmk `--failed` = only non-Sibyl openipmi.
+- **Vol-strategy ADRs:** **#939** — ADR-017 (options taxonomy amending ADR-002 §1: making + naked-long-into-events stay retired; overlays + defined-risk relative-value paper-soak-gated) + ADR-018 (vol suite roadmap) + ADR-index refresh + 3 TODOS. **#940 (DRAFT, post-cut)** earnings-aware overlay (ADR-018 P1: FMP feed v3→stable fix + covered_call earnings-block + csp event-risk widening).
+- **Autodev triage:** #941/#942/#943 merged — complementary to #938/#934 (non-fatal bookkeeping / MLB heartbeat / train triage-doc+test).
+- **Dev-infra refresh:** **#944** — `_claude_git_pretool.sh` resolves the git command's *effective* worktree, so **worktree commits run with NO `SIBYL_ALLOW_MAIN_GIT=` prefix** (primary still blocked); + `new-claude-session.sh` defaults to `origin/main`+fetch; + CLAUDE.md `-F`/`--body-file` conventions. Live edit: `~/.claude/hooks/block-sed.sh` relaxed to in-place-only. **Primary pulled → the fix is LIVE this machine forward.**
 
-## PR-backlog triage (freeze discipline; user owns autodev/dashboard PRs)
-- **Merged #865** — sports-dashboard display fix (drops fake +4900% EV, stale-LIVE games; audit findings #6/7/8). Freeze-safe.
-- **Closed #881/#882/#889** — stale `[needs-human]` recon-escalation investigation docs (their merge-maps already executed: #861/#862/#863/#867/#868 merged).
-- **Backlog drained further by parallel session 6/12:** **#905** (OCaml engine extension — Incremental live-risk, futures term-structure, perp risk+gates, pricing invariants; 23 files) MERGED; **#854** (killswitch-investigator dedup) CLOSED; #902/#903/#904 (supervisor/digest/freshness OPS fixes) merged.
-- **Still OPEN:** **#866** (NEW live risk gate Layer 4c, crypto bracket-leg cap — trading-path, **held post-cut**, resets C5 if merged); **#906** (architect test de-flake — freeze-safe, ready).
+## Post-cut automation (armed + end-to-end verified)
+Local launchd **`com.sibyl.gmk-postcut-deploy`** (cloud schedules can't reach gmk's LAN): waits hourly for the `v1.0.0` tag on origin, then ff-deploys origin/main to gmk + `uv sync` + self-removes. See `reference_gmk_postcut_deploy_job` in the Mac auto-memory. Verified: gate, dry-run, gmk reach, `uv`/`git`/post-merge-hook via the exact SSH path.
 
-## Open / next
-- **Mon 6/15 = the cut.** Two GA-cut crons armed + verified: Sat 6/13 09:07 ET gate check, Mon 6/15 08:37 ET GO/NO-GO preflight.
-- **Post-cut merges:** #866 (risk gate), and #906 if not already landed.
-- **Parked Serena hygiene (collision-blocked):** `plans/_index.md` backfill (8 May plans) + remove 2 landed `.claude/handoff/` dirs (2026-05-10, 2026-05-17) — waiting on the parallel session to release the shared store.
-- **3 system-scope trainer failures** (sibyl-train/retrain-mlb/retrain-nhl, $HOME-unset PATH-127) — fix in autodev branch, no C5 impact.
+## Open / next (ALL post-cut — none gates C5)
+- **#940** earnings overlay (draft) → merge after the cut.
+- **GA-FU-1** `models/` untrack — 423 tracked files (the gitignore-drift behind the #938 prod→main push). Runbook: `~/.claude/plans/models-untrack-post-ga-2026-06-14.md`.
+- **GA-FU-3 / ADR-018 P2–P4** vol soaks (VRP, dispersion, gamma-scalp — modules exist, benched).
+- **Dev-infra bigger-bets:** de-vacuum the lookahead-leakage xfail test, torch-shard coverage gap, `gh pr merge` reflex hook, CI+Test workflow merge. Plan: `~/.claude/plans/dev-infra-refresh-2026-06-14.md`.
+- The gmk-postcut-deploy job will auto-ship #941/#942 (+ all main) to gmk on the cut.
 
 ## Key references
-- `mem:reference_gmk_git_runtime_state_architecture` · `mem:core/project_overview`
-- ADR-006 `docs/adr/006-v1.0-ga-readiness.md`; runbook `docs/runbooks/v1.0-release.md`
-- `docs/SESSION_LOG.md` 2026-06-10 entry; `~/.claude/projects/-Users-dro-rice-sibyl/memory/MEMORY.md`
+- `mem:reference_gmk_git_runtime_state_architecture` · `mem:core/project_overview` · `mem:systems/options-platform-research`
+- ADR-006/017/018 in `docs/adr/`; `docs/SESSION_LOG.md` 2026-06-13/14 entry; home auto-memory `~/.claude/projects/-Users-dro-rice-sibyl/memory/MEMORY.md`
