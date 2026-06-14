@@ -485,11 +485,28 @@ def synthesize_cause_hint(
             # fine; it just needs starting. Don't tell the reader to "verify
             # it's enabled" (we already report UnitFileState=enabled) — give the
             # actual remediation so the ticket is resolvable in one command.
-            # (OPS_TICKET #1735: sibyl-dx-paper-earnings-straddle.service.)
+            #
+            # This is an OPERATOR action on the deploy host, not a repository
+            # change: no code edit starts an opted-in-but-stopped unit. The same
+            # unit has self-ticketed three times — OPS_TICKET #1713 → #1735 →
+            # #1785, all ``sibyl-dx-paper-earnings-straddle.service`` (a
+            # legitimately system-scope DX paper book: it ``Wants=`` the
+            # system-scope options-chain/data + earnings-calendar producers, so
+            # it cannot move to user scope without re-creating the #1736
+            # cross-scope phantom). Each prior pass refined this hint but the
+            # unit stayed dead because nobody ran the one host command. So the
+            # hint now says so outright: a worker that cannot run host commands
+            # should HAND OFF, not ship another surfacing-only PR and close the
+            # ticket — closing it without starting the unit only re-fires a fresh
+            # ticket next digest cycle (the dedup spans open tickets only).
             return (
                 f"Unit is enabled but has never started (inactive/dead, empty journal) — "
-                f"likely `systemctl enable` without `--now`. Start it: "
-                f"`sudo systemctl start {unit}`. If it then fails, check "
+                f"likely `systemctl enable` without `--now`. Start it on the deploy host: "
+                f"`sudo systemctl start {unit}`. This is an operator action on the host, "
+                f"not a repository change — no code edit starts an opted-in-but-stopped "
+                f"unit, so if you cannot run host commands, hand this off rather than "
+                f"closing it with a code PR (closing it while the unit stays dead only "
+                f"re-fires the ticket). If it then fails to start, check "
                 f"`systemctl status {unit}` and that its ExecStart binary is built/present."
             )
         return (
