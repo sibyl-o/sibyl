@@ -620,10 +620,33 @@ class TestSynthesizeCauseHint:
         assert "masked" in hint.lower()
         assert "unmask" in hint.lower()
 
-    def test_not_found_unit(self) -> None:
-        props = {"ActiveState": "inactive", "LoadState": "not-found"}
-        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-foo.service")
-        assert "daemon-reload" in hint.lower()
+    def test_not_found_unit_flags_cross_scope_phantom(self) -> None:
+        # A not-found unit in Sibyl is almost always a cross-scope phantom, not a
+        # deleted file (OPS #1736/#1741/#1755/#1760). The hint must steer the
+        # operator to the referrer and warn against reinstalling at the wrong
+        # scope (which double-fires — #317), not bare-advise "reinstall".
+        props = {"ActiveState": "inactive", "LoadState": "not-found", "UnitFileState": ""}
+        hint = synthesize_cause_hint(
+            props=props, journal_tail=[], unit="sibyl-ingest-mlb.service"
+        ).lower()
+        assert "cross-scope" in hint
+        assert "check_systemd_scope_crossing" in hint
+        assert "do not reinstall" in hint
+        assert "sibyl-ingest-mlb.service" in hint
+        # The genuinely-missing reinstall fallback is preserved.
+        assert "daemon-reload" in hint
+
+    def test_load_error_unit_advises_fixing_unit_file(self) -> None:
+        # ``error`` / ``bad-setting`` mean the unit file is present but malformed —
+        # distinct from ``not-found`` (a phantom), so keep the fix/reinstall hint.
+        for state in ("error", "bad-setting"):
+            props = {"ActiveState": "inactive", "LoadState": state}
+            hint = synthesize_cause_hint(
+                props=props, journal_tail=[], unit="sibyl-foo.service"
+            ).lower()
+            assert state in hint
+            assert "daemon-reload" in hint
+            assert "malformed" in hint
 
     def test_empty_journal_no_state_info_still_actionable(self) -> None:
         # Even with nothing else to go on, never return blank for an empty journal.

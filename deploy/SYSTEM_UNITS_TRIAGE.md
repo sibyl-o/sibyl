@@ -250,13 +250,20 @@ then tickets. This holds for **strong** deps (`Wants=`/`Requires=`/… — OPS #
 `sibyl-dx-paper.service`) **and** ordering deps (`After=`/`Before=` — OPS #1741,
 `sibyl-ingest-mlb.service`, which the system-scope `sibyl-retrain-mlb.service`
 ordered `After=` cross-scope; the user-scope unit never existed at system scope,
-so the ordering directive was the only possible source).
+so the ordering directive was the only possible source). A **recurrence** of a
+not-found ticket for a unit already fixed at HEAD (OPS #1760 re-fired #1741's
+`sibyl-ingest-mlb.service` after #918 landed) is the *stale-deploy* case below,
+not a new defect — confirm with `git grep <unit> deploy/systemd*` (only a comment
+should remain) and `scripts/check_systemd_scope_crossing.py` (no crossing), then
+just sync the live manager.
 
-- **Triage:** the cause_hint says "reinstall the unit file" — *ignore it*. Do
-  **not** install the unit at the other scope. Find the **referrer** (the unit
-  in the *other* scope that names it) and remove or co-scope the cross-scope
-  reference. `python3 scripts/check_systemd_scope_crossing.py` lists every such
-  crossing. (Correct shape: order against a *same-scope* sibling — e.g.
+- **Triage:** the cause_hint now names this cross-scope phantom directly and
+  warns against reinstalling at the wrong scope (OPS #1760 — it no longer
+  bare-advises "reinstall the unit file", which this section used to tell you to
+  ignore). Do **not** install the unit at the other scope. Find the **referrer**
+  (the unit in the *other* scope that names it) and remove or co-scope the
+  cross-scope reference. `python3 scripts/check_systemd_scope_crossing.py` lists
+  every such crossing. (Correct shape: order against a *same-scope* sibling — e.g.
   `sibyl-retrain-nhl.service` → system-scope `sibyl-ingest-nhl.service` — or rely
   on the daily ingest timer's wall-clock cadence, as `sibyl-retrain-mlb.service`
   now does.)
