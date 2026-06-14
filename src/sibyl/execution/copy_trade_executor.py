@@ -654,7 +654,12 @@ class CopyTradeExecutor:
                     self._positions[token_id] = qty
                     logger.debug("IPC sync: added position %s=%d from OCaml", token_id[:10], qty)
         except Exception:
-            pass
+            # Best-effort DX position sync — positions.json is routinely absent
+            # when the OCaml DX engine isn't running, so this stays at debug to
+            # avoid log spam. exc_info captures the cause instead of a silent
+            # `pass` swallowing it (a malformed payload would otherwise be
+            # invisible).
+            logger.debug("IPC position sync failed for %s", pos_path, exc_info=True)
 
     def on_copy_settlement(self, token_id: str, entry_price: int, outcome: bool) -> None:
         """Track edge capture and accumulate daily PnL after settlement."""
