@@ -1034,20 +1034,40 @@ def _clamp_val_season(
     requested: int | None,
     now_year: int,
     max_completed: int | None,
+    *,
+    seasonal: bool = False,
 ) -> int:
     """Resolve the default validation season.
 
     An explicit ``--val-season`` passes through untouched. Otherwise default
     to the calendar year but never advance past the latest season with
     completed data (``max_completed``) — the NFL offseason calendar year has
-    no games, which would empty the temporal-validation split. When the data
-    max is unknown (non-sports domain or DB down) keep the calendar year.
+    no games, which would empty the temporal-validation split.
+
+    When the data max is unknown the fallback depends on the domain. For a
+    non-seasonal domain (non-sports, or a domain with no data-max lookup) keep
+    the calendar year. For a ``seasonal`` sports domain, ``max_completed`` comes
+    from a separate best-effort DB query (``_resolve_max_completed_season``)
+    that can return ``None`` on a *transient* failure — a connection blip / pool
+    contention at the 04:00 weekly-retrain window — even when the trainer's own
+    later data load succeeds. Falling back to ``now_year`` there re-creates the
+    exact offseason failure this clamp exists to prevent: the calendar year
+    leads the data by a season through the offseason, so its temporal-validation
+    split is empty (``ValueError: Validation set is empty`` → exit 1;
+    OPS_TICKET #1743/#1762, the sibyl-train.service NFL weekly retrain, which
+    failed in ~4 min after a transient max-season lookup returned ``None`` mid
+    offseason). Step back one season instead: an established league always has
+    completed games for the prior year, so a transient lookup failure degrades
+    to a stale-but-valid split rather than crashing the retrain. The next run,
+    with the lookup succeeding, resolves cleanly via ``max_completed``. A crash
+    that produces no model is strictly worse than a one-run-stale split that
+    self-corrects.
     """
     if requested is not None:
         return requested
     if max_completed is not None:
         return min(now_year, max_completed)
-    return now_year
+    return now_year - 1 if seasonal else now_year
 
 
 def train_impl(
@@ -1162,7 +1182,15 @@ def train_impl(
 
     _now_year = datetime.now(UTC).year
     _val_was_explicit = val_season is not None
-    val_season = _clamp_val_season(val_season, _now_year, _resolve_max_completed_season(domain))
+    val_season = _clamp_val_season(
+        val_season,
+        _now_year,
+        _resolve_max_completed_season(domain),
+        # Sports domains (those with a completed-season query) have an offseason
+        # where the calendar year has no games; a transient None from the lookup
+        # must not fall back to that empty-split year. See _clamp_val_season.
+        seasonal=domain in _COMPLETED_SEASON_QUERY,
+    )
     if not _val_was_explicit and val_season != _now_year:
         console.print(
             f"[dim]val_season clamped to latest completed season "
