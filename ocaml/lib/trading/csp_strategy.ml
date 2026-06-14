@@ -28,6 +28,9 @@ type config =
   ; max_csp_per_sector : int     (** Max concurrent CSPs per GICS sector, default 2 *)
   ; festina_max_age_hours : float (** Conviction IPC staleness threshold, default 168.0 (1wk) *)
   ; require_festina : bool       (** When true, refuse CSPs if IPC missing/stale. Default true. *)
+  ; earnings_premium_mult : float (** Premium-floor multiplier applied when a confirmed earnings
+                                      date falls inside the put's tenor — event-risk widening
+                                      (ADR-018 P1). Default 1.5; set 1.0 to disable. *)
   }
 
 let default_config =
@@ -44,6 +47,7 @@ let default_config =
   ; max_csp_per_sector = 2
   ; festina_max_age_hours = 168.0
   ; require_festina = true
+  ; earnings_premium_mult = 1.5
   }
 
 type csp_position =
@@ -71,6 +75,24 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
     let _stale = Stale_position_sweeper.purge_by_field
       ~active:active_csps ~get_opened_at:(fun p -> p.opened_at)
       ~max_age_days:Stale_position_sweeper.default_max_age_days () in
+    (* ADR-018 P1: earnings calendar for event-risk premium widening. When a
+       name has a confirmed earnings date inside the chosen put's tenor, require
+       a richer premium (config.earnings_premium_mult ×) — sell the put only if
+       paid for the gap risk. Fail-open: a missing/empty calendar widens nothing
+       (a dead feed degrades to base behaviour, never freezes the book). *)
+    let today = Date.today ~zone:Time_float.Zone.utc in
+    let earnings_days : (string, int) Hashtbl.t =
+      let tbl = Hashtbl.create (module String) ~size:32 in
+      (match Sibyl_ipc.Bridge.read_earnings_calendar bridge with
+       | Ok (Some cal) ->
+         List.iter cal.earnings ~f:(fun e ->
+           try
+             let days = Date.diff (Date.of_string e.date) today in
+             if days >= 0 then Hashtbl.set tbl ~key:e.ticker ~data:days
+           with _ -> ())
+       | _ -> ());
+      tbl
+    in
     (* Read options market data (UW/FMP signals per ticker) *)
     let market_data : (string, Sibyl_ipc.Message.options_market_data) Hashtbl.t =
       let tbl = Hashtbl.create (module String) ~size:32 in
@@ -188,9 +210,19 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                 | [] -> acc
                 | best :: _ ->
                   let premium_cents = Float.to_int (best.bid *. 100.0) in
-                  if premium_cents < config.min_premium_cents then acc
+                  let expiry_date = Date.of_string best.expiry in
+                  (* ADR-018 P1: event-risk widening. If earnings falls inside
+                     this put's tenor, require premium ≥ base × mult — otherwise
+                     the gap risk isn't paid for, so skip. *)
+                  let eff_min_premium_cents =
+                    match Hashtbl.find earnings_days ticker with
+                    | Some d when d <= Date.diff expiry_date today ->
+                      Float.to_int
+                        (Float.of_int config.min_premium_cents *. config.earnings_premium_mult)
+                    | _ -> config.min_premium_cents
+                  in
+                  if premium_cents < eff_min_premium_cents then acc
                   else begin
-                    let expiry_date = Date.of_string best.expiry in
                     let sig_ = Strategy_intf.{
                       instrument = Option {
                         underlying = ticker;
