@@ -184,6 +184,15 @@ dashboards switched to money-truth sources, and the autonomous dev loop
   trilogy** (#759/#763/#767); **integration gate on a real psycopg2
   connect** (#769); **per-module timeout(120) for Rscript/torch import
   flakes** (#629).
+- **Equities retrain pushed model dirs to `origin/main` from prod** (#938)
+  — the Phase-4 `auto_commit` `git push`ed the model dir after a successful
+  train+promote and died exit-128, ticketing the digest; dropped the call
+  (PG is the registry SoT, ADR-011). Same PR raised the MLB retrain
+  `TimeoutStartSec` 30m→2h (feature extraction overran). NFL retrain
+  offseason empty-val-split clamp (#934); copy-trade silent IPC-sync
+  failure now logged (#935). Autodev follow-ups: all post-training
+  bookkeeping non-fatal (#941), MLB extraction journal heartbeat (#942),
+  train triage-doc + seasonal-clamp regression test (#943).
 
 ### Security
 
@@ -215,6 +224,14 @@ production outage); documenting them keeps the soak record honest:
   from a contaminated MESM26 leg; contained in #792 (excluded residual,
   ledger soak green). Shadow accounting only — no money at risk; not
   related to the recon halts above.
+- **Service-failure-digest over-ticketing spiral (2026-06-13/14).** A flood
+  of OPS_TICKETs (#1734→#1787) traced to gmk running stale digest code
+  (deploy lag outran the daily oneshot), not new failures. The digest now
+  judges oneshots by `Result` not age, synthesizes honest Result-based +
+  cross-scope-phantom cause_hints, and skips not-found phantoms
+  (#917/#919/#920/#927/#932/#933/#936); post-deploy the entire
+  false-positive class drained (digest would-ticket=0). Operator hygiene
+  only — no capital at risk, no production outage.
 
 Carried from the 2026-05-25 snapshot: halt-panel PG join (P0-A),
 ibgateway `Restart=always` (P0-B), stat-card.js delta escape XSS (P0-C),
@@ -237,6 +254,14 @@ v8c canary absolute venv python (#358), `SIBYL_DATA_DIR` lazy resolution
   training (`MemoryMax=30G`).
 - **~94 dependency bumps** rolled up via dependabot (semver-major held:
   pandas 3.x blocked by river's `<3` pin).
+- **No-prefix worktree git commits** (#944) — the PreToolUse guard resolves
+  the git command's *effective* worktree (`git -C <path>` / `cd <path> &&`)
+  so worktree commits run without a `SIBYL_ALLOW_MAIN_GIT=` prefix while the
+  primary checkout stays read-only (41/41 guard regression tests); also
+  closed a latent hole where a `-C <path>` token let `git -C <main> commit`
+  slip the block. `block-sed` hook relaxed to in-place-only;
+  `new-claude-session.sh` defaults to `origin/main` + fetch. Local launchd
+  post-cut gmk-deploy job (gated on the `v1.0.0` tag).
 
 ### Documentation
 
@@ -248,6 +273,10 @@ v8c canary absolute venv python (#358), `SIBYL_DATA_DIR` lazy resolution
 - **Runbooks**: ADR-011 registry-PG cutover, ADR-013 MtM ledger,
   unit-drift cleanup, cross-domain priors, restore-from-backup env-split
   step (#817).
+- **ADR-017** (options strategy taxonomy — amends ADR-002 §1: market-making
+  + naked-long-vol-into-events stay retired; equity-option overlays +
+  defined-risk relative-value vol become paper-soak-gated) + **ADR-018**
+  (volatility strategy suite roadmap) (#939); ADR index refreshed.
 
 ### Deferred to v1.1
 
@@ -257,7 +286,11 @@ hedger NN production weights (fail-closed gates hold until skill
 thresholds pass), `MIN_PROMOTE_IC` re-pin on the adjusted scale (≥8
 adjusted rounds), `portal_routes.py` split continuation, branch
 protection via GitHub Pro (C8 waiver strike), xlang exotic-pricer parity
-extensions (ADR-010), Festina producer roadmap decision (D17).
+extensions (ADR-010), Festina producer roadmap decision (D17),
+earnings-aware equity-option overlay (ADR-018 P1, #940 drafted), the
+`models/` runtime-artifact untrack (423 tracked files — the gitignore-drift
+behind #938), and the volatility-strategy soaks (ADR-018 P2–P4: VRP,
+dispersion, gamma-scalp).
 
 ---
 
