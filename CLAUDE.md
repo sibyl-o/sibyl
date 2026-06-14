@@ -218,6 +218,12 @@ Before recommending Kalshi bets, dedupe by event_ticker (strip the trailing `-TE
 
 Simple commit messages. NEVER add Co-Authored-By or AI attribution headers.
 
+**Multi-line / backtick bodies → use a file, never inline.** A commit or PR body with backticks, `$`, or newlines passed inline (`git commit -m "…"`, `gh pr create --body "…"`) gets mangled by the shell — backticks become command substitution. Write the body with the Write tool, then `git commit -F <file>` / `gh pr create --body-file <file>`.
+
+**Run `gh pr create` from inside the worktree** (or pass `--head claude/<tag>-<date>`) — from the primary checkout it targets the wrong branch. `end-claude-session.sh --pr` cd's correctly; prefer it.
+
+**Committing from a worktree no longer needs an env prefix.** `git -C <worktree> …` and `cd <worktree> && git …` are recognized by `_claude_git_pretool.sh` as worktree operations and allowed directly; only true primary-checkout mutations are blocked (reserve `SIBYL_ALLOW_MAIN_GIT=1` for deliberate main maintenance like a `git pull` on the primary).
+
 ## Before pushing
 
 Run `just pre-push` before every push — it's the full local mirror of CI (ruff, mypy + pytest on the branch diff, config validate, OpenAPI/guard drift) and turns a ~25-min red CI cycle into a ~2-min local one. This is **proactive guidance** (best-effort).

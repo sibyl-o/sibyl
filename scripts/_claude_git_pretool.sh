@@ -112,22 +112,45 @@ fi
 # Only act when the command actually invokes git. Match `git <verb>` anywhere
 # in the command — the user may chain with `&&` or `;`. Limit to verbs that
 # mutate branch / index / commit / history state.
-if ! [[ "$command_str" =~ (^|[^[:alnum:]_])git[[:space:]]+(checkout|switch|add|reset|commit|merge|rebase|stash|cherry-pick)([[:space:]]|$) ]]; then
+if ! [[ "$command_str" =~ (^|[^[:alnum:]_])git[[:space:]]+(-C[[:space:]]+[^[:space:]]+[[:space:]]+)?(checkout|switch|add|reset|commit|merge|rebase|stash|cherry-pick)([[:space:]]|$) ]]; then
     exit 0
 fi
 
-# Resolve repo context. If we're not inside a git repo (cwd was changed by
-# `cd /tmp && git init` etc.), skip — the operator is intentionally outside.
-if ! git rev-parse --git-dir >/dev/null 2>&1; then
+# Resolve the EFFECTIVE working tree this git command operates on. `git -C
+# <path>` and a leading `cd <path> &&|;` redirect git away from this hook's
+# inherited cwd — so the guard must inspect THAT tree. Otherwise it conflates
+# "shell cwd is the primary checkout" with "the command mutates the primary
+# checkout" and blocks legitimate worktree commits (the daily
+# SIBYL_ALLOW_MAIN_GIT tax). A worktree still resolves to git-dir != common-dir
+# (allowed); the primary still resolves to git-dir == common-dir (blocked) —
+# even under the adversarial `cd /tmp && git -C <primary> commit` (the -C token
+# wins, as git itself resolves it). Mirrors Rule 0's path extraction.
+_effdir=""
+if [[ "$command_str" =~ (^|[^[:alnum:]_])git[[:space:]]+-C[[:space:]]+([^[:space:]]+) ]]; then
+    _effdir="${BASH_REMATCH[2]}"                       # git -C <path>
+elif [[ "$command_str" =~ ^[[:space:]]*cd[[:space:]]+([^[:space:]]+)[[:space:]]*(\&\&|\;) ]]; then
+    _effdir="${BASH_REMATCH[1]}"                       # leading `cd <path> &&`
+fi
+_ctx="."
+if [[ -n "$_effdir" ]]; then
+    _abs=$(cd "$_effdir" 2>/dev/null && pwd -P || true)
+    [[ -n "$_abs" ]] && _ctx="$_abs"
+fi
+
+# Resolve repo context against the effective dir. If not inside a git repo (cwd
+# changed by `cd /tmp && git init` etc.), skip — the operator is intentionally
+# outside. (Each git below runs AFTER the cd in its subshell, so a relative
+# --git-dir resolves against $_ctx, not this hook's cwd.)
+if ! ( cd "$_ctx" 2>/dev/null && git rev-parse --git-dir >/dev/null 2>&1 ); then
     exit 0
 fi
 
-repo_root=$(git rev-parse --show-toplevel)
+repo_root=$(cd "$_ctx" && git rev-parse --show-toplevel)
 session_file="$repo_root/.claude-session.json"
-current_branch=$(git branch --show-current 2>/dev/null || echo "")
+current_branch=$(cd "$_ctx" && git branch --show-current 2>/dev/null || echo "")
 
-_gitdir=$(cd "$(git rev-parse --git-dir)" 2>/dev/null && pwd -P)
-_common=$(cd "$(git rev-parse --git-common-dir)" 2>/dev/null && pwd -P)
+_gitdir=$(cd "$_ctx" 2>/dev/null && cd "$(git rev-parse --git-dir)" 2>/dev/null && pwd -P)
+_common=$(cd "$_ctx" 2>/dev/null && cd "$(git rev-parse --git-common-dir)" 2>/dev/null && pwd -P)
 is_main_checkout=0
 if [[ "$_gitdir" == "$_common" ]]; then
     is_main_checkout=1
@@ -159,7 +182,7 @@ if [[ $is_main_checkout -eq 1 ]] && [[ $main_git_allowed -eq 0 ]]; then
     #     entry point: `git checkout <feature>` here changes HEAD for every
     #     session sitting in this tree. Allow path checkouts and switching
     #     back to 'main'.
-    if [[ "$command_str" =~ git[[:space:]]+(checkout|switch)([[:space:]]|$) ]]; then
+    if [[ "$command_str" =~ git[[:space:]]+(-C[[:space:]]+[^[:space:]]+[[:space:]]+)?(checkout|switch)([[:space:]]|$) ]]; then
         if [[ "$command_str" =~ git[[:space:]]+(checkout|switch)[[:space:]]+(--|\.)([[:space:]]|$) ]] \
            || [[ "$command_str" =~ git[[:space:]]+checkout[[:space:]]+[^[:space:]]+[[:space:]]+--[[:space:]] ]] \
            || [[ "$command_str" =~ git[[:space:]]+(checkout|switch)[[:space:]]+(-[bB][[:space:]]+)?main([[:space:]]|$) ]]; then
@@ -186,7 +209,7 @@ if [[ $is_main_checkout -eq 1 ]] && [[ $main_git_allowed -eq 0 ]]; then
     #     genuinely read-only. `git worktree add`, fetch, pull, status, log
     #     are NOT in the verb set, so worktree creation + inspection still
     #     work. Deliberate main maintenance: SIBYL_ALLOW_MAIN_GIT=1 <cmd>.
-    if [[ "$command_str" =~ git[[:space:]]+(add|reset|commit|merge|rebase|stash|cherry-pick)([[:space:]]|$) ]]; then
+    if [[ "$command_str" =~ git[[:space:]]+(-C[[:space:]]+[^[:space:]]+[[:space:]]+)?(add|reset|commit|merge|rebase|stash|cherry-pick)([[:space:]]|$) ]]; then
         block "git mutation in the shared MAIN checkout (read-only for sessions)" \
             "Checkout: $repo_root  (main / primary worktree)" \
             "Branch:   $current_branch" \

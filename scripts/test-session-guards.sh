@@ -65,6 +65,17 @@ ck "wt    git checkout other-branch  BLOCK" 2 "$(prew 'git checkout some-other')
 ck "wt    git checkout owned-branch  ALLOW" 0 "$(prew 'git checkout claude/test-tag')"
 ck "wt    git merge foo (no rule)    ALLOW" 0 "$(prew 'git merge foo')"
 
+echo "== PreToolUse guard: effective-dir resolution (git -C / cd) FROM the main checkout =="
+# The guard inspects the tree the command OPERATES on, not the shell's cwd. From
+# the main checkout: a worktree commit via `git -C <wt>` or `cd <wt> &&` is
+# ALLOWED (kills the SIBYL_ALLOW_MAIN_GIT-on-every-commit tax); a primary-checkout
+# commit via `-C`/`cd` is still BLOCKED (no bleed-hole). cwd here is $TMP (main).
+git checkout -q main
+ck "main  git -C <worktree> commit         ALLOW" 0 "$(pre "git -C $WT commit -m x")"
+ck "main  cd <worktree> && git commit       ALLOW" 0 "$(pre "cd $WT && git commit -m x")"
+ck "main  git -C <main> commit             BLOCK" 2 "$(pre "git -C $TMP commit -m x")"
+ck "main  cd /tmp && git -C <main> commit   BLOCK" 2 "$(pre "cd /tmp && git -C $TMP commit -m x")"
+
 echo "== PreToolUse guard: Rule 0 — never remove the worktree you're standing in =="
 ck "wt    remove own worktree (cwd inside)    BLOCK" 2 "$(prew "git worktree remove $WT")"
 ck "wt    remove own worktree --force         BLOCK" 2 "$(prew "git worktree remove --force $WT")"
