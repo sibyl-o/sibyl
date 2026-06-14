@@ -29,6 +29,17 @@ the last run's systemd ``Result`` / ``ExecMainStatus`` (which survive rotation)
 rather than punting to "inspect systemctl status" (OPS_TICKET #1743:
 ``sibyl-train.service``, the weekly NFL retrain, failed with an empty journal).
 
+A ``LoadState=not-found`` unit is also skipped (logged, not ticketed): it is a
+*phantom*, not a daemon — no unit file exists for the name at system scope. It
+appears in the ``--all`` enumeration only because another unit named it in a
+(cross-scope or otherwise dangling) directive, or as a lingering orphan stub
+systemd has not yet garbage-collected after such a reference was removed (a
+``systemctl daemon-reload`` GCs it). Ticketing it was recurring noise with a
+misleading "reinstall the unit file" hint (OPS_TICKET #1736 / #1741 / #1755 /
+#1786, every one a ``sibyl-dx-paper.service`` cross-scope phantom — that unit is
+healthy at *user* scope); the dangling reference is a config bug caught at CI by
+``tests/unit/deploy/test_no_cross_scope_phantom_deps.py``, not at runtime here.
+
 Idempotent: a service that's already represented by a queued / claimed
 ``OPS_TICKET`` (matched by unit name) does NOT get a duplicate. New
 failure → new ticket; same failure → existing ticket stays open.
@@ -477,6 +488,8 @@ def is_failure(props: dict[str, str], *, monotonic_now_s: float | None = None) -
     """Decide whether a unit is currently broken.
 
     - ``ActiveState=failed`` → always a failure.
+    - ``LoadState=not-found`` → not a failure: a phantom, not a daemon (see
+      below).
     - ``ActiveState=inactive`` + ``UnitFileState`` disabled/masked/static →
       not a failure (never enabled, or has no ``[Install]`` block at all and
       so can't be enabled; intentional idle state).
@@ -491,6 +504,24 @@ def is_failure(props: dict[str, str], *, monotonic_now_s: float | None = None) -
     if active == "failed":
         return True
     if active != "inactive":
+        return False
+    # ``LoadState=not-found`` is a *phantom*, not a failing daemon: there is no
+    # unit file for this name anywhere in the system manager's search path. It
+    # only matches the ``sibyl-*.service`` glob because some *other* unit named
+    # it (a cross-scope / dangling dependency directive) or because it is a
+    # lingering orphan stub systemd has not yet garbage-collected after such a
+    # reference was removed — a ``systemctl daemon-reload`` GCs the stub. Either
+    # way there is no Sibyl service here to be "down". Ticketing it is recurring
+    # noise (OPS_TICKET #1736 / #1741 / #1755 / #1786 — every one a
+    # ``sibyl-dx-paper.service`` cross-scope phantom) and the synthesized
+    # "reinstall the unit file" hint is wrong for the cross-scope case (the unit
+    # correctly lives at *user* scope). The dangling reference that births the
+    # phantom is a config bug already caught at CI by
+    # ``tests/unit/deploy/test_no_cross_scope_phantom_deps.py`` +
+    # ``scripts/check_systemd_scope_crossing.py`` — not something this runtime
+    # digest can fix. ``error`` / ``bad-setting`` are deliberately NOT skipped:
+    # those mean the unit file *exists* but is broken, which is a real failure.
+    if (props.get("LoadState") or "").strip().lower() == "not-found":
         return False
     # A unit that was synced to /etc/systemd/system but never `systemctl
     # enable`d — or a `static` unit with no `[Install]` block that can't be
@@ -561,6 +592,19 @@ def gather_failures(
     for unit in _systemctl_list_units(pattern):
         props = _systemctl_show(unit)
         if not props:
+            continue
+        if (props.get("LoadState") or "").strip().lower() == "not-found":
+            # A phantom (see ``is_failure``): no unit file at system scope, so
+            # not a failing daemon. ``is_failure`` already returns False for it;
+            # log here so the drop is visible in the digest's own journal rather
+            # than silently swallowed — selectively, only for not-found, to avoid
+            # spamming the routine disabled/static idle-unit skips.
+            logger.warning(
+                "service-failure-digest: skipping not-found phantom unit %s — no "
+                "unit file at system scope (a dangling cross-scope reference or a "
+                "lingering orphan stub; `systemctl daemon-reload` GCs it)",
+                unit,
+            )
             continue
         if not is_failure(props):
             continue

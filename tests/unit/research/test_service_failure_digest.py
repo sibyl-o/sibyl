@@ -320,6 +320,67 @@ class TestIsFailure:
         props = {"ActiveState": "failed", "Type": "simple", "UnitFileState": "disabled"}
         assert is_failure(props) is True
 
+    def test_inactive_not_found_phantom_is_not_failure(self) -> None:
+        # OPS_TICKET #1786 (4th in the #1736/#1741/#1755 cross-scope-phantom
+        # family): sibyl-dx-paper.service is a *user*-scope unit. After the
+        # cross-scope `Before=sibyl-dx-paper.service` refs were dropped from the
+        # system units (#923), systemd left a lingering orphan `not-found` stub
+        # that `daemon-reload` had not yet GC'd. It surfaces in the system
+        # manager's `list-units --all` with the exact shape below — no unit file
+        # (LoadState=not-found, UnitFileState=""), inactive/dead, Type unknown.
+        # It is a phantom, not a failing daemon: there is no service here. Don't
+        # ticket it (the "reinstall the unit file" hint is wrong — the unit is
+        # healthy at user scope), and the dangling ref is caught at CI instead.
+        props = {
+            "ActiveState": "inactive",
+            "SubState": "dead",
+            "Type": "",
+            "UnitFileState": "",
+            "LoadState": "not-found",
+        }
+        assert is_failure(props) is False
+
+    def test_not_found_skip_wins_even_if_enabled(self) -> None:
+        # The not-found skip is keyed off LoadState, independent of
+        # UnitFileState: a stale `enable` symlink can leave UnitFileState=enabled
+        # while the file itself is gone (LoadState=not-found). Still a phantom,
+        # still not a failure — keying off LoadState (not UnitFileState) is what
+        # makes the skip robust.
+        props = {
+            "ActiveState": "inactive",
+            "Type": "simple",
+            "UnitFileState": "enabled",
+            "LoadState": "not-found",
+        }
+        assert is_failure(props) is False
+
+    def test_inactive_loaded_blank_unitfilestate_is_still_failure(self) -> None:
+        # Guard against over-skipping: the not-found skip must key off
+        # LoadState=not-found specifically, NOT a blank UnitFileState. A *loaded*
+        # unit (its file exists) that is inactive with a blank/unknown
+        # UnitFileState is still a genuinely-down daemon and must be ticketed.
+        props = {
+            "ActiveState": "inactive",
+            "Type": "simple",
+            "UnitFileState": "",
+            "LoadState": "loaded",
+        }
+        assert is_failure(props) is True
+
+    def test_inactive_bad_setting_is_still_failure(self) -> None:
+        # Only `not-found` is skipped, not the whole broken-load family. A
+        # `bad-setting` (or `error`) LoadState means the unit file *exists* but is
+        # malformed — a real, fixable failure of a real Sibyl unit, so it must
+        # still be ticketed (unlike not-found, where there is no file at all).
+        for load_state in ("bad-setting", "error"):
+            props = {
+                "ActiveState": "inactive",
+                "Type": "simple",
+                "UnitFileState": "",
+                "LoadState": load_state,
+            }
+            assert is_failure(props) is True, load_state
+
 
 class TestSynthesizeCauseHint:
     """A broken unit must never yield a blank cause when one can be inferred."""
@@ -903,6 +964,45 @@ class TestGatherFailuresEnrichment:
         monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
 
         assert mod.gather_failures() == []
+
+    def test_not_found_phantom_is_not_gathered(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # The exact OPS_TICKET #1786 shape: sibyl-dx-paper.service is a
+        # *user*-scope unit, but the system-scope digest's `list-units --all`
+        # still enumerated a lingering `not-found` orphan stub (left after the
+        # cross-scope refs were dropped in #923, before `daemon-reload` GC'd it).
+        # The payload was {sub_state: dead, load_state: not-found, active_state:
+        # inactive, unit_file_state: "", journal_tail: []}. It must NOT be
+        # gathered — it is a phantom, not a failing daemon — and the drop must be
+        # logged so it is not silently swallowed.
+        import logging
+
+        import sibyl.research.service_failure_digest as mod
+
+        monkeypatch.setattr(
+            mod, "_systemctl_list_units", lambda pattern: ["sibyl-dx-paper.service"]
+        )
+        monkeypatch.setattr(
+            mod,
+            "_systemctl_show",
+            lambda unit: {
+                "ActiveState": "inactive",
+                "SubState": "dead",
+                "Type": "",
+                "UnitFileState": "",
+                "LoadState": "not-found",
+            },
+        )
+        monkeypatch.setattr(mod, "_journalctl_tail", lambda unit, n=50: [])
+
+        with caplog.at_level(logging.WARNING):
+            failures = mod.gather_failures()
+
+        assert failures == []
+        # The drop is visible in the digest's own journal, not silent.
+        assert "sibyl-dx-paper.service" in caplog.text
+        assert "not-found phantom" in caplog.text
 
     def test_failed_oneshot_rotated_journal_surfaces_result(
         self, monkeypatch: pytest.MonkeyPatch
