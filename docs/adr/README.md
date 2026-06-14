@@ -19,8 +19,12 @@ Each ADR captures one significant, hard-to-reverse decision and the reasoning be
 | [011](011-model-artifact-store-deploy-topology.md) | Model Registry → PostgreSQL + Deploy Topology | 2026-06-01 | Accepted (Phase 1 in progress) |
 | [012](012-deep-hedger-unfreeze.md) | Deep-Hedger NN Cross-Domain Rollout (Gated Unfreeze) | 2026-05-25 | Accepted — *renumbered from ADR-006* |
 | [013](013-canonical-paper-ledger.md) | Canonical Paper-Trading Ledger (Event-Sourced Money) | 2026-05-30 | Proposed — *renumbered from ADR-009* |
+| [015](015-continuous-strategy-flywheel.md) | Continuous-Strategy Flywheel Generalization | 2026-06-05 | Accepted (phased; FLY-1 shipped) |
+| [016](016-carry-forward-bayesian-tournament.md) | Carry-Forward Bayesian Tournament Posterior | 2026-06-10 | Accepted (dark behind gate, default off) |
+| [017](017-options-strategy-taxonomy.md) | Options Strategy Taxonomy (ADR-002 §1 Amendment) | 2026-06-14 | Proposed |
+| [018](018-volatility-strategy-suite.md) | Volatility Strategy Suite | 2026-06-14 | Proposed |
 
-**Next free number: 014.**
+**Next free number: 019.** (014 was skipped — never assigned to a file.)
 
 ## Numbering convention
 
@@ -33,5 +37,6 @@ Each ADR captures one significant, hard-to-reverse decision and the reasoning be
 ## Cross-cutting threads
 
 - **Operating discipline / production posture:** 002 → 003 → 004 → 005 → **006 (v1.0 GA gate)**.
+- **Options / volatility posture:** 002 §1 (retire standalone options) → **017 (taxonomy: making/naked-long retired, overlays + relative-value gated)** → 018 (vol-strategy suite roadmap).
 - **OCaml/R quant substrate:** 007 (transport) + 008 (R service) + 009 (differential testing) → 010 (crypto pricing migration) + 012 (deep hedger).
 - **Money & registry truth:** 011 (registry → PG) + 013 (canonical paper ledger).
