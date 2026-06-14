@@ -560,9 +560,30 @@ class TestSynthesizeCauseHint:
         assert "unmask" in hint.lower()
 
     def test_not_found_unit(self) -> None:
+        # A not-found unit is almost always a cross-scope phantom (OPS #1736/#1741/
+        # #1755/#1787): the hint must lead with the cross-scope fix, not a blanket
+        # "reinstall the unit file" (which for a phantom is wrong and hazardous —
+        # it would install the user-scope unit at system scope and double-fire it).
         props = {"ActiveState": "inactive", "LoadState": "not-found"}
-        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-foo.service")
+        hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-ingest-mlb.service")
         assert "daemon-reload" in hint.lower()
+        assert "cross-scope" in hint.lower()
+        assert "sibyl-ingest-mlb.service" in hint
+        # Points at the referrer-finding tool, not "reinstall it here".
+        assert "check_systemd_scope_crossing.py" in hint
+        # The genuinely-missing path survives as the explicit fallback.
+        assert "reinstall" in hint.lower()
+
+    def test_load_error_unit_still_says_reinstall(self) -> None:
+        # error/bad-setting mean the unit file IS present but malformed, so
+        # "reinstall the unit file" remains the right remediation there — only
+        # not-found was redirected to the cross-scope-phantom playbook.
+        for state in ("error", "bad-setting"):
+            props = {"ActiveState": "inactive", "LoadState": state}
+            hint = synthesize_cause_hint(props=props, journal_tail=[], unit="sibyl-foo.service")
+            assert "reinstall the unit" in hint.lower()
+            assert "daemon-reload" in hint.lower()
+            assert "cross-scope" not in hint.lower()
 
     def test_empty_journal_no_state_info_still_actionable(self) -> None:
         # Even with nothing else to go on, never return blank for an empty journal.

@@ -400,7 +400,34 @@ def synthesize_cause_hint(
 
     if load_state == "masked":
         return f"Unit is masked — `sudo systemctl unmask {unit}`, then enable it if it should run"
-    if load_state in ("not-found", "error", "bad-setting"):
+    if load_state == "not-found":
+        # A not-found unit has no unit file *in this manager*. On this fleet that
+        # is almost always a CROSS-SCOPE PHANTOM, not a genuinely missing file:
+        # when a system-scope unit names a user-scope unit (or vice versa) in any
+        # dependency directive — strong (Wants=/Requires=) or ordering
+        # (After=/Before=) — systemd materializes a LoadState=not-found placeholder
+        # in the *referencing* manager, which this digest then tickets (OPS #1736
+        # sibyl-dx-paper, #1741/#1787 sibyl-ingest-mlb, #1755 sibyl-dx-paper). The
+        # real unit file lives at the OTHER scope, so "reinstall it here" is wrong
+        # and would double-fire / scope-mismatch it — that hazard is exactly why
+        # the old blanket "reinstall the unit file" hint had to be walked back by
+        # hand in deploy/SYSTEM_UNITS_TRIAGE.md. Lead with the cross-scope fix and
+        # keep genuinely-missing as the explicit fallback so the ticket is
+        # self-triaging.
+        return (
+            f"systemd can't load `{unit}` (LoadState=not-found) — on this host that is "
+            f"almost always a cross-scope phantom, not a missing file. Check whether the "
+            f"unit exists at the *other* systemd scope (`systemctl --user list-unit-files "
+            f"{unit}`, or compare deploy/systemd-user vs deploy/systemd). If it does, do "
+            f"NOT reinstall it here: find the unit that references it — "
+            f"`grep -rl {unit} /etc/systemd/system ~/.config/systemd/user` for the live "
+            f"manager (a stale/operator crossing the repo no longer has), or "
+            f"`python3 scripts/check_systemd_scope_crossing.py` for a repo-introduced one — "
+            f"then remove or co-scope the cross-scope dependency and `systemctl "
+            f"daemon-reload` to drop the phantom. Only if the unit exists at no scope is "
+            f"the file genuinely missing — reinstall it and `systemctl daemon-reload`."
+        )
+    if load_state in ("error", "bad-setting"):
         return (
             f"systemd can't load the unit (LoadState={load_state}) — reinstall the unit "
             f"file and `systemctl daemon-reload`"

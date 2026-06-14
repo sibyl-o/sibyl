@@ -252,11 +252,14 @@ then tickets. This holds for **strong** deps (`Wants=`/`Requires=`/… — OPS #
 ordered `After=` cross-scope; the user-scope unit never existed at system scope,
 so the ordering directive was the only possible source).
 
-- **Triage:** the cause_hint says "reinstall the unit file" — *ignore it*. Do
-  **not** install the unit at the other scope. Find the **referrer** (the unit
-  in the *other* scope that names it) and remove or co-scope the cross-scope
-  reference. `python3 scripts/check_systemd_scope_crossing.py` lists every such
-  crossing. (Correct shape: order against a *same-scope* sibling — e.g.
+- **Triage:** since OPS #1787 the `not-found` cause_hint already leads with this
+  — it tells you to check the other scope and, if the unit exists there, to find
+  the referrer rather than reinstall. (Older tickets carried the blanket
+  "reinstall the unit file" hint — *ignore that*; do **not** install the unit at
+  the other scope.) Find the **referrer** (the unit in the *other* scope that
+  names it) and remove or co-scope the cross-scope reference. `python3
+  scripts/check_systemd_scope_crossing.py` lists every such crossing. (Correct
+  shape: order against a *same-scope* sibling — e.g.
   `sibyl-retrain-nhl.service` → system-scope `sibyl-ingest-nhl.service` — or rely
   on the daily ingest timer's wall-clock cadence, as `sibyl-retrain-mlb.service`
   now does.)
