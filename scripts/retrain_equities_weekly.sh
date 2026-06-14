@@ -16,16 +16,28 @@
 #
 # Promotion gate:
 #   - Validation Rank IC must be within 95% of current production
-#     v7 (IC=0.139). If new IC < 0.132, abort + Slack alert.
+#     v7 (IC=0.139). If new IC < 0.132, keep v7 (no promote).
 #   - If passes, register in models/registry.json as next version
-#     (e.g. equities_v9_yyyymmdd) and auto-commit.
+#     (e.g. equities_v9_yyyymmdd) with status=candidate. Per ADR-011 PG is
+#     the registry source of truth and `sibyl train` already registered the
+#     model there; the artifacts are NOT git-committed/pushed (#938).
 #   - Operator can manually flip status='production' after observing
 #     a few weekly cycles.
+#
+# Failure model: training is the only fatal phase. Once a model with a
+# metadata.json exists, the downstream bookkeeping (vs-v7 compare, registry
+# candidate write, Slack summary) is best-effort and CANNOT fail the unit —
+# a green retrain must never be reported as a unit failure (the #938 incident
+# class: the dropped Phase-4 auto_commit failed exit-128 *after* a successful
+# train and ticketed the service-failure digest).
 
 set -euo pipefail
 
-REPO=/home/sibyl/sibyl
-LOG_DIR=/home/sibyl/claude-routines/logs
+# REPO/LOG_DIR are overridable so the unit can be exercised hermetically in
+# tests (mirrors retrain_sports_weekly.sh's SIBYL_REPO_DIR); both default to
+# the production paths, so the gmk unit's behavior is unchanged.
+REPO="${SIBYL_REPO_DIR:-/home/sibyl/sibyl}"
+LOG_DIR="${SIBYL_RETRAIN_LOG_DIR:-/home/sibyl/claude-routines/logs}"
 DATE=$(date -u +%Y%m%d)
 NEW_MODEL_DIR="$REPO/models/equities_v9_$DATE"
 LOG="$LOG_DIR/retrain-equities-$DATE.log"
@@ -74,7 +86,10 @@ PY_BIN="$REPO/.venv/bin/python"
   # rank_ic lives under metadata.metrics, not at top level — the
   # earlier flat lookup masked a real comparison and always returned
   # 0.0 for binary-classifier runs (lacking the field entirely).
-  "$PY_BIN" <<PYEOF | tee -a "$LOG"
+  # Non-fatal (`|| echo …`): a comparison that can't read prod-v7 metadata
+  # must not fail a job whose training already succeeded; it falls through to
+  # the no-promote path (production v7 stays) with a WARN.
+  "$PY_BIN" <<PYEOF | tee -a "$LOG" || echo "[retrain] WARN: vs-v7 comparison failed; keeping v7 (no promote)" | tee -a "$LOG"
 import json
 new = json.load(open("$NEW_MODEL_DIR/metadata.json"))
 prod = json.load(open("models/equities_v7/metadata.json"))
@@ -88,12 +103,18 @@ print(f"new_ic={new_ic:.4f}  prod_ic={prod_ic:.4f}  ratio={ratio:.2%}")
 print(f"PROMOTION_DECISION={'PROMOTE' if ratio >= 0.95 else 'REJECT'}")
 PYEOF
 
-  DECISION=$(grep "PROMOTION_DECISION=" "$LOG" | tail -1 | cut -d= -f2)
+  # `|| true`: if the comparison emitted no decision line, grep finds nothing
+  # and (under pipefail) would abort a successful retrain. Empty DECISION
+  # falls through to the no-promote branch below.
+  DECISION=$(grep "PROMOTION_DECISION=" "$LOG" | tail -1 | cut -d= -f2 || true)
   echo "[retrain] decision: $DECISION"
 
-  # Phase 3: Auto-register + commit if promoted.
+  # Phase 3: Auto-register if promoted. Non-fatal (`|| echo …`): the candidate
+  # is already in PG (the ADR-011 SoT) from the `sibyl train` step above, and
+  # models/registry.json is gitignored + regenerated on gmk — so an absent or
+  # malformed registry.json must NOT fail a successful, promoted retrain.
   if [ "$DECISION" = "PROMOTE" ]; then
-    "$PY_BIN" <<PYEOF
+    "$PY_BIN" <<PYEOF || echo "[retrain] WARN: registry.json candidate write failed (non-fatal — PG SoT already has it)" | tee -a "$LOG"
 import json
 from datetime import UTC, datetime
 r = json.load(open("models/registry.json"))
@@ -138,7 +159,7 @@ PYEOF
 
   # Phase 5: Slack summary.
   if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
-    SUMMARY=$(grep -E "ic|DECISION|PROMOTE|Registered" "$LOG" | tail -10)
+    SUMMARY=$(grep -E "ic|DECISION|PROMOTE|Registered" "$LOG" | tail -10 || true)
     curl -fsS -X POST -H 'Content-type: application/json' \
       --data "{\"text\":\"Sibyl weekly equities retrain $DATE:\n\`\`\`\n$SUMMARY\n\`\`\`\"}" \
       "$SLACK_WEBHOOK_URL" > /dev/null 2>&1 || true
