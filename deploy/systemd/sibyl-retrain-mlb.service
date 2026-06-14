@@ -30,7 +30,12 @@ WorkingDirectory=/home/sibyl/sibyl
 # features × 5-seed ensemble.
 ExecStart=/home/sibyl/sibyl/scripts/retrain_sports_weekly.sh mlb
 
-TimeoutStartSec=1800
+# Feature extraction over ~10.7k games × ~151 features is the wall-time floor:
+# the 30-min default killed the job mid-extraction (Step 3/6) with memory fine
+# (1.2G/4G peak), Result=timeout, status=143/SIGTERM — a false unit failure that
+# ticketed the digest. 2h gives generous headroom (the heavier equities retrain
+# sibling allows 3h); MemoryMax stays the binding safety cap.
+TimeoutStartSec=7200
 MemoryMax=4G
 Nice=10
 NoNewPrivileges=yes
