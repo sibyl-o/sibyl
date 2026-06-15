@@ -12,13 +12,16 @@
 [![MLB](https://img.shields.io/badge/MLB-3E5468?style=for-the-badge)](src/sibyl/domains/mlb/)
 [![Weather](https://img.shields.io/badge/Weather-5B5668?style=for-the-badge)](src/sibyl/domains/weather/)
 
+[![CLAUDE.md](https://img.shields.io/badge/CLAUDE.md-A1906A?style=for-the-badge)](CLAUDE.md)
+[![KEY_CLASSES](https://img.shields.io/badge/KEY__CLASSES-8F7E59?style=for-the-badge)](docs/KEY_CLASSES.md)
+[![RUNBOOK](https://img.shields.io/badge/RUNBOOK-7D6C49?style=for-the-badge)](RUNBOOK.md)
+[![TODOS](https://img.shields.io/badge/TODOS-6B5A3B?style=for-the-badge)](TODOS.md)
+
 </div>
 
 Sibyl is a domain-agnostic prediction market and equity trading system supporting seven domains via a plugin architecture and six exchanges (Kalshi, Public.com, IBKR, Alpaca, Kraken, Polymarket) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing, Greeks, and vol-arb strategies via file-based IPC.
 
 **Status:** **Equities v7** (LightGBM LambdaRank, Rank IC=0.139) under the **Festina** weekly discipline is the canonical production strategy; six other domains run autonomous paper-trading flywheels. Latest release **v0.4.0** (2026-05-16) · **v1.0 GA in progress** ([ADR-006](docs/adr/006-v1.0-ga-readiness.md), soak-gated).
-
-**Contents:** [Install](#install) · [Quick Start](#quick-start) · [Architecture](#architecture) · [CLI Reference](#cli-reference) · [Stats](#stats) · [Development](#development)
 
 ## Install
 
@@ -40,7 +43,7 @@ sibyl model list                                           # registered models
 sibyl backtest crypto --start-year 2022 --end-year 2025
 
 # OCaml derivatives engine
-cd ocaml && dune exec sibyl_dx -- paper --strategy vol_arb --surface-model heston
+cd ocaml && dune exec sibyl-dx -- paper --strategy vol_arb --surface-model heston
 ```
 
 ## Architecture
@@ -70,36 +73,15 @@ The canonical primary production strategy is **Equities v7** — a LightGBM Lamb
 
 Seven domains route through a shared plugin architecture. Each domain implements `ContractParser.can_handle()` for contract routing and `PredictionModel.predict()` for probability estimation.
 
-```
-                  DOMAIN PLUGIN SYSTEM
-     ═══════════════════════════════════════════
-
-                     Contract ID
-                         │
-                         ▼
-                   DomainRegistry
-                 (try each parser)
-                         │
-        ┌────────┬───────┼───────┬────────┬──────────┬─────────┐
-        ▼        ▼       ▼       ▼        ▼          ▼         ▼
-      NFL    Crypto    Econ    MLB      NHL      Weather  Equities
-        │        │       │       │        │          │         │
-        ▼        ▼       ▼       ▼        ▼          ▼         ▼
-     XGBoost  XGB+BS   Rule   XGB      XGB     GFS+Bias   LightGBM
-     5-seed   +Diri   based   3-way    3-way   Corrected  LambdaRank
-     ensem.   Stack   65 ft   w/s/t    w/p/t   31-member  +Claude
-     418 ft   53 ft   FRED    ~151 ft  ~80 ft  42 ft      97 ft
-```
-
 | Domain | Parser Patterns | Model | Data Source |
 |--------|----------------|-------|------------|
 | NFL | `KXNFL-*`, `KXSB-*` + 8 more | XGBoost 5-seed ensemble + Elo + MC futures simulator (v3, 418 features, 61.8% acc) | nflfastR → PostgreSQL |
-| Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + 12-expert DirichletStacker (v16b, 53/209 features, 84.5% acc, 0.934 AUC) | Binance/Deribit/FRED/CoinMetrics → Parquet |
-| Economics | `KXCPI*`, `KXGDP*`, `KXRATE*`, `KXPAY*`, `KXFEDDECISION` | Rule-based + Bayesian R/Stan (v3, 65 features from 22 FRED series, Rhat 1.004) | FRED API |
-| MLB | `KXMLB-*` | XGBoost win/spread/total + 12 sub-extractors (~151 features incl. Glicko-2/Statcast/platoon) | MLB Stats API → PostgreSQL |
-| NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost + NHLFuturesModel (Elo + 10k MC bracket for Cup/conf/div) (~80 features) | NHL Stats API → PostgreSQL |
-| Weather | `KXHIGH-*`, `KXLOW-*`, `KXSNOW-*` | Bias-corrected GFS-Ensemble (42 features, 31-member) + 6 strategies | Open-Meteo + NWS + GFS Ensemble |
-| Equities | Stock tickers (S&P 500) | **LightGBM LambdaRank** cross-sectional (v7, IC=0.139, IR=1.056, 97/434 features) + Claude LLM analyst | Polygon + FMP + SEC EDGAR + UW → Parquet |
+| Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + 12-expert DirichletStacker (v16b, 53/104 features, 84.5% acc, 0.934 AUC) | Binance/Deribit/FRED/CoinMetrics → Parquet |
+| Economics | `KXCPI*`, `KXGDP*`, `KXRATE*`, `KXPAY*`, `KXFEDDECISION` | Rule-based + Bayesian R/Stan (v3, 15 features from 26 FRED series, Rhat 1.003) | FRED API |
+| MLB | `KXMLB-*` | XGBoost win/spread/total + 12 sub-extractors (80 features incl. Glicko-2/Statcast/platoon) | MLB Stats API → PostgreSQL |
+| NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost + NHLFuturesModel (Elo + 10k MC bracket for Cup/conf/div) (54 features) | NHL Stats API → PostgreSQL |
+| Weather | `KXHIGH-*`, `KXLOW-*`, `KXSNOW-*` | Bias-corrected GFS-Ensemble (34 features, 31-member) + 6 strategies | Open-Meteo + NWS + GFS Ensemble |
+| Equities | Stock tickers (S&P 500) | **LightGBM LambdaRank** cross-sectional (v7, IC=0.139, IR=1.056, 97/497 features) + Claude LLM analyst | Polygon + FMP + SEC EDGAR + UW → Parquet |
 
 ### Exchange Abstraction
 
@@ -162,7 +144,7 @@ Seven domains route through a shared plugin architecture. Each domain implements
 
 ### Risk Hierarchy
 
-Every trade signal passes through six sequential layers (plus the opt-in VPIN gate, shown as Layer 2.5). The pre-signal `PredictionQualityGate` (added post-2026-05-13 audit) chokepoints on data freshness, feature completeness, dead-zone signals, and expert health before the trade even reaches the kill switch. Layers 1-5 fail-closed on exception (block the trade). Layer 6 (DriftGate) fails open (scale-only, safe to skip).
+Every trade signal passes through six sequential layers (plus the opt-in VPIN gate at Layer 2.5 and the on-by-default Margin gate at Layer 2.6). The pre-signal `PredictionQualityGate` (added post-2026-05-13 audit) chokepoints on data freshness, feature completeness, dead-zone signals, and expert health before the trade even reaches the kill switch. Layers 1-5 fail-closed on exception (block the trade). Layer 6 (DriftGate) fails open (scale-only, safe to skip).
 
 ```
               RISK HIERARCHY
@@ -186,6 +168,11 @@ Every trade signal passes through six sequential layers (plus the opt-in VPIN ga
      Layer 2.5: VPIN GATE (opt-in) ········· BLOCK / SCALE
        order flow toxicity (volume-sync probability)
        high VPIN = block  · elevated = scale down
+       │
+       ▼
+     Layer 2.6: MARGIN GATE ··············· BLOCK / SCALE
+       buying-power + maintenance-margin check
+       insufficient margin = block (on by default)
        │
        ▼
      Layer 3: LIQUIDITY GATE ··············· BLOCK / SCALE
@@ -410,7 +397,7 @@ Every trade signal passes through six sequential layers (plus the opt-in VPIN ga
        F&G ········ index        Sentiment · social
                          │
                          ▼
-     CryptoFeatureExtractor (170 features, 25+ groups)
+     CryptoFeatureExtractor (214 features, 25+ groups)
        momentum(8) · volatility(6) · volume(4)
        regime(3) · contract(4) · calendar(3) · micro(3)
        derivs(7) · macro(9) · VRP(3) · events(6)
@@ -520,9 +507,6 @@ The OCaml engine runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`). Py
 
 | Metric | Value |
 |--------|-------|
-| Source files | 124 lib + 110 test (235 total .ml files) |
-| LOC | ~24K lib + ~25K test |
-| Tests | ~1380 across 108 suites |
 | Pricing models | BS, SVI, SABR, Heston, Rough Heston |
 | Risk gates | 8 (vs Python's 7) |
 | Strategies | delta hedge, deep hedger (NN), vol arb, market maker (Avellaneda-Stoikov), edge harvester, arb executor, copy trader |
@@ -597,13 +581,13 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 | Python source | ~1080 files, ~350K LOC |
 | R scripts | 42 files |
 | SQL/Stan | 7 SQL + 6 Stan |
-| OCaml source | 235 files (124 lib + 110 test, ~24K + ~25K LOC) |
+| OCaml source | 234 files (124 lib + 110 test, ~24K + ~25K LOC) |
 | Unit tests | ~23.3K Python + ~1380 OCaml |
 | Integration tests | 722 |
 | Alembic migrations | 37 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
 | Research items | 408 (across 22 categories) |
-| Trained models | 134 registered (PG registry is source of truth, ADR-011; 6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v2 + NHL v1 + Weather v2; 1 shadow: Equities v8_use_meta_features IC=0.158/IR=1.221/PBO=0.0 soaking vs v7; v8c demoted). Retention policy: `models/CLEANUP_POLICY.md` |
+| Trained models | 240+ registered (PG registry is source of truth, ADR-011; 7 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL v3 + MLB v2 + NHL v1 + Weather v2; 1 shadow: Equities v8_use_meta_features IC=0.158/IR=1.221/PBO=0.0 soaking vs v7; v8c demoted). Retention policy: `models/CLEANUP_POLICY.md` |
 | Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist) |
 | Systemd units | 407 (226 system-scope + 181 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
 | Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
@@ -613,140 +597,39 @@ See [CLAUDE.md](CLAUDE.md) for the complete module map, key classes, and impleme
 
 ## CLI Reference
 
-> Full top-level group list: `sibyl --help`. The production-primary groups are below.
-
-### Production (Festina · Equities · Paper · Autopilot)
+Full command tree: `sibyl --help` and `sibyl <group> --help`. The commands you'll actually run:
 
 ```bash
-sibyl festina run                              # weekly Equities v7 pipeline, end-to-end
-sibyl festina gate                             # interactive HOLD/WATCH/TRIM/EXIT review
-sibyl festina allocate                         # optimize target weights from conviction scores
-sibyl festina execute                          # execute orders for a Festina run
-sibyl festina briefing                         # print the latest weekly briefing
-sibyl equities revalidate                      # Equities v7 revalidation gate (ADR-002 §5.1)
-sibyl paper status                             # one-row-per-book status across all paper books
-sibyl paper reconcile                          # audit each paper book's accounting self-consistency
-sibyl autopilot status                         # production + shadow per domain, with key metrics
-sibyl autopilot retrain --all --config configs/autopilot.toml   # candidates → backtest → promote to shadow
-sibyl autopilot canary --domain equities       # promote shadow → production once gates clear
-```
+# Production loop (Festina · Equities · Paper · Autopilot)
+sibyl festina run                  # weekly Equities v7 pipeline, end-to-end
+sibyl festina gate                 # interactive HOLD/WATCH/TRIM/EXIT review
+sibyl festina allocate             # optimize target weights from conviction scores
+sibyl festina execute              # execute orders for a Festina run
+sibyl paper status                 # one row per paper book
+sibyl paper reconcile              # audit each book's accounting self-consistency
+sibyl autopilot status             # production + shadow per domain, with key metrics
+sibyl autopilot retrain --all      # candidates → backtest → promote to shadow
+sibyl autopilot canary --domain equities   # promote shadow → production once gates clear
 
-### Trading
-
-```bash
-sibyl run --strategy directional --domain nfl --paper
-sibyl run --strategy arbitrage --exchange kalshi
-sibyl run --paper --config configs/paper_multi.toml --domain nfl,crypto
-sibyl run --log-level DEBUG --log-format json --paper
+# Trade · scan · backtest
+sibyl run --strategy directional --domain crypto --paper
 sibyl arb --paper --scan-interval 15
-sibyl dashboard                              # ops portal web UI on :8271
-sibyl validate '{"contract_id":"KXNFL-26-WIN-KC","price_cents":55}'
-sibyl compare --asset BTC --min-diff 3 -o results.json
-sibyl calibrate crypto
-sibyl calibrate nfl --output audit.json
-```
-
-### Data & Training
-
-```bash
-sibyl fetch-data --assets BTC,ETH --start 2020-01-01
-sibyl fetch-data --assets BTC --onchain --defi --options
-sibyl ingest nfl pbp --season 2024
-sibyl ingest nfl bulk --seasons 2022,2023,2024
-sibyl ingest crypto prices
-sibyl ingest mlb all --seasons 2023,2024
-sibyl ingest nhl all --seasons 2023,2024
-sibyl train nfl --seasons 2022,2023,2024 --val-season 2025
-sibyl train crypto --data-dir data/crypto --val-season 2025
-sibyl train crypto --tune --mlflow --experiment my-exp
-sibyl train crypto --regime-moe --regime-conformal
-sibyl train crypto --boruta --denoise --pbo --target-perm
-sibyl train crypto --frac-diff --sample-uniqueness
-sibyl train crypto --kan --pretrain --itransformer
-sibyl train crypto --patch-tst --mamba
-sibyl train crypto --rfe-stability
-sibyl train mlb --seasons 2022,2023,2024 --val-season 2025
-sibyl train nhl --seasons 2022,2023,2024 --val-season 2025
-sibyl backtest crypto --start-year 2022 --end-year 2025
-sibyl backtest nfl --train-start 2022 --start-year 2024
-```
-
-### Market Discovery
-
-```bash
 sibyl markets scan --domain nfl
-sibyl markets scan --domain crypto
-sibyl markets scan --domain mlb
-sibyl markets scan --domain nhl
-sibyl markets event --event KXSB-26
-```
+sibyl backtest crypto --start-year 2022 --end-year 2025
+sibyl dashboard                    # ops portal on :8271
 
-### Model Registry
+# Data · train · registries   (see `sibyl <group> --help` for the full flag set)
+sibyl ingest nfl bulk --seasons 2022,2023,2024
+sibyl train crypto --val-season 2025          # + --tune / --regime-moe / --boruta / --kan / --mamba / …
+sibyl model list                   # · model show / compare / promote / scan
+sibyl research list                # · research show / roadmap / status / benchmark
+sibyl logs signals --limit 50      # · logs fills / trace / latency / query
+sibyl monitor check --config configs/paper_crypto.toml   # · monitor status / reset / history
 
-```bash
-sibyl model list
-sibyl model show crypto_v6
-sibyl model compare crypto_v5 crypto_v6
-sibyl model promote crypto_v6 --to-status production
-sibyl model scan --models-dir models
-```
-
-### Research Registry
-
-```bash
-sibyl research list
-sibyl research show adaptive-kelly
-sibyl research roadmap
-sibyl research status adaptive-kelly implementing
-sibyl research benchmark adaptive-kelly brier=0.18 auc=0.72
-```
-
-### Workflows & Reports
-
-```bash
-sibyl flow crypto-data --assets BTC,ETH
-sibyl flow crypto-train --val-year 2025 --output models/crypto_v17
-sibyl flow crypto-daily
-sibyl report --checkpoint data/paper_state.json
-sibyl soak --config configs/paper_crypto.toml --duration-hours 24
-sibyl execution-report --config configs/paper_crypto.toml
-sibyl dashboard                              # ops portal on :8271 (was: pnl-dashboard)
-```
-
-### Logs & Observability
-
-```bash
-sibyl logs signals --limit 50
-sibyl logs fills --since 2026-02-20
-sibyl logs trace <trace_id>
-sibyl logs latency
-sibyl logs query "SELECT * FROM logs WHERE ..."
-```
-
-### Monitoring & Diagnostics
-
-```bash
-sibyl monitor check --config configs/paper_crypto.toml
-sibyl monitor status --state-file data/paper_state.json
-sibyl monitor reset --state-file data/paper_state.json
-sibyl monitor history --state-file data/paper_state.json
-sibyl prices --contract KXBTC-26FEB21 --polls 5
-```
-
-### OCaml Derivatives Engine
-
-```bash
-cd ocaml && dune exec sibyl_dx -- price --spot 100 --strike 105 --tte 0.25
-cd ocaml && dune exec sibyl_dx -- paper --strategy vol_arb --surface-model svi
-cd ocaml && dune exec sibyl_dx -- backtest --data data/options.csv
-```
-
-### System
-
-```bash
-sibyl config show
-sibyl db status
-sibyl version
+# OCaml derivatives engine · system
+cd ocaml && dune exec sibyl-dx -- price --spot 100 --strike 105 --tte 0.25
+cd ocaml && dune exec sibyl-dx -- paper --strategy vol_arb --surface-model svi
+sibyl config show · sibyl db status · sibyl version
 ```
 
 ## Development

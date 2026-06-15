@@ -252,12 +252,3 @@ If the dashboard is dark, paper traders are wedged, AND you can't reach
    convert the failure mode into an audit check in `src/sibyl/auditing/`
    so the next instance is caught early. The 2026-05-13 postmortem is the
    template.
-
----
-
-## Contacts
-
-- **Owner:** doldham@gmail.com
-- **Repo:** https://github.com/raold/sibyl
-- **Dashboard:** https://sibyl.oldham.io
-- **Exchanges:** support@kalshi.com · support@public.com · ibkr support
