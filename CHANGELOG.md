@@ -17,6 +17,12 @@ single source of truth going forward.
 
 ## [Unreleased]
 
+_No changes yet._
+
+---
+
+## [1.0.0] — 2026-06-15
+
 **Theme:** v0.4.0's 7-domain autonomous platform → GA-grade operations.
 The 30-day production soak ran on gmk while the release machinery became
 mechanical (`just release-check` runs all 12 ADR-006 gates), the learning
