@@ -12,6 +12,13 @@
 [![MLB](https://img.shields.io/badge/MLB-3E5468?style=for-the-badge)](src/sibyl/domains/mlb/)
 [![Weather](https://img.shields.io/badge/Weather-5B5668?style=for-the-badge)](src/sibyl/domains/weather/)
 
+[![CLAUDE.md](https://img.shields.io/badge/CLAUDE.md-A1906A?style=for-the-badge)](CLAUDE.md)
+[![KEY_CLASSES](https://img.shields.io/badge/KEY__CLASSES-8F7E59?style=for-the-badge)](docs/KEY_CLASSES.md)
+[![RUNBOOK](https://img.shields.io/badge/RUNBOOK-7D6C49?style=for-the-badge)](RUNBOOK.md)
+[![TODOS](https://img.shields.io/badge/TODOS-6B5A3B?style=for-the-badge)](TODOS.md)
+
+<sub>module map · class catalog · operations · work queue</sub>
+
 </div>
 
 Sibyl is a domain-agnostic prediction market and equity trading system supporting seven domains via a plugin architecture and six exchanges (Kalshi, Public.com, IBKR, Alpaca, Kraken, Polymarket) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing, Greeks, and vol-arb strategies via file-based IPC.
