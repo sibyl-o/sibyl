@@ -43,10 +43,10 @@ Weekly Tuesday cadence, value-investing discipline:
 - **TOML config**: Cascade `/etc/sibyl/config.toml` → `~/.config/sibyl/` → `./sibyl.toml` → explicit path → `SIBYL_CONFIG` env
 - **systemd ready**: LiveTrader sd_notify watchdog, SIGTERM/SIGUSR1 handlers
 
-## Stats (as of 2026-06-14 — /sync, eve of v1.0.0 cut)
+## Stats (as of 2026-06-15 — 🏛️ v1.0.0 GA SHIPPED)
 - 1081 Python source files + 42 R + 7 SQL + 6 Stan + 234 OCaml (lib+test) + 407 deploy units (226 system / 181 user) + 1360 test files
 - ~351K LOC src (351,388), 37 alembic migrations
-- **v1.0.0 GA cut targeted Mon 2026-06-15** (ADR-006 — 12 mechanical C-criteria; `just release-check` scorecard; 11/12 gates green, C5 soak the only open gate). Sentry error reporting active (`src/sibyl/observability.py`, #814, DSN-gated).
+- **🏛️ v1.0.0 GA SHIPPED 2026-06-15** (ADR-006 — all 12 C-criteria met; `just release-check` = READY; signed `v1.0.0` tag + GitHub release; gmk deployed to the release; in-tree version now `1.0.1-dev`). ADR-006 status = Met. Sentry error reporting active (`src/sibyl/observability.py`, #814, DSN-gated).
 - ~21,500 unit tests + integration (PR-gated + nightly on main tip per COR-9)
 - 7 exchanges + paper: Kalshi (live), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR, Public.com (primary), Bybit
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities (+ futures plugin, ADR-003)
