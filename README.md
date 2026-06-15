@@ -17,15 +17,11 @@
 [![RUNBOOK](https://img.shields.io/badge/RUNBOOK-7D6C49?style=for-the-badge)](RUNBOOK.md)
 [![TODOS](https://img.shields.io/badge/TODOS-6B5A3B?style=for-the-badge)](TODOS.md)
 
-<sub>module map · class catalog · operations · work queue</sub>
-
 </div>
 
 Sibyl is a domain-agnostic prediction market and equity trading system supporting seven domains via a plugin architecture and six exchanges (Kalshi, Public.com, IBKR, Alpaca, Kraken, Polymarket) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing, Greeks, and vol-arb strategies via file-based IPC.
 
 **Status:** **Equities v7** (LightGBM LambdaRank, Rank IC=0.139) under the **Festina** weekly discipline is the canonical production strategy; six other domains run autonomous paper-trading flywheels. Latest release **v0.4.0** (2026-05-16) · **v1.0 GA in progress** ([ADR-006](docs/adr/006-v1.0-ga-readiness.md), soak-gated).
-
-**Contents:** [Install](#install) · [Quick Start](#quick-start) · [Architecture](#architecture) · [CLI Reference](#cli-reference) · [Stats](#stats) · [Development](#development)
 
 ## Install
 
