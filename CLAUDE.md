@@ -71,12 +71,12 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 |--------|---------|
 | `src/sibyl/markets/` | MarketClient ABC + Order/Position dataclasses + paper client. |
 | `src/sibyl/trading/` | 10+ strategies, Kelly/portfolio allocators (HRP, BlackLitterman, Entropy Pooling, CEM), regime tactics, market-makers, alpha orthogonalizer, cost-aware rebalancer. Festina subpackage = ADR-002 production loop. |
-| `src/sibyl/risk/` | 6-layer risk hierarchy (KillSwitch → PositionLimits → VPIN → Liquidity → FeatureHealth → CVaR → DriftGate), prediction-quality gate, drawdown predictor, stress generator. `multi_leg_option_limits.py` = net-Greeks cap per `leg_group_id` (options correlated-bet trap); `greeks_stress.py` = vol-space stress (IV-spike/smile-rotation/term-shift/corr-break) + hedging-efficiency gate (deep-hedger D4 prereq). |
+| `src/sibyl/risk/` | 6-layer risk hierarchy (KillSwitch → PositionLimits → VPIN → Margin → Liquidity → FeatureHealth → CVaR → DriftGate), prediction-quality gate, drawdown predictor, stress generator. `multi_leg_option_limits.py` = net-Greeks cap per `leg_group_id` (options correlated-bet trap); `greeks_stress.py` = vol-space stress (IV-spike/smile-rotation/term-shift/corr-break) + hedging-efficiency gate (deep-hedger D4 prereq). |
 | `src/sibyl/execution/` | TradeExecutor + LiveTrader, smart/multi-venue routers, Almgren-Chriss/Kyle-lambda schedulers, fill/queue models, RL execution agent (PPO), copy-trade executor. `option_execution_engine.py` = Intent-Ack consumer (idempotency/TTL/stale-spot/risk gates, injected ports, never-silent acks); `option_intent_ports.py` wires its ports to KillSwitch + multi-leg net-Greeks + canonical-book spot. |
 | `src/sibyl/monitoring/` | PnL/trade logger + alerts, calibration audit, drift monitors (PSI/SHAP/ADWIN/conformal), flash-crash detector, IBKR connectivity probe, ops dashboard (port 8271, two-layer auth), structured webhooks. |
 | `src/sibyl/learning/` | Online learning loop (SettlementBus → calibration → drift → re-fit). Stacking ensembles (Dirichlet/CatBoost/RegimeMOE/Neural). Bayesian R/Stan. Conformal predictors. Feature store. |
 | `src/sibyl/domains/nfl/` | NFL plugin: XGBoost + Elo + futures MC simulator + nflfastR (R) ingestion. |
-| `src/sibyl/domains/crypto/` | Crypto plugin: 209-feature extractor, 12-expert DirichletStacker (disabled), BS+ML hybrid, options-implied calc, SVI+eSSVI vol surface, BAW American pricer, deep hedger, RAG/chart-vision/on-chain LLM analyzers. |
+| `src/sibyl/domains/crypto/` | Crypto plugin: 214-feature extractor, 12-expert DirichletStacker (disabled), BS+ML hybrid, options-implied calc, SVI+eSSVI vol surface, BAW American pricer, deep hedger, RAG/chart-vision/on-chain LLM analyzers. |
 | `src/sibyl/domains/crypto/data/` | OHLCV / derivatives / macro / on-chain / sentiment fetchers, parquet store, dollar/volume/tick-imbalance bar aggregators. |
 | `src/sibyl/domains/economics/` | Rule-based + Bayesian (R/Stan) hybrid, 65 features from 22 FRED series, 10 Kalshi contract prefixes, FOMC RoBERTa + KOL stress, distribution/CDF model, EconomicsBacktester. |
 | `src/sibyl/domains/mlb/` | XGBoost win/spread/total + 12 sub-extractors (~151 features incl. Glicko-2/weather/platoon), Statcast ingest, market scanner. |
@@ -264,7 +264,7 @@ NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injur
 > Counts drift fast — treat as a snapshot. Audit history, production-hardening enumeration, and infra growth detail live in `docs/SESSION_LOG.md`; load-bearing hardening internals in `docs/KEY_CLASSES.md`.
 
 - ~1077 Python src + 42 R + 7 SQL + 6 Stan + 224 OCaml + 407 deploy units (226 system / 181 user), ~349K LOC src, 37 alembic migrations
-- ~22K unit (collected) + 613 integration tests, CI green
+- ~22K unit (collected) + 722 integration tests, CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - **Production models** (6): Crypto v16b (53 ft, 84.49% acc), NFL v3 (418 ft, 61.8% acc), Equities v7 (97 ft, IC=0.139, IR=1.056, LightGBM LambdaRank 252d), Economics Bayesian v3, MLB v2, NHL v1 (+ NHLFuturesModel), Weather v2. **Shadow** (1): Equities v8_use_meta_features (IC=0.158, IR=1.221, PBO=0.0, meta-features; soak vs v7 — v8c residualized variant demoted). Retention: `models/CLEANUP_POLICY.md`.
