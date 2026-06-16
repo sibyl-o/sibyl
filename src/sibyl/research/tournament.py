@@ -129,6 +129,11 @@ class RoundResult:
     # (insufficient data, legacy rows). See ``is_auto_promotable``.
     pred_std: float | None = None
     pred_distinct_frac: float | None = None  # |distinct preds| / n_observations
+    # Forward-label horizon (trading days) for this round, so the leaderboard
+    # can de-inflate the DSR for cross-round label overlap. None for
+    # rounds/domains that don't set it (-> leaderboard falls back to the raw
+    # valid-round count, which still fixes the ticker-count bug).
+    label_horizon_days: int | None = None
 
 
 @dataclass
@@ -1353,6 +1358,7 @@ def score_round_for_challenger(
         n_tickers=len(tickers),
         cohort_label=cohort_label,
         notes=notes,
+        label_horizon_days=horizon_days,
     )
 
 
