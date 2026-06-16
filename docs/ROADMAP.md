@@ -61,15 +61,25 @@ scorer — honest evaluation is prerequisite to the entire DL line.*
   live predictions and is leak-free/survivorship-free by construction. Anchor
   confidence on the live forward-walk, not the historical reconstruction.)*
 
-**Finish the flywheel (mostly shipped; audit-verified):**
-- Wire equities `feature_additions` train-on-demand (`challenger_trainer.py` slice
-  2/3) so additions-hypotheses score a real trained variant, not the byte-identical
-  parent.
-- Conclude the `equities_v8_use_meta_features` shadow soak (≥8 adjusted rounds +
-  re-pin `MIN_PROMOTE_IC`) → decision-grade promote/demote.
-- Light up the dark anomaly sensors (`alpha_decay`/`flash_crash` = 0 tickets/30d).
-- Runtime-verify on gmk: timers active; ≥1 genuine shadow→production promotion;
-  HYPOTHESIS backlog draining.
+**Finish the flywheel** (gmk-grounded 2026-06-16 — the audit was stale; live state below):
+- ⏳ **Prove the loop closes** (in PR) — `tests/unit/research/test_loop_closes.py`
+  proves the full register → differentiated-score → leaderboard → auto-promote →
+  `shadow_production` path closes with **no dead links**; `scripts/seed_equities_challenger.py`
+  seeds a real *computable* `feature_subset` challenger into the live flywheel
+  (runbook: `docs/runbooks/seed-equities-challenger.md`).
+- **Slice 2/3** (next) — wire `challenger_trainer` train-on-demand into
+  `tournament_round.py` so `feature_additions` (catalog features v7 doesn't use)
+  score a real trained variant that *can* beat v7. **Live finding:** the research
+  arm is starved — the LLM synthesizer emits feature ideas as *prose*, so every
+  `hyp-*` challenger has empty `feature_additions` (0 rounds, can never win). Slice
+  2/3 **plus** the synthesizer emitting *computable* features (subset/additions/
+  formulas, not prose) is what makes an on-prod auto-promotion achievable.
+- **Conclude the `equities_v8_use_meta_features` shadow soak** (≥8 adjusted rounds +
+  re-pin `MIN_PROMOTE_IC`) — the `v8c-canary` timer is inactive on gmk.
+- ℹ️ **Anomaly sensors:** `sibyl-anomaly-triage.timer` IS live on gmk (the roadmap's
+  "dark sensors" was stale) — lower priority. **Verify** the absent
+  `autopilot-retrain`/`autopilot-canary` user-timers — the real-candidate-training
+  arm may be off, which would be the highest-leverage dormant promotion path.
 
 **Exit:** the tournament's scoring is leak-honest, and the flywheel produces ≥1
 merit-based auto-promotion end-to-end on prod.
