@@ -421,8 +421,21 @@ class TestAuditTrailSummary:
 
     # -- endpoint -----------------------------------------------------------
 
-    def test_endpoint_returns_summary_shape(self, client, project_root):
+    def test_endpoint_returns_summary_shape(self, client, project_root, monkeypatch):
         self._seed(project_root)
+        # The endpoint computes its rolling window against real wall-clock now();
+        # freeze it to the seed's NOW so this fixed-date fixture can't age out of
+        # the window. (Regression: this was a time-bomb — it reddened main once
+        # real time passed 2026-06-10 + 7d. Mirrors the now=self.NOW injection the
+        # sibling summarize_audit_trail tests already use.)
+        import sibyl.monitoring.portal_routes as _pr
+
+        _real_summarize = _pr.summarize_audit_trail
+        monkeypatch.setattr(
+            _pr,
+            "summarize_audit_trail",
+            lambda *a, **k: _real_summarize(*a, **{"now": self.NOW, **k}),
+        )
         r = client.get("/api/audit-trail/summary?window=7d")
         assert r.status_code == 200
         data = r.json()
