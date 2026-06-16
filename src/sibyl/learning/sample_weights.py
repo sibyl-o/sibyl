@@ -86,6 +86,40 @@ def compute_uniqueness(
     return uniqueness
 
 
+def effective_sample_size(
+    label_start: np.ndarray,
+    label_end: np.ndarray,
+) -> float:
+    """Concurrency-adjusted effective sample size (AFML Ch.4).
+
+    The UN-normalized sum of average-uniqueness over overlapping label spans.
+    Unlike :func:`compute_uniqueness` (which renormalizes the weights to sum=n
+    for use as training weights), this returns the effective number of
+    independent observations: ``n`` for disjoint labels, ``-> 1`` as they all
+    overlap. Use it to de-inflate the sample size fed to selection-bias gates
+    (DSR / PSR) when labels overlap in time.
+    """
+    if len(label_start) == 0:
+        return 0.0
+    if len(label_start) != len(label_end):
+        raise ValueError(
+            f"label_start and label_end must have same length, "
+            f"got {len(label_start)} and {len(label_end)}"
+        )
+    starts = np.asarray(label_start, dtype=np.int64)
+    ends = np.asarray(label_end, dtype=np.int64)
+    t_min = int(starts.min())
+    t_max = int(ends.max())
+    concurrency = np.zeros(t_max - t_min + 1, dtype=np.float64)
+    for i in range(len(starts)):
+        concurrency[int(starts[i]) - t_min : int(ends[i]) - t_min] += 1.0
+    total = 0.0
+    for i in range(len(starts)):
+        span = concurrency[int(starts[i]) - t_min : int(ends[i]) - t_min]
+        total += float(np.mean(1.0 / np.maximum(span, 1.0))) if len(span) > 0 else 1.0
+    return total
+
+
 def sequential_bootstrap(
     label_start: np.ndarray,
     label_end: np.ndarray,

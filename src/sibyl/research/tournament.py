@@ -30,6 +30,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from sibyl.trading.festina._stats import rank_correlation
 
 logger = logging.getLogger(__name__)
@@ -129,6 +131,11 @@ class RoundResult:
     # (insufficient data, legacy rows). See ``is_auto_promotable``.
     pred_std: float | None = None
     pred_distinct_frac: float | None = None  # |distinct preds| / n_observations
+    # Forward-label horizon (trading days) for this round, so the leaderboard
+    # can de-inflate the DSR for cross-round label overlap. None for
+    # rounds/domains that don't set it (-> leaderboard falls back to the raw
+    # valid-round count, which still fixes the ticker-count bug).
+    label_horizon_days: int | None = None
 
 
 @dataclass
@@ -460,10 +467,28 @@ class Tournament:
             rounds = self.rounds_for(spec.name)
             mean_ic, std_ic, ic_ir = aggregate_rounds(rounds)
             sample_sharpe = ic_ir if ic_ir is not None else 0.0
-            n_obs_total = sum(r.n_observations for r in rounds if r.ic is not None)
+            # DSR n_observations = the number of (effectively independent)
+            # ROUNDS the IC-Sharpe is estimated from — NOT the sum of per-round
+            # ticker counts (which overstated it ~1000x and made the overfitting
+            # gate far too lenient). Deflate the round count for forward-label
+            # overlap when horizons are known; else fall back to the raw
+            # valid-round count. No fudge factor.
+            valid = [r for r in rounds if r.ic is not None]
+            horizons = [r.label_horizon_days for r in valid if r.label_horizon_days is not None]
+            if len(valid) >= 2 and len(horizons) == len(valid):
+                from sibyl.learning.sample_weights import effective_sample_size
+
+                starts = np.array(
+                    [datetime.fromisoformat(r.round_at).toordinal() for r in valid],
+                    dtype=np.int64,
+                )
+                cal = np.array([(int(h) * 7 + 4) // 5 for h in horizons], dtype=np.int64)
+                eff_n = effective_sample_size(starts, starts + cal)
+            else:
+                eff_n = float(len(valid))
             dsr = deflated_sharpe_ratio(
                 sample_sharpe=sample_sharpe,
-                n_observations=max(n_obs_total, 2),
+                n_observations=max(int(round(eff_n)), 2),
                 n_trials=max(n_active, 1),
             )
             consecutive = self._consecutive_lead_streak(spec.name)
@@ -1353,6 +1378,7 @@ def score_round_for_challenger(
         n_tickers=len(tickers),
         cohort_label=cohort_label,
         notes=notes,
+        label_horizon_days=horizon_days,
     )
 
 
