@@ -27,6 +27,12 @@ single source of truth going forward.
 
 ### Fixed
 
+- **Cumulative-trials selection-bias count.** The tournament's DSR `n_trials`
+  and Šidák auto-promote bar now count the flywheel's *cumulative* challenger
+  search (monotonic `TournamentState.cumulative_trials`), not just the ≤10
+  currently-active challengers — so a continuously-searching, loser-pruning loop
+  is no longer under-penalized for multiple testing. (v1.1 integrity block.)
+
 - **Honest tournament DSR sample size.** `compute_leaderboard` now feeds the
   Deflated Sharpe Ratio the effective number of independent *rounds* (deflated
   for forward-label overlap via `effective_sample_size`) instead of the sum of

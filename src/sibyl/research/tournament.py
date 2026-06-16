@@ -254,7 +254,9 @@ class TournamentState:
     rounds: list[dict[str, Any]] = field(default_factory=list)
     last_updated: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     schema_version: int = 1
-    cumulative_trials: int = 0  # monotonic count of distinct challengers ever registered (multiple-testing count for DSR/Šidák; survives prune)
+    # Monotonic count of distinct challengers ever registered.
+    # Multiple-testing count for DSR/Šidák; never decremented on prune.
+    cumulative_trials: int = 0
 
     @classmethod
     def load(cls, path: Path) -> TournamentState:
@@ -355,7 +357,9 @@ class Tournament:
             )
         # Monotonic multiple-testing count: bootstrap legacy state from the
         # current dict size, then count this registration if the name is new.
-        self.state.cumulative_trials = max(self.state.cumulative_trials, len(self.state.challengers))
+        self.state.cumulative_trials = max(
+            self.state.cumulative_trials, len(self.state.challengers)
+        )
         if spec.name not in self.state.challengers:
             self.state.cumulative_trials += 1
         self.state.challengers[spec.name] = asdict(spec) | {"active": True}
@@ -496,7 +500,7 @@ class Tournament:
             dsr = deflated_sharpe_ratio(
                 sample_sharpe=sample_sharpe,
                 n_observations=max(int(round(eff_n)), 2),
-                n_trials=max(n_active, 1),
+                n_trials=max(self.state.cumulative_trials, n_active, 1),
             )
             consecutive = self._consecutive_lead_streak(spec.name)
             eligible = self._is_promotion_eligible(
@@ -765,7 +769,7 @@ class Tournament:
                 dsr_floor=dsr_floor,
                 streak_required=streak_required,
                 ic_delta_required=ic_delta_required,
-                n_active=len(leaderboard),
+                n_active=max(self.state.cumulative_trials, len(leaderboard)),
             )
             if not eligible:
                 decisions.append(
