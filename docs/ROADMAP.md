@@ -76,18 +76,32 @@ scorer — honest evaluation is prerequisite to the entire DL line.*
   so the fallback is visible in tournament state, not just logs); a slice-3
   materializability guard blocks scoring a silent parent-clone. So an
   on-prod auto-promotion is now *achievable* for a hand-/catalog-seeded additions
-  challenger that beats v7. **Remaining for *autonomous* merit:** the LLM
-  synthesizer still emits feature ideas as *prose*, so `hyp-*` challengers carry
-  empty `feature_additions` — the next piece is **synthesizer emits computable
-  features** (subset/additions/formulas from the catalog, not prose) so the
-  autonomous research arm produces trainable challengers. (Deferred fidelity nuance:
-  a 1-of-N partial materialization credits the whole hypothesis.)
-- **Conclude the `equities_v8_use_meta_features` shadow soak** (≥8 adjusted rounds +
-  re-pin `MIN_PROMOTE_IC`) — the `v8c-canary` timer is inactive on gmk.
-- ℹ️ **Anomaly sensors:** `sibyl-anomaly-triage.timer` IS live on gmk (the roadmap's
-  "dark sensors" was stale) — lower priority. **Verify** the absent
-  `autopilot-retrain`/`autopilot-canary` user-timers — the real-candidate-training
-  arm may be off, which would be the highest-leverage dormant promotion path.
+  challenger that beats v7. (Deferred fidelity nuance: a 1-of-N partial
+  materialization credits the whole hypothesis.)
+- ✅ **Synthesizer emits computable features — shipped.** The autonomous arm now
+  proposes COMPUTABLE features, not prose: the weekly synthesizer prompt is
+  grounded in the real catalog (`extractor ∪ v7`); the hypothesis→tournament
+  bridge validates proposals at emission (drops non-computable names, skips no-op
+  clones — feature-proposing origins only); and `propose_underused_equities_features.py`
+  deterministically sweeps v7's 254 under-used features into computable
+  `feature_additions` challengers. New `feature_catalog.py` oracle. With slice 2/3,
+  **the autonomous merit-promotion loop now closes end-to-end** (synthesizer/proposer
+  → computable challenger → train-on-demand → leaderboard → auto-promote-to-shadow).
+  **Remaining follow-up:** the **anomaly-router arm** (feature_drift/alpha_decay)
+  still emits empty `feature_additions` by construction → reclassify or give it a
+  proposal path; and (deferred) approach **C** formula→new-column features.
+- ✅ **Autopilot arm verified LIVE (gmk 2026-06-16):** `sibyl-autopilot-{retrain,canary}`
+  are `enabled`/active in **system** scope and firing (retrain ran 2 days prior,
+  7.1G/2h13m; canary nightly). The roadmap's "absent user-timers" was cross-scope
+  drift, not dormancy. Real issue: 8 cross-scope **double-fire** units (incl.
+  `dx-festina-writer` one-writer-invariant + the stale v8c timers) → cleanup in flight.
+- **Conclude the `equities_v8_use_meta_features` shadow soak** — reframed (gmk
+  2026-06-16): the **live** shadow is held by the autopilot canary purely on **age**
+  (2.2wk, needs ≥4wk → matures ~early July; working correctly, no action). A
+  **separate** standalone soak scores the already-**demoted** `equities_v8c_shadow`
+  past a passed `SOAK_END_DATE`, with a 26-day-dead one-shot canary timer → **retire
+  the stale v8c machinery** (overlaps the double-fire cleanup). `MIN_PROMOTE_IC`
+  re-pin is a future step gated on ≥8 adjusted rounds, **not** the current blocker.
 
 **Exit:** the tournament's scoring is leak-honest, and the flywheel produces ≥1
 merit-based auto-promotion end-to-end on prod.
