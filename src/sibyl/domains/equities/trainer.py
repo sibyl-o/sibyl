@@ -65,6 +65,11 @@ class EquitiesTrainerConfig:
     mode: str = "cross_sectional"  # "binary" or "cross_sectional"
     target_horizon_days: int = 21  # 21 trading days ≈ 1 month
     sample_frequency_days: int = 5  # sample every Nth trading day (5=weekly)
+    # Purge/embargo gap (calendar days) at walk-forward seams to prevent
+    # overlapping-label leakage. None -> computed from the trading-day horizon
+    # as ceil(target_horizon_days * 7 / 5). This is a correctness fix, not a
+    # tunable lever; override only for experiments.
+    purge_embargo_days: int | None = None
     target_winsor_pct: float = 0.01  # clip per-date target tails before ranking
     sector_neutral: bool = True  # subtract sector median before ranking
     vol_adjust: bool = True  # divide returns by trailing vol before ranking
@@ -1168,8 +1173,22 @@ class EquitiesModelTrainer:
         else:
             train_start = val_start - pd.Timedelta(days=cfg.train_years * 365)
 
-        # Masks
-        train_mask = (dates >= train_start) & (dates < val_start)
+        # Purge/embargo: the target is a `target_horizon_days`-TRADING-day
+        # forward return, so a train sample dated within ~horizon of val_start
+        # has a label window that overlaps the validation period — textbook
+        # overlapping-label leakage. Convert trading days -> a conservative
+        # calendar embargo (5 trading days ~= 7 calendar) and drop the train
+        # tail. ceil via integer arithmetic (no `math` import needed).
+        horizon_td = max(1, int(cfg.target_horizon_days))
+        embargo_days = (
+            cfg.purge_embargo_days
+            if cfg.purge_embargo_days is not None
+            else (horizon_td * 7 + 4) // 5
+        )
+        embargo = pd.Timedelta(days=embargo_days)
+
+        # Masks (train tail purged by `embargo` before val_start)
+        train_mask = (dates >= train_start) & (dates < val_start - embargo)
         val_mask = (dates >= val_start) & (dates < test_start)
         test_mask = dates >= test_start
 
