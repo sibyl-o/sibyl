@@ -1185,6 +1185,10 @@ class EquitiesModelTrainer:
             if cfg.purge_embargo_days is not None
             else (horizon_td * 7 + 4) // 5
         )
+        if embargo_days < 0:
+            raise ValueError(
+                f"purge_embargo_days must be >= 0, got {embargo_days}"
+            )
         embargo = pd.Timedelta(days=embargo_days)
 
         # Masks (train tail purged by `embargo` before val_start)
@@ -1201,7 +1205,9 @@ class EquitiesModelTrainer:
 
         if len(X_train) == 0:
             raise ValueError(
-                f"Training set is empty. Need data before {val_start.date()}. "
+                f"Training set is empty after {embargo_days}-day purge embargo. "
+                f"Need data before {(val_start - embargo).date()} "
+                f"(val_start={val_start.date()}, embargo={embargo_days}d). "
                 f"Available dates: {dates.min().date()} to {max_date.date()}"
             )
         if len(X_val) == 0:

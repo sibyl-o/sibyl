@@ -56,3 +56,29 @@ def test_train_tail_purged_before_val():
     # Nothing may sit in the purge zone [val_start - embargo, val_start).
     in_zone = (train_dates >= (val_start - embargo)) & (train_dates < val_start)
     assert not in_zone.any()
+
+    # Guard against OVER-purging: train data must still exist in the band just
+    # beyond the embargo (i.e. we cut exactly one embargo, not more).
+    near_cutoff = (train_dates >= (val_start - 2 * embargo)) & (train_dates < (val_start - embargo))
+    assert near_cutoff.any(), "train appears over-purged"
+
+
+def test_zero_embargo_reverts_to_original_boundary():
+    cfg = EquitiesTrainerConfig(
+        target_horizon_days=20, train_years=2, val_years=1,
+        test_months=6, expanding_window=False, purge_embargo_days=0,
+    )
+    feature_df, target = _make_panel()
+    t = _trainer(cfg)
+
+    X_train, *_ = t._walk_forward_split(feature_df, target)
+
+    dates = feature_df.index.get_level_values("date")
+    max_date = dates.max()
+    test_start = max_date - pd.Timedelta(days=cfg.test_months * 30)
+    val_start = test_start - pd.Timedelta(days=cfg.val_years * 365)
+
+    train_dates = X_train.index.get_level_values("date")
+    # Zero embargo => train runs right up to val_start (original behavior).
+    assert train_dates.max() < val_start
+    assert (train_dates >= val_start - pd.Timedelta(days=7)).any()
