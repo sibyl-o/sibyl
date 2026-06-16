@@ -231,6 +231,13 @@ data/equity_index_beta_hedge.json
 # place, which would dirty a production checkout — handle that on the prod
 # host with `git update-index --skip-worktree data/research/tournament_state_<d>.json`
 # (gmk-local; hides runtime writes without untracking). See deploy/README.
+# Model artifacts under models/ are the OTHER runtime-mutated tracked state:
+# sports retrain overwrites a tracked production dir in place, and cleanup_models
+# archives tracked deprecated dirs. Same skip-worktree treatment, applied
+# listlessly by scripts/git_skip_worktree_seeds.sh (every deploy) +
+# scripts/reconcile_gmk_model_tree.sh (one-time). They stay TRACKED (git
+# transports the baselines), so there is NO .gitignore rule for them here — see
+# docs/adr/011-model-artifact-store-deploy-topology-addendum.md.
 data/research/tournament_state_*.json
 # settled-contract sets (#780/#838) — bare + per-book + per-horizon
 data/*settled_contracts.json
