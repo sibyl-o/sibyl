@@ -181,7 +181,7 @@ def test_unmaterializable_additions_fall_back_to_parent(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(treg, "score_round_for_challenger", _fake_score, raising=True)
-    treg._equities_scorer(
+    result = treg._equities_scorer(
         {
             "challenger_name": "add-cand",
             "parent_model_id": "equities_v7",
@@ -191,6 +191,8 @@ def test_unmaterializable_additions_fall_back_to_parent(tmp_path, monkeypatch):
     )
     # slice-3 guard: scored the PARENT, not the parent-clone variant
     assert seen["model_dir"].endswith("models/equities_v7")
+    # and the fallback is observable in the round, not just the logs
+    assert "materializable" in result.notes
 
 
 def test_train_failure_is_failsoft(tmp_path, monkeypatch):
@@ -219,7 +221,7 @@ def test_train_failure_is_failsoft(tmp_path, monkeypatch):
 
     monkeypatch.setattr(treg, "score_round_for_challenger", _fake_score, raising=True)
     # must NOT raise; falls back to the parent baseline
-    treg._equities_scorer(
+    result = treg._equities_scorer(
         {
             "challenger_name": "add-cand",
             "parent_model_id": "equities_v7",
@@ -228,3 +230,50 @@ def test_train_failure_is_failsoft(tmp_path, monkeypatch):
         as_of="2026-06-16",
     )
     assert seen["model_dir"].endswith("models/equities_v7")
+    assert "failed" in result.notes
+
+
+def test_crashed_training_does_not_poison_cache(tmp_path, monkeypatch):
+    """A training crash AFTER a partial write must not leave a cached variant dir.
+
+    Without atomic-promote, the trainer writes feature_names.json then crashes,
+    leaving models/<challenger>/feature_names.json — which the existence check
+    would trust forever (the variant never self-heals). With staging+rename, a
+    crash leaves only the staging dir; the final cache dir is never created, so
+    the next round retrains.
+    """
+    import sibyl.research.tournament_registry as treg
+
+    _write_features(tmp_path / "models" / "equities_v7", ["a", "b"])
+    monkeypatch.chdir(tmp_path)
+
+    def _crash_after_partial(*, spec, parent_model_dir, output_dir, **k):
+        # simulate the trainer writing an early artifact, then dying mid-way
+        _write_features(Path(output_dir), ["a", "b", "x"])
+        raise RuntimeError("crash after partial write")
+
+    monkeypatch.setattr(treg, "train_challenger_model", _crash_after_partial, raising=True)
+
+    def _fake_score(**k):
+        from sibyl.research.tournament import RoundResult
+
+        return RoundResult(
+            challenger_name=k["challenger_name"],
+            round_at=k["as_of"],
+            ic=0.1,
+            n_observations=5,
+            n_tickers=5,
+        )
+
+    monkeypatch.setattr(treg, "score_round_for_challenger", _fake_score, raising=True)
+    treg._equities_scorer(
+        {
+            "challenger_name": "add-cand",
+            "parent_model_id": "equities_v7",
+            "feature_additions": ["x"],
+        },
+        as_of="2026-06-16",
+    )
+    # the final cache dir must NOT have been created from the crashed run, so the
+    # next round will retrain instead of trusting a half-written variant.
+    assert not (Path("models") / "add-cand" / "feature_names.json").exists()

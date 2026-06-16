@@ -124,13 +124,26 @@ def _equities_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
     # guard), scores the parent baseline + logs — it never crashes the round.
     raw_add = payload.get("feature_additions")
     feature_additions = [str(f) for f in raw_add if str(f)] if isinstance(raw_add, list) else []
+    fallback_note = ""
     if feature_additions:
         import json
+        import shutil
         from pathlib import Path
 
         variant_dir = Path("models") / challenger_name
         try:
             if not (variant_dir / "feature_names.json").exists():
+                # Train into a sibling staging dir, then atomically promote on
+                # success. A crash mid-training (the trainer writes model.json,
+                # feature_names.json, then 5 more calibration/metadata artifacts)
+                # would otherwise leave a half-written models/<challenger>/ whose
+                # feature_names.json exists — the existence check above would then
+                # trust it forever (ValueScorer would fail to load it, every
+                # future round would skip, and it would never self-heal). Promote
+                # only a fully-trained dir so the cache is all-or-nothing.
+                staging = variant_dir.with_name(variant_dir.name + ".training")
+                if staging.exists():
+                    shutil.rmtree(staging)
                 train_challenger_model(
                     spec=ChallengerSpec(
                         name=challenger_name,
@@ -138,14 +151,18 @@ def _equities_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
                         feature_additions=feature_additions,
                     ),
                     parent_model_dir=model_dir,
-                    output_dir=str(variant_dir),
+                    output_dir=str(staging),
                 )
+                if variant_dir.exists():
+                    shutil.rmtree(variant_dir)
+                staging.rename(variant_dir)
             variant_features = set(json.loads((variant_dir / "feature_names.json").read_text()))
             materialized = [f for f in feature_additions if f in variant_features]
             if materialized:
                 model_dir = str(variant_dir)  # score the trained variant
                 feature_subset = None
             else:
+                fallback_note = "feature_additions not materializable — scored as parent baseline"
                 logger.warning(
                     "challenger %s: none of feature_additions %s are materializable "
                     "(extractor can't compute them) — scoring as parent baseline",
@@ -153,12 +170,13 @@ def _equities_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
                     feature_additions,
                 )
         except Exception:  # noqa: BLE001 — train-on-demand must never crash the round
+            fallback_note = "train-on-demand failed — scored as parent baseline"
             logger.warning(
                 "train-on-demand failed for %s; scoring as parent baseline",
                 challenger_name,
                 exc_info=True,
             )
-    return score_round_for_challenger(
+    result = score_round_for_challenger(
         challenger_name=challenger_name,
         model_dir=model_dir,
         as_of=score_as_of,
@@ -166,6 +184,16 @@ def _equities_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
         cohort_label=str(payload.get("cohort_label") or ""),
         feature_subset=feature_subset,
     )
+    # Stamp the fallback into the round so the leaderboard can distinguish a
+    # challenger that genuinely scored a trained variant from one that silently
+    # fell back to the parent baseline (a persistently-failing additions
+    # challenger would otherwise accrue parent-IC rounds indistinguishable from a
+    # legitimately uncompetitive one — visible only in logs).
+    if fallback_note:
+        result.notes = (
+            f"{result.notes}; {fallback_note}".lstrip("; ") if result.notes else fallback_note
+        )
+    return result
 
 
 def _make_binary_scorer(domain: str) -> ScorerAdapter:
