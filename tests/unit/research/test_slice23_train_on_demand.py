@@ -16,13 +16,37 @@ exercised operationally on gmk.
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 
+def _load_tournament_round():
+    """Load scripts/tournament_round.py via importlib.
+
+    The ``scripts/`` directory is not on sys.path under the full pytest suite, so
+    a direct ``from scripts.tournament_round import ...`` fails there (it only
+    works under ``python -m pytest`` from the repo root). Mirrors the convention
+    in ``tests/unit/scripts/test_seed_equities_challenger.py``. The module is
+    registered in ``sys.modules`` before exec because it defines a module-level
+    ``@dataclass`` (``RoundOutcome``) whose annotation resolution looks itself up
+    in ``sys.modules`` during decoration.
+    """
+    repo_root = Path(__file__).resolve().parents[3]
+    spec = importlib.util.spec_from_file_location(
+        "tournament_round", repo_root / "scripts" / "tournament_round.py"
+    )
+    assert spec and spec.loader, "could not locate tournament_round.py"
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_process_ticket_lifts_feature_additions(tmp_path):
-    from scripts.tournament_round import process_ticket
+    process_ticket = _load_tournament_round().process_ticket
     from sibyl.research.tournament import ChallengerSpec, EquityTournament, RoundResult
 
     t = EquityTournament(state_path=tmp_path / "s.json")
