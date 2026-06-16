@@ -474,7 +474,7 @@ class Tournament:
             # overlap when horizons are known; else fall back to the raw
             # valid-round count. No fudge factor.
             valid = [r for r in rounds if r.ic is not None]
-            horizons = [r.label_horizon_days for r in valid if r.label_horizon_days]
+            horizons = [r.label_horizon_days for r in valid if r.label_horizon_days is not None]
             if len(valid) >= 2 and len(horizons) == len(valid):
                 from sibyl.learning.sample_weights import effective_sample_size
 
