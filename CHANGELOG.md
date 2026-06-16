@@ -17,6 +17,14 @@ single source of truth going forward.
 
 ## [Unreleased]
 
+### Added
+
+- **Equities per-ticker sample-uniqueness weights (opt-in).** `use_sample_uniqueness`
+  composes AFML Ch.4 average-uniqueness (computed per ticker, clipped [0.1, 3.0])
+  into the training sample weights, so overlapping forward-return labels don't
+  dominate the LightGBM ranker. Off by default (ships dark); validate via the
+  tournament before defaulting on. (v1.1 integrity block, piece A.)
+
 ### Fixed
 
 - **Equities walk-forward purge gap.** `_walk_forward_split` now inserts a

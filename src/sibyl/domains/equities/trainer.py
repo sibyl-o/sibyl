@@ -404,6 +404,19 @@ class EquitiesModelTrainer:
                     )
                     sample_weights = sample_weights * regime_multipliers
 
+        # Compose per-ticker sample-uniqueness (AFML Ch.4) into the weights so
+        # overlapping forward-return labels don't dominate training. Opt-in;
+        # multiplicative with the decay/regime weights (preserves their shape).
+        if cfg.use_sample_uniqueness:
+            uniq = self._uniqueness_weights(X_train)
+            sample_weights = sample_weights * uniq
+            logger.info(
+                "Applied per-ticker sample-uniqueness weights (mean=%.3f, min=%.3f, max=%.3f)",
+                float(np.mean(uniq)),
+                float(np.min(uniq)),
+                float(np.max(uniq)),
+            )
+
         # Step 5a: Pre-Boruta NaN column pruning
         # Drop features that are >nan_threshold NaN in training set.
         # Options/IV features use a separate, more permissive threshold
@@ -1316,9 +1329,7 @@ class EquitiesModelTrainer:
         horizon_cal = (max(1, int(self.config.target_horizon_days)) * 7 + 4) // 5
         dates = X_train.index.get_level_values("date")
         tickers = X_train.index.get_level_values("ticker").to_numpy()
-        ordinals = np.array(
-            [pd.Timestamp(d).toordinal() for d in dates], dtype=np.int64
-        )
+        ordinals = np.array([pd.Timestamp(d).toordinal() for d in dates], dtype=np.int64)
         out = np.ones(len(X_train), dtype=np.float64)
         for tkr in pd.unique(tickers):
             idx = np.flatnonzero(tickers == tkr)
