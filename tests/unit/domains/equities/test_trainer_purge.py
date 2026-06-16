@@ -82,3 +82,24 @@ def test_zero_embargo_reverts_to_original_boundary():
     # Zero embargo => train runs right up to val_start (original behavior).
     assert train_dates.max() < val_start
     assert (train_dates >= val_start - pd.Timedelta(days=7)).any()
+
+
+def test_val_cal_tail_purged_before_test():
+    cfg = EquitiesTrainerConfig(
+        target_horizon_days=20, train_years=2, val_years=1,
+        test_months=6, expanding_window=False,
+    )
+    feature_df, target = _make_panel()
+    t = _trainer(cfg)
+
+    _X_train, _X_val_es, X_val_cal, _X_test, *_ = t._walk_forward_split(feature_df, target)
+
+    dates = feature_df.index.get_level_values("date")
+    max_date = dates.max()
+    test_start = max_date - pd.Timedelta(days=cfg.test_months * 30)
+    embargo = _embargo(cfg)
+
+    cal_dates = X_val_cal.index.get_level_values("date")
+    assert len(cal_dates) > 0, "purge emptied the calibration set"
+    # Calibration labels must not overlap the test period.
+    assert cal_dates.max() < test_start - embargo

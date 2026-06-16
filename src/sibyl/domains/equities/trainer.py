@@ -1250,6 +1250,23 @@ class EquitiesModelTrainer:
                 len(X_val_cal),
             )
 
+        # Purge val_cal tail: the calibration map (isotonic/beta) must not be
+        # fit on labels that overlap the test period, or it learns from
+        # test-period outcomes and inflates test calibration/IC. (The
+        # val_es->val_cal overlap is a documented minor residual — early
+        # stopping is robust to it — and is handled in a follow-up.)
+        cal_dates = X_val_cal.index.get_level_values("date")
+        cal_keep = cal_dates < (test_start - embargo)
+        if cal_keep.any():
+            X_val_cal = X_val_cal[cal_keep]
+            y_val_cal = y_val_cal[cal_keep]
+        else:
+            logger.warning(
+                "val_cal purge would empty the calibration set "
+                "(val_years=%d, embargo=%dd); keeping it unpurged",
+                cfg.val_years, embargo_days,
+            )
+
         return X_train, X_val_es, X_val_cal, X_test, y_train, y_val_es, y_val_cal, y_test
 
     def _exponential_weights(
