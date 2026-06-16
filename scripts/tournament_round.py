@@ -156,6 +156,14 @@ def process_ticket(
         spec_subset = spec.get("feature_subset")
         if spec_subset:
             payload = {**payload, "feature_subset": spec_subset}
+    # Same lift for feature_additions (slice 2/3 train-on-demand): an additions
+    # challenger needs its requested features carried to the scorer so it can
+    # train + score a variant that actually has them, instead of scoring the
+    # byte-identical parent. Empty list (the default) is a no-op.
+    if not payload.get("feature_additions"):
+        spec_additions = spec.get("feature_additions")
+        if spec_additions:
+            payload = {**payload, "feature_additions": spec_additions}
 
     if dry_run:
         print(

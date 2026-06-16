@@ -67,13 +67,21 @@ scorer — honest evaluation is prerequisite to the entire DL line.*
   `shadow_production` path closes with **no dead links**; `scripts/seed_equities_challenger.py`
   seeds a real *computable* `feature_subset` challenger into the live flywheel
   (runbook: `docs/runbooks/seed-equities-challenger.md`).
-- **Slice 2/3** (next) — wire `challenger_trainer` train-on-demand into
-  `tournament_round.py` so `feature_additions` (catalog features v7 doesn't use)
-  score a real trained variant that *can* beat v7. **Live finding:** the research
-  arm is starved — the LLM synthesizer emits feature ideas as *prose*, so every
-  `hyp-*` challenger has empty `feature_additions` (0 rounds, can never win). Slice
-  2/3 **plus** the synthesizer emitting *computable* features (subset/additions/
-  formulas, not prose) is what makes an on-prod auto-promotion achievable.
+- ✅ **Slice 2/3 — shipped.** `_equities_scorer` (`tournament_registry.py`) now
+  trains a cheap variant on-demand for a `feature_additions` challenger (cached
+  in `models/<challenger>/` via atomic staging+rename), points `model_dir` at it,
+  and scores *that* — so an additions hypothesis can finally beat v7 on merit
+  instead of scoring the byte-identical parent. Fail-soft (a training error or an
+  un-materializable addition scores the parent baseline + stamps `RoundResult.notes`
+  so the fallback is visible in tournament state, not just logs); a slice-3
+  materializability guard blocks scoring a silent parent-clone. So an
+  on-prod auto-promotion is now *achievable* for a hand-/catalog-seeded additions
+  challenger that beats v7. **Remaining for *autonomous* merit:** the LLM
+  synthesizer still emits feature ideas as *prose*, so `hyp-*` challengers carry
+  empty `feature_additions` — the next piece is **synthesizer emits computable
+  features** (subset/additions/formulas from the catalog, not prose) so the
+  autonomous research arm produces trainable challengers. (Deferred fidelity nuance:
+  a 1-of-N partial materialization credits the whole hypothesis.)
 - **Conclude the `equities_v8_use_meta_features` shadow soak** (≥8 adjusted rounds +
   re-pin `MIN_PROMOTE_IC`) — the `v8c-canary` timer is inactive on gmk.
 - ℹ️ **Anomaly sensors:** `sibyl-anomaly-triage.timer` IS live on gmk (the roadmap's
