@@ -396,6 +396,81 @@ class TestFeaturePruning:
         assert metrics["n_features"] == metrics["n_features_original"]
         assert metrics["n_pruned"] == 0
 
+    def test_calibration_frame_sliced_after_pruning(self, mock_db, tmp_path):
+        """Regression for OPS #1851 — sibyl-train.service NFL retrain.
+
+        The 3-way validation split carves ``X_val_cal`` from the PRE-prune
+        ``X_val``, then CV pruning re-slices ``X_train``/``X_val`` to the
+        surviving feature set. ``X_val_cal`` (fed to
+        ``win_prob_model.predict_proba`` for calibration) must be sliced
+        too — otherwise XGBoost raises ``feature_names mismatch ... training
+        data did not have the following fields: <pruned-away features>`` and
+        the whole weekly retrain exits 1.
+
+        The existing pruning tests don't catch this: their tiny synthetic
+        feature sets land < 5 survivors, tripping the "keep all" safety
+        (``n_pruned == 0``), so the calibration frame happens to match. This
+        test forces a genuine prune (``n_pruned > 0``) WITH the 3-way split
+        active (val season has enough games), which is the production shape.
+        """
+        # Six INDEPENDENTLY informative features (target = sign of their sum)
+        # so >= 5 survive both CV folds and the < 5 safety net never fires;
+        # 18 pure-noise features get pruned. Five seasons so both CV folds
+        # (val_season-2, val_season-1) have train + val data.
+        rng = np.random.RandomState(7)
+        seasons = [2020, 2021, 2022, 2023, 2024]
+        per_season = 12
+        keys = [(s, w) for s in seasons for w in range(1, per_season + 1)]
+        n = len(keys)
+        signal = rng.randn(n, 6)
+        target = (signal.sum(axis=1) > 0).astype(int)
+        noise = rng.randn(n, 18)
+
+        feat_by_game = {}
+        rows = []
+        for i, (s, w) in enumerate(keys):
+            feats = {f"signal_{k}": float(signal[i, k]) for k in range(6)}
+            feats.update({f"noise_{k}": float(noise[i, k]) for k in range(18)})
+            feat_by_game[(s, w)] = feats
+            hw = int(target[i])
+            rows.append(
+                {
+                    "game_id": f"g{i}",
+                    "season": s,
+                    "week": w,
+                    "home_team": "KC",
+                    "away_team": "DEN",
+                    "home_score": 27 if hw else 24,
+                    "away_score": 24 if hw else 27,
+                }
+            )
+        games_df = pd.DataFrame(rows)
+        mock_db.fetch_dataframe.return_value = games_df
+
+        def mock_extract(home, away, season, week):
+            return dict(feat_by_game[(int(season), int(week))])
+
+        trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
+
+        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+            mock_instance = MockExtractor.return_value
+            mock_instance.extract.side_effect = mock_extract
+            mock_instance.clear_cache = MagicMock()
+
+            # Pre-fix this raised ValueError("feature_names mismatch ...").
+            metrics = trainer.train(
+                seasons=seasons,
+                val_season=2024,
+                min_feature_importance=0.01,
+            )
+
+        # Pruning genuinely fired (else the regression path isn't exercised).
+        assert metrics["n_pruned"] > 0, "test setup must actually prune features"
+        # Calibration ran on X_val_cal → calibrator artifacts written, proving
+        # predict_proba(X_val_cal) succeeded against the pruned model.
+        assert (tmp_path / "beta_cal.json").exists()
+        assert (tmp_path / "venn_abers.json").exists()
+
 
 @pytest.mark.slow
 class TestHyperparameterTuning:

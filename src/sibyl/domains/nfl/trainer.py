@@ -448,6 +448,15 @@ class NFLModelTrainer:
                 )
                 X_train = X_train[pruned_features]
                 X_val = X_val[pruned_features]
+                # X_val_cal was carved from the PRE-prune X_val above (3-way
+                # split) and is fed to win_prob_model.predict_proba() for
+                # calibration. The model is trained on the pruned columns, so
+                # the calibration frame must be sliced to match — otherwise
+                # XGBoost raises "feature_names mismatch ... training data did
+                # not have the following fields: <pruned-away features>" and
+                # the whole retrain dies (OPS #1851). Sliced here, not at the
+                # split, because pruned_features isn't known until now.
+                X_val_cal = X_val_cal[pruned_features]
                 sample_weights = self._compute_sample_weights(
                     games_df,
                     X_train,
