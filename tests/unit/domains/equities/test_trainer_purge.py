@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from sibyl.domains.equities.trainer import (
     EquitiesModelTrainer,
@@ -115,3 +116,65 @@ def test_val_cal_tail_purged_before_test():
     assert len(cal_dates) > 0, "purge emptied the calibration set"
     # Calibration labels must not overlap the test period.
     assert cal_dates.max() < test_start - embargo
+
+
+def test_v7_preset_valcal_fallback_keeps_unpurged():
+    # v7 production preset: 252-day horizon -> 353-day embargo, which exceeds
+    # the 1-year val window, so the val_cal->test purge would empty the
+    # calibration set and the fail-soft fallback keeps it UNPURGED. This test
+    # documents that known limitation honestly (follow-up: reorder val_cal to
+    # the earlier val slice so the purge becomes feasible for v7).
+    cfg = EquitiesTrainerConfig(
+        target_horizon_days=252,
+        train_years=2,
+        val_years=1,
+        test_months=12,
+        expanding_window=False,
+    )
+    dates = pd.bdate_range("2018-01-01", periods=1500, tz="UTC")
+    idx = pd.MultiIndex.from_product([("AAA", "BBB"), dates], names=["ticker", "date"])
+    feature_df = pd.DataFrame({"feat": np.arange(len(idx), dtype=float)}, index=idx)
+    target = pd.Series(np.zeros(len(idx)), index=idx, name="fwd_return")
+    t = _trainer(cfg)
+
+    _X_train, _X_val_es, X_val_cal, _X_test, *_ = t._walk_forward_split(feature_df, target)
+
+    max_date = dates.max()
+    test_start = max_date - pd.Timedelta(days=cfg.test_months * 30)
+    embargo = _embargo(cfg)
+    cal_dates = X_val_cal.index.get_level_values("date")
+    # val_cal is kept (non-empty)...
+    assert len(cal_dates) > 0
+    # ...but the purge was a NO-OP: every cal date is at/after the would-be
+    # cutoff, i.e. nothing would have survived, so the fallback kept them all.
+    assert (cal_dates < (test_start - embargo)).sum() == 0
+
+
+def test_empty_train_raises_with_embargo_in_message():
+    cfg = EquitiesTrainerConfig(
+        target_horizon_days=20,
+        train_years=2,
+        val_years=1,
+        test_months=6,
+        expanding_window=False,
+        purge_embargo_days=100000,
+    )
+    feature_df, target = _make_panel()
+    t = _trainer(cfg)
+    with pytest.raises(ValueError, match="embargo"):
+        t._walk_forward_split(feature_df, target)
+
+
+def test_negative_embargo_rejected():
+    cfg = EquitiesTrainerConfig(
+        target_horizon_days=20,
+        train_years=2,
+        val_years=1,
+        test_months=6,
+        expanding_window=False,
+        purge_embargo_days=-5,
+    )
+    feature_df, target = _make_panel()
+    t = _trainer(cfg)
+    with pytest.raises(ValueError, match="purge_embargo_days must be >= 0"):
+        t._walk_forward_split(feature_df, target)

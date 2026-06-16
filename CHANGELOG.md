@@ -20,12 +20,18 @@ single source of truth going forward.
 ### Fixed
 
 - **Equities walk-forward purge gap.** `_walk_forward_split` now inserts a
-  calendar-day embargo (`ceil(target_horizon_days * 7 / 5)`) at the train→val
-  and val_cal→test seams, so a sample's forward-return label window can no
-  longer overlap a downstream evaluation period. This removes overlapping-label
-  leakage that inflated the reported equities IC, the early-stopping decision,
-  and the calibration map; reported walk-forward metrics will shift to their
-  honest (lower) values on the next retrain. (v1.1 integrity block, piece A.)
+  calendar-day embargo (`ceil(target_horizon_days * 7 / 5)`) at the walk-forward
+  seams so a sample's forward-return label window cannot overlap a downstream
+  evaluation period. The **train→val** purge is effective for the production v7
+  preset (252-day horizon → 353-day embargo) and removes the dominant
+  overlapping-label leakage that inflated the reported equities IC and the
+  early-stopping decision; reported walk-forward metrics will shift to their
+  honest (lower) values on the next retrain. The **val_cal→test** purge is
+  active only when the embargo is narrower than the validation window; for the
+  v7 252-day horizon it is a **no-op** (the embargo exceeds the 1-year val
+  window, so the calibration set is kept unpurged via the fail-soft fallback)
+  — closing the calibration-seam leakage for v7 is a tracked follow-up
+  (reorder val_cal to the earlier val slice). (v1.1 integrity block, piece A.)
 
 ---
 
