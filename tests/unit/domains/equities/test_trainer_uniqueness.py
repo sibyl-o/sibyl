@@ -26,9 +26,10 @@ def _panel(dates_by_ticker: dict[str, pd.DatetimeIndex]) -> pd.DataFrame:
 
 
 def test_uniqueness_is_per_ticker_not_cross_sectional():
-    # Two tickers share the SAME dates. Per-ticker grouping means each ticker's
-    # weights must equal what it would get ALONE — cross-ticker concurrency must
-    # NOT deflate them (that breadth is real, not redundant).
+    # Two tickers, one date-offset from the other (see the comment below). Per-
+    # ticker grouping means each ticker's weights must equal what it would get
+    # ALONE — cross-ticker concurrency must NOT deflate them (real breadth, not
+    # redundancy).
     cfg = EquitiesTrainerConfig(target_horizon_days=252)
     dates = pd.bdate_range("2020-01-01", periods=60, tz="UTC")
     t = _trainer(cfg)
