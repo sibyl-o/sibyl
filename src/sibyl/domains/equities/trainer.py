@@ -65,6 +65,11 @@ class EquitiesTrainerConfig:
     mode: str = "cross_sectional"  # "binary" or "cross_sectional"
     target_horizon_days: int = 21  # 21 trading days ≈ 1 month
     sample_frequency_days: int = 5  # sample every Nth trading day (5=weekly)
+    # Purge/embargo gap (calendar days) at walk-forward seams to prevent
+    # overlapping-label leakage. None -> computed from the trading-day horizon
+    # as ceil(target_horizon_days * 7 / 5). This is a correctness fix, not a
+    # tunable lever; override only for experiments.
+    purge_embargo_days: int | None = None
     target_winsor_pct: float = 0.01  # clip per-date target tails before ranking
     sector_neutral: bool = True  # subtract sector median before ranking
     vol_adjust: bool = True  # divide returns by trailing vol before ranking
@@ -1168,8 +1173,24 @@ class EquitiesModelTrainer:
         else:
             train_start = val_start - pd.Timedelta(days=cfg.train_years * 365)
 
-        # Masks
-        train_mask = (dates >= train_start) & (dates < val_start)
+        # Purge/embargo: the target is a `target_horizon_days`-TRADING-day
+        # forward return, so a train sample dated within ~horizon of val_start
+        # has a label window that overlaps the validation period — textbook
+        # overlapping-label leakage. Convert trading days -> a conservative
+        # calendar embargo (5 trading days ~= 7 calendar) and drop the train
+        # tail. ceil via integer arithmetic (no `math` import needed).
+        horizon_td = max(1, int(cfg.target_horizon_days))
+        embargo_days = (
+            cfg.purge_embargo_days
+            if cfg.purge_embargo_days is not None
+            else (horizon_td * 7 + 4) // 5
+        )
+        if embargo_days < 0:
+            raise ValueError(f"purge_embargo_days must be >= 0, got {embargo_days}")
+        embargo = pd.Timedelta(days=embargo_days)
+
+        # Masks (train tail purged by `embargo` before val_start)
+        train_mask = (dates >= train_start) & (dates < val_start - embargo)
         val_mask = (dates >= val_start) & (dates < test_start)
         test_mask = dates >= test_start
 
@@ -1182,7 +1203,9 @@ class EquitiesModelTrainer:
 
         if len(X_train) == 0:
             raise ValueError(
-                f"Training set is empty. Need data before {val_start.date()}. "
+                f"Training set is empty after {embargo_days}-day purge embargo. "
+                f"Need data before {(val_start - embargo).date()} "
+                f"(val_start={val_start.date()}, embargo={embargo_days}d). "
                 f"Available dates: {dates.min().date()} to {max_date.date()}"
             )
         if len(X_val) == 0:
@@ -1223,6 +1246,24 @@ class EquitiesModelTrainer:
                 "Val split: %d val_es (60%%), %d val_cal (40%%)",
                 len(X_val_es),
                 len(X_val_cal),
+            )
+
+        # Purge val_cal tail: the calibration map (isotonic/beta) must not be
+        # fit on labels that overlap the test period, or it learns from
+        # test-period outcomes and inflates test calibration/IC. (The
+        # val_es->val_cal overlap is a documented minor residual — early
+        # stopping is robust to it — and is handled in a follow-up.)
+        cal_dates = X_val_cal.index.get_level_values("date")
+        cal_keep = cal_dates < (test_start - embargo)
+        if cal_keep.any():
+            X_val_cal = X_val_cal[cal_keep]
+            y_val_cal = y_val_cal[cal_keep]
+        else:
+            logger.warning(
+                "val_cal purge would empty the calibration set "
+                "(val_years=%d, embargo=%dd); keeping it unpurged",
+                cfg.val_years,
+                embargo_days,
             )
 
         return X_train, X_val_es, X_val_cal, X_test, y_train, y_val_es, y_val_cal, y_test

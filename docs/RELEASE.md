@@ -9,7 +9,7 @@ not public API contracts.
 
 - **Patch** (`x.y.Z`) — bug fixes, no behavior change for operators. Cut as needed.
 - **Minor** (`x.Y.0`) — new features, new domains, new exchanges, new risk layers. Cut when a coherent scope of work is stable.
-- **Major** (`X.0.0`) — production GA milestone. Currently planned: **v1.0.0** after the v0.4.0 soak window per `docs/adr/006-v1.0-ga-readiness.md` (TBD) and `~/.claude/plans/vast-sniffing-hickey.md`.
+- **Major** (`X.0.0`) — **an operational-trust contract is crossed.** v1.0.0 (2026-06-15) was the GA milestone (per `docs/adr/006-v1.0-ga-readiness.md`); that meaning is now spent. Post-1.0, a major marks a step up the **trust ladder**: **v2.0.0 = model-trust** (the learned DL/RL brain becomes the trusted live decision-maker; capital still ADR-005 gated — `docs/adr/019-v2-ga-readiness.md`); **v3.0.0 = capital-trust** (real money at scale, gated on demonstrated shadow PnL). Forward plan: `docs/ROADMAP.md`.
 
 Between releases, `pyproject.toml` has a `-dev` suffix (e.g. `0.4.0-dev`) so
 the in-tree version is never mistaken for the latest tagged release.

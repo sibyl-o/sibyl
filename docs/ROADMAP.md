@@ -1,0 +1,213 @@
+# Sibyl Roadmap
+
+> Forward-looking plan for v1.x → v2.0 → v3.0. Living document — update the
+> horizons as work lands. Design rationale: `docs/superpowers/specs/2026-06-15-v1-roadmap-design.md`.
+> Release mechanics: `docs/RELEASE.md`. Gate docs: `docs/adr/006-v1.0-ga-readiness.md`
+> (v1.0, met) and `docs/adr/019-v2-ga-readiness.md` (v2, forthcoming).
+
+## How to read this
+
+- **SemVer = operational stability**, not API contract (a major = an operational-trust
+  contract is crossed; see `docs/RELEASE.md` and `CHANGELOG.md`).
+- Planned in **Now / Next / Later** horizons. **Scope + soak gated** — order is
+  committed, dates are not (you cannot time-box a 30-day soak).
+- **The rule that governs every addition below:** a technique enters as a
+  **tournament challenger, never a production default.** It must beat the
+  incumbent on a *deflated, leakage-purged, multiple-testing-aware* metric (DSR /
+  PBO / CPCV) before promotion. This is what lets us indulge interesting ideas
+  safely — the gate is the adult in the room.
+
+## The trust ladder (majors)
+
+| Version | Proves | Capital posture | Earned when |
+|---|---|---|---|
+| **v1.0.0** ✅ | GA-grade autonomous *operations* | paper + small live equities | shipped 2026-06-15 |
+| **v1.x** | each minor flips one DL/RL gate frozen→live, one risk surface at a time | paper/shadow | per-rung exit + soak |
+| **v2.0.0** | **model-trust**: the learned brain is the trusted live *decision-maker* | paper/shadow (capital still ADR-005 gated) | ADR-019 checklist green |
+| **v3.0.0** | **capital-trust**: real money at scale | **live capital** | Sibyl has *demonstrably made money* in shadow (pinned PnL gate) + real-money operational preconditions met |
+
+This is the crawl-walk-run / shadow-mode rollout: model decides-but-nobody-acts →
+model is the live decision-maker but a guardrail holds the purse → model holds the
+purse. Each rung up is a major because each crosses an operational-trust contract.
+
+## v1.x minors (dependency ladder, increasing blast radius)
+
+Every rung promotes only to **shadow/paper**; live capital stays ADR-005 gated until v3.
+
+### v1.1 — Trustworthy evaluation + finish the flywheel · blast: none (substrate)
+*The integrity block leads, because you cannot promote DL experts on a leaky
+scorer — honest evaluation is prerequisite to the entire DL line.*
+
+**Integrity block (lateral-scan findings — fix first):**
+- **Survivorship bias** — replace the static current-S&P-500 universe (`universe.py`)
+  with a point-in-time membership table + delisted-returns join. *The historical
+  `IC=0.139` is computed on survivors only; this makes it honest.*
+- **Label-overlap purge** — add a purge/embargo gap ≥ target horizon at every
+  train/val/test seam in `_walk_forward_split` (the purge exists in `CPCVSplitter`
+  but is applied only to the internal PBO, not the metric-producing split).
+- **Uniqueness weighting** — average-uniqueness weights (AFML Ch.4) so the `n`
+  fed to DSR/PBO isn't inflated ~50× by overlapping labels (gates are currently
+  too lenient by construction).
+- **Cumulative trials counter** — DSR `n_trials` must count cumulative search
+  history, not just ≤10 active challengers (the flywheel searches continuously).
+- *(Trust anchor — confirm, don't fix: `festina_ic_backtest.py` scores logged
+  live predictions and is leak-free/survivorship-free by construction. Anchor
+  confidence on the live forward-walk, not the historical reconstruction.)*
+
+**Finish the flywheel (mostly shipped; audit-verified):**
+- Wire equities `feature_additions` train-on-demand (`challenger_trainer.py` slice
+  2/3) so additions-hypotheses score a real trained variant, not the byte-identical
+  parent.
+- Conclude the `equities_v8_use_meta_features` shadow soak (≥8 adjusted rounds +
+  re-pin `MIN_PROMOTE_IC`) → decision-grade promote/demote.
+- Light up the dark anomaly sensors (`alpha_decay`/`flash_crash` = 0 tickets/30d).
+- Runtime-verify on gmk: timers active; ≥1 genuine shadow→production promotion;
+  HYPOTHESIS backlog draining.
+
+**Exit:** the tournament's scoring is leak-honest, and the flywheel produces ≥1
+merit-based auto-promotion end-to-end on prod.
+
+### v1.2 — Make the §5 gate honest · blast: substrate (keystone, right-sized)
+*Verified 2026-06-15: `count_dl_experts()=5` on gmk PG — the cohort exists, so
+this rung is "verify + harden," not "train."*
+- **Diversity measure** — ADR-005 says "≥5 *diverse* experts" but only count is
+  checked; add a prediction-decorrelation metric to the §5 gate so five correlated
+  experts can't masquerade as a diverse ensemble.
+- Verify the five `dl_expert` models genuinely *serve* calibrated probabilities.
+- Seed the crypto tournament (`seed_crypto_v17_cohort.py`) so the cohort accrues
+  Brier-skill rounds (prerequisite for v1.4).
+- **Exit:** §5 passes on a *diversity-enforced* basis; experts confirmed serving;
+  crypto tournament accruing rounds.
+
+### v1.3 — The learned hedge · blast: risk-reducing
+*Lowest-stakes learned model in production. Gate currently HOLDS by design.*
+- Implement ADR-012-addendum D1→D3 phasing; run `run_deep_hedger_cycle.py` per
+  underlying so OOS CVaR95 beats the analytical BS baseline.
+- Wire the D4 `greeks_stress.passes_stress_gate` prereq into the promotion path
+  (currently an unwired library method).
+- Ship NN weights via the single chokepoint (`promote_if_gated`).
+- **Exit:** deep-hedger NN active on ≥1 underlying, gate-passed, soak shows the
+  CVaR reduction target with the stress-gate green.
+
+### v1.4 — The ensemble alpha brain · blast: alpha-generating
+- Retrain `dirichlet_stacker.json` on the DL-expert input vector; accrue ≥30
+  settled obs / ≥2 rounds so the Brier-skill gate passes; flip
+  `SIBYL_CRYPTO_STACKER_ENABLED=1` on the crypto **paper** service; add a
+  stacker-gate status surface.
+- **Exit:** DirichletStacker engaged in shadow cross-domain, Brier-gate green,
+  calibration verified, signals not yet routing live capital.
+
+### v1.5 — The learned execution · blast: order-path
+- Build the inference consumer (wire `RLExecutionAgent` into `TradeExecutor`/
+  `LiveTrader`); stand up the LOB corpus (≥30 days); train vs Almgren-Chriss with
+  implementation-shortfall metrics; shadow-eval harness; define promotion sign-off.
+- **Exit:** PPO execution agent is the live execution decision-maker (capital still
+  paper/shadow), beating the AC baseline on shadow shortfall.
+
+### → v2.0.0
+Cut when **ADR-019**'s exit checklist is green.
+
+## The v3 gate (stub — pin during v1.x)
+
+v3 = real money. Two halves, both required:
+1. **Demonstrated-PnL threshold** (the single most important number in the plan):
+   *shadow/paper PnL beat benchmark by ≥X (risk-adjusted) over ≥N settlement events
+   across ≥M domains, no soak-resetting incident.* Pin X/N/M during v1.x once the
+   flywheel produces real PnL series; `check_v9_metafeats_soak.py` is the template.
+2. **Real-money operational preconditions** (named now so they aren't discovered
+   late): tax-lot accounting + wash-sale tracking; PDT / regulatory constraints;
+   broker reconciliation at live scale; legal/entity structure. None are modeling
+   work; all gate live capital.
+
+## Now / Next / Later
+
+- **Now** — v1.1: the integrity block (survivorship, purge, uniqueness, cumulative
+  trials) + flywheel finish. *Highest priority in the whole plan: it makes every
+  downstream promotion trustworthy.*
+- **Next** — v1.2 (cohort honesty) + the highest-leverage challenger-backlog items
+  that sit on the live money path (covariance-aware Festina sizing, μ-shrinkage,
+  the closed TCA loop, VaR backtesting, LLM self-consistency).
+- **Later** — v1.3–v1.5; the DDT allocator (v2-era); foundation-model-as-stacker-slot;
+  the remaining backlog; the consciously-skipped list stays skipped unless a trigger fires.
+
+## Challenger backlog (from the 2026-06-15 lateral scan)
+
+Each enters via the tournament. ★ = sits on the live money path. All are
+laptop-fit and low/medium cost; all verified genuinely absent.
+
+| Item | Lens | Cost | Where it slots |
+|---|---|---|---|
+| ★ Covariance-aware name sizing (λ·wᵀΣw) | allocation | low | Festina `ConvictionAllocator` SLSQP; ships dark at λ=0 |
+| ★ μ-shrinkage for BL/Kelly inputs | allocation | low | port `pooled_alpha` pattern to the BL/Kelly μ path |
+| ★ Closed TCA→cost-model loop + paper-vs-live recon | execution | low | ~50-line weekly autopilot job; attacks the #1 solo killer |
+| ★ VaR/CVaR backtesting (Kupiec + Christoffersen) | risk | low | nightly batch validating the GPD CVaR gate |
+| ★ LLM self-consistency / verifier on the Claude analyst | frontier | low | guard the most hallucination-prone input at source |
+| ★ Model cards (git_sha+data+seed+env) + `seed_everything` | research | low | extend `register()`; ROCm determinism (`warn_only=True`) |
+| ★ Train/serve-skew monitor (offline-IC vs live-IC) | research | med | wiring job; automates the "IC<0.08" revisit trigger |
+| Carry as a return-predictive factor | alpha | low | diversifies the price-momentum tilt; data half-ingested |
+| Overnight/intraday return decomposition | alpha | low | pure OHLC; orthogonalize vs existing momentum |
+| Triple-barrier labeling | forecasting | low | directional/crypto/settlement strategies (not the v7 ranker) |
+| COT/CFTC positioning | alpha | low | crowding read for the futures sleeve |
+| Financial Turbulence / Absorption Ratio | risk | low | forward-looking systemic-risk gauge → Kelly scale |
+| Risk-contribution diagnostic (Euler/ERC report) | allocation | med | "where is my variance coming from" |
+| Flip TabPFN on | forecasting | trivial | already wired — optional dep install |
+| Data-lineage freshness view + negative-result registry | research | low/med | stop re-burning GPU on dead ends; attribute stale sources |
+
+## The Dirichlet / EDL thread
+
+- Sibyl is **already Dirichlet at the combine layer** (the `DirichletStacker`, v1.4).
+- **EDL (evidential heads on the DL experts) — DOWNGRADED to optional/defer.** An
+  independent adversarial pass judged it lower-value than first thought: the
+  existing **conformal + Venn-Abers + beta-calibration** layer is the more robust,
+  *distribution-free*, lower-maintenance route, and EDL adds training fragility for
+  marginal benefit. Revisit only if a specific DL expert needs *intrinsic* (not
+  post-hoc) uncertainty for internal routing.
+- **DDT (Dirichlet-RL allocator) — v2-era StrategyTournament challenger, aimed at
+  large-N *intra-domain* allocation** (the SLSQP conviction book / many-contract
+  crypto sleeve), **not** the low-dim cross-domain book split (where Black-Litterman/
+  HRP are unbeatable and a learned policy would overfit). Reuses the deep-hedger
+  train-Python/serve-OCaml split. The simplex's Aitchison geometry is why the
+  Dirichlet formulation avoids softmax pathologies and why the tradability mask
+  (αᵢ→0) is a clean sub-simplex projection.
+
+## Consciously skipped (deliberate non-decisions)
+
+Recorded so these are choices, not oversights. Revisit only if the named trigger fires.
+
+| Technique | Why skipped (for this operator) |
+|---|---|
+| Standalone end-to-end RL portfolio agent (DDPG/SAC/TD3) | sample-starved, non-stationary, unvalidatable — the canonical frontier hype trap. Confining RL to *execution* + gated hedging is the correct architecture. |
+| Multi-agent LLM "research firm" | API cost, non-determinism, supervision burden; the gated loop is the disciplined version. |
+| Causal ML (double ML, causal forests) | research-grade, fragile on small samples; FF5 residualization + sector neutralization already get most of the de-confounding. |
+| Vine copulas | the single multivariate-t copula covers the dominant co-crash effect; vines add fit fragility + babysitting. |
+| NCO, CDaR optimization | bite at hundreds-of-assets scale; HRP+denoise + the covariance penalty cover a <100-name book. |
+| BOCPD | overlaps the already-wired CUSUM + ADWIN; marginal value modest. |
+| Standing tail-hedge overlay | negative-carry long-vol is hardest to run solo; impractical on a ~$100 book. → document as a playbook keyed to book growth. |
+| Ticker-level alt-data | the useful sources are paid/scraping-heavy and fragile — wrong maintenance profile for a solo laptop. |
+| Great Expectations / pandera | heavy dependency + second source of truth; extend the existing `feature_schema` guard instead. |
+| EDL heads | see Dirichlet thread above — post-hoc calibration is the better engineering choice. |
+
+## Blind-spot flags (recorded as preconditions, no near-term work)
+
+- **Operational single-point-of-failure** — everything runs on one NucBox (gmk).
+  Disk failure / box death / offsite backup / disaster recovery / secrets recovery
+  are a higher-probability ruin event than any modeling error. *Flagged; becomes a
+  hard precondition before v3 scales real capital.*
+- **v3 real-money operational prerequisites** — tax-lots, wash sales, PDT/reg,
+  broker reconciliation at scale, legal/entity. *Explicit v3-gate items (above).*
+- **Security/credential surface** — exposed dashboard + API keys. Partially covered
+  (two-layer dashboard auth, the chat_ops cred-leak lesson). *Watch-item.*
+
+## Patch line (1.0.x) — runs in parallel
+
+Stabilizes what shipped, never folded into a DL minor: **GA-FU-1** (`models/`
+untrack), **GA-FU-2** (earnings overlay), **GA-FU-3** (vol-strategy soaks),
+**#944** (worktree-path bug), **#940**.
+
+## The discipline (how decisions get made here)
+
+1. **Enters as a challenger, never a default** — the gate adjudicates useful-vs-interesting empirically.
+2. **Deflated, leakage-purged, multiple-testing-aware metrics** — DSR/PBO/CPCV; the v1.1 integrity block makes these honest.
+3. **Verify live state before repo-derived plans** — docs understate shipped state; grep/run before claiming absence.
+4. **Ablate one knob at a time** — the v8-levers lesson; stacked changes hide which one helped (or hurt).
+5. **Anchor confidence on the live forward-walk**, not the historical reconstruction.
