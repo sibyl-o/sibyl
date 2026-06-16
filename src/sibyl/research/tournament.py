@@ -254,6 +254,7 @@ class TournamentState:
     rounds: list[dict[str, Any]] = field(default_factory=list)
     last_updated: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     schema_version: int = 1
+    cumulative_trials: int = 0  # monotonic count of distinct challengers ever registered (multiple-testing count for DSR/Šidák; survives prune)
 
     @classmethod
     def load(cls, path: Path) -> TournamentState:
@@ -265,6 +266,7 @@ class TournamentState:
             rounds=raw.get("rounds", []),
             last_updated=raw.get("last_updated", datetime.now(UTC).isoformat()),
             schema_version=raw.get("schema_version", 1),
+            cumulative_trials=raw.get("cumulative_trials", 0),
         )
 
     def save(self, path: Path) -> None:
@@ -351,6 +353,11 @@ class Tournament:
                 f"max_active={self.max_active} challengers already registered "
                 f"(use deactivate first or raise the cap)"
             )
+        # Monotonic multiple-testing count: bootstrap legacy state from the
+        # current dict size, then count this registration if the name is new.
+        self.state.cumulative_trials = max(self.state.cumulative_trials, len(self.state.challengers))
+        if spec.name not in self.state.challengers:
+            self.state.cumulative_trials += 1
         self.state.challengers[spec.name] = asdict(spec) | {"active": True}
         self.state.save(self.state_path)
         logger.info("registered challenger %s (active=%d)", spec.name, active + 1)
