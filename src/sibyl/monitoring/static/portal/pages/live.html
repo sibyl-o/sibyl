@@ -303,12 +303,13 @@
       const sampleTs = (s) => s && (s.ts || s.timestamp);
       const enriched = rows.map(r => {
         const label = r.label || r.domain || r.version || "?";
+        // Book age from the server-emitted last_pnl_ts scalar (/api/trading no
+        // longer ships bulk pnl_history). Fall back to pnl_history[last] so a
+        // stale server build still renders age.
         const hist = Array.isArray(r.pnl_history) ? r.pnl_history : [];
+        const lastTs = r.last_pnl_ts || (hist.length ? sampleTs(hist[hist.length - 1]) : null);
         let age_s = null;
-        if (hist.length) {
-          const ts = sampleTs(hist[hist.length - 1]);
-          if (ts) { const t = new Date(ts).getTime(); if (!isNaN(t)) age_s = Math.max(0, Math.floor((now - t) / 1000)); }
-        }
+        if (lastTs) { const t = new Date(lastTs).getTime(); if (!isNaN(t)) age_s = Math.max(0, Math.floor((now - t) / 1000)); }
         const ks = !!(r.kill_switch_active || (r.kill_switch && r.kill_switch.triggered));
         return { label, age_s, ks, equity_cents: r.equity_cents, pos: r.open_positions, trades: r.trade_count };
       });
