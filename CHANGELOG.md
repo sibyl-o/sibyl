@@ -19,6 +19,17 @@ single source of truth going forward.
 
 ### Added
 
+- **Equities feature-additions train-on-demand (flywheel slice 2/3).** The
+  tournament round runner now trains a cheap variant for a `feature_additions`
+  challenger (cached in `models/<challenger>/` via atomic staging+rename) and
+  scores *that* — so an additions hypothesis can finally beat v7 on merit instead
+  of scoring the byte-identical parent. Fail-soft: a training error or an
+  un-materializable addition scores the parent baseline, stamps the fallback into
+  `RoundResult.notes` (visible in tournament state, not just logs), and never
+  crashes the weekly round; a materializability guard prevents a silent
+  parent-clone from posting a false merit signal. No production gate changed — a
+  trained variant still clears the same auto-promote gates. (v1.1 flywheel-finish.)
+
 - **Equities per-ticker sample-uniqueness weights (opt-in).** `use_sample_uniqueness`
   composes AFML Ch.4 average-uniqueness (computed per ticker, clipped [0.1, 3.0])
   into the training sample weights, so overlapping forward-return labels don't
