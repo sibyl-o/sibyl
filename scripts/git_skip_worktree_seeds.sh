@@ -42,3 +42,21 @@ for f in "${SEEDS[@]}"; do
     fi
 done
 echo "git_skip_worktree_seeds: skip-worktree set on ${set_count}/${#SEEDS[@]} tournament-state seeds"
+
+# ── ADR-011 addendum: runtime-mutated model artifacts ──────────────────────
+# Sports retrain overwrites tracked production dirs IN PLACE (e.g. models/nhl_v1/*)
+# and cleanup_models archives tracked deprecated dirs — both dirty the prod tree
+# and fight the deploy-path `git pull`, the same drift class this script already
+# handles for tournament seeds. LISTLESS: skip-worktree exactly the tracked model
+# files git currently sees as modified/deleted (`ls-files -m` already includes
+# deletions). This touches ONLY what retrain/cleanup actually mutated — never the
+# frozen dirs — and auto-covers any newly-promoted in-place model with no list to
+# maintain. Idempotent. See docs/adr/011-…-addendum.md.
+model_count=0
+while IFS= read -r f; do
+    [[ -z "$f" ]] && continue
+    if git update-index --skip-worktree -- "$f" 2>/dev/null; then
+        model_count=$((model_count + 1))
+    fi
+done < <(git ls-files -m -- models/ 2>/dev/null)
+echo "git_skip_worktree_seeds: skip-worktree set on ${model_count} runtime-mutated model file(s)"

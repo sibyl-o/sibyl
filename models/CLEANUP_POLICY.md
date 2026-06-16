@@ -62,6 +62,9 @@ for archival.)
 
 Archived artifacts:
 - Move the directory under `models/` → `models/_archive/`
+- If the dir was git-tracked, `_archive_one` `git update-index --skip-worktree`s
+  its files *before* the move so the prod checkout doesn't show a `D` and fight
+  `git pull` (ADR-011 addendum; the bytes live in `_archive/` + borg)
 - Update registry entry: keep status=`deprecated`, set
   `archived_at=<ISO date>`, `archived_path=models/_archive/<name>/`
 - Do NOT remove the registry entry — historical lookups

@@ -40,6 +40,7 @@ import argparse
 import json
 import logging
 import shutil
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -116,6 +117,43 @@ def _model_path(repo: Path, entry_path: str) -> Path:
     return p if p.is_absolute() else repo / p
 
 
+def _skip_worktree_tracked(repo: Path, src: Path) -> int:
+    """``git update-index --skip-worktree`` every tracked file under ``src`` so a
+    subsequent move/delete doesn't dirty the prod working tree (ADR-011 addendum).
+
+    The bytes still go to ``models/_archive/`` + borg; this only suppresses git's
+    view of the now-deleted tracked path, which is what otherwise left a ``D`` on
+    the gmk checkout and fought ``git pull``. Best-effort and fail-soft: a non-git
+    checkout, an untracked dir, or a missing ``git`` is a no-op (returns 0) —
+    cleanup must never crash on this. Returns the number of files marked.
+    """
+    try:
+        rel = src.relative_to(repo)
+    except ValueError:
+        return 0
+    try:
+        ls = subprocess.run(
+            ["git", "-C", str(repo), "ls-files", "-z", "--", str(rel)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if ls.returncode != 0:
+            return 0
+        tracked = [t for t in ls.stdout.split("\0") if t]
+        if not tracked:
+            return 0
+        subprocess.run(
+            ["git", "-C", str(repo), "update-index", "--skip-worktree", "--", *tracked],
+            capture_output=True,
+            timeout=30,
+        )
+        return len(tracked)
+    except Exception:  # noqa: BLE001 — never let cleanup fail on a git hiccup
+        logger.warning("skip-worktree pre-removal failed for %s (continuing)", src, exc_info=True)
+        return 0
+
+
 def _archive_one(
     repo: Path,
     entry: Any,
@@ -154,6 +192,9 @@ def _archive_one(
                 dst,
             )
         else:
+            n = _skip_worktree_tracked(repo, src)
+            if n:
+                logger.info("archive: skip-worktree'd %d tracked file(s) under %s", n, src.name)
             shutil.move(str(src), str(dst))
 
     # Update registry entry's path
@@ -181,6 +222,9 @@ def _delete_one(
         result["dry_run"] = True
         return result
     if src.exists():
+        n = _skip_worktree_tracked(repo, src)
+        if n:
+            logger.info("delete: skip-worktree'd %d tracked file(s) under %s", n, src.name)
         shutil.rmtree(src)
     return result
 
