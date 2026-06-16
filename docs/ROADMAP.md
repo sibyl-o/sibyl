@@ -39,17 +39,24 @@ Every rung promotes only to **shadow/paper**; live capital stays ADR-005 gated u
 scorer — honest evaluation is prerequisite to the entire DL line.*
 
 **Integrity block (lateral-scan findings — fix first):**
-- **Survivorship bias** — replace the static current-S&P-500 universe (`universe.py`)
-  with a point-in-time membership table + delisted-returns join. *The historical
-  `IC=0.139` is computed on survivors only; this makes it honest.*
-- **Label-overlap purge** — add a purge/embargo gap ≥ target horizon at every
-  train/val/test seam in `_walk_forward_split` (the purge exists in `CPCVSplitter`
-  but is applied only to the internal PBO, not the metric-producing split).
-- **Uniqueness weighting** — average-uniqueness weights (AFML Ch.4) so the `n`
-  fed to DSR/PBO isn't inflated ~50× by overlapping labels (gates are currently
-  too lenient by construction).
-- **Cumulative trials counter** — DSR `n_trials` must count cumulative search
-  history, not just ≤10 active challengers (the flywheel searches continuously).
+- **Label-overlap purge** ✅ **shipped (#954)** — purge/embargo gap ≥ target horizon
+  at the `_walk_forward_split` seams (train→val effective for v7; val_cal→test a
+  documented no-op for the 252d horizon, follow-up tracked).
+- **Uniqueness weighting** ✅ **shipped (#958 trainer weights + #959 honest DSR
+  `n_observations`)** — per-ticker AFML uniqueness in training; effective-round-count
+  (not ticker-count-sum) for the tournament DSR.
+- **Cumulative trials counter** ⏳ **in progress** — DSR `n_trials` (+ the Šidák
+  auto-promote bar) must count the flywheel's *cumulative* search, not just ≤10
+  active challengers (a monotonic counter in tournament state).
+- **Survivorship bias** ⏸️ **bounded & deferred (2026-06-16).** Exposure is material
+  (~8–10% of the cross-section time-averaged, ~16–20% at window start), but: (a) the
+  bias is largely *common-mode* — it cancels in the relative challenger-vs-v7
+  comparison the flywheel promotes on; (b) the live `festina_ic_backtest` forward-walk
+  is already survivorship-free (the trust anchor); and (c) **no free delisted-price
+  source works** (yfinance returns empty for delisted names; Stooq is JS-walled), so a
+  precise fix needs **paid** data (~$30–50/mo). Treat the headline `IC=0.139` as a
+  **survivor-inflated upper bound** and anchor on the live walk; the PIT-membership +
+  delisted-join fix is deferred until an absolute historical IC level is load-bearing.
 - *(Trust anchor — confirm, don't fix: `festina_ic_backtest.py` scores logged
   live predictions and is leak-free/survivorship-free by construction. Anchor
   confidence on the live forward-walk, not the historical reconstruction.)*
