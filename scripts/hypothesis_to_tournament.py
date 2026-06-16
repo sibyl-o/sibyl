@@ -48,6 +48,8 @@ import sys
 from dataclasses import dataclass
 from typing import Any
 
+from sibyl.domains.equities.feature_catalog import parent_features, under_used_features
+
 logger = logging.getLogger("hypothesis_to_tournament")
 
 DEFAULT_MAX_SPAWN = 5
@@ -62,6 +64,14 @@ DEFAULT_TOURNAMENT_ROUNDS = 8
 # is intentionally NOT here. Widening this set closes the anomaly arm of the
 # ADR-005 flywheel (D1).
 SUPPORTED_ORIGINS = frozenset({"weekly_synthesis", "feature_drift", "alpha_decay"})
+
+# Origins whose HYPOTHESIS tickets actually PROPOSE features (a structured
+# feature_additions/feature_subset). Only these get emission-time catalog
+# validation + the no-op skip: a non-catalog or empty proposal here means a
+# parent-clone that can never win. The anomaly-router origins
+# (feature_drift/alpha_decay) carry no feature proposal and are explicitly OUT
+# of scope (separate follow-up) — they keep their existing materialization.
+_FEATURE_PROPOSING_ORIGINS = frozenset({"weekly_synthesis"})
 
 # Domains with a registered Tournament class. Resolved at runtime via
 # the tournament_registry to avoid duplicate domain lists drifting.
@@ -191,6 +201,7 @@ def _spec_kwargs_from_payload(
     source_ticket_id: int,
     domain: str = "equities",
     materialize_formulas: bool = True,
+    validate_catalog: bool = False,
 ) -> dict[str, Any]:
     """Build kwargs for :class:`ChallengerSpec` from a HYPOTHESIS payload.
 
@@ -229,6 +240,33 @@ def _spec_kwargs_from_payload(
         except Exception as exc:  # noqa: BLE001 — materializer must not crash flow
             logger.warning("hyp→tour: materializer error, using raw list: %s", exc)
             # Fall through to legacy behavior (raw list, bare strings only).
+
+    # Emission-time catalog validation (equities only). An additions challenger
+    # can only beat v7 if its features are actually computable, so filter both
+    # fields to the real catalog: feature_additions must be in the UNDER-USED set
+    # (extractor columns v7 didn't train on — drops hallucinated names AND no-op
+    # re-adds of features v7 already has), feature_subset must be in v7's trained
+    # features (you can only ablate features the model has). Cheaper than the
+    # slice-3 score-time fallback and keeps the leaderboard free of parent-clones.
+    # Other domains have no equities catalog and pass through unchanged. Gated on
+    # validate_catalog so the helper's default (and non-proposing callers, incl.
+    # the anomaly arm + direct unit tests) keep the legacy passthrough behavior.
+    if validate_catalog and domain == "equities":
+        try:
+            model_dir = f"models/{parent_model_id}"
+            allowed_add = set(under_used_features(model_dir))
+            for f in feature_additions:
+                if f not in allowed_add:
+                    logger.info("hyp→tour: dropped non-catalog feature_addition %s", f)
+            feature_additions = [f for f in feature_additions if f in allowed_add]
+            if feature_subset is not None:
+                allowed_sub = set(parent_features(model_dir))
+                for f in feature_subset:
+                    if f not in allowed_sub:
+                        logger.info("hyp→tour: dropped non-v7 feature_subset %s", f)
+                feature_subset = [f for f in feature_subset if f in allowed_sub]
+        except Exception as exc:  # noqa: BLE001 — validation must not crash the flow
+            logger.warning("hyp→tour: catalog validation error, using unvalidated list: %s", exc)
 
     return {
         "name": challenger_name,
@@ -344,12 +382,38 @@ def materialize_one(
                 deduped=True,
             )
 
+    proposing = origin in _FEATURE_PROPOSING_ORIGINS
     spec_kwargs = _spec_kwargs_from_payload(
         payload,
         challenger_name=challenger_name,
         source_ticket_id=ticket_id,
         domain=domain,
+        validate_catalog=proposing,
     )
+
+    # Emission-time no-op guard (equities, feature-proposing origins only). After
+    # catalog validation, a challenger with no computable feature_additions and no
+    # valid feature_subset can only score the byte-identical parent — registering
+    # it wastes a train-on-demand and pollutes the leaderboard. Complete it as a
+    # permanent no-op (not a retriable failure) instead of registering a clone.
+    if (
+        proposing
+        and domain == "equities"
+        and not spec_kwargs["feature_additions"]
+        and not spec_kwargs["feature_subset"]
+    ):
+        if not dry_run:
+            try:
+                queue.complete(ticket_id, outcome={"skipped": "no_computable_features"})
+            except Exception as exc:  # noqa: BLE001 — best-effort
+                logger.warning("no-op complete() failed for ticket %d: %s", ticket_id, exc)
+        return MaterializeOutcome(
+            ticket_id=ticket_id,
+            challenger_name=challenger_name,
+            tournament_run_ticket_id=None,
+            skipped=True,
+            skip_reason="no_computable_features",
+        )
 
     if dry_run:
         print(

@@ -21,6 +21,25 @@ sys.modules["hypothesis_to_tournament"] = mod
 spec.loader.exec_module(mod)
 
 
+# This module exercises materialization MECHANICS (dedup, capacity, dry-run,
+# registration) — NOT equities catalog membership, which is covered by
+# test_hyp_to_tour_validator.py. The emission-time catalog validation would
+# otherwise filter these tests' synthetic feature names (and no-op-skip them), so
+# make the catalog accept them here. The validation logic itself is tested with a
+# real filter in the dedicated module.
+_ACCEPTED_TEST_FEATURES = ["valid_under_used_feature", "momentum_volume_lifecycle"]
+
+
+@pytest.fixture(autouse=True)
+def _accept_test_features(monkeypatch):
+    monkeypatch.setattr(
+        mod, "under_used_features", lambda *a, **k: list(_ACCEPTED_TEST_FEATURES), raising=True
+    )
+    monkeypatch.setattr(
+        mod, "parent_features", lambda *a, **k: list(_ACCEPTED_TEST_FEATURES), raising=True
+    )
+
+
 # ---------------------------------------------------------------------------
 # Fixture helpers
 # ---------------------------------------------------------------------------
@@ -41,7 +60,12 @@ def _ticket(
         "title": title,
         "rationale": rationale,
         "domain": domain,
-        "feature_additions": feature_additions or [],
+        # Default to a catalog-accepted feature (see _accept_test_features) so a
+        # default ticket is a real proposal, not a no-op the new emission-time
+        # guard would skip. Pass feature_additions=[] explicitly to test no-ops.
+        "feature_additions": (
+            feature_additions if feature_additions is not None else ["valid_under_used_feature"]
+        ),
         "feature_subset": None,
     }
     t = MagicMock()
