@@ -17,7 +17,15 @@ single source of truth going forward.
 
 ## [Unreleased]
 
-_No changes yet._
+### Fixed
+
+- **Equities walk-forward purge gap.** `_walk_forward_split` now inserts a
+  calendar-day embargo (`ceil(target_horizon_days * 7 / 5)`) at the train→val
+  and val_cal→test seams, so a sample's forward-return label window can no
+  longer overlap a downstream evaluation period. This removes overlapping-label
+  leakage that inflated the reported equities IC, the early-stopping decision,
+  and the calibration map; reported walk-forward metrics will shift to their
+  honest (lower) values on the next retrain. (v1.1 integrity block, piece A.)
 
 ---
 

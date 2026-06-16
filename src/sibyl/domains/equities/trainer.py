@@ -1186,9 +1186,7 @@ class EquitiesModelTrainer:
             else (horizon_td * 7 + 4) // 5
         )
         if embargo_days < 0:
-            raise ValueError(
-                f"purge_embargo_days must be >= 0, got {embargo_days}"
-            )
+            raise ValueError(f"purge_embargo_days must be >= 0, got {embargo_days}")
         embargo = pd.Timedelta(days=embargo_days)
 
         # Masks (train tail purged by `embargo` before val_start)
@@ -1264,7 +1262,8 @@ class EquitiesModelTrainer:
             logger.warning(
                 "val_cal purge would empty the calibration set "
                 "(val_years=%d, embargo=%dd); keeping it unpurged",
-                cfg.val_years, embargo_days,
+                cfg.val_years,
+                embargo_days,
             )
 
         return X_train, X_val_es, X_val_cal, X_test, y_train, y_val_es, y_val_cal, y_test

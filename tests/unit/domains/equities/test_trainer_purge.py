@@ -1,4 +1,5 @@
 """Walk-forward purge-gap tests: no train label window may overlap val."""
+
 from __future__ import annotations
 
 import numpy as np
@@ -10,8 +11,9 @@ from sibyl.domains.equities.trainer import (
 )
 
 
-def _make_panel(start: str = "2019-01-01", periods: int = 900,
-                tickers: tuple[str, ...] = ("AAA", "BBB")):
+def _make_panel(
+    start: str = "2019-01-01", periods: int = 900, tickers: tuple[str, ...] = ("AAA", "BBB")
+):
     """Synthetic (ticker, date) panel with a 'date' index level."""
     dates = pd.bdate_range(start=start, periods=periods, tz="UTC")
     idx = pd.MultiIndex.from_product([tickers, dates], names=["ticker", "date"])
@@ -35,8 +37,11 @@ def _trainer(cfg: EquitiesTrainerConfig) -> EquitiesModelTrainer:
 
 def test_train_tail_purged_before_val():
     cfg = EquitiesTrainerConfig(
-        target_horizon_days=20, train_years=2, val_years=1,
-        test_months=6, expanding_window=False,
+        target_horizon_days=20,
+        train_years=2,
+        val_years=1,
+        test_months=6,
+        expanding_window=False,
     )
     feature_df, target = _make_panel()
     t = _trainer(cfg)
@@ -65,8 +70,12 @@ def test_train_tail_purged_before_val():
 
 def test_zero_embargo_reverts_to_original_boundary():
     cfg = EquitiesTrainerConfig(
-        target_horizon_days=20, train_years=2, val_years=1,
-        test_months=6, expanding_window=False, purge_embargo_days=0,
+        target_horizon_days=20,
+        train_years=2,
+        val_years=1,
+        test_months=6,
+        expanding_window=False,
+        purge_embargo_days=0,
     )
     feature_df, target = _make_panel()
     t = _trainer(cfg)
@@ -86,8 +95,11 @@ def test_zero_embargo_reverts_to_original_boundary():
 
 def test_val_cal_tail_purged_before_test():
     cfg = EquitiesTrainerConfig(
-        target_horizon_days=20, train_years=2, val_years=1,
-        test_months=6, expanding_window=False,
+        target_horizon_days=20,
+        train_years=2,
+        val_years=1,
+        test_months=6,
+        expanding_window=False,
     )
     feature_df, target = _make_panel()
     t = _trainer(cfg)
