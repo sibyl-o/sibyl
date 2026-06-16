@@ -20,7 +20,7 @@ import secrets
 import statistics
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -2053,32 +2053,87 @@ def _parse_timer_status(text: str) -> dict[str, Any]:
 # samples each). The Live page fetches it twice per load (bootStats +
 # bootTraders), so the transfer+JSON.parse occasionally overran the visual
 # audit's 2 s networkidle window, leaving the ``live-traders`` widget body empty
-# when the assertion sampled → chronic intermittent ok→warn alerts (~21% of
-# hourly audits), and real Live-page latency for operators.
+# when the assertion sampled → chronic intermittent ok→warn alerts, and real
+# Live-page latency for operators.
 #
-# The endpoint's only history consumers need *recent* samples:
-#   • bootTraders renders book age from ``pnl_history[last]`` (one sample);
-#   • the portal day-P&L fallback (``computeDayPnlCents``) walks back to the
-#     day-open boundary and rejects samples >36 h stale.
-# So we cap the SHIPPED history to the most recent samples. At the paper-soak's
-# ~1-sample/minute cadence, 2880 samples ≈ 48 h — comfortably past the 36 h the
-# day-P&L boundary needs — and shrinks the payload ~71%. The cap is applied in
-# the endpoint only (not in read_paper_states), so server-side drawdown/curve
-# math and the dedicated nav/curve endpoints still see full history.
-TRADING_PNL_HISTORY_CAP = 2880
+# The endpoint's only history consumers need two small facts, which we compute
+# here (where the full history already lives) and ship as scalars instead of the
+# bulk:
+#   • ``last_pnl_ts``           — the latest sample's ts (Live book-age);
+#   • ``day_open_equity_cents`` — equity at the NY-midnight (04:00 UTC) day
+#                                 boundary, or None when it can't be witnessed
+#                                 (no history / >36 h stale). The portal day-P&L
+#                                 fallback sums ``equity_cents - day_open``.
+# pnl_history is then dropped (shipped empty), shrinking the payload from
+# ~6.4 MB to a few KB. Applied in the endpoint only — read_paper_states is
+# untouched, so server-side drawdown/curve math and the dedicated nav/curve
+# endpoints keep full history.
+_DAY_BOUNDARY_HOUR_UTC = 4  # 00:00 America/New_York ≈ 04:00 UTC (matches portal.js)
+_DAY_OPEN_STALENESS = timedelta(hours=36)
 
 
-def _cap_trading_pnl_history(
-    states: list[dict[str, Any]], cap: int = TRADING_PNL_HISTORY_CAP
+def _parse_pnl_ts(sample: dict[str, Any]) -> datetime | None:
+    """Parse a pnl_history sample's timestamp. Most paper books use ``ts``; the
+    Equities trader uses ``timestamp`` — accept either (mirrors portal.js)."""
+    raw = sample.get("ts") or sample.get("timestamp")
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _day_open_equity_cents(pnl_history: list[dict[str, Any]], now: datetime) -> int | None:
+    """Equity at the start of the current NY trading day, or None if it can't be
+    witnessed. Faithful port of portal.js ``App.computeDayPnlCents`` per-book
+    logic: the most-recent sample at-or-before the 04:00-UTC boundary (None if
+    that sample is >36 h stale), else the first post-boundary sample
+    (intraday-start), else None."""
+    if not pnl_history:
+        return None
+    today_boundary = now.replace(hour=_DAY_BOUNDARY_HOUR_UTC, minute=0, second=0, microsecond=0)
+    day_start = today_boundary if now >= today_boundary else today_boundary - timedelta(days=1)
+    day_open = None
+    for sample in reversed(pnl_history):
+        t = _parse_pnl_ts(sample)
+        if t is not None and t <= day_start:
+            day_open = sample
+            break
+    if day_open is not None:
+        t = _parse_pnl_ts(day_open)
+        if t is not None and (day_start - t) > _DAY_OPEN_STALENESS:
+            return None  # stale → can't witness today's movement; skip
+        return day_open.get("equity_cents")
+    for sample in pnl_history:  # no pre-boundary sample → book started intraday
+        t = _parse_pnl_ts(sample)
+        if t is not None and t > day_start:
+            return sample.get("equity_cents")
+    return None
+
+
+def _summarize_trading_pnl_history(
+    states: list[dict[str, Any]], now: datetime | None = None
 ) -> list[dict[str, Any]]:
-    """Return ``states`` with each book's ``pnl_history`` capped to the most
-    recent ``cap`` samples. Preserves the latest sample (Live book-age) and
-    never mutates the input dicts (``read_paper_states`` is cached)."""
+    """Return ``states`` with each book's bulk ``pnl_history`` replaced by the two
+    scalars the ``/api/trading`` consumers need (``last_pnl_ts`` +
+    ``day_open_equity_cents``). Never mutates the input dicts (read_paper_states
+    is cached)."""
+    if now is None:
+        now = datetime.now(UTC)
     out: list[dict[str, Any]] = []
     for s in states:
         hist = s.get("pnl_history")
-        if isinstance(hist, list) and len(hist) > cap:
-            s = {**s, "pnl_history": hist[-cap:]}
+        if not isinstance(hist, list):
+            out.append(s)
+            continue
+        last_ts = (hist[-1].get("ts") or hist[-1].get("timestamp")) if hist else None
+        s = {
+            **s,
+            "pnl_history": [],
+            "last_pnl_ts": last_ts,
+            "day_open_equity_cents": _day_open_equity_cents(hist, now),
+        }
         out.append(s)
     return out
 
@@ -2824,10 +2879,10 @@ def create_app(project_root: Path | None = None) -> Any:
             if status == "unknown":
                 status = domain_status.get(s.get("domain", ""), "unknown")
             s["model_status"] = status
-        # Cap shipped pnl_history — see TRADING_PNL_HISTORY_CAP. Keeps the
-        # payload small enough that the Live page hydrates within the visual
-        # audit's settle window (and fast for real operators).
-        return _cap_trading_pnl_history(states)
+        # Replace bulk pnl_history with the two scalars consumers actually need
+        # (last_pnl_ts + day_open_equity_cents) so the Live page hydrates within
+        # the visual audit's settle window — see _summarize_trading_pnl_history.
+        return _summarize_trading_pnl_history(states)
 
     @app.get("/api/models")
     async def api_models(_role: Role = require_role(Role.ANALYST)) -> list[dict[str, Any]]:

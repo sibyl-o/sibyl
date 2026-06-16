@@ -279,70 +279,21 @@
     },
 
     /* ─────── Day P&L helper — replaces the unrealized-aggregate proxy ─────── */
-    /* Day open = the most recent pnl_history sample at-or-before the
-     * current NY trading-day boundary (00:00 ET = 04:00 UTC EDT / 05:00 UTC
-     * EST). Sum (equity_now − equity_at_day_open) across strategies.
-     * Hardcoded to 04:00 UTC for now — the dashboard clock already shows
-     * NY time so the operator's mental model matches.
-     *
-     * Schema gotchas this guards against (audited 2026-04-30):
-     *   • Most paper books use `pnl_history[i].ts`; the Equities trader
-     *     uses `pnl_history[i].timestamp`. Read both.
-     *   • Equities' pnl_history hadn't been updated in 14 days — so the
-     *     fallback "use the earliest sample" gave $98k current vs $10k
-     *     "open" → spurious +$88k headline. Skip strategies whose most-
-     *     recent pre-dayStart sample is more than ~36h before dayStart;
-     *     stale history can't witness today's movement.
-     */
+    /* Day open is now computed server-side and shipped as the per-book
+     * `day_open_equity_cents` scalar (/api/trading; see
+     * _summarize_trading_pnl_history). The endpoint no longer ships the bulk
+     * pnl_history, so we just sum (equity_now − day_open) here. A `null`
+     * day_open means the server couldn't witness today's open (no history, or
+     * >36h stale) → skip, exactly as the old client-side history-walk did. The
+     * 04:00-UTC NY-midnight boundary + 36h-staleness logic moved to
+     * ops_dashboard._day_open_equity_cents (a faithful port of this code). */
     computeDayPnlCents(rows) {
-      if (!Array.isArray(rows) || rows.length === 0) return 0;
-      const now = new Date();
-      const today4UTC = new Date(Date.UTC(
-        now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 4, 0, 0, 0
-      ));
-      const dayStart = now < today4UTC
-        ? new Date(today4UTC.getTime() - 86400000)
-        : today4UTC;
-      const STALENESS_BUDGET_MS = 36 * 3600 * 1000;
-      const sampleTs = (sample) => sample && (sample.ts || sample.timestamp);
+      if (!Array.isArray(rows)) return 0;
       let total = 0;
       for (const s of rows) {
-        const hist = Array.isArray(s.pnl_history) ? s.pnl_history : [];
-        if (hist.length === 0) continue;
-        const nowEq = (s.equity_cents != null)
-          ? s.equity_cents
-          : (hist[hist.length - 1].equity_cents || 0);
-        // Walk backwards for most-recent sample at-or-before dayStart.
-        let dayOpenSample = null;
-        for (let i = hist.length - 1; i >= 0; i--) {
-          const ts = sampleTs(hist[i]);
-          if (!ts) continue;
-          const t = new Date(ts);
-          if (isNaN(t.getTime())) continue;
-          if (t <= dayStart) { dayOpenSample = hist[i]; break; }
-        }
-        if (dayOpenSample) {
-          const t = new Date(sampleTs(dayOpenSample));
-          if ((dayStart.getTime() - t.getTime()) > STALENESS_BUDGET_MS) {
-            // Strategy's pnl_history is stale (>36h before NY-midnight).
-            // We can't witness today's movement from this — skip rather
-            // than report spurious "all-time PnL" as today's PnL.
-            continue;
-          }
-          total += (nowEq - (dayOpenSample.equity_cents || 0));
-          continue;
-        }
-        // No pre-dayStart sample exists. Strategy started intraday → use
-        // first today-sample as open. (Skip if no valid ts found at all.)
-        const firstToday = hist.find(x => {
-          const ts = sampleTs(x);
-          if (!ts) return false;
-          const t = new Date(ts);
-          return !isNaN(t.getTime()) && t > dayStart;
-        });
-        if (firstToday) {
-          total += (nowEq - (firstToday.equity_cents || 0));
-        }
+        if (s.day_open_equity_cents == null) continue; // can't witness today → skip
+        const nowEq = (s.equity_cents != null) ? s.equity_cents : 0;
+        total += (nowEq - s.day_open_equity_cents);
       }
       return total;
     },
