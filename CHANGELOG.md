@@ -19,6 +19,12 @@ single source of truth going forward.
 
 ### Fixed
 
+- **Honest tournament DSR sample size.** `compute_leaderboard` now feeds the
+  Deflated Sharpe Ratio the effective number of independent *rounds* (deflated
+  for forward-label overlap via `effective_sample_size`) instead of the sum of
+  per-round ticker counts, which overstated `n_observations` by ~1000x and made
+  the overfitting gate far too lenient. (v1.1 integrity block, piece C.)
+
 - **Equities walk-forward purge gap.** `_walk_forward_split` now inserts a
   calendar-day embargo (`ceil(target_horizon_days * 7 / 5)`) at the walk-forward
   seams so a sample's forward-return label window cannot overlap a downstream
