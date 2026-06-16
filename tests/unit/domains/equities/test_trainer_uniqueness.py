@@ -1,4 +1,5 @@
 """Per-ticker sample-uniqueness weight tests (AFML Ch.4)."""
+
 from __future__ import annotations
 
 import numpy as np
@@ -19,9 +20,7 @@ def _trainer(cfg: EquitiesTrainerConfig) -> EquitiesModelTrainer:
 def _panel(dates_by_ticker: dict[str, pd.DatetimeIndex]) -> pd.DataFrame:
     frames = []
     for tkr, dates in dates_by_ticker.items():
-        idx = pd.MultiIndex.from_arrays(
-            [[tkr] * len(dates), dates], names=["ticker", "date"]
-        )
+        idx = pd.MultiIndex.from_arrays([[tkr] * len(dates), dates], names=["ticker", "date"])
         frames.append(pd.DataFrame({"feat": np.arange(len(dates), dtype=float)}, index=idx))
     return pd.concat(frames)
 
