@@ -2048,6 +2048,41 @@ def _parse_timer_status(text: str) -> dict[str, Any]:
     return result
 
 
+# ``/api/trading`` is a *status* surface, but it shipped each book's FULL
+# pnl_history — ~6.4 MB for 17 books (99.6% history; up to 10k minute-cadence
+# samples each). The Live page fetches it twice per load (bootStats +
+# bootTraders), so the transfer+JSON.parse occasionally overran the visual
+# audit's 2 s networkidle window, leaving the ``live-traders`` widget body empty
+# when the assertion sampled → chronic intermittent ok→warn alerts (~21% of
+# hourly audits), and real Live-page latency for operators.
+#
+# The endpoint's only history consumers need *recent* samples:
+#   • bootTraders renders book age from ``pnl_history[last]`` (one sample);
+#   • the portal day-P&L fallback (``computeDayPnlCents``) walks back to the
+#     day-open boundary and rejects samples >36 h stale.
+# So we cap the SHIPPED history to the most recent samples. At the paper-soak's
+# ~1-sample/minute cadence, 2880 samples ≈ 48 h — comfortably past the 36 h the
+# day-P&L boundary needs — and shrinks the payload ~71%. The cap is applied in
+# the endpoint only (not in read_paper_states), so server-side drawdown/curve
+# math and the dedicated nav/curve endpoints still see full history.
+TRADING_PNL_HISTORY_CAP = 2880
+
+
+def _cap_trading_pnl_history(
+    states: list[dict[str, Any]], cap: int = TRADING_PNL_HISTORY_CAP
+) -> list[dict[str, Any]]:
+    """Return ``states`` with each book's ``pnl_history`` capped to the most
+    recent ``cap`` samples. Preserves the latest sample (Live book-age) and
+    never mutates the input dicts (``read_paper_states`` is cached)."""
+    out: list[dict[str, Any]] = []
+    for s in states:
+        hist = s.get("pnl_history")
+        if isinstance(hist, list) and len(hist) > cap:
+            s = {**s, "pnl_history": hist[-cap:]}
+        out.append(s)
+    return out
+
+
 def create_app(project_root: Path | None = None) -> Any:
     """Factory — creates the dashboard FastAPI app.
 
@@ -2789,7 +2824,10 @@ def create_app(project_root: Path | None = None) -> Any:
             if status == "unknown":
                 status = domain_status.get(s.get("domain", ""), "unknown")
             s["model_status"] = status
-        return states
+        # Cap shipped pnl_history — see TRADING_PNL_HISTORY_CAP. Keeps the
+        # payload small enough that the Live page hydrates within the visual
+        # audit's settle window (and fast for real operators).
+        return _cap_trading_pnl_history(states)
 
     @app.get("/api/models")
     async def api_models(_role: Role = require_role(Role.ANALYST)) -> list[dict[str, Any]]:
