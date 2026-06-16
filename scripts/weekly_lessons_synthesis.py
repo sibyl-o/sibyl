@@ -33,6 +33,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from sibyl.domains.equities.feature_catalog import parent_features, under_used_features
+
 logger = logging.getLogger("weekly_lessons_synthesis")
 
 # Cap how many HYPOTHESIS tickets one synthesis pass can spawn.
@@ -100,6 +102,25 @@ def _build_synthesis_prompt(
 ) -> str:
     """Assemble the prompt fed to claude --print."""
     conditioning_block = conditioning if conditioning is not None else {"present": False}
+    # Ground the prompt in the REAL equities feature catalog so the LLM proposes
+    # COMPUTABLE features (drawn from existing extractor columns) instead of
+    # hallucinated names / prose / formula-form additions that get dropped
+    # downstream. Best-effort: if the catalog can't load, omit the block.
+    try:
+        _v7 = parent_features()
+        _addable = under_used_features()
+    except Exception:  # noqa: BLE001 — prompt grounding is best-effort
+        _v7, _addable = [], []
+    equities_catalog_block = ""
+    if _v7 and _addable:
+        equities_catalog_block = (
+            "\nEQUITIES FEATURE CATALOG — for hypotheses with domain=equities you "
+            "MUST draw feature_additions ONLY from the ADDABLE list and feature_subset "
+            "ONLY from the V7 list below. Do NOT invent names, and for equities do NOT "
+            "use formula-form objects (they are not wired for equities and get dropped).\n"
+            f"- ADDABLE (feature_additions-eligible, {len(_addable)}): {', '.join(_addable)}\n"
+            f"- V7 (feature_subset-eligible, {len(_v7)}): {', '.join(_v7)}\n"
+        )
     return f"""You are the Sibyl trading system's weekly synthesizer.
 
 Below is the last {SYNTHESIS_WINDOW_DAYS} days of structured lessons from
@@ -149,7 +170,7 @@ Allowed DSL functions:  ratio(a,b)  sign(a)  log(a)  abs(a)
                          rolling_std(col,window)  pct_change(col,n)
                          z_score(col,window)
 Identifiers must be DataFrame columns or numeric literals.
-
+{equities_catalog_block}
 Hard limits:
 - Max {max_hypotheses} hypotheses per pass (the tournament has finite slots)
 - Each `feature_additions` list ≤ 5 items
