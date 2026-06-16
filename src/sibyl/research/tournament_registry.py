@@ -27,12 +27,14 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from sibyl.domains.equities.challenger_trainer import train_challenger_model
 from sibyl.research.strategy_tournament import (
     CommodityTournament,
     FuturesTournament,
     score_round_for_strategy_pnl,
 )
 from sibyl.research.tournament import (
+    ChallengerSpec,
     CryptoTournament,
     EconomicsTournament,
     EquityTournament,
@@ -112,6 +114,50 @@ def _equities_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
     # every challenger reading the identical full-feature equities_v7 model.
     raw_subset = payload.get("feature_subset")
     feature_subset = [str(f) for f in raw_subset] if isinstance(raw_subset, list) else None
+    # Slice 2/3 — train-on-demand for feature_additions challengers. Score-time
+    # ablation (feature_subset) can only RESTRICT the parent's features; it cannot
+    # ADD new ones, so an additions challenger would otherwise score the
+    # byte-identical parent and never win on merit. Train a cheap variant once
+    # into models/<challenger>/ (cached), point model_dir at it, and clear the
+    # subset (the variant already carries the right feature set). Fail-soft: any
+    # training error, or an addition the extractor can't materialize (slice-3
+    # guard), scores the parent baseline + logs — it never crashes the round.
+    raw_add = payload.get("feature_additions")
+    feature_additions = [str(f) for f in raw_add if str(f)] if isinstance(raw_add, list) else []
+    if feature_additions:
+        import json
+        from pathlib import Path
+
+        variant_dir = Path("models") / challenger_name
+        try:
+            if not (variant_dir / "feature_names.json").exists():
+                train_challenger_model(
+                    spec=ChallengerSpec(
+                        name=challenger_name,
+                        parent_model_id=parent,
+                        feature_additions=feature_additions,
+                    ),
+                    parent_model_dir=model_dir,
+                    output_dir=str(variant_dir),
+                )
+            variant_features = set(json.loads((variant_dir / "feature_names.json").read_text()))
+            materialized = [f for f in feature_additions if f in variant_features]
+            if materialized:
+                model_dir = str(variant_dir)  # score the trained variant
+                feature_subset = None
+            else:
+                logger.warning(
+                    "challenger %s: none of feature_additions %s are materializable "
+                    "(extractor can't compute them) — scoring as parent baseline",
+                    challenger_name,
+                    feature_additions,
+                )
+        except Exception:  # noqa: BLE001 — train-on-demand must never crash the round
+            logger.warning(
+                "train-on-demand failed for %s; scoring as parent baseline",
+                challenger_name,
+                exc_info=True,
+            )
     return score_round_for_challenger(
         challenger_name=challenger_name,
         model_dir=model_dir,

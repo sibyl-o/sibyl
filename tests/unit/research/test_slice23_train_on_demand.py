@@ -1,0 +1,230 @@
+"""Slice 2/3: feature_additions train-on-demand wiring.
+
+These tests cover the path that lets a ``feature_additions`` challenger score a
+*trained variant* (that can beat v7) instead of the byte-identical parent:
+
+- ``process_ticket`` lifts ``feature_additions`` from the registered spec into
+  the scorer payload (mirrors the existing ``feature_subset``/``model_id_filter``
+  lifts).
+- ``_equities_scorer`` trains a cheap variant on first encounter, points
+  ``model_dir`` at it, and is *fail-soft* + guarded against an un-materializable
+  addition (which would otherwise score a silent parent-clone).
+
+The trainer + scorer are mocked here — real training is data-dependent and
+exercised operationally on gmk.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+
+def test_process_ticket_lifts_feature_additions(tmp_path):
+    from scripts.tournament_round import process_ticket
+    from sibyl.research.tournament import ChallengerSpec, EquityTournament, RoundResult
+
+    t = EquityTournament(state_path=tmp_path / "s.json")
+    t.register_challenger(
+        ChallengerSpec(
+            name="add-cand",
+            parent_model_id="equities_v7",
+            feature_additions=["short_interest_zscore"],
+        )
+    )
+    captured: dict = {}
+
+    def _fake_scorer(payload, as_of):
+        captured.update(payload)
+        return RoundResult(
+            challenger_name="add-cand",
+            round_at=as_of,
+            ic=0.1,
+            n_observations=10,
+            n_tickers=10,
+        )
+
+    class _Q:
+        def complete(self, *a, **k):  # noqa: D401 — test stub
+            pass
+
+    ticket = SimpleNamespace(
+        ticket_id=1, payload={"domain": "equities", "challenger_name": "add-cand"}
+    )
+    process_ticket(
+        ticket,
+        target_domain="equities",
+        tournament=t,
+        scorer=_fake_scorer,
+        queue=_Q(),
+        as_of="2026-01-01",
+        dry_run=False,
+    )
+    assert captured.get("feature_additions") == ["short_interest_zscore"]
+
+
+def _write_features(d: Path, names) -> None:
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "feature_names.json").write_text(json.dumps(list(names)))
+
+
+def test_additions_trains_variant_and_points_model_dir(tmp_path, monkeypatch):
+    import sibyl.research.tournament_registry as treg
+
+    parent = tmp_path / "models" / "equities_v7"
+    _write_features(parent, ["a", "b", "c"])
+    monkeypatch.chdir(tmp_path)
+
+    trained: dict = {}
+
+    def _fake_train(*, spec, parent_model_dir, output_dir, **k):
+        trained["called"] = True
+        # simulate the variant the trainer writes: parent + the addition
+        _write_features(Path(output_dir), ["a", "b", "c", "short_interest_zscore"])
+        return {"rank_ic": 0.16}
+
+    monkeypatch.setattr(treg, "train_challenger_model", _fake_train, raising=True)
+
+    seen: dict = {}
+
+    def _fake_score(**k):
+        seen.update(k)
+        from sibyl.research.tournament import RoundResult
+
+        return RoundResult(
+            challenger_name=k["challenger_name"],
+            round_at=k["as_of"],
+            ic=0.16,
+            n_observations=10,
+            n_tickers=10,
+        )
+
+    monkeypatch.setattr(treg, "score_round_for_challenger", _fake_score, raising=True)
+
+    payload = {
+        "challenger_name": "add-cand",
+        "parent_model_id": "equities_v7",
+        "feature_additions": ["short_interest_zscore"],
+        "horizon_days": 252,
+    }
+    treg._equities_scorer(payload, as_of="2026-06-16")
+    assert trained.get("called") is True  # trained on-demand
+    assert seen["model_dir"].endswith("models/add-cand")  # scored the VARIANT
+    assert seen["feature_subset"] is None  # variant already has the features
+
+
+def test_additions_skip_train_when_variant_exists(tmp_path, monkeypatch):
+    import sibyl.research.tournament_registry as treg
+
+    _write_features(tmp_path / "models" / "equities_v7", ["a", "b"])
+    _write_features(tmp_path / "models" / "add-cand", ["a", "b", "short_interest_zscore"])
+    monkeypatch.chdir(tmp_path)
+    called = {"train": False}
+
+    def _boom_train(**k):
+        called["train"] = True
+        raise AssertionError("should not retrain a cached variant")
+
+    monkeypatch.setattr(treg, "train_challenger_model", _boom_train, raising=True)
+    seen: dict = {}
+
+    def _fake_score(**k):
+        seen.update(k)
+        from sibyl.research.tournament import RoundResult
+
+        return RoundResult(
+            challenger_name=k["challenger_name"],
+            round_at=k["as_of"],
+            ic=0.1,
+            n_observations=5,
+            n_tickers=5,
+        )
+
+    monkeypatch.setattr(treg, "score_round_for_challenger", _fake_score, raising=True)
+    treg._equities_scorer(
+        {
+            "challenger_name": "add-cand",
+            "parent_model_id": "equities_v7",
+            "feature_additions": ["short_interest_zscore"],
+        },
+        as_of="2026-06-16",
+    )
+    assert called["train"] is False  # cached, no retrain
+    assert seen["model_dir"].endswith("models/add-cand")  # still scores the variant
+
+
+def test_unmaterializable_additions_fall_back_to_parent(tmp_path, monkeypatch):
+    import sibyl.research.tournament_registry as treg
+
+    _write_features(tmp_path / "models" / "equities_v7", ["a", "b", "c"])
+    monkeypatch.chdir(tmp_path)
+
+    def _fake_train(*, spec, parent_model_dir, output_dir, **k):
+        # trainer drops the un-computable addition → variant == parent features
+        _write_features(Path(output_dir), ["a", "b", "c"])
+        return {}
+
+    monkeypatch.setattr(treg, "train_challenger_model", _fake_train, raising=True)
+    seen: dict = {}
+
+    def _fake_score(**k):
+        seen.update(k)
+        from sibyl.research.tournament import RoundResult
+
+        return RoundResult(
+            challenger_name=k["challenger_name"],
+            round_at=k["as_of"],
+            ic=0.1,
+            n_observations=5,
+            n_tickers=5,
+        )
+
+    monkeypatch.setattr(treg, "score_round_for_challenger", _fake_score, raising=True)
+    treg._equities_scorer(
+        {
+            "challenger_name": "add-cand",
+            "parent_model_id": "equities_v7",
+            "feature_additions": ["bogus_uncomputable"],
+        },
+        as_of="2026-06-16",
+    )
+    # slice-3 guard: scored the PARENT, not the parent-clone variant
+    assert seen["model_dir"].endswith("models/equities_v7")
+
+
+def test_train_failure_is_failsoft(tmp_path, monkeypatch):
+    import sibyl.research.tournament_registry as treg
+
+    _write_features(tmp_path / "models" / "equities_v7", ["a", "b"])
+    monkeypatch.chdir(tmp_path)
+
+    def _boom(**k):
+        raise RuntimeError("trainer exploded")
+
+    monkeypatch.setattr(treg, "train_challenger_model", _boom, raising=True)
+    seen: dict = {}
+
+    def _fake_score(**k):
+        seen.update(k)
+        from sibyl.research.tournament import RoundResult
+
+        return RoundResult(
+            challenger_name=k["challenger_name"],
+            round_at=k["as_of"],
+            ic=0.1,
+            n_observations=5,
+            n_tickers=5,
+        )
+
+    monkeypatch.setattr(treg, "score_round_for_challenger", _fake_score, raising=True)
+    # must NOT raise; falls back to the parent baseline
+    treg._equities_scorer(
+        {
+            "challenger_name": "add-cand",
+            "parent_model_id": "equities_v7",
+            "feature_additions": ["x"],
+        },
+        as_of="2026-06-16",
+    )
+    assert seen["model_dir"].endswith("models/equities_v7")

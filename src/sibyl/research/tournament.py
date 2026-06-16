@@ -1223,10 +1223,12 @@ def score_round_for_challenger(
     # challengers get DIFFERENT IC instead of the byte-identical IC every
     # challenger got when the spec's feature delta was ignored. Only features
     # the model actually knows can be ablated; if the subset doesn't overlap
-    # the model's feature set at all (e.g. a pure feature_additions hypothesis,
-    # which needs a trained variant — separate follow-up), fall back to the
-    # full-feature baseline and say so in the notes rather than NaN-ing
-    # everything into a degenerate constant prediction.
+    # the model's feature set at all, fall back to the full-feature baseline and
+    # say so in the notes rather than NaN-ing everything into a degenerate
+    # constant prediction. (A pure feature_additions hypothesis is handled
+    # upstream by train-on-demand in tournament_registry._equities_scorer, which
+    # trains a variant carrying the additions and passes ITS model_dir here with
+    # feature_subset=None — slice 2/3. So this ablation path is feature_subset-only.)
     allowed_features: list[str] | None = None
     ablation_note = ""
     if feature_subset:
