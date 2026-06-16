@@ -34,7 +34,13 @@ def test_uniqueness_is_per_ticker_not_cross_sectional():
     dates = pd.bdate_range("2020-01-01", periods=60, tz="UTC")
     t = _trainer(cfg)
 
-    both = _panel({"AAA": dates, "BBB": dates})
+    # BBB is date-OFFSET from AAA on purpose. With *identical* dates a broken
+    # panel-wide implementation doubles concurrency uniformly and the sum=n
+    # normalization cancels it — so the test would pass even when broken.
+    # Offsetting makes a panel-wide impl perturb AAA's weights, while the
+    # correct per-ticker impl leaves them equal to the solo case.
+    dates_bbb = dates + pd.Timedelta(days=3)
+    both = _panel({"AAA": dates, "BBB": dates_bbb})
     w_both = t._uniqueness_weights(both)
 
     solo = _panel({"AAA": dates})
