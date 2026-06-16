@@ -70,6 +70,11 @@ class EquitiesTrainerConfig:
     # as ceil(target_horizon_days * 7 / 5). This is a correctness fix, not a
     # tunable lever; override only for experiments.
     purge_embargo_days: int | None = None
+    # Down-weight overlapping-label redundancy (AFML Ch.4) in training: compose
+    # per-ticker sample-uniqueness with the exponential-decay weights. Opt-in /
+    # ships dark — validate via the tournament before defaulting on (roadmap:
+    # "enters as a challenger, never a default").
+    use_sample_uniqueness: bool = False
     target_winsor_pct: float = 0.01  # clip per-date target tails before ranking
     sector_neutral: bool = True  # subtract sector median before ranking
     vol_adjust: bool = True  # divide returns by trailing vol before ranking
@@ -1294,6 +1299,36 @@ class EquitiesModelTrainer:
             weights.max(),
         )
         return np.asarray(weights)
+
+    def _uniqueness_weights(self, X_train: pd.DataFrame) -> np.ndarray:
+        """Per-ticker AFML average-uniqueness weights (sample_weights.py Ch.4).
+
+        Overlapping forward-return labels within a single ticker are redundant
+        and are down-weighted. Uniqueness is computed PER TICKER — many tickers
+        on the same date are cross-sectional breadth, not redundancy, so they
+        must not deflate each other. Label span = [sample date, sample date +
+        ceil(horizon_trading_days * 7/5) calendar days] (the trading->calendar
+        convention shared with the walk-forward embargo). Weights are clipped to
+        [0.1, 3.0] to bound extreme concurrency (matches the crypto trainer).
+        """
+        from sibyl.learning.sample_weights import compute_uniqueness
+
+        horizon_cal = (max(1, int(self.config.target_horizon_days)) * 7 + 4) // 5
+        dates = X_train.index.get_level_values("date")
+        tickers = X_train.index.get_level_values("ticker").to_numpy()
+        ordinals = np.array(
+            [pd.Timestamp(d).toordinal() for d in dates], dtype=np.int64
+        )
+        out = np.ones(len(X_train), dtype=np.float64)
+        for tkr in pd.unique(tickers):
+            idx = np.flatnonzero(tickers == tkr)
+            if idx.size < 2:
+                continue  # a singleton cannot overlap; stays 1.0
+            start = ordinals[idx]
+            end = start + horizon_cal
+            u = compute_uniqueness(start, end)
+            out[idx] = np.clip(u, 0.1, 3.0)
+        return out
 
     @staticmethod
     def _compute_regime_weights(
