@@ -21,6 +21,25 @@ sys.modules["hypothesis_to_tournament"] = mod
 spec.loader.exec_module(mod)
 
 
+# This module exercises materialization MECHANICS (dedup, capacity, dry-run,
+# registration) — NOT equities catalog membership, which is covered by
+# test_hyp_to_tour_validator.py. The emission-time catalog validation would
+# otherwise filter these tests' synthetic feature names (and no-op-skip them), so
+# make the catalog accept them here. The validation logic itself is tested with a
+# real filter in the dedicated module.
+_ACCEPTED_TEST_FEATURES = ["valid_under_used_feature", "momentum_volume_lifecycle"]
+
+
+@pytest.fixture(autouse=True)
+def _accept_test_features(monkeypatch):
+    monkeypatch.setattr(
+        mod, "under_used_features", lambda *a, **k: list(_ACCEPTED_TEST_FEATURES), raising=True
+    )
+    monkeypatch.setattr(
+        mod, "parent_features", lambda *a, **k: list(_ACCEPTED_TEST_FEATURES), raising=True
+    )
+
+
 # ---------------------------------------------------------------------------
 # Fixture helpers
 # ---------------------------------------------------------------------------
@@ -41,7 +60,12 @@ def _ticket(
         "title": title,
         "rationale": rationale,
         "domain": domain,
-        "feature_additions": feature_additions or [],
+        # Default to a catalog-accepted feature (see _accept_test_features) so a
+        # default ticket is a real proposal, not a no-op the new emission-time
+        # guard would skip. Pass feature_additions=[] explicitly to test no-ops.
+        "feature_additions": (
+            feature_additions if feature_additions is not None else ["valid_under_used_feature"]
+        ),
         "feature_subset": None,
     }
     t = MagicMock()
@@ -776,8 +800,22 @@ class TestRoutine08FeatureProposalClosesLoop:
             },
         }
 
-    def test_feature_proposal_registers_challenger_and_scoreable_run(self):
-        feature_name = "momentum_volume_lifecycle"
+    def test_feature_proposal_registers_challenger_and_scoreable_run(self, monkeypatch):
+        # Honest end-to-end: override the module's permissive catalog fixture with
+        # the REAL oracle and use a genuinely under-used v7 feature, so this proves
+        # a COMPUTABLE proposal closes the loop under PRODUCTION validation (not via
+        # a force-accepted synthetic name).
+        from sibyl.domains.equities.feature_catalog import (
+            parent_features as real_parent_features,
+        )
+        from sibyl.domains.equities.feature_catalog import (
+            under_used_features as real_under_used,
+        )
+
+        monkeypatch.setattr(mod, "under_used_features", real_under_used)
+        monkeypatch.setattr(mod, "parent_features", real_parent_features)
+        feature_name = real_under_used("models/equities_v7")[0]  # genuinely under-used
+
         payload = self._routine08_hypothesis_payload(feature_name=feature_name, ticket_id=88)
         ticket = MagicMock()
         ticket.ticket_id = 88

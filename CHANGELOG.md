@@ -19,6 +19,20 @@ single source of truth going forward.
 
 ### Added
 
+- **Synthesizer emits computable features (flywheel-finish).** The equities
+  autonomous research arm now proposes COMPUTABLE features instead of prose,
+  closing the byte-identical-IC failure so `hyp-*` challengers actually exercise
+  slice-2/3 train-on-demand: (1) the weekly synthesizer prompt is grounded in the
+  real feature catalog (`extractor ∪ v7`) so the LLM stops hallucinating /
+  proposing formula-form additions; (2) the hypothesis→tournament bridge validates
+  feature proposals at emission (drops non-computable names, skips no-op
+  parent-clones — feature-proposing origins only, anomaly arm untouched); (3) a
+  deterministic proposer (`propose_underused_equities_features.py`) sweeps v7's
+  254 under-used features into computable `feature_additions` challengers. New:
+  `domains/equities/feature_catalog.py` (catalog oracle). The autonomous
+  merit-promotion loop now closes end-to-end. The anomaly-router arm
+  (feature_drift/alpha_decay) still emits empty additions — a separate follow-up.
+
 - **Equities feature-additions train-on-demand (flywheel slice 2/3).** The
   tournament round runner now trains a cheap variant for a `feature_additions`
   challenger (cached in `models/<challenger>/` via atomic staging+rename) and
