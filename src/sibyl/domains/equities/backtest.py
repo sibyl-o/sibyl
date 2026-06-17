@@ -82,12 +82,21 @@ class ValueScorer:
     scores suitable for ranking.
     """
 
-    def __init__(self, model_dir: str, data_dir: str = "data/equities") -> None:
+    def __init__(
+        self,
+        model_dir: str,
+        data_dir: str = "data/equities",
+        *,
+        derived_formulas: list[tuple[str, str]] | None = None,
+    ) -> None:
         import json
         from pathlib import Path
 
         self._store = EquityDataStore(data_dir)
         self._model_dir = Path(model_dir)
+        # Approach C-A: the challenger's pointwise formulas, computed at SCORE time
+        # by the same build_feature_row that the trainer used → train==score column.
+        self._derived_formulas = derived_formulas
 
         # Load model — detect type from metadata
         import json as _json
@@ -188,6 +197,7 @@ class ValueScorer:
                 as_of,
                 extractor=self._extractor,
                 prices=prices_pit,
+                derived_formulas=self._derived_formulas,
             )
         except Exception:
             return None

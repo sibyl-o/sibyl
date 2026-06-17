@@ -19,6 +19,20 @@ single source of truth going forward.
 
 ### Added
 
+- **Formula-expression features for equity challengers (approach C-A, experimental, off by default).**
+  An LLM-proposed `{name, formula}` feature can now become a REAL trained+scored
+  column for a tournament challenger — genuinely-new alpha (feature *interactions*
+  v7 never saw), not just re-including a pruned feature. The formula is computed in
+  `equity_feature_assembly.build_feature_row` — the ONE builder both train and
+  score call — so the column is identical at train and score by construction (the
+  same mechanism that fixed the gkx present-at-train/NaN-at-serve skew), threaded
+  via `ChallengerSpec.formula_features`. **Pointwise functions only** (`ratio/sign/
+  log/abs/clip`/arithmetic over the `extractor ∪ gkx` vocabulary minus `sr_*`/
+  labels); temporal functions (`rolling_*`/`z_score`) are rejected (they collapse on
+  a 1-row score frame) and deferred to a Phase-B matrix-level path. **Off by default**
+  behind `SIBYL_EQUITIES_FORMULA_CHALLENGERS=1`; with the flag off, v7/production/live
+  are byte-unchanged. (Operator-chosen experiment — "see if it's promising.")
+
 - **Anomaly arm emits computable challengers (flywheel-finish).** `feature_drift`
   and `alpha_decay` HYPOTHESIS tickets (from the anomaly router) carried no feature
   proposal, so for equities they materialized a parent-clone that could never win.

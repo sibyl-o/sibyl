@@ -150,3 +150,81 @@ def test_shared_helper_passthrough_when_validation_off(monkeypatch):
         materialize_formulas=False,
     )
     assert kw["feature_additions"] == ["x"]
+
+
+# ── Approach C-A: emission gate for pointwise formula features ──────────────
+
+
+def test_emission_admits_pointwise_formula_when_flagged(monkeypatch):
+    mod = _load()
+    monkeypatch.setattr(mod, "derived_formulas_enabled", lambda: True, raising=True)
+    monkeypatch.setattr(
+        mod, "equities_formula_vocabulary", lambda *a, **k: {"mom_21d", "mom_252d"}, raising=True
+    )
+    monkeypatch.setattr(mod, "under_used_features", lambda *a, **k: ["x"], raising=True)
+    monkeypatch.setattr(mod, "parent_features", lambda *a, **k: ["y"], raising=True)
+    kw = mod._spec_kwargs_from_payload(
+        {"feature_additions": [{"name": "mr", "formula": "ratio(mom_21d, mom_252d)"}]},
+        challenger_name="c",
+        source_ticket_id=1,
+        domain="equities",
+        materialize_formulas=False,
+        validate_catalog=True,
+    )
+    assert kw["formula_features"] == [{"name": "mr", "formula": "ratio(mom_21d, mom_252d)"}]
+    assert kw["feature_additions"] == []  # the formula left the bare-name list
+
+
+def test_emission_drops_formula_when_flag_off(monkeypatch):
+    mod = _load()
+    monkeypatch.setattr(mod, "derived_formulas_enabled", lambda: False, raising=True)
+    monkeypatch.setattr(mod, "under_used_features", lambda *a, **k: ["x"], raising=True)
+    monkeypatch.setattr(mod, "parent_features", lambda *a, **k: ["y"], raising=True)
+    kw = mod._spec_kwargs_from_payload(
+        {"feature_additions": [{"name": "mr", "formula": "ratio(a, b)"}]},
+        challenger_name="c",
+        source_ticket_id=1,
+        domain="equities",
+        materialize_formulas=False,
+        validate_catalog=True,
+    )
+    assert kw["formula_features"] == []  # flag off → not admitted (and no TypeError on the dict)
+
+
+def test_emission_drops_temporal_formula(monkeypatch):
+    mod = _load()
+    monkeypatch.setattr(mod, "derived_formulas_enabled", lambda: True, raising=True)
+    monkeypatch.setattr(
+        mod, "equities_formula_vocabulary", lambda *a, **k: {"mom_21d"}, raising=True
+    )
+    monkeypatch.setattr(mod, "under_used_features", lambda *a, **k: ["x"], raising=True)
+    monkeypatch.setattr(mod, "parent_features", lambda *a, **k: ["y"], raising=True)
+    kw = mod._spec_kwargs_from_payload(
+        {"feature_additions": [{"name": "rm", "formula": "rolling_mean(mom_21d, 30)"}]},
+        challenger_name="c",
+        source_ticket_id=1,
+        domain="equities",
+        materialize_formulas=False,
+        validate_catalog=True,
+    )
+    assert kw["formula_features"] == []  # temporal function rejected
+
+
+def test_emission_caps_formula_features(monkeypatch):
+    mod = _load()
+    monkeypatch.setattr(mod, "derived_formulas_enabled", lambda: True, raising=True)
+    monkeypatch.setattr(
+        mod, "equities_formula_vocabulary", lambda *a, **k: {"mom_21d"}, raising=True
+    )
+    monkeypatch.setattr(mod, "under_used_features", lambda *a, **k: ["x"], raising=True)
+    monkeypatch.setattr(mod, "parent_features", lambda *a, **k: ["y"], raising=True)
+    additions = [{"name": f"f{i}", "formula": "sign(mom_21d)"} for i in range(8)]
+    kw = mod._spec_kwargs_from_payload(
+        {"feature_additions": additions},
+        challenger_name="c",
+        source_ticket_id=1,
+        domain="equities",
+        materialize_formulas=False,
+        validate_catalog=True,
+    )
+    assert len(kw["formula_features"]) == mod.MAX_FORMULA_FEATURES_PER_CHALLENGER  # capped

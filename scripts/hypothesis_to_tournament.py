@@ -50,12 +50,23 @@ import sys
 from dataclasses import dataclass
 from typing import Any
 
-from sibyl.domains.equities.feature_catalog import parent_features, under_used_features
+from sibyl.domains.equities.feature_catalog import (
+    equities_formula_vocabulary,
+    parent_features,
+    under_used_features,
+)
+from sibyl.domains.equities.formula_features import (
+    derived_formulas_enabled,
+    validate_pointwise_formula,
+)
 
 logger = logging.getLogger("hypothesis_to_tournament")
 
 DEFAULT_MAX_SPAWN = 5
 DEFAULT_TOURNAMENT_ROUNDS = 8
+# Approach C-A: cap pointwise formulas a single challenger may carry (bounds the
+# per-challenger train cost; per-pass challenger count is bounded by --max-spawn).
+MAX_FORMULA_FEATURES_PER_CHALLENGER = 5
 
 
 # Origins that produce a TOURNAMENT_RUN-compatible HYPOTHESIS payload.
@@ -231,6 +242,55 @@ def _spec_kwargs_from_payload(
     rationale = (payload.get("rationale") or "").strip()
     parent_model_id = _DEFAULT_PARENT_MODEL_BY_DOMAIN.get(domain, "equities_v7")
 
+    # Approach C-A: extract validated pointwise {name, formula} dicts into
+    # formula_features (flag-gated, equities, proposing path). They are computed in
+    # the shared builder at train AND score (train==score), NOT registered in
+    # FeatureStore — so they bypass the materialize() path below. Bare-name
+    # additions continue unchanged. When the flag is off, formula dicts fall
+    # through to materialize() (which drops them) — the status-quo behavior.
+    formula_features: list[dict[str, str]] = []
+    if validate_catalog and domain == "equities" and derived_formulas_enabled():
+        vocab: set[str] | None = None
+        kept: list[Any] = []
+        for item in feature_additions:
+            if isinstance(item, dict) and item.get("name") and item.get("formula"):
+                if vocab is None:
+                    try:
+                        vocab = equities_formula_vocabulary(f"models/{parent_model_id}")
+                    except Exception as exc:  # noqa: BLE001 — fail-soft → reject all formulas
+                        # Surface the root cause: otherwise every formula is
+                        # rejected as "identifier not in vocabulary" — a misdiagnosis.
+                        logger.warning(
+                            "hyp→tour: formula vocabulary unavailable (%s) — rejecting all "
+                            "formula features this pass",
+                            exc,
+                        )
+                        vocab = set()
+                ok, reason = validate_pointwise_formula(str(item["formula"]), vocabulary=vocab)
+                if ok:
+                    formula_features.append(
+                        {"name": str(item["name"]), "formula": str(item["formula"])}
+                    )
+                else:
+                    logger.info(
+                        "hyp→tour: dropped non-pointwise/invalid formula %s (%s)",
+                        item.get("name"),
+                        reason,
+                    )
+            else:
+                kept.append(item)
+        feature_additions = kept
+        # Cap formula features per challenger (bounds per-challenger train cost +
+        # the formula explosion; per-PASS challenger count is bounded by --max-spawn,
+        # and each challenger pays the multiple-comparison tax via cumulative_trials).
+        if len(formula_features) > MAX_FORMULA_FEATURES_PER_CHALLENGER:
+            logger.info(
+                "hyp→tour: capping %d formula features to %d",
+                len(formula_features),
+                MAX_FORMULA_FEATURES_PER_CHALLENGER,
+            )
+            formula_features = formula_features[:MAX_FORMULA_FEATURES_PER_CHALLENGER]
+
     # Materialize any formula-form entries into FeatureStore candidates;
     # bare names pass through. Failures are dropped silently from the
     # ChallengerSpec — the materializer logs reasons. This matches the
@@ -264,10 +324,15 @@ def _spec_kwargs_from_payload(
         try:
             model_dir = f"models/{parent_model_id}"
             allowed_add = set(under_used_features(model_dir))
+            # isinstance(str) guard: a leftover formula dict (flag off, or
+            # materialize disabled) is non-hashable — coerce it to a drop, not a
+            # `dict in set` TypeError.
             for f in feature_additions:
-                if f not in allowed_add:
+                if not (isinstance(f, str) and f in allowed_add):
                     logger.info("hyp→tour: dropped non-catalog feature_addition %s", f)
-            feature_additions = [f for f in feature_additions if f in allowed_add]
+            feature_additions = [
+                f for f in feature_additions if isinstance(f, str) and f in allowed_add
+            ]
             if feature_subset is not None:
                 allowed_sub = set(parent_features(model_dir))
                 for f in feature_subset:
@@ -287,6 +352,7 @@ def _spec_kwargs_from_payload(
         "parent_model_id": parent_model_id,
         "feature_additions": list(feature_additions),
         "feature_subset": feature_subset,
+        "formula_features": formula_features,
         "source_ticket_id": source_ticket_id,
         "notes": rationale,
     }
@@ -475,6 +541,7 @@ def materialize_one(
         and domain == "equities"
         and not spec_kwargs["feature_additions"]
         and not spec_kwargs["feature_subset"]
+        and not spec_kwargs.get("formula_features")
     ):
         logger.info(
             "hyp→tour: ticket %d (%s) has no computable features — completing as no-op",

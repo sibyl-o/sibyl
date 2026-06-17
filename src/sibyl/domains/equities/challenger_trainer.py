@@ -98,6 +98,7 @@ def build_challenger_trainer_config(
     output_dir: str | Path,
     data_dir: str = "data/equities",
     n_estimators: int = _CHALLENGER_N_ESTIMATORS,
+    formula_features: list[dict[str, str]] | None = None,
     **overrides: Any,
 ) -> EquitiesTrainerConfig:
     """Assemble an abbreviated, v7-faithful trainer config for a challenger.
@@ -112,7 +113,15 @@ def build_challenger_trainer_config(
     from sibyl.domains.equities.trainer import EquitiesTrainerConfig
 
     parent = _read_parent_features(parent_model_dir)
-    allow = challenger_feature_allowlist(parent, feature_additions)
+    # Formula-feature names (approach C-A) join the allowlist so the trainer keeps
+    # the derived column; the (name, formula) pairs become cfg.derived_formulas so
+    # build_feature_row computes them.
+    _formulas = formula_features or []
+    formula_names = [str(f["name"]) for f in _formulas if f.get("name")]
+    derived = [
+        (str(f["name"]), str(f["formula"])) for f in _formulas if f.get("name") and f.get("formula")
+    ] or None
+    allow = challenger_feature_allowlist(parent, [*feature_additions, *formula_names])
     if len(allow) < _MIN_ALLOWLIST:
         raise ValueError(
             f"challenger allowlist too small ({len(allow)} features); the trainer "
@@ -138,6 +147,7 @@ def build_challenger_trainer_config(
         residualize_target=False,
         rank_normalize=False,
         use_meta_features=False,
+        derived_formulas=derived,
         **overrides,
     )
     return cfg
@@ -162,10 +172,11 @@ def train_challenger_model(
     from sibyl.domains.equities.trainer import EquitiesModelTrainer
 
     additions = list(getattr(spec, "feature_additions", []) or [])
-    if not additions:
+    formula_features = list(getattr(spec, "formula_features", []) or [])
+    if not additions and not formula_features:
         raise ValueError(
-            "train_challenger_model is only for challengers with feature_additions; "
-            "feature_subset challengers are handled by score-time ablation"
+            "train_challenger_model is only for challengers with feature_additions or "
+            "formula_features; feature_subset challengers are handled by score-time ablation"
         )
     cfg = build_challenger_trainer_config(
         parent_model_dir=parent_model_dir,
@@ -173,12 +184,14 @@ def train_challenger_model(
         output_dir=output_dir,
         data_dir=data_dir,
         n_estimators=n_estimators,
+        formula_features=formula_features,
     )
     logger.info(
-        "training challenger %s: parent=%s + %d feature_additions, n_estimators=%d",
+        "training challenger %s: parent=%s + %d additions + %d formulas, n_estimators=%d",
         getattr(spec, "name", "?"),
         parent_model_dir,
         len(additions),
+        len(formula_features),
         cfg.n_estimators,
     )
     return EquitiesModelTrainer(config=cfg).train()
