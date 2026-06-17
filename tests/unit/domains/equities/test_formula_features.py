@@ -69,9 +69,12 @@ def test_vocabulary_excludes_cohort_dependent(tmp_path):
     parent = tmp_path / "equities_v7"
     parent.mkdir()
     (parent / "feature_names.json").write_text(
-        json.dumps(["mom_21d", "sr_momentum", "fwd_return", "target", "value_composite"])
+        json.dumps(
+            ["mom_21d", "sr_momentum", "gkx_beta", "fwd_return", "target", "value_composite"]
+        )
     )
     vocab = equities_formula_vocabulary(parent_model_dir=str(parent))
     assert "mom_21d" in vocab and "value_composite" in vocab
     assert "sr_momentum" not in vocab  # sector-relative: absent on single-ticker score
+    assert "gkx_beta" not in vocab  # gkx: full-vs-windowed price history → train/score skew
     assert "fwd_return" not in vocab and "target" not in vocab

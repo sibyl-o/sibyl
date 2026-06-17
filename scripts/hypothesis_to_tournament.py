@@ -64,6 +64,9 @@ logger = logging.getLogger("hypothesis_to_tournament")
 
 DEFAULT_MAX_SPAWN = 5
 DEFAULT_TOURNAMENT_ROUNDS = 8
+# Approach C-A: cap pointwise formulas a single challenger may carry (bounds the
+# per-challenger train cost; per-pass challenger count is bounded by --max-spawn).
+MAX_FORMULA_FEATURES_PER_CHALLENGER = 5
 
 
 # Origins that produce a TOURNAMENT_RUN-compatible HYPOTHESIS payload.
@@ -254,7 +257,14 @@ def _spec_kwargs_from_payload(
                 if vocab is None:
                     try:
                         vocab = equities_formula_vocabulary(f"models/{parent_model_id}")
-                    except Exception:  # noqa: BLE001 — fail-soft → reject all formulas
+                    except Exception as exc:  # noqa: BLE001 — fail-soft → reject all formulas
+                        # Surface the root cause: otherwise every formula is
+                        # rejected as "identifier not in vocabulary" — a misdiagnosis.
+                        logger.warning(
+                            "hyp→tour: formula vocabulary unavailable (%s) — rejecting all "
+                            "formula features this pass",
+                            exc,
+                        )
                         vocab = set()
                 ok, reason = validate_pointwise_formula(str(item["formula"]), vocabulary=vocab)
                 if ok:
@@ -270,6 +280,16 @@ def _spec_kwargs_from_payload(
             else:
                 kept.append(item)
         feature_additions = kept
+        # Cap formula features per challenger (bounds per-challenger train cost +
+        # the formula explosion; per-PASS challenger count is bounded by --max-spawn,
+        # and each challenger pays the multiple-comparison tax via cumulative_trials).
+        if len(formula_features) > MAX_FORMULA_FEATURES_PER_CHALLENGER:
+            logger.info(
+                "hyp→tour: capping %d formula features to %d",
+                len(formula_features),
+                MAX_FORMULA_FEATURES_PER_CHALLENGER,
+            )
+            formula_features = formula_features[:MAX_FORMULA_FEATURES_PER_CHALLENGER]
 
     # Materialize any formula-form entries into FeatureStore candidates;
     # bare names pass through. Failures are dropped silently from the

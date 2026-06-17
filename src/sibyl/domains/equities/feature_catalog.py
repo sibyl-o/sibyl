@@ -52,16 +52,21 @@ def under_used_features(parent_model_dir: str = _DEFAULT_PARENT) -> list[str]:
 def equities_formula_vocabulary(parent_model_dir: str = _DEFAULT_PARENT) -> set[str]:
     """Columns a pointwise formula feature (approach C-A) may reference.
 
-    The catalog (extractor ∪ parent, incl. gkx_*) MINUS the cohort-dependent /
-    leakage names that are NOT present in BOTH the train and the single-ticker
-    score builders: ``sr_*`` (sector-relative, absent on single-ticker score),
-    and ``fwd_return``/``target`` (the label — never an input). A formula whose
-    identifiers all live here computes identically at train and score, preserving
-    the present-at-train/NaN-at-serve invariant.
+    The catalog (extractor ∪ parent) MINUS the names that are NOT computed
+    identically by both the train and the single-ticker score builders:
+    - ``sr_*`` (sector-relative) — absent on the single-ticker score path.
+    - ``gkx_*`` — the gkx block consumes the price history it is *handed*, and the
+      trainer loads FULL history while ValueScorer loads a bounded window, so a
+      window-dependent gkx feature can differ train-vs-score (heavy-review finding,
+      2026-06-17). Excluded from C-A's pointwise vocabulary; gkx-referencing
+      formulas need the Phase-B window-equivalence work first.
+    - ``fwd_return``/``target`` — the label, never an input.
+    A formula whose identifiers all live here computes identically at train and
+    score, preserving the present-at-train/NaN-at-serve invariant.
     """
     excluded = {"fwd_return", "target"}
     return {
         f
         for f in equities_feature_catalog(parent_model_dir)
-        if not f.startswith("sr_") and f not in excluded
+        if not f.startswith("sr_") and not f.startswith("gkx_") and f not in excluded
     }

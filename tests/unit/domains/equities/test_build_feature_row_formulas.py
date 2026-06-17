@@ -33,7 +33,14 @@ def test_parity_same_inputs_same_value():
     """The invariant in miniature: identical inputs → identical derived value,
     regardless of which call site (train matrix row vs single score row) built the
     features dict. Pointwise functions have no cross-row dependency, so a 1-row
-    frame at score equals the per-row value in the train matrix."""
+    frame at score equals the per-row value in the train matrix.
+
+    SCOPE: this proves the *pointwise determinism* of the derived block given equal
+    inputs. It does NOT prove the upstream feature dicts are equal — that is why the
+    vocabulary excludes gkx_* (full-vs-windowed price history can make a gkx input
+    differ train-vs-score; heavy review 2026-06-17) and sr_* (cohort-only). A full
+    two-builder (ticker, as_of) parity test through the real trainer + ValueScorer
+    is a data-dependent integration follow-up."""
     formula = ("interaction", "clip(sign(value) * abs(quality), -1, 1)")
     train_row = {"value": -2.0, "quality": 3.0, "extra_train_only": 9.0}
     score_row = {"value": -2.0, "quality": 3.0}  # score lacks a train-only column
