@@ -164,6 +164,13 @@ def process_ticket(
         spec_additions = spec.get("feature_additions")
         if spec_additions:
             payload = {**payload, "feature_additions": spec_additions}
+    # Same lift for formula_features (approach C-A): a formula challenger needs its
+    # {name, formula} pairs carried to the scorer so train-on-demand trains them in
+    # and the score path computes the identical column. Empty list is a no-op.
+    if not payload.get("formula_features"):
+        spec_formulas = spec.get("formula_features")
+        if spec_formulas:
+            payload = {**payload, "formula_features": spec_formulas}
 
     if dry_run:
         print(

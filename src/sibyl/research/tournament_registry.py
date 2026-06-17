@@ -124,8 +124,20 @@ def _equities_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
     # guard), scores the parent baseline + logs — it never crashes the round.
     raw_add = payload.get("feature_additions")
     feature_additions = [str(f) for f in raw_add if str(f)] if isinstance(raw_add, list) else []
+    # Approach C-A: pointwise {name, formula} features. Trained into the variant
+    # (challenger_trainer adds the formula name to the allowlist + computes it via
+    # build_feature_row) and scored with the SAME formulas (ValueScorer computes
+    # them) → train==score. Names join the materializability check below.
+    raw_formulas = payload.get("formula_features")
+    formula_features = (
+        [f for f in raw_formulas if isinstance(f, dict) and f.get("name") and f.get("formula")]
+        if isinstance(raw_formulas, list)
+        else []
+    )
+    formula_names = [str(f["name"]) for f in formula_features]
     fallback_note = ""
-    if feature_additions:
+    score_formulas: list[dict[str, str]] | None = None
+    if feature_additions or formula_features:
         import json
         import shutil
         from pathlib import Path
@@ -149,6 +161,7 @@ def _equities_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
                         name=challenger_name,
                         parent_model_id=parent,
                         feature_additions=feature_additions,
+                        formula_features=formula_features,
                     ),
                     parent_model_dir=model_dir,
                     output_dir=str(staging),
@@ -157,17 +170,20 @@ def _equities_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
                     shutil.rmtree(variant_dir)
                 staging.rename(variant_dir)
             variant_features = set(json.loads((variant_dir / "feature_names.json").read_text()))
-            materialized = [f for f in feature_additions if f in variant_features]
+            materialized = [f for f in (feature_additions + formula_names) if f in variant_features]
             if materialized:
                 model_dir = str(variant_dir)  # score the trained variant
                 feature_subset = None
+                # Compute the SAME formulas at score time (train==score invariant).
+                score_formulas = formula_features or None
             else:
-                fallback_note = "feature_additions not materializable — scored as parent baseline"
+                fallback_note = "additions/formulas not materializable — scored as parent baseline"
                 logger.warning(
-                    "challenger %s: none of feature_additions %s are materializable "
-                    "(extractor can't compute them) — scoring as parent baseline",
+                    "challenger %s: none of additions %s / formulas %s are materializable "
+                    "— scoring as parent baseline",
                     challenger_name,
                     feature_additions,
+                    formula_names,
                 )
         except Exception:  # noqa: BLE001 — train-on-demand must never crash the round
             fallback_note = "train-on-demand failed — scored as parent baseline"
@@ -183,6 +199,7 @@ def _equities_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
         horizon_days=horizon_days,
         cohort_label=str(payload.get("cohort_label") or ""),
         feature_subset=feature_subset,
+        formula_features=score_formulas,
     )
     # Stamp the fallback into the round so the leaderboard can distinguish a
     # challenger that genuinely scored a trained variant from one that silently

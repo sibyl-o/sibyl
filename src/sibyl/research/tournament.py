@@ -1183,6 +1183,7 @@ def score_round_for_challenger(
     cohort_label: str = "",
     target_metric: str = "adjusted",
     feature_subset: list[str] | None = None,
+    formula_features: list[dict[str, str]] | None = None,
 ) -> RoundResult:
     """Compute one walk-forward round IC for a challenger.
 
@@ -1220,7 +1221,17 @@ def score_round_for_challenger(
 
     as_of_ts = pd.Timestamp(as_of, tz="UTC")
     horizon_ts = as_of_ts + pd.Timedelta(days=horizon_days)
-    scorer = ValueScorer(model_dir, data_dir=data_dir)
+    _derived = (
+        [
+            (str(f["name"]), str(f["formula"]))
+            for f in formula_features
+            if f.get("name") and f.get("formula")
+        ]
+        or None
+        if formula_features
+        else None
+    )
+    scorer = ValueScorer(model_dir, data_dir=data_dir, derived_formulas=_derived)
 
     # Score-time feature ablation (flywheel audit #3 — the keystone). A
     # challenger that proposes a feature_subset scores its OWN restricted view

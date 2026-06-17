@@ -245,7 +245,14 @@ class TestEquitiesScorerBackdate:
         captured: dict = {}
 
         def _fake_score(
-            *, challenger_name, model_dir, as_of, horizon_days, cohort_label="", feature_subset=None
+            *,
+            challenger_name,
+            model_dir,
+            as_of,
+            horizon_days,
+            cohort_label="",
+            feature_subset=None,
+            formula_features=None,
         ):
             captured["as_of"] = as_of
             captured["horizon_days"] = horizon_days

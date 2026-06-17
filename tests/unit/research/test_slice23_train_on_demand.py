@@ -301,3 +301,50 @@ def test_crashed_training_does_not_poison_cache(tmp_path, monkeypatch):
     # the final cache dir must NOT have been created from the crashed run, so the
     # next round will retrain instead of trusting a half-written variant.
     assert not (Path("models") / "add-cand" / "feature_names.json").exists()
+
+
+def test_formula_features_train_and_score_variant(tmp_path, monkeypatch):
+    """Approach C-A: a formula challenger trains a variant carrying the formula
+    column and scores THAT variant computing the SAME formula (train==score)."""
+    import sibyl.research.tournament_registry as treg
+
+    _write_features(tmp_path / "models" / "equities_v7", ["a", "b", "c"])
+    monkeypatch.chdir(tmp_path)
+
+    trained_spec = {}
+
+    def _fake_train(*, spec, parent_model_dir, output_dir, **k):
+        trained_spec["formula_features"] = spec.formula_features
+        # variant trained WITH the formula → its feature_names includes the name
+        _write_features(Path(output_dir), ["a", "b", "c", "vol_interaction"])
+        return {}
+
+    monkeypatch.setattr(treg, "train_challenger_model", _fake_train, raising=True)
+    seen: dict = {}
+
+    def _fake_score(**k):
+        seen.update(k)
+        from sibyl.research.tournament import RoundResult
+
+        return RoundResult(
+            challenger_name=k["challenger_name"],
+            round_at=k["as_of"],
+            ic=0.16,
+            n_observations=10,
+            n_tickers=10,
+        )
+
+    monkeypatch.setattr(treg, "score_round_for_challenger", _fake_score, raising=True)
+    formula = {"name": "vol_interaction", "formula": "ratio(a, b)"}
+    treg._equities_scorer(
+        {
+            "challenger_name": "fcand",
+            "parent_model_id": "equities_v7",
+            "formula_features": [formula],
+            "horizon_days": 252,
+        },
+        as_of="2026-06-17",
+    )
+    assert trained_spec["formula_features"] == [formula]  # spec carried the formula to the trainer
+    assert seen["model_dir"].endswith("models/fcand")  # scored the trained variant
+    assert seen["formula_features"] == [formula]  # SAME formula computed at score (train==score)
