@@ -47,3 +47,21 @@ def under_used_features(parent_model_dir: str = _DEFAULT_PARENT) -> list[str]:
     """
     parent = set(parent_features(parent_model_dir))
     return sorted(f for f in _extractor_names() if f not in parent)
+
+
+def equities_formula_vocabulary(parent_model_dir: str = _DEFAULT_PARENT) -> set[str]:
+    """Columns a pointwise formula feature (approach C-A) may reference.
+
+    The catalog (extractor ∪ parent, incl. gkx_*) MINUS the cohort-dependent /
+    leakage names that are NOT present in BOTH the train and the single-ticker
+    score builders: ``sr_*`` (sector-relative, absent on single-ticker score),
+    and ``fwd_return``/``target`` (the label — never an input). A formula whose
+    identifiers all live here computes identically at train and score, preserving
+    the present-at-train/NaN-at-serve invariant.
+    """
+    excluded = {"fwd_return", "target"}
+    return {
+        f
+        for f in equities_feature_catalog(parent_model_dir)
+        if not f.startswith("sr_") and f not in excluded
+    }
