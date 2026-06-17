@@ -19,6 +19,20 @@ single source of truth going forward.
 
 ### Added
 
+- **Honest ADR-005 §5 gate — DL-cohort diversity (v1.2).** §5 ("≥5 *diverse* DL
+  experts") only checked the count, so five *correlated* experts passed as a diverse
+  ensemble. Added a prediction-decorrelation precondition: the dl_expert cohort's
+  predicted probabilities (aligned on `contract_id` from `validator_outcomes.jsonl`)
+  must have mean pairwise Spearman below `SIBYL_ADR005_DIVERSITY_MAX_CORR` (default
+  0.95). Wired into `evaluate_adr005_preconditions` (reason `insufficient_diversity`),
+  so all three §5 consumers — tournament dl_expert auto-promote, `hedger_gate`,
+  `rl_deploy_gate` — inherit it; the latter two now forward a `diversity_fn`.
+  **Fail-closed**: insufficient overlapping predictions → not diverse → gate holds
+  (also enforcing the §5 "serving calibrated probabilities" half). **Empirical
+  finding:** the live v17 cohort (TFT/Mamba/iTransformer/KAN/WaveNet) is **0.987**
+  mean pairwise correlation — near-identical — so the gate now correctly HOLDS until
+  the cohort is genuinely decorrelated. Metric: `tournament.cohort_prediction_correlation`.
+
 - **Formula-expression features for equity challengers (approach C-A, experimental, off by default).**
   An LLM-proposed `{name, formula}` feature can now become a REAL trained+scored
   column for a tournament challenger — genuinely-new alpha (feature *interactions*
