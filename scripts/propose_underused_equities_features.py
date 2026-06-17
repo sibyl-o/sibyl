@@ -100,7 +100,20 @@ def propose(
         if dry_run:
             lines.append(f"would-propose:{name}  feature_additions=[{feature}]  rounds={rounds}")
             continue
-        tournament.register_challenger(spec)
+        try:
+            tournament.register_challenger(spec)
+        except ValueError as exc:
+            # register_challenger raises on capacity (max_active) or name collision.
+            # Capacity → stop the sweep (slots free on the weekly prune; nothing
+            # else can register). Other → skip this one, keep sweeping. Mirrors
+            # materialize_one / run()'s capacity handling.
+            if "max_active" in str(exc).lower():
+                logger.info("tournament at capacity — stopping sweep (%s)", exc)
+                lines.append(f"at-capacity:{name}  {exc}")
+                break
+            logger.info("register_challenger refused %r (%s) — skipping", name, exc)
+            lines.append(f"register-refused:{name}  {exc}")
+            continue
         try:
             ticket_id = int(
                 queue.enqueue(

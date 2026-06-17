@@ -109,7 +109,10 @@ def _build_synthesis_prompt(
     try:
         _v7 = parent_features()
         _addable = under_used_features()
-    except Exception:  # noqa: BLE001 — prompt grounding is best-effort
+    except Exception as exc:  # noqa: BLE001 — prompt grounding is best-effort
+        # Surface it: a persistently-broken catalog silently reverts the prompt to
+        # the ungrounded form that causes hallucinated/prose additions.
+        logger.warning("equities catalog grounding unavailable (%s) — prompt ungrounded", exc)
         _v7, _addable = [], []
     equities_catalog_block = ""
     if _v7 and _addable:

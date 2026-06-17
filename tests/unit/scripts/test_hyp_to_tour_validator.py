@@ -93,8 +93,9 @@ def test_spec_kwargs_both_empty_after_filter(monkeypatch):
 
 def test_materialize_one_skips_no_computable_features(monkeypatch):
     """An equities hypothesis whose features all fail catalog validation is a
-    no-op (it can only score the byte-identical parent) and must be skipped +
-    completed, NOT registered as a parent-clone challenger."""
+    no-op (it can only score the byte-identical parent): it is completed as a
+    no-op (NOT a skip — so run() doesn't fail/retry an already-completed ticket)
+    and NOT registered as a parent-clone challenger."""
     mod = _load()
     monkeypatch.setattr(
         mod, "under_used_features", lambda *a, **k: ["real_underused"], raising=True
@@ -126,16 +127,18 @@ def test_materialize_one_skips_no_computable_features(monkeypatch):
         },
     )
     out = mod.materialize_one(ticket, tournament=tournament, queue=_Q(), rounds=4, dry_run=False)
-    assert out.skipped is True
-    assert out.skip_reason == "no_computable_features"
+    assert out.no_op is True
+    assert out.skipped is False  # completed cleanly — run() must not fail/retry it
     assert registered == []  # no parent-clone registered
-    assert completed == [7]  # ticket completed (permanent no-op, not retriable)
+    assert completed == [7]  # ticket completed (left the queue cleanly)
 
 
 def test_anomaly_origin_not_catalog_validated(monkeypatch):
-    """feature_drift / alpha_decay (anomaly arm) are OUT of scope for catalog
-    validation — an empty-feature anomaly hypothesis must NOT be no-op-skipped
-    by this change (it keeps its existing materialization behavior)."""
+    """The anomaly origins are NOT in the feature-proposing set (so materialize_one
+    never enables catalog validation / the no-op skip for them), and the shared
+    helper passes through when validate_catalog is off. The materialize_one no-op
+    bypass itself is covered by TestAnomalyOriginMaterialization in the mechanics
+    test file."""
     mod = _load()
     # even if the catalog would reject everything, the anomaly origin bypasses it
     monkeypatch.setattr(mod, "under_used_features", lambda *a, **k: [], raising=True)

@@ -74,6 +74,24 @@ def test_propose_dry_run_does_not_register_or_enqueue():
     assert any("would" in line for line in out)
 
 
+def test_propose_stops_at_capacity_without_crashing():
+    """register_challenger raising ValueError(max_active) must stop the sweep
+    cleanly (no crash, nothing enqueued), not propagate out of propose()."""
+    mod = _load()
+    t = _fake_tournament()
+
+    def _refuse(spec):
+        raise ValueError("max_active=10 challengers already registered")
+
+    t.register_challenger = _refuse
+    q = _Q()
+    out = mod.propose(
+        ["accruals_ratio", "altman_z_score"], tournament=t, queue=q, rounds=8, dry_run=False
+    )
+    assert any("at-capacity" in line for line in out)
+    assert q.enqueued == []  # nothing registered → nothing enqueued
+
+
 def test_propose_registers_additions_challenger_and_enqueues_run():
     mod = _load()
     t = _fake_tournament()

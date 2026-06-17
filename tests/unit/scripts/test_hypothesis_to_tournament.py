@@ -800,8 +800,22 @@ class TestRoutine08FeatureProposalClosesLoop:
             },
         }
 
-    def test_feature_proposal_registers_challenger_and_scoreable_run(self):
-        feature_name = "momentum_volume_lifecycle"
+    def test_feature_proposal_registers_challenger_and_scoreable_run(self, monkeypatch):
+        # Honest end-to-end: override the module's permissive catalog fixture with
+        # the REAL oracle and use a genuinely under-used v7 feature, so this proves
+        # a COMPUTABLE proposal closes the loop under PRODUCTION validation (not via
+        # a force-accepted synthetic name).
+        from sibyl.domains.equities.feature_catalog import (
+            parent_features as real_parent_features,
+        )
+        from sibyl.domains.equities.feature_catalog import (
+            under_used_features as real_under_used,
+        )
+
+        monkeypatch.setattr(mod, "under_used_features", real_under_used)
+        monkeypatch.setattr(mod, "parent_features", real_parent_features)
+        feature_name = real_under_used("models/equities_v7")[0]  # genuinely under-used
+
         payload = self._routine08_hypothesis_payload(feature_name=feature_name, ticket_id=88)
         ticket = MagicMock()
         ticket.ticket_id = 88

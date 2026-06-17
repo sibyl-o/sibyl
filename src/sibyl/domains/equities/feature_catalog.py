@@ -6,9 +6,11 @@ disjoint from the trainer's assembled matrix). The authoritative set has no sing
 enumeration, so it is the UNION of the extractor's declared names and the parent
 model's trained ``feature_names.json`` (which carries the ``gkx_*``/composite names
 the extractor literal omits). Used to ground the synthesizer prompt, validate
-hypotheses at emission, and seed the deterministic proposer. Pure + memoized; no
-data fetch (verified 2026-06-16: ``extractor.feature_names()`` is ~0.16s, ~325
-names; v7 = 97; union = 351; under-used = 254).
+hypotheses at emission, and seed the deterministic proposer. Pure + deterministic;
+the expensive extractor instantiation is memoized (the small parent
+``feature_names.json`` is re-read per call — negligible). No data fetch (verified
+2026-06-16: ``extractor.feature_names()`` is ~0.16s, ~325 names; v7 = 97; union =
+351; under-used = 254).
 """
 
 from __future__ import annotations

@@ -93,6 +93,11 @@ class MaterializeOutcome:
     # than materialized into a new challenger. Not a skip (the ticket left the
     # queue cleanly) and not a new materialization.
     deduped: bool = False
+    # True when an equities feature-proposing ticket had no computable features
+    # after catalog validation and was completed as a no-op (not registered as a
+    # parent-clone). Like ``deduped``: the ticket left the queue cleanly, so it is
+    # NOT a skip — run() must not also fail/retry it.
+    no_op: bool = False
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
@@ -265,6 +270,11 @@ def _spec_kwargs_from_payload(
                     if f not in allowed_sub:
                         logger.info("hyp→tour: dropped non-v7 feature_subset %s", f)
                 feature_subset = [f for f in feature_subset if f in allowed_sub]
+                # Normalize an emptied subset back to None (the file's
+                # None-means-no-subset convention), so it can never be read as
+                # "ablate to zero features" downstream.
+                if not feature_subset:
+                    feature_subset = None
         except Exception as exc:  # noqa: BLE001 — validation must not crash the flow
             logger.warning("hyp→tour: catalog validation error, using unvalidated list: %s", exc)
 
@@ -402,17 +412,27 @@ def materialize_one(
         and not spec_kwargs["feature_additions"]
         and not spec_kwargs["feature_subset"]
     ):
+        logger.info(
+            "hyp→tour: ticket %d (%s) has no computable features — completing as no-op",
+            ticket_id,
+            challenger_name,
+        )
         if not dry_run:
             try:
-                queue.complete(ticket_id, outcome={"skipped": "no_computable_features"})
+                queue.complete(ticket_id, outcome={"no_op": "no_computable_features"})
             except Exception as exc:  # noqa: BLE001 — best-effort
                 logger.warning("no-op complete() failed for ticket %d: %s", ticket_id, exc)
+        # skipped=False (like the dedup path): the ticket was completed here, so
+        # run() must NOT also fail/retry it — no_computable_features is not in the
+        # permanent-skip set, so a skipped=True return would get fail(retry=True)'d
+        # and churn the retry budget until dead-lettered, despite being completed.
         return MaterializeOutcome(
             ticket_id=ticket_id,
             challenger_name=challenger_name,
             tournament_run_ticket_id=None,
-            skipped=True,
-            skip_reason="no_computable_features",
+            skipped=False,
+            skip_reason=None,
+            no_op=True,
         )
 
     if dry_run:
