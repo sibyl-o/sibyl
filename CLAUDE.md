@@ -6,7 +6,7 @@ At the start of every session, activate Serena for code intelligence:
 ```
 call mcp__plugin_serena_serena__activate_project with project="sibyl"
 ```
-Use Serena's symbolic tools (`find_symbol`, `get_symbols_overview`, `find_referencing_symbols`) for navigating the 1037-file codebase instead of grepping entire files.
+Use Serena's symbolic tools (`find_symbol`, `get_symbols_overview`, `find_referencing_symbols`) for navigating the 1000+-file codebase instead of grepping entire files.
 
 ## Overview
 
@@ -82,12 +82,12 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/mlb/` | XGBoost win/spread/total + 12 sub-extractors (~151 features incl. Glicko-2/weather/platoon), Statcast ingest, market scanner. |
 | `src/sibyl/domains/nhl/` | XGBoost + ~80 features + 5 DB tables + futures (NHLFuturesModel: Cup/conference/division MC bracket via Elo + nhl_standings). |
 | `src/sibyl/domains/weather/` | Bias-corrected GFS-Ensemble (42 features, 31 members), 6 strategies (CycleSniper/HRRROverride/PairTrader/TailHarvester/PrecipTiming/WeatherMM), ForecastEx scanner. |
-| `src/sibyl/domains/equities/` | LightGBM LambdaRank cross-sectional ranker (252d, IC=0.139), Claude LLM analyst, 434 features (technical+fundamental+LLM+macro+value), Polygon/FMP/SEC/UW data, ValuePortfolioBuilder, walk-forward backtester, v8 alpha levers, factor-timing + ownership modules. |
+| `src/sibyl/domains/equities/` | LightGBM LambdaRank cross-sectional ranker (252d, IC=0.139), Claude LLM analyst, 434 features (technical+fundamental+LLM+macro+value), Polygon/FMP/SEC/UW data, ValuePortfolioBuilder, walk-forward backtester, v8 alpha levers, factor-timing + ownership modules. `feature_catalog.py` = computable-feature oracle (extractor ∪ v7 trained names) that grounds the synthesizer's auto-generated challengers so flywheel-emitted `feature_additions` are materializable, not formula-DSL fictions. |
 | `src/sibyl/domains/futures/` | Futures domain plugin (ADR-003 Phase 1): `FuturesContractParser` matches CME `{ROOT}{year}{month-code}` (ES/MES/NQ/MNQ/RTY/M2K/YM/MYM/ZN/ZB/ZF/ZT/VX), stub `FuturesPredictionModel` (TSMOM/beta-hedge emit Signals directly, not via predict()). |
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, Glicko-2 ratings, CPCV splitter, TailGAN/VAE augmentors, MacroDataProvider, GNN/LSTM/PageRank/Hawkes ranking models, JaccardDedup. |
 | `src/sibyl/models/` | Model registry (JSON or PG via `SIBYL_REGISTRY_BACKEND`). Retention policy: `models/CLEANUP_POLICY.md`. |
 | `src/sibyl/cli/` | Typer CLI split into 35 sub-modules. Top-level groups: `sibyl run/train/model/research/scan/calibrate/logs/monitor/dashboard/allocate/copy/kol/rank/report-equities/freshness/backtest/walk-forward/reconcile/db/rec/kill-switches/autopilot/mcp/audit/dispatch/festina/paper/equities/optimize/config`. |
-| `src/sibyl/research/` | Research registry (408 items, 22 categories), ResearchScout (35 sources), digest pipeline, ResearchQueue (PG, 8 ticket kinds), EquityTournament with walk-forward IC scoring. `strategy_tournament.py` = PSR/DSR-scored `StrategyTournament` (+ Futures/Commodity) for continuous-PnL strategies (ADR-015 flywheel); hedgers scored on CVaR-reduction-vs-baseline. |
+| `src/sibyl/research/` | Research registry (408 items, 22 categories), ResearchScout (35 sources), digest pipeline, ResearchQueue (PG, 8 ticket kinds), EquityTournament with walk-forward IC scoring. The equities flywheel now closes end-to-end (#963/#964/#965): the synthesizer emits computable `feature_additions` (grounded by `equities/feature_catalog.py`) and `tournament_registry.py` trains those challengers on-demand at score time (slice 2/3) instead of scoring every challenger as the parent baseline. `strategy_tournament.py` = PSR/DSR-scored `StrategyTournament` (+ Futures/Commodity) for continuous-PnL strategies (ADR-015 flywheel); hedgers scored on CVaR-reduction-vs-baseline. |
 | `src/sibyl/serving/` | gRPC model serving (server/client/manifest/loader + .proto). |
 | `src/sibyl/config/` | TOML config loader + schemas (TraderConfig, MonitorConfig, PPOTunerConfig, AllocationConfig). |
 | `src/sibyl/supervisor/` | Autonomous paper-trading oversight: Watcher / Retrainer / Analyst / InterventionTracker. |
@@ -118,7 +118,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/orchestration/` | Prefect/flow orchestration entrypoints (`flows.py`). |
 | `src/sibyl/tracking/` | MLflow experiment-tracking hook (`mlflow_hook.py`). |
 | `src/sibyl/compat/` | Copy-on-write guard (`cow_guard.py`) — defensive shared-state isolation. |
-| `deploy/` | 407 systemd units (226 system + 181 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
+| `deploy/` | 403 systemd units (222 system + 181 user), post-receive hook, 3 bootstraps. See `deploy/README.md`. |
 
 ## Key ABCs & Hierarchies
 
@@ -263,8 +263,8 @@ NFL ingestion via nflreadr R scripts (`ingest_{pbp,current_season,tracking,injur
 
 > Counts drift fast — treat as a snapshot. Audit history, production-hardening enumeration, and infra growth detail live in `docs/SESSION_LOG.md`; load-bearing hardening internals in `docs/KEY_CLASSES.md`.
 
-- ~1077 Python src + 42 R + 7 SQL + 6 Stan + 224 OCaml + 407 deploy units (226 system / 181 user), ~349K LOC src, 37 alembic migrations
-- ~22K unit (collected) + 722 integration tests, CI green
+- ~1082 Python src + 43 R + 7 SQL + 6 Stan + 234 OCaml + 403 deploy units (222 system / 181 user), ~352K LOC src, 37 alembic migrations
+- ~24K unit (collected) + 722 integration tests, CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - **Production models** (6): Crypto v16b (53 ft, 84.49% acc), NFL v3 (418 ft, 61.8% acc), Equities v7 (97 ft, IC=0.139, IR=1.056, LightGBM LambdaRank 252d), Economics Bayesian v3, MLB v2, NHL v1 (+ NHLFuturesModel), Weather v2. **Shadow** (1): Equities v8_use_meta_features (IC=0.158, IR=1.221, PBO=0.0, meta-features; soak vs v7 — v8c residualized variant demoted). Retention: `models/CLEANUP_POLICY.md`.

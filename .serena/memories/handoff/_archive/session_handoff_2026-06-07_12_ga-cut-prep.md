@@ -1,6 +1,6 @@
 # Session Handoff — v1.0.0 GA-cut prep + doc-sync + PR-backlog triage (2026-06-07 → 2026-06-12)
 
-> ARCHIVED 2026-06-14 (superseded by `mem:handoff/session_handoff` for 2026-06-13/14). Preserved per /sync archive protocol.
+> ARCHIVED 2026-06-14 (superseded by `mem:handoff/_archive/session_handoff_2026-06-15_v1.0.0-ga` for 2026-06-13/14). Preserved per /sync archive protocol.
 
 ## TL;DR
 Drove Sibyl to the **v1.0.0 GA cut line** (ADR-006, target **Mon 2026-06-15**). 11/12 mechanical gates PASS; C5 (30-day soak) the only open gate — pure calendar, ~6/15. Built the release scorecard, closed C3, hardened the freeze, durably fixed gmk drift, ran two `/sync` passes, triaged the PR backlog under freeze discipline.

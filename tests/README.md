@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 1290 `.py` files under `tests/` (~1206 `test_*.py`) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
+Test suite for Sibyl. 1375 `.py` files under `tests/` (1290 `test_*.py`) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
 
 ## Stats
 
 ```
-~12897 Unit Tests       ████████████████████████████████████████  98%
-   299 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   2%
+~23525 Unit Tests       ████████████████████████████████████████  97%
+   720 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%
   ─────────────────────────────────────────────────────────────────
-~13196 Total Tests      1206 `test_*.py` (1290 .py total) — 100% green post-Round-9
+~24245 Total Tests      1290 `test_*.py` (1375 .py total) — collected, CI green
 ```
 
 ## Directory Structure
