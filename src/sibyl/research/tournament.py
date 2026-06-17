@@ -1412,6 +1412,122 @@ def score_round_for_challenger(
 
 
 # ---------------------------------------------------------------------
+# Cohort prediction-decorrelation (ADR-005 §5 diversity, v1.2)
+# ---------------------------------------------------------------------
+
+
+def _spearman(xs: list[float], ys: list[float]) -> float | None:
+    """Pure-Python Spearman rank correlation (no scipy, per .claude/rules/testing.md)."""
+    n = len(xs)
+    if n < 2:
+        return None
+
+    def _ranks(v: list[float]) -> list[float]:
+        order = sorted(range(n), key=lambda i: v[i])
+        rk = [0.0] * n
+        for rank, i in enumerate(order):
+            rk[i] = float(rank)
+        return rk
+
+    rx, ry = _ranks(xs), _ranks(ys)
+    mx, my = sum(rx) / n, sum(ry) / n
+    num = sum((rx[i] - mx) * (ry[i] - my) for i in range(n))
+    dx = sum((rx[i] - mx) ** 2 for i in range(n))
+    dy = sum((ry[i] - my) ** 2 for i in range(n))
+    den = (dx * dy) ** 0.5
+    return num / den if den else None
+
+
+def _pairwise_prediction_corr(
+    outcomes: list[dict[str, Any]], model_ids: list[str], *, min_overlap: int = 30
+) -> dict[str, Any]:
+    """Mean/max pairwise Spearman of the experts' predicted probabilities.
+
+    Aligns each ``model_id``'s ``signal_predicted_prob`` on ``contract_id`` and
+    correlates every expert pair with >= ``min_overlap`` common contracts.
+    ``mean_pairwise`` is ``None`` when no pair clears ``min_overlap`` (insufficient
+    data → the §5 gate treats it as NOT diverse, fail-closed). This is the
+    cross-expert analog of the D2 intra-expert degeneracy guard.
+    """
+    from itertools import combinations
+
+    wanted = set(model_ids)
+    by_model: dict[str, dict[str, float]] = {}
+    for row in outcomes:
+        m = row.get("model_id")
+        if m not in wanted:
+            continue
+        c = row.get("contract_id")
+        p = row.get("signal_predicted_prob")
+        if c is None or not isinstance(p, int | float):
+            continue
+        by_model.setdefault(str(m), {})[str(c)] = float(p)
+    corrs: list[float] = []
+    for a, b in combinations(sorted(by_model), 2):
+        common = set(by_model[a]) & set(by_model[b])
+        if len(common) < min_overlap:
+            continue
+        ordered = sorted(common)
+        s = _spearman([by_model[a][c] for c in ordered], [by_model[b][c] for c in ordered])
+        if s is not None:
+            corrs.append(s)
+    return {
+        "mean_pairwise": (sum(corrs) / len(corrs)) if corrs else None,
+        "max_pairwise": max(corrs) if corrs else None,
+        "n_pairs": len(corrs),
+        "n_experts_with_data": len(by_model),
+        "min_overlap": min_overlap,
+    }
+
+
+def cohort_prediction_correlation(
+    model_ids: list[str],
+    *,
+    outcomes_path: str = "data/validator_outcomes.jsonl",
+    window_days: int | None = None,
+    min_overlap: int = 30,
+) -> dict[str, Any]:
+    """Read ``validator_outcomes.jsonl`` → :func:`_pairwise_prediction_corr`.
+
+    Fail-soft: a missing/unreadable file → ``mean_pairwise=None`` so the §5 gate
+    holds (promote is the dangerous direction).
+    """
+    from datetime import timedelta
+
+    cutoff = (datetime.now(UTC) - timedelta(days=window_days)) if window_days is not None else None
+    rows: list[dict[str, Any]] = []
+    try:
+        with open(outcomes_path) as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if cutoff is not None:
+                    try:
+                        ts = datetime.fromisoformat(row.get("settled_at") or "")
+                        if ts.tzinfo is None:
+                            ts = ts.replace(tzinfo=UTC)
+                    except ValueError:
+                        continue
+                    if ts < cutoff:
+                        continue
+                rows.append(row)
+    except OSError:
+        return {
+            "mean_pairwise": None,
+            "max_pairwise": None,
+            "n_pairs": 0,
+            "n_experts_with_data": 0,
+            "min_overlap": min_overlap,
+        }
+    return _pairwise_prediction_corr(rows, model_ids, min_overlap=min_overlap)
+
+
+# ---------------------------------------------------------------------
 # Crypto Brier-skill scorer (validator-outcomes-based)
 # ---------------------------------------------------------------------
 
