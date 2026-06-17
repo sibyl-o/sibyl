@@ -86,6 +86,11 @@ class ChallengerSpec:
     parent_model_id: str = "equities_v7"
     feature_subset: list[str] | None = None  # None = inherit all v7 features
     feature_additions: list[str] = field(default_factory=list)
+    # Approach C-A: pointwise {name, formula} features computed in the shared
+    # builder (train==score). Each name also joins the trainer allowlist. Empty
+    # for every non-formula challenger (the common case). Validated at emission
+    # (formula_features.validate_pointwise_formula); flag-gated.
+    formula_features: list[dict[str, str]] = field(default_factory=list)
     hyperparams: dict[str, Any] = field(default_factory=dict)
     source_ticket_id: int | None = None  # HYPOTHESIS ticket that spawned this
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())

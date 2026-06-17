@@ -97,6 +97,9 @@ class EquitiesTrainerConfig:
     use_meta_features: bool = False  # add z-score/trend/instability meta-features
     meta_feature_top_n: int = 30  # number of top features to compute meta-features for
     options_nan_threshold: float = 0.70  # separate (higher) NaN threshold for options features
+    # Approach C-A: pointwise (name, formula) pairs computed by build_feature_row
+    # at train (and the same list at score). None = no derived formulas (v7 default).
+    derived_formulas: list[tuple[str, str]] | None = None
     compute_pbo: bool = False  # compute Probability of Backtest Overfitting post-training
     use_retrieval_features: bool = False  # RAFT: k-NN over historical cohorts
     retrieval_index_path: str = "models/raft_v1"  # where the FAISS index lives
@@ -915,6 +918,7 @@ class EquitiesModelTrainer:
                     dt,
                     extractor=extractor,
                     prices=prices,
+                    derived_formulas=self.config.derived_formulas,
                 )
                 if row is None:
                     continue
