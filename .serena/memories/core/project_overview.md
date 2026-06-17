@@ -44,9 +44,9 @@ Weekly Tuesday cadence, value-investing discipline:
 - **systemd ready**: LiveTrader sd_notify watchdog, SIGTERM/SIGUSR1 handlers
 
 ## Stats (as of 2026-06-15 — 🏛️ v1.0.0 GA SHIPPED)
-- 1081 Python source files + 42 R + 7 SQL + 6 Stan + 234 OCaml (lib+test) + 407 deploy units (226 system / 181 user) + 1360 test files
+- 1081 Python source files + 42 R + 7 SQL + 6 Stan + 234 OCaml (lib+test) + 403 deploy units (222 system / 181 user) + 1375 test files
 - ~351K LOC src (351,388), 37 alembic migrations
-- **🏛️ v1.0.0 GA SHIPPED 2026-06-15** (ADR-006 — all 12 C-criteria met; `just release-check` = READY; signed `v1.0.0` tag + GitHub release; gmk deployed to the release; in-tree version now `1.0.1-dev`). ADR-006 status = Met. Sentry error reporting active (`src/sibyl/observability.py`, #814, DSN-gated).
+- **🏛️ v1.0.0 GA SHIPPED 2026-06-15** (ADR-006 — all 12 C-criteria met; `just release-check` = READY; signed `v1.0.0` tag + GitHub release; gmk deployed to the release; in-tree version now `1.0.1-dev`). ADR-006 status = Met. Sentry error reporting active (`src/sibyl/observability.py`, #814, DSN-gated).\n- **v1.1 (post-GA, 2026-06-16): the autonomous merit-promotion flywheel CLOSES end-to-end.** A settlement→anomaly→hypothesis can now become a *computable* challenger that trains a real variant and can beat v7 on merit → auto-promote-to-shadow (capital still ADR-005 gated). Shipped: slice-2/3 `feature_additions` train-on-demand (#964, `tournament_registry._equities_scorer` trains a cheap variant into `models/<challenger>/`); synthesizer emits computable features (#965, new `domains/equities/feature_catalog.py` oracle = extractor∪v7, emission-time catalog validation in the hyp→tour bridge, catalog-grounded synthesizer prompt, deterministic `propose_underused_equities_features.py`); gmk cleanup (#966 — autopilot retrain/canary verified LIVE in system scope, 8 cross-scope double-fire units deduped, stale v8c soak/canary retired → drift `double_fire:0`). Canonical: `docs/ROADMAP.md` §flywheel-finish.
 - ~21,500 unit tests + integration (PR-gated + nightly on main tip per COR-9)
 - 7 exchanges + paper: Kalshi (live), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR, Public.com (primary), Bybit
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities (+ futures plugin, ADR-003)

@@ -65,6 +65,8 @@ Raw data lands in Parquet (`data/`); features are assembled by `equity_feature_a
 | `factor_timing.py` / `ownership_signals.py` / `sector_rotation.py` | Factor-timing, ownership, sector overlays |
 | `llm_analyst.py` / `llm_zero_shot.py` | Claude LLM analyst features |
 | `bayesian_expert.py` | `EquitiesBayesianExpert` (sector-regime Stan posterior → prior) |
+| `feature_catalog.py` | Computable-feature oracle: `equities_feature_catalog()` = extractor names ∪ v7's trained names (~351); `under_used_features()` = the ~254 extractor columns v7 pruned. Grounds the synthesizer prompt, validates hypotheses at emission, seeds the deterministic proposer. |
+| `challenger_trainer.py` | Cheap abbreviated LightGBM trainer for tournament `feature_additions` challengers — the "synthesizer emits computable features" closure (the synthesizer/proposer emit catalog-grounded additions; this trains a differentiated variant the tournament can score on merit). Never auto-promotes. |
 
 ## Operating Mode
 

@@ -99,12 +99,13 @@ default_modes:
 # (contrary to the memories, which are loaded on demand).
 initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026-04-18)
   to disciplined weekly equity value investing as the production thrust (Festina operating
-  mode). 6 exchanges: Kalshi, Polymarket, Alpaca, Kraken, IBKR, Public.com (primary
-  brokerage, SDK-wrapped, commission-free; Festina executor target). 7 domains: NFL
+  mode). 7 exchanges: Kalshi, Polymarket, Alpaca, Kraken, IBKR, Public.com (primary
+  brokerage, SDK-wrapped, commission-free; Festina executor target), Bybit (crypto
+  funding-harvest LOB capture). 7 domains: NFL
   (XGBoost, PostgreSQL), Crypto (XGBoost+BetaCal, parquet), Economics (rule-based
   + Bayesian, FRED), MLB (XGBoost, 151 features, PostgreSQL), NHL (XGBoost, PostgreSQL),
   Weather (bias-corrected GFS+XGBoost, Open-Meteo+NWS+GFS Ensemble), Equities (LightGBM
-  LambdaRank, Polygon/FMP/SEC EDGAR/UW). OCaml sibyl-dx derivatives engine (223 .ml
+  LambdaRank, Polygon/FMP/SEC EDGAR/UW). OCaml sibyl-dx derivatives engine (~234 .ml
   lib+test files, pricing/Greeks/vol arb/market making) kept as Greeks library for
   equity options overlays. Production models: NFL v3 (418 features, 61.8% acc), Crypto
   v16b (53 features, 84.49% acc, 0.934 AUC), Equities v7 (97 features, IC=0.139, IR=1.056),
@@ -120,8 +121,8 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   under /api/portal/chatops/* + Bloomberg- density chatops.html (4-pane, /ws/live
   live updates) + migration 010 PG LISTEN/NOTIFY for cross-process state-change fan-out.
   Also: 7 SQL schemas, 6 Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout,
-  1058 source files, 1290 test files (~22K unit + integration), ~342K src
-  LOC, 36 alembic migrations, 396 deploy units (220 system-scope + 176 user-scope). Self-improving flywheel + cross-side lessons store live as of 2026-04-26:
+  ~1082 source files, ~1375 test files (~24K unit + integration), ~352K src
+  LOC, 37 alembic migrations, 403 deploy units (222 system-scope + 181 user-scope). Self-improving flywheel + cross-side lessons store live as of 2026-04-26:
   PG-backed lessons table (migration 011), AnomalyToTicketSubscriber, tournament
   auto-promote on strict gates, weekly_lessons_synthesis (Sun 12:00 UTC) closes the
   loop end-to-end. Online-learning flywheel completed 2026-05-09 for paper-mode prediction

@@ -49,6 +49,8 @@ Utility and diagnostic scripts for development, debugging, and Polymarket wallet
 | `research_equities_hparam_sweep.py` | Equities hyperparameter sweep experiments | `uv run python scripts/research_equities_hparam_sweep.py` |
 | `research_alpha_ic.py` | Alpha information coefficient analysis | `uv run python scripts/research_alpha_ic.py` |
 | `paper_equities.py` | Equities paper trading via Alpaca API (value model scoring, ValuePortfolioBuilder, state persistence, monthly rebalancing) | `uv run python scripts/paper_equities.py [--lookback-days N] [--dry-run]` |
+| `seed_equities_challenger.py` | Seed a computable `feature_subset` challenger into the equities tournament (drops lowest-importance features from v7, registers + enqueues a `TOURNAMENT_RUN` ticket) — proves the flywheel scores on merit | `uv run python scripts/seed_equities_challenger.py [--drop-bottom N] [--dry-run]` |
+| `propose_underused_equities_features.py` | Deterministic proposer (approach B): sweep v7's under-used (computable-but-pruned) extractor features into `feature_additions` challengers, `--budget` at a time, idempotently — complements the LLM synthesizer | `uv run python scripts/propose_underused_equities_features.py [--budget N] [--dry-run]` |
 
 ## Categories
 
