@@ -767,6 +767,26 @@ class TestAnomalyOriginMaterialization:
         assert kind == "TOURNAMENT_RUN"
         assert payload["domain"] == "crypto"
 
+    def test_alpha_decay_materializes_equities_adds_under_used(self):
+        """End-to-end: an equities alpha_decay ticket derives a feature_additions
+        challenger from the next under-used feature (the permissive fixture supplies
+        under_used = [valid_under_used_feature, momentum_volume_lifecycle])."""
+        t = _fake_tournament()
+        q = _fake_queue()
+        outcome = mod.materialize_one(
+            _anomaly_ticket(ticket_id=203, origin="alpha_decay", domain="equities"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert outcome.skipped is False, f"unexpected skip: {outcome.skip_reason}"
+        assert len(t.registered) == 1
+        assert t.registered[0].feature_additions == ["valid_under_used_feature"]
+        kind, payload = q.enqueued[0]
+        assert kind == "TOURNAMENT_RUN"
+        assert payload["domain"] == "equities"
+
     def test_supported_origins_guard(self):
         """Regression guard: both anomaly origins are supported; settlement_loss
         (kind=EXPLAIN) is intentionally NOT."""
