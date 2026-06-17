@@ -1,7 +1,7 @@
-# Session Handoff — v1.1 flywheel-finish + gmk cleanup (2026-06-16)
+# Session Handoff — v1.1 flywheel-finish + gmk cleanup + approach C-A (2026-06-16/17)
 
 ## TL;DR
-First post-GA session. **The ADR-005 autonomous merit-promotion flywheel now CLOSES end-to-end.** Three things shipped (all merged green): slice-2/3 `feature_additions` train-on-demand (#964), synthesizer emits computable features (#965), gmk double-fire cleanup + stale v8c retirement (#966). Plus a full `/sync`. Earlier the same arc shipped #963 (loop-closure proof + computable feature_subset seed). The canonical living plan is `docs/ROADMAP.md` §flywheel-finish.
+First post-GA session(s). **The ADR-005 autonomous merit-promotion flywheel now CLOSES end-to-end, and EVERY producer emits computable challengers.** Shipped (all merged green): #963 (loop-closure proof + computable feature_subset seed), #964 (slice-2/3 feature_additions train-on-demand), #965 (synthesizer emits computable features), #966 (gmk double-fire cleanup + stale v8c retirement), #967 (`/sync`), **#968 (anomaly arm → computable challengers)**, **#970 (approach C-A — pointwise formula features, experimental + flag-gated)**. Canonical living plan: `docs/ROADMAP.md` §flywheel-finish. Heavy adversarial review on every substantive PR (caught real bugs; no gate ever loosened).
 
 ## Shipped this session (origin/main, all merged)
 - **#964 — slice 2/3 feature_additions train-on-demand.** `tournament_registry._equities_scorer`: when a challenger has `feature_additions`, train a cheap v7-faithful variant into `models/<challenger>/` (atomic `.training`-staging + rename, so a crashed train never poisons the cache) and score *that* instead of the byte-identical parent. Fail-soft (training error / un-materializable addition → score parent baseline, stamp `RoundResult.notes`); slice-3 materializability guard. No gate loosened. Adversarial review (silent-failure-hunter) caught the cache-poison + invisible-fallback gaps — fixed pre-merge.
@@ -14,10 +14,16 @@ First post-GA session. **The ADR-005 autonomous merit-promotion flywheel now CLO
 - gmk drift audit after: **`double_fire:0`, `orphan_installed:0`**.
 - **Autopilot arm is NOT dormant** (roadmap claim was stale cross-scope drift): `sibyl-autopilot-{retrain,canary}` are LIVE in system scope + firing. The live shadow `equities_v8_use_meta_features` is held by the autopilot canary on a 4-week AGE gate (matures ~mid-July; no action). `MIN_PROMOTE_IC` re-pin is a future step gated on ≥8 adjusted rounds — NOT the blocker.
 
-## Open / next (sequenced follow-ups — user asked to continue "1 then 2 then 3")
-1. **Anomaly-router arm** (`anomaly_router.py` drift_route/alpha_decay_route) still emits empty `feature_additions` by construction → reclassify or give it a proposal path. The one producer that still can't make a winnable challenger. (NEXT — real work, needs design.)
-2. **Approach C** — formula-expression → real trained column (genuinely *new* alpha, not just re-including pruned features). Deferred-by-design: touches the v7-faithful training hot path + the present-at-train/NaN-at-serve invariant the gkx block protects. (Confirm scope before building — it's a #965-sized feature.)
-3. **Verify the v8 shadow age-gate** on gmk (no-op — the autopilot canary handles it; just confirm on track ~mid-July).
+## Follow-ups "1 then 2 then 3" — ALL DONE (2026-06-17)
+1. ✅ **Anomaly-router arm → computable challengers (#968).** `_derive_equities_anomaly_proposal` in the hyp→tour bridge: `feature_drift` → ablate the drifting feature (`feature_subset = v7 − {feature}`); `alpha_decay` → add the next under-used feature. Both now feature-proposing; a drift on a non-v7 feature is a no-op. Closed the last producer that couldn't make a winnable challenger.
+2. ✅ **Approach C-A — pointwise formula features (#970, experimental, flag-gated).** A `{name, formula}` becomes a real trained+scored column, computed in the ONE shared builder (`equity_feature_assembly.build_feature_row._apply_derived_formulas`) so train==score by construction. `ChallengerSpec.formula_features` threaded through train + score + emission gate. Pointwise-only over the extractor vocabulary (gkx_* + sr_* + labels EXCLUDED — heavy review found gkx diverges full-vs-windowed price history). Off by default behind `SIBYL_EQUITIES_FORMULA_CHALLENGERS`; v7 byte-unchanged (4-lens review verified). New `formula_features.py` + `equities_formula_vocabulary`.
+3. ✅ **v8 shadow age-gate verified** (gmk 2026-06-16): autopilot canary holds `equities_v8_use_meta_features` at 2.2wk, matures ~early July; autonomous, no action.
+
+## Remaining (Phase B + smaller)
+- **Approach C Phase B** — temporal formulas (`rolling_*`/`z_score`) via the matrix-level path (correct windows) + a symmetric cohort-score inject; + gkx-window-equivalence work to re-admit gkx to the formula vocabulary. Build only once C-A shows signal.
+- **Run the C-A experiment on gmk**: set `SIBYL_EQUITIES_FORMULA_CHALLENGERS=1`, seed a pointwise formula challenger (e.g. `ratio(mom_21d, mom_252d)`), watch the tournament.
+- **Full two-builder parity integration test** (real ticker/as_of through trainer + ValueScorer) — the shipped parity test proves pointwise determinism only.
+- **C-A production-serve parity** — a winning formula challenger's promotion path must also compute the formula in the live `EquitiesPredictionModel.predict` (not just ValueScorer).
 
 ## Carried-forward from the v1.0.0 GA handoff (see `mem:handoff/_archive/session_handoff_2026-06-15_v1.0.0-ga`)
 - **#940** earnings overlay (draft) → merge. **GA-FU-1** `models/` untrack (423 tracked files; runbook `~/.claude/plans/models-untrack-post-ga-2026-06-14.md`). **GA-FU-3 / ADR-018 P2–P4** vol soaks (VRP/dispersion/gamma-scalp benched). **#944 follow-up bug**: Rule-1a path-checkout allow-form ignores `-C <path>` → `git -C <primary> checkout` over-blocked (use `SIBYL_ALLOW_MAIN_GIT=1`). v1.1 issues #771 (paper-ledger shadow reconcile), #131 (MEV/DEX unwired).
