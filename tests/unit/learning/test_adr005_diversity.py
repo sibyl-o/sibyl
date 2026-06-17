@@ -36,6 +36,20 @@ def test_diverse_cohort_passes():
     assert res.reason is None
 
 
+def test_diverse_but_serving_subcohort_too_small_fails():
+    """Decorrelated, but only a 2-expert serving sub-cohort contributed the
+    correlation while 5 are registered → still HOLDS. "≥5 *diverse* experts
+    serving" is not satisfied by 5 registered + a decorrelated 2-of-5."""
+    res = evaluate_adr005_preconditions(
+        dl_expert_count_fn=_ok_count,  # 5 registered
+        settlement_stats_fn=_ok_settlement,
+        diversity_fn=lambda: (True, 0.30, 2),  # decorrelated, but only 2 served overlapping preds
+    )
+    assert res.passed is False
+    assert res.reason == "insufficient_diversity"
+    assert res.detail["diversity_experts"] == 2
+
+
 def test_insufficient_diversity_data_fail_closed():
     """Insufficient overlap (mean None) → treated as NOT diverse → gate holds."""
     res = evaluate_adr005_preconditions(

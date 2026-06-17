@@ -1416,38 +1416,26 @@ def score_round_for_challenger(
 # ---------------------------------------------------------------------
 
 
-def _spearman(xs: list[float], ys: list[float]) -> float | None:
-    """Pure-Python Spearman rank correlation (no scipy, per .claude/rules/testing.md)."""
-    n = len(xs)
-    if n < 2:
-        return None
-
-    def _ranks(v: list[float]) -> list[float]:
-        order = sorted(range(n), key=lambda i: v[i])
-        rk = [0.0] * n
-        for rank, i in enumerate(order):
-            rk[i] = float(rank)
-        return rk
-
-    rx, ry = _ranks(xs), _ranks(ys)
-    mx, my = sum(rx) / n, sum(ry) / n
-    num = sum((rx[i] - mx) * (ry[i] - my) for i in range(n))
-    dx = sum((rx[i] - mx) ** 2 for i in range(n))
-    dy = sum((ry[i] - my) ** 2 for i in range(n))
-    den = (dx * dy) ** 0.5
-    return num / den if den else None
-
-
 def _pairwise_prediction_corr(
     outcomes: list[dict[str, Any]], model_ids: list[str], *, min_overlap: int = 30
 ) -> dict[str, Any]:
     """Mean/max pairwise Spearman of the experts' predicted probabilities.
 
     Aligns each ``model_id``'s ``signal_predicted_prob`` on ``contract_id`` and
-    correlates every expert pair with >= ``min_overlap`` common contracts.
+    correlates every expert pair with >= ``min_overlap`` common contracts via the
+    shared tie-robust :func:`~sibyl.trading.festina._stats.rank_correlation`
+    (predicted-prob vectors are tie-heavy — many contracts share a calibrated
+    probability — so ordinal ranks would bias the metric away from true Spearman).
     ``mean_pairwise`` is ``None`` when no pair clears ``min_overlap`` (insufficient
-    data → the §5 gate treats it as NOT diverse, fail-closed). This is the
-    cross-expert analog of the D2 intra-expert degeneracy guard.
+    data → the §5 gate treats it as NOT diverse, fail-closed). ``n_experts_in_pairs``
+    is the count of experts that contributed at least one valid pairwise correlation
+    — the honest "serving cohort size" the §5 gate compares against its minimum, so a
+    decorrelated 2-of-5 serving sub-cohort can't masquerade as the full cohort. This
+    is the cross-expert analog of the D2 intra-expert degeneracy guard.
+
+    Duplicate ``(model_id, contract_id)`` rows collapse last-write-wins; callers pass
+    chronologically-appended rows (optionally already ``window_days``-filtered), so the
+    retained value is the most recent prediction in scope.
     """
     from itertools import combinations
 
@@ -1459,23 +1447,27 @@ def _pairwise_prediction_corr(
             continue
         c = row.get("contract_id")
         p = row.get("signal_predicted_prob")
-        if c is None or not isinstance(p, int | float):
+        # bool is an int subclass — exclude it so a stray True/False can't coerce to 1.0/0.0.
+        if c is None or isinstance(p, bool) or not isinstance(p, int | float):
             continue
         by_model.setdefault(str(m), {})[str(c)] = float(p)
     corrs: list[float] = []
+    experts_in_pairs: set[str] = set()
     for a, b in combinations(sorted(by_model), 2):
         common = set(by_model[a]) & set(by_model[b])
         if len(common) < min_overlap:
             continue
         ordered = sorted(common)
-        s = _spearman([by_model[a][c] for c in ordered], [by_model[b][c] for c in ordered])
+        s = rank_correlation([by_model[a][c] for c in ordered], [by_model[b][c] for c in ordered])
         if s is not None:
             corrs.append(s)
+            experts_in_pairs.update((a, b))
     return {
         "mean_pairwise": (sum(corrs) / len(corrs)) if corrs else None,
         "max_pairwise": max(corrs) if corrs else None,
         "n_pairs": len(corrs),
         "n_experts_with_data": len(by_model),
+        "n_experts_in_pairs": len(experts_in_pairs),
         "min_overlap": min_overlap,
     }
 

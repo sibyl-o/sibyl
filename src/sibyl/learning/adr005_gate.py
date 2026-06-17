@@ -157,7 +157,10 @@ def cohort_diversity_ok(
             min_overlap=MIN_DIVERSITY_OVERLAP,
         )
         mean = result.get("mean_pairwise")
-        n = int(result.get("n_experts_with_data") or 0)
+        # The honest cohort size is experts that CONTRIBUTED a correlation (≥min_overlap
+        # shared predictions), not merely registered — so a 2-of-5 serving sub-cohort
+        # can't pass the count the gate layers on top of this.
+        n = int(result.get("n_experts_in_pairs") or 0)
         is_diverse = mean is not None and mean < DIVERSITY_MAX_PAIRWISE_CORR
         return (is_diverse, mean, n)
     except Exception as exc:  # noqa: BLE001 — fail-closed: any error → not diverse
@@ -212,7 +215,9 @@ def evaluate_adr005_preconditions(
             "diversity_experts": n_div,
         }
     )
-    if not is_diverse:
+    # Diverse AND the decorrelated cohort must itself be >= min_dl_experts — a
+    # decorrelated 2-of-5 serving sub-cohort is not "≥5 diverse experts serving".
+    if not is_diverse or n_div < min_dl_experts:
         return Adr005PreconditionResult(False, "insufficient_diversity", detail)
     if settlement_ticks < min_settlement_ticks or settlement_domains < min_domains:
         return Adr005PreconditionResult(False, "insufficient_settlement_signal", detail)

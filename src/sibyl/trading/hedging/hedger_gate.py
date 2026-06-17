@@ -57,7 +57,8 @@ class HedgerGateDecision:
 
     passed: bool
     reason: str  # token: passed | bypassed | no_eval | below_eval_margin |
-    #                      insufficient_dl_experts | insufficient_settlement_signal
+    #                      insufficient_dl_experts | insufficient_diversity |
+    #                      insufficient_settlement_signal
     detail: dict[str, Any] = field(default_factory=dict)
     checked_at: str = ""
 

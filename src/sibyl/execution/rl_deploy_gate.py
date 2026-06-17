@@ -39,7 +39,8 @@ class ExecutionGateDecision:
 
     passed: bool
     reason: str  # passed | bypassed | corpus_not_ready |
-    #              insufficient_dl_experts | insufficient_settlement_signal
+    #              insufficient_dl_experts | insufficient_diversity |
+    #              insufficient_settlement_signal
     detail: dict[str, Any] = field(default_factory=dict)
     checked_at: str = ""
 
