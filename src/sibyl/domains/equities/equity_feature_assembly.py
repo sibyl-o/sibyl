@@ -328,6 +328,33 @@ def load_ticker_frames(store: Any, ticker: str) -> dict[str, Any]:
     }
 
 
+def _apply_derived_formulas(
+    features: dict[str, Any], derived_formulas: list[tuple[str, str]] | None
+) -> dict[str, Any]:
+    """Compute pointwise formula columns into ``features`` (approach C-A).
+
+    Computed HERE, in the shared builder, so a challenger's formula column is
+    identical at train and score (the gkx-block invariant). Pointwise-only is
+    enforced upstream at emission (formula_features.validate_pointwise_formula), so
+    a 1-row frame is sufficient. Fail-soft per formula: a bad/non-computable
+    formula is logged + skipped, never crashing the row. No-op when empty/None →
+    v7/production/live are byte-unchanged.
+    """
+    if not derived_formulas:
+        return features
+    import pandas as _pd
+
+    from sibyl.autopilot.formula_parser import parse_and_evaluate
+
+    row = _pd.DataFrame([features])
+    for name, formula in derived_formulas:
+        try:
+            features[name] = float(parse_and_evaluate(formula, row).iloc[0])
+        except Exception:  # noqa: BLE001 — one bad formula must not crash the row
+            logger.debug("derived formula %r failed on row; leaving absent", name)
+    return features
+
+
 def build_feature_row(
     store: Any,
     ctx: dict[str, Any],
@@ -337,6 +364,7 @@ def build_feature_row(
     *,
     extractor: Any,
     prices: pd.DataFrame,
+    derived_formulas: list[tuple[str, str]] | None = None,
 ) -> dict[str, Any] | None:
     """Full point-in-time feature dict for one (ticker, as_of), or None."""
     fred_macro = ctx["fred_macro"]
@@ -833,6 +861,11 @@ def build_feature_row(
         )
     except Exception:
         pass  # GKX features are optional; extractor features suffice
+
+    # Derived pointwise formula features (approach C-A) — computed in this shared
+    # builder (alongside gkx above) so train and score produce the identical
+    # column. Defaults None → v7/production/live unchanged.
+    features = _apply_derived_formulas(features, derived_formulas)
 
     # extractor.extract() is typed Any; the body always rebinds `features`
     # to a dict (or returns None earlier), so this satisfies the annotation.
