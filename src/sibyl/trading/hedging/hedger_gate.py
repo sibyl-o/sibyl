@@ -39,6 +39,7 @@ from sibyl.learning.adr005_gate import (
     DEFAULT_MIN_DL_EXPERTS,
     DEFAULT_MIN_DOMAINS,
     DEFAULT_MIN_SETTLEMENT_TICKS,
+    DiversityFn,
     DLExpertCountFn,
     SettlementStatsFn,
     count_dl_experts,
@@ -95,6 +96,7 @@ def evaluate_hedger_deploy_gate(
     min_cvar_improvement_pct: float = DEFAULT_MIN_CVAR_IMPROVEMENT_PCT,
     dl_expert_count_fn: DLExpertCountFn | None = None,
     settlement_stats_fn: SettlementStatsFn | None = None,
+    diversity_fn: DiversityFn | None = None,
 ) -> HedgerGateDecision:
     """Decide whether staged hedge weights may be promoted to production.
 
@@ -163,6 +165,7 @@ def evaluate_hedger_deploy_gate(
     pre = evaluate_adr005_preconditions(
         dl_expert_count_fn=dl_expert_count_fn,
         settlement_stats_fn=settlement_stats_fn,
+        diversity_fn=diversity_fn,
         min_dl_experts=min_dl_experts,
         min_settlement_ticks=min_settlement_ticks,
         min_domains=min_domains,
