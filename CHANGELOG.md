@@ -50,6 +50,19 @@ single source of truth going forward.
   dominate the LightGBM ranker. Off by default (ships dark); validate via the
   tournament before defaulting on. (v1.1 integrity block, piece A.)
 
+### Removed
+
+- **Retired the stale `equities_v8c` soak/canary units.** `sibyl-equities-v8c-soak`
+  + `sibyl-equities-v8c-canary` (`.timer`/`.service`) scored the already-**demoted**
+  `equities_v8c_shadow` past a passed `SOAK_END_DATE=2026-05-21` (the canary's
+  one-shot `Persistent=false` timer had been dead since then). The live shadow
+  (`equities_v8_use_meta_features`) is driven by the autopilot canary, not these.
+  Disabled + removed on gmk (both scopes) and dropped from `deploy/systemd/`.
+  Concurrently deduplicated 6 cross-scope **double-fire** units (incl.
+  `dx-festina-writer`, `tournament-rank`/`-materialize`, `hypothesis-to-tournament`,
+  `ingest-equities`) by disabling the legacy user-scope copies — gmk drift audit
+  now reports `double_fire: 0`, `orphan_installed: 0`.
+
 ### Fixed
 
 - **Cumulative-trials selection-bias count.** The tournament's DSR `n_trials`
