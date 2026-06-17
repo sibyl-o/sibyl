@@ -133,17 +133,14 @@ def test_materialize_one_skips_no_computable_features(monkeypatch):
     assert completed == [7]  # ticket completed (left the queue cleanly)
 
 
-def test_anomaly_origin_not_catalog_validated(monkeypatch):
-    """The anomaly origins are NOT in the feature-proposing set (so materialize_one
-    never enables catalog validation / the no-op skip for them), and the shared
-    helper passes through when validate_catalog is off. The materialize_one no-op
-    bypass itself is covered by TestAnomalyOriginMaterialization in the mechanics
-    test file."""
+def test_shared_helper_passthrough_when_validation_off(monkeypatch):
+    """The anomaly origins are now feature-proposing (#1 — the bridge derives a
+    computable proposal for feature_drift/alpha_decay; covered by
+    test_anomaly_computable_proposal.py). The SHARED helper still passes through
+    when validate_catalog is off — its contract for non-proposing/direct callers."""
     mod = _load()
-    # even if the catalog would reject everything, the anomaly origin bypasses it
-    monkeypatch.setattr(mod, "under_used_features", lambda *a, **k: [], raising=True)
-    monkeypatch.setattr(mod, "parent_features", lambda *a, **k: [], raising=True)
-    assert "feature_drift" not in mod._FEATURE_PROPOSING_ORIGINS
+    assert "feature_drift" in mod._FEATURE_PROPOSING_ORIGINS
+    assert "alpha_decay" in mod._FEATURE_PROPOSING_ORIGINS
     # the helper passes through (validate_catalog defaults off for this path)
     kw = mod._spec_kwargs_from_payload(
         {"feature_additions": ["x"], "feature_subset": None},

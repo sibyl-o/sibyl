@@ -18,10 +18,12 @@ anomaly router (``anomaly_router.py``) also emits HYPOTHESIS tickets with
 thinner payloads — ``feature_drift`` (drift_route) and ``alpha_decay``
 (alpha_decay_route), both carrying ``domain`` but no title/feature list
 (``settlement_loss`` is kind=EXPLAIN, a different path, and is NOT here).
-``_spec_kwargs_from_payload`` defaults the thin fields gracefully (slug
-from ticket_id, empty feature_additions), so all three origins now
-materialize into valid challengers — closing the anomaly arm of the
-ADR-005 flywheel (D1).
+For equities, ``_derive_equities_anomaly_proposal`` turns the thin anomaly
+payload into a COMPUTABLE proposal (``feature_drift`` → ablate the drifting
+feature; ``alpha_decay`` → add the next under-used feature) so the anomaly arm
+produces *winnable* challengers, not parent-clones — closing the anomaly arm of
+the ADR-005 flywheel (D1). A drift on a non-v7 feature has nothing to ablate and
+is completed as a no-op.
 
 Idempotency: HYPOTHESIS tickets are claim-based. We use ``claim_next``
 to atomically transition queued→claimed, and only call ``complete`` on
@@ -65,13 +67,15 @@ DEFAULT_TOURNAMENT_ROUNDS = 8
 # ADR-005 flywheel (D1).
 SUPPORTED_ORIGINS = frozenset({"weekly_synthesis", "feature_drift", "alpha_decay"})
 
-# Origins whose HYPOTHESIS tickets actually PROPOSE features (a structured
-# feature_additions/feature_subset). Only these get emission-time catalog
-# validation + the no-op skip: a non-catalog or empty proposal here means a
-# parent-clone that can never win. The anomaly-router origins
-# (feature_drift/alpha_decay) carry no feature proposal and are explicitly OUT
-# of scope (separate follow-up) — they keep their existing materialization.
-_FEATURE_PROPOSING_ORIGINS = frozenset({"weekly_synthesis"})
+# Origins whose HYPOTHESIS tickets PROPOSE features (a structured
+# feature_additions/feature_subset). These get emission-time catalog validation
+# + the no-op skip: a non-catalog or empty proposal means a parent-clone that
+# can never win. The anomaly-router origins (feature_drift/alpha_decay) carry no
+# explicit proposal, so `_derive_equities_anomaly_proposal` derives a COMPUTABLE
+# one for equities (drift → ablate the drifting feature; alpha_decay → add the
+# next under-used feature) before validation; a ticket with nothing computable
+# (e.g. a drifting feature not in v7) then falls through to the no-op skip.
+_FEATURE_PROPOSING_ORIGINS = frozenset({"weekly_synthesis", "feature_drift", "alpha_decay"})
 
 # Domains with a registered Tournament class. Resolved at runtime via
 # the tournament_registry to avoid duplicate domain lists drifting.
@@ -288,6 +292,59 @@ def _spec_kwargs_from_payload(
     }
 
 
+def _already_proposed_features(tournament: Any) -> set[str]:
+    """Every feature already carried by an existing challenger's feature_additions."""
+    proposed: set[str] = set()
+    try:
+        for spec in tournament.state.challengers.values():
+            for f in spec.get("feature_additions") or []:
+                proposed.add(str(f))
+    except Exception:  # noqa: BLE001 — best-effort; missing state → nothing proposed
+        pass
+    return proposed
+
+
+def _derive_equities_anomaly_proposal(
+    payload: dict[str, Any], *, tournament: Any
+) -> dict[str, Any]:
+    """Derive a COMPUTABLE feature proposal for an equities anomaly HYPOTHESIS.
+
+    feature_drift / alpha_decay tickets carry no explicit feature_additions/subset,
+    so without this they materialize a parent-clone that can never win. For
+    equities: feature_drift → ablate the drifting feature (feature_subset = v7 −
+    {feature}); alpha_decay → add the next under-used feature (feature_additions).
+    Returns an updated payload, or the original unchanged when nothing computable
+    applies (non-equities, an explicit proposal already present, or a drifting
+    feature not in v7) — the no-op skip then drops it. Fail-soft.
+    """
+    if str(payload.get("domain") or "") != "equities":
+        return payload
+    if payload.get("feature_additions") or payload.get("feature_subset"):
+        return payload  # explicit proposal already present — respect it
+    origin = str(payload.get("origin") or "")
+    model_dir = f"models/{_DEFAULT_PARENT_MODEL_BY_DOMAIN.get('equities', 'equities_v7')}"
+    try:
+        if origin == "feature_drift":
+            feat = str(payload.get("feature") or "")
+            v7 = parent_features(model_dir)
+            if feat and feat in set(v7):
+                # Ablate the drifting feature — "does dropping it help?"
+                return {**payload, "feature_subset": [f for f in v7 if f != feat]}
+        elif origin == "alpha_decay":
+            # IC decayed → re-add signal: the next under-used feature not already proposed.
+            already = _already_proposed_features(tournament)
+            nxt = next((f for f in under_used_features(model_dir) if f not in already), None)
+            if nxt:
+                return {**payload, "feature_additions": [nxt]}
+    except Exception:  # noqa: BLE001 — derivation must never crash the flow
+        logger.warning(
+            "anomaly-proposal derivation failed for origin=%s; leaving unproposed",
+            origin,
+            exc_info=True,
+        )
+    return payload
+
+
 # ── Core materialization ──────────────────────────────────────────────
 
 
@@ -391,6 +448,13 @@ def materialize_one(
                 skip_reason=None,
                 deduped=True,
             )
+
+    # Anomaly origins (feature_drift/alpha_decay) carry no explicit proposal —
+    # derive a computable one for equities so they produce a winnable challenger
+    # instead of a parent-clone (the catalog validation + no-op skip below then
+    # apply to the derived proposal).
+    if origin in ("feature_drift", "alpha_decay"):
+        payload = _derive_equities_anomaly_proposal(payload, tournament=tournament)
 
     proposing = origin in _FEATURE_PROPOSING_ORIGINS
     spec_kwargs = _spec_kwargs_from_payload(
