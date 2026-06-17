@@ -94,8 +94,14 @@ scorer — honest evaluation is prerequisite to the entire DL line.*
   validation + no-op guard apply); a drift on a non-v7 feature is a no-op. This closes
   the last producer that couldn't make a winnable challenger — every flywheel producer
   now emits computable challengers.
-  **Remaining:** approach **C** (formula→new-column features) — being built now as an
-  experiment (operator chose to explore it despite the deferral rationale).
+- ✅ **Approach C-A (formula features) — shipped (2026-06-17, experimental, flag-gated).**
+  A pointwise `{name, formula}` becomes a real trained+scored column, computed in the
+  ONE shared builder (`build_feature_row`) so train==score by construction (the gkx
+  invariant). New `formula_features.py` (pointwise validator) + `equities_formula_vocabulary`;
+  `ChallengerSpec.formula_features` threaded through train + score + the emission gate.
+  Off by default behind `SIBYL_EQUITIES_FORMULA_CHALLENGERS`; v7 byte-unchanged.
+  **Remaining: Phase B** — temporal formulas (`rolling_*`/`z_score`) via the matrix-level
+  path (correct windows) + a symmetric cohort-score inject, once C-A shows signal.
 - ✅ **Autopilot arm verified LIVE (gmk 2026-06-16):** `sibyl-autopilot-{retrain,canary}`
   are `enabled`/active in **system** scope and firing (retrain ran 2 days prior,
   7.1G/2h13m; canary nightly). The roadmap's "absent user-timers" was cross-scope
