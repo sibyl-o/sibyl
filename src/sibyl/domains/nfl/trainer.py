@@ -448,6 +448,14 @@ class NFLModelTrainer:
                 )
                 X_train = X_train[pruned_features]
                 X_val = X_val[pruned_features]
+                # The calibration split (X_val_cal) was carved from X_val
+                # *before* pruning, so it still holds every column. The
+                # win-prob model is fit on the pruned set, so leaving X_val_cal
+                # full makes the later predict_proba(X_val_cal) raise XGBoost's
+                # "feature_names mismatch" — the weekly sibyl-train.service NFL
+                # retrain exited 1 this way once real 380-feature data made
+                # n_pruned > 0 (OPS #1873). Prune it alongside X_train/X_val.
+                X_val_cal = X_val_cal[pruned_features]
                 sample_weights = self._compute_sample_weights(
                     games_df,
                     X_train,

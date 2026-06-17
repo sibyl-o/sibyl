@@ -563,3 +563,47 @@ class TestCVPruning:
 
         assert metrics["n_features"] <= metrics["n_features_original"]
         assert metrics["n_pruned"] >= 0
+
+    def test_calibration_split_pruned_to_model_features(self, mock_db, tmp_path):
+        """Regression (OPS #1873): the calibration split must follow pruning.
+
+        The 3-way val split carves ``X_val_cal`` *before* feature pruning
+        re-subsets ``X_val``. When pruning actually drops features
+        (``n_pruned > 0``), ``X_val_cal`` kept the full column set while the
+        win-prob model was trained on the pruned set, so the later
+        ``predict_proba(X_val_cal)`` raised ``ValueError: feature_names
+        mismatch`` and ``sibyl-train.service`` (the weekly NFL retrain) exited
+        1. Production hit ``n_pruned > 0`` on real 380-feature data; the
+        synthetic suite never did (the CV-pruner's ``< 5`` safety keeps all
+        features), so CI stayed green while prod failed every Tuesday.
+
+        Force ``n_pruned > 0`` deterministically by stubbing the CV pruner to
+        a strict subset, then assert train() completes and the saved model
+        reflects the pruned feature set.
+        """
+        _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
+        trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
+
+        # Strict subset of the 10 extracted features, >= the trainer's
+        # 5-feature safety floor so the pruning branch (X_train/X_val re-subset)
+        # runs and n_pruned > 0.
+        survivors = [f"feat_{i}" for i in range(6)]
+
+        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+            mock_instance = MockExtractor.return_value
+            mock_instance.extract.side_effect = mock_extract
+            mock_instance.clear_cache = MagicMock()
+
+            with patch.object(NFLModelTrainer, "_prune_features_cv", return_value=survivors):
+                # Must NOT raise "feature_names mismatch": the calibration split
+                # has to be pruned alongside X_train / X_val.
+                metrics = trainer.train(
+                    seasons=[2022, 2023, 2024],
+                    val_season=2024,
+                    min_feature_importance=0.01,
+                )
+
+        assert metrics["n_pruned"] == 4
+        assert metrics["n_features"] == 6
+        saved = json.loads((tmp_path / "feature_names.json").read_text())
+        assert saved == survivors
