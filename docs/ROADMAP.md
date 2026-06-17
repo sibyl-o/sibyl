@@ -87,9 +87,15 @@ scorer — honest evaluation is prerequisite to the entire DL line.*
   `feature_additions` challengers. New `feature_catalog.py` oracle. With slice 2/3,
   **the autonomous merit-promotion loop now closes end-to-end** (synthesizer/proposer
   → computable challenger → train-on-demand → leaderboard → auto-promote-to-shadow).
-  **Remaining follow-up:** the **anomaly-router arm** (feature_drift/alpha_decay)
-  still emits empty `feature_additions` by construction → reclassify or give it a
-  proposal path; and (deferred) approach **C** formula→new-column features.
+- ✅ **Anomaly arm emits computable challengers — shipped (2026-06-17).** The
+  hyp→tour bridge derives a computable proposal for the anomaly origins: `feature_drift`
+  → ablate the drifting feature (`feature_subset = v7 − {feature}`), `alpha_decay` →
+  add the next under-used feature. Both are now feature-proposing (so #965's catalog
+  validation + no-op guard apply); a drift on a non-v7 feature is a no-op. This closes
+  the last producer that couldn't make a winnable challenger — every flywheel producer
+  now emits computable challengers.
+  **Remaining:** approach **C** (formula→new-column features) — being built now as an
+  experiment (operator chose to explore it despite the deferral rationale).
 - ✅ **Autopilot arm verified LIVE (gmk 2026-06-16):** `sibyl-autopilot-{retrain,canary}`
   are `enabled`/active in **system** scope and firing (retrain ran 2 days prior,
   7.1G/2h13m; canary nightly). The roadmap's "absent user-timers" was cross-scope

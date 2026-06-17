@@ -19,6 +19,16 @@ single source of truth going forward.
 
 ### Added
 
+- **Anomaly arm emits computable challengers (flywheel-finish).** `feature_drift`
+  and `alpha_decay` HYPOTHESIS tickets (from the anomaly router) carried no feature
+  proposal, so for equities they materialized a parent-clone that could never win.
+  The hypothesis→tournament bridge now derives a *computable* proposal for them:
+  `feature_drift` → ablate the drifting feature (`feature_subset = v7 − {feature}`),
+  `alpha_decay` → add the next under-used feature (`feature_additions`). Both are now
+  feature-proposing origins (so the #965 catalog validation + no-op guard apply); a
+  drift on a non-v7 feature has nothing to ablate and is completed as a no-op rather
+  than registered. Closes the last producer that couldn't make a winnable challenger.
+
 - **Synthesizer emits computable features (flywheel-finish).** The equities
   autonomous research arm now proposes COMPUTABLE features instead of prose,
   closing the byte-identical-IC failure so `hyp-*` challengers actually exercise

@@ -689,11 +689,14 @@ class TestTitleDedup:
 # ===========================================================================
 
 
-def _anomaly_ticket(*, ticket_id: int, origin: str, domain: str = "equities"):
-    """Thin anomaly-router payload: domain + origin, no title/feature list."""
+def _anomaly_ticket(*, ticket_id: int, origin: str, domain: str = "equities", feature: str = ""):
+    """Thin anomaly-router payload: domain + origin (+ optional drifting feature)."""
     t = MagicMock()
     t.ticket_id = ticket_id
-    t.payload = {"origin": origin, "domain": domain}
+    payload = {"origin": origin, "domain": domain}
+    if feature:
+        payload["feature"] = feature
+    t.payload = payload
     return t
 
 
@@ -704,10 +707,15 @@ class TestAnomalyOriginMaterialization:
     them, so the slug falls back to hyp-{ticket_id}."""
 
     def test_feature_drift_materializes(self):
+        """A feature_drift on a v7 feature now derives an ablation challenger
+        (feature_subset = v7 − {drifting feature}) — the permissive catalog
+        fixture supplies v7 = [valid_under_used_feature, momentum_volume_lifecycle]."""
         t = _fake_tournament()
         q = _fake_queue()
         outcome = mod.materialize_one(
-            _anomaly_ticket(ticket_id=200, origin="feature_drift"),
+            _anomaly_ticket(
+                ticket_id=200, origin="feature_drift", feature="momentum_volume_lifecycle"
+            ),
             tournament=t,
             queue=q,
             rounds=8,
@@ -719,11 +727,28 @@ class TestAnomalyOriginMaterialization:
         assert len(t.registered) == 1
         spec = t.registered[0]
         assert spec.name == "hyp-200"
+        assert spec.feature_subset == ["valid_under_used_feature"]  # ablated the drifter
         assert spec.feature_additions == []
         assert spec.source_ticket_id == 200
         kind, payload = q.enqueued[0]
         assert kind == "TOURNAMENT_RUN"
         assert payload["domain"] == "equities"
+
+    def test_feature_drift_without_feature_is_noop(self):
+        """A thin feature_drift ticket with no `feature` (or a feature not in v7)
+        has nothing computable to ablate → completed as a no-op, NOT registered."""
+        t = _fake_tournament()
+        q = _fake_queue()
+        outcome = mod.materialize_one(
+            _anomaly_ticket(ticket_id=205, origin="feature_drift"),  # no feature
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert outcome.no_op is True
+        assert outcome.skipped is False  # completed cleanly, run() must not retry
+        assert t.registered == []
 
     def test_alpha_decay_materializes(self):
         t = _fake_tournament()
