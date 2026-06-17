@@ -69,17 +69,25 @@ def test_holds_with_zero_dl_experts() -> None:
     assert r.reason == "insufficient_dl_experts"
 
 
+# A passing diversity stub so the count/settlement tests below isolate THEIR
+# precondition (the v1.2 diversity precondition is covered in test_adr005_diversity.py;
+# without this the fail-closed default diversity check would mask the count/settlement
+# reasons these tests assert).
+def _diverse() -> tuple[bool, float | None, int]:
+    return (True, 0.4, 5)
+
+
 def test_holds_with_thin_settlement() -> None:
     r = evaluate_adr005_preconditions(
-        dl_expert_count_fn=lambda: 5, settlement_stats_fn=lambda: (50, 1)
+        dl_expert_count_fn=lambda: 5, settlement_stats_fn=lambda: (50, 1), diversity_fn=_diverse
     )
     assert r.passed is False
     assert r.reason == "insufficient_settlement_signal"
 
 
-def test_passes_when_both_met() -> None:
+def test_passes_when_all_met() -> None:
     r = evaluate_adr005_preconditions(
-        dl_expert_count_fn=lambda: 5, settlement_stats_fn=lambda: (100, 3)
+        dl_expert_count_fn=lambda: 5, settlement_stats_fn=lambda: (100, 3), diversity_fn=_diverse
     )
     assert r.passed is True
     assert r.reason is None
@@ -104,7 +112,7 @@ def test_default_settlement_uses_events_query(monkeypatch) -> None:
     # The default settlement_stats_fn now reads sibyl_events (the #1 wiring fix):
     # with the real 275/5 signal and 5 experts, the precondition PASSES.
     _patch_db(monkeypatch, (275, 5))
-    r = evaluate_adr005_preconditions(dl_expert_count_fn=lambda: 5)
+    r = evaluate_adr005_preconditions(dl_expert_count_fn=lambda: 5, diversity_fn=_diverse)
     assert r.passed is True
     assert r.reason is None
 
@@ -112,7 +120,7 @@ def test_default_settlement_uses_events_query(monkeypatch) -> None:
 def test_default_settlement_still_fail_closed_without_db(monkeypatch) -> None:
     # No DB → settlement reads (0, 0) → holds, even with enough experts.
     _patch_db(monkeypatch, RuntimeError("no db"))
-    r = evaluate_adr005_preconditions(dl_expert_count_fn=lambda: 5)
+    r = evaluate_adr005_preconditions(dl_expert_count_fn=lambda: 5, diversity_fn=_diverse)
     assert r.passed is False
     assert r.reason == "insufficient_settlement_signal"
 

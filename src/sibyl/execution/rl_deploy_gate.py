@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sibyl.learning.adr005_gate import (
+    DiversityFn,
     DLExpertCountFn,
     SettlementStatsFn,
     evaluate_adr005_preconditions,
@@ -38,7 +39,8 @@ class ExecutionGateDecision:
 
     passed: bool
     reason: str  # passed | bypassed | corpus_not_ready |
-    #              insufficient_dl_experts | insufficient_settlement_signal
+    #              insufficient_dl_experts | insufficient_diversity |
+    #              insufficient_settlement_signal
     detail: dict[str, Any] = field(default_factory=dict)
     checked_at: str = ""
 
@@ -57,6 +59,7 @@ def evaluate_execution_deploy_gate(
     corpus_ready: bool,
     dl_expert_count_fn: DLExpertCountFn | None = None,
     settlement_stats_fn: SettlementStatsFn | None = None,
+    diversity_fn: DiversityFn | None = None,
     min_dl_experts: int | None = None,
     min_settlement_ticks: int | None = None,
     min_domains: int | None = None,
@@ -87,6 +90,7 @@ def evaluate_execution_deploy_gate(
     kwargs: dict[str, Any] = {
         "dl_expert_count_fn": dl_expert_count_fn,
         "settlement_stats_fn": settlement_stats_fn,
+        "diversity_fn": diversity_fn,
     }
     if min_dl_experts is not None:
         kwargs["min_dl_experts"] = min_dl_experts

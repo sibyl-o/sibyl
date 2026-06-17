@@ -1412,6 +1412,114 @@ def score_round_for_challenger(
 
 
 # ---------------------------------------------------------------------
+# Cohort prediction-decorrelation (ADR-005 §5 diversity, v1.2)
+# ---------------------------------------------------------------------
+
+
+def _pairwise_prediction_corr(
+    outcomes: list[dict[str, Any]], model_ids: list[str], *, min_overlap: int = 30
+) -> dict[str, Any]:
+    """Mean/max pairwise Spearman of the experts' predicted probabilities.
+
+    Aligns each ``model_id``'s ``signal_predicted_prob`` on ``contract_id`` and
+    correlates every expert pair with >= ``min_overlap`` common contracts via the
+    shared tie-robust :func:`~sibyl.trading.festina._stats.rank_correlation`
+    (predicted-prob vectors are tie-heavy — many contracts share a calibrated
+    probability — so ordinal ranks would bias the metric away from true Spearman).
+    ``mean_pairwise`` is ``None`` when no pair clears ``min_overlap`` (insufficient
+    data → the §5 gate treats it as NOT diverse, fail-closed). ``n_experts_in_pairs``
+    is the count of experts that contributed at least one valid pairwise correlation
+    — the honest "serving cohort size" the §5 gate compares against its minimum, so a
+    decorrelated 2-of-5 serving sub-cohort can't masquerade as the full cohort. This
+    is the cross-expert analog of the D2 intra-expert degeneracy guard.
+
+    Duplicate ``(model_id, contract_id)`` rows collapse last-write-wins; callers pass
+    chronologically-appended rows (optionally already ``window_days``-filtered), so the
+    retained value is the most recent prediction in scope.
+    """
+    from itertools import combinations
+
+    wanted = set(model_ids)
+    by_model: dict[str, dict[str, float]] = {}
+    for row in outcomes:
+        m = row.get("model_id")
+        if m not in wanted:
+            continue
+        c = row.get("contract_id")
+        p = row.get("signal_predicted_prob")
+        # bool is an int subclass — exclude it so a stray True/False can't coerce to 1.0/0.0.
+        if c is None or isinstance(p, bool) or not isinstance(p, int | float):
+            continue
+        by_model.setdefault(str(m), {})[str(c)] = float(p)
+    corrs: list[float] = []
+    experts_in_pairs: set[str] = set()
+    for a, b in combinations(sorted(by_model), 2):
+        common = set(by_model[a]) & set(by_model[b])
+        if len(common) < min_overlap:
+            continue
+        ordered = sorted(common)
+        s = rank_correlation([by_model[a][c] for c in ordered], [by_model[b][c] for c in ordered])
+        if s is not None:
+            corrs.append(s)
+            experts_in_pairs.update((a, b))
+    return {
+        "mean_pairwise": (sum(corrs) / len(corrs)) if corrs else None,
+        "max_pairwise": max(corrs) if corrs else None,
+        "n_pairs": len(corrs),
+        "n_experts_with_data": len(by_model),
+        "n_experts_in_pairs": len(experts_in_pairs),
+        "min_overlap": min_overlap,
+    }
+
+
+def cohort_prediction_correlation(
+    model_ids: list[str],
+    *,
+    outcomes_path: str = "data/validator_outcomes.jsonl",
+    window_days: int | None = None,
+    min_overlap: int = 30,
+) -> dict[str, Any]:
+    """Read ``validator_outcomes.jsonl`` → :func:`_pairwise_prediction_corr`.
+
+    Fail-soft: a missing/unreadable file → ``mean_pairwise=None`` so the §5 gate
+    holds (promote is the dangerous direction).
+    """
+    from datetime import timedelta
+
+    cutoff = (datetime.now(UTC) - timedelta(days=window_days)) if window_days is not None else None
+    rows: list[dict[str, Any]] = []
+    try:
+        with open(outcomes_path) as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if cutoff is not None:
+                    try:
+                        ts = datetime.fromisoformat(row.get("settled_at") or "")
+                        if ts.tzinfo is None:
+                            ts = ts.replace(tzinfo=UTC)
+                    except ValueError:
+                        continue
+                    if ts < cutoff:
+                        continue
+                rows.append(row)
+    except OSError:
+        return {
+            "mean_pairwise": None,
+            "max_pairwise": None,
+            "n_pairs": 0,
+            "n_experts_with_data": 0,
+            "min_overlap": min_overlap,
+        }
+    return _pairwise_prediction_corr(rows, model_ids, min_overlap=min_overlap)
+
+
+# ---------------------------------------------------------------------
 # Crypto Brier-skill scorer (validator-outcomes-based)
 # ---------------------------------------------------------------------
 

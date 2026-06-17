@@ -50,6 +50,7 @@ def test_gate_passed_promotes(tmp_path) -> None:
         models_root=tmp_path,
         dl_expert_count_fn=lambda: 5,
         settlement_stats_fn=lambda: (100, 3),
+        diversity_fn=lambda: (True, 0.4, 5),  # v1.2 §5 diversity precondition
     )
     assert result.promoted is True
     assert result.reason == "passed"
@@ -63,6 +64,7 @@ def test_promote_is_idempotent(tmp_path) -> None:
         models_root=tmp_path,
         dl_expert_count_fn=lambda: 5,
         settlement_stats_fn=lambda: (100, 3),
+        diversity_fn=lambda: (True, 0.4, 5),  # v1.2 §5 diversity precondition
     )
     first = promote_if_gated("BTC", **kwargs)
     second = promote_if_gated("BTC", **kwargs)

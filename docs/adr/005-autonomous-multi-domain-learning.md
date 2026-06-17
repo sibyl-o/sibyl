@@ -80,10 +80,20 @@ uv run python -c "from sibyl.research.tournament import auto_promote_eligible; \
   import inspect; assert 'target_status' in inspect.signature(auto_promote_eligible).parameters"
 # Currently FAILS — added in Stage 4 implementation. Test re-runs green when shipped.
 
-# (f) Deferred-decision precondition tracking:
+# (f) Deferred-decision precondition tracking — NOW DIVERSITY-ENFORCED (v1.2):
+#   the §5 gate requires count>=5 AND the cohort's predictions be DECORRELATED
+#   (mean pairwise Spearman < SIBYL_ADR005_DIVERSITY_MAX_CORR, default 0.95), so
+#   five copies of one model no longer pass as "diverse". Implemented in
+#   sibyl.learning.adr005_gate.evaluate_adr005_preconditions (reason
+#   "insufficient_diversity"); the metric is sibyl.research.tournament.
+#   cohort_prediction_correlation over data/validator_outcomes.jsonl. Fail-closed:
+#   insufficient overlapping predictions → not diverse → gate holds (which also
+#   enforces the "serving calibrated probabilities" half — a non-serving expert
+#   has no predictions to correlate). Empirically the live v17 cohort is 0.987
+#   (near-identical) → the gate correctly HOLDS until the cohort is decorrelated.
 uv run python -c "import json; r=json.load(open('models/registry.json')); \
   dl = [k for k,v in r.items() if 'dl_expert' in v.get('tags', [])]; \
-  print(f'DL experts trained: {len(dl)} / 5 needed for PPO+hedger NN unfreeze')"
+  print(f'DL experts trained: {len(dl)} / 5 needed (count); diversity gated separately')"
 ```
 
 ## PROMOTE auto-execution asymmetry

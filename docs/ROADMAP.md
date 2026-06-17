@@ -118,17 +118,25 @@ scorer — honest evaluation is prerequisite to the entire DL line.*
 **Exit:** the tournament's scoring is leak-honest, and the flywheel produces ≥1
 merit-based auto-promotion end-to-end on prod.
 
-### v1.2 — Make the §5 gate honest · blast: substrate (keystone, right-sized)
-*Verified 2026-06-15: `count_dl_experts()=5` on gmk PG — the cohort exists, so
-this rung is "verify + harden," not "train."*
-- **Diversity measure** — ADR-005 says "≥5 *diverse* experts" but only count is
-  checked; add a prediction-decorrelation metric to the §5 gate so five correlated
-  experts can't masquerade as a diverse ensemble.
-- Verify the five `dl_expert` models genuinely *serve* calibrated probabilities.
-- Seed the crypto tournament (`seed_crypto_v17_cohort.py`) so the cohort accrues
-  Brier-skill rounds (prerequisite for v1.4).
-- **Exit:** §5 passes on a *diversity-enforced* basis; experts confirmed serving;
-  crypto tournament accruing rounds.
+### v1.2 — Make the §5 gate honest · blast: substrate (keystone, right-sized) — ✅ SHIPPED 2026-06-17
+- ✅ **Diversity measure** — `evaluate_adr005_preconditions` now requires the
+  dl_expert cohort's predictions be decorrelated (mean pairwise Spearman < 0.95,
+  `SIBYL_ADR005_DIVERSITY_MAX_CORR`), not just count≥5. Metric:
+  `tournament.cohort_prediction_correlation` over `validator_outcomes.jsonl`,
+  aligned on `contract_id`. Fail-closed; all 3 §5 consumers inherit it.
+- ✅ **Serving + seeding already satisfied** — `SingleExpertPredictor` applies a
+  `BetaCalibrator` (calibrated probs, live shadow); `seed_crypto_v17_cohort.py` was
+  run and the cohort accrues Brier rounds with per-model `model_id_filter`.
+- 🔴 **EMPIRICAL FINDING (the gate did its job):** the live v17 cohort
+  (TFT/Mamba/iTransformer/KAN/WaveNet) is **0.987** mean pairwise correlation —
+  five different architectures collapsed to near-identical predictions. So §5
+  **correctly HOLDS**: stacking 5 copies of one signal gains nothing.
+- **Surfaced v1.4 prerequisite (NOT v1.2):** genuinely **decorrelate the cohort**
+  (different seeds / feature-subsets / objectives, or replace collapsed members)
+  until mean pairwise corr < 0.95. Until then the DirichletStacker re-enable
+  (v1.4) stays correctly blocked.
+- **Exit:** ✅ §5 passes on a *diversity-enforced* basis (the gate is honest); it
+  now reports the truth (cohort not yet diverse) instead of a false pass.
 
 ### v1.3 — The learned hedge · blast: risk-reducing
 *Lowest-stakes learned model in production. Gate currently HOLDS by design.*

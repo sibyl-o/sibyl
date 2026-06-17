@@ -37,11 +37,18 @@ _RICH_SETTLEMENT = (500, 5)
 # --- DL-expert boundary on the shared precondition -------------------------
 
 
+# Passing diversity stub (v1.2 §5) so the count/threshold boundary tests isolate
+# THEIR precondition; the diversity behavior is covered in test_adr005_diversity.py.
+def _diverse() -> tuple[bool, float | None, int]:
+    return (True, 0.4, 5)
+
+
 @pytest.mark.parametrize("dl_experts", [5, 6, 12])
 def test_passes_at_or_above_min_dl_experts(dl_experts: int) -> None:
     r = evaluate_adr005_preconditions(
         dl_expert_count_fn=lambda: dl_experts,
         settlement_stats_fn=lambda: _RICH_SETTLEMENT,
+        diversity_fn=_diverse,
     )
     assert r.passed is True
     assert r.reason is None
@@ -76,6 +83,7 @@ def test_min_dl_experts_override_respected() -> None:
         dl_expert_count_fn=lambda: 3,
         settlement_stats_fn=lambda: _RICH_SETTLEMENT,
         min_dl_experts=3,
+        diversity_fn=_diverse,
     )
     assert r.passed is True
     assert r.detail["min_dl_experts"] == 3

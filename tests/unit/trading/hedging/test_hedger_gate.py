@@ -33,6 +33,13 @@ def _settlement(ticks: int, domains: int):
     return lambda: (ticks, domains)
 
 
+# Passing diversity stub (v1.2 §5 precondition) so tests that reach §5 with a good
+# eval can isolate the count/settlement/margin behavior they assert. The diversity
+# behavior itself is covered in tests/unit/learning/test_adr005_diversity.py.
+def _diverse():
+    return (True, 0.4, 5)
+
+
 def test_holds_with_zero_dl_experts() -> None:
     # The production-today case: eval passes, settlement rich, but 0 DL experts.
     decision = evaluate_hedger_deploy_gate(
@@ -69,6 +76,7 @@ def test_holds_with_thin_settlement_signal() -> None:
         eval_report=_GOOD_EVAL,
         dl_expert_count_fn=_experts(10),
         settlement_stats_fn=_settlement(50, 1),
+        diversity_fn=_diverse,
     )
     assert decision.passed is False
     assert decision.reason == "insufficient_settlement_signal"
@@ -79,6 +87,7 @@ def test_passes_when_all_preconditions_met() -> None:
         eval_report=_GOOD_EVAL,
         dl_expert_count_fn=_experts(5),
         settlement_stats_fn=_settlement(100, 3),
+        diversity_fn=_diverse,
     )
     assert decision.passed is True
     assert decision.reason == "passed"
@@ -100,6 +109,7 @@ def test_default_settlement_fn_is_fail_closed() -> None:
     decision = evaluate_hedger_deploy_gate(
         eval_report=_GOOD_EVAL,
         dl_expert_count_fn=_experts(10),
+        diversity_fn=_diverse,
     )
     assert decision.passed is False
     assert decision.reason == "insufficient_settlement_signal"
@@ -131,5 +141,6 @@ def test_zero_margin_threshold_accepts_break_even(improvement) -> None:
         eval_report=report,
         dl_expert_count_fn=_experts(5),
         settlement_stats_fn=_settlement(100, 3),
+        diversity_fn=_diverse,
     )
     assert decision.passed is True
