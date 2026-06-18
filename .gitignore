@@ -142,10 +142,20 @@ models/crypto_2026[0-9]*_[0-9]*/
 models/equities_v9_2026[0-9]*/
 !models/crypto_20260504_1200/
 !models/crypto_20260504_1900/
-# v17 DL cohort (TFT/Mamba/iTransformer/...) training artifacts — regenerable
-# runtime state consumed by sibyl-paper-crypto-v17-cohort.service, not git.
-# Was showing as untracked on gmk and dirtying `git status` every deploy.
-models/crypto_tft_v17/
+# v17 DL cohort (TFT/Mamba/iTransformer/KAN/WaveNet) training artifacts —
+# regenerable runtime state consumed by sibyl-paper-crypto-v17-cohort.service,
+# not git. Was showing as untracked on gmk and dirtying `git status` every
+# deploy. The glob covers ALL cohort archs — the original tft-only rule left the
+# 4 siblings (kan/mamba/itransformer/wavenet) as `??`. NOTE: `crypto_v17`
+# (singular, config-pinned by paper_kraken.toml) is NOT matched by this glob.
+models/crypto_*_v17/
+# Per-model drift-guard artifacts the trainer emits (feature_schema.json,
+# psi_reference.npz). crypto's are tracked + read at predict time; nhl's are
+# emitted but not yet consumed (no NHL predict-time guard), so the untracked
+# nhl copies just dirty the tree — ignore them. Commit them if/when NHL wires
+# the guard. (git keeps any already-tracked copy regardless of this rule.)
+models/nhl_v1/feature_schema.json
+models/nhl_v1/psi_reference.npz
 
 # Large binary files
 *.pdf
@@ -255,6 +265,13 @@ data/futures/
 data/walkforward/
 data/kill_switch_investigations/
 data/trajectories_vector.lance/
+# procedural-memory playbook vectors (playbook_vector.py; queried by the weekly
+# synthesizer + agents)
+data/playbooks_vector.lance/
+# weekly cross-domain correlation snapshots (multidomain_correlation_snapshot.py)
+data/multidomain/
+# live regime-transition state (regime_transition_publisher.py; root-owned, hot)
+data/regime_transition_state.json
 sweeps/
 # deep-hedger weights (runtime; cf. models/deep_hedger/ + *.pt above)
 models/deep_hedge/
