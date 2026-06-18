@@ -448,6 +448,12 @@ class NFLModelTrainer:
                 )
                 X_train = X_train[pruned_features]
                 X_val = X_val[pruned_features]
+                # X_val_cal is carved out of X_val *before* pruning (3-way
+                # split above), so it still holds the full feature set. The
+                # calibrators below predict on it with the pruned model —
+                # reduce it here too or XGBoost raises "feature_names mismatch"
+                # and the whole retrain dies at Step 5 (OPS #1891).
+                X_val_cal = X_val_cal[pruned_features]
                 sample_weights = self._compute_sample_weights(
                     games_df,
                     X_train,

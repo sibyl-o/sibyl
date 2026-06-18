@@ -396,6 +396,44 @@ class TestFeaturePruning:
         assert metrics["n_features"] == metrics["n_features_original"]
         assert metrics["n_pruned"] == 0
 
+    def test_pruning_reduces_calibration_split(self, mock_db, tmp_path):
+        """Regression (OPS #1891): a retrain that actually drops features must
+        reduce the calibration split (X_val_cal) to the pruned set too.
+
+        X_val_cal is carved out of X_val *before* CV pruning, so it keeps the
+        full feature set. The calibrators predict on it with the pruned model,
+        so a real prune made XGBoost raise ``feature_names mismatch`` and the
+        weekly retrain died at Step 5. The noise-feature tests above don't
+        catch it because their prune intersection collapses to "keep all"
+        (n_pruned == 0). Force a deterministic prune so n_pruned > 0.
+        """
+        _, mock_extract = _setup_synthetic_training(mock_db, n_features=10)
+        trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
+
+        # Keep the first 6 of 10 features (>= 5 dodges the "intersection < 5 ->
+        # keep all" safety in the real _prune_features_cv).
+        def fake_prune(X_train, *args, **kwargs):
+            return list(X_train.columns)[:6]
+
+        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
+            mock_instance = MockExtractor.return_value
+            mock_instance.extract.side_effect = mock_extract
+            mock_instance.clear_cache = MagicMock()
+
+            with patch.object(trainer, "_prune_features_cv", side_effect=fake_prune):
+                # Without the fix this raises ValueError("feature_names
+                # mismatch: ...") from the calibration predict_proba call.
+                metrics = trainer.train(
+                    seasons=[2022, 2023, 2024],
+                    val_season=2024,
+                    min_feature_importance=0.01,
+                )
+
+        assert metrics["n_pruned"] == 4
+        assert metrics["n_features"] == 6
+        features = json.loads((tmp_path / "feature_names.json").read_text())
+        assert len(features) == 6
+
 
 @pytest.mark.slow
 class TestHyperparameterTuning:
