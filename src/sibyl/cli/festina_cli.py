@@ -441,6 +441,38 @@ def backtest_composite(
 # `festina_shadow_equity` once that flow populates it.
 
 
+def _warn_cov_unavailable() -> None:
+    """Single source for the 'Σ requested but unavailable' notice (both commands)."""
+    console.print("[yellow]--covariance-lambda>0 but Σ unavailable — sizing correlation-blind[/]")
+
+
+async def _build_cov_async(tickers: list[str]) -> dict[str, dict[str, float]] | None:
+    """Build a Ledoit-Wolf Σ for ``tickers`` from recent returns (fetcher managed here)."""
+    from sibyl.domains.equities.data.price_fetcher import EquityPriceFetcher
+    from sibyl.trading.festina.covariance import build_covariance
+
+    fetcher = EquityPriceFetcher()
+    try:
+        return await build_covariance(tickers, fetcher=fetcher)
+    finally:
+        await fetcher.close()
+
+
+def _maybe_build_covariance(
+    covariance_lambda: float, tickers: list[str]
+) -> dict[str, dict[str, float]] | None:
+    """Sync wrapper: build Σ only when λ>0; ``None`` (correlation-blind) when off or on
+    any failure — covariance is a sizing refinement, never a hard dependency."""
+    if covariance_lambda <= 0:
+        return None
+    import asyncio
+
+    cov = asyncio.run(_build_cov_async(tickers))
+    if cov is None:
+        _warn_cov_unavailable()
+    return cov
+
+
 @festina_app.command("allocate")
 def allocate(
     run_id: str = typer.Option(
@@ -471,6 +503,14 @@ def allocate(
         0.0,
         "--sector-cap",
         help="Per-sector max fraction (applied uniformly). 0 = no caps.",
+    ),
+    covariance_lambda: float = typer.Option(
+        0.0,
+        "--covariance-lambda",
+        min=0.0,
+        help="λ≥0 on the wᵀΣw name-correlation penalty. 0 = off (default, "
+        "correlation-blind). When >0, a Ledoit-Wolf Σ over the candidates' returns "
+        "is fetched and applied; any fetch/data failure falls back to blind sizing.",
     ),
 ) -> None:
     """Optimize target weights from a Festina run's conviction scores.
@@ -538,18 +578,23 @@ def allocate(
             raw_magnitudes=payload.get("raw_magnitudes") or {},
         )
 
+    # Correlation-aware sizing: fetch a shrunk Σ only when λ>0 (no cost/network when
+    # off). Any data/fetch failure → None → the allocator sizes correlation-blind.
+    covariance = _maybe_build_covariance(covariance_lambda, list(scores))
+
     config = AllocatorConfig(
         max_position=max_position,
         max_positions=max_positions or None,
         min_conviction=min_conviction,
         gross_exposure=gross_exposure,
         turnover_penalty=turnover_penalty,
+        covariance_penalty_lambda=covariance_lambda,
         sector_caps=(
             {sector: sector_cap for sector in set(_SECTOR_MAP.values())} if sector_cap > 0 else {}
         ),
     )
     allocator = ConvictionAllocator(config)
-    result = allocator.allocate(scores, sector_map=_SECTOR_MAP)
+    result = allocator.allocate(scores, sector_map=_SECTOR_MAP, covariance=covariance)
 
     console.print(
         f"[bold]Festina allocation[/] — run_id={row['run_id']}  "
@@ -693,6 +738,15 @@ def execute(
             "broker account with other strategies or for a first paper run."
         ),
     ),
+    covariance_lambda: float = typer.Option(
+        0.0,
+        "--covariance-lambda",
+        min=0.0,
+        help="λ≥0 on the wᵀΣw name-correlation penalty. 0 = off (default, "
+        "correlation-blind). When >0, a Ledoit-Wolf Σ over the candidates' returns "
+        "is fetched and applied; any fetch/data failure falls back to blind sizing. "
+        "Enable on the PAPER book first and tune up gradually.",
+    ),
 ) -> None:
     """Execute orders for a Festina run.
 
@@ -767,6 +821,7 @@ def execute(
             skip_gate=skip_gate,
             skip_gate_reason=skip_gate_reason,
             closeout_outside=closeout_outside,
+            covariance_lambda=covariance_lambda,
         )
     )
 
@@ -885,6 +940,7 @@ async def _execute_async(
     skip_gate: bool = False,
     skip_gate_reason: str = "",
     closeout_outside: bool = True,
+    covariance_lambda: float = 0.0,
 ) -> None:
     from datetime import UTC, datetime
 
@@ -947,12 +1003,19 @@ async def _execute_async(
             raw_magnitudes=payload.get("raw_magnitudes") or {},
         )
 
+    covariance = await _build_cov_async(list(scores)) if covariance_lambda > 0 else None
+    if covariance_lambda > 0 and covariance is None:
+        _warn_cov_unavailable()
+
     config = AllocatorConfig(
         max_position=max_position,
         max_positions=max_positions or None,
         min_conviction=min_conviction,
+        covariance_penalty_lambda=covariance_lambda,
     )
-    allocation = ConvictionAllocator(config).allocate(scores, sector_map=_SECTOR_MAP)
+    allocation = ConvictionAllocator(config).allocate(
+        scores, sector_map=_SECTOR_MAP, covariance=covariance
+    )
     if allocation.solver_status != "success":
         console.print(f"[red]Allocator failed:[/] {allocation.solver_status}")
         raise typer.Exit(code=1)
