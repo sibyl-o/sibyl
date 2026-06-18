@@ -62,8 +62,10 @@ def _atomic_copy_pair(pairs: list[tuple[Path, Path]]) -> None:
         for src, dst in pairs:
             dst.parent.mkdir(parents=True, exist_ok=True)
             tmp = dst.with_suffix(dst.suffix + ".tmp")
-            shutil.copyfile(src, tmp)
+            # Track the temp BEFORE copying so a copy that dies mid-write (ENOSPC)
+            # leaves its partial temp registered for cleanup, not orphaned on disk.
             tmps.append((tmp, dst))
+            shutil.copyfile(src, tmp)
         for tmp, dst in tmps:
             os.replace(tmp, dst)
     except Exception:
@@ -128,9 +130,7 @@ def promote_if_gated(
             detail=dict(decision.detail),
         )
 
-    _atomic_copy_pair(
-        [(staged_weights, prod_weights), (staged_normalizer, root / _NORMALIZER)]
-    )
+    _atomic_copy_pair([(staged_weights, prod_weights), (staged_normalizer, root / _NORMALIZER)])
     logger.info(
         "hedger promote: %s → %s (gate=%s)",
         underlying,

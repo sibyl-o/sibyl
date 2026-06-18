@@ -29,12 +29,11 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TypeGuard
+from typing import Any
 
 from sibyl.learning.adr005_gate import (
     DEFAULT_MIN_DL_EXPERTS,
@@ -46,19 +45,11 @@ from sibyl.learning.adr005_gate import (
     count_dl_experts,
     evaluate_adr005_preconditions,
 )
+from sibyl.trading.hedging.eval_report import is_finite_number as _is_finite_number
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_MIN_CVAR_IMPROVEMENT_PCT = 0.0  # NN must at least match analytical
-
-
-def _is_finite_number(x: object) -> TypeGuard[float]:
-    """True only for a real, finite numeric value. ``bool`` is an int subclass so a
-    stray ``True`` would read as ``1.0`` — exclude it. NaN/Inf are floats that slip
-    a plain ``isinstance`` check yet make ``<``/``>`` comparisons silently False, so
-    a non-finite eval value must be treated as missing (gate holds, fail-closed).
-    Returns a ``TypeGuard`` so the eval-margin comparisons narrow to ``float``."""
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
 @dataclass(frozen=True)

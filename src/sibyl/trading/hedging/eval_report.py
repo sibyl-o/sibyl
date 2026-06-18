@@ -24,16 +24,22 @@ import math
 import os
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 # The keys the gate and dashboards rely on. ``improvement_pct`` may be ``None``.
 EVAL_REQUIRED_KEYS = ("nn_cvar_95", "analytical_cvar_95", "improvement_pct", "n_paths", "n_steps")
 
 
-def _finite(x: object) -> bool:
+def is_finite_number(x: object) -> TypeGuard[float]:
     """True only for a real, finite number. ``bool`` is an int subclass (a stray
     ``True`` would read as ``1.0``) and NaN/Inf are floats that slip ``isinstance``
-    yet make ``<``/``>`` silently False — both excluded so the gate stays honest."""
+    yet make ``<``/``>`` silently False — both excluded so the gate stays honest.
+
+    The **single** finiteness predicate for the eval-report trust surface:
+    :mod:`sibyl.trading.hedging.hedger_gate` imports it so the producer (this
+    module) and the consumer (the gate) can never diverge on what "finite" means.
+    Returns a ``TypeGuard`` so the gate's eval-margin comparisons narrow to ``float``.
+    """
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
@@ -46,7 +52,9 @@ def safe_improvement_pct(nn_cvar: float, analytical_cvar: float) -> float | None
     to the gate, which treats a missing improvement as below-margin and holds —
     fail-closed. A positive result means the NN reduced tail risk vs analytical.
     """
-    if not _finite(nn_cvar) or not _finite(analytical_cvar) or analytical_cvar <= 0:
+    if not is_finite_number(nn_cvar) or not is_finite_number(analytical_cvar):
+        return None
+    if analytical_cvar <= 0:  # degenerate denominator (empty chain / zero-vol / good tail)
         return None
     return 100.0 * (analytical_cvar - nn_cvar) / analytical_cvar
 
@@ -55,20 +63,28 @@ def validate_eval_report(report: dict[str, Any]) -> tuple[bool, str]:
     """Schema + finiteness check for an eval report before it is trusted.
 
     Returns ``(ok, reason)`` — ``reason`` is empty when ``ok``. The two CVaR values
-    must be finite and non-negative; ``improvement_pct`` may be ``None`` (a
-    deliberately-degenerate comparison, per :func:`safe_improvement_pct`) but not
-    NaN/Inf/non-numeric. Used producer-side to force a gate hold on a bad report.
+    must be **finite** (NaN/Inf = corrupt); a *negative* CVaR is valid, not corrupt —
+    ``_cvar95 = -mean(worst 5%)`` so a profitable tail legitimately yields a negative
+    value, and the gate's own ``nn_cvar > analytical_cvar`` comparison handles sign.
+    ``improvement_pct`` may be ``None`` (a degenerate comparison, per
+    :func:`safe_improvement_pct`) but not NaN/Inf/non-numeric. ``n_paths``/``n_steps``
+    must be positive ints — a zero-path eval is degenerate. Used producer-side to
+    force a gate hold on a bad report.
     """
     missing = [k for k in EVAL_REQUIRED_KEYS if k not in report]
     if missing:
         return False, f"missing_keys:{missing}"
     for name in ("nn_cvar_95", "analytical_cvar_95"):
         v = report[name]
-        if not _finite(v) or v < 0:
+        if not is_finite_number(v):
             return False, f"bad_{name}:{v!r}"
     imp = report["improvement_pct"]
-    if imp is not None and not _finite(imp):
+    if imp is not None and not is_finite_number(imp):
         return False, f"bad_improvement_pct:{imp!r}"
+    for name in ("n_paths", "n_steps"):
+        v = report[name]
+        if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+            return False, f"bad_{name}:{v!r}"
     return True, ""
 
 
@@ -87,6 +103,7 @@ def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
 __all__ = [
     "EVAL_REQUIRED_KEYS",
     "atomic_write_json",
+    "is_finite_number",
     "safe_improvement_pct",
     "validate_eval_report",
 ]

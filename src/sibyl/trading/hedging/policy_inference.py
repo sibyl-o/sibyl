@@ -159,9 +159,7 @@ def validate_normalizer_dim(normalizer: Normalizer, policy: HedgePolicyNet) -> N
     """
     n = int(normalizer.means.shape[0]) if normalizer.means.ndim == 1 else -1
     if n != policy.input_dim:
-        raise ValueError(
-            f"normalizer feature count {n} != policy input_dim {policy.input_dim}"
-        )
+        raise ValueError(f"normalizer feature count {n} != policy input_dim {policy.input_dim}")
 
 
 __all__ = [
