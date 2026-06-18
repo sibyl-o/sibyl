@@ -35,16 +35,31 @@ from __future__ import annotations
 import importlib
 import json
 import logging
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sibyl.domains.crypto.rolling_calibration import ROLLING_SIDECAR
 from sibyl.learning.beta_calibration import BetaCalibrator
+from sibyl.learning.calibration import BayesianCalibrationTracker
 
 if TYPE_CHECKING:
     import numpy as np
 
 logger = logging.getLogger(__name__)
+
+
+def _rolling_recal_enabled() -> bool:
+    """Whether the rolling recalibrator should change the EMITTED prob.
+
+    Default OFF (shadow): the rolling-adjusted prob is still recorded in metadata
+    for forward validation, but the emitted prob stays the static-calibrated one,
+    so the ledger keeps recording the static prob (no refit feedback loop). An
+    operator flips this only after the shadow lift is validated (and after adding
+    the pre-rolling-prob ledger field for loop-safe live refit).
+    """
+    return os.getenv("SIBYL_CRYPTO_ROLLING_RECAL", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 @dataclass(frozen=True)
@@ -185,6 +200,9 @@ class SingleExpertPredictor:
         # decided the cal set was too small to fit reliably. None means
         # predict() returns raw expert probabilities.
         self._calibrator = self._load_calibrator()
+        # Rolling recalibrator sidecar (diagnosed base-rate drift). Default-off/
+        # shadow: present-but-not-applied unless SIBYL_CRYPTO_ROLLING_RECAL is set.
+        self._rolling_tracker = self._load_rolling_tracker()
 
     # ── construction helpers ─────────────────────────────────────────
 
@@ -287,6 +305,23 @@ class SingleExpertPredictor:
             )
             return None
 
+    def _load_rolling_tracker(self) -> BayesianCalibrationTracker | None:
+        """Load the rolling recalibrator sidecar if present, else ``None``.
+
+        Sidecar lives at ``<model_dir>/rolling_calibrator.json`` — rebuilt
+        periodically from recent settled outcomes by
+        ``scripts/refit_rolling_calibrators.py``. Fail-soft: a missing or corrupt
+        sidecar → ``None`` → the rolling layer is skipped entirely (no-op).
+        """
+        path = self._model_dir() / ROLLING_SIDECAR
+        if not path.is_file():
+            return None
+        try:
+            return BayesianCalibrationTracker.load(path)
+        except (OSError, ValueError, KeyError) as exc:
+            logger.warning("failed to load %s (%s); skipping rolling recalibration.", path, exc)
+            return None
+
     # ── inference ────────────────────────────────────────────────────
 
     def predict(self, feature_sequence: np.ndarray) -> SingleExpertPrediction:
@@ -327,18 +362,33 @@ class SingleExpertPredictor:
             prob = max(0.0, min(1.0, float(self._calibrator.transform(raw_prob))))
         else:
             prob = raw_prob
+        metadata: dict[str, Any] = {
+            "model_id": self.model_id,
+            "architecture": self.architecture,
+            "cohort_version": self._cohort_version,
+            "raw_probability": raw_prob,
+            "calibrated": self._calibrator is not None,
+        }
+        emitted = prob
+        # Rolling recalibration layer (diagnosed live base-rate drift). When a
+        # sidecar is loaded we ALWAYS record the rolling-adjusted prob in metadata
+        # so a forward shadow can measure the lift on live outcomes; we only EMIT
+        # it when the flag is on. adjusted_prob returns prob unchanged for a sparse
+        # bucket, so this is a no-op until enough recent settlements accumulate.
+        if self._rolling_tracker is not None:
+            rolling = max(0.0, min(1.0, float(self._rolling_tracker.adjusted_prob(prob))))
+            metadata["rolling_adjusted_prob"] = rolling
+            applied = _rolling_recal_enabled()
+            metadata["rolling_recal_applied"] = applied
+            if applied:
+                metadata["calibrated_prob"] = prob  # pre-rolling, for loop-safe future refit
+                emitted = rolling
         return SingleExpertPrediction(
-            probability=prob,
+            probability=emitted,
             model_id=self.model_id,
             architecture=self.architecture,
             lookback=self.lookback,
-            metadata={
-                "model_id": self.model_id,
-                "architecture": self.architecture,
-                "cohort_version": self._cohort_version,
-                "raw_probability": raw_prob,
-                "calibrated": self._calibrator is not None,
-            },
+            metadata=metadata,
         )
 
     def predict_batch(
