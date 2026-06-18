@@ -121,7 +121,7 @@ def _signal_snapshot(signal: Signal) -> dict[str, Any]:
     """
     metadata = getattr(signal, "metadata", None) or {}
     raw_model_id = metadata.get("model_id")
-    return {
+    snapshot: dict[str, Any] = {
         "side": str(signal.side),
         "quantity": int(getattr(signal, "quantity", 0)),
         "price_cents": int(getattr(signal, "price_cents", 0)),
@@ -131,6 +131,13 @@ def _signal_snapshot(signal: Signal) -> dict[str, Any]:
         "strategy": str(getattr(signal, "strategy", "")),
         "model_id": str(raw_model_id) if raw_model_id is not None else None,
     }
+    # Pre-rolling (static-calibrated) prob, present only when the crypto rolling
+    # recalibrator was APPLIED. Persisting it lets the rolling-calibrator refit
+    # bucket on the static prob instead of its own (emitted) output — loop-safe.
+    pre_rolling = metadata.get("calibrated_prob")
+    if isinstance(pre_rolling, (int, float)) and not isinstance(pre_rolling, bool):
+        snapshot["calibrated_prob"] = float(pre_rolling)
+    return snapshot
 
 
 class ValidatorOutcomeRecorder:

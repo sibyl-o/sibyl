@@ -127,6 +127,25 @@ class TestRecordDecision:
         row = json.loads(ledger.read_text().strip())
         assert row["signal"]["model_id"] is None
 
+    def test_snapshot_captures_calibrated_prob(self, tmp_path: Path):
+        # When the crypto rolling recal is APPLIED, metadata carries the
+        # pre-rolling (static-calibrated) prob; persisting it lets the rolling
+        # refit bucket on the static prob instead of its own emitted output.
+        ledger = tmp_path / "decisions.jsonl"
+        sig = _signal()
+        sig.metadata["calibrated_prob"] = 0.41
+        record_decision(sig, _result(), decisions_path=ledger)
+        row = json.loads(ledger.read_text().strip())
+        assert row["signal"]["calibrated_prob"] == 0.41
+
+    def test_snapshot_omits_calibrated_prob_when_absent(self, tmp_path: Path):
+        # Non-rolling signals (every other domain, shadow-mode crypto) don't
+        # carry it → the field is simply absent, not None-noise.
+        ledger = tmp_path / "decisions.jsonl"
+        record_decision(_signal(), _result(), decisions_path=ledger)
+        row = json.loads(ledger.read_text().strip())
+        assert "calibrated_prob" not in row["signal"]
+
 
 class TestValidatorOutcomeRecorder:
     def test_emits_outcome_on_settlement_match(self, tmp_path: Path):

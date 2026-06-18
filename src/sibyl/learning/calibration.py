@@ -35,6 +35,38 @@ class BayesianCalibrationTracker:
         }
         self.n_updates: int = 0
 
+    @classmethod
+    def from_observations(
+        cls,
+        probs: list[float],
+        labels: list[int],
+        **kwargs: float | int,
+    ) -> BayesianCalibrationTracker:
+        """Build a fresh tracker from ``(prob, label)`` pairs.
+
+        The windowed-rebuild primitive for rolling recalibration: rather than
+        accumulating forever (which would average stale regimes in), callers
+        rebuild a fresh tracker from a recent window each refit, so it tracks
+        base-rate drift. ``label`` is 1 (positive/YES) or 0. Raises ``ValueError``
+        on length mismatch.
+
+        Note: this buckets whatever ``prob`` the caller supplies. The crypto rolling
+        refit passes the *recorded* prob (the static-calibrated value, or the
+        pre-rolling ``calibrated_prob`` once promoted) — distinct from
+        :meth:`on_settlement`, which buckets the raw settlement-bus
+        ``predicted_prob``. That is by design: the rolling layer recalibrates the
+        already-calibrated output, so bucketing must match what it adjusts.
+        """
+        tracker = cls(**kwargs)  # type: ignore[arg-type]
+        for p, y in zip(probs, labels, strict=True):
+            b = tracker._bucket_for(p)
+            if y:
+                tracker.buckets[b]["alpha"] += 1
+            else:
+                tracker.buckets[b]["beta"] += 1
+            tracker.n_updates += 1
+        return tracker
+
     # -- SettlementSubscriber protocol ------------------------------------
 
     def on_settlement(self, event: SettlementEvent) -> None:

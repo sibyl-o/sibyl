@@ -22,6 +22,28 @@ def _event(predicted_prob: float = 0.65, outcome: bool = True) -> SettlementEven
     )
 
 
+class TestFromObservations:
+    def test_builds_tracker_matching_empirical_rate(self):
+        # Bucket [0.6,0.7): 100 obs, 30% positive → adjusted_prob ≈ 0.30, not 0.65.
+        probs = [0.65] * 100
+        labels = [1] * 30 + [0] * 70
+        t = BayesianCalibrationTracker.from_observations(probs, labels, min_observations=10)
+        assert t.n_updates == 100
+        adj = t.adjusted_prob(0.65)
+        assert 0.27 < adj < 0.34  # posterior mean near the 0.30 empirical rate
+
+    def test_sparse_bucket_returns_raw(self):
+        # Only 3 obs in the bucket (< min_observations) → returns raw unchanged.
+        t = BayesianCalibrationTracker.from_observations([0.65] * 3, [1, 0, 1], min_observations=10)
+        assert t.adjusted_prob(0.65) == 0.65
+
+    def test_length_mismatch_raises(self):
+        import pytest
+
+        with pytest.raises(ValueError):
+            BayesianCalibrationTracker.from_observations([0.5, 0.6], [1])
+
+
 class TestBetaUpdates:
     def test_initial_state_is_uniform_prior(self):
         tracker = BayesianCalibrationTracker(n_buckets=10, prior_strength=2.0)
